@@ -126,8 +126,12 @@ fn contains_ci(haystack: &[String], needle: &str) -> bool {
 /// demuxer), so a webm-only client must not be handed arbitrary matroska
 /// files — it keeps its own token and only the explicit `matroska` stored
 /// value matches `mkv`.
+/// Every token ffprobe's ISO-BMFF/QuickTime demuxer family can be stored as
+/// (see [`container_family`]). The codec-tag backfill reads it too: only these
+/// containers can direct-play, so only they need a probed sample-entry tag.
+pub const MOV_FAMILY: &[&str] = &["mov", "mp4", "m4a", "m4v", "3gp", "3g2", "mj2"];
+
 fn container_family(c: &str) -> &str {
-    const MOV_FAMILY: &[&str] = &["mov", "mp4", "m4a", "m4v", "3gp", "3g2", "mj2"];
     if MOV_FAMILY.iter().any(|m| c.eq_ignore_ascii_case(m)) {
         return "mp4";
     }
@@ -143,6 +147,17 @@ fn container_supported(caps: &[String], stored: &str) -> bool {
     let stored_family = container_family(stored);
     caps.iter()
         .any(|c| container_family(c).eq_ignore_ascii_case(stored_family))
+}
+
+fn is_hevc(codec: &str) -> bool {
+    codec.eq_ignore_ascii_case("hevc") || codec.eq_ignore_ascii_case("h265")
+}
+
+/// True when the probed video sample-entry tag is `hev1` (case-insensitive).
+/// `None` (unprobed) is never hev1.
+pub fn is_hev1(tag: Option<&str>) -> bool {
+    tag.map(str::trim)
+        .is_some_and(|t| t.eq_ignore_ascii_case("hev1"))
 }
 
 fn deny(reason: impl Into<String>) -> PlayDecision {
@@ -195,6 +210,18 @@ pub fn decide(file: &MediaFileRow, caps: &ClientCaps) -> PlayDecision {
     };
     if !contains_ci(&caps.video_codecs, codec) {
         return deny(format!("codec {codec} not supported by client"));
+    }
+
+    // Sample-entry gate: HEVC in MP4 tagged `hev1` (parameter sets in-band)
+    // plays audio-only with NO picture on AVPlayer and Safari, which accept
+    // only `hvc1`; ffmpeg's mov muxer writes hev1 by default, so many x265
+    // encodes ship it. A direct-play grant hands the raw file to the player,
+    // so it denies: the transcoder's HEVC fMP4 copy-remux is lossless and
+    // re-tags the stream hvc1 (transcoder args.rs), and a client without
+    // fMP4-HEVC gets the planner's usual re-encode. A NULL tag (a row not yet
+    // re-probed since migration 0017) keeps the pre-tag decision.
+    if is_hevc(codec) && is_hev1(file.video_codec_tag.as_deref()) {
+        return deny("hevc sample entry hev1 has no picture on Apple players; hvc1 remux required");
     }
 
     // Profile/bit-depth gate: a client advertising "h264" means 8-bit
@@ -285,6 +312,7 @@ mod tests {
             video_codec: video_codec.map(str::to_string),
             video_height,
             video_profile: Some("main".to_string()),
+            video_codec_tag: None,
             hdr_format: hdr_format.map(str::to_string),
             audio_tracks_json: "[]".to_string(),
             subtitle_tracks_json: "[]".to_string(),
@@ -419,6 +447,65 @@ mod tests {
         let mut f = file(Some("mp4"), Some("hevc"), Some(1080), None);
         f.video_profile = Some("Main 10".to_string());
         assert!(decide(&f, &caps).direct_play);
+    }
+
+    /// The caps the Apple apps send (EmeraldKit PlaybackCaps): mp4, h264+hevc,
+    /// native HLS with fMP4-HEVC.
+    fn apple_client() -> ClientCaps {
+        ClientCaps {
+            containers: vec!["mp4".to_string()],
+            video_codecs: vec!["h264".to_string(), "hevc".to_string()],
+            max_height: Some(2160),
+            audio_codecs: vec!["aac".to_string(), "ac3".to_string(), "eac3".to_string()],
+            hls_fmp4_hevc: true,
+            native_hls: true,
+            ..ClientCaps::default()
+        }
+    }
+
+    fn hevc_mov(tag: Option<&str>) -> MediaFileRow {
+        // The Intern (2015) shape: x265 Main 10 SDR in mp4 (stored "mov"), AAC 5.1.
+        let mut f = with_audio(file(Some("mov"), Some("hevc"), Some(800), None), "aac");
+        f.video_profile = Some("Main 10".to_string());
+        f.video_codec_tag = tag.map(str::to_string);
+        f
+    }
+
+    #[test]
+    fn hevc_hev1_never_direct_plays() {
+        // REGRESSION: The Intern direct-played to the Apple TV with no picture.
+        for tag in ["hev1", "HEV1", " hev1 "] {
+            let d = decide(&hevc_mov(Some(tag)), &apple_client());
+            assert!(!d.direct_play, "{tag:?} must not direct-play");
+            assert!(d.reason.contains("hev1"), "reason: {}", d.reason);
+        }
+        // h265 is the same codec under another name.
+        let mut f = hevc_mov(Some("hev1"));
+        f.video_codec = Some("h265".to_string());
+        let mut caps = apple_client();
+        caps.video_codecs.push("h265".to_string());
+        assert!(!decide(&f, &caps).direct_play);
+    }
+
+    #[test]
+    fn hevc_hvc1_and_unknown_tag_still_direct_play() {
+        for tag in [Some("hvc1"), Some("HVC1"), None, Some("")] {
+            let d = decide(&hevc_mov(tag), &apple_client());
+            assert!(d.direct_play, "{tag:?} must direct-play: {}", d.reason);
+        }
+    }
+
+    #[test]
+    fn hev1_tag_only_gates_hevc() {
+        // The tag gate is HEVC-specific; an h264 row never carries hev1, but a
+        // stray value must not deny it. And an h264-only client still gets the
+        // codec reason first for an hev1 file.
+        let mut f = file(Some("mov"), Some("h264"), Some(1080), None);
+        f.video_codec_tag = Some("hev1".to_string());
+        assert!(decide(&f, &h264_client()).direct_play);
+        let d = decide(&hevc_mov(Some("hev1")), &h264_client());
+        assert!(!d.direct_play);
+        assert!(d.reason.contains("codec hevc"), "reason: {}", d.reason);
     }
 
     #[test]

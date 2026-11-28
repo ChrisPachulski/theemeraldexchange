@@ -87,6 +87,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0016_images",
         include_str!("../migrations/0016_images.sql"),
     ),
+    (
+        17,
+        "0017_video_codec_tag",
+        include_str!("../migrations/0017_video_codec_tag.sql"),
+    ),
 ];
 
 #[derive(Clone)]
@@ -497,6 +502,37 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(art, 1, "0016 adds audiobooks.art_path");
+    }
+
+    #[tokio::test]
+    async fn video_codec_tag_column_exists_and_is_null_for_old_rows() {
+        // 0017 adds media_files.video_codec_tag. A row written before it (no
+        // tag in the INSERT) must read NULL -- "not probed yet" -- so the
+        // direct-play decision keeps today's behavior until the backfill runs.
+        let db = Db::connect_memory().await.unwrap();
+        let cols: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('media_files')")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert!(
+            cols.iter().any(|c| c == "video_codec_tag"),
+            "media_files must have video_codec_tag; got {cols:?}"
+        );
+        sqlx::query(
+            "INSERT INTO media_files (path, size_bytes, mtime, container, video_codec, \
+             audio_tracks_json, subtitle_tracks_json, scanned_at) \
+             VALUES ('/m/a.mp4', 1, 't', 'mov', 'hevc', '[]', '[]', 't')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let tag: Option<String> =
+            sqlx::query_scalar("SELECT video_codec_tag FROM media_files WHERE path = '/m/a.mp4'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(tag, None);
     }
 
     #[tokio::test]

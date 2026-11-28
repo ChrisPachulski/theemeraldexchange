@@ -836,6 +836,7 @@ mod tests {
             video_codec: video_codec.map(str::to_string),
             video_height,
             video_profile: Some("main".into()),
+            video_codec_tag: None,
             hdr_format: hdr_format.map(str::to_string),
             audio_tracks_json: serde_json::to_string(&audio).unwrap(),
             subtitle_tracks_json: serde_json::to_string(&subs).unwrap(),
@@ -2295,6 +2296,98 @@ mod tests {
                 assert_eq!(segment_format, SegmentFormat::Fmp4);
             }
             other => panic!("expected forced hevc fmp4 copy, got {other:?}"),
+        }
+    }
+
+    /// The caps the Apple apps send: mp4, h264+hevc, native HLS, fMP4-HEVC.
+    fn caps_apple_native() -> ClientCaps {
+        ClientCaps {
+            video_codecs: vec!["h264".into(), "hevc".into()],
+            max_height: Some(2160),
+            hls_fmp4_hevc: true,
+            native_hls: true,
+            ..caps_h264_1080_sdr()
+        }
+    }
+
+    /// The Intern (2015): x265 Main 10 SDR mp4 (stored "mov"), AAC, tagged `tag`.
+    fn hevc_mp4_tagged(tag: Option<&str>) -> MediaFileRow {
+        let mut f = file(
+            Some("mov"),
+            Some("hevc"),
+            Some(800),
+            None,
+            vec![aac(1)],
+            vec![],
+        );
+        f.video_profile = Some("Main 10".into());
+        f.video_codec_tag = tag.map(str::to_string);
+        f
+    }
+
+    #[test]
+    fn hev1_hevc_to_apple_native_is_fmp4_hvc1_copy_remux_not_direct_play() {
+        // REGRESSION: an hev1 mp4 direct-played to the Apple TV with no
+        // picture. It must become the lossless HEVC fMP4 copy-remux, whose
+        // ffmpeg args re-tag the sample entry hvc1.
+        let f = hevc_mp4_tagged(Some("hev1"));
+        let caps = caps_apple_native();
+        for plan in [plan_transcode(&f, &caps), plan_transcode_forced(&f, &caps)] {
+            match &plan {
+                TranscodePlan::Transcode {
+                    video,
+                    audio,
+                    segment_format,
+                    ..
+                } => {
+                    assert_eq!(*video, VideoOp::Copy);
+                    assert_eq!(*audio, AudioOp::Copy);
+                    assert_eq!(*segment_format, SegmentFormat::Fmp4);
+                }
+                other => panic!("expected hevc fmp4 copy-remux, got {other:?}"),
+            }
+            let args = crate::args::ffmpeg_args(
+                &plan,
+                "/in.mp4",
+                "/tmp/s",
+                0,
+                crate::args::HwEncoder::Vaapi,
+            )
+            .join(" ");
+            assert!(args.contains("-c:v copy"), "{args}");
+            assert!(args.contains("-tag:v hvc1"), "{args}");
+            assert!(args.contains("-hls_segment_type fmp4"), "{args}");
+        }
+        if let TranscodePlan::Transcode { reason, .. } = plan_transcode(&f, &caps) {
+            assert!(reason.contains("hev1"), "reason: {reason}");
+        }
+    }
+
+    #[test]
+    fn hvc1_and_untagged_hevc_still_direct_play_to_apple_native() {
+        for tag in [Some("hvc1"), None] {
+            let f = hevc_mp4_tagged(tag);
+            assert!(
+                plan_transcode(&f, &caps_apple_native()).is_direct_play(),
+                "{tag:?} must direct-play"
+            );
+        }
+    }
+
+    #[test]
+    fn hev1_hevc_to_client_without_fmp4_hevc_reencodes_never_raw() {
+        // hls.js on a browser that can't take fMP4 HEVC: no deliverable copy,
+        // so the planner's usual H.264 re-encode; never DirectPlay.
+        let f = hevc_mp4_tagged(Some("hev1"));
+        let caps = ClientCaps {
+            video_codecs: vec!["h264".into(), "hevc".into()],
+            ..caps_h264_1080_sdr()
+        };
+        match plan_transcode(&f, &caps) {
+            TranscodePlan::Transcode { video, .. } => {
+                assert!(matches!(video, VideoOp::EncodeH264 { .. }), "{video:?}");
+            }
+            other => panic!("expected re-encode, got {other:?}"),
         }
     }
 

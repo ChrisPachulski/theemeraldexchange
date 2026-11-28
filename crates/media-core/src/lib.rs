@@ -11,6 +11,7 @@ pub mod artwork;
 pub mod auth;
 pub mod backup;
 pub mod capability;
+pub mod codec_tags;
 pub mod config;
 pub mod cron;
 pub mod db;
@@ -210,6 +211,23 @@ pub(crate) async fn run_extra_passes(state: &AppState, trigger: &str) {
     }
     artwork::prefetch_library(state).await;
     artwork::backfill(state).await;
+}
+
+/// Spawn the one-shot `media_files.video_codec_tag` backfill
+/// ([`codec_tags::backfill_video_codec_tags`]) on its own task, after
+/// [`codec_tags::BOOT_DELAY`]. Detached in `main`; it never blocks startup or
+/// the API and yields to any running scan.
+pub fn spawn_codec_tag_backfill(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        tokio::time::sleep(codec_tags::BOOT_DELAY).await;
+        codec_tags::backfill_video_codec_tags(
+            &state.db,
+            "ffprobe",
+            &state.scanning,
+            codec_tags::BackfillPacing::default(),
+        )
+        .await;
+    })
 }
 
 /// Spawn the background scan scheduler: an optional boot scan plus a periodic

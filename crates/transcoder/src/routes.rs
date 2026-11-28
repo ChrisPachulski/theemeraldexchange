@@ -262,6 +262,12 @@ pub struct GrantFile {
     pub video_height: Option<i64>,
     #[serde(default)]
     pub video_profile: Option<String>,
+    /// The video sample-entry tag ("hev1"/"hvc1"/...). decide() denies direct
+    /// play for hev1 HEVC; without it here the planner would answer DirectPlay
+    /// to a grant media-core already routed to the transcoder. Absent from an
+    /// older media-core: None, the pre-tag decision.
+    #[serde(default)]
+    pub video_codec_tag: Option<String>,
     #[serde(default)]
     pub hdr_format: Option<String>,
     /// Audio/subtitle tracks as JSON arrays, exactly as media-core stores them.
@@ -287,6 +293,7 @@ impl GrantFile {
             video_codec: self.video_codec,
             video_height: self.video_height,
             video_profile: self.video_profile,
+            video_codec_tag: self.video_codec_tag,
             hdr_format: self.hdr_format,
             audio_tracks_json: self.audio_tracks_json,
             subtitle_tracks_json: self.subtitle_tracks_json,
@@ -1209,6 +1216,7 @@ mod tests {
             video_codec: Some("hevc".into()),
             video_height: Some(1080),
             video_profile: Some("main".into()),
+            video_codec_tag: None,
             hdr_format: None,
             audio_tracks_json: "[{\"index\":1,\"codec\":\"aac\"}]".into(),
             subtitle_tracks_json: "[]".into(),
@@ -1396,6 +1404,61 @@ mod tests {
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["directPlay"], true);
         assert_eq!(v["transcode"], false);
+    }
+
+    #[tokio::test]
+    async fn grant_hev1_mp4_to_apple_caps_starts_session_not_direct_play() {
+        // media-core denies direct play for an hev1 HEVC mp4 and hands it
+        // here; the grant must carry the tag through GrantFile so the planner
+        // agrees (a DirectPlay answer would make media-core 503 the grant).
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(state_with(
+            &tmp,
+            Caps {
+                max_total: 4,
+                max_cpu: 4,
+            },
+            PrincipalMode::Off,
+        ));
+        let mut file = h264_file();
+        file.container = Some("mov".into());
+        file.video_codec = Some("hevc".into());
+        file.video_codec_tag = Some("hev1".into());
+        let body = json!({
+            "file": file,
+            "caps": {
+                "containers": ["mp4"],
+                "video_codecs": ["h264", "hevc"],
+                "hdr": false,
+                "audio_codecs": ["aac"],
+                "hls_fmp4_hevc": true,
+                "native_hls": true
+            },
+            "media_kind": "movie",
+            "media_id": 986,
+            "sub": "plex:42",
+            "start_secs": 0
+        })
+        .to_string();
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/transcode/grant")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["directPlay"], false, "{v}");
+        assert_eq!(v["transcode"], true, "{v}");
+        assert!(v["manifestUrl"].as_str().unwrap().ends_with("/index.m3u8"));
     }
 
     #[tokio::test]

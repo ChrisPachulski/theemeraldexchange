@@ -59,8 +59,8 @@ pub(super) async fn resolve_media_file(
 
     sqlx::query_as::<_, MediaFileRow>(
         "SELECT id, path, size_bytes, mtime, container, duration_secs, video_codec, \
-         video_height, video_profile, hdr_format, audio_tracks_json, subtitle_tracks_json, \
-         scanned_at FROM media_files WHERE id = ?",
+         video_height, video_profile, video_codec_tag, hdr_format, audio_tracks_json, \
+         subtitle_tracks_json, scanned_at FROM media_files WHERE id = ?",
     )
     .bind(file_id)
     .fetch_optional(&state.db.pool)
@@ -103,6 +103,7 @@ pub(super) async fn play_grant(
             "container": file.container,
             "duration_secs": file.duration_secs,
             "video_codec": file.video_codec,
+            "video_codec_tag": file.video_codec_tag,
             "video_height": file.video_height,
             "hdr_format": file.hdr_format,
             "audio_tracks": file.audio_tracks(),
@@ -271,6 +272,10 @@ impl TranscodeHandoff<'_> {
                 "video_codec": self.file.video_codec,
                 "video_height": self.file.video_height,
                 "video_profile": self.file.video_profile,
+                // The transcoder re-runs decide() on this row: without the tag
+                // it would call an hev1 file DirectPlay and media-core would
+                // refuse that contradictory grant (503).
+                "video_codec_tag": self.file.video_codec_tag,
                 "hdr_format": self.file.hdr_format,
                 "audio_tracks_json": self.file.audio_tracks_json,
                 "subtitle_tracks_json": self.file.subtitle_tracks_json,
@@ -859,6 +864,78 @@ mod tests {
             v["reason"].as_str().is_some(),
             "handoff must carry the decision reason"
         );
+        handle.abort();
+    }
+
+    /// Seed The Intern's shape: HEVC Main 10 in mp4 (stored "mov") tagged `tag`.
+    async fn seed_hevc_mov(state: &AppState, tag: Option<&str>) -> i64 {
+        let file_id = seed_media_file(state, "/lib/intern.mp4").await;
+        sqlx::query(
+            "UPDATE media_files SET container = 'mov', video_codec = 'hevc', \
+             video_profile = 'Main 10', video_codec_tag = ? WHERE id = ?",
+        )
+        .bind(tag)
+        .bind(file_id)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+        seed_movie_for_file(state, file_id).await
+    }
+
+    const APPLE_CAPS: &str = r#"{"containers":["mp4"],"video_codecs":["h264","hevc"],"hdr":false,"audio_codecs":["aac"],"aac_max_channels":6,"hls_fmp4_hevc":true,"native_hls":true}"#;
+
+    #[tokio::test]
+    async fn play_grant_denies_direct_play_for_hev1_and_allows_hvc1() {
+        for (tag, direct) in [(Some("hev1"), false), (Some("hvc1"), true), (None, true)] {
+            let state = test_state().await;
+            let movie_id = seed_hevc_mov(&state, tag).await;
+            let resp = crate::build_router(state)
+                .oneshot(json_req(
+                    "POST",
+                    format!("/api/media/play/movie/{movie_id}/grant"),
+                    APPLE_CAPS,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let v = body_json(resp).await;
+            assert_eq!(v["directPlay"], direct, "{tag:?}: {v}");
+            assert_eq!(v["file"]["video_codec_tag"], json!(tag));
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_handoff_forwards_video_codec_tag_for_hev1() {
+        // The Apple caps on the GET stream path: an hev1 file must hand off
+        // (not serve bytes) and the grant body must carry the tag, since the
+        // transcoder re-runs decide() on it.
+        let grant = json!({
+            "directPlay": false,
+            "transcode": true,
+            "sessionId": "sess-hev1",
+            "manifestUrl": "/api/transcode/session/sess-hev1/index.m3u8",
+        });
+        let seen = Arc::new(tokio::sync::Mutex::new(None));
+        let (base, handle) =
+            spawn_mock_transcoder_capture(grant, StatusCode::OK, seen.clone()).await;
+        let state = test_state_with_transcoder(&base).await;
+        let movie_id = seed_hevc_mov(&state, Some("hev1")).await;
+        let resp = crate::build_router(state)
+            .oneshot(req(
+                "GET",
+                format!(
+                    "/api/media/stream/movie/{movie_id}?containers=mp4&video_codecs=h264,hevc&hls_fmp4_hevc=true&native_hls=true"
+                ),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let v = body_json(resp).await;
+        assert_eq!(v["transcode"], true);
+        assert!(v["reason"].as_str().unwrap().contains("hev1"), "{v}");
+        let body = seen.lock().await.clone().expect("transcoder grant body");
+        assert_eq!(body["file"]["video_codec_tag"], "hev1");
+        assert_eq!(body["caps"]["hls_fmp4_hevc"], true);
         handle.abort();
     }
 

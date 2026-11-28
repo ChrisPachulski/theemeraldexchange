@@ -939,14 +939,15 @@ async fn upsert_media_file(
     sqlx::query(
         "INSERT INTO media_files \
          (path, size_bytes, mtime, container, duration_secs, video_codec, \
-          video_height, video_profile, hdr_format, audio_tracks_json, \
+          video_height, video_profile, video_codec_tag, hdr_format, audio_tracks_json, \
           subtitle_tracks_json, scanned_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(path) DO UPDATE SET \
          size_bytes = excluded.size_bytes, mtime = excluded.mtime, \
          container = excluded.container, duration_secs = excluded.duration_secs, \
          video_codec = excluded.video_codec, video_height = excluded.video_height, \
-         video_profile = excluded.video_profile, hdr_format = excluded.hdr_format, \
+         video_profile = excluded.video_profile, \
+         video_codec_tag = excluded.video_codec_tag, hdr_format = excluded.hdr_format, \
          audio_tracks_json = excluded.audio_tracks_json, \
          subtitle_tracks_json = excluded.subtitle_tracks_json, \
          scanned_at = excluded.scanned_at",
@@ -959,6 +960,7 @@ async fn upsert_media_file(
     .bind(&probe.video_codec)
     .bind(probe.video_height)
     .bind(&probe.video_profile)
+    .bind(&probe.video_codec_tag)
     .bind(&probe.hdr_format)
     .bind(&audio_json)
     .bind(&subtitle_json)
@@ -2835,6 +2837,7 @@ mod tests {
             video_codec: Some("hevc".into()),
             video_height: Some(1080),
             video_profile: Some("Main 10".into()),
+            video_codec_tag: None,
             hdr_format: Some("hdr10".into()),
             audio_tracks: vec![AudioTrack {
                 index: 1,
@@ -4850,6 +4853,7 @@ mod tests {
             video_codec: None,
             video_height: None,
             video_profile: None,
+            video_codec_tag: None,
             hdr_format: None,
             audio_tracks: vec![AudioTrack {
                 index: 0,
