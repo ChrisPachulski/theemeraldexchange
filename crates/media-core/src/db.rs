@@ -97,6 +97,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0018_show_split_chain",
         include_str!("../migrations/0018_show_split_chain.sql"),
     ),
+    (
+        19,
+        "0019_show_match_rule",
+        include_str!("../migrations/0019_show_match_rule.sql"),
+    ),
 ];
 
 #[derive(Clone)]

@@ -346,6 +346,8 @@ async fn scan_once_with_probe_bin(
     ffprobe_bin: &str,
 ) -> Result<ScanReport, AppError> {
     let mut report = ScanReport::default();
+    // Show picks are memoized per scan; nothing from the last one carries over.
+    tmdb.begin_scan();
 
     // The walk + per-file stat is blocking FS I/O; run it off the runtime.
     let roots_owned = roots.to_vec();
@@ -504,6 +506,25 @@ async fn scan_once_with_probe_bin(
                 tracing::warn!("watch-state GC failed: {e}");
                 report.errors += 1;
             }
+        }
+    }
+
+    // Wrong-series matches: re-decide every show not yet checked under the
+    // current rule against its folder (zero requests once all are checked).
+    // Before the split pass, which re-decides the chain of a re-matched show.
+    match reconcile_show_matches(db, tmdb).await {
+        Ok(rematch) if rematch.checked > 0 => tracing::info!(
+            checked = rematch.checked,
+            rematched = rematch.rematched,
+            merged = rematch.merged,
+            episodes = rematch.episodes,
+            transient = rematch.transient,
+            "show re-match pass complete"
+        ),
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!("show re-match pass failed: {e}");
+            report.errors += 1;
         }
     }
 
@@ -942,6 +963,373 @@ async fn lookup_episode(
     Ok(tmdb.episode(id, s, e).await)
 }
 
+/// Version of the show-match rule ([`crate::show_match`]) a show's TMDB match
+/// was last checked under (`shows.tmdb_match_rule`, migration 0019). Bump it
+/// when the rule changes and the next scan re-checks every matched show once.
+pub const SHOW_MATCH_RULE: i64 = 1;
+
+/// What one [`reconcile_show_matches`] pass did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MatchReconcileReport {
+    /// Matched shows checked against their folder this pass.
+    pub checked: usize,
+    /// Shows whose folder ruled out the stored series and that were moved to
+    /// another one (merged rows included).
+    pub rematched: usize,
+    /// Of those, rows folded into the row already holding the right series.
+    pub merged: usize,
+    /// Episode rows whose title and air date were re-fetched.
+    pub episodes: usize,
+    /// Shows left for the next pass by a transient TMDB failure.
+    pub transient: usize,
+}
+
+/// The episode file a show is searched by in the re-match pass: the first
+/// regular episode (specials last) of the folder holding most of the show's
+/// files. A row can hold files from two folders (a same-name revival like
+/// "Scrubs (2026)" beside "Scrubs", a stray special elsewhere); the majority
+/// folder is the show the row stands for.
+fn representative_file(paths: &[String]) -> Option<&str> {
+    let mut counts: Vec<(Option<std::path::PathBuf>, usize, &str)> = Vec::new();
+    for path in paths {
+        let folder = crate::show_match::show_folder(Path::new(path));
+        match counts.iter_mut().find(|(f, _, _)| *f == folder) {
+            Some((_, n, _)) => *n += 1,
+            None => counts.push((folder, 1, path)),
+        }
+    }
+    // Strictly more files wins, so a tie keeps the folder seen first.
+    let mut best: Option<(usize, &str)> = None;
+    for (_, n, first) in counts {
+        if best.is_none_or(|(b, _)| n > b) {
+            best = Some((n, first));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Post-scan pass for wrong-series matches. Every matched show not yet
+/// checked under [`SHOW_MATCH_RULE`] is re-picked with its folder's evidence
+/// ([`TmdbClient::pick_show`], stored match weighed): when the folder rules
+/// the stored series out, the row moves to the picked one ([`rebind_show`]),
+/// its episodes are re-fetched, and the split chain is left for the split
+/// pass to re-decide. A show the evidence cannot decide keeps its match. A
+/// transient failure stamps nothing, so the next pass retries; after that a
+/// show costs zero requests until the rule version changes.
+///
+/// This is what repairs an existing library on deploy without a rescan:
+/// the 0019 column starts NULL for every show.
+pub async fn reconcile_show_matches(
+    db: &Db,
+    tmdb: &TmdbClient,
+) -> Result<MatchReconcileReport, AppError> {
+    let mut report = MatchReconcileReport::default();
+    // Keyless: nothing can be decided, and nothing is stamped.
+    if tmdb.api_key.is_none() {
+        return Ok(report);
+    }
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL \
+         AND (tmdb_match_rule IS NULL OR tmdb_match_rule < ?) ORDER BY id",
+    )
+    .bind(SHOW_MATCH_RULE)
+    .fetch_all(&db.pool)
+    .await?;
+    for (show_id, stored) in rows {
+        let paths: Vec<String> = sqlx::query_scalar(
+            "SELECT m.path FROM episodes e JOIN media_files m ON m.id = e.file_id \
+             WHERE e.show_id = ? ORDER BY e.season = 0, e.season, e.episode",
+        )
+        .bind(show_id)
+        .fetch_all(&db.pool)
+        .await?;
+        // The title the scanner searches for this show is the one its files
+        // parse to, not the stored (TMDB or first-seen) display title.
+        let title = representative_file(&paths).and_then(|p| {
+            let path = Path::new(p);
+            let name = path.file_name()?.to_str()?;
+            match filename::classify(filename::RootKind::Shows, path, name) {
+                ParsedName::Episode { show, .. } => Some((show, path)),
+                _ => None,
+            }
+        });
+        let Some((title, file)) = title else {
+            stamp_match_rule(db, show_id).await?;
+            continue;
+        };
+        report.checked += 1;
+        let ev = tmdb.evidence_for_file(file).await;
+        let mut extra = vec![stored];
+        if let Some(folder) = crate::show_match::show_folder(file) {
+            extra.extend(folder_show_ids(db, &folder, Some(show_id)).await?);
+        }
+        let picked = match tmdb.pick_show(&title, &ev, Some(stored), &extra).await {
+            TmdbFetch::Found(m) if m.tmdb_id != stored => m,
+            TmdbFetch::Found(_) | TmdbFetch::DefinitiveMiss => {
+                stamp_match_rule(db, show_id).await?;
+                continue;
+            }
+            TmdbFetch::Transient => {
+                report.transient += 1;
+                continue;
+            }
+        };
+        let picked = tmdb.enrich("tv", picked).await;
+        let (episodes, merged_into) = rebind_show(db, tmdb, show_id, stored, &picked).await?;
+        tracing::info!(
+            target: "media_core::scanner",
+            show_id,
+            title = %title,
+            from = stored,
+            to = picked.tmdb_id,
+            merged_into = ?merged_into,
+            max_local_season = ?ev.max_season(),
+            nfo_tvdb = ?ev.nfo_tvdb,
+            episodes,
+            "show re-matched: its folder rules out the stored TMDB series"
+        );
+        report.rematched += 1;
+        report.episodes += episodes;
+        match merged_into {
+            Some(_) => report.merged += 1,
+            None => stamp_match_rule(db, show_id).await?,
+        }
+    }
+    Ok(report)
+}
+
+/// The TMDB series of the matched show rows holding files under `folder`,
+/// most files first, `except` aside.
+async fn folder_show_ids(
+    db: &Db,
+    folder: &Path,
+    except: Option<i64>,
+) -> Result<Vec<i64>, AppError> {
+    let Some(folder) = folder.to_str() else {
+        return Ok(Vec::new());
+    };
+    // Every path under `folder/` sorts in `[folder/, folder0)` ('0' follows
+    // '/'), a range the UNIQUE path index answers without a scan.
+    let lo = format!("{folder}/");
+    let hi = format!("{folder}0");
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT s.tmdb_id FROM shows s JOIN episodes e ON e.show_id = s.id \
+         JOIN media_files m ON m.id = e.file_id \
+         WHERE m.path >= ? AND m.path < ? AND s.tmdb_id IS NOT NULL AND s.id IS NOT ? \
+         GROUP BY s.id ORDER BY COUNT(*) DESC, s.id",
+    )
+    .bind(&lo)
+    .bind(&hi)
+    .bind(except)
+    .fetch_all(&db.pool)
+    .await?;
+    Ok(ids)
+}
+
+/// [`folder_show_ids`] for a file whose show has no row yet (`stored` is
+/// `None`): the series the rest of its folder is matched to. A show already
+/// on a row needs none (its stored match decides ties).
+async fn new_show_siblings(db: &Db, path: &str, stored: Option<i64>) -> Result<Vec<i64>, AppError> {
+    if stored.is_some() {
+        return Ok(Vec::new());
+    }
+    match crate::show_match::show_folder(Path::new(path)) {
+        Some(folder) => folder_show_ids(db, &folder, None).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+async fn stamp_match_rule(db: &Db, show_id: i64) -> Result<(), AppError> {
+    sqlx::query("UPDATE shows SET tmdb_match_rule = ? WHERE id = ?")
+        .bind(SHOW_MATCH_RULE)
+        .bind(show_id)
+        .execute(&db.pool)
+        .await?;
+    Ok(())
+}
+
+/// Move show row `show_id` from TMDB series `old` to `m`. Every metadata
+/// column is overwritten (the old values describe the wrong series), the
+/// split chain is cleared for the split pass to re-decide, and the episodes
+/// are re-fetched from `m`; a transient failure leaves the rest untitled and
+/// due, so the regular backfill finishes them. When another row already holds
+/// `m` (the One Piece files split across the anime and the live action rows),
+/// this row is folded into that one instead ([`merge_show_into`]).
+/// Returns the episodes re-fetched and the row merged into, if any.
+async fn rebind_show(
+    db: &Db,
+    tmdb: &TmdbClient,
+    show_id: i64,
+    old: i64,
+    m: &TmdbMatch,
+) -> Result<(usize, Option<i64>), AppError> {
+    let holder: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM shows WHERE tmdb_id = ? AND id != ?")
+            .bind(m.tmdb_id)
+            .bind(show_id)
+            .fetch_optional(&db.pool)
+            .await?;
+    if let Some(target) = holder {
+        let moved = merge_show_into(db, show_id, target).await?;
+        let mut done = 0usize;
+        for (season, episode) in moved {
+            match lookup_episode(db, tmdb, target, m.tmdb_id, season, episode).await? {
+                TmdbFetch::Found(ep) => {
+                    upsert_episode_metadata(db, target, season, episode, &ep).await?;
+                }
+                TmdbFetch::DefinitiveMiss => {
+                    record_episode_lookup_failure(db, target, season, episode).await?;
+                }
+                TmdbFetch::Transient => break,
+            }
+            done += 1;
+        }
+        return Ok((done, Some(target)));
+    }
+
+    // A same-name row's key carries its series ("one piece tmdb111110").
+    let key: Option<String> = sqlx::query_scalar("SELECT norm_title FROM shows WHERE id = ?")
+        .bind(show_id)
+        .fetch_one(&db.pool)
+        .await?;
+    let key = key.and_then(|k| {
+        let base = k.strip_suffix(&format!(" tmdb{old}"))?;
+        Some(format!("{base} tmdb{}", m.tmdb_id))
+    });
+    let key_free = match &key {
+        Some(k) => sqlx::query_scalar::<_, i64>("SELECT id FROM shows WHERE norm_title = ?")
+            .bind(k)
+            .fetch_optional(&db.pool)
+            .await?
+            .is_none(),
+        None => false,
+    };
+    sqlx::query(
+        "UPDATE shows SET tmdb_id = ?, tvdb_id = ?, imdb_id = ?, title = ?, year = ?, \
+         overview = ?, poster_path = ?, content_rating = ?, tmdb_split_key = NULL, \
+         tmdb_split_chain = NULL, norm_title = CASE WHEN ? THEN ? ELSE norm_title END \
+         WHERE id = ?",
+    )
+    .bind(m.tmdb_id)
+    .bind(m.tvdb_id)
+    .bind(&m.imdb_id)
+    .bind(&m.title)
+    .bind(m.year)
+    .bind(&m.overview)
+    .bind(&m.poster_path)
+    .bind(&m.content_rating)
+    .bind(key_free)
+    .bind(&key)
+    .bind(show_id)
+    .execute(&db.pool)
+    .await?;
+    sqlx::query(
+        "UPDATE episodes SET title = NULL, air_date = NULL, tmdb_lookup_attempts = 0, \
+         tmdb_lookup_failed_at = NULL WHERE show_id = ?",
+    )
+    .bind(show_id)
+    .execute(&db.pool)
+    .await?;
+    let done = reenrich_show_episodes(db, tmdb, show_id, m.tmdb_id, None)
+        .await?
+        .unwrap_or(0);
+    Ok((done, None))
+}
+
+/// Overwrite one episode's title and air date and clear its negcache.
+async fn upsert_episode_metadata(
+    db: &Db,
+    show_id: i64,
+    season: i64,
+    episode: i64,
+    ep: &TmdbEpisode,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE episodes SET title = ?, air_date = ?, tmdb_lookup_attempts = 0, \
+         tmdb_lookup_failed_at = NULL WHERE show_id = ? AND season = ? AND episode = ?",
+    )
+    .bind(&ep.title)
+    .bind(&ep.air_date)
+    .bind(show_id)
+    .bind(season)
+    .bind(episode)
+    .execute(&db.pool)
+    .await?;
+    Ok(())
+}
+
+/// Fold show row `from` into `to` and delete it. An episode `to` lacks moves
+/// over untitled (returned, for re-fetching); one both have keeps `to`'s row,
+/// pointed at the higher-resolution file ([`upsert_episode`]), and its watch
+/// state, markers and playlist entries move to that row where `to`'s has
+/// none. Collection entries move too.
+async fn merge_show_into(db: &Db, from: i64, to: i64) -> Result<Vec<(i64, i64)>, AppError> {
+    let rows: Vec<(i64, i64, i64, i64)> =
+        sqlx::query_as("SELECT id, season, episode, file_id FROM episodes WHERE show_id = ?")
+            .bind(from)
+            .fetch_all(&db.pool)
+            .await?;
+    let mut moved = Vec::new();
+    for (ep_id, season, episode, file_id) in rows {
+        let keep: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM episodes WHERE show_id = ? AND season = ? AND episode = ?",
+        )
+        .bind(to)
+        .bind(season)
+        .bind(episode)
+        .fetch_optional(&db.pool)
+        .await?;
+        let Some(keep) = keep else {
+            sqlx::query(
+                "UPDATE episodes SET show_id = ?, title = NULL, air_date = NULL, \
+                 tmdb_lookup_attempts = 0, tmdb_lookup_failed_at = NULL WHERE id = ?",
+            )
+            .bind(to)
+            .bind(ep_id)
+            .execute(&db.pool)
+            .await?;
+            moved.push((season, episode));
+            continue;
+        };
+        upsert_episode(db, to, season, episode, file_id, None).await?;
+        for sql in [
+            "UPDATE OR IGNORE media_watch_state SET media_id = ? \
+             WHERE media_kind = 'episode' AND media_id = ?",
+            "UPDATE OR IGNORE media_markers SET media_id = ? \
+             WHERE media_kind = 'episode' AND media_id = ?",
+            "UPDATE OR IGNORE playlist_items SET media_id = ? \
+             WHERE media_kind = 'episode' AND media_id = ?",
+        ] {
+            sqlx::query(sql)
+                .bind(keep)
+                .bind(ep_id)
+                .execute(&db.pool)
+                .await?;
+        }
+        sqlx::query("DELETE FROM episodes WHERE id = ?")
+            .bind(ep_id)
+            .execute(&db.pool)
+            .await?;
+    }
+    sqlx::query(
+        "UPDATE OR IGNORE collection_items SET media_id = ? \
+         WHERE media_kind = 'show' AND media_id = ?",
+    )
+    .bind(to)
+    .bind(from)
+    .execute(&db.pool)
+    .await?;
+    sqlx::query("DELETE FROM collection_items WHERE media_kind = 'show' AND media_id = ?")
+        .bind(from)
+        .execute(&db.pool)
+        .await?;
+    sqlx::query("DELETE FROM shows WHERE id = ?")
+        .bind(from)
+        .execute(&db.pool)
+        .await?;
+    Ok(moved)
+}
+
 /// What one [`reconcile_split_shows`] pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SplitReconcileReport {
@@ -1204,7 +1592,13 @@ async fn index_file(
             season,
             episode,
         } => {
-            let m = tmdb.match_show(show, None).await;
+            // The show folder decides between same-name series; the row's
+            // current match stays unless the folder rules it out.
+            let stored = stored_show_match(db, show).await?.and_then(|(_, t, _)| t);
+            let siblings = new_show_siblings(db, path, stored).await?;
+            let m = tmdb
+                .match_show_at(show, Path::new(path), stored, &siblings)
+                .await;
             let show_id = upsert_show(db, show, &scanned_at, m.as_ref()).await?;
             // Best-effort per-episode enrichment: only when the show resolved to
             // a TMDB id AND the lookup is DUE. "Due" is the negative-cache-aware
@@ -1392,7 +1786,8 @@ async fn backfill_metadata(
             // storm that fed the 429/negcache poisoning. When the per-episode
             // lookup is not due either, do ZERO network work; when it is due,
             // reuse the STORED tmdb_id instead of re-searching.
-            if let Some((show_id, Some(tmdb_id), true)) = stored_show_match(db, show).await? {
+            let stored = stored_show_match(db, show).await?;
+            if let Some((show_id, Some(tmdb_id), true)) = stored {
                 if !episode_lookup_due(db, show_id, *season, *episode, Utc::now()).await? {
                     return Ok(false);
                 }
@@ -1404,7 +1799,11 @@ async fn backfill_metadata(
             // resolve the show / backfill its own metadata (the show upsert is
             // idempotent). Shows are far fewer than episode files, so this
             // residual per-file match only applies until the show is enriched.
-            let m = tmdb.match_show(show, None).await;
+            let stored = stored.and_then(|(_, t, _)| t);
+            let siblings = new_show_siblings(db, path, stored).await?;
+            let m = tmdb
+                .match_show_at(show, Path::new(path), stored, &siblings)
+                .await;
             let show_id = upsert_show(db, show, &scanned_at, m.as_ref()).await?;
             // Skip the per-episode round-trip unless the lookup is DUE. "Due"
             // folds in the old `title IS NOT NULL` guard AND the negative cache:
@@ -6498,5 +6897,878 @@ mod split_show_tests {
             .unwrap();
         assert_eq!(report, SplitReconcileReport::default());
         assert_eq!(split_state(&db, show).await, (None, None));
+    }
+}
+
+/// Wrong-series show matches ([`crate::show_match`], [`reconcile_show_matches`])
+/// over real TMDB data for the four shows the 2026-11-28 audit found on the
+/// wrong series (TMNT, One Piece, Avatar, Thomas), served from a local stub,
+/// with show folders laid out the way they are on the household library.
+#[cfg(test)]
+mod show_match_tests {
+    use super::*;
+    use crate::tmdb::stub::StubServer;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use tempfile::tempdir;
+
+    fn fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!("../tests/fixtures/tmdb-show-match.json"))
+            .expect("show-match fixture parses")
+    }
+
+    /// Percent-decode one query component (`+` is a space).
+    fn decode(s: &str) -> String {
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'+' => out.push(b' '),
+                b'%' if i + 2 < bytes.len() => {
+                    let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                    match u8::from_str_radix(hex, 16) {
+                        Ok(b) => {
+                            out.push(b);
+                            i += 2;
+                        }
+                        Err(_) => out.push(b'%'),
+                    }
+                }
+                b => out.push(b),
+            }
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// A stub request as `(path without /3, decoded params without api_key)`.
+    fn request(raw: &str) -> (String, BTreeMap<String, String>) {
+        let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
+        let path = path.strip_prefix("/3").unwrap_or(path).to_string();
+        let params = query
+            .split('&')
+            .filter(|kv| !kv.is_empty())
+            .filter_map(|kv| {
+                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+                (k != "api_key").then(|| (decode(k), decode(v)))
+            })
+            .collect();
+        (path, params)
+    }
+
+    /// Lowercase alphanumerics, "&" read as "and": how the stub finds the
+    /// fixture search a query belongs to.
+    fn loose(s: &str) -> String {
+        s.replace('&', " and ")
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+
+    /// A TMDB stub answering from the fixture: search, details, external ids
+    /// and find; 404 for anything else (episodes, content ratings).
+    fn tmdb_stub() -> StubServer {
+        let fx = fixture();
+        StubServer::start(move |raw| {
+            let (path, params) = request(raw);
+            let hit = if path == "/search/tv" {
+                let want = loose(params.get("query").map_or("", String::as_str));
+                fx["search"]
+                    .as_object()
+                    .and_then(|m| m.iter().find(|(k, _)| loose(k) == want))
+                    .map(|(_, v)| v.clone())
+            } else if let Some(rest) = path.strip_prefix("/tv/") {
+                let parts: Vec<&str> = rest.split('/').collect();
+                match parts.as_slice() {
+                    [id] => fx["details"].get(*id).cloned(),
+                    [id, "external_ids"] => {
+                        fx["details"].get(*id).map(|d| d["external_ids"].clone())
+                    }
+                    _ => None,
+                }
+            } else if let Some(tvdb) = path.strip_prefix("/find/") {
+                fx["find"].get(tvdb).cloned()
+            } else {
+                None
+            };
+            match hit {
+                Some(v) => (200, v.to_string()),
+                None => (404, "{}".to_string()),
+            }
+        })
+    }
+
+    /// Lay out a show folder: `Season N` folders holding one empty video file
+    /// per listed episode, named `"{file_title} - SxxEyy - Episode.mkv"`, and
+    /// an optional tvshow.nfo. Returns the folder.
+    fn show_dir(
+        root: &Path,
+        folder: &str,
+        file_title: &str,
+        episodes: &[(i64, i64)],
+        nfo: Option<&str>,
+    ) -> PathBuf {
+        let dir = root.join(folder);
+        for (season, episode) in episodes {
+            let season_dir = dir.join(format!("Season {season}"));
+            std::fs::create_dir_all(&season_dir).unwrap();
+            let name = format!("{file_title} - S{season:02}E{episode:02} - Episode.mkv");
+            std::fs::write(season_dir.join(name), b"").unwrap();
+        }
+        if let Some(text) = nfo {
+            std::fs::write(dir.join("tvshow.nfo"), text).unwrap();
+        }
+        dir
+    }
+
+    fn episode_file(dir: &Path, file_title: &str, season: i64, episode: i64) -> PathBuf {
+        dir.join(format!("Season {season}")).join(format!(
+            "{file_title} - S{season:02}E{episode:02} - Episode.mkv"
+        ))
+    }
+
+    /// A show row matched to `tmdb_id` under `display`'s key (a colliding
+    /// key gets the `" tmdbN"` suffix, as the scanner does).
+    async fn seed_show(db: &Db, display: &str, tmdb_id: i64, tvdb_id: Option<i64>) -> i64 {
+        let matched = TmdbMatch {
+            tmdb_id,
+            title: display.into(),
+            year: None,
+            overview: None,
+            poster_path: None,
+            imdb_id: None,
+            tvdb_id,
+            content_rating: Some("TV-Y7".into()),
+        };
+        upsert_show(db, display, "t", Some(&matched)).await.unwrap()
+    }
+
+    async fn seed_episode_at(
+        db: &Db,
+        show_id: i64,
+        season: i64,
+        episode: i64,
+        path: &Path,
+        height: i64,
+    ) -> i64 {
+        let path = path.to_str().unwrap();
+        sqlx::query(
+            "INSERT INTO media_files \
+             (path, size_bytes, mtime, container, duration_secs, video_codec, \
+              video_height, video_profile, hdr_format, audio_tracks_json, \
+              subtitle_tracks_json, scanned_at) \
+             VALUES (?, 1, 't', 'mkv', 1, 'h264', ?, NULL, NULL, '[]', '[]', 't')",
+        )
+        .bind(path)
+        .bind(height)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let file_id: i64 = sqlx::query_scalar("SELECT id FROM media_files WHERE path = ?")
+            .bind(path)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        let ep = TmdbEpisode {
+            title: Some("from the wrong series".into()),
+            air_date: Some("2024-02-22".into()),
+        };
+        upsert_episode(db, show_id, season, episode, file_id, Some(&ep))
+            .await
+            .unwrap();
+        file_id
+    }
+
+    async fn show_row(db: &Db, id: i64) -> Option<(Option<i64>, Option<i64>, String, Option<i64>)> {
+        sqlx::query_as("SELECT tmdb_id, tvdb_id, title, tmdb_match_rule FROM shows WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&db.pool)
+            .await
+            .unwrap()
+    }
+
+    /// The 1987 TMNT folder (seasons 1-10) on the household library, as the
+    /// episode counts of TMDB 160 have them.
+    const TMNT_1987: &[(i64, i64)] = &[
+        (1, 5),
+        (2, 13),
+        (3, 47),
+        (4, 39),
+        (5, 22),
+        (6, 16),
+        (7, 27),
+        (8, 8),
+        (9, 8),
+        (10, 8),
+    ];
+
+    fn one_piece_anime() -> Vec<(i64, i64)> {
+        let mut eps: Vec<(i64, i64)> = (1..=23).map(|s| (s, 1)).collect();
+        eps.push((19, 29));
+        eps
+    }
+
+    fn client(stub: &StubServer) -> TmdbClient {
+        TmdbClient::with_base(Some("k".into()), stub.base.clone())
+    }
+
+    // TMNT: the search ties 51817 (2012, most popular), 160 (1987), 2284
+    // (2003), Rise (2018) and Tales (2024) at a full title score. Only 160 has
+    // a season 10; without the folder the tie went to the 2012 reboot.
+    #[tokio::test]
+    async fn tmnt_1987_folder_matches_160_not_the_more_popular_2012_reboot() {
+        let root = tempdir().unwrap();
+        let dir = show_dir(
+            root.path(),
+            "Teenage Mutant Ninja Turtles",
+            "Teenage Mutant Ninja Turtles",
+            TMNT_1987,
+            None,
+        );
+        let stub = tmdb_stub();
+        let tmdb = client(&stub);
+
+        let blind = tmdb
+            .match_show("Teenage Mutant Ninja Turtles", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            blind.tmdb_id, 51817,
+            "the evidence-free tie goes to TMDB's order"
+        );
+
+        let file = episode_file(&dir, "Teenage Mutant Ninja Turtles", 1, 5);
+        let m = tmdb
+            .match_show_at("Teenage Mutant Ninja Turtles", &file, None, &[])
+            .await
+            .unwrap();
+        assert_eq!((m.tmdb_id, m.tvdb_id), (160, Some(74582)));
+        assert_eq!(m.year, Some(1987));
+
+        // Every later file of the show in the same scan is free.
+        let before = stub.total_hits();
+        let again = tmdb
+            .match_show_at(
+                "Teenage Mutant Ninja Turtles",
+                &episode_file(&dir, "Teenage Mutant Ninja Turtles", 10, 8),
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(again.tmdb_id, 160);
+        assert_eq!(stub.total_hits(), before);
+    }
+
+    // One Piece: the anime row (37854) and a live-action row (111110) both
+    // hold files from the anime folder (seasons 1-23); the live action has 3
+    // seasons. The pass folds the live-action row into the anime one.
+    #[tokio::test]
+    async fn one_piece_rows_split_across_anime_and_live_action_fold_into_the_anime() {
+        let root = tempdir().unwrap();
+        let dir = show_dir(
+            root.path(),
+            "One Piece",
+            "One Piece",
+            &one_piece_anime(),
+            None,
+        );
+        let db = Db::connect_memory().await.unwrap();
+        let anime = seed_show(&db, "One Piece", 37854, Some(81797)).await;
+        let live = seed_show(&db, "One Piece", 111110, Some(392276)).await;
+        assert_ne!(anime, live);
+        let a1 = seed_episode_at(
+            &db,
+            anime,
+            1,
+            1,
+            &episode_file(&dir, "One Piece", 1, 1),
+            1080,
+        )
+        .await;
+        seed_episode_at(
+            &db,
+            live,
+            19,
+            29,
+            &episode_file(&dir, "One Piece", 19, 29),
+            1080,
+        )
+        .await;
+        // A lower-resolution second copy of S01E01 on the live-action row,
+        // with watch progress the anime row's episode does not have.
+        let extra = dir.join("Season 1").join("One Piece - S01E01 - 720p.mkv");
+        std::fs::write(&extra, b"").unwrap();
+        seed_episode_at(&db, live, 1, 1, &extra, 720).await;
+        let live_s1: i64 =
+            sqlx::query_scalar("SELECT id FROM episodes WHERE show_id = ? AND season = 1")
+                .bind(live)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        sqlx::query(
+            "INSERT INTO media_watch_state (sub, media_kind, media_id, position_secs, duration_secs, watched_at, completed) \
+             VALUES ('u', 'episode', ?, 600, 1400, 't', 0)",
+        )
+        .bind(live_s1)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let stub = tmdb_stub();
+        let tmdb = client(&stub);
+        let report = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        assert_eq!(
+            (
+                report.checked,
+                report.rematched,
+                report.merged,
+                report.transient
+            ),
+            (2, 1, 1, 0)
+        );
+        assert_eq!(
+            show_row(&db, live).await,
+            None,
+            "the live-action row is gone"
+        );
+        let (tmdb_id, _, _, rule) = show_row(&db, anime).await.unwrap();
+        assert_eq!((tmdb_id, rule), (Some(37854), Some(SHOW_MATCH_RULE)));
+        let eps: Vec<(i64, i64, i64, Option<String>)> = sqlx::query_as(
+            "SELECT season, episode, file_id, title FROM episodes WHERE show_id = ? ORDER BY season",
+        )
+        .bind(anime)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(eps.len(), 2);
+        assert_eq!((eps[0].0, eps[0].2), (1, a1), "the 1080p copy keeps S01E01");
+        // S19E29 moved over untitled (the stub has no episode data: 404,
+        // negcached) instead of keeping the live action's title.
+        assert_eq!((eps[1].0, eps[1].1, eps[1].3.clone()), (19, 29, None));
+        let anime_s1: i64 =
+            sqlx::query_scalar("SELECT id FROM episodes WHERE show_id = ? AND season = 1")
+                .bind(anime)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let progress: Vec<i64> = sqlx::query_scalar("SELECT media_id FROM media_watch_state")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            progress,
+            vec![anime_s1],
+            "watch progress follows the episode"
+        );
+
+        // Steady state: nothing left to check, zero TMDB requests.
+        let before = stub.total_hits();
+        tmdb.begin_scan();
+        assert_eq!(
+            reconcile_show_matches(&db, &tmdb).await.unwrap(),
+            MatchReconcileReport::default()
+        );
+        assert_eq!(stub.total_hits(), before);
+    }
+
+    // Avatar (matched 82452, the 2024 live action: seasons of 8 and 7) and
+    // Thomas (matched 242531, a 2022 entry with one 4-episode season) move to
+    // the series their folders hold: 246 and 2304.
+    #[tokio::test]
+    async fn avatar_and_thomas_rows_rebind_to_the_series_on_disk() {
+        let root = tempdir().unwrap();
+        let avatar_dir = show_dir(
+            root.path(),
+            "Avatar - The Last Airbender",
+            "Avatar.The.Last.Airbender",
+            &[(1, 1), (1, 20), (2, 20), (3, 21)],
+            Some("<tvshow><tmdbid>246</tmdbid><tvdbid>74852</tvdbid></tvshow>"),
+        );
+        let thomas_eps: Vec<(i64, i64)> = (1..=17).map(|s| (s, 20)).collect();
+        let thomas_dir = show_dir(
+            root.path(),
+            "Thomas the Tank Engine & Friends",
+            "Thomas the Tank Engine & Friends",
+            &thomas_eps,
+            // Jellyfin's own (wrong) match; no TVDB id, and its TMDB id is
+            // never read.
+            Some("<tvshow><tmdbid>242531</tmdbid></tvshow>"),
+        );
+        let db = Db::connect_memory().await.unwrap();
+        let avatar = seed_show(&db, "Avatar The Last Airbender", 82452, Some(385925)).await;
+        let thomas = seed_show(&db, "Thomas the Tank Engine & Friends", 242531, None).await;
+        for (s, e) in [(1, 1), (1, 20), (3, 21)] {
+            seed_episode_at(
+                &db,
+                avatar,
+                s,
+                e,
+                &episode_file(&avatar_dir, "Avatar.The.Last.Airbender", s, e),
+                1080,
+            )
+            .await;
+        }
+        seed_episode_at(
+            &db,
+            thomas,
+            1,
+            20,
+            &episode_file(&thomas_dir, "Thomas the Tank Engine & Friends", 1, 20),
+            1080,
+        )
+        .await;
+        sqlx::query("UPDATE shows SET tmdb_split_key = '82452:3' WHERE id = ?")
+            .bind(avatar)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+
+        let stub = tmdb_stub();
+        let tmdb = client(&stub);
+        let report = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        assert_eq!((report.checked, report.rematched, report.merged), (2, 2, 0));
+
+        let (tmdb_id, tvdb_id, title, rule) = show_row(&db, avatar).await.unwrap();
+        assert_eq!((tmdb_id, tvdb_id), (Some(246), Some(74852)));
+        assert_eq!(title, "Avatar: The Last Airbender");
+        assert_eq!(rule, Some(SHOW_MATCH_RULE));
+        let (tmdb_id, tvdb_id, title, _) = show_row(&db, thomas).await.unwrap();
+        assert_eq!((tmdb_id, tvdb_id), (Some(2304), Some(78949)));
+        assert_eq!(title, "Thomas & Friends");
+
+        // The wrong series' episode data is gone (the stub serves no episodes:
+        // each lookup is a definitive miss and negcached), the split chain is
+        // left for the split pass to re-decide on the new match.
+        let left: Vec<(Option<String>, i64)> =
+            sqlx::query_as("SELECT title, tmdb_lookup_attempts FROM episodes WHERE show_id = ?")
+                .bind(avatar)
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(left, vec![(None, 1); 3]);
+        let (key, chain) = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "SELECT tmdb_split_key, tmdb_split_chain FROM shows WHERE id = ?",
+        )
+        .bind(avatar)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!((key, chain), (None, None));
+        assert!(stub.hit_count_containing("/tv/246/season/1/episode/20") == 1);
+    }
+
+    // Control: shows already on the right series stay, including the live
+    // action One Piece in its own "(2023)" folder and both tie-breaks the
+    // folder cannot decide.
+    #[tokio::test]
+    async fn correct_matches_do_not_change() {
+        let root = tempdir().unwrap();
+        let tmnt_dir = show_dir(
+            root.path(),
+            "Teenage Mutant Ninja Turtles",
+            "Teenage Mutant Ninja Turtles",
+            TMNT_1987,
+            None,
+        );
+        let anime_dir = show_dir(
+            root.path(),
+            "One Piece",
+            "One Piece",
+            &one_piece_anime(),
+            None,
+        );
+        let live_dir = show_dir(
+            root.path(),
+            "ONE PIECE (2023)",
+            "ONE.PIECE.2023",
+            &[(1, 8), (2, 8)],
+            Some("<tvshow><tvdbid>392276</tvdbid></tvshow>"),
+        );
+        let avatar_dir = show_dir(
+            root.path(),
+            "Avatar - The Last Airbender",
+            "Avatar.The.Last.Airbender",
+            &[(1, 20), (3, 21)],
+            None,
+        );
+        let db = Db::connect_memory().await.unwrap();
+        let rows = [
+            (
+                seed_show(&db, "Teenage Mutant Ninja Turtles", 160, Some(74582)).await,
+                160,
+                episode_file(&tmnt_dir, "Teenage Mutant Ninja Turtles", 1, 5),
+            ),
+            (
+                seed_show(&db, "One Piece", 37854, Some(81797)).await,
+                37854,
+                episode_file(&anime_dir, "One Piece", 1, 1),
+            ),
+            (
+                seed_show(&db, "ONE PIECE 2023", 111110, Some(392276)).await,
+                111110,
+                episode_file(&live_dir, "ONE.PIECE.2023", 1, 8),
+            ),
+            (
+                seed_show(&db, "Avatar The Last Airbender", 246, Some(74852)).await,
+                246,
+                episode_file(&avatar_dir, "Avatar.The.Last.Airbender", 1, 20),
+            ),
+        ];
+        for (show, _, file) in &rows {
+            let name = file.file_name().unwrap().to_str().unwrap();
+            let ParsedName::Episode {
+                season, episode, ..
+            } = filename::parse_filename(name)
+            else {
+                panic!("{name} parses as an episode");
+            };
+            seed_episode_at(&db, *show, season, episode, file, 1080).await;
+        }
+        let stub = tmdb_stub();
+        let tmdb = client(&stub);
+        let report = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        assert_eq!(
+            (report.checked, report.rematched, report.transient),
+            (4, 0, 0)
+        );
+        for (show, tmdb_id, _) in &rows {
+            let (got, _, _, rule) = show_row(&db, *show).await.unwrap();
+            assert_eq!((got, rule), (Some(*tmdb_id), Some(SHOW_MATCH_RULE)));
+        }
+        // Checking never re-fetches episodes or enriches.
+        assert_eq!(stub.hit_count_containing("/season/"), 0);
+        assert_eq!(stub.hit_count_containing("/external_ids"), 0);
+
+        // A new file in the live-action folder matches the live action.
+        tmdb.begin_scan();
+        let m = tmdb
+            .match_show_at(
+                "ONE PIECE 2023",
+                &episode_file(&live_dir, "ONE.PIECE.2023", 2, 8),
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(m.tmdb_id, 111110);
+    }
+
+    // A tie the folder cannot decide (one season of 8 local episodes: both
+    // Avatars have it) keeps the stored match whichever way TMDB's popularity
+    // order swings; with nothing stored, TMDB's order decides as before.
+    #[tokio::test]
+    async fn an_undecidable_tie_keeps_the_stored_match() {
+        let root = tempdir().unwrap();
+        let eps: Vec<(i64, i64)> = (1..=8).map(|e| (1, e)).collect();
+        let dir = show_dir(
+            root.path(),
+            "Avatar The Last Airbender",
+            "Avatar The Last Airbender",
+            &eps,
+            None,
+        );
+        let file = episode_file(&dir, "Avatar The Last Airbender", 1, 1);
+        let stub = tmdb_stub();
+        let tmdb = client(&stub);
+        let stored = tmdb
+            .match_show_at("Avatar The Last Airbender", &file, Some(82452), &[])
+            .await;
+        assert_eq!(stored.map(|m| m.tmdb_id), Some(82452));
+        let fresh = tmdb
+            .match_show_at("Avatar The Last Airbender", &file, None, &[])
+            .await;
+        assert_eq!(fresh.map(|m| m.tmdb_id), Some(246));
+    }
+
+    /// Episodes 1..=n of each listed season.
+    fn seasons_of(counts: &[i64]) -> Vec<(i64, i64)> {
+        counts
+            .iter()
+            .zip(1..)
+            .flat_map(|(n, s)| (1..=*n).map(move |e| (s, e)))
+            .collect()
+    }
+
+    // Controls from the library replay, each a shape a cruder rule got wrong:
+    // "Friends" ties "Among Friends" (23 seasons) by word subset; Bake Off's
+    // tvshow.nfo carries An Extra Slice's TVDB id (Jellyfin's mismatch) and
+    // no entry covers its 17 series; Dragon Ball Super is one 131-episode
+    // TMDB season against TVDB seasons 1-5, while "Super Dragon Ball Heroes"
+    // has 6. All keep their match; the Beerus row holding Dragon Ball Super
+    // season 5 files folds into the Dragon Ball Super row.
+    #[tokio::test]
+    async fn spin_offs_wrong_nfo_and_one_season_anime_keep_their_match() {
+        let root = tempdir().unwrap();
+        let friends = show_dir(
+            root.path(),
+            "Friends",
+            "Friends",
+            &seasons_of(&[23, 24, 25, 24, 24, 25, 24, 24, 23, 17]),
+            Some("<tvshow><tvdbid>79168</tvdbid></tvshow>"),
+        );
+        let bake = show_dir(
+            root.path(),
+            "The Great British Bake Off",
+            "The Great British Bake Off",
+            &seasons_of(&[
+                6, 8, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+            ]),
+            Some("<tvshow><tvdbid>284546</tvdbid></tvshow>"),
+        );
+        let dbs = show_dir(
+            root.path(),
+            "Dragon Ball Super",
+            "Dragon Ball Super",
+            &seasons_of(&[14, 13, 19, 30, 55]),
+            None,
+        );
+        let db = Db::connect_memory().await.unwrap();
+        let friends_row = seed_show(&db, "Friends", 1668, Some(79168)).await;
+        let bake_row = seed_show(&db, "The Great British Bake Off", 87012, None).await;
+        let dbs_row = seed_show(&db, "Dragon Ball Super", 62715, Some(295068)).await;
+        let beerus_row = seed_show(&db, "Dragon Ball Super Beerus", 312359, Some(473154)).await;
+        seed_episode_at(
+            &db,
+            friends_row,
+            1,
+            1,
+            &episode_file(&friends, "Friends", 1, 1),
+            1080,
+        )
+        .await;
+        seed_episode_at(
+            &db,
+            bake_row,
+            1,
+            1,
+            &episode_file(&bake, "The Great British Bake Off", 1, 1),
+            1080,
+        )
+        .await;
+        seed_episode_at(
+            &db,
+            dbs_row,
+            1,
+            1,
+            &episode_file(&dbs, "Dragon Ball Super", 1, 1),
+            1080,
+        )
+        .await;
+        seed_episode_at(
+            &db,
+            beerus_row,
+            5,
+            1,
+            &episode_file(&dbs, "Dragon Ball Super", 5, 1),
+            1080,
+        )
+        .await;
+
+        let stub = tmdb_stub();
+        let tmdb = client(&stub);
+        let report = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        assert_eq!(
+            (report.rematched, report.merged, report.transient),
+            (1, 1, 0)
+        );
+        assert_eq!(show_row(&db, friends_row).await.unwrap().0, Some(1668));
+        assert_eq!(show_row(&db, bake_row).await.unwrap().0, Some(87012));
+        assert_eq!(show_row(&db, dbs_row).await.unwrap().0, Some(62715));
+        assert_eq!(show_row(&db, beerus_row).await, None);
+        let s5: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM episodes WHERE show_id = ? AND season = 5")
+                .bind(dbs_row)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(s5, 1);
+    }
+
+    // A folder is one show: 19 "Digimon Adventure S01Exx" BDRips sit in the
+    // 1999 "Digimon - Digital Monsters" folder (Sonarr imported them as its
+    // season 1). Their own search never ties the 1999 entry (31654); the row
+    // holding the rest of the folder brings it in, and the 2020 reboot
+    // (98034, 67 episodes) cannot hold the folder's 104.
+    #[tokio::test]
+    async fn files_of_one_folder_matched_to_a_reboot_join_the_folder_series() {
+        let root = tempdir().unwrap();
+        let dir = show_dir(
+            root.path(),
+            "Digimon - Digital Monsters",
+            "Digimon - Digital Monsters",
+            &seasons_of(&[54, 50]),
+            None,
+        );
+        let bdrip = dir
+            .join("Season 1")
+            .join("Digimon Adventure S01E01 (BDRip 1080p Dual Audio) Eng Dub.mkv");
+        std::fs::write(&bdrip, b"").unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let dub = seed_show(&db, "Digimon Digital Monsters", 31654, None).await;
+        let reboot = seed_show(&db, "Digimon Adventure", 98034, Some(376003)).await;
+        seed_episode_at(
+            &db,
+            dub,
+            1,
+            3,
+            &episode_file(&dir, "Digimon - Digital Monsters", 1, 3),
+            720,
+        )
+        .await;
+        seed_episode_at(&db, reboot, 1, 1, &bdrip, 1080).await;
+
+        // A new BDRip file in the folder, before the pass runs: no row is
+        // stored under its name, so the folder's series decides.
+        let stub = tmdb_stub();
+        let tmdb = client(&stub);
+        let siblings = folder_show_ids(&db, &dir, Some(reboot)).await.unwrap();
+        assert_eq!(siblings, vec![31654]);
+        let m = tmdb
+            .match_show_at("Digimon Adventure", &bdrip, None, &siblings)
+            .await
+            .unwrap();
+        assert_eq!(m.tmdb_id, 31654);
+
+        let report = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        assert_eq!((report.rematched, report.merged), (1, 1));
+        assert_eq!(show_row(&db, reboot).await, None);
+        let eps: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM episodes WHERE show_id = ?")
+            .bind(dub)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(eps, 2);
+    }
+
+    /// Replay [`reconcile_show_matches`] over a copy of a real library. Not
+    /// run by default: `SHOW_MATCH_REPLAY_DIR` names a directory holding
+    /// `prod.sqlite` (a media.db copy), `tree/tv_shows/` (the show folders,
+    /// files may be empty) and `tmdb.json` (canonical request key to TMDB body,
+    /// `null` for a 404). Requests the file lacks answer 500 (transient) and
+    /// are listed in `misses.txt`; the outcome goes to `result.json`.
+    #[tokio::test]
+    #[ignore = "needs SHOW_MATCH_REPLAY_DIR"]
+    async fn replay_real_library() {
+        let dir = std::env::var("SHOW_MATCH_REPLAY_DIR").expect("SHOW_MATCH_REPLAY_DIR");
+        let dir = PathBuf::from(dir);
+        let db = Db::connect_memory().await.unwrap();
+        sqlx::query("ATTACH DATABASE ? AS prod")
+            .bind(dir.join("prod.sqlite").to_str().unwrap())
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        for table in ["media_files", "shows", "episodes", "collection_items"] {
+            let cols = |schema: &'static str| {
+                sqlx::query_scalar::<_, String>("SELECT name FROM pragma_table_info(?, ?)")
+                    .bind(table)
+                    .bind(schema)
+                    .fetch_all(&db.pool)
+            };
+            let main = cols("main").await.unwrap();
+            let prod: BTreeSet<String> = cols("prod").await.unwrap().into_iter().collect();
+            let common: Vec<String> = main.into_iter().filter(|c| prod.contains(c)).collect();
+            let common = common.join(", ");
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO main.{table} ({common}) SELECT {common} FROM prod.{table}"
+            )))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        let tree = format!("{}/", dir.join("tree").join("tv_shows").display());
+        sqlx::query(
+            "UPDATE media_files SET path = ? || substr(path, length('/media/tv_shows/') + 1) \
+             WHERE path LIKE '/media/tv_shows/%'",
+        )
+        .bind(&tree)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let before: Vec<(i64, Option<i64>, String)> =
+            sqlx::query_as("SELECT id, tmdb_id, title FROM shows ORDER BY id")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        let files_before: Vec<(i64, i64)> = sqlx::query_as("SELECT show_id, file_id FROM episodes")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+
+        let responses: BTreeMap<String, serde_json::Value> = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("tmdb.json")).unwrap_or("{}".into()),
+        )
+        .unwrap();
+        let misses: Arc<Mutex<BTreeSet<String>>> = Arc::default();
+        let seen = Arc::clone(&misses);
+        let stub = StubServer::start(move |raw| {
+            let (path, params) = request(raw);
+            let mut key = path.clone();
+            for (k, v) in &params {
+                key.push_str(&format!("&{k}={v}"));
+            }
+            match responses.get(&key) {
+                Some(serde_json::Value::Null) => (404, "{}".into()),
+                Some(body) => (200, body.to_string()),
+                None if path.contains("/season/") || path.ends_with("/content_ratings") => {
+                    (404, "{}".into())
+                }
+                None => {
+                    seen.lock().unwrap().insert(key);
+                    (500, "{}".into())
+                }
+            }
+        });
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        let report = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        let after: BTreeMap<i64, Option<i64>> =
+            sqlx::query_as::<_, (i64, Option<i64>)>("SELECT id, tmdb_id FROM shows")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+        let changes: Vec<serde_json::Value> = before
+            .iter()
+            .filter(|(id, tmdb_id, _)| after.get(id) != Some(tmdb_id))
+            .map(|(id, tmdb_id, title)| {
+                serde_json::json!({
+                    "show_id": id, "title": title, "before": tmdb_id,
+                    "after": after.get(id).copied().flatten(), "deleted": !after.contains_key(id),
+                })
+            })
+            .collect();
+        // Where a merged row's files went.
+        let mut merged_into: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+        for (show, file_id) in &files_before {
+            if after.contains_key(show) {
+                continue;
+            }
+            let owner: Option<i64> =
+                sqlx::query_scalar("SELECT show_id FROM episodes WHERE file_id = ?")
+                    .bind(file_id)
+                    .fetch_optional(&db.pool)
+                    .await
+                    .unwrap();
+            merged_into.entry(*show).or_default().extend(owner);
+        }
+        let misses: Vec<String> = misses.lock().unwrap().iter().cloned().collect();
+        std::fs::write(dir.join("misses.txt"), misses.join("\n")).unwrap();
+        std::fs::write(
+            dir.join("result.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "checked": report.checked, "rematched": report.rematched,
+                "merged": report.merged, "transient": report.transient,
+                "changes": changes, "merged_into": merged_into, "after": after,
+                "requests": stub.total_hits(),
+                "episode_requests": stub.hit_count_containing("/season/"),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     }
 }

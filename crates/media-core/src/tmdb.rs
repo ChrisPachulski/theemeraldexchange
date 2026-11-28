@@ -12,9 +12,14 @@
 //! a classic v3 key rides the `api_key` query param, and all logged reqwest
 //! errors are URL-stripped so the key never leaks into logs either way.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
+
+use crate::show_match::{self, Candidate, ShowEvidence};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TmdbMatch {
@@ -59,7 +64,27 @@ pub struct TmdbClient {
     /// internally, cheap to clone). Building a fresh client per call defeated
     /// connection reuse and re-initialized TLS state on every TMDB hit.
     client: reqwest::Client,
+    /// Per-scan memo of show picks (see [`ScanCache`]); shared by clones,
+    /// cleared by [`TmdbClient::begin_scan`].
+    scan_cache: Arc<Mutex<ScanCache>>,
 }
+
+/// What one library scan has already asked TMDB and read from show folders,
+/// so a show is decided once per scan however many of its files are new:
+/// the GET responses a show pick issues (search, details, find; transient
+/// failures are not kept), each show folder's [`ShowEvidence`], and each
+/// finished pick. Cleared at the start of every scan so TMDB changes and new
+/// files are seen by the next one.
+#[derive(Default)]
+struct ScanCache {
+    json: HashMap<String, TmdbFetch<serde_json::Value>>,
+    evidence: HashMap<PathBuf, ShowEvidence>,
+    shows: HashMap<String, Option<TmdbMatch>>,
+}
+
+/// At most this many title-tied search results are weighed for one show
+/// (each costs a details request); TMDB's order decides which.
+const MAX_SHOW_POOL: usize = 8;
 
 const API_BASE: &str = "https://api.themoviedb.org/3";
 
@@ -122,7 +147,7 @@ const TITLE_STOPWORDS: &[&str] = &["the", "a", "an", "of", "and", "or", "to", "i
 
 /// Normalize a title into lowercased alphanumeric tokens with stopwords removed.
 /// Used only for match-confidence scoring, never for what gets stored.
-fn title_tokens(s: &str) -> Vec<String> {
+pub(crate) fn title_tokens(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
@@ -322,7 +347,27 @@ fn parse_search_response_scored(
     year: Option<i64>,
     country_hint: Option<&str>,
 ) -> Option<TmdbMatch> {
-    let results = doc.get("results")?.as_array()?;
+    search_pool(doc, is_movie, query_title, year, country_hint)
+        .into_iter()
+        .next()
+}
+
+/// Every candidate of a search response tied at the best title score, in
+/// TMDB's order, after the wrong-era guard; narrowed to the ones whose
+/// `origin_country` carries `country_hint` when any of them do. Its first
+/// entry is [`parse_search_response_scored`]'s pick; a TV show pick weighs
+/// the rest against the show folder ([`crate::show_match`]). Empty when no
+/// candidate shares a non-stopword token with the query.
+fn search_pool(
+    doc: &serde_json::Value,
+    is_movie: bool,
+    query_title: &str,
+    year: Option<i64>,
+    country_hint: Option<&str>,
+) -> Vec<TmdbMatch> {
+    let Some(results) = doc.get("results").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
     let query = title_tokens(query_title);
 
     // No usable query tokens: nothing to score against, so defer to TMDB's
@@ -332,10 +377,13 @@ fn parse_search_response_scored(
         return results
             .iter()
             .filter_map(|r| parse_one(r, is_movie))
-            .find(|c| year_compatible(year, c.year));
+            .find(|c| year_compatible(year, c.year))
+            .into_iter()
+            .collect();
     }
 
-    let mut best: Option<(f64, bool, TmdbMatch)> = None;
+    let mut best = 0.0_f64;
+    let mut tied: Vec<(bool, TmdbMatch)> = Vec::new();
     for result in results {
         let Some(candidate) = parse_one(result, is_movie) else {
             continue;
@@ -347,30 +395,24 @@ fn parse_search_response_scored(
         if score <= 0.0 {
             continue;
         }
+        // A strictly higher title score restarts the tie; a lower one is out.
+        // Only `<`/`>` comparisons, so an exact float equality never decides.
+        if score > best {
+            best = score;
+            tied.clear();
+        } else if score < best {
+            continue;
+        }
         let country_match = country_hint
             .map(|h| origin_country_matches(result, h))
             .unwrap_or(false);
-        // Strictly-higher title score always wins; on an exact score tie a
-        // country-hint match beats a non-match (else keep the incumbent, i.e.
-        // the earliest/most-popular result). Only `<`/`>` comparisons so an
-        // exact-equality float compare never enters the decision.
-        let is_better = match best.as_ref() {
-            None => true,
-            Some((b_score, b_country, _)) => {
-                if score > *b_score {
-                    true
-                } else if score < *b_score {
-                    false
-                } else {
-                    country_match && !*b_country
-                }
-            }
-        };
-        if is_better {
-            best = Some((score, country_match, candidate));
-        }
+        tied.push((country_match, candidate));
     }
-    best.map(|(_, _, m)| m)
+    // On a tie a country-hint match beats a non-match ("The Office" UK vs US).
+    if tied.iter().any(|(country, _)| *country) {
+        tied.retain(|(country, _)| *country);
+    }
+    tied.into_iter().map(|(_, m)| m).collect()
 }
 
 /// Pure parser over an `/external_ids` response: pulls a non-empty `imdb_id`
@@ -473,6 +515,7 @@ impl TmdbClient {
             api_key,
             base: API_BASE.to_string(),
             client,
+            scan_cache: Arc::default(),
         }
     }
 
@@ -864,6 +907,273 @@ impl TmdbClient {
         .await
     }
 
+    /// Forget everything the previous scan cached ([`ScanCache`]). The scanner
+    /// calls it at the start of every library pass.
+    pub fn begin_scan(&self) {
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            *cache = ScanCache::default();
+        }
+    }
+
+    /// [`Self::get_json`] through the per-scan cache. A transient failure is
+    /// not cached, so a later file of the same show retries it.
+    async fn get_json_cached(
+        &self,
+        path: &str,
+        query: &[(&'static str, String)],
+    ) -> TmdbFetch<serde_json::Value> {
+        let mut key = path.to_string();
+        for (k, v) in query {
+            key.push_str(&format!("&{k}={v}"));
+        }
+        let hit = self
+            .scan_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.json.get(&key).cloned());
+        if let Some(hit) = hit {
+            return hit;
+        }
+        let got = self.get_json(path, query).await;
+        if !matches!(got, TmdbFetch::Transient)
+            && let Ok(mut cache) = self.scan_cache.lock()
+        {
+            cache.json.insert(key, got.clone());
+        }
+        got
+    }
+
+    /// The title-tied TV candidates for a query ([`search_pool`]), retrying
+    /// without `first_air_date_year` when the strict filter returns nothing
+    /// (the ±1 wrong-era guard still applies), like [`Self::match_with_outcome`].
+    async fn search_tv_pool(
+        &self,
+        query: &str,
+        year: Option<i64>,
+        country: Option<&str>,
+    ) -> TmdbFetch<Vec<TmdbMatch>> {
+        let mut params = vec![("query", query.to_string())];
+        if let Some(y) = year {
+            params.push(("first_air_date_year", y.to_string()));
+        }
+        loop {
+            let doc = match self.get_json_cached("/search/tv", &params).await {
+                TmdbFetch::Found(doc) => doc,
+                TmdbFetch::DefinitiveMiss => serde_json::Value::Null,
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            };
+            let pool = search_pool(&doc, false, query, year, country);
+            if !pool.is_empty() || params.len() == 1 {
+                return TmdbFetch::Found(pool);
+            }
+            params.truncate(1);
+        }
+    }
+
+    /// Pick the TMDB series a show folder holds. The title-tied search
+    /// candidates ([`search_pool`], at most [`MAX_SHOW_POOL`]) plus, when the
+    /// folder carries a TVDB id, the entry TMDB files under it (if its name
+    /// shares a word with the query and its era fits) are weighed against
+    /// `ev` by [`show_match::rank`]. Details (one request per candidate,
+    /// cached per scan) are fetched only when there is a choice the folder
+    /// can inform, or an entry the search did not return needs its title.
+    ///
+    /// `stored` is the show's current match. It wins whenever the evidence
+    /// cannot rule it out, so a TMDB popularity swing never moves a show.
+    /// `extra` are entries to weigh even when the search does not tie them:
+    /// the stored match in the re-match pass (which asks "does the folder rule
+    /// it out?") and the series other rows already hold for files in the same
+    /// folder (a folder is one show: 19 "Digimon Adventure S01Exx" files in the
+    /// 1999 "Digimon - Digital Monsters" folder are not the 2020 reboot).
+    ///
+    /// Unenriched: no imdb/tvdb ids or rating yet ([`Self::enrich`]).
+    pub(crate) async fn pick_show(
+        &self,
+        title: &str,
+        ev: &ShowEvidence,
+        stored: Option<i64>,
+        extra: &[i64],
+    ) -> TmdbFetch<TmdbMatch> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        let (query, year, country) = show_search_terms(title, None);
+        let mut pool = match self.search_tv_pool(&query, year, country.as_deref()).await {
+            TmdbFetch::Found(pool) => pool,
+            TmdbFetch::DefinitiveMiss => Vec::new(),
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        pool.truncate(MAX_SHOW_POOL);
+        let mut ids: Vec<i64> = pool.iter().map(|m| m.tmdb_id).collect();
+        let searched = ids.len();
+        for id in extra {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        if let Some(tvdb) = ev.local_tvdb() {
+            match self.find_tv_by_tvdb(tvdb).await {
+                TmdbFetch::Found(Some((id, name))) => {
+                    let overlap = title_match_score(&title_tokens(&query), &title_tokens(&name));
+                    if overlap > 0.0 && !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                TmdbFetch::Found(None) | TmdbFetch::DefinitiveMiss => {}
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            }
+        }
+        let prefer = |survivors: &[i64]| match stored {
+            Some(s) if survivors.contains(&s) => s,
+            _ => survivors[0],
+        };
+        if ids.is_empty() {
+            return TmdbFetch::DefinitiveMiss;
+        }
+        // Only search results, and nothing to weigh them with: TMDB's order
+        // (or the stored match among them), no details requests.
+        if ids.len() == searched && (ids.len() == 1 || ev.is_empty()) {
+            let chosen = prefer(&ids);
+            return pool
+                .into_iter()
+                .find(|m| m.tmdb_id == chosen)
+                .map_or(TmdbFetch::DefinitiveMiss, TmdbFetch::Found);
+        }
+        let mut docs: HashMap<i64, serde_json::Value> = HashMap::new();
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            let doc = match self.tv_details(*id).await {
+                TmdbFetch::Found(doc) => doc,
+                TmdbFetch::DefinitiveMiss => continue,
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            };
+            let Some(candidate) = Candidate::from_details(&doc) else {
+                continue;
+            };
+            // Entries the search did not tie still answer to the era guard.
+            if i >= searched && !year_compatible(year, candidate.first_air_year) {
+                continue;
+            }
+            docs.insert(*id, doc);
+            candidates.push(candidate);
+        }
+        if candidates.is_empty() {
+            return TmdbFetch::DefinitiveMiss;
+        }
+        let survivors = show_match::rank(&candidates, ev, &query);
+        let chosen = prefer(&survivors);
+        pool.into_iter()
+            .find(|m| m.tmdb_id == chosen)
+            .or_else(|| docs.get(&chosen).and_then(|d| parse_one(d, false)))
+            .map_or(TmdbFetch::DefinitiveMiss, TmdbFetch::Found)
+    }
+
+    /// `/tv/{id}?append_to_response=external_ids`, cached per scan.
+    async fn tv_details(&self, id: i64) -> TmdbFetch<serde_json::Value> {
+        self.get_json_cached(
+            &format!("/tv/{id}"),
+            &[("append_to_response", "external_ids".to_string())],
+        )
+        .await
+    }
+
+    /// The TMDB TV entry filed under a TVDB id: `(tmdb_id, name)` of the first
+    /// `tv_results` entry of `/find/{tvdb}?external_source=tvdb_id`.
+    async fn find_tv_by_tvdb(&self, tvdb: i64) -> TmdbFetch<Option<(i64, String)>> {
+        let doc = match self
+            .get_json_cached(
+                &format!("/find/{tvdb}"),
+                &[("external_source", "tvdb_id".to_string())],
+            )
+            .await
+        {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let hit = doc
+            .get("tv_results")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|r| r.first())
+            .and_then(|r| {
+                let id = r.get("id")?.as_i64()?;
+                let name = r.get("name")?.as_str()?.to_string();
+                Some((id, name))
+            });
+        TmdbFetch::Found(hit)
+    }
+
+    /// The [`ShowEvidence`] of a show folder, read once per scan off the
+    /// async runtime.
+    async fn folder_evidence(&self, folder: &Path) -> ShowEvidence {
+        let hit = self
+            .scan_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.evidence.get(folder).cloned());
+        if let Some(hit) = hit {
+            return hit;
+        }
+        let owned = folder.to_path_buf();
+        let ev = tokio::task::spawn_blocking(move || ShowEvidence::gather(&owned))
+            .await
+            .unwrap_or_default();
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.evidence.insert(folder.to_path_buf(), ev.clone());
+        }
+        ev
+    }
+
+    /// The evidence for the show folder holding `file` (empty when the path
+    /// has no folder).
+    pub(crate) async fn evidence_for_file(&self, file: &Path) -> ShowEvidence {
+        match show_match::show_folder(file) {
+            Some(folder) => self.folder_evidence(&folder).await,
+            None => ShowEvidence::default(),
+        }
+    }
+
+    /// Match the show of the episode file at `file`: [`Self::pick_show`] with
+    /// its folder's evidence, enriched like [`Self::match_show`]. `stored` is
+    /// the show row's current match, kept unless the folder rules it out;
+    /// `siblings` the series other rows hold for files in the same folder.
+    /// Decided once per scan per (title, folder, stored, siblings); `None` on no key,
+    /// no match or a transient failure (logged), never failing the scan.
+    pub async fn match_show_at(
+        &self,
+        title: &str,
+        file: &Path,
+        stored: Option<i64>,
+        siblings: &[i64],
+    ) -> Option<TmdbMatch> {
+        let folder = show_match::show_folder(file);
+        let key = format!("{title}\u{0}{folder:?}\u{0}{stored:?}\u{0}{siblings:?}");
+        let hit = self
+            .scan_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.shows.get(&key).cloned());
+        if let Some(hit) = hit {
+            return hit;
+        }
+        let ev = self.evidence_for_file(file).await;
+        let picked = match self.pick_show(title, &ev, stored, siblings).await {
+            TmdbFetch::Found(m) => Some(self.enrich("tv", m).await),
+            TmdbFetch::DefinitiveMiss => None,
+            TmdbFetch::Transient => {
+                tracing::warn!(
+                    target: "media_core::tmdb",
+                    "show pick for {title:?} failed transiently"
+                );
+                return None;
+            }
+        };
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.shows.insert(key, picked.clone());
+        }
+        picked
+    }
+
     /// Search TMDB for a movie. Returns `None` if no key, no match, or any
     /// error (logged). On a hit, also fetches `imdb_id`.
     pub async fn match_movie(&self, title: &str, year: Option<i64>) -> Option<TmdbMatch> {
@@ -972,10 +1282,16 @@ impl TmdbClient {
         };
         // Both searches completed but returned no acceptable candidate: a
         // definitive no-results, safe for the caller to negcache.
-        let mut found = match found {
+        let found = match found {
             Some(m) => m,
             None => return TmdbFetch::DefinitiveMiss,
         };
+        TmdbFetch::Found(self.enrich(kind, found).await)
+    }
+
+    /// Fill a search hit's `imdb_id`/`tvdb_id` (`/external_ids`) and US
+    /// rating; each miss just leaves its field `None`.
+    pub(crate) async fn enrich(&self, kind: &str, mut found: TmdbMatch) -> TmdbMatch {
         let ext = self.external_ids(kind, found.tmdb_id).await;
         found.imdb_id = ext.imdb_id;
         found.tvdb_id = ext.tvdb_id;
@@ -985,7 +1301,7 @@ impl TmdbClient {
             // column NULL; the backfill path re-attempts with negcache gating.
             TmdbFetch::DefinitiveMiss | TmdbFetch::Transient => None,
         };
-        TmdbFetch::Found(found)
+        found
     }
 }
 

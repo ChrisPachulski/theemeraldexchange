@@ -24,6 +24,7 @@ pub mod probe;
 pub mod rate_limit;
 pub mod routes;
 pub mod scanner;
+pub mod show_match;
 pub mod ssrf_guard;
 pub mod subtitles;
 pub mod tmdb;
