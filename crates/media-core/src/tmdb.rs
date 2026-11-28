@@ -786,6 +786,84 @@ impl TmdbClient {
         }
     }
 
+    /// GET a TMDB API path (`/tv/{id}`, `/search/tv`) as JSON: `Found` for a
+    /// parsed 2xx body, `DefinitiveMiss` for a 404, `Transient` for anything
+    /// else (no key, send/timeout, 429 after one Retry-After wait, 5xx, bad
+    /// JSON). The fetch [`crate::tmdb_split::resolve`] runs on.
+    async fn get_json(
+        &self,
+        path: &str,
+        query: &[(&'static str, String)],
+    ) -> TmdbFetch<serde_json::Value> {
+        let Some(api_key) = self.api_key.as_deref() else {
+            return TmdbFetch::Transient;
+        };
+        let url = format!("{}{path}", self.base);
+        let send = || async { self.authed_get(&url, api_key).query(query).send().await };
+        let resp = match send().await {
+            Ok(r) if r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                let wait = retry_after_duration(r.headers());
+                tracing::warn!(
+                    target: "media_core::tmdb",
+                    "get {path} rate-limited (429), retrying in {:?}", wait
+                );
+                tokio::time::sleep(wait).await;
+                send().await
+            }
+            other => other,
+        };
+        let resp = match resp {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(
+                    target: "media_core::tmdb",
+                    "get {path} send failed: {}",
+                    e.without_url()
+                );
+                return TmdbFetch::Transient;
+            }
+        };
+        if !resp.status().is_success() {
+            if status_is_definitive_miss(resp.status()) {
+                return TmdbFetch::DefinitiveMiss;
+            }
+            tracing::warn!(
+                target: "media_core::tmdb",
+                "get {path} non-2xx: {}",
+                resp.status()
+            );
+            return TmdbFetch::Transient;
+        }
+        match resp.json::<serde_json::Value>().await {
+            Ok(doc) => TmdbFetch::Found(doc),
+            Err(e) => {
+                tracing::warn!(
+                    target: "media_core::tmdb",
+                    "get {path} json failed: {}",
+                    e.without_url()
+                );
+                TmdbFetch::Transient
+            }
+        }
+    }
+
+    /// The split-show chain for a show matched to TV entry `tmdb_id` whose
+    /// local seasons run up to `local_max_season` (see [`crate::tmdb_split`]).
+    pub async fn split_chain(
+        &self,
+        tmdb_id: i64,
+        local_tvdb: Option<i64>,
+        local_max_season: i64,
+    ) -> TmdbFetch<Option<crate::tmdb_split::SplitChain>> {
+        crate::tmdb_split::resolve(
+            |path, query| async move { self.get_json(&path, &query).await },
+            tmdb_id,
+            local_tvdb,
+            local_max_season,
+        )
+        .await
+    }
+
     /// Search TMDB for a movie. Returns `None` if no key, no match, or any
     /// error (logged). On a hit, also fetches `imdb_id`.
     pub async fn match_movie(&self, title: &str, year: Option<i64>) -> Option<TmdbMatch> {

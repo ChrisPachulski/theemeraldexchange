@@ -297,3 +297,100 @@ fn stills_map_episode_numbers_to_cdn_urls_and_skip_missing_ones() {
     assert_eq!(stills["4"], "https://image.tmdb.org/t/p/w780/d.jpg");
     assert!(super::project_stills(&serde_json::json!({})).is_empty());
 }
+
+/// Real TMDB data (media-core's split-show fixture): The Great British Bake
+/// Off is TVDB 184871, split on TMDB into 34549 (BBC, 7 seasons) and 87012
+/// (Channel 4, season 1 = UK series 8).
+fn split_fixture() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../media-core/tests/fixtures/tmdb-split-shows.json"
+    ))
+    .unwrap()
+}
+
+async fn split_app(fake: &super::fake::Fake) -> (tempfile::TempDir, Router, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st = state_in(&dir, &[("TMDB_API_KEY", "placeholder-tmdb")]).await;
+    std::sync::Arc::get_mut(&mut st.config)
+        .unwrap()
+        .ext
+        .tmdb_base = format!("{}/tmdb/3", fake.url);
+    let cookie = member(&st, ALICE, "alice", "user").await;
+    let app = crate::router(st);
+    (dir, app, cookie)
+}
+
+fn bake_off_routes() -> Vec<super::fake::Route> {
+    use super::fake::Route;
+    let fx = split_fixture();
+    vec![
+        Route::json(
+            "/tmdb/3/find/184871",
+            200,
+            &json!({ "tv_results": [ { "id": 34549 } ] }),
+        ),
+        Route::json("/tmdb/3/tv/34549", 200, &fx["details"]["34549"]),
+        Route::json("/tmdb/3/tv/87012", 200, &fx["details"]["87012"]),
+        Route::json(
+            "/tmdb/3/search/tv",
+            200,
+            &fx["search"]["The Great British Bake Off"],
+        ),
+        Route::json("/tmdb/3/tv/87012/season/1", 200, &fx["seasons"]["87012/1"]),
+        Route::json(
+            "/tmdb/3/tv/34549/season/3",
+            200,
+            &json!({ "episodes": [ { "episode_number": 1, "still_path": "/bbc-s3e1.jpg" } ] }),
+        ),
+    ]
+}
+
+async fn stills_body(app: &Router, cookie: &str, season: u32) -> serde_json::Value {
+    let req = Request::get(format!("/api/tmdb/stills?tvdbId=184871&season={season}"))
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .unwrap();
+    let r = send(app, req).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    serde_json::from_str(&r.body).unwrap()
+}
+
+#[tokio::test]
+async fn stills_follow_a_split_show_into_its_next_tmdb_entry() {
+    let fake = super::fake::Fake::start(bake_off_routes()).await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    // UK series 8 is past the BBC entry's 7 seasons: Channel 4 season 1.
+    let v = stills_body(&app, &cookie, 8).await;
+    let stills = v["stills"].as_object().unwrap();
+    assert_eq!(stills.len(), 10);
+    assert_eq!(
+        stills["2"],
+        "https://image.tmdb.org/t/p/w780/qfBOj8ClCNpbQ5gEVSBuRbVZTph.jpg"
+    );
+    assert_eq!(fake.count("/tmdb/3/tv/34549/season/8"), 1);
+    assert_eq!(fake.count("/tmdb/3/tv/87012/season/1"), 1);
+}
+
+#[tokio::test]
+async fn stills_inside_the_found_entry_skip_the_split_lookup() {
+    // Control: UK series 3 is the BBC entry's own season 3; no search.
+    let fake = super::fake::Fake::start(bake_off_routes()).await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let v = stills_body(&app, &cookie, 3).await;
+    assert_eq!(
+        v["stills"]["1"],
+        "https://image.tmdb.org/t/p/w780/bbc-s3e1.jpg"
+    );
+    assert_eq!(fake.count("/tmdb/3/search/tv"), 0);
+    assert_eq!(fake.count("/tmdb/3/tv/34549"), 0);
+}
+
+#[tokio::test]
+async fn stills_past_the_whole_chain_are_empty() {
+    // UK series 18 is past 7 + 10: the chain does not cover it, so empty.
+    let fake = super::fake::Fake::start(bake_off_routes()).await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let v = stills_body(&app, &cookie, 18).await;
+    assert!(v["stills"].as_object().unwrap().is_empty());
+    assert_eq!(fake.count("/tmdb/3/tv/87012/season/11"), 0);
+}

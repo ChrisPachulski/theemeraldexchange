@@ -27,6 +27,7 @@ pub mod scanner;
 pub mod ssrf_guard;
 pub mod subtitles;
 pub mod tmdb;
+pub mod tmdb_split;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;

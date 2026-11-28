@@ -234,9 +234,17 @@ async fn stills(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) 
     let Some(id) = data.pointer("/tv_results/0/id").filter(|v| truthy(v)) else {
         return Json(json!({ "stills": {} })).into_response();
     };
-    let reply = tmdb_fetch(&st, &format!("/tv/{}/season/{season}", js_string(id)), &[]).await;
+    let mut reply = tmdb_fetch(&st, &format!("/tv/{}/season/{season}", js_string(id)), &[]).await;
     if reply.status == StatusCode::NOT_FOUND {
-        return Json(json!({ "stills": {} })).into_response();
+        // Past the found entry's last season: a split show continues in a
+        // later same-name TMDB entry (Bake Off UK series 8 = 87012 season 1).
+        let Some((next_id, next_season)) = split_season(&st, id, tvdb_id, season).await else {
+            return Json(json!({ "stills": {} })).into_response();
+        };
+        reply = tmdb_fetch(&st, &format!("/tv/{next_id}/season/{next_season}"), &[]).await;
+        if reply.status == StatusCode::NOT_FOUND {
+            return Json(json!({ "stills": {} })).into_response();
+        }
     }
     if !reply.is_success() {
         return failed("tmdb_season_failed", &reply);
@@ -245,6 +253,41 @@ async fn stills(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) 
         return internal();
     };
     Json(json!({ "stills": project_stills(&body) })).into_response()
+}
+
+/// The TMDB `(tmdb_id, season)` that TVDB `season` of a split show lives
+/// at, by the rule media-core's episode enrichment uses
+/// ([`media_core::tmdb_split`]); `None` when the show is not split, the
+/// split is ambiguous, or TMDB failed (the route then answers empty, as for
+/// any unknown season).
+async fn split_season(
+    st: &AppState,
+    found: &Value,
+    tvdb_id: u64,
+    season: u32,
+) -> Option<(i64, i64)> {
+    use media_core::tmdb::TmdbFetch;
+    let fetch = |path: String, query: Vec<(&'static str, String)>| async move {
+        let params: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let reply = tmdb_fetch(st, &path, &params).await;
+        if reply.status == StatusCode::NOT_FOUND {
+            TmdbFetch::DefinitiveMiss
+        } else if !reply.is_success() {
+            TmdbFetch::Transient
+        } else {
+            parse(&reply).map_or(TmdbFetch::Transient, TmdbFetch::Found)
+        }
+    };
+    let found = found.as_i64()?;
+    let tvdb = i64::try_from(tvdb_id).ok()?;
+    match media_core::tmdb_split::resolve(fetch, found, Some(tvdb), i64::from(season)).await {
+        TmdbFetch::Found(Some(chain)) => {
+            let (id, s, _) = chain.map(i64::from(season), 1)?;
+            // The chain only ever moves a season off the found entry.
+            (id != found).then_some((id, s))
+        }
+        _ => None,
+    }
 }
 
 /// Episode number -> still URL, for the episodes TMDB has a still for.

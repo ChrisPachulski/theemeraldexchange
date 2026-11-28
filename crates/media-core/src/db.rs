@@ -92,6 +92,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0017_video_codec_tag",
         include_str!("../migrations/0017_video_codec_tag.sql"),
     ),
+    (
+        18,
+        "0018_show_split_chain",
+        include_str!("../migrations/0018_show_split_chain.sql"),
+    ),
 ];
 
 #[derive(Clone)]

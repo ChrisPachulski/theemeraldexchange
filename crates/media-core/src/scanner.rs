@@ -23,6 +23,7 @@ use crate::filename::{self, ParsedName};
 use crate::models::FileProbe;
 use crate::probe;
 use crate::tmdb::{TmdbClient, TmdbEpisode, TmdbFetch, TmdbMatch};
+use crate::tmdb_split::SplitChain;
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct ScanReport {
@@ -506,6 +507,23 @@ async fn scan_once_with_probe_bin(
         }
     }
 
+    // Split TMDB shows: decide stale chains and re-enrich episodes labelled
+    // from the wrong entry (zero requests once every show is decided).
+    match reconcile_split_shows(db, tmdb).await {
+        Ok(split) if split.checked > 0 => tracing::info!(
+            checked = split.checked,
+            rechained = split.rechained,
+            episodes = split.episodes,
+            transient = split.transient,
+            "split-show pass complete"
+        ),
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!("split-show pass failed: {e}");
+            report.errors += 1;
+        }
+    }
+
     if report.probe_failures > 0 {
         // One summary line per scan: the actionable set (with per-file
         // ProbeError variants) also rides the ScanReport into
@@ -887,6 +905,193 @@ async fn apply_episode_backfill(
     Ok(true)
 }
 
+/// The TMDB `(tmdb_id, season, episode)` a local episode is looked up at:
+/// through the show's stored split chain ([`crate::tmdb_split`]) when it has
+/// one for this match, else the local numbering on `tmdb_id`.
+async fn episode_target(
+    db: &Db,
+    show_id: i64,
+    tmdb_id: i64,
+    season: i64,
+    episode: i64,
+) -> Result<(i64, i64, i64), AppError> {
+    let stored: Option<Option<String>> =
+        sqlx::query_scalar("SELECT tmdb_split_chain FROM shows WHERE id = ?")
+            .bind(show_id)
+            .fetch_optional(&db.pool)
+            .await?;
+    let chain = stored
+        .flatten()
+        .and_then(|s| serde_json::from_str::<SplitChain>(&s).ok())
+        .filter(|c| c.contains(tmdb_id));
+    Ok(chain
+        .and_then(|c| c.map(season, episode))
+        .unwrap_or((tmdb_id, season, episode)))
+}
+
+/// [`TmdbClient::episode`] at the [`episode_target`] of a local episode.
+async fn lookup_episode(
+    db: &Db,
+    tmdb: &TmdbClient,
+    show_id: i64,
+    tmdb_id: i64,
+    season: i64,
+    episode: i64,
+) -> Result<TmdbFetch<TmdbEpisode>, AppError> {
+    let (id, s, e) = episode_target(db, show_id, tmdb_id, season, episode).await?;
+    Ok(tmdb.episode(id, s, e).await)
+}
+
+/// What one [`reconcile_split_shows`] pass did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SplitReconcileReport {
+    /// Shows whose chain was (re)decided this pass.
+    pub checked: usize,
+    /// Shows whose chain changed and whose episodes were re-enriched.
+    pub rechained: usize,
+    /// Episode rows re-enriched through a changed chain.
+    pub episodes: usize,
+    /// Shows left for the next pass by a transient TMDB failure.
+    pub transient: usize,
+}
+
+/// One matched show's split-pass state: `(id, tmdb_id, tvdb_id,
+/// tmdb_split_key, tmdb_split_chain, max local season)`.
+type SplitRow = (i64, i64, Option<i64>, Option<String>, Option<String>, i64);
+
+/// Post-scan pass for split TMDB shows ([`crate::tmdb_split`]). A matched
+/// show whose `tmdb_split_key` ("<tmdb_id>:<max local season>") is stale or
+/// unset gets its chain decided; when the chain differs from the stored one,
+/// every regular-season episode's title and air date is re-fetched through
+/// it (the old ones came from the wrong entry), then key and chain are
+/// stored. A transient TMDB failure stores nothing, so the next pass retries.
+/// Steady state is zero TMDB requests; a new season costs one.
+///
+/// This is what repairs an existing library on deploy without a rescan: the
+/// boot scan runs it, and the 0018 columns start NULL for every show.
+pub async fn reconcile_split_shows(
+    db: &Db,
+    tmdb: &TmdbClient,
+) -> Result<SplitReconcileReport, AppError> {
+    let mut report = SplitReconcileReport::default();
+    // Keyless: nothing can be decided, and nothing is stamped.
+    if tmdb.api_key.is_none() {
+        return Ok(report);
+    }
+    let rows: Vec<SplitRow> = sqlx::query_as(
+        "SELECT s.id, s.tmdb_id, s.tvdb_id, s.tmdb_split_key, s.tmdb_split_chain, \
+         MAX(e.season) FROM shows s JOIN episodes e ON e.show_id = s.id \
+         WHERE s.tmdb_id IS NOT NULL GROUP BY s.id",
+    )
+    .fetch_all(&db.pool)
+    .await?;
+    for (show_id, tmdb_id, tvdb_id, stored_key, stored_chain, max_season) in rows {
+        let key = format!("{tmdb_id}:{max_season}");
+        if stored_key.as_deref() == Some(key.as_str()) {
+            continue;
+        }
+        report.checked += 1;
+        let chain = match tmdb.split_chain(tmdb_id, tvdb_id, max_season).await {
+            TmdbFetch::Found(chain) => chain,
+            TmdbFetch::DefinitiveMiss => None,
+            TmdbFetch::Transient => {
+                report.transient += 1;
+                continue;
+            }
+        };
+        let chain_json = chain
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| AppError::Internal(format!("serialize split chain: {e}")))?;
+        if chain_json != stored_chain {
+            match reenrich_show_episodes(db, tmdb, show_id, tmdb_id, chain.as_ref()).await? {
+                Some(n) => {
+                    report.rechained += 1;
+                    report.episodes += n;
+                    tracing::info!(
+                        target: "media_core::scanner",
+                        show_id,
+                        tmdb_id,
+                        chain = chain_json.as_deref().unwrap_or("none"),
+                        episodes = n,
+                        "split show: episode metadata re-enriched through its TMDB chain"
+                    );
+                }
+                None => {
+                    report.transient += 1;
+                    continue;
+                }
+            }
+        }
+        sqlx::query("UPDATE shows SET tmdb_split_key = ?, tmdb_split_chain = ? WHERE id = ?")
+            .bind(&key)
+            .bind(&chain_json)
+            .bind(show_id)
+            .execute(&db.pool)
+            .await?;
+    }
+    Ok(report)
+}
+
+/// Re-fetch title and air date for every regular-season episode of a show
+/// through `chain` (or the local numbering on `tmdb_id` without one),
+/// overwriting what is stored: a found episode clears its negcache, a
+/// definitive miss clears the stale title and stamps the negcache. `None`
+/// when a transient failure stopped the pass (rows done so far keep their
+/// new values; the caller stores no key, so the next pass redoes the show).
+async fn reenrich_show_episodes(
+    db: &Db,
+    tmdb: &TmdbClient,
+    show_id: i64,
+    tmdb_id: i64,
+    chain: Option<&SplitChain>,
+) -> Result<Option<usize>, AppError> {
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT season, episode FROM episodes \
+         WHERE show_id = ? AND season >= 1 AND episode >= 1 ORDER BY season, episode",
+    )
+    .bind(show_id)
+    .fetch_all(&db.pool)
+    .await?;
+    let mut done = 0usize;
+    for (season, episode) in rows {
+        let (id, s, e) = chain
+            .and_then(|c| c.map(season, episode))
+            .unwrap_or((tmdb_id, season, episode));
+        match tmdb.episode(id, s, e).await {
+            TmdbFetch::Found(ep) => {
+                sqlx::query(
+                    "UPDATE episodes SET title = ?, air_date = ?, tmdb_lookup_attempts = 0, \
+                     tmdb_lookup_failed_at = NULL WHERE show_id = ? AND season = ? AND episode = ?",
+                )
+                .bind(&ep.title)
+                .bind(&ep.air_date)
+                .bind(show_id)
+                .bind(season)
+                .bind(episode)
+                .execute(&db.pool)
+                .await?;
+            }
+            TmdbFetch::DefinitiveMiss => {
+                sqlx::query(
+                    "UPDATE episodes SET title = NULL, air_date = NULL \
+                     WHERE show_id = ? AND season = ? AND episode = ?",
+                )
+                .bind(show_id)
+                .bind(season)
+                .bind(episode)
+                .execute(&db.pool)
+                .await?;
+                record_episode_lookup_failure(db, show_id, season, episode).await?;
+            }
+            TmdbFetch::Transient => return Ok(None),
+        }
+        done += 1;
+    }
+    Ok(Some(done))
+}
+
 /// The `video_height` recorded for a media file, if any. Used to pick the
 /// higher-resolution file when two rips back the same episode.
 async fn file_video_height(db: &Db, file_id: i64) -> Result<Option<i64>, AppError> {
@@ -1009,7 +1214,9 @@ async fn index_file(
             // Errors/None leave title/air_date NULL and never fail the scan.
             let due = episode_lookup_due(db, show_id, *season, *episode, Utc::now()).await?;
             let ep = match (m.as_ref(), due) {
-                (Some(found), true) => tmdb.episode(found.tmdb_id, *season, *episode).await,
+                (Some(found), true) => {
+                    lookup_episode(db, tmdb, show_id, found.tmdb_id, *season, *episode).await?
+                }
                 // Show unresolved, or already-titled / cached-negative: skip the
                 // per-episode round-trip, just keep the file pointer.
                 _ => TmdbFetch::Transient,
@@ -1189,7 +1396,7 @@ async fn backfill_metadata(
                 if !episode_lookup_due(db, show_id, *season, *episode, Utc::now()).await? {
                     return Ok(false);
                 }
-                let ep = tmdb.episode(tmdb_id, *season, *episode).await;
+                let ep = lookup_episode(db, tmdb, show_id, tmdb_id, *season, *episode).await?;
                 return apply_episode_backfill(db, show_id, *season, *episode, file_id, ep).await;
             }
 
@@ -1207,7 +1414,9 @@ async fn backfill_metadata(
                 return Ok(false);
             }
             let ep = match m.as_ref() {
-                Some(found) => tmdb.episode(found.tmdb_id, *season, *episode).await,
+                Some(found) => {
+                    lookup_episode(db, tmdb, show_id, found.tmdb_id, *season, *episode).await?
+                }
                 None => TmdbFetch::Transient,
             };
             apply_episode_backfill(db, show_id, *season, *episode, file_id, ep).await
@@ -6033,5 +6242,261 @@ mod art_tests {
         assert!(images.get(&format!("audiobook/{dune}/500.webp")).is_none());
         assert_eq!(images.used_bytes(), 0);
         assert!(folder.exists(), "folder art belongs to the library");
+    }
+}
+
+/// The split-show pass ([`reconcile_split_shows`]) over real TMDB data for
+/// The Great British Bake Off (split: 34549 + 87012) and Doctor Who (the
+/// non-split control), served from a local stub.
+#[cfg(test)]
+mod split_show_tests {
+    use super::*;
+    use crate::tmdb::stub::StubServer;
+
+    fn fixture() -> serde_json::Value {
+        serde_json::from_str(include_str!("../tests/fixtures/tmdb-split-shows.json"))
+            .expect("split-show fixture parses")
+    }
+
+    /// A TMDB stub answering from the fixture: details, search, episodes; 404
+    /// for anything the fixture lacks.
+    fn tmdb_stub() -> StubServer {
+        let fx = fixture();
+        StubServer::start(move |raw| {
+            let path = raw.split('?').next().unwrap_or(raw);
+            let path = path.strip_prefix("/3").unwrap_or(path);
+            let hit = if path == "/search/tv" {
+                let name = if raw.contains("Bake") {
+                    "The Great British Bake Off"
+                } else {
+                    "Doctor Who"
+                };
+                fx["search"].get(name).cloned()
+            } else if let Some(rest) = path.strip_prefix("/tv/") {
+                let parts: Vec<&str> = rest.split('/').collect();
+                match parts.as_slice() {
+                    [id] => fx["details"].get(*id).cloned(),
+                    [id, "season", s, "episode", e] => {
+                        fx["episodes"].get(format!("{id}/{s}/{e}")).cloned()
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            match hit {
+                Some(v) => (200, v.to_string()),
+                None => (404, "{}".to_string()),
+            }
+        })
+    }
+
+    async fn seed_show(db: &Db, title: &str, tmdb_id: i64, tvdb_id: Option<i64>) -> i64 {
+        let matched = TmdbMatch {
+            tmdb_id,
+            title: title.into(),
+            year: None,
+            overview: None,
+            poster_path: None,
+            imdb_id: None,
+            tvdb_id,
+            content_rating: None,
+        };
+        upsert_show(db, title, "t", Some(&matched)).await.unwrap()
+    }
+
+    async fn seed_episode(db: &Db, show_id: i64, season: i64, episode: i64, title: Option<&str>) {
+        let path = format!("/lib/{show_id}/S{season:02}E{episode:02}.mkv");
+        sqlx::query(
+            "INSERT INTO media_files \
+             (path, size_bytes, mtime, container, duration_secs, video_codec, \
+              video_height, video_profile, hdr_format, audio_tracks_json, \
+              subtitle_tracks_json, scanned_at) \
+             VALUES (?, 1, 't', 'mkv', 1, 'h264', 1080, NULL, NULL, '[]', '[]', 't')",
+        )
+        .bind(&path)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let file_id: i64 = sqlx::query_scalar("SELECT id FROM media_files WHERE path = ?")
+            .bind(&path)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        let ep = title.map(|t| TmdbEpisode {
+            title: Some(t.into()),
+            air_date: None,
+        });
+        upsert_episode(db, show_id, season, episode, file_id, ep.as_ref())
+            .await
+            .unwrap();
+    }
+
+    async fn episode_row(
+        db: &Db,
+        show_id: i64,
+        season: i64,
+        episode: i64,
+    ) -> (Option<String>, Option<String>, i64) {
+        sqlx::query_as(
+            "SELECT title, air_date, tmdb_lookup_attempts FROM episodes \
+             WHERE show_id = ? AND season = ? AND episode = ?",
+        )
+        .bind(show_id)
+        .bind(season)
+        .bind(episode)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn split_state(db: &Db, show_id: i64) -> (Option<String>, Option<String>) {
+        sqlx::query_as("SELECT tmdb_split_key, tmdb_split_chain FROM shows WHERE id = ?")
+            .bind(show_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bake_off_is_re_enriched_through_the_bbc_and_channel_4_chain() {
+        // Production state of show 181: matched 87012 (Channel 4), no TVDB id,
+        // S1E2 titled from 87012 S1E2, S11+ untitled after 5 failed lookups.
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "The Great British Bake Off", 87012, None).await;
+        seed_episode(&db, show, 1, 2, Some("Biscuit Week")).await;
+        seed_episode(&db, show, 7, 10, Some("wrong")).await;
+        seed_episode(&db, show, 11, 1, None).await;
+        seed_episode(&db, show, 17, 9, None).await;
+        sqlx::query("UPDATE episodes SET tmdb_lookup_attempts = 5 WHERE season = 11")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let stub = tmdb_stub();
+        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+
+        let report = reconcile_split_shows(&db, &tmdb).await.unwrap();
+        assert_eq!(
+            report,
+            SplitReconcileReport {
+                checked: 1,
+                rechained: 1,
+                episodes: 4,
+                transient: 0
+            }
+        );
+        // UK series 1 episode 2 is the BBC entry's, not Channel 4's.
+        assert_eq!(
+            episode_row(&db, show, 1, 2).await,
+            (Some("Biscuits Week".into()), Some("2010-08-24".into()), 0)
+        );
+        assert_eq!(
+            episode_row(&db, show, 7, 10).await,
+            (Some("The Final".into()), Some("2016-10-26".into()), 0)
+        );
+        // UK series 11 = Channel 4 season 4; its negcache is cleared.
+        assert_eq!(
+            episode_row(&db, show, 11, 1).await,
+            (Some("Cake Week".into()), Some("2020-09-22".into()), 0)
+        );
+        // Not in the fixture (404): stays untitled and is negcached.
+        let (title, _, attempts) = episode_row(&db, show, 17, 9).await;
+        assert_eq!((title, attempts), (None, 1));
+        assert!(stub.hit_count_containing("/tv/87012/season/10/episode/9") == 1);
+        let (key, chain) = split_state(&db, show).await;
+        assert_eq!(key.as_deref(), Some("87012:17"));
+        assert_eq!(
+            chain.as_deref(),
+            Some(
+                r#"{"links":[{"tmdb_id":34549,"first_season":1},{"tmdb_id":87012,"first_season":8}]}"#
+            )
+        );
+
+        // Steady state: the next pass issues zero TMDB requests.
+        let before = stub.total_hits();
+        let again = reconcile_split_shows(&db, &tmdb).await.unwrap();
+        assert_eq!(again, SplitReconcileReport::default());
+        assert_eq!(stub.total_hits(), before);
+
+        // Per-file lookups go through the stored chain: local S8E2 is 87012
+        // S1E2 and local S3E1 is 34549 S3E1.
+        assert_eq!(
+            episode_target(&db, show, 87012, 8, 2).await.unwrap(),
+            (87012, 1, 2)
+        );
+        assert_eq!(
+            episode_target(&db, show, 87012, 3, 1).await.unwrap(),
+            (34549, 3, 1)
+        );
+        // Specials keep the matched entry's numbering.
+        assert_eq!(
+            episode_target(&db, show, 87012, 0, 1).await.unwrap(),
+            (87012, 0, 1)
+        );
+        // A chain stored for another match is ignored.
+        assert_eq!(
+            episode_target(&db, show, 999, 3, 1).await.unwrap(),
+            (999, 3, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn doctor_who_inside_its_tmdb_entry_is_left_alone() {
+        // Control: seasons 1-13 fit TMDB 57243's 13. One details request, no
+        // search, no episode lookups, titles untouched, decision stored.
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "Doctor Who", 57243, Some(78804)).await;
+        seed_episode(&db, show, 13, 1, Some("The Halloween Apocalypse")).await;
+        let stub = tmdb_stub();
+        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+
+        let report = reconcile_split_shows(&db, &tmdb).await.unwrap();
+        assert_eq!(
+            report,
+            SplitReconcileReport {
+                checked: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(stub.hits().len(), 1, "only /tv/57243: {:?}", stub.hits());
+        assert!(stub.hits()[0].starts_with("/3/tv/57243?"));
+        assert_eq!(
+            episode_row(&db, show, 13, 1).await.0.as_deref(),
+            Some("The Halloween Apocalypse")
+        );
+        assert_eq!(
+            split_state(&db, show).await,
+            (Some("57243:13".into()), None)
+        );
+        assert_eq!(
+            episode_target(&db, show, 57243, 13, 1).await.unwrap(),
+            (57243, 13, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transient_failure_stores_nothing_and_retries_next_pass() {
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "The Great British Bake Off", 87012, None).await;
+        seed_episode(&db, show, 11, 1, None).await;
+        let stub = StubServer::start(|_| (503, "{}".to_string()));
+        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+
+        let report = reconcile_split_shows(&db, &tmdb).await.unwrap();
+        assert_eq!(report.transient, 1);
+        assert_eq!(split_state(&db, show).await, (None, None));
+        assert_eq!(episode_row(&db, show, 11, 1).await.2, 0);
+    }
+
+    #[tokio::test]
+    async fn keyless_pass_is_a_no_op() {
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "The Great British Bake Off", 87012, None).await;
+        seed_episode(&db, show, 11, 1, None).await;
+        let report = reconcile_split_shows(&db, &TmdbClient::new(None))
+            .await
+            .unwrap();
+        assert_eq!(report, SplitReconcileReport::default());
+        assert_eq!(split_state(&db, show).await, (None, None));
     }
 }
