@@ -265,10 +265,11 @@ fn strip_trailing_country(name: &str) -> Option<(String, String)> {
 /// * a trailing **country marker** ("The Office (UK)") → an ISO 3166-1 alpha-2
 ///   hint (`GB`/`US`) that [`parse_search_response_scored`] uses to break the
 ///   same-name popularity tie toward the matching `origin_country`; and
-/// * a trailing **scene release year** ("The American Experiment 2026"), which
-///   TMDB's year-less TV name never matches verbatim — strip it for the query
-///   and surface it as the year hint (`year_compatible` ±1 still rejects a
-///   wrong-era remake).
+/// * a trailing **release year**, bare ("The American Experiment 2026") or in
+///   Sonarr's folder style ("Lost in Space (2018)"), which TMDB's year-less TV
+///   name never matches verbatim ("Lost in Space (2018" returns no results)
+///   — strip it for the query and surface it as the year hint
+///   (`year_compatible` ±1 still rejects a wrong-era remake).
 ///
 /// A title that is *only* a year ("1923") or *only* a country token is left
 /// intact so the query is never emptied; an explicit `year` always wins over
@@ -279,10 +280,12 @@ fn show_search_terms(title: &str, year: Option<i64>) -> (String, Option<i64>, Op
         None => (title.trim_end().to_string(), None),
     };
     let trimmed = trimmed.trim_end();
-    if let Some(last) = trimmed.rsplit(' ').next()
-        && last.len() == 4
-        && last.chars().all(|c| c.is_ascii_digit())
-        && let Ok(y) = last.parse::<i64>()
+    // "2026" or a Sonarr folder-style "(2018)" (also a dangling "(2018").
+    let last = trimmed.rsplit(' ').next().unwrap_or("");
+    let bare = last.trim_matches(|c| matches!(c, '(' | ')'));
+    if bare.len() == 4
+        && bare.chars().all(|c| c.is_ascii_digit())
+        && let Ok(y) = bare.parse::<i64>()
         && (1900..=2099).contains(&y)
     {
         let stripped = trimmed[..trimmed.len() - last.len()].trim_end();
@@ -946,24 +949,36 @@ impl TmdbClient {
     /// The title-tied TV candidates for a query ([`search_pool`]), retrying
     /// without `first_air_date_year` when the strict filter returns nothing
     /// (the ±1 wrong-era guard still applies), like [`Self::match_with_outcome`].
+    ///
+    /// `widen` also adds the year-less search's candidates when the strict one
+    /// found some, for the folder evidence to choose between: a Sonarr folder
+    /// year is TVDB's, which can be a year before TMDB's ("Battlestar Galactica
+    /// (2003)" is TMDB's 2004 series; the strict 2003 search returns only the
+    /// two-episode miniseries).
     async fn search_tv_pool(
         &self,
         query: &str,
         year: Option<i64>,
         country: Option<&str>,
+        widen: bool,
     ) -> TmdbFetch<Vec<TmdbMatch>> {
         let mut params = vec![("query", query.to_string())];
         if let Some(y) = year {
             params.push(("first_air_date_year", y.to_string()));
         }
+        let mut pool: Vec<TmdbMatch> = Vec::new();
         loop {
             let doc = match self.get_json_cached("/search/tv", &params).await {
                 TmdbFetch::Found(doc) => doc,
                 TmdbFetch::DefinitiveMiss => serde_json::Value::Null,
                 TmdbFetch::Transient => return TmdbFetch::Transient,
             };
-            let pool = search_pool(&doc, false, query, year, country);
-            if !pool.is_empty() || params.len() == 1 {
+            for m in search_pool(&doc, false, query, year, country) {
+                if !pool.iter().any(|p| p.tmdb_id == m.tmdb_id) {
+                    pool.push(m);
+                }
+            }
+            if params.len() == 1 || (!pool.is_empty() && !widen) {
                 return TmdbFetch::Found(pool);
             }
             params.truncate(1);
@@ -998,7 +1013,10 @@ impl TmdbClient {
             return TmdbFetch::Transient;
         }
         let (query, year, country) = show_search_terms(title, None);
-        let mut pool = match self.search_tv_pool(&query, year, country.as_deref()).await {
+        let mut pool = match self
+            .search_tv_pool(&query, year, country.as_deref(), !ev.is_empty())
+            .await
+        {
             TmdbFetch::Found(pool) => pool,
             TmdbFetch::DefinitiveMiss => Vec::new(),
             TmdbFetch::Transient => return TmdbFetch::Transient,
@@ -1050,8 +1068,15 @@ impl TmdbClient {
             let Some(candidate) = Candidate::from_details(&doc) else {
                 continue;
             };
-            // Entries the search did not tie still answer to the era guard.
-            if i >= searched && !year_compatible(year, candidate.first_air_year) {
+            // An entry the search did not tie (stored, a folder sibling, the
+            // NFO's) is not weighed against the others when the folder rules
+            // it out on its own: wrong era, or too small to hold the files. A
+            // lone extra used to win by default ("Lost in Space (2018" found
+            // nothing, and the folder's other row was the 1965 series).
+            if i >= searched
+                && (!year_compatible(year, candidate.first_air_year)
+                    || !show_match::fits(&candidate, ev))
+            {
                 continue;
             }
             docs.insert(*id, doc);
@@ -1343,6 +1368,21 @@ mod tests {
         assert_eq!(
             show_search_terms("Severance", None),
             ("Severance".to_string(), None, None)
+        );
+    }
+
+    #[test]
+    fn show_search_reads_a_folder_style_year() {
+        for name in ["Lost in Space (2018)", "Lost in Space (2018"] {
+            assert_eq!(
+                show_search_terms(name, None),
+                ("Lost in Space".to_string(), Some(2018), None),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            show_search_terms("(1923)", None),
+            ("(1923)".to_string(), None, None)
         );
     }
 

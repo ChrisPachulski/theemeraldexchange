@@ -120,10 +120,42 @@ fn clean(text: &str) -> String {
         })
         .collect();
     let joined = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    joined
+    let named = strip_leading_group(&joined);
+    let mut out = named
         .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '{' | '}'))
         .trim()
-        .to_string()
+        .to_string();
+    // Trimming wrapper brackets also cut the closer of a trailing year:
+    // "Lost in Space (2018) - S01E01" became the show "Lost in Space (2018",
+    // which TMDB's search answers with nothing. Give back the closer an opener
+    // inside the name still needs, and the opener a closer does ("[REC] 2").
+    for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
+        let opens = out.matches(open).count();
+        let closes = out.matches(close).count();
+        out.extend(std::iter::repeat_n(close, opens.saturating_sub(closes)));
+        let front: String = std::iter::repeat_n(open, closes.saturating_sub(opens)).collect();
+        out.insert_str(0, &front);
+    }
+    out
+}
+
+/// Drop a leading release-group tag ("[Sokudo] Land of the Lustrous" ->
+/// "Land of the Lustrous"); trimming only its "[" left "Sokudo] Land of the
+/// Lustrous", a name no TMDB search matches. Kept when nothing with a letter
+/// would remain ("[REC] 2").
+fn strip_leading_group(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix('[') else {
+        return text;
+    };
+    let Some(end) = rest.find(']') else {
+        return text;
+    };
+    let after = rest[end + 1..].trim_start();
+    if after.chars().any(char::is_alphabetic) {
+        after
+    } else {
+        text
+    }
 }
 
 /// Drop quality/release/codec noise: everything from the first noise token to
@@ -401,6 +433,44 @@ pub fn classify(kind: RootKind, path: &Path, name: &str) -> ParsedName {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    // "Lost in Space (2018) - S01E01" parsed as "Lost in Space (2018" (the
+    // wrapper trim took the closer) and "[Sokudo] Land of the Lustrous" as
+    // "Sokudo] Land of the Lustrous"; TMDB's search finds neither, so both
+    // stayed unmatched rows beside the matched ones.
+    #[test]
+    fn show_names_keep_a_year_paren_and_drop_a_leading_group() {
+        for (name, show) in [
+            (
+                "Lost in Space (2018) - S01E01 - Impact WEBRip-2160p.mkv",
+                "Lost in Space (2018)",
+            ),
+            (
+                "Archer (2009) S01E01 Mole Hunt (1080p BluRay x265).mkv",
+                "Archer (2009)",
+            ),
+            (
+                "[Sokudo] Land of the Lustrous - S01E01 [1080p].mkv",
+                "Land of the Lustrous",
+            ),
+            (
+                "Lost.In.Space.S03E01.Three.Little.Birds.1080p.mkv",
+                "Lost In Space",
+            ),
+        ] {
+            match parse_filename(name) {
+                ParsedName::Episode { show: got, .. } => assert_eq!(got, show, "{name}"),
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        // The dedup key is unchanged by the closer: parens are separators.
+        assert_eq!(
+            normalize_show_name("Lost in Space (2018)"),
+            normalize_show_name("Lost in Space (2018")
+        );
+        // A bracketed title with nothing after it keeps its brackets' text.
+        assert_eq!(clean("[REC] 2"), "[REC] 2");
+    }
 
     #[test]
     fn table_driven_cases() {

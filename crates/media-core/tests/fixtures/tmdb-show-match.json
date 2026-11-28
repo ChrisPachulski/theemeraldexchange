@@ -780,6 +780,165 @@
      "popularity": 15.6772
     }
    ]
+  },
+  "Lost in Space": {
+   "results": [
+    {
+     "id": 3051,
+     "name": "Lost in Space",
+     "original_name": "Lost in Space",
+     "first_air_date": "1965-09-15",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "The space family Robinson is sent on a five-year mission to find a new planet to colonise. The voyage is sabotaged time ",
+     "poster_path": "/f7xArCMZPBW7SoCsqsOXvc3X8Ry.jpg",
+     "popularity": 36.959
+    },
+    {
+     "id": 75758,
+     "name": "Lost in Space",
+     "original_name": "Lost in Space",
+     "first_air_date": "2018-04-13",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "After crash-landing on an alien planet, the Robinson family fights against all odds to survive and escape. But they're s",
+     "poster_path": "/y8NJnTXzb4rio9uvVYFVrXEMofU.jpg",
+     "popularity": 22.8153
+    },
+    {
+     "id": 88041,
+     "name": "Astra Lost in Space",
+     "original_name": "彼方のアストラ",
+     "first_air_date": "2019-07-03",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "In the year 2063, eight high school students and a kid are flown out to Planet Camp, tasked with surviving on their own ",
+     "poster_path": "/1oWkjOncGp10NpMyS28DEIfFiFL.jpg",
+     "popularity": 9.1487
+    },
+    {
+     "id": 330927,
+     "name": "Love Lost in the Space",
+     "original_name": "Love Lost in the Space",
+     "first_air_date": "",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Betrayed by her husband and left to die in space, she wakes up ten years in the past with a second chance. Determined to",
+     "poster_path": "/uztHZ8621Fe1eZ9kDUW1c4jttLV.jpg",
+     "popularity": 0.0718
+    },
+    {
+     "id": 2328,
+     "name": "Power Rangers",
+     "original_name": "Power Rangers",
+     "first_air_date": "1993-08-28",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "A team of teenagers with attitude are recruited to save Angel Grove from the evil witch, Rita Repulsa, and later, Lord Z",
+     "poster_path": "/qx3SJlAp2RK656TusqKx1qEqVMW.jpg",
+     "popularity": 44.3817
+    },
+    {
+     "id": 3303,
+     "name": "Space Ghost and Dino Boy",
+     "original_name": "Space Ghost and Dino Boy",
+     "first_air_date": "1966-09-10",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Intergalactic policeman Space Ghost navigates the cosmos in his tricked-out spaceship, The Phantom Cruiser, battling vil",
+     "poster_path": "/hD2ciSqTHxnvF0MQbJdMBmi6XM4.jpg",
+     "popularity": 11.9176
+    }
+   ]
+  },
+  "Battlestar Galactica|2003": {
+   "results": [
+    {
+     "id": 71365,
+     "name": "Battlestar Galactica",
+     "original_name": "Battlestar Galactica",
+     "first_air_date": "2003-12-08",
+     "origin_country": [
+      "CA"
+     ],
+     "overview": "A re-imagining of the original series in which a \"rag-tag fugitive fleet\" of the last remnants of mankind flees pursuing",
+     "poster_path": "/imTQ4nBdA68TVpLaWhhQJnb7NQh.jpg",
+     "popularity": 9.6038
+    }
+   ]
+  },
+  "Battlestar Galactica": {
+   "results": [
+    {
+     "id": 1972,
+     "name": "Battlestar Galactica",
+     "original_name": "Battlestar Galactica",
+     "first_air_date": "2004-10-18",
+     "origin_country": [
+      "CA",
+      "US",
+      "GB"
+     ],
+     "overview": "When an old enemy, the Cylons, resurface and obliterate the 12 colonies, the crew of the aged Galactica protect a small ",
+     "poster_path": "/99PJSbcO2LeM10uOGWeFihNp77j.jpg",
+     "popularity": 51.855
+    },
+    {
+     "id": 501,
+     "name": "Battlestar Galactica",
+     "original_name": "Battlestar Galactica",
+     "first_air_date": "1978-09-17",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "When the 12 Colonies of Man are wiped out by a cybernetic race called the Cylons, Commander Adama and the crew of the ba",
+     "poster_path": "/27jl4H9PauenZlmVBbOO1pr1lGf.jpg",
+     "popularity": 18.704
+    },
+    {
+     "id": 71365,
+     "name": "Battlestar Galactica",
+     "original_name": "Battlestar Galactica",
+     "first_air_date": "2003-12-08",
+     "origin_country": [
+      "CA"
+     ],
+     "overview": "A re-imagining of the original series in which a \"rag-tag fugitive fleet\" of the last remnants of mankind flees pursuing",
+     "poster_path": "/imTQ4nBdA68TVpLaWhhQJnb7NQh.jpg",
+     "popularity": 9.6038
+    },
+    {
+     "id": 33240,
+     "name": "Battlestar Galactica: Blood & Chrome",
+     "original_name": "Battlestar Galactica: Blood & Chrome",
+     "first_air_date": "2012-11-09",
+     "origin_country": [
+      "US",
+      "CA"
+     ],
+     "overview": "The first Cylon war has been raging for 10 years and a young Ensign William Adama joins the fleet. He's disappointed not",
+     "poster_path": "/fuHuvxnfcPXZauX1Pm7qwmc9k5L.jpg",
+     "popularity": 4.1454
+    },
+    {
+     "id": 4621,
+     "name": "Galactica 1980",
+     "original_name": "Galactica 1980",
+     "first_air_date": "1980-01-27",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "30 years after the original Battlestar Galactica series. Upon reaching Earth, the inhabitants of the renegade starfleet ",
+     "poster_path": "/spBhYAvmJnP6wSxT1omQn7TZwoY.jpg",
+     "popularity": 8.3225
+    }
+   ]
   }
  },
  "details": {
@@ -877,6 +1036,28 @@
    "external_ids": {
     "imdb_id": "tt0417299",
     "tvdb_id": 74852
+   }
+  },
+  "501": {
+   "id": 501,
+   "name": "Battlestar Galactica",
+   "original_name": "Battlestar Galactica",
+   "first_air_date": "1978-09-17",
+   "last_air_date": "1979-04-29",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "When the 12 Colonies of Man are wiped out by a cybernetic race called the Cylons, Commander Adama and the crew of the battlestar Galactica lead a ragtag fleet o",
+   "poster_path": "/27jl4H9PauenZlmVBbOO1pr1lGf.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 21
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0076984",
+    "tvdb_id": 71173
    }
   },
   "936": {
@@ -1065,6 +1246,46 @@
     "tvdb_id": 79168
    }
   },
+  "1972": {
+   "id": 1972,
+   "name": "Battlestar Galactica",
+   "original_name": "Battlestar Galactica",
+   "first_air_date": "2004-10-18",
+   "last_air_date": "2009-03-20",
+   "origin_country": [
+    "CA",
+    "US",
+    "GB"
+   ],
+   "overview": "When an old enemy, the Cylons, resurface and obliterate the 12 colonies, the crew of the aged Galactica protect a small civilian fleet - the last of humanity - ",
+   "poster_path": "/99PJSbcO2LeM10uOGWeFihNp77j.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 47
+    },
+    {
+     "season_number": 1,
+     "episode_count": 13
+    },
+    {
+     "season_number": 2,
+     "episode_count": 20
+    },
+    {
+     "season_number": 3,
+     "episode_count": 20
+    },
+    {
+     "season_number": 4,
+     "episode_count": 20
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0407362",
+    "tvdb_id": 73545
+   }
+  },
   "2284": {
    "id": 2284,
    "name": "Teenage Mutant Ninja Turtles",
@@ -1233,6 +1454,208 @@
     "tvdb_id": 78949
    }
   },
+  "2328": {
+   "id": 2328,
+   "name": "Power Rangers",
+   "original_name": "Power Rangers",
+   "first_air_date": "1993-08-28",
+   "last_air_date": "2023-09-29",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "A team of teenagers with attitude are recruited to save Angel Grove from the evil witch, Rita Repulsa, and later, Lord Zedd, Emperor of all he sees, and their h",
+   "poster_path": "/qx3SJlAp2RK656TusqKx1qEqVMW.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 46
+    },
+    {
+     "season_number": 1,
+     "episode_count": 60
+    },
+    {
+     "season_number": 2,
+     "episode_count": 52
+    },
+    {
+     "season_number": 3,
+     "episode_count": 43
+    },
+    {
+     "season_number": 4,
+     "episode_count": 50
+    },
+    {
+     "season_number": 5,
+     "episode_count": 45
+    },
+    {
+     "season_number": 6,
+     "episode_count": 43
+    },
+    {
+     "season_number": 7,
+     "episode_count": 45
+    },
+    {
+     "season_number": 8,
+     "episode_count": 40
+    },
+    {
+     "season_number": 9,
+     "episode_count": 40
+    },
+    {
+     "season_number": 10,
+     "episode_count": 40
+    },
+    {
+     "season_number": 11,
+     "episode_count": 38
+    },
+    {
+     "season_number": 12,
+     "episode_count": 38
+    },
+    {
+     "season_number": 13,
+     "episode_count": 38
+    },
+    {
+     "season_number": 14,
+     "episode_count": 32
+    },
+    {
+     "season_number": 15,
+     "episode_count": 32
+    },
+    {
+     "season_number": 16,
+     "episode_count": 32
+    },
+    {
+     "season_number": 17,
+     "episode_count": 32
+    },
+    {
+     "season_number": 18,
+     "episode_count": 23
+    },
+    {
+     "season_number": 19,
+     "episode_count": 22
+    },
+    {
+     "season_number": 20,
+     "episode_count": 22
+    },
+    {
+     "season_number": 21,
+     "episode_count": 20
+    },
+    {
+     "season_number": 22,
+     "episode_count": 22
+    },
+    {
+     "season_number": 23,
+     "episode_count": 22
+    },
+    {
+     "season_number": 24,
+     "episode_count": 22
+    },
+    {
+     "season_number": 25,
+     "episode_count": 22
+    },
+    {
+     "season_number": 26,
+     "episode_count": 22
+    },
+    {
+     "season_number": 27,
+     "episode_count": 22
+    },
+    {
+     "season_number": 28,
+     "episode_count": 22
+    },
+    {
+     "season_number": 29,
+     "episode_count": 22
+    },
+    {
+     "season_number": 30,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0106064",
+    "tvdb_id": 72553
+   }
+  },
+  "3051": {
+   "id": 3051,
+   "name": "Lost in Space",
+   "original_name": "Lost in Space",
+   "first_air_date": "1965-09-15",
+   "last_air_date": "1968-03-06",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "The space family Robinson is sent on a five-year mission to find a new planet to colonise. The voyage is sabotaged time and again by an inept stowaway, Dr. Zach",
+   "poster_path": "/f7xArCMZPBW7SoCsqsOXvc3X8Ry.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 57
+    },
+    {
+     "season_number": 1,
+     "episode_count": 29
+    },
+    {
+     "season_number": 2,
+     "episode_count": 30
+    },
+    {
+     "season_number": 3,
+     "episode_count": 24
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0058824",
+    "tvdb_id": 72923
+   }
+  },
+  "3303": {
+   "id": 3303,
+   "name": "Space Ghost and Dino Boy",
+   "original_name": "Space Ghost and Dino Boy",
+   "first_air_date": "1966-09-10",
+   "last_air_date": "1967-09-16",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Intergalactic policeman Space Ghost navigates the cosmos in his tricked-out spaceship, The Phantom Cruiser, battling villains like Brak and Zorak in his legenda",
+   "poster_path": "/hD2ciSqTHxnvF0MQbJdMBmi6XM4.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 3
+    },
+    {
+     "season_number": 1,
+     "episode_count": 60
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0060026",
+    "tvdb_id": 76830
+   }
+  },
   "4606": {
    "id": 4606,
    "name": "Garfield and Friends",
@@ -1277,6 +1700,28 @@
    "external_ids": {
     "imdb_id": "tt0094469",
     "tvdb_id": 77054
+   }
+  },
+  "4621": {
+   "id": 4621,
+   "name": "Galactica 1980",
+   "original_name": "Galactica 1980",
+   "first_air_date": "1980-01-27",
+   "last_air_date": "1980-05-04",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "30 years after the original Battlestar Galactica series. Upon reaching Earth, the inhabitants of the renegade starfleet take action when they realize earthlings",
+   "poster_path": "/spBhYAvmJnP6wSxT1omQn7TZwoY.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0080221",
+    "tvdb_id": 71170
    }
   },
   "4887": {
@@ -1381,6 +1826,33 @@
    "external_ids": {
     "imdb_id": "tt0210418",
     "tvdb_id": 72241
+   }
+  },
+  "33240": {
+   "id": 33240,
+   "name": "Battlestar Galactica: Blood & Chrome",
+   "original_name": "Battlestar Galactica: Blood & Chrome",
+   "first_air_date": "2012-11-09",
+   "last_air_date": "2012-12-07",
+   "origin_country": [
+    "US",
+    "CA"
+   ],
+   "overview": "The first Cylon war has been raging for 10 years and a young Ensign William Adama joins the fleet. He's disappointed not to be assigned to a fighter but to a fr",
+   "poster_path": "/fuHuvxnfcPXZauX1Pm7qwmc9k5L.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 2
+    },
+    {
+     "season_number": 1,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt1704292",
+    "tvdb_id": 204781
    }
   },
   "34549": {
@@ -1829,6 +2301,66 @@
     "tvdb_id": 295068
    }
   },
+  "71365": {
+   "id": 71365,
+   "name": "Battlestar Galactica",
+   "original_name": "Battlestar Galactica",
+   "first_air_date": "2003-12-08",
+   "last_air_date": "2003-12-09",
+   "origin_country": [
+    "CA"
+   ],
+   "overview": "A re-imagining of the original series in which a \"rag-tag fugitive fleet\" of the last remnants of mankind flees pursuing robots while simultaneously searching f",
+   "poster_path": "/imTQ4nBdA68TVpLaWhhQJnb7NQh.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 12
+    },
+    {
+     "season_number": 1,
+     "episode_count": 2
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0314979",
+    "tvdb_id": null
+   }
+  },
+  "75758": {
+   "id": 75758,
+   "name": "Lost in Space",
+   "original_name": "Lost in Space",
+   "first_air_date": "2018-04-13",
+   "last_air_date": "2021-12-01",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "After crash-landing on an alien planet, the Robinson family fights against all odds to survive and escape. But they're surrounded by hidden dangers.",
+   "poster_path": "/y8NJnTXzb4rio9uvVYFVrXEMofU.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 5
+    },
+    {
+     "season_number": 1,
+     "episode_count": 10
+    },
+    {
+     "season_number": 2,
+     "episode_count": 10
+    },
+    {
+     "season_number": 3,
+     "episode_count": 8
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt5232792",
+    "tvdb_id": 343253
+   }
+  },
   "80020": {
    "id": 80020,
    "name": "Super Dragon Ball Heroes",
@@ -1987,6 +2519,28 @@
    "external_ids": {
     "imdb_id": "",
     "tvdb_id": null
+   }
+  },
+  "88041": {
+   "id": 88041,
+   "name": "Astra Lost in Space",
+   "original_name": "彼方のアストラ",
+   "first_air_date": "2019-07-03",
+   "last_air_date": "2019-09-18",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "In the year 2063, eight high school students and a kid are flown out to Planet Camp, tasked with surviving on their own for a few days. But shortly after arrivi",
+   "poster_path": "/1oWkjOncGp10NpMyS28DEIfFiFL.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 12
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt10483250",
+    "tvdb_id": 361456
    }
   },
   "98034": {
@@ -2363,6 +2917,28 @@
    "external_ids": {
     "imdb_id": "tt41538904",
     "tvdb_id": 476514
+   }
+  },
+  "330927": {
+   "id": 330927,
+   "name": "Love Lost in the Space",
+   "original_name": "Love Lost in the Space",
+   "first_air_date": "",
+   "last_air_date": "2026-07-09",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Betrayed by her husband and left to die in space, she wakes up ten years in the past with a second chance. Determined to rewrite her future, she rejects her che",
+   "poster_path": "/uztHZ8621Fe1eZ9kDUW1c4jttLV.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 1
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
    }
   },
   "333854": {

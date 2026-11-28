@@ -331,6 +331,20 @@ fn word_set(s: &str) -> BTreeSet<String> {
     crate::tmdb::title_tokens(s).into_iter().collect()
 }
 
+/// Whether the folder rules `c` out on its own, whatever the other
+/// candidates: a first air year more than one off the folder's `(YYYY)`, or
+/// fewer than 3/4 of the folder's distinct episodes. Applied to entries the
+/// search did not tie, which [`rank`] would otherwise keep by default when
+/// they are the only candidate.
+pub fn fits(c: &Candidate, ev: &ShowEvidence) -> bool {
+    let era = match (ev.folder_year, c.first_air_year) {
+        (Some(want), Some(got)) => (want - got).abs() <= 1,
+        _ => true,
+    };
+    let local = ev.episode_count();
+    era && (local == 0 || c.episode_total() * 4 >= local * 3)
+}
+
 /// The candidates the local evidence cannot rule out, in `pool` order
 /// (TMDB's ranking), for a search for `query`. Never empty for a non-empty
 /// pool. The steps and their order are in the module docs.
