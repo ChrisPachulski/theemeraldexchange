@@ -10,7 +10,8 @@
 //! is best-effort and must never fail the scan. Return a [`ScanReport`].
 //! Target: a 100-file fixture library scans in < 5s (§ success criteria).
 
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Utc};
@@ -510,17 +511,31 @@ async fn scan_once_with_probe_bin(
     }
 
     // Wrong-series matches: re-decide every show not yet checked under the
-    // current rule against its folder (zero requests once all are checked).
+    // current rule against its folder (zero requests once all are checked),
+    // then fold stale rows and files filed under the wrong show (local only).
     // Before the split pass, which re-decides the chain of a re-matched show.
     match reconcile_show_matches(db, tmdb).await {
-        Ok(rematch) if rematch.checked > 0 => tracing::info!(
-            checked = rematch.checked,
-            rematched = rematch.rematched,
-            merged = rematch.merged,
-            episodes = rematch.episodes,
-            transient = rematch.transient,
-            "show re-match pass complete"
-        ),
+        Ok(rematch)
+            if rematch.checked
+                + rematch.folded
+                + rematch.strays_moved
+                + rematch.strays_repointed
+                + rematch.orphans_attached
+                > 0 =>
+        {
+            tracing::info!(
+                checked = rematch.checked,
+                rematched = rematch.rematched,
+                merged = rematch.merged,
+                episodes = rematch.episodes,
+                transient = rematch.transient,
+                folded = rematch.folded,
+                strays_moved = rematch.strays_moved,
+                strays_repointed = rematch.strays_repointed,
+                orphans_attached = rematch.orphans_attached,
+                "show re-match pass complete"
+            )
+        }
         Ok(_) => {}
         Err(e) => {
             tracing::warn!("show re-match pass failed: {e}");
@@ -990,6 +1005,13 @@ pub struct MatchReconcileReport {
     /// Stale unmatched rows folded into the row their files moved to
     /// ([`fold_stale_show_rows`]).
     pub folded: usize,
+    /// Episodes moved from a row filed outside its folder to the folder's row
+    /// ([`fold_stray_folder_episodes`]).
+    pub strays_moved: usize,
+    /// Stray episodes pointed back at their own folder's file for the slot.
+    pub strays_repointed: usize,
+    /// Files with no episode row bound to their folder's show.
+    pub orphans_attached: usize,
 }
 
 /// The episode file a show is searched by in the re-match pass: the first
@@ -1036,75 +1058,85 @@ pub async fn reconcile_show_matches(
         ..MatchReconcileReport::default()
     };
     // Keyless: nothing can be decided, and nothing is stamped.
-    if tmdb.api_key.is_none() {
-        return Ok(report);
-    }
-    let rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL \
+    'rematch: {
+        if tmdb.api_key.is_none() {
+            break 'rematch;
+        }
+        let rows: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL \
          AND (tmdb_match_rule IS NULL OR tmdb_match_rule < ?) ORDER BY id",
-    )
-    .bind(SHOW_MATCH_RULE)
-    .fetch_all(&db.pool)
-    .await?;
-    for (show_id, stored) in rows {
-        let paths: Vec<String> = sqlx::query_scalar(
-            "SELECT m.path FROM episodes e JOIN media_files m ON m.id = e.file_id \
-             WHERE e.show_id = ? ORDER BY e.season = 0, e.season, e.episode",
         )
-        .bind(show_id)
+        .bind(SHOW_MATCH_RULE)
         .fetch_all(&db.pool)
         .await?;
-        // The title the scanner searches for this show is the one its files
-        // parse to, not the stored (TMDB or first-seen) display title.
-        let title = representative_file(&paths).and_then(|p| {
-            let path = Path::new(p);
-            let name = path.file_name()?.to_str()?;
-            match filename::classify(filename::RootKind::Shows, path, name) {
-                ParsedName::Episode { show, .. } => Some((show, path)),
-                _ => None,
-            }
-        });
-        let Some((title, file)) = title else {
-            stamp_match_rule(db, show_id).await?;
-            continue;
-        };
-        report.checked += 1;
-        let ev = tmdb.evidence_for_file(file).await;
-        let mut extra = vec![stored];
-        if let Some(folder) = crate::show_match::show_folder(file) {
-            extra.extend(folder_show_ids(db, &folder, Some(show_id)).await?);
-        }
-        let picked = match tmdb.pick_show(&title, &ev, Some(stored), &extra).await {
-            TmdbFetch::Found(m) if m.tmdb_id != stored => m,
-            TmdbFetch::Found(_) | TmdbFetch::DefinitiveMiss => {
+        for (show_id, stored) in rows {
+            let paths: Vec<String> = sqlx::query_scalar(
+                "SELECT m.path FROM episodes e JOIN media_files m ON m.id = e.file_id \
+             WHERE e.show_id = ? ORDER BY e.season = 0, e.season, e.episode",
+            )
+            .bind(show_id)
+            .fetch_all(&db.pool)
+            .await?;
+            // The title the scanner searches for this show is the one its files
+            // parse to, not the stored (TMDB or first-seen) display title.
+            let title = representative_file(&paths).and_then(|p| {
+                let path = Path::new(p);
+                let name = path.file_name()?.to_str()?;
+                match filename::classify(filename::RootKind::Shows, path, name) {
+                    ParsedName::Episode { show, .. } => Some((show, path)),
+                    _ => None,
+                }
+            });
+            let Some((title, file)) = title else {
                 stamp_match_rule(db, show_id).await?;
                 continue;
+            };
+            report.checked += 1;
+            let ev = tmdb.evidence_for_file(file).await;
+            let mut extra = vec![stored];
+            if let Some(folder) = crate::show_match::show_folder(file) {
+                extra.extend(folder_show_ids(db, &folder, Some(show_id)).await?);
             }
-            TmdbFetch::Transient => {
-                report.transient += 1;
-                continue;
+            let picked = match tmdb.pick_show(&title, &ev, Some(stored), &extra).await {
+                TmdbFetch::Found(m) if m.tmdb_id != stored => m,
+                TmdbFetch::Found(_) | TmdbFetch::DefinitiveMiss => {
+                    stamp_match_rule(db, show_id).await?;
+                    continue;
+                }
+                TmdbFetch::Transient => {
+                    report.transient += 1;
+                    continue;
+                }
+            };
+            let picked = tmdb.enrich("tv", picked).await;
+            let (episodes, merged_into) = rebind_show(db, tmdb, show_id, stored, &picked).await?;
+            tracing::info!(
+                target: "media_core::scanner",
+                show_id,
+                title = %title,
+                from = stored,
+                to = picked.tmdb_id,
+                merged_into = ?merged_into,
+                max_local_season = ?ev.max_season(),
+                nfo_tvdb = ?ev.nfo_tvdb,
+                episodes,
+                "show re-matched: its folder rules out the stored TMDB series"
+            );
+            report.rematched += 1;
+            report.episodes += episodes;
+            match merged_into {
+                Some(_) => report.merged += 1,
+                None => stamp_match_rule(db, show_id).await?,
             }
-        };
-        let picked = tmdb.enrich("tv", picked).await;
-        let (episodes, merged_into) = rebind_show(db, tmdb, show_id, stored, &picked).await?;
-        tracing::info!(
-            target: "media_core::scanner",
-            show_id,
-            title = %title,
-            from = stored,
-            to = picked.tmdb_id,
-            merged_into = ?merged_into,
-            max_local_season = ?ev.max_season(),
-            nfo_tvdb = ?ev.nfo_tvdb,
-            episodes,
-            "show re-matched: its folder rules out the stored TMDB series"
-        );
-        report.rematched += 1;
-        report.episodes += episodes;
-        match merged_into {
-            Some(_) => report.merged += 1,
-            None => stamp_match_rule(db, show_id).await?,
         }
+    }
+    // With every row on its series, files filed under the wrong one go home.
+    let strays = fold_stray_folder_episodes(db).await?;
+    report.strays_moved = strays.moved;
+    report.strays_repointed = strays.repointed;
+    report.orphans_attached = strays.attached;
+    if tmdb.api_key.is_some() {
+        report.episodes += refetch_episodes(db, tmdb, &strays.refetch).await?;
     }
     Ok(report)
 }
@@ -1314,12 +1346,9 @@ async fn upsert_episode_metadata(
     Ok(())
 }
 
-/// Fold show row `from` into `to` and delete it. An episode `to` lacks moves
-/// over untitled (returned, for re-fetching); one both have (the same file,
-/// or the same season and episode) keeps `to`'s row, pointed at the
-/// higher-resolution file ([`upsert_episode`]), and its watch state, markers
-/// and playlist entries move to that row where `to`'s has none. Collection
-/// entries move too.
+/// Fold show row `from` into `to` and delete it, episode by episode
+/// ([`move_episode`]; the moved slots are returned, for re-fetching).
+/// Collection entries move too.
 async fn merge_show_into(db: &Db, from: i64, to: i64) -> Result<Vec<(i64, i64)>, AppError> {
     let rows: Vec<(i64, i64, i64, i64)> =
         sqlx::query_as("SELECT id, season, episode, file_id FROM episodes WHERE show_id = ?")
@@ -1327,60 +1356,8 @@ async fn merge_show_into(db: &Db, from: i64, to: i64) -> Result<Vec<(i64, i64)>,
             .fetch_all(&db.pool)
             .await?;
     let mut moved = Vec::new();
-    for (ep_id, season, episode, file_id) in rows {
-        let same_file: Option<(i64, i64, i64)> = sqlx::query_as(
-            "SELECT id, season, episode FROM episodes WHERE show_id = ? AND file_id = ? \
-             ORDER BY id LIMIT 1",
-        )
-        .bind(to)
-        .bind(file_id)
-        .fetch_optional(&db.pool)
-        .await?;
-        let keep: Option<(i64, i64, i64)> = match same_file {
-            Some(row) => Some(row),
-            None => {
-                sqlx::query_as(
-                    "SELECT id, season, episode FROM episodes \
-                 WHERE show_id = ? AND season = ? AND episode = ?",
-                )
-                .bind(to)
-                .bind(season)
-                .bind(episode)
-                .fetch_optional(&db.pool)
-                .await?
-            }
-        };
-        let Some((keep, keep_season, keep_episode)) = keep else {
-            sqlx::query(
-                "UPDATE episodes SET show_id = ?, title = NULL, air_date = NULL, \
-                 tmdb_lookup_attempts = 0, tmdb_lookup_failed_at = NULL WHERE id = ?",
-            )
-            .bind(to)
-            .bind(ep_id)
-            .execute(&db.pool)
-            .await?;
-            moved.push((season, episode));
-            continue;
-        };
-        upsert_episode(db, to, keep_season, keep_episode, file_id, None).await?;
-        for sql in [
-            "UPDATE OR IGNORE media_watch_state SET media_id = ? \
-             WHERE media_kind = 'episode' AND media_id = ?",
-            "UPDATE OR IGNORE media_markers SET media_id = ? \
-             WHERE media_kind = 'episode' AND media_id = ?",
-            "UPDATE OR IGNORE playlist_items SET media_id = ? \
-             WHERE media_kind = 'episode' AND media_id = ?",
-        ] {
-            sqlx::query(sql)
-                .bind(keep)
-                .bind(ep_id)
-                .execute(&db.pool)
-                .await?;
-        }
-        sqlx::query("DELETE FROM episodes WHERE id = ?")
-            .bind(ep_id)
-            .execute(&db.pool)
-            .await?;
+    for row in rows {
+        moved.extend(move_episode(db, row, to).await?);
     }
     sqlx::query(
         "UPDATE OR IGNORE collection_items SET media_id = ? \
@@ -1399,6 +1376,282 @@ async fn merge_show_into(db: &Db, from: i64, to: i64) -> Result<Vec<(i64, i64)>,
         .execute(&db.pool)
         .await?;
     Ok(moved)
+}
+
+/// Move episode row `(id, season, episode, file_id)` to show `to`. When `to`
+/// lacks the episode it moves over untitled and its slot is returned, for
+/// re-fetching. When `to` has it (the same file, or the same season and
+/// episode) `to`'s row is kept, pointed at the higher-resolution file
+/// ([`upsert_episode`]), the moved row's watch state, markers and playlist
+/// entries move to it where it has none, and the moved row is deleted.
+async fn move_episode(
+    db: &Db,
+    (ep_id, season, episode, file_id): (i64, i64, i64, i64),
+    to: i64,
+) -> Result<Option<(i64, i64)>, AppError> {
+    let same_file: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, season, episode FROM episodes WHERE show_id = ? AND file_id = ? \
+         ORDER BY id LIMIT 1",
+    )
+    .bind(to)
+    .bind(file_id)
+    .fetch_optional(&db.pool)
+    .await?;
+    let keep: Option<(i64, i64, i64)> = match same_file {
+        Some(row) => Some(row),
+        None => {
+            sqlx::query_as(
+                "SELECT id, season, episode FROM episodes \
+                 WHERE show_id = ? AND season = ? AND episode = ?",
+            )
+            .bind(to)
+            .bind(season)
+            .bind(episode)
+            .fetch_optional(&db.pool)
+            .await?
+        }
+    };
+    let Some((keep, keep_season, keep_episode)) = keep else {
+        sqlx::query(
+            "UPDATE episodes SET show_id = ?, title = NULL, air_date = NULL, \
+             tmdb_lookup_attempts = 0, tmdb_lookup_failed_at = NULL WHERE id = ?",
+        )
+        .bind(to)
+        .bind(ep_id)
+        .execute(&db.pool)
+        .await?;
+        return Ok(Some((season, episode)));
+    };
+    upsert_episode(db, to, keep_season, keep_episode, file_id, None).await?;
+    for sql in [
+        "UPDATE OR IGNORE media_watch_state SET media_id = ? \
+         WHERE media_kind = 'episode' AND media_id = ?",
+        "UPDATE OR IGNORE media_markers SET media_id = ? \
+         WHERE media_kind = 'episode' AND media_id = ?",
+        "UPDATE OR IGNORE playlist_items SET media_id = ? \
+         WHERE media_kind = 'episode' AND media_id = ?",
+    ] {
+        sqlx::query(sql)
+            .bind(keep)
+            .bind(ep_id)
+            .execute(&db.pool)
+            .await?;
+    }
+    sqlx::query("DELETE FROM episodes WHERE id = ?")
+        .bind(ep_id)
+        .execute(&db.pool)
+        .await?;
+    Ok(None)
+}
+
+/// What [`fold_stray_folder_episodes`] changed.
+#[derive(Debug, Default)]
+struct StrayReport {
+    moved: usize,
+    repointed: usize,
+    attached: usize,
+    /// `(show_id, season, episode)` rows left untitled, for re-fetching.
+    refetch: Vec<(i64, i64, i64)>,
+}
+
+/// Put episodes filed under the wrong matched show back with their folder's.
+/// A matched row's **home** is the show folder most of its files are in. An
+/// episode of row R whose file is in another row Q's home (Q the only row at
+/// home there, on another series) is a stray: before the folder-aware match,
+/// "Scrubs.2026.S01E01" files keyed to the "scrubs" row of the 2004 series
+/// and took its S01E01-E09 slots by resolution, hiding the original files;
+/// 42 "Dragon Ball" files sat in "Dragon Ball Z". A stray goes back to R's
+/// own file for that slot when R's home has one no row holds (the displaced
+/// original, so the row keeps its watch state), else moves to Q
+/// ([`move_episode`]). Then every file no row holds, in some row's home,
+/// takes that row's slot for its parsed season and episode if the slot is
+/// empty (a second copy of a held slot stays unbound). Local only: no TMDB
+/// requests; a folder with no single home row is left alone.
+async fn fold_stray_folder_episodes(db: &Db) -> Result<StrayReport, AppError> {
+    use crate::show_match::show_folder;
+    let mut report = StrayReport::default();
+    let rows: Vec<(i64, i64, i64, i64, i64, String)> = sqlx::query_as(
+        "SELECT e.id, e.show_id, e.season, e.episode, e.file_id, m.path \
+         FROM episodes e JOIN media_files m ON m.id = e.file_id \
+         JOIN shows s ON s.id = e.show_id WHERE s.tmdb_id IS NOT NULL",
+    )
+    .fetch_all(&db.pool)
+    .await?;
+    let series: HashMap<i64, i64> =
+        sqlx::query_as::<_, (i64, i64)>("SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL")
+            .fetch_all(&db.pool)
+            .await?
+            .into_iter()
+            .collect();
+    let mut per_show: HashMap<i64, BTreeMap<PathBuf, usize>> = HashMap::new();
+    let folder_of: Vec<Option<PathBuf>> =
+        rows.iter().map(|r| show_folder(Path::new(&r.5))).collect();
+    for (row, folder) in rows.iter().zip(&folder_of) {
+        if let Some(folder) = folder {
+            *per_show
+                .entry(row.1)
+                .or_default()
+                .entry(folder.clone())
+                .or_default() += 1;
+        }
+    }
+    // A row's home: its single most-used folder (a tie has none).
+    let mut home: HashMap<i64, PathBuf> = HashMap::new();
+    for (show, folders) in &per_show {
+        let best = folders.values().copied().max().unwrap_or(0);
+        let mut top = folders.iter().filter(|(_, n)| **n == best);
+        if let (Some((folder, _)), None) = (top.next(), top.next()) {
+            home.insert(*show, folder.clone());
+        }
+    }
+    let mut homed: HashMap<PathBuf, Vec<i64>> = HashMap::new();
+    for (show, folder) in &home {
+        homed.entry(folder.clone()).or_default().push(*show);
+    }
+    let home_row = |folder: &Path| match homed.get(folder).map(Vec::as_slice) {
+        Some([only]) => Some(*only),
+        _ => None,
+    };
+
+    // Files no episode row holds, by (folder, season, episode); the
+    // highest-resolution file of a slot first.
+    let unbound: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT m.id, m.path, m.video_height FROM media_files m \
+         WHERE NOT EXISTS (SELECT 1 FROM episodes e WHERE e.file_id = m.id) \
+         AND NOT EXISTS (SELECT 1 FROM movies v WHERE v.file_id = m.id) \
+         ORDER BY m.video_height DESC, m.id",
+    )
+    .fetch_all(&db.pool)
+    .await?;
+    let slot_of = |path: &str| -> Option<(PathBuf, i64, i64)> {
+        let path = Path::new(path);
+        let folder = show_folder(path)?;
+        let name = path.file_name()?.to_str()?;
+        match filename::classify(filename::RootKind::Shows, path, name) {
+            // Episode 0 is the parser's "no number found" ("s02e03.mkv"), not a slot.
+            ParsedName::Episode {
+                season, episode, ..
+            } if episode > 0 => Some((folder, season, episode)),
+            _ => None,
+        }
+    };
+    let mut free: Vec<(i64, (PathBuf, i64, i64))> = unbound
+        .iter()
+        .filter(|(_, path, _)| {
+            homed.contains_key(
+                show_folder(Path::new(path))
+                    .as_deref()
+                    .unwrap_or(Path::new("")),
+            )
+        })
+        .filter_map(|(id, path, _)| Some((*id, slot_of(path)?)))
+        .collect();
+
+    for (row, folder) in rows.iter().zip(&folder_of) {
+        let &(ep_id, show, season, episode, file_id, _) = row;
+        let (Some(folder), Some(own)) = (folder, home.get(&show)) else {
+            continue;
+        };
+        if folder == own {
+            continue;
+        }
+        let Some(target) = home_row(folder) else {
+            continue;
+        };
+        if target == show || series.get(&target) == series.get(&show) {
+            continue;
+        }
+        let original = free
+            .iter()
+            .position(|(_, slot)| slot.0 == *own && slot.1 == season && slot.2 == episode);
+        if let Some(i) = original {
+            let (original, _) = free.remove(i);
+            sqlx::query("UPDATE episodes SET file_id = ? WHERE id = ?")
+                .bind(original)
+                .bind(ep_id)
+                .execute(&db.pool)
+                .await?;
+            report.repointed += 1;
+            let held: Option<i64> =
+                sqlx::query_scalar("SELECT id FROM episodes WHERE file_id = ? LIMIT 1")
+                    .bind(file_id)
+                    .fetch_optional(&db.pool)
+                    .await?;
+            if held.is_none() {
+                let path: String = sqlx::query_scalar("SELECT path FROM media_files WHERE id = ?")
+                    .bind(file_id)
+                    .fetch_one(&db.pool)
+                    .await?;
+                free.extend(slot_of(&path).map(|slot| (file_id, slot)));
+            }
+        } else {
+            if let Some((s, e)) =
+                move_episode(db, (ep_id, season, episode, file_id), target).await?
+            {
+                report.refetch.push((target, s, e));
+            }
+            report.moved += 1;
+        }
+    }
+
+    for (file_id, (folder, season, episode)) in free {
+        let Some(show) = home_row(&folder) else {
+            continue;
+        };
+        let taken: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM episodes WHERE show_id = ? AND season = ? AND episode = ?",
+        )
+        .bind(show)
+        .bind(season)
+        .bind(episode)
+        .fetch_optional(&db.pool)
+        .await?;
+        if taken.is_some() {
+            continue;
+        }
+        upsert_episode(db, show, season, episode, file_id, None).await?;
+        report.attached += 1;
+        report.refetch.push((show, season, episode));
+    }
+    if report.moved + report.repointed + report.attached > 0 {
+        tracing::info!(
+            target: "media_core::scanner",
+            moved = report.moved,
+            repointed = report.repointed,
+            attached = report.attached,
+            "episodes filed outside their show's folder went home"
+        );
+    }
+    Ok(report)
+}
+
+/// Fetch title and air date for untitled `(show_id, season, episode)` rows;
+/// stops at the first transient failure (the scan's backfill retries).
+async fn refetch_episodes(
+    db: &Db,
+    tmdb: &TmdbClient,
+    rows: &[(i64, i64, i64)],
+) -> Result<usize, AppError> {
+    let mut done = 0usize;
+    for &(show, season, episode) in rows {
+        let tmdb_id: Option<i64> = sqlx::query_scalar("SELECT tmdb_id FROM shows WHERE id = ?")
+            .bind(show)
+            .fetch_optional(&db.pool)
+            .await?
+            .flatten();
+        let Some(tmdb_id) = tmdb_id else {
+            continue;
+        };
+        match lookup_episode(db, tmdb, show, tmdb_id, season, episode).await? {
+            TmdbFetch::Found(ep) => upsert_episode_metadata(db, show, season, episode, &ep).await?,
+            TmdbFetch::DefinitiveMiss => {
+                record_episode_lookup_failure(db, show, season, episode).await?;
+            }
+            TmdbFetch::Transient => break,
+        }
+        done += 1;
+    }
+    Ok(done)
 }
 
 /// What one [`reconcile_split_shows`] pass did.
@@ -7948,6 +8201,302 @@ mod show_match_tests {
         assert_eq!(m.tmdb_id, 1972);
     }
 
+    /// A media file no episode row holds (a copy an episode was taken from).
+    async fn seed_unbound_file(db: &Db, path: &Path, height: i64) -> i64 {
+        sqlx::query(
+            "INSERT INTO media_files \
+             (path, size_bytes, mtime, container, duration_secs, video_codec, \
+              video_height, video_profile, hdr_format, audio_tracks_json, \
+              subtitle_tracks_json, scanned_at) \
+             VALUES (?, 1, 't', 'mkv', 1, 'h264', ?, NULL, NULL, '[]', '[]', 't')",
+        )
+        .bind(path.to_str().unwrap())
+        .bind(height)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query_scalar("SELECT id FROM media_files WHERE path = ?")
+            .bind(path.to_str().unwrap())
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    }
+
+    /// Every episode as (show, season, episode, file).
+    async fn episode_slots(db: &Db) -> BTreeSet<(i64, i64, i64, i64)> {
+        sqlx::query_as::<_, (i64, i64, i64, i64)>(
+            "SELECT show_id, season, episode, file_id FROM episodes",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
+    }
+
+    // Production: "Scrubs.2026.S01E01" files keyed to the "scrubs" row of the
+    // 2001 series (4556) before matching read the folder, and took its
+    // S01E01-E09 slots by resolution, hiding the original files; the 2026
+    // row (295778) holds the same files. The original files go back to their
+    // slots, which keep their watch state, and the 2026 files stay only on
+    // the 2026 row.
+    #[tokio::test]
+    async fn revival_files_that_took_the_original_series_slots_give_them_back() {
+        let root = tempdir().unwrap();
+        let old = show_dir(
+            root.path(),
+            "Scrubs",
+            "Scrubs",
+            &[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5)],
+            None,
+        );
+        let new = show_dir(
+            root.path(),
+            "Scrubs (2026)",
+            "Scrubs (2026)",
+            &[(1, 1), (1, 2)],
+            None,
+        );
+        let db = Db::connect_memory().await.unwrap();
+        let original = seed_show(&db, "Scrubs", 4556, None).await;
+        let revival = seed_show(&db, "Scrubs (2026)", 295778, None).await;
+        let n1 = seed_episode_at(
+            &db,
+            original,
+            1,
+            1,
+            &episode_file(&new, "Scrubs (2026)", 1, 1),
+            1080,
+        )
+        .await;
+        let n2 = seed_episode_at(
+            &db,
+            original,
+            1,
+            2,
+            &episode_file(&new, "Scrubs (2026)", 1, 2),
+            1080,
+        )
+        .await;
+        let o3 = seed_episode_at(
+            &db,
+            original,
+            1,
+            3,
+            &episode_file(&old, "Scrubs", 1, 3),
+            480,
+        )
+        .await;
+        upsert_episode(&db, revival, 1, 1, n1, None).await.unwrap();
+        upsert_episode(&db, revival, 1, 2, n2, None).await.unwrap();
+        let mut held = vec![(original, 1, 3, o3)];
+        for e in [4, 5] {
+            let f = seed_episode_at(
+                &db,
+                original,
+                1,
+                e,
+                &episode_file(&old, "Scrubs", 1, e),
+                480,
+            )
+            .await;
+            held.push((original, 1, e, f));
+        }
+        let o1 = seed_unbound_file(&db, &episode_file(&old, "Scrubs", 1, 1), 480).await;
+        let o2 = seed_unbound_file(&db, &episode_file(&old, "Scrubs", 1, 2), 480).await;
+        let watched: i64 = sqlx::query_scalar(
+            "SELECT id FROM episodes WHERE show_id = ? AND season = 1 AND episode = 1",
+        )
+        .bind(original)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO media_watch_state (sub, media_kind, media_id, watched_at, completed) \
+             VALUES ('u', 'episode', ?, 't', 1)",
+        )
+        .bind(watched)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let report = fold_stray_folder_episodes(&db).await.unwrap();
+        assert_eq!((report.repointed, report.moved, report.attached), (2, 0, 0));
+        let mut want: BTreeSet<_> = [
+            (original, 1, 1, o1),
+            (original, 1, 2, o2),
+            (revival, 1, 1, n1),
+            (revival, 1, 2, n2),
+        ]
+        .into();
+        want.extend(held);
+        assert_eq!(episode_slots(&db).await, want);
+        let still: i64 = sqlx::query_scalar("SELECT media_id FROM media_watch_state")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(still, watched, "the original S01E01 keeps its watch state");
+        // A second pass changes nothing.
+        let again = fold_stray_folder_episodes(&db).await.unwrap();
+        assert_eq!((again.repointed, again.moved, again.attached), (0, 0, 0));
+    }
+
+    // Production: 42 "Dragon Ball" files sat in the "Dragon Ball Z" row and
+    // more were unbound, while the "Dragon Ball" row held 13. Strays with no
+    // displaced file of their own move to the folder's row; one that took a
+    // Z slot gives it back and then fills its own row's slot, like the
+    // unbound Dragon Ball file. A second copy of a held slot stays unbound,
+    // and a folder no row calls home is left alone.
+    #[tokio::test]
+    async fn files_filed_under_another_series_go_to_their_folders_row() {
+        let root = tempdir().unwrap();
+        let z = show_dir(
+            root.path(),
+            "Dragon Ball Z",
+            "Dragon Ball Z",
+            &[(1, 1), (1, 2), (1, 3), (1, 6), (1, 7)],
+            None,
+        );
+        let db_dir = show_dir(
+            root.path(),
+            "Dragon Ball",
+            "Dragon Ball",
+            &[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5)],
+            None,
+        );
+        let lone = show_dir(
+            root.path(),
+            "Dragon Ball GT",
+            "Dragon Ball GT",
+            &[(1, 1)],
+            None,
+        );
+        let db = Db::connect_memory().await.unwrap();
+        let dbz = seed_show(&db, "Dragon Ball Z", 12971, None).await;
+        let dragon = seed_show(&db, "Dragon Ball", 12609, None).await;
+        let z1 = seed_episode_at(
+            &db,
+            dbz,
+            1,
+            1,
+            &episode_file(&db_dir, "Dragon Ball", 1, 1),
+            1080,
+        )
+        .await;
+        let z2 = seed_episode_at(
+            &db,
+            dbz,
+            1,
+            2,
+            &episode_file(&z, "Dragon Ball Z", 1, 2),
+            1080,
+        )
+        .await;
+        let z3 = seed_episode_at(
+            &db,
+            dbz,
+            1,
+            3,
+            &episode_file(&z, "Dragon Ball Z", 1, 3),
+            1080,
+        )
+        .await;
+        let d4 = seed_episode_at(
+            &db,
+            dbz,
+            1,
+            4,
+            &episode_file(&db_dir, "Dragon Ball", 1, 4),
+            1080,
+        )
+        .await;
+        let gt = seed_episode_at(
+            &db,
+            dbz,
+            1,
+            5,
+            &episode_file(&lone, "Dragon Ball GT", 1, 1),
+            1080,
+        )
+        .await;
+        let d2 = seed_episode_at(
+            &db,
+            dragon,
+            1,
+            2,
+            &episode_file(&db_dir, "Dragon Ball", 1, 2),
+            1080,
+        )
+        .await;
+        let d5 = seed_episode_at(
+            &db,
+            dragon,
+            1,
+            5,
+            &episode_file(&db_dir, "Dragon Ball", 1, 5),
+            1080,
+        )
+        .await;
+        let mut held = vec![];
+        for e in [6, 7] {
+            let f = seed_episode_at(
+                &db,
+                dbz,
+                1,
+                e,
+                &episode_file(&z, "Dragon Ball Z", 1, e),
+                1080,
+            )
+            .await;
+            held.push((dbz, 1, e, f));
+        }
+        let zo1 = seed_unbound_file(&db, &episode_file(&z, "Dragon Ball Z", 1, 1), 720).await;
+        let d3 = seed_unbound_file(&db, &episode_file(&db_dir, "Dragon Ball", 1, 3), 1080).await;
+        let copy = db_dir
+            .join("Season 1")
+            .join("Dragon Ball - S01E02 - Copy.mkv");
+        std::fs::write(&copy, b"").unwrap();
+        let d2_copy = seed_unbound_file(&db, &copy, 480).await;
+        let bare = db_dir
+            .join("Season 1")
+            .join("Dragon Ball - 517 [1080p].mkv");
+        std::fs::write(&bare, b"").unwrap();
+        let unnumbered = seed_unbound_file(&db, &bare, 1080).await;
+        assert!(matches!(
+            filename::classify(
+                filename::RootKind::Shows,
+                &bare,
+                "Dragon Ball - 517 [1080p].mkv"
+            ),
+            ParsedName::Episode { episode: 0, .. }
+        ));
+
+        let report = fold_stray_folder_episodes(&db).await.unwrap();
+        assert_eq!((report.repointed, report.moved, report.attached), (1, 1, 2));
+        let mut want: BTreeSet<_> = [
+            (dbz, 1, 1, zo1),
+            (dbz, 1, 2, z2),
+            (dbz, 1, 3, z3),
+            (dbz, 1, 5, gt),
+            (dragon, 1, 1, z1),
+            (dragon, 1, 2, d2),
+            (dragon, 1, 3, d3),
+            (dragon, 1, 4, d4),
+            (dragon, 1, 5, d5),
+        ]
+        .into();
+        want.extend(held);
+        assert_eq!(episode_slots(&db).await, want);
+        let unbound: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM media_files m WHERE NOT EXISTS \
+             (SELECT 1 FROM episodes e WHERE e.file_id = m.id) ORDER BY m.id",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(unbound, vec![d2_copy, unnumbered]);
+    }
+
     /// Replay [`reconcile_show_matches`] over a copy of a real library. Not
     /// run by default: `SHOW_MATCH_REPLAY_DIR` names a directory holding
     /// `prod.sqlite` (a media.db copy), `tree/tv_shows/` (the show folders,
@@ -8046,6 +8595,8 @@ mod show_match_tests {
             backfill_metadata(&db, path, &parsed, &tmdb).await.unwrap();
         }
         let report = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        // The next scan's pass: everything already settled.
+        let second = reconcile_show_matches(&db, &tmdb).await.unwrap();
         let after: BTreeMap<i64, Option<i64>> =
             sqlx::query_as::<_, (i64, Option<i64>)>("SELECT id, tmdb_id FROM shows")
                 .fetch_all(&db.pool)
@@ -8107,7 +8658,39 @@ mod show_match_tests {
                 .or_insert((0, path));
             entry.0 += 1;
         }
+        let mut attached: Vec<String> = Vec::new();
+        for (file_id, now) in &owners_after {
+            if owners_before.contains_key(file_id) {
+                continue;
+            }
+            let path: String = sqlx::query_scalar("SELECT path FROM media_files WHERE id = ?")
+                .bind(file_id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+            let folder = crate::show_match::show_folder(Path::new(&path))
+                .map(|f| f.display().to_string())
+                .unwrap_or_default();
+            let slots: Vec<(i64, i64, i64)> =
+                sqlx::query_as("SELECT show_id, season, episode FROM episodes WHERE file_id = ?")
+                    .bind(file_id)
+                    .fetch_all(&db.pool)
+                    .await
+                    .unwrap();
+            attached.push(format!("{slots:?} {path}"));
+            let entry = moves
+                .entry(format!("unbound -> {now:?} in {folder}"))
+                .or_insert((0, path));
+            entry.0 += 1;
+        }
         let shared_after = owners_after.values().filter(|o| o.len() > 1).count();
+        let unbound_after: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM media_files m WHERE NOT EXISTS \
+             (SELECT 1 FROM episodes e WHERE e.file_id = m.id)",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
         let misses: Vec<String> = misses.lock().unwrap().iter().cloned().collect();
         std::fs::write(dir.join("misses.txt"), misses.join("\n")).unwrap();
         std::fs::write(
@@ -8116,6 +8699,10 @@ mod show_match_tests {
                 "checked": report.checked, "rematched": report.rematched,
                 "merged": report.merged, "transient": report.transient,
                 "folded": report.folded, "file_moves": moves, "shared_after": shared_after,
+                "unbound_after": unbound_after, "attached": attached,
+                "second_pass": format!("{second:?}"), "strays_moved": report.strays_moved,
+                "strays_repointed": report.strays_repointed,
+                "orphans_attached": report.orphans_attached,
                 "changes": changes, "merged_into": merged_into, "after": after,
                 "requests": stub.total_hits(),
                 "episode_requests": stub.hit_count_containing("/season/"),
