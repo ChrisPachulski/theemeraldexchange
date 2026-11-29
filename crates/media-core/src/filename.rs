@@ -51,6 +51,22 @@ fn episode_re() -> &'static Regex {
     })
 }
 
+/// A season marker that is a year: `(year, episode)` of "MythBusters -
+/// S2006E25 - Firearms Folklore", Sonarr's name for a show TVDB numbers by
+/// year. The plain marker reads at most two season digits, so such a name
+/// numbers nothing on its own; the year names a "Season 2006" folder, not a
+/// season of the series.
+pub fn year_season_marker(name: &str) -> Option<(i64, i64)> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[^a-z0-9])s((?:19|20)\d\d)e(\d{1,3})(?:[^0-9]|$)").unwrap()
+    });
+    let caps = re.captures(name)?;
+    let year = caps.get(1)?.as_str().parse().ok()?;
+    let episode: i64 = caps.get(2)?.as_str().parse().ok()?;
+    (episode > 0).then_some((year, episode))
+}
+
 /// A season and episode the adjacent `SxxEyy` form misses: "S1 EP10",
 /// "S01.EP08", "S01.E08", and "S2 - 01 - Food" (the episode between dashes).
 /// A bare "S01.5.1" (season pack, 5.1 audio) is not one.
@@ -1324,6 +1340,34 @@ mod tests {
                 season: 33,
                 episode: 5,
             }
+        );
+    }
+
+    // "Season 2006/MythBusters - S2006E25 - Firearms Folklore" (live
+    // 2026-11-29) parsed to S0E0: the marker reads two season digits.
+    #[test]
+    fn a_year_season_marker_reads_as_year_and_episode() {
+        for (name, want) in [
+            (
+                "MythBusters - S2006E25 - Firearms Folklore WEBDL-720p.mkv",
+                Some((2006, 25)),
+            ),
+            ("Show.s1999e3.mkv", Some((1999, 3))),
+            ("Mythbusters.S04E25.Firearms.Folklore.mkv", None),
+            ("Show.S2006.1080p.mkv", None),
+            ("Show.S2006E00.mkv", None),
+            ("Show.S2006E251080p.mkv", None),
+            ("ShowS2006E25.mkv", None),
+        ] {
+            assert_eq!(year_season_marker(name), want, "{name}");
+        }
+        assert_eq!(
+            shows_slot(
+                "/tv/MythBusters/Season 2006/MythBusters - S2006E25 - Firearms Folklore WEBDL-720p.mkv",
+                &[2006]
+            ),
+            ("MythBusters".to_string(), 0, 0),
+            "the parser alone still leaves it unnumbered"
         );
     }
 

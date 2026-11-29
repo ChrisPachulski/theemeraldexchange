@@ -2504,15 +2504,23 @@ async fn reslot_unnumbered_episodes(db: &Db, report: &mut StrayReport) -> Result
         if !unnumbered && !filename::has_resolution_token(name) {
             continue;
         }
-        let (season, episode) = match filename::classify(filename::RootKind::Shows, path, name) {
+        let parsed = match filename::classify(filename::RootKind::Shows, path, name) {
             ParsedName::Episode {
                 season, episode, ..
             } if (season, episode) != (was_season, was_episode)
                 && (unnumbered || (season, episode) == (0, 0)) =>
             {
-                (season, episode)
+                Some((season, episode))
             }
-            _ => continue,
+            _ => None,
+        };
+        let slot = match parsed {
+            Some(slot) => Some(slot),
+            None if unnumbered => year_folder_slot(db, show, path, name).await?,
+            None => None,
+        };
+        let Some((season, episode)) = slot else {
+            continue;
         };
         if let Some(slot) = move_episode(db, (ep_id, season, episode, file_id), show).await? {
             report.refetch.push((show, slot.0, slot.1));
@@ -2520,6 +2528,47 @@ async fn reslot_unnumbered_episodes(db: &Db, report: &mut StrayReport) -> Result
         report.reslotted += 1;
     }
     Ok(())
+}
+
+/// The slot of a file named by a year season ("Season 2006/MythBusters -
+/// S2006E25 - Firearms Folklore", [`filename::year_season_marker`]): that
+/// episode, in the one season every numbered row of `show` in the same
+/// "Season <year>" folder has (2006's other files are S04Exx, so S04E25).
+/// None when the folder is not that year's, or its rows disagree or are
+/// absent: a year with no sibling to say its season is not guessed.
+async fn year_folder_slot(
+    db: &Db,
+    show: i64,
+    path: &Path,
+    name: &str,
+) -> Result<Option<(i64, i64)>, AppError> {
+    let Some((year, episode)) = filename::year_season_marker(name) else {
+        return Ok(None);
+    };
+    let Some(dir) = path.parent() else {
+        return Ok(None);
+    };
+    let folder_year = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(crate::show_match::season_dir_number);
+    let Some(dir) = dir.to_str().filter(|_| folder_year == Some(year)) else {
+        return Ok(None);
+    };
+    let seasons: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT e.season FROM episodes e JOIN media_files m ON m.id = e.file_id \
+         WHERE e.show_id = ? AND e.season > 0 AND e.episode > 0 \
+         AND m.path >= ? AND m.path < ? LIMIT 2",
+    )
+    .bind(show)
+    .bind(format!("{dir}/"))
+    .bind(format!("{dir}0"))
+    .fetch_all(&db.pool)
+    .await?;
+    Ok(match seasons.as_slice() {
+        [only] => Some((*only, episode)),
+        _ => None,
+    })
 }
 
 /// Fetch title and air date for untitled `(show_id, season, episode)` rows;
@@ -11261,6 +11310,81 @@ mod show_match_tests {
         assert_eq!(report.reslotted, 1);
         let want: BTreeSet<_> = [(show, 1, 1, f1), (show, 1, 2, f2), (show, 0, 0, f3)].into();
         assert_eq!(episode_slots(&db).await, want);
+    }
+
+    // "Season 2006/MythBusters - S2006E25 - Firearms Folklore" (live
+    // 2026-11-29) sat at S0E0 beside the folder's S04E24 and S04E26: the
+    // year marker names no season. The folder's rows say season 4, so the
+    // row moves to S04E25, keeping its id. A folder whose rows disagree, or
+    // a marker year that is not the folder's, leaves the row where it is.
+    #[tokio::test]
+    async fn a_year_season_file_takes_its_folder_season() {
+        let root = tempdir().unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "MythBusters", 1428, None).await;
+        let folder = |show: &str, season: &str| {
+            let dir = root.path().join(show).join(season);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        let y2006 = folder("MythBusters", "Season 2006");
+        for (e, title) in [(24, "Concrete.Glider"), (26, "Anti-Gravity.Device")] {
+            let path = y2006.join(format!("Mythbusters.S04E{e}.SDTV.{title}.avi"));
+            std::fs::write(&path, b"").unwrap();
+            seed_episode_at(&db, show, 4, e, &path, 480).await;
+        }
+        let odd = y2006.join("MythBusters - S2006E25 - Firearms Folklore WEBDL-720p.mkv");
+        std::fs::write(&odd, b"").unwrap();
+        let parked = seed_episode_at(&db, show, 0, 0, &odd, 720).await;
+        let ep_id: i64 = sqlx::query_scalar("SELECT id FROM episodes WHERE file_id = ?")
+            .bind(parked)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        // A year folder holding two seasons' files gives no one season.
+        let other = seed_show(&db, "Year Show", 4242, None).await;
+        let y2015 = folder("Year Show", "Season 2015");
+        for (s, e) in [(15, 1), (16, 1)] {
+            let path = y2015.join(format!("Year.Show.S{s}E{e:02}.mkv"));
+            std::fs::write(&path, b"").unwrap();
+            seed_episode_at(&db, other, s, e, &path, 720).await;
+        }
+        let mixed = y2015.join("Year Show - S2015E02 - Something.mkv");
+        std::fs::write(&mixed, b"").unwrap();
+        let mixed = seed_episode_at(&db, other, 0, 0, &mixed, 720).await;
+        let report = fold_stray_folder_episodes(&db).await.unwrap();
+        assert_eq!(report.reslotted, 1);
+        let slot: (i64, i64, i64) =
+            sqlx::query_as("SELECT id, season, episode FROM episodes WHERE file_id = ?")
+                .bind(parked)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(slot, (ep_id, 4, 25), "the row moves and keeps its id");
+        assert!(
+            report.refetch.contains(&(show, 4, 25)),
+            "re-fetched for its title"
+        );
+        let stays: (i64, i64) =
+            sqlx::query_as("SELECT season, episode FROM episodes WHERE file_id = ?")
+                .bind(mixed)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(stays, (0, 0));
+        // A 2007 marker in the 2006 folder is not that folder's year.
+        let off = y2006.join("MythBusters - S2007E03 - Elsewhere.mkv");
+        std::fs::write(&off, b"").unwrap();
+        let off = seed_episode_at(&db, show, 0, 0, &off, 720).await;
+        let again = fold_stray_folder_episodes(&db).await.unwrap();
+        assert_eq!(again.reslotted, 0);
+        let off_slot: (i64, i64) =
+            sqlx::query_as("SELECT season, episode FROM episodes WHERE file_id = ?")
+                .bind(off)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(off_slot, (0, 0));
     }
 
     // When the backfill already bound the file to its real slot, the S0E0
