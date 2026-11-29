@@ -28,6 +28,11 @@ use crate::tmdb_split::SplitChain;
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct ScanReport {
+    /// TMDB HTTP requests made during the scan, and how many were searches.
+    /// A steady scan of a settled library makes none; a nonzero count on an
+    /// unchanged library is a regression worth chasing.
+    pub tmdb_requests: usize,
+    pub tmdb_searches: usize,
     pub files_seen: usize,
     pub files_added: usize,
     pub files_updated: usize,
@@ -349,6 +354,7 @@ async fn scan_once_with_probe_bin(
     let mut report = ScanReport::default();
     // Show picks are memoized per scan; nothing from the last one carries over.
     tmdb.begin_scan();
+    let requests_before = tmdb.request_counts();
 
     // The walk + per-file stat is blocking FS I/O; run it off the runtime.
     let roots_owned = roots.to_vec();
@@ -600,6 +606,9 @@ async fn scan_once_with_probe_bin(
         );
     }
 
+    let requests_after = tmdb.request_counts();
+    report.tmdb_requests = requests_after.0 - requests_before.0;
+    report.tmdb_searches = requests_after.1 - requests_before.1;
     Ok(report)
 }
 
@@ -7465,6 +7474,46 @@ mod movie_rename_tests {
             .await
             .unwrap();
         assert_eq!(watched, 1, "the watch state stays with the movie");
+    }
+
+    // The scan log's tmdb_requests is how a steady scan's zero is checked on
+    // prod: it must count what the client actually sent.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn the_scan_report_counts_every_tmdb_request_it_made() {
+        let stub_dir = tempfile::tempdir().unwrap();
+        let probe = crate::probe::write_echoing_stub_path(stub_dir.path());
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("Ronin (1998).mkv"), b"x").unwrap();
+        std::fs::write(root.path().join("Heat (1995).mkv"), b"x").unwrap();
+        let tmdb_stub = crate::tmdb::stub::StubServer::start(|path| {
+            if path.contains("/search/movie") {
+                (200, r#"{"results":[]}"#.to_string())
+            } else {
+                (404, "{}".to_string())
+            }
+        });
+        let tmdb = TmdbClient::with_base(Some("k".into()), tmdb_stub.base.clone());
+        let db = Db::connect_memory().await.unwrap();
+        let roots = vec![LibraryRoot {
+            path: root.path().to_path_buf(),
+            kind: crate::filename::RootKind::Movies,
+        }];
+        let report = scan_once_with_probe_bin(&db, &roots, &tmdb, probe.to_str().unwrap())
+            .await
+            .unwrap();
+        assert!(report.tmdb_searches > 0, "{report:?}");
+        assert_eq!(report.tmdb_requests, tmdb_stub.total_hits());
+        assert_eq!(
+            report.tmdb_searches,
+            tmdb_stub.hit_count_containing("/search/")
+        );
+        // A second scan of the unchanged library is counted on its own.
+        let before = tmdb_stub.total_hits();
+        let again = scan_once_with_probe_bin(&db, &roots, &tmdb, probe.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(again.tmdb_requests, tmdb_stub.total_hits() - before);
     }
 
     // A different film that left the same folder is not a replacement.

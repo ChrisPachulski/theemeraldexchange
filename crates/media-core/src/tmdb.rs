@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -67,6 +68,9 @@ pub struct TmdbClient {
     /// Per-scan memo of show picks (see [`ScanCache`]); shared by clones,
     /// cleared by [`TmdbClient::begin_scan`].
     scan_cache: Arc<Mutex<ScanCache>>,
+    /// Every TMDB request this client has sent, and how many were searches
+    /// (`/search/...`); shared by clones. [`TmdbClient::request_counts`].
+    requests: Arc<(AtomicUsize, AtomicUsize)>,
 }
 
 /// What one library scan has already asked TMDB and read from show folders,
@@ -519,7 +523,17 @@ impl TmdbClient {
             base: API_BASE.to_string(),
             client,
             scan_cache: Arc::default(),
+            requests: Arc::default(),
         }
+    }
+
+    /// `(requests, searches)` this client (and its clones) has sent so far;
+    /// a caller diffs two readings to count one stretch, like a scan.
+    pub fn request_counts(&self) -> (usize, usize) {
+        (
+            self.requests.0.load(Ordering::Relaxed),
+            self.requests.1.load(Ordering::Relaxed),
+        )
     }
 
     /// Test-only constructor pointing the client at an arbitrary API base (a
@@ -544,6 +558,12 @@ impl TmdbClient {
     /// A GET on `url` carrying the TMDB credential: Bearer header for a v4
     /// token, `api_key` query param for a v3 key (see [`is_v4_token`]).
     fn authed_get(&self, url: &str, key: &str) -> reqwest::RequestBuilder {
+        // Every TMDB request is built here once per send (a retry builds
+        // again), so this counts what goes out.
+        self.requests.0.fetch_add(1, Ordering::Relaxed);
+        if url.contains("/search/") {
+            self.requests.1.fetch_add(1, Ordering::Relaxed);
+        }
         let rb = self.client.get(url);
         if is_v4_token(key) {
             rb.bearer_auth(key)

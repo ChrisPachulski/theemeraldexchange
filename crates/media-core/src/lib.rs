@@ -124,6 +124,8 @@ pub async fn run_guarded_scan(state: &AppState, trigger: &str) -> bool {
                 files_added = report.files_added,
                 files_updated = report.files_updated,
                 errors = report.errors,
+                tmdb_requests = report.tmdb_requests,
+                tmdb_searches = report.tmdb_searches,
                 "scheduled scan complete"
             );
         }
