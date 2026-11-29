@@ -2137,6 +2137,7 @@ dependencies = [
  "http-body",
  "image",
  "kamadak-exif",
+ "libc",
  "lofty",
  "quick-xml 0.41.0",
  "regex",

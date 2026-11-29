@@ -51,7 +51,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
-use tokio::process::Command;
+use std::process::Command;
 
 use crate::db::Db;
 
@@ -394,18 +394,18 @@ pub async fn decode_window(
         .args(["-f", "s16le", "pipe:1"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let out = match tokio::time::timeout(DECODE_TIMEOUT, cmd.output()).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => return Err(format!("ffmpeg spawn failed: {e}")),
-        Err(_) => {
-            return Err(format!(
-                "ffmpeg timed out after {}s",
-                DECODE_TIMEOUT.as_secs()
-            ));
-        }
-    };
+        .stderr(std::process::Stdio::piped());
+    let out = tokio::task::spawn_blocking(move || run_reaped(cmd, DECODE_TIMEOUT))
+        .await
+        .map_err(|e| format!("ffmpeg task failed: {e}"))??;
+    if out.peak_kb > PEAK_RSS_LOG_KB {
+        tracing::warn!(
+            path = %path.display(),
+            start_ms = window.start_ms,
+            peak_rss_mb = out.peak_kb / 1024,
+            "duplicate gate: ffmpeg window decode peaked high"
+        );
+    }
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
@@ -419,6 +419,90 @@ pub async fn decode_window(
         .chunks_exact(2)
         .map(|c| i16::from_le_bytes([c[0], c[1]]))
         .collect())
+}
+
+/// A decode child's peak resident memory, in kB, past which it is logged.
+/// A window peaks at 29-55 MB (live and measured, 2026-11-29); the one in
+/// flight at the 2026-11-29 OOM kill held 210 MB, and nothing said why.
+const PEAK_RSS_LOG_KB: libc::c_long = 150 * 1024;
+
+/// What a child run by [`run_reaped`] left.
+struct Reaped {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    /// Its peak resident memory in kB (`ru_maxrss`).
+    peak_kb: libc::c_long,
+}
+
+/// Run `cmd` to its end, its stdout and stderr read whole, and reap it with
+/// `wait4` for its peak resident memory, which tokio's own reaping drops.
+/// SIGKILLed past `limit`. Blocking: the caller runs it on a blocking thread.
+/// Only this function reaps the child, so the kill can never reach a pid
+/// reused by another process.
+fn run_reaped(mut cmd: Command, limit: Duration) -> Result<Reaped, String> {
+    use std::os::unix::process::ExitStatusExt;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("ffmpeg spawn failed: {e}"))?;
+    let pid = child.id() as libc::pid_t;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let started = std::time::Instant::now();
+    let mut killed = false;
+    let (raw, usage) = loop {
+        let mut raw: libc::c_int = 0;
+        // SAFETY: an all-zero rusage is a valid value of the plain C struct.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: pid is this process's own child, not yet reaped; the
+        // pointers are to live locals.
+        let got = unsafe { libc::wait4(pid, &mut raw, libc::WNOHANG, &mut usage) };
+        if got == pid {
+            break (raw, usage);
+        }
+        if got < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("ffmpeg wait failed: {e}"));
+        }
+        if !killed && started.elapsed() > limit {
+            // SAFETY: wait4 just reported the child still unreaped, so pid
+            // is still this child's.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            killed = true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    if killed {
+        return Err(format!("ffmpeg timed out after {}s", limit.as_secs()));
+    }
+    // ru_maxrss is in kB on Linux and in bytes on macOS.
+    let peak_kb = if cfg!(target_os = "macos") {
+        usage.ru_maxrss / 1024
+    } else {
+        usage.ru_maxrss
+    };
+    Ok(Reaped {
+        status: std::process::ExitStatus::from_raw(raw),
+        stdout,
+        stderr,
+        peak_kb,
+    })
+}
+
+/// Read a child's pipe to its end on its own thread.
+fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    })
 }
 
 /// Fingerprint one file of `duration_ms`. `Err` when it is too short or a decode
@@ -789,6 +873,31 @@ pub fn enabled_from_env() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reaped_child_gives_its_output_exit_and_peak_memory() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf ab; printf oops >&2; exit 3"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let out = run_reaped(cmd, Duration::from_secs(10)).unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(
+            (out.stdout.as_slice(), out.stderr.as_slice()),
+            (&b"ab"[..], &b"oops"[..])
+        );
+        assert!(
+            out.peak_kb > 0 && out.peak_kb < PEAK_RSS_LOG_KB,
+            "{}",
+            out.peak_kb
+        );
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30").stdout(std::process::Stdio::piped());
+        let started = std::time::Instant::now();
+        let err = run_reaped(cmd, Duration::from_millis(100)).err().unwrap();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 
     /// Deterministic stand-in for programme audio: 250 ms notes of a seeded
     /// pseudo-random pitch (with a harmonic) over a little noise, so the
