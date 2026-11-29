@@ -298,6 +298,93 @@ fn stills_map_episode_numbers_to_cdn_urls_and_skip_missing_ones() {
     assert!(super::project_stills(&serde_json::json!({})).is_empty());
 }
 
+#[test]
+fn a_matched_row_shows_its_episodes_still_at_its_slot() {
+    let stills: IndexMap<String, serde_json::Value> = [("1", "/a"), ("3", "/c"), ("4", "/d")]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), json!(v)))
+        .collect();
+    let out = super::remap_stills(stills, &[(3, 4), (4, 3), (1, 2)]);
+    assert_eq!(json!(out), json!({ "3": "/d", "4": "/c" }));
+}
+
+/// The Simpsons on TMDB's own seasons (replay 2026-11-29): a library row
+/// whose file name titles another episode of its season than its slot's
+/// shows that episode's still. Reduced: TMDB 3x3 and 3x4 trade places, and
+/// slot 1 is titled by 3x2, which has no still.
+#[tokio::test]
+async fn stills_follow_the_episode_a_library_row_is_titled_by() {
+    use super::fake::Route;
+    use sqlx::ConnectOptions;
+    let fake = super::fake::Fake::start(vec![
+        Route::json(
+            "/tmdb/3/find/71663",
+            200,
+            &json!({ "tv_results": [ { "id": 456 } ] }),
+        ),
+        Route::json(
+            "/tmdb/3/tv/456/season/3",
+            200,
+            &json!({ "episodes": [
+                { "episode_number": 1, "still_path": "/3x1.jpg" },
+                { "episode_number": 2 },
+                { "episode_number": 3, "still_path": "/3x3.jpg" },
+                { "episode_number": 4, "still_path": "/3x4.jpg" },
+                { "episode_number": 5, "still_path": "/3x5.jpg" },
+            ] }),
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("media.db");
+    let mut c = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&media)
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    for sql in [
+        "CREATE TABLE shows (id INTEGER PRIMARY KEY, tvdb_id INTEGER, tmdb_id INTEGER)",
+        "CREATE TABLE episodes (id INTEGER PRIMARY KEY, show_id INTEGER, season INTEGER, \
+         episode INTEGER, tmdb_episode INTEGER)",
+        "INSERT INTO shows VALUES (1, 71663, 456), (2, 71663, 999)",
+        "INSERT INTO episodes VALUES (10, 1, 3, 1, 2), (11, 1, 3, 3, 4), (12, 1, 3, 4, 3), \
+         (13, 1, 3, 5, NULL), (14, 2, 3, 5, 1)",
+    ] {
+        sqlx::query(sql).execute(&mut c).await.unwrap();
+    }
+    let mut st = state_in(
+        &dir,
+        &[
+            ("TMDB_API_KEY", "placeholder-tmdb"),
+            ("MEDIA_DB_PATH", media.to_str().unwrap()),
+        ],
+    )
+    .await;
+    std::sync::Arc::get_mut(&mut st.config)
+        .unwrap()
+        .ext
+        .tmdb_base = format!("{}/tmdb/3", fake.url);
+    let cookie = member(&st, ALICE, "alice", "user").await;
+    let app = crate::router(st);
+    let req = Request::get("/api/tmdb/stills?tvdbId=71663&season=3")
+        .header("cookie", &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let r = send(&app, req).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(
+        v["stills"],
+        json!({
+            "3": "https://image.tmdb.org/t/p/w780/3x4.jpg",
+            "4": "https://image.tmdb.org/t/p/w780/3x3.jpg",
+            "5": "https://image.tmdb.org/t/p/w780/3x5.jpg",
+        }),
+        "3 and 4 trade; slot 1's episode has no still; another TMDB entry's row is not read"
+    );
+}
+
 /// Real TMDB data (media-core's split-show fixture): The Great British Bake
 /// Off is TVDB 184871, split on TMDB into 34549 (BBC, 7 seasons) and 87012
 /// (Channel 4, season 1 = UK series 8).

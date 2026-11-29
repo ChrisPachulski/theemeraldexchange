@@ -122,6 +122,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0023_show_episode_group",
         include_str!("../migrations/0023_show_episode_group.sql"),
     ),
+    (
+        24,
+        "0024_episode_tmdb_episode",
+        include_str!("../migrations/0024_episode_tmdb_episode.sql"),
+    ),
 ];
 
 #[derive(Clone)]

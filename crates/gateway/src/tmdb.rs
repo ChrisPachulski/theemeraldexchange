@@ -266,6 +266,7 @@ async fn season_stills(
         return Ok((json!(stills), true));
     }
     let mut reply = tmdb_fetch(st, &format!("/tv/{}/season/{season}", js_string(id)), &[]).await;
+    let own = reply.status != StatusCode::NOT_FOUND;
     if reply.status == StatusCode::NOT_FOUND {
         // Past the found entry's last season: a split show continues in a
         // later same-name TMDB entry (Bake Off UK series 8 = 87012 season 1).
@@ -288,7 +289,77 @@ async fn season_stills(
     let Some(body) = parse(&reply) else {
         return Err(internal());
     };
-    Ok((json!(project_stills(&body)), order_known))
+    let stills = project_stills(&body);
+    if !own {
+        return Ok((json!(stills), order_known));
+    }
+    // A library row titled by another episode of its season than its slot's
+    // (media-core's season_titles) shows that episode's still.
+    let matched = match (id.as_i64(), i64::try_from(tvdb_id)) {
+        (Some(id), Ok(tvdb)) => {
+            matched_episodes(&st.config.media_db_path, (tvdb, id), i64::from(season))
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::debug!(error = %e, "stills: media.db unread, slots stand");
+                    Vec::new()
+                })
+        }
+        _ => Vec::new(),
+    };
+    Ok((json!(remap_stills(stills, &matched)), order_known))
+}
+
+/// `(slot, TMDB episode)` for the library rows of TVDB series `tvdb` on
+/// TMDB entry `tmdb` whose title came from another episode of `season`
+/// than the slot's own (`episodes.tmdb_episode`), from media.db opened
+/// read-only per call (media-core owns the file).
+async fn matched_episodes(
+    path: &str,
+    (tvdb, tmdb): (i64, i64),
+    season: i64,
+) -> Result<Vec<(i64, i64)>, String> {
+    use sqlx::ConnectOptions;
+    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .connect()
+        .await
+        .map_err(|e| format!("open media.db: {e}"))?;
+    let rows = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT e.episode, e.tmdb_episode FROM episodes e JOIN shows s ON s.id = e.show_id \
+         WHERE s.tvdb_id = ? AND s.tmdb_id = ? AND e.season = ? \
+         AND e.tmdb_episode IS NOT NULL AND e.tmdb_episode != e.episode",
+    )
+    .bind(tvdb)
+    .bind(tmdb)
+    .bind(season)
+    .fetch_all(&mut conn)
+    .await
+    .map_err(|e| e.to_string());
+    let _ = sqlx::Connection::close(conn).await;
+    rows
+}
+
+/// `stills` (TMDB episode number -> URL) with each `(slot, TMDB episode)`
+/// of `matched` showing that episode's still at the slot, or none when that
+/// episode has none. Read from the unmapped answer, so two rows that trade
+/// places both get the other's.
+fn remap_stills(
+    stills: IndexMap<String, Value>,
+    matched: &[(i64, i64)],
+) -> IndexMap<String, Value> {
+    let mut out = stills.clone();
+    for (slot, episode) in matched {
+        match stills.get(&episode.to_string()) {
+            Some(url) => {
+                out.insert(slot.to_string(), url.clone());
+            }
+            None => {
+                out.shift_remove(&slot.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// How long a stills answer and a series' TVDB order are kept. The

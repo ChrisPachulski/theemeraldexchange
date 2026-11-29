@@ -2936,7 +2936,9 @@ async fn store_reenriched_episode(
 /// 5: a nameless row holding a title another row of its season claims by
 ///    name takes the season's one unclaimed episode when it is the only
 ///    nameless row, else is left untitled ([`season_titles`]).
-const EPISODE_ORDER_RULE: i64 = 5;
+/// 6: such a row's TMDB episode is stored (`episodes.tmdb_episode`), so its
+///    still is that episode's, not the slot's.
+const EPISODE_ORDER_RULE: i64 = 6;
 
 /// What one [`reconcile_episode_groups`] pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -2964,6 +2966,8 @@ pub struct GroupReconcileReport {
 /// date, keeping its slot, file and watch state; a nameless row holding a
 /// title another row claims takes the season's spare episode, or is left
 /// untitled (and stamped, so the backfill's slot lookup asks the same rule).
+/// The TMDB episode a row's title came from goes to `episodes.tmdb_episode`
+/// (NULL for the slot's own), which the gateway's stills route reads.
 /// Counts go to `report`; false on a transient failure (rows done so far
 /// keep their new values).
 async fn retitle_by_name(
@@ -2972,9 +2976,16 @@ async fn retitle_by_name(
     (show_id, tmdb_id): (i64, i64),
     report: &mut GroupReconcileReport,
 ) -> Result<bool, AppError> {
-    type NamedRow = (i64, i64, Option<String>, Option<String>, String);
+    type NamedRow = (
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        String,
+    );
     let rows: Vec<NamedRow> = sqlx::query_as(
-        "SELECT e.season, e.episode, e.title, e.air_date, m.path FROM episodes e \
+        "SELECT e.season, e.episode, e.title, e.air_date, e.tmdb_episode, m.path FROM episodes e \
          JOIN media_files m ON m.id = e.file_id \
          WHERE e.show_id = ? AND e.season >= 1 AND e.episode >= 1 ORDER BY e.season, e.episode",
     )
@@ -2990,14 +3001,31 @@ async fn retitle_by_name(
         };
         let held: Vec<_> = chunk
             .iter()
-            .map(|(_, n, title, _, path)| (*n, title.as_deref(), Path::new(path.as_str())))
+            .map(|(_, n, title, _, _, path)| (*n, title.as_deref(), Path::new(path.as_str())))
             .collect();
         let titles = season_titles(&listing, &held, season);
-        for ((_, episode, title, air_date, _), decided) in chunk.iter().zip(titles) {
-            let (found, count) = match decided {
-                OwnTitle::Named(e) => (Some(e), &mut report.named),
-                OwnTitle::Gap(Some(e)) => (Some(e), &mut report.filled),
-                OwnTitle::Gap(None) => (None, &mut report.cleared),
+        for ((_, episode, title, air_date, pinned, _), decided) in chunk.iter().zip(titles) {
+            let found = match decided {
+                OwnTitle::Named(e) | OwnTitle::Gap(Some(e)) => Some(e),
+                OwnTitle::Gap(None) | OwnTitle::Slot => None,
+            };
+            let matched = found.map(|e| e.tmdb_episode);
+            if matched != *pinned {
+                sqlx::query(
+                    "UPDATE episodes SET tmdb_episode = ? \
+                     WHERE show_id = ? AND season = ? AND episode = ?",
+                )
+                .bind(matched)
+                .bind(show_id)
+                .bind(season)
+                .bind(episode)
+                .execute(&db.pool)
+                .await?;
+            }
+            let count = match decided {
+                OwnTitle::Named(_) => &mut report.named,
+                OwnTitle::Gap(Some(_)) => &mut report.filled,
+                OwnTitle::Gap(None) => &mut report.cleared,
                 OwnTitle::Slot => continue,
             };
             let ep = found.map(|e| TmdbEpisode {
@@ -3207,6 +3235,16 @@ pub async fn reconcile_episode_groups(
         {
             report.transient += 1;
             continue;
+        }
+        if group_id.is_some() {
+            // A TVDB-ordered show's stills come from its group, not a row.
+            sqlx::query(
+                "UPDATE episodes SET tmdb_episode = NULL \
+                 WHERE show_id = ? AND tmdb_episode IS NOT NULL",
+            )
+            .bind(show_id)
+            .execute(&db.pool)
+            .await?;
         }
         sqlx::query(
             "UPDATE shows SET tmdb_episode_group_key = ?, tmdb_episode_group = ? WHERE id = ?",
@@ -10938,6 +10976,18 @@ mod show_match_tests {
             ],
             "two names title one episode each; one titles two; one only before its marker; a two-episode file is not read"
         );
+        let pinned: Vec<Option<i64>> = sqlx::query_scalar(
+            "SELECT tmdb_episode FROM episodes WHERE show_id = ? ORDER BY episode",
+        )
+        .bind(show)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            pinned,
+            vec![Some(2), Some(1), None, None, None],
+            "a re-titled row keeps the TMDB episode its still comes from"
+        );
         // A later lookup goes the same way; a name titling nothing keeps the slot.
         let title = |f: TmdbFetch<TmdbEpisode>| match f {
             TmdbFetch::Found(e) => e.title,
@@ -11053,6 +11103,25 @@ mod show_match_tests {
             titles().await,
             want,
             "S01E03 takes the spare; S02E02 is left untitled"
+        );
+        let pinned: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
+            "SELECT season, episode, tmdb_episode FROM episodes WHERE show_id = ? \
+             ORDER BY season, episode",
+        )
+        .bind(show)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            pinned,
+            vec![
+                (1, 1, Some(1)),
+                (1, 2, Some(3)),
+                (1, 3, Some(2)),
+                (2, 1, Some(2)),
+                (2, 2, None),
+                (2, 3, None),
+            ]
         );
         let at = lookup_episode(&db, &tmdb, (show, 600), 2, 2, None)
             .await
