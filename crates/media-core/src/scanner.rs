@@ -595,6 +595,17 @@ async fn scan_once_with_probe_bin(
         }
     }
 
+    // Rows TMDB titles "Episode 3", or not at all, take their file name's
+    // title (no TMDB request).
+    match title_placeholders_by_name(db).await {
+        Ok(rows) if rows > 0 => tracing::info!(rows, "placeholder titles taken from file names"),
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!("placeholder-title pass failed: {e}");
+            report.errors += 1;
+        }
+    }
+
     if report.probe_failures > 0 {
         // One summary line per scan: the actionable set (with per-file
         // ProbeError variants) also rides the ScanReport into
@@ -2904,6 +2915,8 @@ fn release_token(word: &str) -> bool {
             r"|(?:blu-?ray|bd|br|web|hdtv|sdtv|pdtv|dvd|tv)(?:-?(?:rip|dl|\d{3,4}p))+",
             r"|web|bluray|blu-ray|webdl|web-dl",
             r"|amzn|dsnp|nf|hmax|hulu|pmtp|skst|cws|atvp|pcok|repack\d?|proper|multi",
+            r"|sdtv|hdtv|pdtv|dvd|dvdr|raw-hd|webrip|dsr|dsrip|tvrip|hdrip|upscaled",
+            r"|ita|eng|ger|german|french|truefrench|vostfr|dual|dubbed|subbed",
             r"|(?:aac|ddp|dd\+?|e?ac-?3|dts|truehd|atmos|flac|opus)[\d+]*|remux|internal",
             r"|mkv|mp4|avi|m4v)$",
         ))
@@ -3026,6 +3039,116 @@ fn paired_episodes<'a>(
     })
 }
 
+/// A TMDB title that names no episode: empty, a bare number ("12", "#3",
+/// "1.05"), a numbered stand-in ("Episode 3", "Ep. 4", "Week 2", "Folge
+/// 12", "Épisode 5", "Chapter 7", "Part 2"), or "TBA".
+fn placeholder_title(title: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^(?:(?:episode|episodio|episódio|épisode|ep|folge|aflevering|afsnit",
+            r"|avsnitt|jakso|odcinek|epizod[ae]?|cap[ií]tulo|chapter|week|part)\.?\s*)?",
+            r"#?\s*\d+(?:[.x]\d+)?$|^(?:tba|tbd|untitled)$",
+            r"|^(?:episode|part|chapter|week)\s+(?:one|two|three|four|five|six|seven|eight",
+            r"|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen",
+            r"|eighteen|nineteen|twenty)$",
+        ))
+        .expect("placeholder title pattern")
+    });
+    let title = title.trim();
+    title.is_empty() || RE.is_match(title)
+}
+
+/// The episode title a file's name carries past its season marker, before
+/// its first release token ([`release_token`]) or "[" tag: "Silo -
+/// S03E01 - Who Are You WEBDL-1080p.mkv" carries "Who Are You",
+/// "Dora.the.Explorer.S02E01.The.Big.Storm.576p.mkv" "The Big Storm". A
+/// name with spaces keeps its punctuation ("Operation - C.A.M.P."); a
+/// dotted one is read word by word, a run of single letters read back as
+/// one ("Operation.A.R.C.H.I.V.E": "Operation A.R.C.H.I.V.E."). A word whose
+/// part before a "-" is a release token ends the title too ("x264-GRP",
+/// "1080p-AMZN"). None for a name of two episodes by number ("S01E18-E19",
+/// "S08E01-02"), one with no title, or a placeholder ([`placeholder_title`]).
+fn name_title(file: &Path) -> Option<String> {
+    let name = file.file_name()?.to_str()?;
+    let tail = filename::after_marker(name)?;
+    let tail = match tail.rsplit_once('.') {
+        Some((stem, ext)) if VIDEO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()) => stem,
+        _ => tail,
+    };
+    let rest = tail.trim_start_matches([' ', '.', '-', '_']).as_bytes();
+    if matches!(rest, [b'e' | b'E', digit, ..] if digit.is_ascii_digit())
+        || matches!(tail.as_bytes(), [b'-', digit, ..] if digit.is_ascii_digit())
+    {
+        return None;
+    }
+    let spaced = tail.contains(' ');
+    let words: Vec<&str> = if spaced {
+        tail.split_whitespace().collect()
+    } else {
+        tail.split(['.', '_']).filter(|w| !w.is_empty()).collect()
+    };
+    let ends = |w: &str| {
+        w.starts_with('[')
+            || release_token(w.trim_matches('-'))
+            || w.split_once('-')
+                .is_some_and(|(head, _)| release_token(head))
+    };
+    let lead: Vec<&str> = words.into_iter().take_while(|w| !ends(w)).collect();
+    let letter = |w: &str| w.len() == 1 && w.chars().all(char::is_alphabetic);
+    let mut parts: Vec<String> = Vec::new();
+    for (i, word) in lead.iter().enumerate() {
+        let run = !spaced && letter(word);
+        let joins = run && i > 0 && letter(lead[i - 1]);
+        let next_letter = lead.get(i + 1).is_some_and(|w| letter(w));
+        match parts.last_mut() {
+            Some(last) if joins => last.push_str(&format!("{word}.")),
+            _ if run && next_letter => parts.push(format!("{word}.")),
+            _ => parts.push((*word).to_string()),
+        }
+    }
+    let title = parts.join(" ");
+    let title = title.trim_matches([' ', '-', '_']);
+    (title.chars().any(char::is_alphabetic) && !placeholder_title(title)).then(|| title.to_string())
+}
+
+/// The title a row on `file` shows for TMDB's `title`: TMDB's, unless it
+/// names no episode ([`placeholder_title`]: none, "Episode 3") and the
+/// file's name carries one ([`name_title`]).
+fn shown_title(title: Option<&str>, file: &Path) -> Option<String> {
+    match title {
+        Some(t) if !placeholder_title(t) => Some(t.to_string()),
+        _ => name_title(file).or_else(|| title.map(str::to_string)),
+    }
+}
+
+/// Every row whose title names no episode ([`placeholder_title`]: none,
+/// "Episode 3", "Week 2") takes the title its file's name carries
+/// ([`name_title`]), on any show, order or season. No TMDB request;
+/// returns the rows re-titled.
+pub async fn title_placeholders_by_name(db: &Db) -> Result<usize, AppError> {
+    let rows: Vec<(i64, Option<String>, String)> = sqlx::query_as(
+        "SELECT e.id, e.title, m.path FROM episodes e JOIN media_files m ON m.id = e.file_id",
+    )
+    .fetch_all(&db.pool)
+    .await?;
+    let mut titled = 0;
+    for (id, title, path) in rows {
+        if title.as_deref().is_some_and(|t| !placeholder_title(t)) {
+            continue;
+        }
+        let Some(named) = name_title(Path::new(&path)) else {
+            continue;
+        };
+        sqlx::query("UPDATE episodes SET title = ? WHERE id = ?")
+            .bind(&named)
+            .bind(id)
+            .execute(&db.pool)
+            .await?;
+        titled += 1;
+    }
+    Ok(titled)
+}
+
 /// [`lookup_episode`] for a show numbered by its TV order `group`
 /// ([`TV_ORDER`]): the [`tv_order_episode`] of the file the slot's row
 /// holds (or `file`, for a slot no row holds yet), whose name and air date
@@ -3132,7 +3255,16 @@ async fn store_reenriched_episode(
 /// 7: a name can also title two episodes ("A.and.B"), a short title that is
 ///    its whole name, or one segment of a segmented title
 ///    ([`own_titled_episode`]).
-const EPISODE_ORDER_RULE: i64 = 7;
+/// 8: the key also carries the sum of the show's rows' file ids, so a
+///    renamed or replaced file re-decides its show; a row its name does not
+///    title and whose title names no episode ("Episode 3", none) takes its
+///    slot's current TMDB title, and one whose title no TMDB episode of the
+///    season has (left from another series: "The Seven Deadly Sins" kept
+///    "Four Knights of the Apocalypse" titles) its name's; a TMDB title
+///    that names no episode gives way to the file name's ([`shown_title`]);
+///    "DVD", "SDTV", "HDTV" and language tags end a name's title
+///    ([`release_token`]).
+const EPISODE_ORDER_RULE: i64 = 8;
 
 /// What one [`reconcile_episode_groups`] pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -3150,6 +3282,10 @@ pub struct GroupReconcileReport {
     pub filled: usize,
     /// Nameless rows whose title another row claims by name, left untitled.
     pub cleared: usize,
+    /// Rows no name titles whose placeholder title (or none) gave way to
+    /// their slot's TMDB title or their name's, and rows whose title no
+    /// TMDB episode of their season has that took their name's.
+    pub refreshed: usize,
     /// Shows left for the next pass by a transient TMDB failure.
     pub transient: usize,
 }
@@ -3198,7 +3334,7 @@ async fn retitle_by_name(
             .map(|(_, n, title, _, _, path)| (*n, title.as_deref(), Path::new(path.as_str())))
             .collect();
         let titles = season_titles(&listing, &held, season);
-        for ((_, episode, title, air_date, pinned, _), decided) in chunk.iter().zip(titles) {
+        for ((_, episode, title, air_date, pinned, path), decided) in chunk.iter().zip(titles) {
             let (found, named_title) = match &decided {
                 OwnTitle::Named(m) => (Some(m.episode), m.title()),
                 OwnTitle::Gap(Some(e)) => (Some(*e), e.title.clone()),
@@ -3217,16 +3353,55 @@ async fn retitle_by_name(
                 .execute(&db.pool)
                 .await?;
             }
-            let count = match decided {
-                OwnTitle::Named(_) => &mut report.named,
-                OwnTitle::Gap(Some(_)) => &mut report.filled,
-                OwnTitle::Gap(None) => &mut report.cleared,
+            let file = Path::new(path.as_str());
+            // A title none of the season's TMDB episodes has (one left from
+            // another series' match) gives way to the file name's.
+            let unknown = |t: &str| {
+                !listing
+                    .iter()
+                    .any(|e| e.title.as_deref().is_some_and(|l| run_key(l) == run_key(t)))
+            };
+            if matches!(decided, OwnTitle::Slot)
+                && let Some(stored) = title.as_deref()
+                && !placeholder_title(stored)
+                && unknown(stored)
+            {
+                if let Some(named) = name_title(file).filter(|n| n != stored) {
+                    let ep = TmdbEpisode {
+                        title: Some(named),
+                        air_date: air_date.clone(),
+                    };
+                    store_reenriched_episode(db, show_id, season, *episode, Some(&ep)).await?;
+                    report.refreshed += 1;
+                }
+                continue;
+            }
+            let (count, found) = match decided {
+                OwnTitle::Named(_) => (&mut report.named, found),
+                OwnTitle::Gap(Some(_)) => (&mut report.filled, found),
+                OwnTitle::Gap(None) => (&mut report.cleared, None),
+                OwnTitle::Slot if title.as_deref().is_none_or(placeholder_title) => {
+                    match listing.iter().find(|e| e.episode == *episode) {
+                        Some(slot) => (&mut report.refreshed, Some(slot)),
+                        None => continue,
+                    }
+                }
                 OwnTitle::Slot => continue,
             };
-            let ep = found.map(|e| TmdbEpisode {
-                title: named_title.clone(),
-                air_date: e.air_date.clone(),
-            });
+            let named_title = match decided {
+                OwnTitle::Slot => found.and_then(|e| e.title.clone()),
+                _ => named_title,
+            };
+            let ep = match found {
+                Some(e) => Some(TmdbEpisode {
+                    title: shown_title(named_title.as_deref(), file),
+                    air_date: e.air_date.clone(),
+                }),
+                None => name_title(file).map(|t| TmdbEpisode {
+                    title: Some(t),
+                    air_date: None,
+                }),
+            };
             let now = ep.as_ref().map(|e| (&e.title, &e.air_date));
             if now.unwrap_or((&None, &None)) == (title, air_date) {
                 continue;
@@ -3265,17 +3440,18 @@ pub async fn reconcile_episode_groups(
     if tmdb.api_key.is_none() {
         return Ok(report);
     }
-    type GroupRow = (i64, i64, Option<String>, Option<String>, i64, i64);
+    type GroupRow = (i64, i64, Option<String>, Option<String>, i64, i64, i64);
     let rows: Vec<GroupRow> = sqlx::query_as(
         "SELECT s.id, s.tmdb_id, s.tmdb_episode_group_key, s.tmdb_episode_group, \
-         MAX(e.season), COUNT(*) FROM shows s JOIN episodes e ON e.show_id = s.id \
+         MAX(e.season), COUNT(*), SUM(e.file_id) \
+         FROM shows s JOIN episodes e ON e.show_id = s.id \
          WHERE s.tmdb_id IS NOT NULL AND s.tmdb_split_chain IS NULL \
          AND e.season >= 1 AND e.episode >= 1 GROUP BY s.id",
     )
     .fetch_all(&db.pool)
     .await?;
-    for (show_id, tmdb_id, stored_key, stored_group, max_season, count) in rows {
-        let key = format!("{tmdb_id}:{max_season}:{count}:r{EPISODE_ORDER_RULE}");
+    for (show_id, tmdb_id, stored_key, stored_group, max_season, count, files) in rows {
+        let key = format!("{tmdb_id}:{max_season}:{count}:{files}:r{EPISODE_ORDER_RULE}");
         if stored_key.as_deref() == Some(key.as_str()) {
             continue;
         }
@@ -11422,7 +11598,7 @@ mod show_match_tests {
                     some("2002-01-04"),
                     Some(4)
                 ),
-                (5, None, None, None),
+                (5, some("Justice League"), None, None),
                 (
                     6,
                     some("Word Show and the Hidden Lake"),
@@ -11431,7 +11607,8 @@ mod show_match_tests {
                 ),
             ],
             "a short whole name, a short of a \" / \" title, a pair (claiming S01E05's slot \
-             episode), and a part of an \" and \" title, which keeps its whole title"
+             episode, so S01E05 keeps only its name's title), and a part of an \" and \" \
+             title, which keeps its whole title"
         );
         let at = lookup_episode(&db, &tmdb, (show, 700), 1, 4, None)
             .await
@@ -11441,6 +11618,255 @@ mod show_match_tests {
                 if e.title.as_deref() == Some("The Algae's Always Greener / SpongeGuard on Duty")),
             "{at:?}"
         );
+    }
+
+    #[test]
+    fn a_placeholder_title_names_no_episode() {
+        for title in [
+            "",
+            " ",
+            "Episode 3",
+            "episode 12",
+            "Ep. 4",
+            "Week 2",
+            "Folge 12",
+            "Épisode 5",
+            "Chapter 7",
+            "Part 2",
+            "#5",
+            "12",
+            "Episode 1.05",
+            "TBA",
+            "Episode Two",
+        ] {
+            assert!(placeholder_title(title), "{title:?}");
+        }
+        for title in [
+            "Who Are You",
+            "Night Country: Part 1",
+            "Episode Two Hundred",
+            "The 4th",
+        ] {
+            assert!(!placeholder_title(title), "{title:?} names an episode");
+        }
+    }
+
+    #[test]
+    fn a_name_carries_the_title_past_its_marker() {
+        for (name, want) in [
+            (
+                "Silo - S03E01 - Who Are You WEBDL-1080p.mkv",
+                Some("Who Are You"),
+            ),
+            (
+                "Family Ties - S06E06 - Super Mom DVD.mkv",
+                Some("Super Mom"),
+            ),
+            (
+                "The Cosby Show - S05E19 - The Boys of Winter SDTV.mp4",
+                Some("The Boys of Winter"),
+            ),
+            (
+                "Shark Tank - S15E03 - Bot-It, Wellingtons, Glove Wrap WEBDL-720p.mkv",
+                Some("Bot-It, Wellingtons, Glove Wrap"),
+            ),
+            (
+                "Show - S01E04 - Operation - C.A.M.P. HDTV-720p.mkv",
+                Some("Operation - C.A.M.P."),
+            ),
+            (
+                "Dora.the.Explorer.S02E01.The.Big.Storm.576p.mkv",
+                Some("The Big Storm"),
+            ),
+            ("Los Simpson 33x05 En el clavo.mkv", Some("En el clavo")),
+            ("Show - S01E05 - Episode 5 WEBDL-1080p.mkv", None),
+            ("Show - S01E05 - TBA WEBDL-1080p.mkv", None),
+            ("The Seven Deadly Sins S01E09 1080p.mkv", None),
+            ("Show.S01E05.INTERNAL.1080p.WEB.X264-INFLATE.mkv", None),
+            (
+                "[Yameii].Attack.on.Titan-S04E29.[English.Dub].[AS.WEB-DL.1080p].mkv",
+                None,
+            ),
+            ("Show - S01E18-E19 - A + B WEBDL-1080p.mkv", None),
+            (
+                "Daniel.Tigers.Neighborhood.S08E01-02.Grownups.Music.Shop.1080p.mkv",
+                None,
+            ),
+            (
+                "Family.Guy.S11E16.12.and.a.Half.Angry.Men.1080p.mkv",
+                Some("12 and a Half Angry Men"),
+            ),
+            ("Show.S01E05.mkv", None),
+            ("Rocket.Power.S04E07.DSR.x264-REGRET.mp4", None),
+            (
+                "Family.Guy.S08E21.Partial.Terms.of.Endearment.1080p-AMZN.WEB-DL.mkv",
+                Some("Partial Terms of Endearment"),
+            ),
+            ("Mythic.Quest.2x09.TBD.ITA-ENG.1080p.WEB.mkv", None),
+            (
+                "Downton.Abbey.S01E04.Episode.Four.1080p.AMZN.WEB-DL.mkv",
+                None,
+            ),
+            (
+                "Codename.Kids.Next.Door.S03E06.Operation.A.R.C.H.I.V.E.1080p.mkv",
+                Some("Operation A.R.C.H.I.V.E."),
+            ),
+        ] {
+            assert_eq!(name_title(Path::new(name)).as_deref(), want, "{name}");
+        }
+        assert_eq!(
+            shown_title(
+                Some("Episode 3"),
+                Path::new("S - S01E03 - Real WEBDL-1080p.mkv")
+            )
+            .as_deref(),
+            Some("Real")
+        );
+        assert_eq!(
+            shown_title(Some("Kept"), Path::new("S - S01E03 - Real WEBDL-1080p.mkv")).as_deref(),
+            Some("Kept"),
+            "a real TMDB title stands"
+        );
+        assert_eq!(
+            shown_title(Some("Episode 3"), Path::new("S.S01E03.1080p.mkv")).as_deref(),
+            Some("Episode 3"),
+            "a name with no title keeps TMDB's placeholder"
+        );
+    }
+
+    // Shark Tank (live 2026-11-29): TMDB titles 126 of its rows "Episode N";
+    // Sonarr names their files by TVDB's titles ("Bot-It, Wellingtons, ...").
+    // Outer Banks S05E01 kept the "Episode 1" it was first stored with after
+    // TMDB named it "The Crossing": a titled row is never looked up again.
+    // And a rename (Sonarr's RenameFiles) changes no row count, so the show
+    // was never re-decided and the new names were never read.
+    #[tokio::test]
+    async fn a_placeholder_title_gives_way_and_a_rename_re_decides() {
+        let root = tempdir().unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "Tank", 701, None).await;
+        let dir = root.path().join("Tank").join("Season 1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut files = Vec::new();
+        for (episode, name, stored) in [
+            (
+                1,
+                "Tank - S01E01 - Bot-It, PupBox WEBDL-720p.mkv",
+                "Episode 1",
+            ),
+            (2, "Tank.S01E02.1080p.WEB.x264-GRP.mkv", "Episode 2"),
+            (3, "Tank.S01E03.1080p.WEB.x264-GRP.mkv", "Episode 3"),
+            (4, "Tank.S01E04.1080p.WEB.x264-GRP.mkv", "Kept Title"),
+            (
+                5,
+                "Tank - S01E05 - Sin of the Forest WEBDL-720p.mkv",
+                "THE BOY'S DEPARTURE",
+            ),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, b"").unwrap();
+            files.push(seed_episode_at(&db, show, 1, episode, &path, 1080).await);
+            sqlx::query("UPDATE episodes SET title = ? WHERE show_id = ? AND episode = ?")
+                .bind(stored)
+                .bind(show)
+                .bind(episode)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        let details = serde_json::json!({ "name": "Tank", "seasons": [
+            {"season_number": 1, "episode_count": 5},
+        ]})
+        .to_string();
+        let names = [
+            "Episode 1",
+            "The Crossing",
+            "Episode 3",
+            "Kept Title",
+            "The Sin in the Forest",
+        ];
+        let episodes: Vec<_> = (1..=5)
+            .zip(names)
+            .map(|(n, name)| {
+                serde_json::json!({"season_number": 1, "episode_number": n,
+                                   "name": name, "air_date": format!("2014-10-0{n}")})
+            })
+            .collect();
+        let season = serde_json::json!({ "episodes": episodes }).to_string();
+        let stub = StubServer::start(move |raw| {
+            let (path, _) = request(raw);
+            let body = match path.as_str() {
+                "/tv/701" => details.clone(),
+                "/tv/701/season/1" => season.clone(),
+                _ => return (404, "{}".into()),
+            };
+            (200, body)
+        });
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        let titles = || async {
+            sqlx::query_as::<_, (i64, Option<String>)>(
+                "SELECT episode, title FROM episodes WHERE show_id = ? ORDER BY episode",
+            )
+            .bind(show)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+        };
+        let report = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        assert_eq!(
+            (report.checked, report.refreshed, report.transient),
+            (1, 4, 0),
+            "rows 1, 2 and 5 re-titled, row 3 takes its slot's air date"
+        );
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            titles().await,
+            vec![
+                (1, some("Bot-It, PupBox")),
+                (2, some("The Crossing")),
+                (3, some("Episode 3")),
+                (4, some("Kept Title")),
+                (5, some("Sin of the Forest")),
+            ],
+            "a placeholder gives way to the name's title, else to TMDB's current one; \
+             a title of the season stands, one it lacks gives way to the name's"
+        );
+        // Sonarr renames S01E03: a new file at the slot, no row count change.
+        let renamed = dir.join("Tank - S01E03 - Mentos and Soda WEBDL-720p.mkv");
+        std::fs::write(&renamed, b"").unwrap();
+        sqlx::query(
+            "INSERT INTO media_files \
+             (path, size_bytes, mtime, container, duration_secs, video_codec, \
+              video_height, video_profile, hdr_format, audio_tracks_json, \
+              subtitle_tracks_json, scanned_at) \
+             VALUES (?, 1, 't', 'mkv', 1, 'h264', 1080, NULL, NULL, '[]', '[]', 't')",
+        )
+        .bind(renamed.to_str().unwrap())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE episodes SET file_id = (SELECT id FROM media_files WHERE path = ?) \
+             WHERE file_id = ?",
+        )
+        .bind(renamed.to_str().unwrap())
+        .bind(files[2])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(title_placeholders_by_name(&db).await.unwrap(), 1);
+        assert_eq!(titles().await[2], (3, some("Mentos and Soda")));
+        let again = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        assert_eq!(again.checked, 1, "a renamed file re-decides its show");
+        assert_eq!(
+            titles().await[2],
+            (3, some("Mentos and Soda")),
+            "and the name's title stays"
+        );
+        let settled = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        assert_eq!(settled.checked, 0);
+        assert_eq!(title_placeholders_by_name(&db).await.unwrap(), 0);
     }
 
     // One Piece (live 2026-11-28): TMDB's own seasons (61, 16, 14, ...) are
@@ -13035,8 +13461,10 @@ mod show_match_tests {
         let titles_before = titles().await;
         let group_requests_before = stub.total_hits();
         let groups = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        let placeholders = title_placeholders_by_name(&db).await.unwrap();
         let group_requests = stub.total_hits() - group_requests_before;
         let groups_again = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        let placeholders_again = title_placeholders_by_name(&db).await.unwrap();
         let titles_after = titles().await;
         let grouped: Vec<(i64, String, Option<String>)> = sqlx::query_as(
             "SELECT id, title, tmdb_episode_group FROM shows WHERE tmdb_episode_group IS NOT NULL",
@@ -13316,6 +13744,7 @@ mod show_match_tests {
                 "episode_requests_both_scans": second_scan_episode_requests,
                 "episode_requests": stub.hit_count_containing("/season/"),
                 "groups": format!("{groups:?}"), "groups_again": format!("{groups_again:?}"),
+                "placeholders": placeholders, "placeholders_again": placeholders_again,
                 "group_requests": group_requests, "regrouped": regrouped,
             }))
             .unwrap(),
