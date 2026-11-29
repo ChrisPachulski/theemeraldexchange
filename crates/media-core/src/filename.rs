@@ -209,13 +209,44 @@ fn strip_leading_group(text: &str) -> &str {
 /// to both movie titles and show names. Operates on a cleaned string so a
 /// dotted release name has already become spaces.
 fn strip_tags(cleaned: &str) -> String {
+    cut_tags(cleaned, false)
+}
+
+/// [`strip_tags`] for the title a year follows ("Internal.Affairs.1990"):
+/// release flags come after the year, so a flag word before it is part of the
+/// title ("A Proper Job 2010"). Resolution, source and codec tokens still cut.
+fn strip_title_tags(cleaned: &str) -> String {
+    cut_tags(cleaned, true)
+}
+
+/// Release flags that are also ordinary title words.
+const FLAG_WORDS: &[&str] = &[
+    "proper",
+    "repack",
+    "internal",
+    "extended",
+    "uncut",
+    "remastered",
+    "imax",
+];
+
+fn cut_tags(cleaned: &str, before_year: bool) -> String {
     let prefixed = format!(" {cleaned}");
-    if let Some(m) = noise_re().find(&prefixed) {
-        // m.start() points at the leading boundary (space or start). Cut there.
-        let cut = m.start();
-        prefixed[..cut].trim().to_string()
-    } else {
-        cleaned.trim().to_string()
+    // A match starts at its leading boundary (space or start). One at 0 is the
+    // name's first word, never a tag: "Uncut Gems", "Internal Affairs".
+    // Before the year a flag word is a tag only when it opens an edition name
+    // ("Avatar Extended Collectors Cut 2009").
+    let edition = |rest: &str| {
+        rest.split_whitespace()
+            .any(|w| matches!(w.to_lowercase().as_str(), "cut" | "edition" | "version"))
+    };
+    let tag = noise_re().find_iter(&prefixed).find(|m| {
+        let flag = FLAG_WORDS.contains(&m.as_str().trim().to_lowercase().as_str());
+        m.start() > 0 && !(before_year && flag && !edition(&prefixed[m.end()..]))
+    });
+    match tag {
+        Some(m) => prefixed[..m.start()].trim().to_string(),
+        None => cleaned.trim().to_string(),
     }
 }
 
@@ -456,7 +487,7 @@ fn parse_movie(stem: &str) -> ParsedName {
             && (run.starts_with(b"19") || run.starts_with(b"20"));
         if is_year {
             let year: i64 = stem[i..i + 4].parse().unwrap();
-            let preceding = strip_tags(&clean(&stem[..i]));
+            let preceding = strip_title_tags(&clean(&stem[..i]));
             if !preceding.is_empty() {
                 chosen = Some((i, year));
             }
@@ -467,7 +498,7 @@ fn parse_movie(stem: &str) -> ParsedName {
     }
 
     if let Some((start, year)) = chosen {
-        let title = strip_tags(&clean(&stem[..start]));
+        let title = strip_title_tags(&clean(&stem[..start]));
         if !title.is_empty() {
             return ParsedName::Movie {
                 title,
@@ -1276,6 +1307,79 @@ mod tests {
                 title: "Heat".to_string(),
                 year: Some(1995),
             }
+        );
+    }
+
+    fn movie(name: &str) -> ParsedName {
+        let path = Path::new("/media/Movies/Folder").join(name);
+        classify(RootKind::Movies, &path, name)
+    }
+
+    fn titled(title: &str, year: Option<i64>) -> ParsedName {
+        ParsedName::Movie {
+            title: title.into(),
+            year,
+        }
+    }
+
+    #[test]
+    fn a_title_opening_with_a_flag_word_keeps_it() {
+        assert_eq!(
+            movie("Uncut.Gems.2019.BluRay.1080p.DTS-HD.MA.5.1.x264-HDH.mkv"),
+            titled("Uncut Gems", Some(2019))
+        );
+        assert_eq!(
+            movie("Internal.Affairs.1990.1080p.BluRay.x264.mkv"),
+            titled("Internal Affairs", Some(1990))
+        );
+        assert_eq!(
+            movie("Extended.Stay.2023.WEB-DL.1080p.mkv"),
+            titled("Extended Stay", Some(2023))
+        );
+        assert_eq!(
+            movie("ReMastered.Devil.at.the.Crossroads.2019.1080p.NF.WEB-DL.mkv"),
+            titled("ReMastered Devil at the Crossroads", Some(2019))
+        );
+        assert_eq!(movie("Uncut Gems.mkv"), titled("Uncut Gems", None));
+    }
+
+    #[test]
+    fn a_flag_word_inside_a_title_before_its_year_stays() {
+        assert_eq!(
+            movie("A.Proper.Job.2010.720p.mkv"),
+            titled("A Proper Job", Some(2010))
+        );
+        assert_eq!(
+            movie("The Imax Experience (2004).mkv"),
+            titled("The Imax Experience", Some(2004))
+        );
+    }
+
+    #[test]
+    fn tags_after_the_year_are_still_stripped() {
+        assert_eq!(
+            movie("Avatar.2009.EXTENDED.1080p.BluRay.x264.mkv"),
+            titled("Avatar", Some(2009))
+        );
+        assert_eq!(
+            movie("Heat.1995.REMASTERED.PROPER.2160p.UHD.mkv"),
+            titled("Heat", Some(1995))
+        );
+        assert_eq!(
+            movie("Uncut.Gems.2019.UNCUT.1080p.mkv"),
+            titled("Uncut Gems", Some(2019))
+        );
+        assert_eq!(
+            movie("Movie.1080p.BluRay.2019.mkv"),
+            titled("Movie", Some(2019))
+        );
+        assert_eq!(movie("Avatar.EXTENDED.1080p.mkv"), titled("Avatar", None));
+        // Live library name: an edition before the year is still a tag.
+        assert_eq!(
+            movie(
+                "Avatar-Extended.Collectors.Cut.2009.2160p.H265.10.bit.DV.HDR10ita.eng.AC3.5.1.sub.ita.eng.Licdom.mkv"
+            ),
+            titled("Avatar", Some(2009))
         );
     }
 }
