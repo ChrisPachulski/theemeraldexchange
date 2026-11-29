@@ -394,3 +394,85 @@ async fn stills_past_the_whole_chain_are_empty() {
     assert!(v["stills"].as_object().unwrap().is_empty());
     assert_eq!(fake.count("/tmdb/3/tv/87012/season/11"), 0);
 }
+
+/// One Piece (TVDB 81797 = TMDB 37854): TMDB's own seasons are not TVDB's,
+/// its "TVDB Order" group is. Reduced: TVDB season 2 is TMDB 1x3, 2x1.
+fn one_piece_routes() -> Vec<super::fake::Route> {
+    use super::fake::Route;
+    let episode = |order: u32, season: u32, number: u32, still: Option<&str>| {
+        json!({ "order": order, "season_number": season, "episode_number": number,
+                "still_path": still })
+    };
+    vec![
+        Route::json(
+            "/tmdb/3/find/81797",
+            200,
+            &json!({ "tv_results": [ { "id": 37854 } ] }),
+        ),
+        Route::json(
+            "/tmdb/3/tv/37854/episode_groups",
+            200,
+            &json!({ "results": [
+                { "id": "wiki", "type": 1, "name": "Wikipedia Seasons" },
+                { "id": "tvdb", "type": 1, "name": "TVDB Order" },
+            ] }),
+        ),
+        Route::json(
+            "/tmdb/3/tv/episode_group/tvdb",
+            200,
+            &json!({ "groups": [
+                { "order": 1, "episodes": [
+                    episode(0, 1, 1, Some("/rd.jpg")), episode(1, 1, 2, Some("/buggy.jpg")),
+                ] },
+                { "order": 2, "episodes": [
+                    episode(1, 2, 1, None), episode(0, 1, 3, Some("/syrup.jpg")),
+                ] },
+            ] }),
+        ),
+        Route::json(
+            "/tmdb/3/tv/37854/season/1",
+            200,
+            &json!({ "episodes": [ { "episode_number": 1, "still_path": "/own-1x1.jpg" } ] }),
+        ),
+        Route::json(
+            "/tmdb/3/tv/37854/season/2",
+            200,
+            &json!({ "episodes": [ { "episode_number": 1, "still_path": "/own-2x1.jpg" } ] }),
+        ),
+    ]
+}
+
+async fn one_piece_stills(app: &Router, cookie: &str, season: u32) -> serde_json::Value {
+    let req = Request::get(format!("/api/tmdb/stills?tvdbId=81797&season={season}"))
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .unwrap();
+    let r = send(app, req).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    serde_json::from_str(&r.body).unwrap()
+}
+
+#[tokio::test]
+async fn stills_of_a_tvdb_ordered_season_come_from_the_tvdb_order_group() {
+    let fake = super::fake::Fake::start(one_piece_routes()).await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let v = one_piece_stills(&app, &cookie, 2).await;
+    assert_eq!(
+        v["stills"],
+        json!({ "1": "https://image.tmdb.org/t/p/w780/syrup.jpg" }),
+        "TVDB 2x1 is TMDB 1x3; 2x2 has no still"
+    );
+    assert_eq!(fake.count("/tmdb/3/tv/37854/season/2"), 0);
+}
+
+#[tokio::test]
+async fn stills_of_a_season_the_tvdb_order_numbers_as_tmdb_does_stay_tmdbs_own() {
+    let fake = super::fake::Fake::start(one_piece_routes()).await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let v = one_piece_stills(&app, &cookie, 1).await;
+    assert_eq!(
+        v["stills"],
+        json!({ "1": "https://image.tmdb.org/t/p/w780/own-1x1.jpg" })
+    );
+    assert_eq!(fake.count("/tmdb/3/tv/37854/season/1"), 1);
+}

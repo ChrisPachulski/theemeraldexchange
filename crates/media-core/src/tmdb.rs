@@ -1178,25 +1178,13 @@ impl TmdbClient {
     /// `(season, episode count)` for its regular seasons in season order
     /// (specials left out). Cached per scan.
     pub(crate) async fn season_orders(&self, id: i64) -> TmdbFetch<Vec<Vec<(i64, i64)>>> {
-        if self.api_key.is_none() {
-            return TmdbFetch::Transient;
-        }
-        let doc = match self.tv_details(id).await {
-            TmdbFetch::Found(doc) => doc,
+        let own = match self.own_seasons(id).await {
+            TmdbFetch::Found(own) => own,
             TmdbFetch::DefinitiveMiss => return TmdbFetch::DefinitiveMiss,
             TmdbFetch::Transient => return TmdbFetch::Transient,
         };
         let number =
             |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_i64);
-        let mut own: Vec<(i64, i64)> = doc
-            .get("seasons")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|s| Some((number(s, "season_number")?, number(s, "episode_count")?)))
-            .filter(|(season, _)| *season > 0)
-            .collect();
-        own.sort_unstable();
         let mut orders = vec![own];
         let groups = match self
             .get_json_cached(&format!("/tv/{id}/episode_groups"), &[])
@@ -1241,6 +1229,75 @@ impl TmdbClient {
             orders.push(order);
         }
         TmdbFetch::Found(orders)
+    }
+
+    /// TMDB's own regular seasons of a series as `(season, episode count)`
+    /// in season order, from its (per-scan cached) details.
+    pub(crate) async fn own_seasons(&self, id: i64) -> TmdbFetch<Vec<(i64, i64)>> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        let doc = match self.tv_details(id).await {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let number =
+            |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_i64);
+        let mut own: Vec<(i64, i64)> = doc
+            .get("seasons")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|s| Some((number(s, "season_number")?, number(s, "episode_count")?)))
+            .filter(|(season, _)| *season > 0)
+            .collect();
+        own.sort_unstable();
+        TmdbFetch::Found(own)
+    }
+
+    /// The series' TVDB order ([`crate::episode_group`]): its group id and
+    /// regular-season episodes, `None` when it has no single TVDB order.
+    /// Cached per scan.
+    pub(crate) async fn tvdb_order(
+        &self,
+        id: i64,
+    ) -> TmdbFetch<Option<(String, Vec<crate::episode_group::GroupEpisode>)>> {
+        let listing = match self
+            .get_json_cached(&format!("/tv/{id}/episode_groups"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::Found(None),
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let Some(group) = crate::episode_group::tvdb_order_id(&listing) else {
+            return TmdbFetch::Found(None);
+        };
+        match self.episode_group(&group).await {
+            TmdbFetch::Found(episodes) => TmdbFetch::Found(Some((group, episodes))),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::Found(None),
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
+    /// The regular-season episodes of episode group `group`
+    /// ([`crate::episode_group::group_episodes`]). Cached per scan.
+    pub(crate) async fn episode_group(
+        &self,
+        group: &str,
+    ) -> TmdbFetch<Vec<crate::episode_group::GroupEpisode>> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        match self
+            .get_json_cached(&format!("/tv/episode_group/{group}"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => TmdbFetch::Found(crate::episode_group::group_episodes(&doc)),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
     }
 
     /// The TMDB TV entry filed under a TVDB id: `(tmdb_id, name)` of the first

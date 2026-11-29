@@ -234,6 +234,10 @@ async fn stills(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) 
     let Some(id) = data.pointer("/tv_results/0/id").filter(|v| truthy(v)) else {
         return Json(json!({ "stills": {} })).into_response();
     };
+    // A TVDB-ordered show (One Piece): TVDB season N is not TMDB's own.
+    if let Some(stills) = tvdb_order_stills(&st, id, season).await {
+        return Json(json!({ "stills": stills })).into_response();
+    }
     let mut reply = tmdb_fetch(&st, &format!("/tv/{}/season/{season}", js_string(id)), &[]).await;
     if reply.status == StatusCode::NOT_FOUND {
         // Past the found entry's last season: a split show continues in a
@@ -253,6 +257,47 @@ async fn stills(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) 
         return internal();
     };
     Json(json!({ "stills": project_stills(&body) })).into_response()
+}
+
+/// Stills for TVDB `season` from the series' TVDB order
+/// ([`media_core::episode_group`]), keyed by TVDB episode number, when that
+/// order numbers the season differently from TMDB's own (One Piece's TVDB
+/// season 15 is TMDB 13x517 onwards). `None` without a TVDB order, when it
+/// lacks the season or numbers it as TMDB does, or on a TMDB failure: the
+/// route then answers from TMDB's own season, as before.
+async fn tvdb_order_stills(
+    st: &AppState,
+    found: &Value,
+    season: u32,
+) -> Option<IndexMap<String, Value>> {
+    use media_core::episode_group::{group_episodes, season_is_own, tvdb_order_id};
+    let listing = tmdb_fetch(st, &format!("/tv/{}/episode_groups", js_string(found)), &[]).await;
+    if !listing.is_success() {
+        return None;
+    }
+    let group = tvdb_order_id(&parse(&listing)?)?;
+    let doc = tmdb_fetch(st, &format!("/tv/episode_group/{group}"), &[]).await;
+    if !doc.is_success() {
+        return None;
+    }
+    let episodes = group_episodes(&parse(&doc)?);
+    let season = i64::from(season);
+    if !episodes.iter().any(|e| e.season == season) || season_is_own(&episodes, season) {
+        return None;
+    }
+    Some(
+        episodes
+            .iter()
+            .filter(|e| e.season == season)
+            .filter_map(|e| {
+                let path = e.still_path.as_deref()?;
+                Some((
+                    e.episode.to_string(),
+                    Value::String(format!("{STILL_BASE}{path}")),
+                ))
+            })
+            .collect(),
+    )
 }
 
 /// The TMDB `(tmdb_id, season)` that TVDB `season` of a split show lives

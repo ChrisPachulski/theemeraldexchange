@@ -570,6 +570,23 @@ async fn scan_once_with_probe_bin(
         }
     }
 
+    // TVDB-ordered shows: decide stale episode orders and re-enrich episodes
+    // looked up at the wrong TMDB numbering (zero requests once decided).
+    match reconcile_episode_groups(db, tmdb).await {
+        Ok(groups) if groups.checked > 0 => tracing::info!(
+            checked = groups.checked,
+            regrouped = groups.regrouped,
+            episodes = groups.episodes,
+            transient = groups.transient,
+            "episode-order pass complete"
+        ),
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!("episode-order pass failed: {e}");
+            report.errors += 1;
+        }
+    }
+
     if report.probe_failures > 0 {
         // One summary line per scan: the actionable set (with per-file
         // ProbeError variants) also rides the ScanReport into
@@ -1001,6 +1018,9 @@ async fn episode_target(
 }
 
 /// [`TmdbClient::episode`] at the [`episode_target`] of a local episode.
+/// A regular episode of a show looked up through its TVDB order
+/// ([`show_episode_group`]) is that group's episode instead: its name and
+/// air date ride in the group document, so no per-episode request.
 async fn lookup_episode(
     db: &Db,
     tmdb: &TmdbClient,
@@ -1009,6 +1029,15 @@ async fn lookup_episode(
     season: i64,
     episode: i64,
 ) -> Result<TmdbFetch<TmdbEpisode>, AppError> {
+    if season >= 1
+        && let Some(group) = show_episode_group(db, show_id, tmdb_id).await?
+    {
+        return Ok(match tmdb.episode_group(&group).await {
+            TmdbFetch::Found(episodes) => group_episode(&episodes, season, episode),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        });
+    }
     let (id, s, e) = episode_target(db, show_id, tmdb_id, season, episode).await?;
     Ok(tmdb.episode(id, s, e).await)
 }
@@ -1467,7 +1496,8 @@ async fn rebind_show(
     sqlx::query(
         "UPDATE shows SET tmdb_id = ?, tvdb_id = ?, imdb_id = ?, title = ?, year = ?, \
          overview = ?, poster_path = ?, content_rating = ?, tmdb_split_key = NULL, \
-         tmdb_split_chain = NULL, norm_title = CASE WHEN ? THEN ? ELSE norm_title END \
+         tmdb_split_chain = NULL, tmdb_episode_group_key = NULL, tmdb_episode_group = NULL, \
+         norm_title = CASE WHEN ? THEN ? ELSE norm_title END \
          WHERE id = ?",
     )
     .bind(m.tmdb_id)
@@ -1932,7 +1962,10 @@ async fn place_absolute_episodes(
                                 order.iter().any(|(os, count)| os == s && count >= max)
                             })
                         };
-                        let own = orders.first().is_some_and(fits_rows);
+                        // A placed row is re-fetched where a lookup finds it:
+                        // TMDB's own seasons fit, or its TVDB order is chosen.
+                        let own = orders.first().is_some_and(fits_rows)
+                            || show_episode_group(db, show, tmdb_id).await?.is_some();
                         Some((orders.into_iter().filter(fits_rows).collect(), own))
                     }
                 },
@@ -2072,6 +2105,222 @@ async fn refetch_episodes(
     Ok(done)
 }
 
+/// The TVDB order group ([`crate::episode_group`]) show `show_id`'s
+/// episodes are looked up through, when [`reconcile_episode_groups`] chose
+/// one for its current match `tmdb_id`.
+async fn show_episode_group(
+    db: &Db,
+    show_id: i64,
+    tmdb_id: i64,
+) -> Result<Option<String>, AppError> {
+    let row: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT tmdb_episode_group, tmdb_episode_group_key FROM shows WHERE id = ?")
+            .bind(show_id)
+            .fetch_optional(&db.pool)
+            .await?;
+    let decided_for = format!("{tmdb_id}:");
+    Ok(row.and_then(|(group, key)| {
+        group.filter(|_| key.is_some_and(|k| k.starts_with(&decided_for)))
+    }))
+}
+
+/// Episode `(season, episode)` of a group's episodes: a definitive miss
+/// when the group lacks it or knows neither its name nor its air date.
+fn group_episode(
+    episodes: &[crate::episode_group::GroupEpisode],
+    season: i64,
+    episode: i64,
+) -> TmdbFetch<TmdbEpisode> {
+    match episodes
+        .iter()
+        .find(|e| (e.season, e.episode) == (season, episode))
+    {
+        Some(e) if e.title.is_some() || e.air_date.is_some() => TmdbFetch::Found(TmdbEpisode {
+            title: e.title.clone(),
+            air_date: e.air_date.clone(),
+        }),
+        _ => TmdbFetch::DefinitiveMiss,
+    }
+}
+
+/// Store a re-fetched episode over what the row had: a found episode clears
+/// its negcache; a miss (`None`) clears the stale title and stamps it.
+async fn store_reenriched_episode(
+    db: &Db,
+    show_id: i64,
+    season: i64,
+    episode: i64,
+    found: Option<&TmdbEpisode>,
+) -> Result<(), AppError> {
+    match found {
+        Some(ep) => {
+            sqlx::query(
+                "UPDATE episodes SET title = ?, air_date = ?, tmdb_lookup_attempts = 0, \
+                 tmdb_lookup_failed_at = NULL WHERE show_id = ? AND season = ? AND episode = ?",
+            )
+            .bind(&ep.title)
+            .bind(&ep.air_date)
+            .bind(show_id)
+            .bind(season)
+            .bind(episode)
+            .execute(&db.pool)
+            .await?;
+        }
+        None => {
+            sqlx::query(
+                "UPDATE episodes SET title = NULL, air_date = NULL \
+                 WHERE show_id = ? AND season = ? AND episode = ?",
+            )
+            .bind(show_id)
+            .bind(season)
+            .bind(episode)
+            .execute(&db.pool)
+            .await?;
+            record_episode_lookup_failure(db, show_id, season, episode).await?;
+        }
+    }
+    Ok(())
+}
+
+/// What one [`reconcile_episode_groups`] pass did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GroupReconcileReport {
+    /// Shows whose episode order was (re)decided this pass.
+    pub checked: usize,
+    /// Shows whose order changed and whose episodes were re-enriched.
+    pub regrouped: usize,
+    /// Episode rows re-enriched through a changed order.
+    pub episodes: usize,
+    /// Shows left for the next pass by a transient TMDB failure.
+    pub transient: usize,
+}
+
+/// Post-scan pass for TVDB-ordered shows ([`crate::episode_group`]). A
+/// matched show without a split chain whose `tmdb_episode_group_key`
+/// ("<tmdb_id>:<max season>:<regular rows>") is stale or unset gets its
+/// order decided: TMDB's own seasons when they fit the local rows (each
+/// local season's highest episode is within that TMDB season), else the
+/// series' TVDB order when that fits them, else none. When the decision
+/// differs from the stored one, every regular-season episode's title and
+/// air date is re-fetched through it (the old ones came from the wrong
+/// numbering, or were misses), then key and group are stored. A transient
+/// TMDB failure stores nothing, so the next pass retries. Steady state is
+/// zero TMDB requests.
+pub async fn reconcile_episode_groups(
+    db: &Db,
+    tmdb: &TmdbClient,
+) -> Result<GroupReconcileReport, AppError> {
+    let mut report = GroupReconcileReport::default();
+    // Keyless: nothing can be decided, and nothing is stamped.
+    if tmdb.api_key.is_none() {
+        return Ok(report);
+    }
+    type GroupRow = (i64, i64, Option<String>, Option<String>, i64, i64);
+    let rows: Vec<GroupRow> = sqlx::query_as(
+        "SELECT s.id, s.tmdb_id, s.tmdb_episode_group_key, s.tmdb_episode_group, \
+         MAX(e.season), COUNT(*) FROM shows s JOIN episodes e ON e.show_id = s.id \
+         WHERE s.tmdb_id IS NOT NULL AND s.tmdb_split_chain IS NULL \
+         AND e.season >= 1 AND e.episode >= 1 GROUP BY s.id",
+    )
+    .fetch_all(&db.pool)
+    .await?;
+    for (show_id, tmdb_id, stored_key, stored_group, max_season, count) in rows {
+        let key = format!("{tmdb_id}:{max_season}:{count}");
+        if stored_key.as_deref() == Some(key.as_str()) {
+            continue;
+        }
+        report.checked += 1;
+        let numbered: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT season, MAX(episode) FROM episodes \
+             WHERE show_id = ? AND season > 0 AND episode > 0 GROUP BY season",
+        )
+        .bind(show_id)
+        .fetch_all(&db.pool)
+        .await?;
+        let fits = |counts: &[(i64, i64)]| {
+            numbered
+                .iter()
+                .all(|(s, max)| counts.iter().any(|(cs, count)| cs == s && count >= max))
+        };
+        let own = match tmdb.own_seasons(tmdb_id).await {
+            TmdbFetch::Found(own) => own,
+            TmdbFetch::DefinitiveMiss => Vec::new(),
+            TmdbFetch::Transient => {
+                report.transient += 1;
+                continue;
+            }
+        };
+        let group = if fits(&own) {
+            None
+        } else {
+            match tmdb.tvdb_order(tmdb_id).await {
+                TmdbFetch::Found(Some((group, episodes))) => {
+                    let mut counts: Vec<(i64, i64)> = Vec::new();
+                    for e in &episodes {
+                        match counts.iter_mut().find(|(s, _)| *s == e.season) {
+                            Some((_, max)) => *max = (*max).max(e.episode),
+                            None => counts.push((e.season, e.episode)),
+                        }
+                    }
+                    fits(&counts).then_some((group, episodes))
+                }
+                TmdbFetch::Found(None) | TmdbFetch::DefinitiveMiss => None,
+                TmdbFetch::Transient => {
+                    report.transient += 1;
+                    continue;
+                }
+            }
+        };
+        let group_id = group.as_ref().map(|(id, _)| id.clone());
+        if group_id != stored_group {
+            let done = match &group {
+                Some((_, episodes)) => {
+                    let rows: Vec<(i64, i64)> = sqlx::query_as(
+                        "SELECT season, episode FROM episodes \
+                         WHERE show_id = ? AND season >= 1 AND episode >= 1",
+                    )
+                    .bind(show_id)
+                    .fetch_all(&db.pool)
+                    .await?;
+                    for &(season, episode) in &rows {
+                        let found = match group_episode(episodes, season, episode) {
+                            TmdbFetch::Found(ep) => Some(ep),
+                            _ => None,
+                        };
+                        store_reenriched_episode(db, show_id, season, episode, found.as_ref())
+                            .await?;
+                    }
+                    Some(rows.len())
+                }
+                None => reenrich_show_episodes(db, tmdb, show_id, tmdb_id, None).await?,
+            };
+            let Some(n) = done else {
+                report.transient += 1;
+                continue;
+            };
+            report.regrouped += 1;
+            report.episodes += n;
+            tracing::info!(
+                target: "media_core::scanner",
+                show_id,
+                tmdb_id,
+                group = group_id.as_deref().unwrap_or("none"),
+                episodes = n,
+                "episode order: metadata re-enriched through the show's TVDB order"
+            );
+        }
+        sqlx::query(
+            "UPDATE shows SET tmdb_episode_group_key = ?, tmdb_episode_group = ? WHERE id = ?",
+        )
+        .bind(&key)
+        .bind(&group_id)
+        .bind(show_id)
+        .execute(&db.pool)
+        .await?;
+    }
+    Ok(report)
+}
+
 /// What one [`reconcile_split_shows`] pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SplitReconcileReport {
@@ -2191,29 +2440,10 @@ async fn reenrich_show_episodes(
             .unwrap_or((tmdb_id, season, episode));
         match tmdb.episode(id, s, e).await {
             TmdbFetch::Found(ep) => {
-                sqlx::query(
-                    "UPDATE episodes SET title = ?, air_date = ?, tmdb_lookup_attempts = 0, \
-                     tmdb_lookup_failed_at = NULL WHERE show_id = ? AND season = ? AND episode = ?",
-                )
-                .bind(&ep.title)
-                .bind(&ep.air_date)
-                .bind(show_id)
-                .bind(season)
-                .bind(episode)
-                .execute(&db.pool)
-                .await?;
+                store_reenriched_episode(db, show_id, season, episode, Some(&ep)).await?;
             }
             TmdbFetch::DefinitiveMiss => {
-                sqlx::query(
-                    "UPDATE episodes SET title = NULL, air_date = NULL \
-                     WHERE show_id = ? AND season = ? AND episode = ?",
-                )
-                .bind(show_id)
-                .bind(season)
-                .bind(episode)
-                .execute(&db.pool)
-                .await?;
-                record_episode_lookup_failure(db, show_id, season, episode).await?;
+                store_reenriched_episode(db, show_id, season, episode, None).await?;
             }
             TmdbFetch::Transient => return Ok(None),
         }
@@ -9261,6 +9491,158 @@ mod show_match_tests {
         assert_eq!(second.rekeyed, 0, "a re-keyed row stays keyed");
     }
 
+    // One Piece (live 2026-11-28): TMDB's own seasons (61, 16, 14, ...) are
+    // not TVDB's (8, 22, 17, ...), so every row past season 2 was looked up
+    // at a TMDB episode that is another one or none (untitled, negcache
+    // spent). The "TVDB Order" group maps each TVDB slot onto its TMDB
+    // episode and carries its name, so the show's rows take titles from it.
+    // Reduced: own seasons 3, 2; TVDB order 2, 3. A show whose own seasons
+    // fit (My Hero Academia) never asks for its groups.
+    #[tokio::test]
+    async fn a_tvdb_ordered_show_takes_its_titles_from_the_tvdb_order_group() {
+        let root = tempdir().unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let one_piece = seed_show(&db, "One Piece", 37854, Some(81797)).await;
+        let hero = seed_show(&db, "My Hero Academia", 65930, None).await;
+        for (show, season, episode) in [
+            (one_piece, 1, 1),
+            (one_piece, 1, 2),
+            (one_piece, 2, 1),
+            (one_piece, 2, 2),
+            (one_piece, 2, 3),
+            (hero, 1, 1),
+        ] {
+            let path = root.path().join(format!("{show}-S{season}E{episode}.mkv"));
+            seed_episode_at(&db, show, season, episode, &path, 1080).await;
+        }
+        // S02E03 went untitled with its retry budget spent.
+        sqlx::query(
+            "UPDATE episodes SET title = NULL, air_date = NULL, tmdb_lookup_attempts = ?, \
+             tmdb_lookup_failed_at = 't' WHERE show_id = ? AND season = 2 AND episode = 3",
+        )
+        .bind(EPISODE_LOOKUP_MAX_ATTEMPTS)
+        .bind(one_piece)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let seasons = |sizes: &[i64]| {
+            let seasons: Vec<serde_json::Value> = sizes
+                .iter()
+                .enumerate()
+                .map(|(n, count)| serde_json::json!({"season_number": n, "episode_count": count}))
+                .collect();
+            serde_json::json!({ "name": "x", "seasons": seasons }).to_string()
+        };
+        let episode = |order: usize, season: i64, number: i64, name: &str| {
+            serde_json::json!({"order": order, "season_number": season,
+                               "episode_number": number, "name": name, "air_date": "1999-10-20"})
+        };
+        let (op_details, mha_details) = (seasons(&[1, 3, 2]), seasons(&[0, 13]));
+        let op_groups = serde_json::json!({"results": [
+            {"id": "wiki", "type": 1, "name": "Wikipedia Seasons"},
+            {"id": "tvdb", "type": 1, "name": "TVDB Order"},
+        ]})
+        .to_string();
+        let tvdb = serde_json::json!({"groups": [
+            {"order": 0, "episodes": [episode(0, 0, 1, "A special")]},
+            {"order": 1, "episodes": [episode(1, 1, 2, "Buggy"), episode(0, 1, 1, "Romance Dawn")]},
+            {"order": 2, "episodes": [
+                episode(0, 1, 3, "Syrup Village"), episode(1, 2, 1, "Baratie"),
+                episode(2, 2, 2, "Zeff"),
+            ]},
+        ]})
+        .to_string();
+        let stub = StubServer::start(move |raw| {
+            let (path, _) = request(raw);
+            let body = match path.as_str() {
+                "/tv/37854" => op_details.clone(),
+                "/tv/37854/episode_groups" => op_groups.clone(),
+                "/tv/episode_group/tvdb" => tvdb.clone(),
+                "/tv/65930" => mha_details.clone(),
+                _ => return (404, "{}".into()),
+            };
+            (200, body)
+        });
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        let report = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        assert_eq!(
+            (
+                report.checked,
+                report.regrouped,
+                report.episodes,
+                report.transient
+            ),
+            (2, 1, 5, 0)
+        );
+        let titles: Vec<(i64, i64, Option<String>, i64)> = sqlx::query_as(
+            "SELECT season, episode, title, tmdb_lookup_attempts FROM episodes \
+             WHERE show_id = ? ORDER BY season, episode",
+        )
+        .bind(one_piece)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let name = |s: &str| Some(s.to_string());
+        assert_eq!(
+            titles,
+            vec![
+                (1, 1, name("Romance Dawn"), 0),
+                (1, 2, name("Buggy"), 0),
+                (2, 1, name("Syrup Village"), 0),
+                (2, 2, name("Baratie"), 0),
+                (2, 3, name("Zeff"), 0),
+            ],
+            "every row takes its TVDB-order title, the spent negcache included"
+        );
+        let hero_title: Option<String> = sqlx::query_scalar(
+            "SELECT title FROM episodes WHERE show_id = ? AND season = 1 AND episode = 1",
+        )
+        .bind(hero)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            hero_title,
+            name("from the wrong series"),
+            "own seasons fit: untouched"
+        );
+        assert_eq!(stub.hit_count_containing("/tv/65930/episode_groups"), 0);
+        assert_eq!(stub.hit_count_containing("/season/"), 0);
+
+        // Settled: the next pass asks nothing.
+        tmdb.begin_scan();
+        let before = stub.total_hits();
+        let again = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        assert_eq!(again, GroupReconcileReport::default());
+        assert_eq!(stub.total_hits(), before);
+
+        // A later lookup (a row emptied, a new file) goes through the group.
+        sqlx::query(
+            "UPDATE episodes SET title = NULL WHERE show_id = ? AND season = 2 AND episode = 2",
+        )
+        .bind(one_piece)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        tmdb.begin_scan();
+        assert_eq!(
+            refetch_episodes(&db, &tmdb, &[(one_piece, 2, 2)])
+                .await
+                .unwrap(),
+            1
+        );
+        let refetched: Option<String> = sqlx::query_scalar(
+            "SELECT title FROM episodes WHERE show_id = ? AND season = 2 AND episode = 2",
+        )
+        .bind(one_piece)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(refetched, name("Baratie"));
+        assert_eq!(stub.hit_count_containing("/season/"), 0);
+    }
+
     // One Piece (live 2026-11-28): "Season 15/One Piece - 517 [1080p].mkv"
     // and 34 more were left unnumbered. Sonarr's seasons are TVDB's; TMDB's
     // own seasons do not fit them (its season 2 is shorter than the
@@ -10306,6 +10688,64 @@ mod show_match_tests {
         let report = reconcile_show_matches(&db, &tmdb).await.unwrap();
         // The next scan's pass: everything already settled.
         let second = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        // The episode-order pass, then the next scan's (settled: nothing).
+        type Slot = (i64, i64, i64);
+        let titles = || async {
+            sqlx::query_as::<_, (i64, i64, i64, Option<String>)>(
+                "SELECT show_id, season, episode, title FROM episodes \
+                 WHERE season >= 1 AND episode >= 1",
+            )
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(show, s, e, t)| ((show, s, e), t))
+            .collect::<BTreeMap<Slot, Option<String>>>()
+        };
+        let titles_before = titles().await;
+        let group_requests_before = stub.total_hits();
+        let groups = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        let group_requests = stub.total_hits() - group_requests_before;
+        let groups_again = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        let titles_after = titles().await;
+        let grouped: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, title, tmdb_episode_group FROM shows WHERE tmdb_episode_group IS NOT NULL",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let regrouped: Vec<serde_json::Value> = grouped
+            .iter()
+            .map(|(show, title, group)| {
+                let rows: Vec<(&Slot, &Option<String>)> =
+                    titles_after.iter().filter(|(k, _)| k.0 == *show).collect();
+                let was = |k: &Slot| titles_before.get(k).cloned().flatten();
+                let untitled_before = rows.iter().filter(|(k, _)| was(k).is_none()).count();
+                let untitled_after = rows.iter().filter(|(_, t)| t.is_none()).count();
+                let newly_titled = rows
+                    .iter()
+                    .filter(|(k, t)| was(k).is_none() && t.is_some())
+                    .count();
+                let retitled = rows
+                    .iter()
+                    .filter(|(k, t)| was(k).is_some() && t.is_some() && was(k) != **t)
+                    .count();
+                let cleared = rows
+                    .iter()
+                    .filter(|(k, t)| was(k).is_some() && t.is_none())
+                    .count();
+                let samples: Vec<serde_json::Value> = rows
+                    .iter()
+                    .map(|(k, t)| serde_json::json!([k.1, k.2, was(k), t]))
+                    .collect();
+                serde_json::json!({
+                    "show_id": show, "title": title, "group": group, "rows": rows.len(),
+                    "untitled_before": untitled_before, "untitled_after": untitled_after,
+                    "newly_titled": newly_titled, "retitled": retitled, "cleared": cleared,
+                    "rows_detail": samples,
+                })
+            })
+            .collect();
         // The next scan's backfill: what it still asks TMDB for.
         tmdb.begin_scan();
         let first_scan_requests = stub.total_hits();
@@ -10538,6 +10978,8 @@ mod show_match_tests {
                 "second_scan_hits": second_scan_hits,
                 "episode_requests_both_scans": second_scan_episode_requests,
                 "episode_requests": stub.hit_count_containing("/season/"),
+                "groups": format!("{groups:?}"), "groups_again": format!("{groups_again:?}"),
+                "group_requests": group_requests, "regrouped": regrouped,
             }))
             .unwrap(),
         )
