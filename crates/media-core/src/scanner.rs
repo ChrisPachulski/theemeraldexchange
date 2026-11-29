@@ -523,6 +523,7 @@ async fn scan_once_with_probe_bin(
                 + rematch.orphans_attached
                 + rematch.reslotted
                 + rematch.retitled
+                + rematch.rekeyed
                 + rematch.emptied
                 > 0 =>
         {
@@ -538,6 +539,7 @@ async fn scan_once_with_probe_bin(
                 orphans_attached = rematch.orphans_attached,
                 reslotted = rematch.reslotted,
                 retitled = rematch.retitled,
+                rekeyed = rematch.rekeyed,
                 emptied = rematch.emptied,
                 "show re-match pass complete"
             )
@@ -898,20 +900,40 @@ async fn clear_probe_failure(db: &Db, path: &str) -> Result<(), AppError> {
 }
 
 /// The stored show row for a display title's normalized key: `(id, tmdb_id,
-/// has_content_rating)`. Drives the steady-state fast path in
+/// settled)` ([`SETTLED_SHOW`]). Drives the steady-state fast path in
 /// [`backfill_metadata`] that skips the per-file show re-match once a show is
-/// fully enriched (matched AND rated).
+/// fully enriched.
 async fn stored_show_match(
     db: &Db,
     display_title: &str,
 ) -> Result<Option<(i64, Option<i64>, bool)>, AppError> {
     let key = filename::normalize_show_name(display_title);
-    let row: Option<(i64, Option<i64>, Option<String>)> =
-        sqlx::query_as("SELECT id, tmdb_id, content_rating FROM shows WHERE norm_title = ?")
-            .bind(&key)
-            .fetch_optional(&db.pool)
-            .await?;
-    Ok(row.map(|(id, tmdb_id, rating)| (id, tmdb_id, rating.is_some())))
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT id, tmdb_id, {SETTLED_SHOW} FROM shows WHERE norm_title = ?"
+    )))
+    .bind(SHOW_MATCH_RULE)
+    .bind(&key)
+    .fetch_optional(&db.pool)
+    .await?)
+}
+
+/// A matched show the backfill has nothing left to re-match for: rated, or
+/// checked under the current [`SHOW_MATCH_RULE`] (that check fetched its
+/// ratings, so an unrated row there is one TMDB has no rating for: "The
+/// Great British Bake Off", 164 files re-searched on every scan until
+/// 2026-11-28). Binds the rule.
+const SETTLED_SHOW: &str = "(content_rating IS NOT NULL OR COALESCE(tmdb_match_rule, 0) >= ?)";
+
+/// `true` when show `show_id` is settled ([`SETTLED_SHOW`]).
+async fn show_settled(db: &Db, show_id: i64) -> Result<bool, AppError> {
+    let settled: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {SETTLED_SHOW} FROM shows WHERE id = ?"
+    )))
+    .bind(SHOW_MATCH_RULE)
+    .bind(show_id)
+    .fetch_optional(&db.pool)
+    .await?;
+    Ok(settled.unwrap_or(false))
 }
 
 /// Shared tail of the episode backfill: bind a fetched episode, stamp the
@@ -1032,6 +1054,9 @@ pub struct MatchReconcileReport {
     pub reslotted: usize,
     /// Matched shows whose stored title was replaced by the TMDB name.
     pub retitled: usize,
+    /// Shows whose lookup key (`norm_title`) was re-keyed to the one their
+    /// files' names give now.
+    pub rekeyed: usize,
     /// Show rows left without episodes, deleted.
     pub emptied: usize,
 }
@@ -1077,6 +1102,7 @@ pub async fn reconcile_show_matches(
 ) -> Result<MatchReconcileReport, AppError> {
     let mut report = MatchReconcileReport {
         folded: fold_stale_show_rows(db).await?,
+        rekeyed: rekey_stale_shows(db).await?,
         ..MatchReconcileReport::default()
     };
     // Keyless: nothing can be decided, and nothing is stamped.
@@ -1183,6 +1209,74 @@ pub async fn reconcile_show_matches(
             .await?
             .rows_affected() as usize;
     Ok(report)
+}
+
+/// Re-key every show whose `norm_title` none of its files' names give any
+/// more. The key is the normalized parsed name a file is looked up by
+/// ([`stored_show_match`]); a row keyed under an older normalization
+/// ("steins;gate", "bob's burgers", "american dad!") is found by none of its
+/// files, so its unbound second copies were searched on every scan and a new
+/// episode's file missed it. The row takes the key most of its files give
+/// (a tie, or a key another row holds, leaves it as it is). Local only;
+/// returns rows re-keyed.
+async fn rekey_stale_shows(db: &Db) -> Result<usize, AppError> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT e.show_id, s.norm_title, m.path FROM episodes e \
+         JOIN shows s ON s.id = e.show_id JOIN media_files m ON m.id = e.file_id",
+    )
+    .fetch_all(&db.pool)
+    .await?;
+    let mut keys: BTreeMap<i64, (String, HashMap<String, usize>)> = BTreeMap::new();
+    for (show, norm, path) in rows {
+        let path = Path::new(&path);
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let ParsedName::Episode { show: parsed, .. } =
+            filename::classify(filename::RootKind::Shows, path, name)
+        else {
+            continue;
+        };
+        let key = filename::normalize_show_name(&parsed);
+        if key.is_empty() {
+            continue;
+        }
+        let entry = keys.entry(show).or_insert_with(|| (norm, HashMap::new()));
+        *entry.1.entry(key).or_default() += 1;
+    }
+    let mut rekeyed = 0usize;
+    for (show, (norm, counts)) in keys {
+        if counts.contains_key(&norm) {
+            continue;
+        }
+        let best = counts.values().copied().max().unwrap_or(0);
+        let mut top = counts.iter().filter(|(_, n)| **n == best);
+        let (Some((key, _)), None) = (top.next(), top.next()) else {
+            continue;
+        };
+        let taken: Option<i64> = sqlx::query_scalar("SELECT id FROM shows WHERE norm_title = ?")
+            .bind(key)
+            .fetch_optional(&db.pool)
+            .await?;
+        if taken.is_some() {
+            continue;
+        }
+        sqlx::query("UPDATE shows SET norm_title = ? WHERE id = ? AND norm_title = ?")
+            .bind(key)
+            .bind(show)
+            .bind(&norm)
+            .execute(&db.pool)
+            .await?;
+        tracing::info!(
+            target: "media_core::scanner",
+            show_id = show,
+            from = %norm,
+            to = %key,
+            "show re-keyed to its files' names"
+        );
+        rekeyed += 1;
+    }
+    Ok(rekeyed)
 }
 
 /// Fold every stale unmatched show row into the row its files now belong to.
@@ -2285,27 +2379,31 @@ async fn backfill_metadata(
             // lookup is not due either, do ZERO network work; when it is due,
             // reuse the STORED tmdb_id instead of re-searching.
             let stored = stored_show_match(db, show).await?;
-            // The fast path trusts the row the parsed name keys to. It is the
-            // wrong row for a file an unmatched row still holds (a stale
-            // "[Yameii] Attack on Titan" row beside the matched one: the file
-            // never moved, as only the re-match below moves it) and for a file
-            // no row holds in a folder the keyed row has nothing in ("ONE
-            // PIECE (2023)" keys to the anime's "one piece" row, so its files
-            // were looked up as anime episodes whose slots were taken and stayed
-            // unbound). Those take the folder-aware match.
-            // A file a matched row already holds is that row's episode, so
-            // the fast path looks it up there (the keyed row lacks the slot of
-            // a file another series' row holds, and was asked for it on every
-            // scan).
-            let fast = match stored {
-                Some((show_id, Some(tmdb_id), true)) => match episode_holder(db, file_id).await? {
-                    Some((_, holder, Some(holder_tmdb))) => Some((holder, holder_tmdb)),
-                    Some((_, _, None)) => None,
-                    None => row_holds_folder(db, show_id, Path::new(path))
-                        .await?
-                        .then_some((show_id, tmdb_id)),
+            // A file a settled matched row already holds is that row's
+            // episode, whatever its name keys to: the fast path looks it up
+            // there. Looked up by name, a "Bobs Burgers" file missed the
+            // "bob's burgers" row and "Andor" the "star wars andor" one, and each
+            // such name was searched on every scan (3,931 files, 78 searches,
+            // 2026-11-28). A file an unmatched row holds takes the
+            // folder-aware match, which moves it (a stale "[Yameii] Attack on
+            // Titan" row beside the matched one).
+            // A file no row holds uses the row its name keys to, when that
+            // row has files in its folder: "ONE PIECE (2023)" keys to the
+            // anime's "one piece" row, whose slots its files cannot take, so
+            // they take the folder-aware match.
+            let fast = match episode_holder(db, file_id).await? {
+                Some((_, holder, Some(holder_tmdb))) => show_settled(db, holder)
+                    .await?
+                    .then_some((holder, holder_tmdb)),
+                Some((_, _, None)) => None,
+                None => match stored {
+                    Some((show_id, Some(tmdb_id), true)) => {
+                        row_holds_folder(db, show_id, Path::new(path))
+                            .await?
+                            .then_some((show_id, tmdb_id))
+                    }
+                    _ => None,
                 },
-                _ => None,
             };
             if let Some((show_id, tmdb_id)) = fast {
                 if !episode_lookup_due(db, show_id, *season, *episode, Utc::now()).await? {
@@ -8870,6 +8968,99 @@ mod show_match_tests {
                 .unwrap();
         }
         assert_eq!(stub.total_hits(), before);
+    }
+
+    // Live 2026-11-28: 3,931 unchanged files took the slow path on every
+    // scan, 78 TMDB searches. Rows keyed under an older normalization
+    // ("bob's burgers"; files now key "bob s burgers") were found by none of
+    // their files, names that key elsewhere ("Bobs.Burgers") missed the row
+    // holding them, and rows TMDB has no rating for ("Um, Actually") were
+    // re-matched for one. One pass re-keys the stale row; after it a steady
+    // scan asks TMDB nothing.
+    #[tokio::test]
+    async fn a_steady_scan_searches_nothing_for_stale_keys_or_unrated_shows() {
+        let root = tempdir().unwrap();
+        let bobs = root.path().join("Bob's Burgers").join("Season 1");
+        let um = root.path().join("Um, Actually").join("Season 1");
+        std::fs::create_dir_all(&bobs).unwrap();
+        std::fs::create_dir_all(&um).unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let burgers = seed_show(&db, "Bob's Burgers", 32726, None).await;
+        let actually = seed_show(&db, "Um, Actually", 126565, None).await;
+        sqlx::query(
+            "UPDATE shows SET norm_title = 'bob''s burgers', content_rating = 'TV-14', \
+             tmdb_match_rule = ? WHERE id = ?",
+        )
+        .bind(SHOW_MATCH_RULE)
+        .bind(burgers)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE shows SET tmdb_match_rule = ? WHERE id = ?")
+            .bind(SHOW_MATCH_RULE)
+            .bind(actually)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let mut files = Vec::new();
+        for (dir, show, season, episode, name) in [
+            (
+                &bobs,
+                burgers,
+                1,
+                1,
+                "Bob's Burgers - S01E01 - Human Flesh WEBDL-1080p.mkv",
+            ),
+            (
+                &bobs,
+                burgers,
+                1,
+                2,
+                "Bobs.Burgers.S01E02.Crawl.Space.720p.mkv",
+            ),
+            (
+                &bobs,
+                burgers,
+                1,
+                3,
+                "Bob's Burgers - S01E03 - Sacred Cow WEBDL-1080p.mkv",
+            ),
+            (&um, actually, 1, 1, "Um, Actually - S01E01 - Pilot.mkv"),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, b"").unwrap();
+            seed_episode_at(&db, show, season, episode, &path, 1080).await;
+            files.push(path);
+        }
+        // A second copy of a held slot: no row holds it, so only its key finds
+        // the show.
+        let copy = bobs.join("Bob's Burgers - S01E01 - Human Flesh DVDRip.avi");
+        std::fs::write(&copy, b"").unwrap();
+        seed_unbound_file(&db, &copy, 480).await;
+        files.push(copy);
+        let stub = tmdb_stub();
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        let report = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        assert_eq!(report.rekeyed, 1);
+        let norm: String = sqlx::query_scalar("SELECT norm_title FROM shows WHERE id = ?")
+            .bind(burgers)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(norm, filename::normalize_show_name("Bob's Burgers"));
+        tmdb.begin_scan();
+        let before = stub.total_hits();
+        for path in &files {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let parsed = filename::classify(filename::RootKind::Shows, path, name);
+            backfill_metadata(&db, path.to_str().unwrap(), &parsed, &tmdb)
+                .await
+                .unwrap();
+        }
+        assert_eq!(stub.hits()[before..].to_vec(), Vec::<String>::new());
+        let second = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        assert_eq!(second.rekeyed, 0, "a re-keyed row stays keyed");
     }
 
     // Steins;Gate (live 2026-11-28): "S01E01 - Turning Point.mkv" and its 23
