@@ -2444,6 +2444,13 @@ async fn upsert_movie(
                 .await?
         }
     };
+    // Without a TMDB id to find it by (keyless, a failed lookup, an unmatched
+    // film), a replacement file would get a row of its own, and the prune of
+    // the vanished file would cascade-delete the old row and its watch state.
+    let existing = match existing {
+        Some(id) => Some(id),
+        None => replaced_movie(db, title, year, file_id).await?,
+    };
 
     match existing {
         Some(id) => {
@@ -2501,6 +2508,58 @@ async fn upsert_movie(
         }
     }
     Ok(())
+}
+
+/// The movie row `incoming` replaces on disk: a row whose file sat in the
+/// same folder, is gone, and whose name read as the same title and year
+/// (a Radarr upgrade or rename). `None` unless exactly one row qualifies.
+async fn replaced_movie(
+    db: &Db,
+    title: &str,
+    year: Option<i64>,
+    incoming: i64,
+) -> Result<Option<i64>, AppError> {
+    let path: Option<String> = sqlx::query_scalar("SELECT path FROM media_files WHERE id = ?")
+        .bind(incoming)
+        .fetch_optional(&db.pool)
+        .await?;
+    let Some(folder) = path.as_deref().and_then(|p| Path::new(p).parent()) else {
+        return Ok(None);
+    };
+    let Some(dir) = folder.to_str() else {
+        return Ok(None);
+    };
+    // Every path under `dir/` sorts in `[dir/, dir0)`; see `folder_show_ids`.
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT v.id, f.id, f.path FROM movies v JOIN media_files f ON f.id = v.file_id \
+         WHERE f.path >= ? AND f.path < ? AND f.id != ?",
+    )
+    .bind(format!("{dir}/"))
+    .bind(format!("{dir}0"))
+    .bind(incoming)
+    .fetch_all(&db.pool)
+    .await?;
+    let key = filename::normalize_show_name(title);
+    let mut found = None;
+    for (movie, file, old) in rows {
+        let old = Path::new(&old);
+        let Some(name) = old.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let same = old.parent() == Some(folder)
+            && matches!(
+                filename::classify(filename::RootKind::Movies, old, name),
+                filename::ParsedName::Movie { title: t, year: y }
+                    if y == year && filename::normalize_show_name(&t) == key
+            );
+        if same && replaces_vanished_file(db, file, incoming).await? {
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(movie);
+        }
+    }
+    Ok(found)
 }
 
 /// Get-or-create a show, returning its id. A show is identified first by its
@@ -6754,6 +6813,105 @@ mod movie_rename_tests {
             Some(f2),
             "the movie follows its file"
         );
+    }
+
+    // Radarr replaced or renamed a matched film while TMDB could not answer
+    // (keyless, or a transient failure): the new file found no movie row by
+    // TMDB id or file, so a second row was inserted, and the prune of the
+    // vanished file cascade-deleted the old row and its watch state.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_replaced_movie_file_keeps_its_row_and_watch_state_without_tmdb() {
+        let stub_dir = tempfile::tempdir().unwrap();
+        let stub = crate::probe::write_echoing_stub_path(stub_dir.path());
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Heat (1995)");
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = folder.join("Heat.1995.1080p.BluRay.x264-GRP.mkv");
+        let new = folder.join("Heat (1995) Bluray-1080p.mkv");
+        let db = Db::connect_memory().await.unwrap();
+        // The old file is gone from disk; its rows are still there.
+        let f1 = file_row(&db, &old).await;
+        upsert_movie(&db, "Heat", Some(1995), f1, "t", Some(&heat()))
+            .await
+            .unwrap();
+        let movie: i64 = sqlx::query_scalar("SELECT id FROM movies")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO media_watch_state (sub, media_kind, media_id, watched_at, completed) \
+             VALUES ('u', 'movie', ?, 't', 1)",
+        )
+        .bind(movie)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        std::fs::write(&new, b"x").unwrap();
+
+        let roots = vec![LibraryRoot {
+            path: root.path().to_path_buf(),
+            kind: crate::filename::RootKind::Movies,
+        }];
+        let report = scan_once_with_probe_bin(
+            &db,
+            &roots,
+            &crate::tmdb::TmdbClient::new(None),
+            stub.to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (report.files_added, report.files_removed, report.errors),
+            (1, 1, 0)
+        );
+        let rows: Vec<(i64, Option<i64>, String)> = sqlx::query_as(
+            "SELECT v.id, v.tmdb_id, f.path FROM movies v JOIN media_files f ON f.id = v.file_id",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![(movie, Some(949), new.to_str().unwrap().to_string())]
+        );
+        let watched: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_watch_state")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(watched, 1, "the watch state stays with the movie");
+    }
+
+    // A different film that left the same folder is not a replacement.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn another_film_in_the_folder_does_not_take_a_vanished_movie_row() {
+        let stub_dir = tempfile::tempdir().unwrap();
+        let stub = crate::probe::write_echoing_stub_path(stub_dir.path());
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("Heat (1995).mkv");
+        let new = root.path().join("Ronin (1998).mkv");
+        let db = Db::connect_memory().await.unwrap();
+        let f1 = file_row(&db, &old).await;
+        upsert_movie(&db, "Heat", Some(1995), f1, "t", Some(&heat()))
+            .await
+            .unwrap();
+        std::fs::write(&new, b"x").unwrap();
+
+        let roots = vec![LibraryRoot {
+            path: root.path().to_path_buf(),
+            kind: crate::filename::RootKind::Movies,
+        }];
+        let tmdb = crate::tmdb::TmdbClient::new(None);
+        scan_once_with_probe_bin(&db, &roots, &tmdb, stub.to_str().unwrap())
+            .await
+            .unwrap();
+        let rows: Vec<(Option<i64>, String)> =
+            sqlx::query_as("SELECT v.tmdb_id, v.title FROM movies v")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, vec![(None, "Ronin".to_string())]);
     }
 
     #[tokio::test]
