@@ -1154,6 +1154,24 @@ impl TmdbClient {
         .await
     }
 
+    /// A series' TMDB name (`/tv/{id}`, cached per scan).
+    pub(crate) async fn show_name(&self, id: i64) -> TmdbFetch<String> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        match self.tv_details(id).await {
+            TmdbFetch::Found(doc) => doc
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map_or(TmdbFetch::DefinitiveMiss, |s| {
+                    TmdbFetch::Found(s.to_string())
+                }),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
     /// The TMDB TV entry filed under a TVDB id: `(tmdb_id, name)` of the first
     /// `tv_results` entry of `/find/{tvdb}?external_source=tvdb_id`.
     async fn find_tv_by_tvdb(&self, tvdb: i64) -> TmdbFetch<Option<(i64, String)>> {

@@ -135,7 +135,7 @@ impl ShowEvidence {
                     note_files(&mut ev, &entry.path());
                 }
             } else {
-                note_file(&mut ev, &name);
+                note_file(&mut ev, &entry.path(), &name);
             }
         }
         ev
@@ -148,18 +148,21 @@ fn note_files(ev: &mut ShowEvidence, dir: &Path) {
     };
     for entry in entries.flatten() {
         if let Ok(name) = entry.file_name().into_string() {
-            note_file(ev, &name);
+            note_file(ev, &entry.path(), &name);
         }
     }
 }
 
-fn note_file(ev: &mut ShowEvidence, name: &str) {
+/// Note one file's season and episode, numbered the way the scanner numbers
+/// it ([`filename::classify`] under a Shows root), so a bare "S01E02 -
+/// Title.mkv" counts as the S01E02 it is filed as.
+fn note_file(ev: &mut ShowEvidence, path: &Path, name: &str) {
     if !crate::scanner::is_video_file(name) {
         return;
     }
     if let ParsedName::Episode {
         season, episode, ..
-    } = filename::parse_filename(name)
+    } = filename::classify(filename::RootKind::Shows, path, name)
     {
         ev.note_episode(season, episode);
     }
