@@ -2468,13 +2468,20 @@ async fn upsert_movie(
                 None => true,
             };
             sqlx::query(
-                "UPDATE movies SET title = ?, year = ?, tmdb_id = COALESCE(?, tmdb_id), \
+                "UPDATE movies SET \
+                 title = CASE WHEN ? IS NULL AND tmdb_id IS NOT NULL THEN title ELSE ? END, \
+                 year = CASE WHEN ? IS NULL AND tmdb_id IS NOT NULL THEN year ELSE ? END, \
+                 tmdb_id = COALESCE(?, tmdb_id), \
                  imdb_id = COALESCE(?, imdb_id), overview = COALESCE(?, overview), \
                  poster_path = COALESCE(?, poster_path), \
                  content_rating = COALESCE(?, content_rating), \
                  file_id = CASE WHEN ? THEN ? ELSE file_id END WHERE id = ?",
             )
+            // A scan without TMDB keeps a matched row's TMDB title and year
+            // rather than the ones read from the file name.
+            .bind(tmdb_id)
             .bind(final_title)
+            .bind(tmdb_id)
             .bind(final_year)
             .bind(tmdb_id)
             .bind(&imdb_id)
@@ -6912,6 +6919,32 @@ mod movie_rename_tests {
                 .await
                 .unwrap();
         assert_eq!(rows, vec![(None, "Ronin".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn a_keyless_follow_keeps_the_tmdb_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (
+            dir.path().join("Heat.1995.mkv"),
+            dir.path().join("Heat (1995) Remux-1080p.mkv"),
+        );
+        let db = Db::connect_memory().await.unwrap();
+        let f1 = file_row(&db, &old).await;
+        upsert_movie(&db, "Heat", Some(1995), f1, "t", Some(&heat()))
+            .await
+            .unwrap();
+        std::fs::write(&new, b"x").unwrap();
+        let f2 = file_row(&db, &new).await;
+        upsert_movie(&db, "heat", Some(1995), f2, "t", None)
+            .await
+            .unwrap();
+
+        let row: (String, Option<i64>, Option<i64>, i64) =
+            sqlx::query_as("SELECT title, year, tmdb_id, file_id FROM movies")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("Heat".to_string(), Some(1995), Some(949), f2));
     }
 
     #[tokio::test]
