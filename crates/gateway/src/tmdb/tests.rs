@@ -533,3 +533,58 @@ async fn stills_after_a_group_listing_failure_are_answered_but_not_kept() {
     assert_eq!(fake.count("/tmdb/3/tv/37854/episode_groups"), 2, "retried");
     assert_eq!(fake.count("/tmdb/3/tv/37854/season/1"), 2, "not cached");
 }
+
+/// Dragon Ball (TVDB 76666 = TMDB 12609): TMDB has one season, TVDB six; no
+/// TVDB order, but "Toei's Official Divisions" keeps TMDB's season 1 and
+/// cuts the rest the TVDB way. Reduced: TVDB season 2 is TMDB 1x3.
+fn dragon_ball_routes() -> Vec<super::fake::Route> {
+    use super::fake::Route;
+    let episode = |order: u32, number: u32, still: &str| {
+        json!({ "order": order, "season_number": 1, "episode_number": number,
+                "still_path": still })
+    };
+    vec![
+        Route::json(
+            "/tmdb/3/find/76666",
+            200,
+            &json!({ "tv_results": [ { "id": 12609 } ] }),
+        ),
+        Route::json(
+            "/tmdb/3/tv/12609/episode_groups",
+            200,
+            &json!({ "results": [
+                { "id": "toei", "type": 1, "name": "Toei's Official Divisions" },
+            ] }),
+        ),
+        Route::json(
+            "/tmdb/3/tv/12609",
+            200,
+            &json!({ "seasons": [ { "season_number": 0 }, { "season_number": 1 } ] }),
+        ),
+        Route::json(
+            "/tmdb/3/tv/episode_group/toei",
+            200,
+            &json!({ "groups": [
+                { "order": 1, "episodes": [ episode(0, 1, "/secret.jpg"), episode(1, 2, "/oolong.jpg") ] },
+                { "order": 2, "episodes": [ episode(0, 3, "/yamcha.jpg") ] },
+            ] }),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn stills_of_a_season_tmdb_lacks_come_from_a_group_that_extends_its_own() {
+    let fake = super::fake::Fake::start(dragon_ball_routes()).await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let req = Request::get("/api/tmdb/stills?tvdbId=76666&season=2")
+        .header("cookie", &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let r = send(&app, req).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(
+        v["stills"],
+        json!({ "1": "https://image.tmdb.org/t/p/w780/yamcha.jpg" })
+    );
+}

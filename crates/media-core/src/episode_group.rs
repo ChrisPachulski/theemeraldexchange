@@ -31,25 +31,58 @@ pub struct GroupEpisode {
     pub still_path: Option<String>,
 }
 
-/// The id of the series' TVDB order in an `/tv/{id}/episode_groups`
-/// listing: its only type-1 group whose name contains "TVDB" (any case).
-pub fn tvdb_order_id(listing: &Value) -> Option<String> {
-    let mut ids = listing
+/// The series' original-air-date (type 1) groups in an
+/// `/tv/{id}/episode_groups` listing: `(id, is a TVDB order)`, the latter
+/// when the name contains "TVDB" (any case).
+pub fn air_date_groups(listing: &Value) -> Vec<(String, bool)> {
+    listing
         .get("results")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|g| g.get("type").and_then(Value::as_i64) == Some(1))
-        .filter(|g| {
-            g.get("name")
+        .filter_map(|g| {
+            let id = g.get("id").and_then(Value::as_str)?;
+            let tvdb = g
+                .get("name")
                 .and_then(Value::as_str)
-                .is_some_and(|n| n.to_ascii_lowercase().contains("tvdb"))
+                .is_some_and(|n| n.to_ascii_lowercase().contains("tvdb"));
+            Some((id.to_string(), tvdb))
         })
-        .filter_map(|g| g.get("id").and_then(Value::as_str));
+        .collect()
+}
+
+/// The id of the series' TVDB order in an `/tv/{id}/episode_groups`
+/// listing: its only type-1 group whose name contains "TVDB" (any case).
+pub fn tvdb_order_id(listing: &Value) -> Option<String> {
+    let mut ids = air_date_groups(listing)
+        .into_iter()
+        .filter(|(_, tvdb)| *tvdb)
+        .map(|(id, _)| id);
     match (ids.next(), ids.next()) {
-        (Some(id), None) => Some(id.to_string()),
+        (Some(id), None) => Some(id),
         _ => None,
     }
+}
+
+/// The series' other air-date groups ([`air_date_groups`] not named TVDB).
+pub fn other_order_ids(listing: &Value) -> Vec<String> {
+    air_date_groups(listing)
+        .into_iter()
+        .filter(|(_, tvdb)| !*tvdb)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// `true` when the group only extends TMDB's own numbering: every group
+/// season TMDB has itself (`own_seasons`) is that TMDB season, episode for
+/// episode ([`season_is_own`]). Such a group can only number episodes
+/// TMDB's own seasons have no slot for (Dragon Ball: one TMDB season of
+/// 153 episodes, six TVDB seasons). A group that re-cuts a season TMDB
+/// has (Downton Abbey's "Chronological" puts documentaries inside series 4
+/// and 5) is not trusted for that show.
+pub fn keeps_own_seasons(episodes: &[GroupEpisode], own_seasons: &[i64]) -> bool {
+    own_seasons.iter().all(|s| season_is_own(episodes, *s))
 }
 
 /// Every regular-season episode of an `/tv/episode_group/{id}` document,
@@ -135,6 +168,30 @@ mod tests {
         let none = listing(json!([{"id": "wiki", "type": 1, "name": "Wikipedia Seasons"}]));
         assert_eq!(tvdb_order_id(&none), None);
         assert_eq!(tvdb_order_id(&json!({})), None);
+    }
+
+    #[test]
+    fn a_group_that_recuts_a_season_tmdb_has_does_not_keep_own_seasons() {
+        let listing = json!({ "results": [
+            {"id": "toei", "type": 1, "name": "Toei's Official Divisions"},
+            {"id": "tvdb", "type": 1, "name": "TVDB Order"},
+            {"id": "arcs", "type": 5, "name": "Arcs"},
+        ]});
+        assert_eq!(other_order_ids(&listing), vec!["toei".to_string()]);
+        let ep = |order: i64, season: i64, number: i64| json!({"order": order, "season_number": season, "episode_number": number});
+        // Dragon Ball: TMDB has season 1 only; the group's season 1 is it.
+        let extends = group_episodes(&json!({ "groups": [
+            {"order": 1, "episodes": [ep(0, 1, 1), ep(1, 1, 2)]},
+            {"order": 2, "episodes": [ep(0, 1, 3)]},
+        ]}));
+        assert!(keeps_own_seasons(&extends, &[1]));
+        // Downton Abbey: a documentary opens the group's series 4.
+        let recut = group_episodes(&json!({ "groups": [
+            {"order": 1, "episodes": [ep(0, 1, 1)]},
+            {"order": 2, "episodes": [ep(0, 0, 3), ep(1, 2, 1)]},
+        ]}));
+        assert!(!keeps_own_seasons(&recut, &[1, 2]));
+        assert!(keeps_own_seasons(&recut, &[1]));
     }
 
     #[test]

@@ -1281,6 +1281,31 @@ impl TmdbClient {
         }
     }
 
+    /// The series' other air-date groups ([`crate::episode_group::other_order_ids`])
+    /// with their regular-season episodes. Cached per scan.
+    pub(crate) async fn other_orders(
+        &self,
+        id: i64,
+    ) -> TmdbFetch<Vec<(String, Vec<crate::episode_group::GroupEpisode>)>> {
+        let listing = match self
+            .get_json_cached(&format!("/tv/{id}/episode_groups"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::Found(Vec::new()),
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let mut orders = Vec::new();
+        for group in crate::episode_group::other_order_ids(&listing) {
+            match self.episode_group(&group).await {
+                TmdbFetch::Found(episodes) => orders.push((group, episodes)),
+                TmdbFetch::DefinitiveMiss => {}
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            }
+        }
+        TmdbFetch::Found(orders)
+    }
+
     /// The regular-season episodes of episode group `group`
     /// ([`crate::episode_group::group_episodes`]). Cached per scan.
     pub(crate) async fn episode_group(

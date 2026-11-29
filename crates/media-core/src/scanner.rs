@@ -2182,6 +2182,14 @@ async fn store_reenriched_episode(
     Ok(())
 }
 
+/// Version of the episode-order rule ([`reconcile_episode_groups`]), the
+/// last part of `tmdb_episode_group_key`. Bump it when the rule changes and
+/// the next scan re-decides every show once.
+///
+/// 1 (keys without a version): TMDB's own seasons, else the TVDB order.
+/// 2: else another air-date group that only extends TMDB's own numbering.
+const EPISODE_ORDER_RULE: i64 = 2;
+
 /// What one [`reconcile_episode_groups`] pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct GroupReconcileReport {
@@ -2197,10 +2205,13 @@ pub struct GroupReconcileReport {
 
 /// Post-scan pass for TVDB-ordered shows ([`crate::episode_group`]). A
 /// matched show without a split chain whose `tmdb_episode_group_key`
-/// ("<tmdb_id>:<max season>:<regular rows>") is stale or unset gets its
+/// ("<tmdb_id>:<max season>:<regular rows>:r<rule>") is stale or unset gets its
 /// order decided: TMDB's own seasons when they fit the local rows (each
 /// local season's highest episode is within that TMDB season), else the
-/// series' TVDB order when that fits them, else none. When the decision
+/// series' TVDB order when that fits them, else its one other air-date
+/// group that fits them and agrees with TMDB's own numbering (every season
+/// TMDB has is that season, and every titled row maps to its own TMDB
+/// slot: Dragon Ball's "Toei's Official Divisions"), else none. When the decision
 /// differs from the stored one, every regular-season episode's title and
 /// air date is re-fetched through it (the old ones came from the wrong
 /// numbering, or were misses), then key and group are stored. A transient
@@ -2225,7 +2236,7 @@ pub async fn reconcile_episode_groups(
     .fetch_all(&db.pool)
     .await?;
     for (show_id, tmdb_id, stored_key, stored_group, max_season, count) in rows {
-        let key = format!("{tmdb_id}:{max_season}:{count}");
+        let key = format!("{tmdb_id}:{max_season}:{count}:r{EPISODE_ORDER_RULE}");
         if stored_key.as_deref() == Some(key.as_str()) {
             continue;
         }
@@ -2250,25 +2261,66 @@ pub async fn reconcile_episode_groups(
                 continue;
             }
         };
+        let group_fits = |episodes: &[crate::episode_group::GroupEpisode]| {
+            let mut counts: Vec<(i64, i64)> = Vec::new();
+            for e in episodes {
+                match counts.iter_mut().find(|(s, _)| *s == e.season) {
+                    Some((_, max)) => *max = (*max).max(e.episode),
+                    None => counts.push((e.season, e.episode)),
+                }
+            }
+            fits(&counts)
+        };
         let group = if fits(&own) {
             None
         } else {
-            match tmdb.tvdb_order(tmdb_id).await {
+            let tvdb = match tmdb.tvdb_order(tmdb_id).await {
                 TmdbFetch::Found(Some((group, episodes))) => {
-                    let mut counts: Vec<(i64, i64)> = Vec::new();
-                    for e in &episodes {
-                        match counts.iter_mut().find(|(s, _)| *s == e.season) {
-                            Some((_, max)) => *max = (*max).max(e.episode),
-                            None => counts.push((e.season, e.episode)),
-                        }
-                    }
-                    fits(&counts).then_some((group, episodes))
+                    group_fits(&episodes).then_some((group, episodes))
                 }
                 TmdbFetch::Found(None) | TmdbFetch::DefinitiveMiss => None,
                 TmdbFetch::Transient => {
                     report.transient += 1;
                     continue;
                 }
+            };
+            match tvdb {
+                Some(group) => Some(group),
+                // No TVDB order fits: another air-date group, only where it
+                // agrees with TMDB's own numbering, so it can only fill
+                // slots TMDB's own seasons have none for.
+                None => match tmdb.other_orders(tmdb_id).await {
+                    TmdbFetch::Found(orders) => {
+                        let titled: Vec<(i64, i64)> = sqlx::query_as(
+                            "SELECT season, episode FROM episodes WHERE show_id = ? \
+                             AND season >= 1 AND episode >= 1 AND title IS NOT NULL",
+                        )
+                        .bind(show_id)
+                        .fetch_all(&db.pool)
+                        .await?;
+                        let own_seasons: Vec<i64> = own.iter().map(|(s, _)| *s).collect();
+                        let mut agreeing = orders.into_iter().filter(|(_, episodes)| {
+                            group_fits(episodes)
+                                && crate::episode_group::keeps_own_seasons(episodes, &own_seasons)
+                                && !titled.is_empty()
+                                && titled.iter().all(|&(s, e)| {
+                                    episodes.iter().any(|g| {
+                                        (g.season, g.episode) == (s, e)
+                                            && (g.tmdb_season, g.tmdb_episode) == (s, e)
+                                    })
+                                })
+                        });
+                        match (agreeing.next(), agreeing.next()) {
+                            (Some(only), None) => Some(only),
+                            _ => None,
+                        }
+                    }
+                    TmdbFetch::DefinitiveMiss => None,
+                    TmdbFetch::Transient => {
+                        report.transient += 1;
+                        continue;
+                    }
+                },
             }
         };
         let group_id = group.as_ref().map(|(id, _)| id.clone());
@@ -9489,6 +9541,137 @@ mod show_match_tests {
         assert_eq!(stub.hits()[before..].to_vec(), Vec::<String>::new());
         let second = reconcile_show_matches(&db, &tmdb).await.unwrap();
         assert_eq!(second.rekeyed, 0, "a re-keyed row stays keyed");
+    }
+
+    // Dragon Ball (live 2026-11-29): TMDB has one season of 153 episodes,
+    // the library (TVDB) six; 140 rows past season 1 were untitled and no
+    // "TVDB Order" exists. "Toei's Official Divisions" keeps TMDB's season 1
+    // as it is and cuts the rest the TVDB way, so it fills those rows.
+    // Downton Abbey's "Chronological" fits the rows too but re-cuts series
+    // TMDB has (a documentary opens series 2 here), so it is not used.
+    #[tokio::test]
+    async fn another_air_date_group_fills_only_what_tmdbs_own_seasons_lack() {
+        let root = tempdir().unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let ball = seed_show(&db, "Dragon Ball", 12609, Some(76666)).await;
+        let downton = seed_show(&db, "Downton Abbey", 33907, Some(193131)).await;
+        for (show, season, episode) in [
+            (ball, 1, 1),
+            (ball, 1, 2),
+            (ball, 2, 1),
+            (downton, 1, 1),
+            (downton, 2, 1),
+            (downton, 2, 2),
+            (downton, 2, 3),
+        ] {
+            let path = root.path().join(format!("{show}-S{season}E{episode}.mkv"));
+            seed_episode_at(&db, show, season, episode, &path, 1080).await;
+        }
+        // Own-numbering lookups titled what TMDB has; Dragon Ball S02E01 and
+        // Downton S02E03 (a Christmas special TMDB files in season 0) missed.
+        sqlx::query(
+            "UPDATE episodes SET title = NULL WHERE (show_id = ? AND season = 2) \
+             OR (show_id = ? AND season = 2 AND episode = 3)",
+        )
+        .bind(ball)
+        .bind(downton)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let seasons = |sizes: &[i64]| {
+            let seasons: Vec<serde_json::Value> = sizes
+                .iter()
+                .enumerate()
+                .map(|(n, count)| serde_json::json!({"season_number": n, "episode_count": count}))
+                .collect();
+            serde_json::json!({ "name": "x", "seasons": seasons }).to_string()
+        };
+        let episode = |order: usize, season: i64, number: i64, name: &str| {
+            serde_json::json!({"order": order, "season_number": season,
+                               "episode_number": number, "name": name})
+        };
+        let listing = |id: &str, name: &str| {
+            serde_json::json!({"results": [{"id": id, "type": 1, "name": name}]}).to_string()
+        };
+        let toei = serde_json::json!({"groups": [
+            {"order": 1, "episodes": [episode(0, 1, 1, "Secret"), episode(1, 1, 2, "Oolong")]},
+            {"order": 2, "episodes": [episode(0, 1, 3, "Yamcha")]},
+        ]})
+        .to_string();
+        let chronological = serde_json::json!({"groups": [
+            {"order": 1, "episodes": [episode(0, 1, 1, "Episode 1")]},
+            {"order": 2, "episodes": [
+                episode(0, 0, 3, "Return to Downton Abbey"), episode(1, 2, 1, "Episode 1"),
+                episode(2, 2, 2, "Episode 2"),
+            ]},
+        ]})
+        .to_string();
+        let (ball_details, downton_details) = (seasons(&[0, 3]), seasons(&[3, 1, 2]));
+        let (ball_groups, downton_groups) = (
+            listing("toei", "Toei's Official Divisions"),
+            listing("chrono", "Chronological"),
+        );
+        let stub = StubServer::start(move |raw| {
+            let (path, _) = request(raw);
+            let body = match path.as_str() {
+                "/tv/12609" => ball_details.clone(),
+                "/tv/12609/episode_groups" => ball_groups.clone(),
+                "/tv/episode_group/toei" => toei.clone(),
+                "/tv/33907" => downton_details.clone(),
+                "/tv/33907/episode_groups" => downton_groups.clone(),
+                "/tv/episode_group/chrono" => chronological.clone(),
+                _ => return (404, "{}".into()),
+            };
+            (200, body)
+        });
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        let report = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        assert_eq!(
+            (report.checked, report.regrouped, report.transient),
+            (2, 1, 0)
+        );
+        let titles = |show: i64| {
+            let db = &db;
+            async move {
+                sqlx::query_as::<_, (i64, i64, Option<String>)>(
+                    "SELECT season, episode, title FROM episodes WHERE show_id = ? \
+                     ORDER BY season, episode",
+                )
+                .bind(show)
+                .fetch_all(&db.pool)
+                .await
+                .unwrap()
+            }
+        };
+        let name = |s: &str| Some(s.to_string());
+        assert_eq!(
+            titles(ball).await,
+            vec![
+                (1, 1, name("Secret")),
+                (1, 2, name("Oolong")),
+                (2, 1, name("Yamcha"))
+            ]
+        );
+        let wrong = name("from the wrong series");
+        assert_eq!(
+            titles(downton).await,
+            vec![
+                (1, 1, wrong.clone()),
+                (2, 1, wrong.clone()),
+                (2, 2, wrong),
+                (2, 3, None)
+            ],
+            "a group that re-cuts TMDB's series 2 changes nothing"
+        );
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT tmdb_episode_group FROM shows WHERE id = ?")
+                .bind(downton)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, None);
+        assert_eq!(stub.hit_count_containing("/season/"), 0);
     }
 
     // One Piece (live 2026-11-28): TMDB's own seasons (61, 16, 14, ...) are

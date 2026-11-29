@@ -270,7 +270,12 @@ async fn season_stills(
         // Past the found entry's last season: a split show continues in a
         // later same-name TMDB entry (Bake Off UK series 8 = 87012 season 1).
         let Some((next_id, next_season)) = split_season(st, id, tvdb_id, season).await else {
-            return Ok((json!({}), false));
+            // Not split: a season TMDB's own seasons lack may sit in a group
+            // that extends them (Dragon Ball's TVDB seasons 2-6).
+            return Ok(match other_order_stills(st, id, season).await {
+                Some(stills) => (json!(stills), true),
+                None => (json!({}), false),
+            });
         };
         reply = tmdb_fetch(st, &format!("/tv/{next_id}/season/{next_season}"), &[]).await;
         if reply.status == StatusCode::NOT_FOUND {
@@ -400,6 +405,83 @@ async fn tvdb_order_stills(
         })
         .collect();
     (Some(stills), true)
+}
+
+/// Stills for TVDB `season`, a season TMDB's own seasons lack, from the
+/// series' one other air-date group that only extends TMDB's own numbering
+/// ([`media_core::episode_group::keeps_own_seasons`]), keyed by TVDB
+/// episode number. The rule media-core's episode titles follow, less its
+/// check against the library's titled rows, which only media-core has.
+/// `None` when there is no such group, it lacks the season, or TMDB failed.
+async fn other_order_stills(
+    st: &AppState,
+    found: &Value,
+    season: u32,
+) -> Option<IndexMap<String, Value>> {
+    let episodes = other_order(st, found).await?;
+    let season = i64::from(season);
+    let stills: IndexMap<String, Value> = episodes
+        .iter()
+        .filter(|e| e.season == season)
+        .filter_map(|e| {
+            let path = e.still_path.as_deref()?;
+            Some((
+                e.episode.to_string(),
+                Value::String(format!("{STILL_BASE}{path}")),
+            ))
+        })
+        .collect();
+    episodes
+        .iter()
+        .any(|e| e.season == season)
+        .then_some(stills)
+}
+
+/// Series `found`'s one air-date group that is not a TVDB order and only
+/// extends TMDB's own seasons, through [`StillsCache`]. `None` when it has
+/// none (kept) or TMDB failed (not kept).
+async fn other_order(st: &AppState, found: &Value) -> TvdbOrder {
+    use media_core::episode_group::{group_episodes, keeps_own_seasons, other_order_ids};
+    let series = js_string(found);
+    let key = format!("{series}:other");
+    if let Some(hit) = st.stills_cache.orders.get(&key) {
+        return hit;
+    }
+    let listing = tmdb_fetch(st, &format!("/tv/{series}/episode_groups"), &[]).await;
+    if listing.status == StatusCode::NOT_FOUND {
+        st.stills_cache.orders.put(&key, None);
+        return None;
+    }
+    let ids = other_order_ids(&parse(&listing).filter(|_| listing.is_success())?);
+    if ids.is_empty() {
+        st.stills_cache.orders.put(&key, None);
+        return None;
+    }
+    let details = tmdb_fetch(st, &format!("/tv/{series}"), &[]).await;
+    let details = parse(&details).filter(|_| details.is_success())?;
+    let own: Vec<i64> = details
+        .get("seasons")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("season_number").and_then(Value::as_i64))
+        .filter(|s| *s > 0)
+        .collect();
+    let mut extending = Vec::new();
+    for id in ids {
+        let doc = tmdb_fetch(st, &format!("/tv/episode_group/{id}"), &[]).await;
+        let doc = parse(&doc).filter(|_| doc.is_success())?;
+        let episodes = group_episodes(&doc);
+        if keeps_own_seasons(&episodes, &own) {
+            extending.push(episodes);
+        }
+    }
+    let order = match extending.len() {
+        1 => extending.pop().map(Arc::new),
+        _ => None,
+    };
+    st.stills_cache.orders.put(&key, order.clone());
+    order
 }
 
 /// The TMDB `(tmdb_id, season)` that TVDB `season` of a split show lives
