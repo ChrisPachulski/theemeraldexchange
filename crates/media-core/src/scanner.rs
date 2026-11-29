@@ -2689,11 +2689,33 @@ async fn slot_path(
     .await?)
 }
 
+/// What a row's file name titles in TMDB's own season ([`own_titled_episode`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OwnMatch<'a> {
+    /// The episode the row's air date and still come from.
+    episode: &'a crate::episode_group::GroupEpisode,
+    /// The second episode a file of two holds ("A.and.B").
+    second: Option<&'a crate::episode_group::GroupEpisode>,
+    /// The row's title when it is not the episode's own: the one segment of
+    /// a segmented title the file holds, or both episodes' titles.
+    title: Option<String>,
+}
+
+impl OwnMatch<'_> {
+    fn title(&self) -> Option<String> {
+        self.title.clone().or_else(|| self.episode.title.clone())
+    }
+
+    fn claims(&self, e: &crate::episode_group::GroupEpisode) -> bool {
+        self.episode.episode == e.episode || self.second.is_some_and(|s| s.episode == e.episode)
+    }
+}
+
 /// How a row on TMDB's own season is titled ([`season_titles`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum OwnTitle<'a> {
-    /// Its file name titles this episode of the season.
-    Named(&'a crate::episode_group::GroupEpisode),
+    /// Its file name titles this episode (or these two) of the season.
+    Named(OwnMatch<'a>),
     /// Its name titles nothing, and no row's name claims the slot's episode
     /// or the title the row holds: the slot's episode stands.
     Slot,
@@ -2707,12 +2729,12 @@ enum OwnTitle<'a> {
 /// from TMDB's own season `listing`. Files are numbered by Sonarr (TVDB's
 /// order) or a disc, and TMDB's own season can order the same episodes
 /// another way: "The.Simpsons.S03E03.Bart.the.Murderer" is TMDB's 3x4, and
-/// its 3x3 is "When Flanders Failed". A name that titles one episode
-/// decides ([`own_titled_episode`]). A row whose name titles nothing keeps
-/// its slot's episode unless another row's name claims it (or the title the
-/// row holds): then two rows would show one title, so it takes the one
-/// episode of the season no row claims when it is the season's only
-/// nameless row, and none otherwise.
+/// its 3x3 is "When Flanders Failed". A name that titles one episode, or
+/// two, decides ([`own_titled_episode`]). A row whose name titles nothing
+/// keeps its slot's episode unless another row's name claims it (or the
+/// title the row holds): then two rows would show one title, so it takes
+/// the one episode of the season no row claims when it is the season's
+/// only nameless row, and none otherwise.
 fn season_titles<'a>(
     listing: &'a [crate::episode_group::GroupEpisode],
     rows: &[(i64, Option<&str>, &Path)],
@@ -2722,9 +2744,8 @@ fn season_titles<'a>(
         .iter()
         .map(|(_, _, file)| own_titled_episode(listing, file, season))
         .collect();
-    let claimed = |e: &crate::episode_group::GroupEpisode| {
-        named.iter().flatten().any(|n| n.episode == e.episode)
-    };
+    let claimed =
+        |e: &crate::episode_group::GroupEpisode| named.iter().flatten().any(|n| n.claims(e));
     let nameless = named.iter().filter(|n| n.is_none()).count();
     let unclaimed: Vec<_> = listing.iter().filter(|e| !claimed(e)).collect();
     let spare = match unclaimed.as_slice() {
@@ -2734,7 +2755,7 @@ fn season_titles<'a>(
     rows.iter()
         .zip(named.iter())
         .map(|((episode, title, _), name)| match name {
-            Some(found) => OwnTitle::Named(found),
+            Some(found) => OwnTitle::Named(found.clone()),
             None if listing.iter().any(|e| {
                 claimed(e)
                     && (e.episode == *episode || (title.is_some() && e.title.as_deref() == *title))
@@ -2799,40 +2820,210 @@ async fn own_season_lookup(
         .collect();
     let titles = season_titles(&listing, &rows, season);
     let at = rows.iter().position(|(n, _, _)| *n == episode);
-    let pick = |e: &crate::episode_group::GroupEpisode| TmdbEpisode {
-        title: e.title.clone(),
-        air_date: e.air_date.clone(),
-    };
-    Ok(match at.map(|i| titles[i]) {
-        Some(OwnTitle::Named(e) | OwnTitle::Gap(Some(e))) => OwnLookup::Titled(pick(e)),
+    Ok(match at.map(|i| &titles[i]) {
+        Some(OwnTitle::Named(m)) => OwnLookup::Titled(TmdbEpisode {
+            title: m.title(),
+            air_date: m.episode.air_date.clone(),
+        }),
+        Some(OwnTitle::Gap(Some(e))) => OwnLookup::Titled(TmdbEpisode {
+            title: e.title.clone(),
+            air_date: e.air_date.clone(),
+        }),
         Some(OwnTitle::Gap(None)) => OwnLookup::Untitled,
         Some(OwnTitle::Slot) | None => OwnLookup::Slot,
     })
 }
 
-/// [`file_titled_episode`] for a show on TMDB's own seasons, read only in
-/// the name after its season marker ([`filename::after_marker`]), where a
-/// release names the episode: before it stands the show's name, which can
-/// be an episode's title too. A file of two episodes ("Arthur.S01E09-E10.
-/// Arthurs.Pet.Business.and.D.W.the.Copycat") is not read: the title it
-/// matches can be its second one.
+/// What a file of TMDB's own season `season` titles in its name, read only
+/// after its season marker ([`filename::after_marker`]), where a release
+/// names the episode: before it stands the show's name, which can be an
+/// episode's title too. In order:
+/// 1. two titles joined by "and" or "&", each the whole title of another
+///    episode ("The.Algaes.Always.Greener.and.Spongeguard.on.Duty"): both,
+///    titled "A / B" ([`paired_episodes`]);
+/// 2. a title that stands in the name ([`file_titled_episode`]);
+/// 3. a title that is the whole name before the first release token,
+///    however short ("S01E08 - Justice Bluray-1080p"), "&" read as "and"
+///    ([`whole_name_episode`]);
+/// 4. one segment of a title split on " / ", " & " or " and " that is the
+///    whole name ("Shell Shocked" of "Shell Shocked / Chum Bucket Supreme";
+///    [`segment_episode`]).
+///
+/// Each must be the only episode of the season that fits. A file of two
+/// episodes by number ("Arthur.S01E09-E10.Arthurs.Pet.Business.and.D.W.the.
+/// Copycat") is not read: the title it matches can be its second one.
 fn own_titled_episode<'a>(
     episodes: &'a [crate::episode_group::GroupEpisode],
     file: &Path,
     season: i64,
-) -> Option<&'a crate::episode_group::GroupEpisode> {
+) -> Option<OwnMatch<'a>> {
     let name = file.file_name()?.to_str()?;
     let tail = filename::after_marker(name)?;
     let rest = tail.trim_start_matches([' ', '.', '-', '_']).as_bytes();
     if matches!(rest, [b'e' | b'E', digit, ..] if digit.is_ascii_digit()) {
         return None;
     }
+    let lead = lead_words(tail);
+    if let Some(pair) = paired_episodes(episodes, &lead) {
+        return Some(pair);
+    }
     let year = file
         .parent()
         .and_then(|p| p.file_name()?.to_str())
         .and_then(crate::show_match::season_dir_number)
         .filter(|y| (1900..=2099).contains(y));
+    let only = |episode| OwnMatch {
+        episode,
+        second: None,
+        title: None,
+    };
     crate::episode_group::titled_episode(episodes, tail, year, season)
+        .map(only)
+        .or_else(|| whole_name_episode(episodes, &lead).map(only))
+        .or_else(|| segment_episode(episodes, &lead))
+}
+
+/// The words of a name's tail before its first release token
+/// ([`release_token`]; " - Justice Bluray-1080p.mkv": "Justice"),
+/// separators dropped.
+fn lead_words(tail: &str) -> Vec<&str> {
+    tail.split(|c: char| c.is_whitespace() || c == '.' || c == '_')
+        .map(|w| w.trim_matches('-'))
+        .filter(|w| !w.is_empty())
+        .take_while(|w| !release_token(w))
+        .collect()
+}
+
+/// A word that starts a release's quality, source, codec, audio or
+/// container tags, never an episode's title: "1080p", "Bluray-1080p",
+/// "WEB-DL", "AMZN", "x265", "AAC5", "REPACK", "mkv".
+fn release_token(word: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|[xh]26[45]|hevc|avc|xvid|divx|av1|10bit",
+            r"|(?:blu-?ray|bd|br|web|hdtv|sdtv|pdtv|dvd|tv)(?:-?(?:rip|dl|\d{3,4}p))+",
+            r"|web|bluray|blu-ray|webdl|web-dl",
+            r"|amzn|dsnp|nf|hmax|hulu|pmtp|skst|cws|atvp|pcok|repack\d?|proper|multi",
+            r"|(?:aac|ddp|dd\+?|e?ac-?3|dts|truehd|atmos|flac|opus)[\d+]*|remux|internal",
+            r"|mkv|mp4|avi|m4v)$",
+        ))
+        .expect("release token pattern")
+    });
+    RE.is_match(word)
+}
+
+/// A title or name as one run of lowercase letters and digits, its " / "
+/// and "&" read as "and": "Blood & Circulation" and "Blood.and.Circulation"
+/// are both "bloodandcirculation", "Roz's" and "Rozs" both "rozs".
+fn run_key(s: &str) -> String {
+    static SEPARATOR: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\s/\s|&").expect("separator pattern"));
+    crate::tmdb_split::normalized_name(&SEPARATOR.replace_all(s, " and ")).replace(' ', "")
+}
+
+/// The one episode whose whole title ([`run_key`]) is the name's `lead`
+/// words, however short: "S01E08 - Justice Bluray-1080p" for "Justice",
+/// "Blood.and.Circulation" for "Blood & Circulation".
+fn whole_name_episode<'a>(
+    episodes: &'a [crate::episode_group::GroupEpisode],
+    lead: &[&str],
+) -> Option<&'a crate::episode_group::GroupEpisode> {
+    let lead = run_key(&lead.join(" "));
+    if lead.is_empty() {
+        return None;
+    }
+    let mut hits = episodes
+        .iter()
+        .filter(|e| e.title.as_deref().map(run_key).as_deref() == Some(lead.as_str()));
+    match (hits.next(), hits.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
+    }
+}
+
+/// The one episode one of whose title segments (split on " / ", " & " or
+/// " and ") is the name's whole `lead` ([`run_key`]). Split on " / ", the
+/// title holds several shorts and the row is titled by the one it holds
+/// ("S07E01 - Shell Shocked WEBRip": "Shell Shocked" of "Shell Shocked /
+/// Chum Bucket Supreme"); split otherwise it is one episode and keeps its
+/// whole title ("Octonauts.S04E02.The.Hidden.Lake": "Octonauts and the
+/// Hidden Lake"). A name holding more than the segment
+/// ("Oceans.3.and.a.Half") is not one segment.
+fn segment_episode<'a>(
+    episodes: &'a [crate::episode_group::GroupEpisode],
+    lead: &[&str],
+) -> Option<OwnMatch<'a>> {
+    static SPLIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\s+(?:&|and)\s+").expect("segment pattern")
+    });
+    let lead = run_key(&lead.join(" "));
+    if lead.is_empty() {
+        return None;
+    }
+    let mut hits = episodes.iter().filter_map(|e| {
+        let title = e.title.as_deref()?;
+        let shorts: Vec<&str> = title.split(" / ").map(str::trim).collect();
+        if shorts.len() > 1
+            && let Some(short) = shorts.iter().find(|s| run_key(s) == lead)
+        {
+            return Some((e, Some(short.to_string())));
+        }
+        let parts: Vec<&str> = shorts.iter().flat_map(|s| SPLIT.split(s)).collect();
+        (parts.len() > 1 && parts.iter().any(|p| run_key(p) == lead)).then_some((e, None))
+    });
+    match (hits.next(), hits.next()) {
+        (Some((episode, title)), None) => Some(OwnMatch {
+            episode,
+            second: None,
+            title,
+        }),
+        _ => None,
+    }
+}
+
+/// Two episodes a name's `lead` words join with "and" or "&", each part
+/// the whole title of one episode of the season (spelled run together, as
+/// "Spongeguard" for "SpongeGuard"), titled "A / B" in the name's order.
+/// None unless exactly one split gives two such episodes.
+fn paired_episodes<'a>(
+    episodes: &'a [crate::episode_group::GroupEpisode],
+    lead: &[&str],
+) -> Option<OwnMatch<'a>> {
+    let titled = |part: &[&str]| {
+        let part = run_key(&part.join(" "));
+        if part.is_empty() {
+            return None;
+        }
+        let mut hits = episodes
+            .iter()
+            .filter(|e| e.title.as_deref().map(run_key).as_deref() == Some(part.as_str()));
+        match (hits.next(), hits.next()) {
+            (Some(only), None) => Some(only),
+            _ => None,
+        }
+    };
+    let mut pairs = lead
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.eq_ignore_ascii_case("and") || **w == "&")
+        .filter_map(|(i, _)| {
+            let first = titled(&lead[..i])?;
+            let second = titled(&lead[i + 1..])?;
+            (first.episode != second.episode).then_some((first, second))
+        });
+    let (first, second) = match (pairs.next(), pairs.next()) {
+        (Some(only), None) => only,
+        _ => return None,
+    };
+    Some(OwnMatch {
+        episode: first,
+        second: Some(second),
+        title: Some(format!(
+            "{} / {}",
+            first.title.as_deref().unwrap_or_default(),
+            second.title.as_deref().unwrap_or_default()
+        )),
+    })
 }
 
 /// [`lookup_episode`] for a show numbered by its TV order `group`
@@ -2938,7 +3129,10 @@ async fn store_reenriched_episode(
 ///    nameless row, else is left untitled ([`season_titles`]).
 /// 6: such a row's TMDB episode is stored (`episodes.tmdb_episode`), so its
 ///    still is that episode's, not the slot's.
-const EPISODE_ORDER_RULE: i64 = 6;
+/// 7: a name can also title two episodes ("A.and.B"), a short title that is
+///    its whole name, or one segment of a segmented title
+///    ([`own_titled_episode`]).
+const EPISODE_ORDER_RULE: i64 = 7;
 
 /// What one [`reconcile_episode_groups`] pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -3005,9 +3199,10 @@ async fn retitle_by_name(
             .collect();
         let titles = season_titles(&listing, &held, season);
         for ((_, episode, title, air_date, pinned, _), decided) in chunk.iter().zip(titles) {
-            let found = match decided {
-                OwnTitle::Named(e) | OwnTitle::Gap(Some(e)) => Some(e),
-                OwnTitle::Gap(None) | OwnTitle::Slot => None,
+            let (found, named_title) = match &decided {
+                OwnTitle::Named(m) => (Some(m.episode), m.title()),
+                OwnTitle::Gap(Some(e)) => (Some(*e), e.title.clone()),
+                OwnTitle::Gap(None) | OwnTitle::Slot => (None, None),
             };
             let matched = found.map(|e| e.tmdb_episode);
             if matched != *pinned {
@@ -3029,7 +3224,7 @@ async fn retitle_by_name(
                 OwnTitle::Slot => continue,
             };
             let ep = found.map(|e| TmdbEpisode {
-                title: e.title.clone(),
+                title: named_title.clone(),
                 air_date: e.air_date.clone(),
             });
             let now = ep.as_ref().map(|e| (&e.title, &e.air_date));
@@ -10955,7 +11150,7 @@ mod show_match_tests {
         let tmdb = client(&stub);
         tmdb.begin_scan();
         let report = reconcile_episode_groups(&db, &tmdb).await.unwrap();
-        assert_eq!((report.checked, report.named, report.transient), (1, 2, 0));
+        assert_eq!((report.checked, report.named, report.transient), (1, 3, 0));
         let rows: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT episode, title, air_date FROM episodes WHERE show_id = ? ORDER BY episode",
         )
@@ -10970,11 +11165,11 @@ mod show_match_tests {
             vec![
                 (1, some("Second Title"), some("2001-01-08")),
                 (2, some("First Title"), some("2001-01-01")),
-                (3, seeded.0.clone(), seeded.1.clone()),
+                (3, some("First Title / Second Title"), some("2001-01-01")),
                 (4, seeded.0.clone(), seeded.1.clone()),
                 (5, seeded.0.clone(), seeded.1.clone()),
             ],
-            "two names title one episode each; one titles two; one only before its marker; a two-episode file is not read"
+            "two names title one episode each; one titles two (both, in its order); one only before its marker; a two-episode file is not read"
         );
         let pinned: Vec<Option<i64>> = sqlx::query_scalar(
             "SELECT tmdb_episode FROM episodes WHERE show_id = ? ORDER BY episode",
@@ -10985,7 +11180,7 @@ mod show_match_tests {
         .unwrap();
         assert_eq!(
             pinned,
-            vec![Some(2), Some(1), None, None, None],
+            vec![Some(2), Some(1), Some(1), None, None],
             "a re-titled row keeps the TMDB episode its still comes from"
         );
         // A later lookup goes the same way; a name titling nothing keeps the slot.
@@ -11133,6 +11328,119 @@ mod show_match_tests {
         refetch_episodes(&db, &tmdb, &[(show, 2, 2)]).await.unwrap();
         assert_eq!(titles().await, want);
         assert_eq!(stub.hit_count_containing("/episode/"), 0);
+    }
+
+    // TNG, The Office and SpongeBob (replay 2026-11-29): a name titling a
+    // one-word title ("S01E08 - Justice Bluray-1080p") or one segment of a
+    // TMDB title ("Shell Shocked" of "Shell Shocked / Chum Bucket Supreme")
+    // titled nothing, and a name holding two titles was titled by one. Now
+    // a short title that is the whole name, a segment, and both of two
+    // titles ("A / B", the first for the still) title the row; a pair
+    // claims both its episodes, so a nameless row holding one gives it up.
+    // Octonauts (replay): "S04E02.The.Hidden.Lake" is "Octonauts and the
+    // Hidden Lake", and keeps that whole title.
+    #[tokio::test]
+    async fn a_name_titles_a_short_title_a_segment_or_two_episodes() {
+        let root = tempdir().unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "Word Show", 700, None).await;
+        let dir = root.path().join("Word Show").join("Season 1");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (episode, name) in [
+            (1, "Word Show - S01E01 - Haven Bluray-1080p.mkv"),
+            (2, "Word Show - S01E02 - Justice Bluray-1080p.mkv"),
+            (3, "Word.Show.S01E03.Shell.Shocked.WEBRip.1080p.mkv"),
+            (
+                4,
+                "Word.Show.S01E04.The.Algaes.Always.Greener.and.Spongeguard.on.Duty.1080p.mkv",
+            ),
+            (5, "Word.Show.S01E05.Justice.League.1080p.mkv"),
+            (6, "Word.Show.S01E06.The.Hidden.Lake.1080p.mkv"),
+        ] {
+            seed_episode_at(&db, show, 1, episode, &dir.join(name), 1080).await;
+        }
+        let details = serde_json::json!({ "name": "Word Show", "seasons": [
+            {"season_number": 1, "episode_count": 6},
+        ]})
+        .to_string();
+        let names = [
+            "Justice",
+            "Haven",
+            "Shell Shocked / Chum Bucket Supreme",
+            "The Algae's Always Greener",
+            "SpongeGuard on Duty",
+            "Word Show and the Hidden Lake",
+        ];
+        let episodes: Vec<_> = (1..=6)
+            .zip(names)
+            .map(|(n, name)| {
+                serde_json::json!({"season_number": 1, "episode_number": n,
+                                   "name": name, "air_date": format!("2002-01-0{n}")})
+            })
+            .collect();
+        let season = serde_json::json!({ "episodes": episodes }).to_string();
+        let stub = StubServer::start(move |raw| {
+            let (path, _) = request(raw);
+            let body = match path.as_str() {
+                "/tv/700" => details.clone(),
+                "/tv/700/season/1" => season.clone(),
+                _ => return (404, "{}".into()),
+            };
+            (200, body)
+        });
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        let report = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        assert_eq!(
+            (
+                report.named,
+                report.filled,
+                report.cleared,
+                report.transient
+            ),
+            (5, 0, 1, 0)
+        );
+        type Row = (i64, Option<String>, Option<String>, Option<i64>);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT episode, title, air_date, tmdb_episode FROM episodes WHERE show_id = ? \
+             ORDER BY episode",
+        )
+        .bind(show)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            rows,
+            vec![
+                (1, some("Haven"), some("2002-01-02"), Some(2)),
+                (2, some("Justice"), some("2002-01-01"), Some(1)),
+                (3, some("Shell Shocked"), some("2002-01-03"), Some(3)),
+                (
+                    4,
+                    some("The Algae's Always Greener / SpongeGuard on Duty"),
+                    some("2002-01-04"),
+                    Some(4)
+                ),
+                (5, None, None, None),
+                (
+                    6,
+                    some("Word Show and the Hidden Lake"),
+                    some("2002-01-06"),
+                    Some(6)
+                ),
+            ],
+            "a short whole name, a short of a \" / \" title, a pair (claiming S01E05's slot \
+             episode), and a part of an \" and \" title, which keeps its whole title"
+        );
+        let at = lookup_episode(&db, &tmdb, (show, 700), 1, 4, None)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&at, TmdbFetch::Found(e)
+                if e.title.as_deref() == Some("The Algae's Always Greener / SpongeGuard on Duty")),
+            "{at:?}"
+        );
     }
 
     // One Piece (live 2026-11-28): TMDB's own seasons (61, 16, 14, ...) are
