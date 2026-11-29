@@ -18,20 +18,30 @@
 //! is shifted against the original by more than [`MAX_SHIFT_FRAMES`] (a long
 //! extra pre-roll), and files under [`MIN_DURATION_MS`].
 //!
-//! The fingerprint: two 12 s windows of the first audio stream, decoded by
-//! ffmpeg to mono 5512 Hz PCM, at min(4 min, 30 %) and min(8 min, 60 %) of the
-//! duration, so both sit past cold opens and theme songs. Each window becomes
+//! The fingerprint: two windows of the first audio stream, decoded by ffmpeg
+//! to mono 5512 Hz PCM. The first is 12 s at min(4 min, 30 %) of the duration,
+//! past cold opens and theme songs and always in the first half. The second is
+//! centred on 75 % of the duration with no absolute cap, so it lands in a
+//! different part of the programme from the first even in a 22-minute
+//! cartoon made of two 11-minute segments: two episodes that share their
+//! first segment (Dragon Tales pairs one segment with different partners)
+//! agree in the first window only and are not one recording. The second
+//! window is a wider span (12 s plus up to 30 s either side) searched for the
+//! best alignment, because a copy with a different running time (an extra
+//! credit sequence or sponsor card at the end) moves the 75 % point by three
+//! quarters of the difference. Each window becomes
 //! one 32-bit word per 93 ms hop: the sign of the change, frame to frame, of
 //! the energy difference between neighbouring bands of 33 log-spaced bands
 //! from 300 Hz to 2 kHz (Haitsma and Kalker's robust hash). A different encode,
 //! bitrate or gain of the same recording keeps most bits; unrelated audio
 //! differs in about half. Two files match when BOTH windows align with a bit
 //! error rate at most [`MAX_BER`] at offsets that agree within
-//! [`MAX_OFFSET_DRIFT_MS`], so one shared segment (a theme, a recap) is not enough.
+//! [`MAX_OFFSET_DRIFT_MS`], so one shared segment (a theme, a recap, a whole
+//! first segment) is not enough.
 //!
-//! Cost on the NAS: about 1 KB stored per file, and 24 s of stream read per
-//! file once (input seeking reads only the windows). The pass runs one file at
-//! a time with a pause between files, yields to a running scan, and only ever
+//! Cost on the NAS: about 3.5 KB stored per file, and at most 84 s of stream
+//! read per file once (input seeking reads only the windows). The pass runs
+//! one file at a time with a pause between files, yields to a running scan, and only ever
 //! fingerprints files that have none for the current [`FINGERPRINT_RULE`] or whose
 //! size or mtime changed, so after the first pass it only touches new imports.
 
@@ -46,36 +56,55 @@ use tokio::process::Command;
 use crate::db::Db;
 
 /// Version of the fingerprint recipe. Bumping it re-fingerprints every file
-/// once and drops flags found under the old recipe.
-pub const FINGERPRINT_RULE: i64 = 1;
+/// once and drops flags found under the old recipe. Rule 1 put both windows
+/// in the first 8 minutes, which flagged two-segment episodes that share
+/// their first segment; rule 2 moves the second window to 75 %.
+pub const FINGERPRINT_RULE: i64 = 2;
 /// PCM rate the windows are decoded to.
 pub const SAMPLE_RATE: u32 = 5512;
 /// Analysis frame (371 ms) and hop (93 ms), in samples.
 const FRAME: usize = 2048;
 const HOP: usize = 512;
-/// Length of each fingerprinted window.
+/// Length of the first window, and the least overlap the second accepts.
 pub const WINDOW_SECS: u32 = 12;
 /// Band layout of the hash: 33 bands give 32 neighbour differences per frame.
 const BANDS: usize = 33;
 const BAND_LO_HZ: f64 = 300.0;
 const BAND_HI_HZ: f64 = 2000.0;
-/// Window starts as (cap, fraction of duration): the start is the smaller.
-const WINDOW_STARTS: [(u64, f64); 2] = [(240_000, 0.3), (480_000, 0.6)];
+/// First window start as (cap, fraction of duration): the start is the smaller.
+const FIRST_START: (u64, f64) = (240_000, 0.3);
+/// Centre of the second window, as a fraction of the duration (no cap).
+const SECOND_CENTRE: f64 = 0.75;
+/// Search room either side of the second window's 12 s, as (cap, fraction of
+/// duration): the smaller. 30 s keeps copies whose running times differ by up
+/// to 80 s comparable there.
+const SECOND_SLACK: (u64, f64) = (30_000, 0.05);
 /// Files shorter than this are not fingerprinted (no room for two windows
 /// clear of the opening).
 pub const MIN_DURATION_MS: u64 = 60_000;
-/// Largest content shift searched between two copies, in hops (about 5.6 s).
+/// Largest content shift searched in the first window, in hops (about 5.6 s).
 pub const MAX_SHIFT_FRAMES: i32 = 60;
-/// Fewest aligned words a comparison accepts (about 6 s).
+/// Fewest aligned words the first window accepts (about 6 s).
 pub const MIN_OVERLAP_FRAMES: usize = 64;
-/// Highest bit error rate still read as the same recording. Measured on
-/// 231,000 same-show pairs of real library files (nine series, 2026-11-28):
-/// every unrelated pair had a worse window at 0.45 or above, copies of one
-/// recording from different releases scored 0.00 to 0.28, and the two Bake
-/// Off canary copies scored 0.00.
+/// Fewest aligned words the second window accepts: a full 12 s window
+/// (`WINDOW_SECS` of hops), so its wider search never rests on a sliver.
+pub const SPAN_MIN_OVERLAP_FRAMES: usize = 128;
+/// Highest bit error rate still read as the same recording, per window.
+/// Measured for rule 2 on 1,808 real files of twelve series (2026-11-29,
+/// about 240,000 same-show pairs): copies of one recording from different
+/// releases scored at most 0.28 in either window, both Bake Off canary copies
+/// 0.00; every unrelated pair had its worse window at 0.40 or above. The second
+/// window's wider search alone reached 0.32 once on unrelated audio (two
+/// series finales), which the first window then rejected, so the threshold
+/// stays where rule 1 put it.
 pub const MAX_BER: f32 = 0.32;
 /// Most the two windows' content offsets may disagree and still be one copy.
-pub const MAX_OFFSET_DRIFT_MS: i64 = 1_000;
+/// The windows sit about half the runtime apart, and two releases of one
+/// episode differ there by a re-timed act break or bumper: measured up to
+/// 17.3 s on real pairs (2026-11-29). 30 s matches the second window's search
+/// room; unrelated audio never gets this far, because both windows must
+/// already align under [`MAX_BER`].
+pub const MAX_OFFSET_DRIFT_MS: i64 = 30_000;
 /// RMS (full scale 1.0) under which a window counts as silence: a silent
 /// window hashes to all zeros and would match every other silent window.
 const SILENCE_RMS: f64 = 0.003;
@@ -109,6 +138,13 @@ impl Default for Pacing {
     }
 }
 
+/// Where one window sits in a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowSpec {
+    pub start_ms: u64,
+    pub len_ms: u64,
+}
+
 /// The two windows of one file. A `None` window was silent or too short to
 /// hash, and such a file is never compared.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,13 +162,25 @@ pub struct Match {
     pub offset_ms: i64,
 }
 
-/// Window starts for a file of `duration_ms`, or `None` when it is too short.
-pub fn window_starts(duration_ms: u64) -> Option<[u64; 2]> {
+/// The two windows of a file of `duration_ms`, or `None` when it is too short.
+pub fn window_plan(duration_ms: u64) -> Option<[WindowSpec; 2]> {
     if duration_ms < MIN_DURATION_MS {
         return None;
     }
-    let start = |(cap, fraction): (u64, f64)| cap.min((duration_ms as f64 * fraction) as u64);
-    Some([start(WINDOW_STARTS[0]), start(WINDOW_STARTS[1])])
+    let part = |fraction: f64| (duration_ms as f64 * fraction) as u64;
+    let window_ms = u64::from(WINDOW_SECS) * 1000;
+    let slack = SECOND_SLACK.0.min(part(SECOND_SLACK.1));
+    let second_len = window_ms + 2 * slack;
+    Some([
+        WindowSpec {
+            start_ms: FIRST_START.0.min(part(FIRST_START.1)),
+            len_ms: window_ms,
+        },
+        WindowSpec {
+            start_ms: part(SECOND_CENTRE).saturating_sub(second_len / 2),
+            len_ms: second_len,
+        },
+    ])
 }
 
 /// In-place iterative radix-2 FFT over `FRAME` points.
@@ -241,12 +289,23 @@ pub fn hash_window(pcm: &[i16]) -> Option<Vec<u32>> {
     (words.len() >= MIN_OVERLAP_FRAMES).then_some(words)
 }
 
-/// Best alignment of two hashed windows: `(bit error rate, shift)` where
-/// `a[i]` lines up with `b[i + shift]`, over shifts up to [`MAX_SHIFT_FRAMES`]
-/// that keep at least [`MIN_OVERLAP_FRAMES`] words.
+/// Best alignment of two hashed first windows: `(bit error rate, shift)`
+/// where `a[i]` lines up with `b[i + shift]`, over shifts up to
+/// [`MAX_SHIFT_FRAMES`] that keep at least [`MIN_OVERLAP_FRAMES`] words.
 pub fn best_alignment(a: &[u32], b: &[u32]) -> Option<(f32, i32)> {
+    align(a, b, MAX_SHIFT_FRAMES, MIN_OVERLAP_FRAMES)
+}
+
+/// Best alignment of two second-window spans: every shift that keeps at least
+/// [`SPAN_MIN_OVERLAP_FRAMES`] words.
+pub fn best_span_alignment(a: &[u32], b: &[u32]) -> Option<(f32, i32)> {
+    let reach = a.len().max(b.len()) as i32;
+    align(a, b, reach, SPAN_MIN_OVERLAP_FRAMES)
+}
+
+fn align(a: &[u32], b: &[u32], max_shift: i32, min_overlap: usize) -> Option<(f32, i32)> {
     let mut best: Option<(f32, i32)> = None;
-    for shift in -MAX_SHIFT_FRAMES..=MAX_SHIFT_FRAMES {
+    for shift in -max_shift..=max_shift {
         let (ai, bi) = if shift >= 0 {
             (0, shift as usize)
         } else {
@@ -256,7 +315,7 @@ pub fn best_alignment(a: &[u32], b: &[u32]) -> Option<(f32, i32)> {
             continue;
         }
         let len = (a.len() - ai).min(b.len() - bi);
-        if len < MIN_OVERLAP_FRAMES {
+        if len < min_overlap {
             continue;
         }
         let errors: u32 = a[ai..ai + len]
@@ -278,13 +337,19 @@ fn shift_ms(shift: i32) -> i64 {
 }
 
 /// Compare two files. `Some` only when both windows of both files hashed,
-/// both align under [`MAX_BER`], and the two content offsets agree.
+/// both align under [`MAX_BER`], and the two content offsets agree. The
+/// cheap first window is checked first; the span search runs only after it
+/// matched.
 pub fn compare(a: &Fingerprint, b: &Fingerprint) -> Option<Match> {
     let mut ber = [0.0f32; 2];
     let mut offsets = [0i64; 2];
     for w in 0..2 {
         let (wa, wb) = (a.windows[w].as_ref()?, b.windows[w].as_ref()?);
-        let (window_ber, shift) = best_alignment(wa, wb)?;
+        let (window_ber, shift) = if w == 0 {
+            best_alignment(wa, wb)?
+        } else {
+            best_span_alignment(wa, wb)?
+        };
         if window_ber > MAX_BER {
             return None;
         }
@@ -312,15 +377,15 @@ fn from_blob(blob: &[u8]) -> Vec<u32> {
 pub async fn decode_window(
     ffmpeg_bin: &str,
     path: &Path,
-    start_ms: u64,
+    window: WindowSpec,
 ) -> Result<Vec<i16>, String> {
     let mut cmd = Command::new(ffmpeg_bin);
     cmd.arg("-nostdin")
         .args(["-v", "error"])
-        .args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0)])
+        .args(["-ss", &format!("{:.3}", window.start_ms as f64 / 1000.0)])
         .arg("-i")
         .arg(path)
-        .args(["-t", &WINDOW_SECS.to_string()])
+        .args(["-t", &format!("{:.3}", window.len_ms as f64 / 1000.0)])
         .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1"])
         .args(["-ar", &SAMPLE_RATE.to_string()])
         .args(["-f", "s16le", "pipe:1"])
@@ -360,14 +425,13 @@ pub async fn fingerprint_file(
     path: &Path,
     duration_ms: u64,
 ) -> Result<Fingerprint, String> {
-    let starts =
-        window_starts(duration_ms).ok_or_else(|| "too short or no duration".to_string())?;
+    let plan = window_plan(duration_ms).ok_or_else(|| "too short or no duration".to_string())?;
     let mut windows = [None, None];
-    for (w, start) in starts.iter().enumerate() {
-        windows[w] = hash_window(&decode_window(ffmpeg_bin, path, *start).await?);
+    for (w, spec) in plan.iter().enumerate() {
+        windows[w] = hash_window(&decode_window(ffmpeg_bin, path, *spec).await?);
     }
     Ok(Fingerprint {
-        starts_ms: starts,
+        starts_ms: [plan[0].start_ms, plan[1].start_ms],
         windows,
     })
 }
@@ -571,6 +635,14 @@ pub async fn run_pass(
     pacing: Pacing,
 ) -> PassReport {
     let mut report = PassReport::default();
+    // Flags found under an older recipe are not evidence under this one.
+    if let Err(e) = sqlx::query("DELETE FROM episode_duplicate_flags WHERE rule <> ?")
+        .bind(FINGERPRINT_RULE)
+        .execute(&db.pool)
+        .await
+    {
+        tracing::warn!(error = %e, "duplicate gate: stale flag purge failed");
+    }
     let rows = match candidates(db).await {
         Ok(rows) => rows,
         Err(e) => {
@@ -757,21 +829,60 @@ mod tests {
     }
 
     #[test]
-    fn window_starts_clear_the_opening_and_scale_for_short_files() {
-        assert_eq!(window_starts(44 * 60_000), Some([240_000, 480_000]));
-        assert_eq!(window_starts(10 * 60_000), Some([180_000, 360_000]));
-        assert_eq!(window_starts(MIN_DURATION_MS - 1), None);
+    fn window_plan_puts_the_second_window_at_three_quarters_with_room_to_search() {
+        let plan = window_plan(44 * 60_000).unwrap();
+        assert_eq!(
+            plan,
+            [
+                WindowSpec {
+                    start_ms: 240_000,
+                    len_ms: 12_000
+                },
+                WindowSpec {
+                    start_ms: 1_944_000,
+                    len_ms: 72_000
+                },
+            ]
+        );
+        // A 22-minute cartoon of two 11-minute segments: the first window in
+        // segment one, the whole second span in segment two.
+        let plan = window_plan(22 * 60_000).unwrap();
+        assert!(plan[0].start_ms + plan[0].len_ms < 11 * 60_000, "{plan:?}");
+        assert!(plan[1].start_ms > 11 * 60_000, "{plan:?}");
+        assert!(plan[1].start_ms + plan[1].len_ms < 22 * 60_000, "{plan:?}");
+        // Short files scale both down.
+        assert_eq!(
+            window_plan(120_000),
+            Some([
+                WindowSpec {
+                    start_ms: 36_000,
+                    len_ms: 12_000
+                },
+                WindowSpec {
+                    start_ms: 78_000,
+                    len_ms: 24_000
+                },
+            ])
+        );
+        assert_eq!(window_plan(MIN_DURATION_MS - 1), None);
     }
 
-    fn fingerprint_of(pcm: &[i16], starts_secs: [f64; 2]) -> Fingerprint {
+    fn span_of(pcm: &[i16], spec: WindowSpec) -> Vec<i16> {
+        let rate = u64::from(SAMPLE_RATE);
+        let start = (spec.start_ms * rate / 1000) as usize;
+        let end = (((spec.start_ms + spec.len_ms) * rate / 1000) as usize).min(pcm.len());
+        pcm[start..end].to_vec()
+    }
+
+    /// The gate's fingerprint of a whole programme, by `window_plan`.
+    fn fingerprint_of(pcm: &[i16]) -> Fingerprint {
+        let duration_ms = pcm.len() as u64 * 1000 / u64::from(SAMPLE_RATE);
+        let plan = window_plan(duration_ms).unwrap();
         Fingerprint {
-            starts_ms: [
-                (starts_secs[0] * 1000.0) as u64,
-                (starts_secs[1] * 1000.0) as u64,
-            ],
+            starts_ms: [plan[0].start_ms, plan[1].start_ms],
             windows: [
-                hash_window(&window_of(pcm, starts_secs[0])),
-                hash_window(&window_of(pcm, starts_secs[1])),
+                hash_window(&span_of(pcm, plan[0])),
+                hash_window(&span_of(pcm, plan[1])),
             ],
         }
     }
@@ -781,30 +892,26 @@ mod tests {
         let episode = programme(5, 120.0);
         let copy = reencode(&episode, 0.7, 11);
         let other = programme(6, 120.0);
-        let a = fingerprint_of(&episode, [36.0, 72.0]);
+        let a = fingerprint_of(&episode);
 
-        let m = compare(&a, &fingerprint_of(&copy, [36.0, 72.0])).expect("copy not matched");
+        let m = compare(&a, &fingerprint_of(&copy)).expect("copy not matched");
         assert!(m.ber.iter().all(|b| *b < 0.15), "{m:?}");
         assert_eq!(m.offset_ms, 0);
 
-        // Same theme in the first window, a different episode in the second.
-        let mut shared_theme = episode.clone();
+        // Same opening in the first window, a different episode after it.
+        let mut shared_opening = episode.clone();
         let tail = (50.0 * SAMPLE_RATE as f64) as usize;
-        shared_theme[tail..].copy_from_slice(&other[tail..]);
-        assert_eq!(
-            compare(&a, &fingerprint_of(&shared_theme, [36.0, 72.0])),
-            None
-        );
+        shared_opening[tail..].copy_from_slice(&other[tail..]);
+        assert_eq!(compare(&a, &fingerprint_of(&shared_opening)), None);
 
-        // Both windows match, but at offsets 3 s apart: two different cuts.
-        let drifted = Fingerprint {
-            starts_ms: [36_000, 75_000],
-            windows: [
-                hash_window(&window_of(&copy, 36.0)),
-                hash_window(&window_of(&copy, 72.0)),
-            ],
-        };
+        // Both windows match, but at offsets 40 s apart: two different cuts.
+        let mut drifted = fingerprint_of(&copy);
+        drifted.starts_ms[1] += 40_000;
         assert_eq!(compare(&a, &drifted), None);
+        // A few seconds of drift (a re-timed act break) is still one copy.
+        let mut retimed = fingerprint_of(&copy);
+        retimed.starts_ms[1] += 5_000;
+        assert!(compare(&a, &retimed).is_some());
 
         // A silent window is never evidence.
         let silent = Fingerprint {
@@ -812,6 +919,43 @@ mod tests {
             windows: [a.windows[0].clone(), None],
         };
         assert_eq!(compare(&a, &silent), None);
+    }
+
+    #[test]
+    fn two_segment_episodes_sharing_their_first_segment_are_not_one_recording() {
+        // Two 5-minute segments per episode; the same first segment paired
+        // with a different second one (Dragon Tales S02E01 and S03E07).
+        let segment = 300.0;
+        let shared = programme(40, segment);
+        let one = [shared.clone(), programme(41, segment)].concat();
+        let two = [reencode(&shared, 0.8, 42), programme(43, segment)].concat();
+        let (a, b) = (fingerprint_of(&one), fingerprint_of(&two));
+        let (first_ber, _) = best_alignment(
+            a.windows[0].as_ref().unwrap(),
+            b.windows[0].as_ref().unwrap(),
+        )
+        .unwrap();
+        assert!(
+            first_ber < 0.15,
+            "the shared segment should agree: {first_ber}"
+        );
+        assert_eq!(compare(&a, &b), None);
+        // The same episode re-encoded still reads as one recording.
+        assert!(compare(&a, &fingerprint_of(&reencode(&one, 0.6, 44))).is_some());
+    }
+
+    #[test]
+    fn a_copy_with_a_longer_ending_still_matches() {
+        // 20 s more at the end moves the 75 % point 15 s later; the second
+        // window's span search absorbs it and the offsets still agree.
+        let episode = programme(50, 1200.0);
+        let longer = [reencode(&episode, 0.7, 51), programme(52, 20.0)].concat();
+        let m = compare(&fingerprint_of(&episode), &fingerprint_of(&longer))
+            .expect("copy with a longer ending missed");
+        // The 15 s move is 161.5 hops, so the second window aligns half a hop
+        // off and keeps more bit errors than the first.
+        assert!(m.ber[0] < 0.15, "{m:?}");
+        assert_eq!(m.offset_ms, 0);
     }
 
     #[test]
@@ -831,7 +975,8 @@ mod tests {
         };
 
         /// Stand-in ffmpeg: the "media file" IS raw s16le PCM at SAMPLE_RATE,
-        /// and the stub prints the WINDOW_SECS that start at the -ss second.
+        /// and the stub prints the -t seconds that start at the -ss second
+        /// (both truncated to whole seconds).
         fn stub_ffmpeg(dir: &Path) -> String {
             let p = dir.join("ffmpeg_stub.sh");
             let bytes_per_sec = SAMPLE_RATE * 2;
@@ -840,8 +985,9 @@ mod tests {
                 format!(
                     "#!/bin/sh\n\
                      while [ $# -gt 0 ]; do case \"$1\" in \
-                     -ss) ss=\"${{2%.*}}\"; shift 2;; -i) in=\"$2\"; shift 2;; *) shift;; esac; done\n\
-                     exec dd if=\"$in\" bs={bytes_per_sec} skip=\"$ss\" count={WINDOW_SECS} 2>/dev/null\n"
+                     -ss) ss=\"${{2%.*}}\"; shift 2;; -t) t=\"${{2%.*}}\"; shift 2;; \
+                     -i) in=\"$2\"; shift 2;; *) shift;; esac; done\n\
+                     exec dd if=\"$in\" bs={bytes_per_sec} skip=\"$ss\" count=\"$t\" 2>/dev/null\n"
                 ),
             )
             .unwrap();
