@@ -476,3 +476,43 @@ async fn stills_of_a_season_the_tvdb_order_numbers_as_tmdb_does_stay_tmdbs_own()
     );
     assert_eq!(fake.count("/tmdb/3/tv/37854/season/1"), 1);
 }
+
+#[tokio::test]
+async fn a_second_stills_call_for_the_same_show_makes_no_group_requests() {
+    let fake = super::fake::Fake::start(one_piece_routes()).await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    one_piece_stills(&app, &cookie, 2).await;
+    assert_eq!(fake.count("/tmdb/3/tv/37854/episode_groups"), 1);
+    assert_eq!(fake.count("/tmdb/3/tv/episode_group/tvdb"), 1);
+    // Same season again, then another season of the same show: cached.
+    let again = one_piece_stills(&app, &cookie, 2).await;
+    assert_eq!(
+        again["stills"],
+        json!({ "1": "https://image.tmdb.org/t/p/w780/syrup.jpg" })
+    );
+    let own = one_piece_stills(&app, &cookie, 1).await;
+    assert_eq!(
+        own["stills"]["1"],
+        "https://image.tmdb.org/t/p/w780/own-1x1.jpg"
+    );
+    assert_eq!(fake.count("/tmdb/3/tv/37854/episode_groups"), 1);
+    assert_eq!(fake.count("/tmdb/3/tv/episode_group/tvdb"), 1);
+}
+
+#[tokio::test]
+async fn a_show_without_a_tvdb_order_is_remembered_as_such() {
+    // Bake Off has no group listing fixture: a 404 is not cached, so use a
+    // listing with no TVDB group.
+    let mut routes = bake_off_routes();
+    routes.push(super::fake::Route::json(
+        "/tmdb/3/tv/34549/episode_groups",
+        200,
+        &json!({ "results": [ { "id": "wiki", "type": 1, "name": "Wikipedia Seasons" } ] }),
+    ));
+    let fake = super::fake::Fake::start(routes).await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    stills_body(&app, &cookie, 3).await;
+    stills_body(&app, &cookie, 3).await;
+    assert_eq!(fake.count("/tmdb/3/tv/34549/episode_groups"), 1);
+    assert_eq!(fake.count("/tmdb/3/tv/34549/season/3"), 2);
+}

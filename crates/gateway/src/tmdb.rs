@@ -7,6 +7,8 @@
 //! can fetch it cookielessly; its member must still be allowed.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
@@ -259,30 +261,84 @@ async fn stills(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) 
     Json(json!({ "stills": project_stills(&body) })).into_response()
 }
 
-/// Stills for TVDB `season` from the series' TVDB order
-/// ([`media_core::episode_group`]), keyed by TVDB episode number, when that
-/// order numbers the season differently from TMDB's own (One Piece's TVDB
-/// season 15 is TMDB 13x517 onwards). `None` without a TVDB order, when it
-/// lacks the season or numbers it as TMDB does, or on a TMDB failure: the
-/// route then answers from TMDB's own season, as before.
+/// How long a series' TVDB order is kept. The gateway had no stills cache
+/// to match; this is the trailer resolver's 3 hours, its other cache of
+/// slow-changing TMDB-derived data. Groups change when someone edits them
+/// on TMDB, which is rare.
+const TVDB_ORDER_TTL: std::time::Duration = std::time::Duration::from_secs(3 * 60 * 60);
+/// Past this many series the cache starts over (a household library holds
+/// a few hundred shows).
+const TVDB_ORDER_MAX: usize = 2048;
+
+/// The episodes of a series' TVDB order, by TMDB series id: one listing and
+/// one group request per series per [`TVDB_ORDER_TTL`] instead of two per
+/// stills call. `None` is "this series has no TVDB order". Failed fetches
+/// are not cached.
+#[derive(Default)]
+pub struct TvdbOrders {
+    by_series: std::sync::Mutex<HashMap<String, (TvdbOrder, std::time::Instant)>>,
+}
+
+type TvdbOrder = Option<Arc<Vec<media_core::episode_group::GroupEpisode>>>;
+
+impl TvdbOrders {
+    fn get(&self, series: &str) -> Option<TvdbOrder> {
+        let cache = self.by_series.lock().ok()?;
+        let (order, at) = cache.get(series)?;
+        (at.elapsed() < TVDB_ORDER_TTL).then(|| order.clone())
+    }
+
+    fn put(&self, series: &str, order: TvdbOrder) {
+        if let Ok(mut cache) = self.by_series.lock() {
+            if cache.len() >= TVDB_ORDER_MAX {
+                cache.clear();
+            }
+            cache.insert(series.to_string(), (order, std::time::Instant::now()));
+        }
+    }
+}
+
+/// Series `found`'s TVDB order ([`media_core::episode_group`]), through
+/// [`TvdbOrders`]. `None`: no TVDB order, or TMDB failed.
+async fn tvdb_order(st: &AppState, found: &Value) -> TvdbOrder {
+    use media_core::episode_group::{group_episodes, tvdb_order_id};
+    let series = js_string(found);
+    if let Some(hit) = st.tvdb_orders.get(&series) {
+        return hit;
+    }
+    let listing = tmdb_fetch(st, &format!("/tv/{series}/episode_groups"), &[]).await;
+    if !listing.is_success() {
+        return None;
+    }
+    let Some(group) = tvdb_order_id(&parse(&listing)?) else {
+        st.tvdb_orders.put(&series, None);
+        return None;
+    };
+    let doc = tmdb_fetch(st, &format!("/tv/episode_group/{group}"), &[]).await;
+    if !doc.is_success() {
+        return None;
+    }
+    let order = Some(Arc::new(group_episodes(&parse(&doc)?)));
+    st.tvdb_orders.put(&series, order.clone());
+    order
+}
+
+/// Stills for TVDB `season` from the series' TVDB order ([`tvdb_order`]),
+/// keyed by TVDB episode number, when that order numbers the season
+/// differently from TMDB's own (One Piece's TVDB season 15 is TMDB 13x517
+/// onwards). `None` without a TVDB order, when it lacks the season or
+/// numbers it as TMDB does, or on a TMDB failure: the route then answers
+/// from TMDB's own season, as before.
 async fn tvdb_order_stills(
     st: &AppState,
     found: &Value,
     season: u32,
 ) -> Option<IndexMap<String, Value>> {
-    use media_core::episode_group::{group_episodes, season_is_own, tvdb_order_id};
-    let listing = tmdb_fetch(st, &format!("/tv/{}/episode_groups", js_string(found)), &[]).await;
-    if !listing.is_success() {
-        return None;
-    }
-    let group = tvdb_order_id(&parse(&listing)?)?;
-    let doc = tmdb_fetch(st, &format!("/tv/episode_group/{group}"), &[]).await;
-    if !doc.is_success() {
-        return None;
-    }
-    let episodes = group_episodes(&parse(&doc)?);
+    let episodes = tvdb_order(st, found).await?;
     let season = i64::from(season);
-    if !episodes.iter().any(|e| e.season == season) || season_is_own(&episodes, season) {
+    if !episodes.iter().any(|e| e.season == season)
+        || media_core::episode_group::season_is_own(&episodes, season)
+    {
         return None;
     }
     Some(
