@@ -192,6 +192,36 @@ pub fn every_group_episode(doc: &Value) -> Vec<GroupEpisode> {
     episodes_of(doc, true)
 }
 
+/// The episodes of a `/tv/{id}/season/{n}` document, numbered TMDB's own
+/// way (`season` and `episode` are `tmdb_season` and `tmdb_episode`),
+/// for a file name to be matched against ([`titled_episode`]).
+pub fn season_listing(doc: &Value) -> Vec<GroupEpisode> {
+    let text = |v: &Value, key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    doc.get("episodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let season = e.get("season_number").and_then(Value::as_i64)?;
+            let episode = e.get("episode_number").and_then(Value::as_i64)?;
+            Some(GroupEpisode {
+                season,
+                episode,
+                tmdb_season: season,
+                tmdb_episode: episode,
+                title: text(e, "name"),
+                air_date: text(e, "air_date"),
+                still_path: text(e, "still_path").filter(|p| p.starts_with('/')),
+            })
+        })
+        .collect()
+}
+
 fn episodes_of(doc: &Value, aired: bool) -> Vec<GroupEpisode> {
     let text = |v: &Value, key: &str| {
         v.get(key)

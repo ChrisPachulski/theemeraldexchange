@@ -353,6 +353,31 @@ fn find_marker(stem: &str) -> Option<(usize, i64, i64)> {
     None
 }
 
+/// The text after a name's `SxxEyy` / `NxNN` marker, where a release
+/// puts the episode's title ("Dora.the.Explorer.S02E01.The.Big.Storm.576p"
+/// gives ".The.Big.Storm.576p"); None for a name without a marker. A title
+/// matched there cannot be the show's own name before the marker ("The
+/// Seven Deadly Sins" is also an episode of The Seven Deadly Sins).
+pub fn after_marker(name: &str) -> Option<&str> {
+    let bytes = name.as_bytes();
+    for caps in episode_re().captures_iter(name) {
+        let m = caps.get(0)?;
+        if caps.get(3).is_some() {
+            let before = m.start().checked_sub(1).map(|i| bytes[i]);
+            let after = bytes.get(m.end()).copied();
+            if before.is_some_and(|b| b.is_ascii_digit())
+                || after.is_some_and(|b| b.is_ascii_digit())
+            {
+                continue;
+            }
+        }
+        if marker_to_se(&caps).is_some() {
+            return Some(&name[m.end()..]);
+        }
+    }
+    None
+}
+
 /// Try to parse `stem` as an episode. Returns the show display name (cleaned,
 /// tag-stripped) plus season/episode.
 fn try_episode(stem: &str) -> Option<(String, i64, i64)> {
@@ -1341,6 +1366,25 @@ mod tests {
                 episode: 5,
             }
         );
+    }
+
+    #[test]
+    fn after_marker_is_the_name_past_the_season_marker() {
+        for (name, want) in [
+            (
+                "Dora.the.Explorer.S02E01.The.Big.Storm.576p.mkv",
+                Some(".The.Big.Storm.576p.mkv"),
+            ),
+            ("The Seven Deadly Sins S01E09 1080p.mkv", Some(" 1080p.mkv")),
+            (
+                "Los Simpson 33x05 En el clavo.mkv",
+                Some(" En el clavo.mkv"),
+            ),
+            ("Dora.13.Surprise.TVRip.640x480.avi", None),
+            ("Some Show - 517.mkv", None),
+        ] {
+            assert_eq!(after_marker(name), want, "{name}");
+        }
     }
 
     // "Season 2006/MythBusters - S2006E25 - Firearms Folklore" (live

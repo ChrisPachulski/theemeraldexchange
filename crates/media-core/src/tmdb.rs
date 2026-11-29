@@ -1375,6 +1375,26 @@ impl TmdbClient {
         }
     }
 
+    /// TMDB's own episodes of season `season` of series `id`
+    /// ([`crate::episode_group::season_listing`]). Cached per scan.
+    pub(crate) async fn season_episodes(
+        &self,
+        id: i64,
+        season: i64,
+    ) -> TmdbFetch<Vec<crate::episode_group::GroupEpisode>> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        match self
+            .get_json_cached(&format!("/tv/{id}/season/{season}"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => TmdbFetch::Found(crate::episode_group::season_listing(&doc)),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
     /// The regular-season episodes of episode group `group`
     /// ([`crate::episode_group::group_episodes`]). Cached per scan.
     pub(crate) async fn episode_group(
