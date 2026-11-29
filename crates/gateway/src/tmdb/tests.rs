@@ -484,12 +484,7 @@ async fn a_second_stills_call_for_the_same_show_makes_no_group_requests() {
     one_piece_stills(&app, &cookie, 2).await;
     assert_eq!(fake.count("/tmdb/3/tv/37854/episode_groups"), 1);
     assert_eq!(fake.count("/tmdb/3/tv/episode_group/tvdb"), 1);
-    // Same season again, then another season of the same show: cached.
-    let again = one_piece_stills(&app, &cookie, 2).await;
-    assert_eq!(
-        again["stills"],
-        json!({ "1": "https://image.tmdb.org/t/p/w780/syrup.jpg" })
-    );
+    // Another season of the same show: its TVDB order is cached.
     let own = one_piece_stills(&app, &cookie, 1).await;
     assert_eq!(
         own["stills"]["1"],
@@ -497,22 +492,44 @@ async fn a_second_stills_call_for_the_same_show_makes_no_group_requests() {
     );
     assert_eq!(fake.count("/tmdb/3/tv/37854/episode_groups"), 1);
     assert_eq!(fake.count("/tmdb/3/tv/episode_group/tvdb"), 1);
+    // The same seasons again: answered from the cache, no TMDB request.
+    let before = fake.take().len();
+    assert_eq!(before, 5, "find twice, listing, group, season 1");
+    let again = one_piece_stills(&app, &cookie, 2).await;
+    assert_eq!(
+        again["stills"],
+        json!({ "1": "https://image.tmdb.org/t/p/w780/syrup.jpg" })
+    );
+    one_piece_stills(&app, &cookie, 1).await;
+    assert!(fake.take().is_empty(), "a cached season asks TMDB nothing");
 }
 
 #[tokio::test]
 async fn a_show_without_a_tvdb_order_is_remembered_as_such() {
-    // Bake Off has no group listing fixture: a 404 is not cached, so use a
-    // listing with no TVDB group.
-    let mut routes = bake_off_routes();
+    let fake = super::fake::Fake::start(bake_off_routes()).await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    // Bake Off's listing is a 404 here: "no TVDB order", kept for the
+    // other seasons; a repeated season is cached whole.
+    stills_body(&app, &cookie, 3).await;
+    stills_body(&app, &cookie, 8).await;
+    stills_body(&app, &cookie, 3).await;
+    assert_eq!(fake.count("/tmdb/3/tv/34549/episode_groups"), 1);
+    assert_eq!(fake.count("/tmdb/3/tv/34549/season/3"), 1);
+}
+
+#[tokio::test]
+async fn stills_after_a_group_listing_failure_are_answered_but_not_kept() {
+    let mut routes = one_piece_routes();
+    routes.retain(|r| r.path != "/tmdb/3/tv/37854/episode_groups");
     routes.push(super::fake::Route::json(
-        "/tmdb/3/tv/34549/episode_groups",
-        200,
-        &json!({ "results": [ { "id": "wiki", "type": 1, "name": "Wikipedia Seasons" } ] }),
+        "/tmdb/3/tv/37854/episode_groups",
+        500,
+        &json!({ "status_message": "boom" }),
     ));
     let fake = super::fake::Fake::start(routes).await;
     let (_dir, app, cookie) = split_app(&fake).await;
-    stills_body(&app, &cookie, 3).await;
-    stills_body(&app, &cookie, 3).await;
-    assert_eq!(fake.count("/tmdb/3/tv/34549/episode_groups"), 1);
-    assert_eq!(fake.count("/tmdb/3/tv/34549/season/3"), 2);
+    one_piece_stills(&app, &cookie, 1).await;
+    one_piece_stills(&app, &cookie, 1).await;
+    assert_eq!(fake.count("/tmdb/3/tv/37854/episode_groups"), 2, "retried");
+    assert_eq!(fake.count("/tmdb/3/tv/37854/season/1"), 2, "not cached");
 }
