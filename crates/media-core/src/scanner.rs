@@ -10,7 +10,7 @@
 //! is best-effort and must never fail the scan. Return a [`ScanReport`].
 //! Target: a 100-file fixture library scans in < 5s (§ success criteria).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -531,6 +531,7 @@ async fn scan_once_with_probe_bin(
                 + rematch.retitled
                 + rematch.rekeyed
                 + rematch.absolute_placed
+                + rematch.title_repointed
                 + rematch.emptied
                 > 0 =>
         {
@@ -548,6 +549,7 @@ async fn scan_once_with_probe_bin(
                 retitled = rematch.retitled,
                 rekeyed = rematch.rekeyed,
                 absolute_placed = rematch.absolute_placed,
+                title_repointed = rematch.title_repointed,
                 emptied = rematch.emptied,
                 "show re-match pass complete"
             )
@@ -1100,6 +1102,9 @@ pub struct MatchReconcileReport {
     /// Unnumbered files placed in their season by a series-wide number, a
     /// season-digits number or a titled number ([`place_absolute_episodes`]).
     pub absolute_placed: usize,
+    /// Held slots handed to the unbound file named by their title
+    /// ([`repoint_mistitled_slots`]).
+    pub title_repointed: usize,
     /// Show rows left without episodes, deleted.
     pub emptied: usize,
 }
@@ -1247,6 +1252,7 @@ pub async fn reconcile_show_matches(
         strays.refetch.extend(refetch);
         report.episodes += refetch_episodes(db, tmdb, &strays.refetch).await?;
     }
+    report.title_repointed = repoint_mistitled_slots(db).await?;
     // Rows the folds and moves emptied (and any a match left without an
     // episode) are not shows; the file prune sweeps the same way.
     report.emptied =
@@ -2117,6 +2123,132 @@ async fn place_absolute_episodes(
         placed += 1;
     }
     Ok((placed, refetch))
+}
+
+/// An episode row of one season with its file: id, show, episode, title,
+/// file path and video height.
+type SlotRow = (i64, i64, i64, Option<String>, String, Option<i64>);
+
+/// Hand a held slot to the unbound file its title names, when the file
+/// holding it is named for another episode. The Wiggles (live 2026-11-29):
+/// Amazon's season 2 runs one episode behind TVDB's and TMDB's from episode
+/// 4, so "S02E04.Your.Body" held S02E04 "Dressing Up" while the file named
+/// "WIGGLES TV - S2 - 04 - DRESSING UP" stayed an unbound second copy. Only
+/// a file no row holds, in a "Season N" folder of one show's rows, is
+/// considered. Its slot is the one its name parses to in that season, or,
+/// for a name that parses to none ("C. 3 Murray's Shirt"), a number standing
+/// alone in it. The file takes the slot only when the slot's title (not a
+/// placeholder) stands whole in its name and not in the holder's, the
+/// holder's name carries the whole title of another episode of that season,
+/// the file is at least the holder's resolution ([`upsert_episode`] would
+/// not undo it), and exactly one slot qualifies. The row keeps its id and
+/// watch state; the holder becomes the unbound copy. Local only. Returns
+/// rows re-pointed.
+async fn repoint_mistitled_slots(db: &Db) -> Result<usize, AppError> {
+    use crate::show_match::season_dir_number;
+    use crate::tmdb_split::normalized_name;
+    let unbound: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT m.id, m.path, m.video_height FROM media_files m \
+         WHERE NOT EXISTS (SELECT 1 FROM episodes e WHERE e.file_id = m.id) \
+         AND NOT EXISTS (SELECT 1 FROM movies v WHERE v.file_id = m.id) ORDER BY m.id",
+    )
+    .fetch_all(&db.pool)
+    .await?;
+    let words = |name: &str| format!(" {} ", normalized_name(name));
+    let has = |words: &str, title: &str| words.contains(&format!(" {title} "));
+    let mut repointed = 0usize;
+    for (file_id, path, height) in unbound {
+        let file = Path::new(&path);
+        let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(folder) = file.parent().and_then(Path::to_str) else {
+            continue;
+        };
+        let Some(season) = file
+            .parent()
+            .and_then(|d| d.file_name()?.to_str())
+            .and_then(season_dir_number)
+            .filter(|s| *s > 0)
+        else {
+            continue;
+        };
+        let candidates = match filename::classify(filename::RootKind::Shows, file, name) {
+            ParsedName::Episode {
+                season: s, episode, ..
+            } if episode > 0 => {
+                if s != season {
+                    continue;
+                }
+                vec![episode]
+            }
+            _ => filename::bare_numbers(name),
+        };
+        if candidates.is_empty() {
+            continue;
+        }
+        // The season's rows of the one show filed from this folder.
+        let rows: Vec<SlotRow> = sqlx::query_as(
+            "SELECT e.id, e.show_id, e.episode, e.title, m.path, m.video_height \
+             FROM episodes e JOIN media_files m ON m.id = e.file_id \
+             WHERE e.season = ? AND e.show_id IN (SELECT DISTINCT e2.show_id FROM episodes e2 \
+             JOIN media_files m2 ON m2.id = e2.file_id WHERE m2.path >= ? AND m2.path < ?)",
+        )
+        .bind(season)
+        .bind(format!("{folder}/"))
+        .bind(format!("{folder}0"))
+        .fetch_all(&db.pool)
+        .await?;
+        if rows.iter().map(|r| r.1).collect::<HashSet<_>>().len() != 1 {
+            continue;
+        }
+        let titles: Vec<(i64, String)> = rows
+            .iter()
+            .filter_map(|r| Some((r.2, normalized_name(r.3.as_deref()?))))
+            .filter(|(e, t)| !t.is_empty() && *t != format!("episode {e}"))
+            .collect();
+        let own = words(name);
+        let picks: Vec<_> = rows
+            .iter()
+            .filter(|r| candidates.contains(&r.2))
+            .filter(|r| {
+                let Some((_, title)) = titles.iter().find(|(e, _)| *e == r.2) else {
+                    return false;
+                };
+                let held = words(
+                    Path::new(&r.4)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or_default(),
+                );
+                has(&own, title)
+                    && !has(&held, title)
+                    && titles
+                        .iter()
+                        .any(|(e, other)| *e != r.2 && has(&held, other))
+                    && height.unwrap_or(0) >= r.5.unwrap_or(0)
+            })
+            .collect();
+        let [(ep_id, show, episode, _, held_path, _)] = picks.as_slice() else {
+            continue;
+        };
+        sqlx::query("UPDATE episodes SET file_id = ? WHERE id = ?")
+            .bind(file_id)
+            .bind(ep_id)
+            .execute(&db.pool)
+            .await?;
+        tracing::info!(
+            target: "media_core::scanner",
+            show_id = show,
+            season,
+            episode,
+            path = %path,
+            was = %held_path,
+            "held slot handed to the file its title names"
+        );
+        repointed += 1;
+    }
+    Ok(repointed)
 }
 
 /// Whether a file in `folder` (a "Season N" folder) is named by a
@@ -10359,6 +10491,116 @@ mod show_match_tests {
         assert_eq!(stub.hits()[before..].to_vec(), Vec::<String>::new());
     }
 
+    // The Wiggles (live 2026-11-29): Amazon's "S02E04.Your.Body" held S02E04
+    // "Dressing Up" while "WIGGLES TV - S2 - 04 - DRESSING UP" stayed unbound,
+    // and "S01E03.Jeff.The.Mechanic" held S01E03 "Murray's Shirt" while "C. 3
+    // Murray's Shirt" did. A holder named for its own slot, or a file of lower
+    // resolution than the holder, keeps the slot.
+    #[tokio::test]
+    async fn a_held_slot_goes_to_the_file_its_title_names() {
+        let root = tempdir().unwrap();
+        let show_dir = root.path().join("The Wiggles");
+        for season in ["Season 1", "Season 2"] {
+            std::fs::create_dir_all(show_dir.join(season)).unwrap();
+        }
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "The Wiggles", 34921, None).await;
+        let file = |season: &str, name: &str| {
+            let path = show_dir.join(season).join(name);
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        let held = [
+            (
+                1,
+                3,
+                "Murray's Shirt",
+                "The.Wiggles.S01E03.Jeff.The.Mechanic.mkv",
+                480,
+            ),
+            (
+                1,
+                5,
+                "Jeff the Mechanic",
+                "The.Wiggles.S01E05.Lilly.mkv",
+                480,
+            ),
+            (2, 4, "Dressing Up", "The.Wiggles.S02E04.Your.Body.mkv", 480),
+            (2, 5, "Your Body", "The.Wiggles.S02E05.Your.Body.mkv", 480),
+            (2, 6, "Play", "The.Wiggles.S02E06.Dressing.Up.mkv", 1080),
+        ];
+        for (season, episode, title, name, height) in held {
+            let path = file(&format!("Season {season}"), name);
+            seed_episode_at(&db, show, season, episode, &path, height).await;
+            sqlx::query(
+                "UPDATE episodes SET title = ? WHERE show_id = ? AND season = ? AND episode = ?",
+            )
+            .bind(title)
+            .bind(show)
+            .bind(season)
+            .bind(episode)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        let murray =
+            seed_unbound_file(&db, &file("Season 1", "C. 3 Murray's Shirt.mp4"), 576).await;
+        let dressing = seed_unbound_file(
+            &db,
+            &file("Season 2", "WIGGLES TV - S2 - 04 - DRESSING UP.mp4"),
+            576,
+        )
+        .await;
+        let body = seed_unbound_file(
+            &db,
+            &file("Season 2", "WIGGLES TV - S2 - 05 - YOUR BODY.mp4"),
+            576,
+        )
+        .await;
+        let play = seed_unbound_file(
+            &db,
+            &file("Season 2", "WIGGLES TV - S2 - 06 - PLAY.mp4"),
+            576,
+        )
+        .await;
+        let ids_before: Vec<i64> = sqlx::query_scalar("SELECT id FROM episodes ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(repoint_mistitled_slots(&db).await.unwrap(), 2);
+        let slot_of = |file: i64| {
+            let db = db.clone();
+            async move {
+                sqlx::query_as::<_, (i64, i64)>(
+                    "SELECT season, episode FROM episodes WHERE file_id = ?",
+                )
+                .bind(file)
+                .fetch_optional(&db.pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(slot_of(murray).await, Some((1, 3)));
+        assert_eq!(slot_of(dressing).await, Some((2, 4)));
+        assert_eq!(
+            slot_of(body).await,
+            None,
+            "the holder is named for its slot"
+        );
+        assert_eq!(
+            slot_of(play).await,
+            None,
+            "the holder is 1080p, the file 576p"
+        );
+        let ids_after: Vec<i64> = sqlx::query_scalar("SELECT id FROM episodes ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(ids_after, ids_before, "rows keep their ids and watch state");
+        // The displaced files, now unbound, do not take the slots back.
+        assert_eq!(repoint_mistitled_slots(&db).await.unwrap(), 0);
+    }
+
     async fn seed_file_id(db: &Db, path: &Path) -> i64 {
         sqlx::query_scalar("SELECT id FROM media_files WHERE path = ?")
             .bind(path.to_str().unwrap())
@@ -11215,7 +11457,35 @@ mod show_match_tests {
             .execute(&db.pool)
             .await
             .unwrap();
+        let slot_files_before: HashMap<i64, i64> =
+            sqlx::query_as::<_, (i64, i64)>("SELECT id, file_id FROM episodes")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
         let report = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        // Rows that kept their slot but now play another file.
+        let mut repointed: Vec<serde_json::Value> = Vec::new();
+        for (id, season, episode, title, file_id, path) in
+            sqlx::query_as::<_, (i64, i64, i64, Option<String>, i64, String)>(
+                "SELECT e.id, e.season, e.episode, e.title, e.file_id, m.path FROM episodes e \
+                 JOIN media_files m ON m.id = e.file_id ORDER BY m.path",
+            )
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+        {
+            if slot_files_before
+                .get(&id)
+                .is_some_and(|before| *before != file_id)
+            {
+                repointed.push(serde_json::json!({
+                    "slot": [season, episode], "title": title,
+                    "path": path.strip_prefix(&tree).unwrap_or(&path),
+                }));
+            }
+        }
         // The next scan's pass: everything already settled.
         let second = reconcile_show_matches(&db, &tmdb).await.unwrap();
         // The episode-order pass, then the next scan's (settled: nothing).
@@ -11506,6 +11776,7 @@ mod show_match_tests {
                 "orphans_attached": report.orphans_attached,
                 "reslotted": report.reslotted, "retitled_count": report.retitled,
                 "rekeyed": report.rekeyed, "absolute_placed": report.absolute_placed,
+                "title_repointed": report.title_repointed, "repointed": repointed,
                 "absolute": absolute,
                 "retitled": retitled, "unbound": unbound,
                 "changes": changes, "merged_into": merged_into, "after": after,
