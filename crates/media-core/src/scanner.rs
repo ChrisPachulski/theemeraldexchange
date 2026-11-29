@@ -660,6 +660,17 @@ async fn prune_missing_files(
     .await
     .map_err(|e| AppError::Internal(format!("prune task failed: {e}")))?;
 
+    let gone: HashSet<i64> = missing.iter().copied().collect();
+    let kept = hand_rows_to_surviving_copies(db, &gone).await?;
+    if kept.episodes + kept.movies > 0 {
+        tracing::info!(
+            episodes = kept.episodes,
+            movies = kept.movies,
+            watch_rows = kept.watch_rows,
+            "watch state moved to surviving twin"
+        );
+    }
+
     let mut removed = 0usize;
     for id in missing {
         removed += sqlx::query("DELETE FROM media_files WHERE id = ?")
@@ -678,6 +689,158 @@ async fn prune_missing_files(
         tracing::info!(removed, "pruned media_files rows for deleted files");
     }
     Ok(removed)
+}
+
+/// What [`hand_rows_to_surviving_copies`] kept.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct KeptRows {
+    /// Episode rows now backed by a surviving copy of their episode.
+    episodes: usize,
+    /// Movie rows now backed by a surviving copy of their film.
+    movies: usize,
+    /// Watch-state rows on those episodes and movies, kept with them.
+    watch_rows: usize,
+}
+
+/// Before the prune deletes the vanished files `gone`, point each episode
+/// or movie row one of them backs at a surviving copy no row holds, so the
+/// row, its id and the watch state, markers and playlist entries keyed on
+/// it outlive the file. Deleting the file would cascade the row away, the
+/// orphan GC would reap its watch state, and a later pass would bind the
+/// copy to a new row: the owner's marks on American Dad S02E03/E04 went
+/// that way when the iVy copies in "Season 3" were quarantined
+/// (2026-11-29; the SiQ copies in "Season 2" were unbound second copies).
+/// No other row can be the same episode or film to carry the marks to:
+/// `episodes` is unique per show and slot, `shows` and `movies` per TMDB
+/// id. An episode's copy is a file in its show folder
+/// ([`crate::show_match::show_folder`]) whose name gives the same season
+/// and episode; a movie's, a file in its folder whose name gives the same
+/// title and year. The highest resolution wins. Local only.
+async fn hand_rows_to_surviving_copies(db: &Db, gone: &HashSet<i64>) -> Result<KeptRows, AppError> {
+    let mut kept = KeptRows::default();
+    for &file in gone {
+        let path: Option<String> = sqlx::query_scalar("SELECT path FROM media_files WHERE id = ?")
+            .bind(file)
+            .fetch_optional(&db.pool)
+            .await?;
+        let Some(path) = path else {
+            continue;
+        };
+        let path = Path::new(&path);
+        let episodes: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT id, season, episode FROM episodes WHERE file_id = ? AND episode >= 1",
+        )
+        .bind(file)
+        .fetch_all(&db.pool)
+        .await?;
+        for (id, season, episode) in episodes {
+            let Some(folder) = crate::show_match::show_folder(path) else {
+                continue;
+            };
+            let copy = surviving_copy(db, &folder, gone, |p, name| {
+                matches!(
+                    filename::classify(filename::RootKind::Shows, p, name),
+                    ParsedName::Episode { season: s, episode: e, .. } if (s, e) == (season, episode)
+                )
+            })
+            .await?;
+            if let Some(copy) = copy {
+                sqlx::query("UPDATE episodes SET file_id = ? WHERE id = ?")
+                    .bind(copy)
+                    .bind(id)
+                    .execute(&db.pool)
+                    .await?;
+                kept.episodes += 1;
+                kept.watch_rows += watch_rows(db, "episode", id).await?;
+            }
+        }
+        let movies: Vec<i64> = sqlx::query_scalar("SELECT id FROM movies WHERE file_id = ?")
+            .bind(file)
+            .fetch_all(&db.pool)
+            .await?;
+        let film = match path.file_name().and_then(|n| n.to_str()) {
+            Some(name) => match filename::classify(filename::RootKind::Movies, path, name) {
+                ParsedName::Movie { title, year } => {
+                    Some((filename::normalize_show_name(&title), year))
+                }
+                _ => None,
+            },
+            None => None,
+        };
+        for id in movies {
+            let (Some((key, year)), Some(folder)) = (&film, path.parent()) else {
+                continue;
+            };
+            let copy = surviving_copy(db, folder, gone, |p, name| {
+                p.parent() == Some(folder)
+                    && matches!(
+                        filename::classify(filename::RootKind::Movies, p, name),
+                        ParsedName::Movie { title, year: y }
+                            if y == *year && filename::normalize_show_name(&title) == *key
+                    )
+            })
+            .await?;
+            if let Some(copy) = copy {
+                sqlx::query("UPDATE movies SET file_id = ? WHERE id = ?")
+                    .bind(copy)
+                    .bind(id)
+                    .execute(&db.pool)
+                    .await?;
+                kept.movies += 1;
+                kept.watch_rows += watch_rows(db, "movie", id).await?;
+            }
+        }
+    }
+    Ok(kept)
+}
+
+/// The highest-resolution file under `folder` that no movie or episode row
+/// holds, is not among `gone`, and that `same` accepts (by path and name).
+async fn surviving_copy(
+    db: &Db,
+    folder: &Path,
+    gone: &HashSet<i64>,
+    same: impl Fn(&Path, &str) -> bool,
+) -> Result<Option<i64>, AppError> {
+    let Some(dir) = folder.to_str() else {
+        return Ok(None);
+    };
+    // Every path under `dir/` sorts in `[dir/, dir0)`; see `folder_show_ids`.
+    let rows: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT f.id, f.path, f.video_height FROM media_files f \
+         WHERE f.path >= ? AND f.path < ? \
+         AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.file_id = f.id) \
+         AND NOT EXISTS (SELECT 1 FROM movies v WHERE v.file_id = f.id) \
+         ORDER BY f.id",
+    )
+    .bind(format!("{dir}/"))
+    .bind(format!("{dir}0"))
+    .fetch_all(&db.pool)
+    .await?;
+    let mut best: Option<(i64, i64)> = None;
+    for (id, path, height) in rows {
+        let p = Path::new(&path);
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let height = height.unwrap_or(0);
+        if !gone.contains(&id) && same(p, name) && best.is_none_or(|(_, h)| height > h) {
+            best = Some((id, height));
+        }
+    }
+    Ok(best.map(|(id, _)| id))
+}
+
+/// How many watch-state rows `(kind, id)` has.
+async fn watch_rows(db: &Db, kind: &str, id: i64) -> Result<usize, AppError> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM media_watch_state WHERE media_kind = ? AND media_id = ?",
+    )
+    .bind(kind)
+    .bind(id)
+    .fetch_one(&db.pool)
+    .await?;
+    Ok(n as usize)
 }
 
 /// Remove watch-state rows whose `(media_kind, media_id)` no longer resolves to
@@ -7676,6 +7839,55 @@ mod movie_rename_tests {
         );
     }
 
+    // The bound rip of a film is deleted while a second copy no row holds
+    // stays (a quarantine, or Radarr removing one of two): the cascade took
+    // the movie row and the GC its watch state, and the copy came back as a
+    // new row with neither.
+    #[tokio::test]
+    async fn a_pruned_movie_file_hands_its_row_to_the_surviving_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Heat (1995)");
+        std::fs::create_dir_all(&folder).unwrap();
+        let gone = folder.join("Heat.1995.2160p.UHD.BluRay.x265-GRP.mkv");
+        let copy = folder.join("Heat (1995) Bluray-1080p.mkv");
+        let other = folder.join("Heat.1986.1080p.mkv");
+        std::fs::write(&copy, b"x").unwrap();
+        std::fs::write(&other, b"x").unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let f1 = file_row(&db, &gone).await;
+        upsert_movie(&db, "Heat", Some(1995), f1, "t", Some(&heat()))
+            .await
+            .unwrap();
+        let f2 = file_row(&db, &copy).await;
+        file_row(&db, &other).await;
+        let movie: i64 = sqlx::query_scalar("SELECT id FROM movies")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO media_watch_state (sub, media_kind, media_id, watched_at, completed) \
+             VALUES ('u', 'movie', ?, 't', 1)",
+        )
+        .bind(movie)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let removed = prune_missing_files(&db, &[root.path().to_path_buf()])
+            .await
+            .unwrap();
+        gc_orphan_watch_state(&db).await.unwrap();
+
+        assert_eq!(removed, 1);
+        assert_eq!(movie_file(&db).await, Some(f2), "the row follows the copy");
+        let kept: Vec<i64> =
+            sqlx::query_scalar("SELECT media_id FROM media_watch_state WHERE media_kind = 'movie'")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, vec![movie], "the watch state stays on the same row");
+    }
+
     // Radarr replaced or renamed a matched film while TMDB could not answer
     // (keyless, or a transient failure): the new file found no movie row by
     // TMDB id or file, so a second row was inserted, and the prune of the
@@ -9988,6 +10200,81 @@ mod show_match_tests {
                 .unwrap();
         assert_eq!(stored, None);
         assert_eq!(stub.hit_count_containing("/season/"), 0);
+    }
+
+    // American Dad (live 2026-11-29): the iVy copies of S02E03 in "Season 3"
+    // held the slot and the owner's mark; the SiQ copy in "Season 2" was an
+    // unbound second copy. Quarantining the iVy file pruned it, the cascade
+    // took the row and the GC the mark, and the next pass bound the SiQ copy
+    // to a new row with no mark. A file of another episode is no copy, and a
+    // row with no copy still goes with its file.
+    #[tokio::test]
+    async fn a_pruned_episode_file_hands_its_row_to_the_surviving_copy() {
+        let root = tempdir().unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "American Dad!", 1433, None).await;
+        let folder = root.path().join("American Dad!");
+        let (two, three) = (folder.join("Season 2"), folder.join("Season 3"));
+        std::fs::create_dir_all(&two).unwrap();
+        std::fs::create_dir_all(&three).unwrap();
+        let ivy = three.join("American.Dad!.S02E03.All.About.Steve.1080p.WEBRip.x265-iVy.mkv");
+        let lone = three.join("American.Dad!.S02E05.Lone.Wolf.1080p.WEBRip.x265-iVy.mkv");
+        let siq = two.join("American.Dad!.S02E03.All.About.Steve.1080p.WEBRip.x265-SiQ.mkv");
+        let next = two.join("American.Dad!.S02E04.Con.Heir.1080p.WEBRip.x265-SiQ.mkv");
+        seed_episode_at(&db, show, 2, 3, &ivy, 1080).await;
+        seed_episode_at(&db, show, 2, 5, &lone, 1080).await;
+        let mut copies = Vec::new();
+        for path in [&siq, &next] {
+            std::fs::write(path, b"x").unwrap();
+            let id = sqlx::query(
+                "INSERT INTO media_files (path, size_bytes, mtime, video_height, \
+                 audio_tracks_json, subtitle_tracks_json, scanned_at) \
+                 VALUES (?, 1, 't', 1080, '[]', '[]', 't')",
+            )
+            .bind(path.to_str().unwrap())
+            .execute(&db.pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+            copies.push(id);
+        }
+        let row: i64 = sqlx::query_scalar(
+            "SELECT id FROM episodes WHERE show_id = ? AND season = 2 AND episode = 3",
+        )
+        .bind(show)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO media_watch_state (sub, media_kind, media_id, watched_at, completed) \
+             VALUES ('plex:1', 'episode', ?, 't', 1)",
+        )
+        .bind(row)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let removed = prune_missing_files(&db, &[root.path().to_path_buf()])
+            .await
+            .unwrap();
+        gc_orphan_watch_state(&db).await.unwrap();
+
+        assert_eq!(removed, 2);
+        let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT id, episode, file_id FROM episodes WHERE show_id = ? ORDER BY episode",
+        )
+        .bind(show)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, vec![(row, 3, copies[0])], "S02E05 had no copy");
+        let kept: Vec<i64> = sqlx::query_scalar(
+            "SELECT media_id FROM media_watch_state WHERE media_kind = 'episode'",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, vec![row]);
     }
 
     // One Piece (live 2026-11-28): TMDB's own seasons (61, 16, 14, ...) are
