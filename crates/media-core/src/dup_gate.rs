@@ -121,6 +121,9 @@ pub const SCAN_POLL: Duration = Duration::from_secs(5);
 /// Wait between two passes; a new import is fingerprinted within one idle
 /// period of the scan that indexed it.
 pub const IDLE: Duration = Duration::from_secs(15 * 60);
+/// Files between two progress lines of a pass; a first pass over a large
+/// library runs for hours and is otherwise silent between its start and end.
+pub const PROGRESS_EVERY: u64 = 500;
 
 /// Knobs for [`run_pass`]; tests shrink the waits to zero.
 #[derive(Debug, Clone, Copy)]
@@ -448,6 +451,33 @@ pub struct PassReport {
     pub flagged: u64,
 }
 
+impl PassReport {
+    /// Files the pass is finished with, whatever the outcome.
+    pub fn processed(&self) -> u64 {
+        self.fingerprinted + self.failed + self.skipped
+    }
+}
+
+/// Whether a progress line is due once `processed` files are done.
+fn progress_due(processed: u64) -> bool {
+    processed > 0 && processed.is_multiple_of(PROGRESS_EVERY)
+}
+
+/// Files per minute over `elapsed` (one decimal), and the whole minutes left
+/// at that rate for the rest of `total`; `None` before anything is measured.
+fn pass_rate(processed: u64, total: u64, elapsed: Duration) -> Option<(f64, u64)> {
+    let minutes = elapsed.as_secs_f64() / 60.0;
+    if processed == 0 || minutes <= 0.0 {
+        return None;
+    }
+    let per_min = processed as f64 / minutes;
+    let left = total.saturating_sub(processed);
+    Some((
+        (per_min * 10.0).round() / 10.0,
+        (left as f64 / per_min).ceil() as u64,
+    ))
+}
+
 /// Episode files with no current fingerprint, as `(show_id, file_id, path, size, mtime, duration_secs)`,
 /// grouped by show.
 type Candidate = (i64, i64, String, i64, String, Option<i64>);
@@ -659,6 +689,7 @@ pub async fn run_pass(
         candidates = report.candidates,
         "duplicate gate pass starting"
     );
+    let started = std::time::Instant::now();
 
     let mut done: HashSet<i64> = HashSet::new();
     let mut idx = 0;
@@ -671,6 +702,22 @@ pub async fn run_pass(
             if !done.insert(file_id) {
                 fresh.insert(file_id);
                 continue;
+            }
+            let processed = report.processed();
+            if progress_due(processed) {
+                let (per_min, eta_mins) =
+                    pass_rate(processed, report.candidates, started.elapsed()).unwrap_or_default();
+                tracing::info!(
+                    done = processed,
+                    total = report.candidates,
+                    fingerprinted = report.fingerprinted,
+                    failed = report.failed,
+                    skipped = report.skipped,
+                    flagged = report.flagged,
+                    per_min,
+                    eta_mins,
+                    "duplicate gate pass progress"
+                );
             }
             while scanning.load(Ordering::SeqCst) {
                 tokio::time::sleep(pacing.scan_poll).await;
@@ -717,6 +764,10 @@ pub async fn run_pass(
         skipped = report.skipped,
         compared = report.compared,
         flagged = report.flagged,
+        elapsed_secs = started.elapsed().as_secs(),
+        per_min = pass_rate(report.processed(), report.candidates, started.elapsed())
+            .map(|(per_min, _)| per_min)
+            .unwrap_or_default(),
         "duplicate gate pass complete"
     );
     report
@@ -783,6 +834,30 @@ mod tests {
     fn window_of(pcm: &[i16], start_secs: f64) -> Vec<i16> {
         let start = (start_secs * SAMPLE_RATE as f64) as usize;
         pcm[start..start + (WINDOW_SECS * SAMPLE_RATE) as usize].to_vec()
+    }
+
+    #[test]
+    fn a_progress_line_is_due_every_progress_every_files_and_not_at_the_start() {
+        assert!(!progress_due(0));
+        assert!(!progress_due(PROGRESS_EVERY - 1));
+        assert!(progress_due(PROGRESS_EVERY));
+        assert!(!progress_due(PROGRESS_EVERY + 1));
+        assert!(progress_due(3 * PROGRESS_EVERY));
+    }
+
+    #[test]
+    fn the_pass_rate_is_files_per_minute_with_the_minutes_left_rounded_up() {
+        assert_eq!(pass_rate(0, 100, Duration::from_secs(60)), None);
+        assert_eq!(pass_rate(10, 100, Duration::ZERO), None);
+        // 500 files in 10 min = 50/min; 1001 left needs 20.02 min, so 21.
+        assert_eq!(
+            pass_rate(500, 1501, Duration::from_secs(600)),
+            Some((50.0, 21))
+        );
+        // 2 files in 3 min = 0.666.. -> 0.7; nothing left.
+        assert_eq!(pass_rate(2, 2, Duration::from_secs(180)), Some((0.7, 0)));
+        // A total under the processed count (files indexed mid-pass) never underflows.
+        assert_eq!(pass_rate(5, 3, Duration::from_secs(60)), Some((5.0, 0)));
     }
 
     #[test]
