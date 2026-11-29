@@ -1194,18 +1194,25 @@ async fn episode_target(
 /// [`TmdbClient::episode`] at the [`episode_target`] of a local episode.
 /// A regular episode of a show looked up through its TVDB order
 /// ([`show_episode_group`]) is that group's episode instead: its name and
-/// air date ride in the group document, so no per-episode request.
+/// air date ride in the group document, so no per-episode request. A show
+/// numbered by its TV order ([`TV_ORDER`]) looks the episode up by the
+/// slot's file, or `file` when no row holds the slot yet
+/// ([`tv_order_lookup`]).
 async fn lookup_episode(
     db: &Db,
     tmdb: &TmdbClient,
-    show_id: i64,
-    tmdb_id: i64,
+    (show_id, tmdb_id): (i64, i64),
     season: i64,
     episode: i64,
+    file: Option<&str>,
 ) -> Result<TmdbFetch<TmdbEpisode>, AppError> {
     if season >= 1
         && let Some(group) = show_episode_group(db, show_id, tmdb_id).await?
     {
+        if let Some(tv) = group.strip_prefix(TV_ORDER) {
+            return tv_order_lookup(db, tmdb, (show_id, tmdb_id, tv), (season, episode), file)
+                .await;
+        }
         return Ok(match tmdb.episode_group(&group).await {
             TmdbFetch::Found(episodes) => group_episode(&episodes, season, episode),
             TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
@@ -1640,7 +1647,7 @@ async fn rebind_show(
         let moved = merge_show_into(db, show_id, target).await?;
         let mut done = 0usize;
         for (season, episode) in moved {
-            match lookup_episode(db, tmdb, target, m.tmdb_id, season, episode).await? {
+            match lookup_episode(db, tmdb, (target, m.tmdb_id), season, episode, None).await? {
                 TmdbFetch::Found(ep) => {
                     upsert_episode_metadata(db, target, season, episode, &ep).await?;
                 }
@@ -2450,7 +2457,7 @@ async fn titled_number(
     let words = format!(" {} ", normalized_name(name));
     let mut matched = Vec::new();
     for &n in numbers {
-        let title = match lookup_episode(db, tmdb, show, tmdb_id, season, n).await? {
+        let title = match lookup_episode(db, tmdb, (show, tmdb_id), season, n, None).await? {
             TmdbFetch::Found(episode) => episode.title,
             TmdbFetch::DefinitiveMiss => None,
             TmdbFetch::Transient => return Ok(TmdbFetch::Transient),
@@ -2532,7 +2539,7 @@ async fn refetch_episodes(
         let Some(tmdb_id) = tmdb_id else {
             continue;
         };
-        match lookup_episode(db, tmdb, show, tmdb_id, season, episode).await? {
+        match lookup_episode(db, tmdb, (show, tmdb_id), season, episode, None).await? {
             TmdbFetch::Found(ep) => upsert_episode_metadata(db, show, season, episode, &ep).await?,
             TmdbFetch::DefinitiveMiss => {
                 record_episode_lookup_failure(db, show, season, episode).await?;
@@ -2561,6 +2568,78 @@ async fn show_episode_group(
     Ok(row.and_then(|(group, key)| {
         group.filter(|_| key.is_some_and(|k| k.starts_with(&decided_for)))
     }))
+}
+
+/// Prefix of a `shows.tmdb_episode_group` naming the series' aired-on-TV
+/// order ([`crate::episode_group::tv_order_id`]) rather than a TVDB or
+/// air-date order. Such a show's files are numbered two ways in one folder:
+/// MythBusters' scene files by the TV order (seasons 1-20; "S10E01" is
+/// TMDB's 9x1, "Mission Impossible Mask"), its DVD and WEB-DL rips by TMDB's
+/// own seasons with the title in the name ("S08E12.Hair.of.the.Dog"). So
+/// each row is looked up by its file ([`tv_order_episode`]).
+const TV_ORDER: &str = "tv:";
+
+/// The episode of a TV order's `episodes` ([`TmdbClient::tv_order_episodes`])
+/// a file at local `(season, episode)` is: the one its name titles
+/// ([`crate::episode_group::titled_episode`], checked against the year of
+/// its "Season YYYY" folder), else the TV order's episode at the slot. None
+/// for an untitled file in a season the TV order leaves empty.
+fn tv_order_episode<'a>(
+    episodes: &'a [crate::episode_group::GroupEpisode],
+    file: Option<&Path>,
+    (season, episode): (i64, i64),
+) -> Option<&'a crate::episode_group::GroupEpisode> {
+    let titled = file.and_then(|f| {
+        let name = f.file_name()?.to_str()?;
+        let year = f
+            .parent()
+            .and_then(|p| p.file_name()?.to_str())
+            .and_then(crate::show_match::season_dir_number)
+            .filter(|y| (1900..=2099).contains(y));
+        crate::episode_group::titled_episode(episodes, name, year, season)
+    });
+    titled.or_else(|| {
+        episodes
+            .iter()
+            .find(|e| e.season > 0 && (e.season, e.episode) == (season, episode))
+    })
+}
+
+/// [`lookup_episode`] for a show numbered by its TV order `group`
+/// ([`TV_ORDER`]): the [`tv_order_episode`] of the file the slot's row
+/// holds (or `file`, for a slot no row holds yet), whose name and air date
+/// ride in the group document; else TMDB's own episode at the slot.
+async fn tv_order_lookup(
+    db: &Db,
+    tmdb: &TmdbClient,
+    (show_id, tmdb_id, group): (i64, i64, &str),
+    (season, episode): (i64, i64),
+    file: Option<&str>,
+) -> Result<TmdbFetch<TmdbEpisode>, AppError> {
+    let episodes = match tmdb.tv_order_episodes(group).await {
+        TmdbFetch::Found(episodes) => episodes,
+        TmdbFetch::DefinitiveMiss => Vec::new(),
+        TmdbFetch::Transient => return Ok(TmdbFetch::Transient),
+    };
+    let held: Option<String> = sqlx::query_scalar(
+        "SELECT m.path FROM episodes e JOIN media_files m ON m.id = e.file_id \
+         WHERE e.show_id = ? AND e.season = ? AND e.episode = ?",
+    )
+    .bind(show_id)
+    .bind(season)
+    .bind(episode)
+    .fetch_optional(&db.pool)
+    .await?;
+    let path = held.as_deref().or(file).map(Path::new);
+    if let Some(found) = tv_order_episode(&episodes, path, (season, episode)) {
+        return Ok(group_episode(
+            std::slice::from_ref(found),
+            found.season,
+            found.episode,
+        ));
+    }
+    let (id, s, e) = episode_target(db, show_id, tmdb_id, season, episode).await?;
+    Ok(tmdb.episode(id, s, e).await)
 }
 
 /// Episode `(season, episode)` of a group's episodes: a definitive miss
@@ -2627,7 +2706,9 @@ async fn store_reenriched_episode(
 ///
 /// 1 (keys without a version): TMDB's own seasons, else the TVDB order.
 /// 2: else another air-date group that only extends TMDB's own numbering.
-const EPISODE_ORDER_RULE: i64 = 2;
+/// 3: else the series' one TV order ([`TV_ORDER`]) when the local seasons
+///    run past TMDB's own and only the TV order has them.
+const EPISODE_ORDER_RULE: i64 = 3;
 
 /// What one [`reconcile_episode_groups`] pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -2650,10 +2731,12 @@ pub struct GroupReconcileReport {
 /// series' TVDB order when that fits them, else its one other air-date
 /// group that fits them and agrees with TMDB's own numbering (every season
 /// TMDB has is that season, and every titled row maps to its own TMDB
-/// slot: Dragon Ball's "Toei's Official Divisions"), else none. When the decision
-/// differs from the stored one, every regular-season episode's title and
-/// air date is re-fetched through it (the old ones came from the wrong
-/// numbering, or were misses), then key and group are stored. A transient
+/// slot: Dragon Ball's "Toei's Official Divisions"), else its one TV order
+/// when the local seasons run past TMDB's own last one and the TV order has
+/// them all (MythBusters' scene seasons 17-20; [`TV_ORDER`]), else none.
+/// When the decision differs from the stored one, every regular-season
+/// episode's title and air date is re-fetched through it (the old ones came
+/// from the wrong numbering, or were misses), then key and group are stored. A transient
 /// TMDB failure stores nothing, so the next pass retries. Steady state is
 /// zero TMDB requests.
 pub async fn reconcile_episode_groups(
@@ -2762,9 +2845,35 @@ pub async fn reconcile_episode_groups(
                 },
             }
         };
+        // Nothing else fits: the TV order, when the files number seasons
+        // past TMDB's own last one and only the TV order has them
+        // (MythBusters: 20 against 16). A network's re-cut of the same
+        // seasons does not count ("BBC Three (UK)" for Family Guy, "TBS"
+        // for American Dad: as many seasons as TMDB's own, or fewer). Its
+        // episodes include the specials group, for the files whose names
+        // title them.
+        let group = match group {
+            None if !fits(&own) => match tmdb.tv_order(tmdb_id).await {
+                TmdbFetch::Found(Some((id, episodes))) => {
+                    let local = numbered.iter().map(|(s, _)| *s).max().unwrap_or(0);
+                    let past_own = own.iter().all(|(s, _)| *s < local);
+                    let tv_has = episodes.iter().any(|e| e.season >= local);
+                    (past_own && tv_has).then(|| (format!("{TV_ORDER}{id}"), episodes))
+                }
+                TmdbFetch::Found(None) | TmdbFetch::DefinitiveMiss => None,
+                TmdbFetch::Transient => {
+                    report.transient += 1;
+                    continue;
+                }
+            },
+            group => group,
+        };
         let group_id = group.as_ref().map(|(id, _)| id.clone());
         if group_id != stored_group {
             let done = match &group {
+                Some((id, episodes)) if id.starts_with(TV_ORDER) => {
+                    reenrich_tv_order(db, tmdb, (show_id, tmdb_id), episodes).await?
+                }
                 Some((_, episodes)) => {
                     let rows: Vec<(i64, i64)> = sqlx::query_as(
                         "SELECT season, episode FROM episodes \
@@ -2902,6 +3011,47 @@ pub async fn reconcile_split_shows(
             .await?;
     }
     Ok(report)
+}
+
+/// Re-fetch title and air date for every regular-season episode of a show
+/// numbered by its TV order ([`TV_ORDER`]): each row's [`tv_order_episode`]
+/// by its file, else TMDB's own episode at the slot, overwriting what is
+/// stored as [`reenrich_show_episodes`] does. `None` on a transient failure.
+async fn reenrich_tv_order(
+    db: &Db,
+    tmdb: &TmdbClient,
+    (show_id, tmdb_id): (i64, i64),
+    episodes: &[crate::episode_group::GroupEpisode],
+) -> Result<Option<usize>, AppError> {
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT e.season, e.episode, m.path FROM episodes e \
+         JOIN media_files m ON m.id = e.file_id \
+         WHERE e.show_id = ? AND e.season >= 1 AND e.episode >= 1 ORDER BY e.season, e.episode",
+    )
+    .bind(show_id)
+    .fetch_all(&db.pool)
+    .await?;
+    let mut done = 0usize;
+    for (season, episode, path) in rows {
+        let found = match tv_order_episode(episodes, Some(Path::new(&path)), (season, episode)) {
+            Some(e) => group_episode(std::slice::from_ref(e), e.season, e.episode),
+            None => {
+                let (id, s, e) = episode_target(db, show_id, tmdb_id, season, episode).await?;
+                tmdb.episode(id, s, e).await
+            }
+        };
+        match found {
+            TmdbFetch::Found(ep) => {
+                store_reenriched_episode(db, show_id, season, episode, Some(&ep)).await?;
+            }
+            TmdbFetch::DefinitiveMiss => {
+                store_reenriched_episode(db, show_id, season, episode, None).await?;
+            }
+            TmdbFetch::Transient => return Ok(None),
+        }
+        done += 1;
+    }
+    Ok(Some(done))
 }
 
 /// Re-fetch title and air date for every regular-season episode of a show
@@ -3072,7 +3222,15 @@ async fn index_file(
             let due = episode_lookup_due(db, show_id, *season, *episode, Utc::now()).await?;
             let ep = match (m.as_ref(), due) {
                 (Some(found), true) => {
-                    lookup_episode(db, tmdb, show_id, found.tmdb_id, *season, *episode).await?
+                    lookup_episode(
+                        db,
+                        tmdb,
+                        (show_id, found.tmdb_id),
+                        *season,
+                        *episode,
+                        Some(path),
+                    )
+                    .await?
                 }
                 // Show unresolved, or already-titled / cached-negative: skip the
                 // per-episode round-trip, just keep the file pointer.
@@ -3328,7 +3486,9 @@ async fn backfill_metadata(
                 if !episode_lookup_due(db, show_id, *season, *episode, Utc::now()).await? {
                     return Ok(false);
                 }
-                let ep = lookup_episode(db, tmdb, show_id, tmdb_id, *season, *episode).await?;
+                let ep =
+                    lookup_episode(db, tmdb, (show_id, tmdb_id), *season, *episode, Some(path))
+                        .await?;
                 return apply_episode_backfill(db, show_id, *season, *episode, file_id, ep).await;
             }
 
@@ -3378,7 +3538,15 @@ async fn backfill_metadata(
             }
             let ep = match m.as_ref() {
                 Some(found) => {
-                    lookup_episode(db, tmdb, show_id, found.tmdb_id, *season, *episode).await?
+                    lookup_episode(
+                        db,
+                        tmdb,
+                        (show_id, found.tmdb_id),
+                        *season,
+                        *episode,
+                        Some(path),
+                    )
+                    .await?
                 }
                 None => TmdbFetch::Transient,
             };
@@ -10275,6 +10443,128 @@ mod show_match_tests {
         .await
         .unwrap();
         assert_eq!(kept, vec![row]);
+    }
+
+    // MythBusters (live 2026-11-29): no order TMDB has fits its files. The
+    // scene rips number the TV order's seasons 1-20 ("S10E01" is TMDB's 9x1,
+    // "Mission Impossible Mask", by its subtitles), the DVD rips TMDB's own,
+    // with the title in the name; 35 rows were untitled and most scene rows
+    // from season 8 on titled from another episode. Reduced: TMDB's own
+    // seasons hold 3 and 2 episodes; the TV order adds a season 3 and files
+    // the pilot under its specials group.
+    #[tokio::test]
+    async fn a_tv_ordered_show_titles_each_file_by_its_name_else_its_tv_slot() {
+        let root = tempdir().unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "MythBusters", 1428, Some(73388)).await;
+        for (season, episode, folder, name) in [
+            (
+                1,
+                1,
+                "Season 2003",
+                "Mythbusters.S01E01.Jet.Assisted.Chevy.DVDRip.mkv",
+            ),
+            (
+                1,
+                2,
+                "Season 2003",
+                "Mythbusters.S01E02.1080p.WEB.h264-EDITH.mkv",
+            ),
+            (2, 1, "Season 2010", "Mythbusters.S02E01.Chicken.Gun.mkv"),
+            (
+                3,
+                1,
+                "Season 2004",
+                "Mythbusters.S03E01.1080p.WEB.h264-EDITH.mkv",
+            ),
+        ] {
+            let dir = root.path().join("MythBusters").join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            seed_episode_at(&db, show, season, episode, &dir.join(name), 1080).await;
+        }
+        let details = serde_json::json!({ "name": "MythBusters", "seasons": [
+            {"season_number": 0, "episode_count": 1},
+            {"season_number": 1, "episode_count": 3},
+            {"season_number": 2, "episode_count": 2},
+        ]})
+        .to_string();
+        let listing = serde_json::json!({"results": [
+            {"id": "dvd", "type": 3, "name": "DVD"}, {"id": "tv", "type": 7, "name": "TV"},
+        ]})
+        .to_string();
+        let episode = |order: usize, season: i64, number: i64, name: &str, aired: &str| {
+            serde_json::json!({"order": order, "season_number": season, "episode_number": number,
+                               "name": name, "air_date": aired})
+        };
+        let tv = serde_json::json!({"groups": [
+            {"order": 1, "episodes": [
+                episode(0, 1, 2, "Exploding Toilet", "2003-09-23"),
+                episode(1, 1, 3, "Penny Drop", "2003-10-01"),
+            ]},
+            {"order": 2, "episodes": [episode(0, 2, 1, "Biscuit Bazooka", "2004-01-01")]},
+            {"order": 3, "episodes": [episode(0, 2, 2, "Chicken Gun", "2004-02-01")]},
+            {"order": 0, "episodes": [episode(0, 1, 1, "Jet Assisted Chevy", "2003-01-23")]},
+        ]})
+        .to_string();
+        let stub = StubServer::start(move |raw| {
+            let (path, _) = request(raw);
+            let body = match path.as_str() {
+                "/tv/1428" => details.clone(),
+                "/tv/1428/episode_groups" => listing.clone(),
+                "/tv/episode_group/tv" => tv.clone(),
+                _ => return (404, "{}".into()),
+            };
+            (200, body)
+        });
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        let report = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        assert_eq!(
+            (report.checked, report.regrouped, report.transient),
+            (1, 1, 0)
+        );
+        let titles: Vec<(i64, i64, Option<String>)> = sqlx::query_as(
+            "SELECT season, episode, title FROM episodes WHERE show_id = ? ORDER BY season, episode",
+        )
+        .bind(show)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let name = |s: &str| Some(s.to_string());
+        assert_eq!(
+            titles,
+            vec![
+                (1, 1, name("Jet Assisted Chevy")),
+                (1, 2, name("Penny Drop")),
+                (2, 1, name("Biscuit Bazooka")),
+                (3, 1, name("Chicken Gun")),
+            ],
+            "the pilot by its name, a 2004 title in a 2010 folder by its slot"
+        );
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT tmdb_episode_group FROM shows WHERE id = ?")
+                .bind(show)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.as_deref(), Some("tv:tv"));
+        // A later lookup goes the same way, and a file no row holds yet by its own name.
+        let ep = |f: TmdbFetch<TmdbEpisode>| match f {
+            TmdbFetch::Found(e) => e.title,
+            _ => None,
+        };
+        let at = lookup_episode(&db, &tmdb, (show, 1428), 1, 2, None)
+            .await
+            .unwrap();
+        assert_eq!(ep(at), name("Penny Drop"));
+        let new = "MythBusters/Season 2003/Mythbusters.S01E03.Exploding.Toilet.mkv";
+        let at = lookup_episode(&db, &tmdb, (show, 1428), 1, 3, Some(new))
+            .await
+            .unwrap();
+        assert_eq!(ep(at), name("Exploding Toilet"));
+        assert_eq!(stub.hit_count_containing("/season/"), 0);
+        let again = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        assert_eq!(again.checked, 0);
     }
 
     // One Piece (live 2026-11-28): TMDB's own seasons (61, 16, 14, ...) are

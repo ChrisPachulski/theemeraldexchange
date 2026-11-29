@@ -1326,6 +1326,55 @@ impl TmdbClient {
         TmdbFetch::Found(orders)
     }
 
+    /// The series' aired-on-TV order ([`crate::episode_group::tv_order_id`]):
+    /// its group id and every episode it files ([`Self::tv_order_episodes`]),
+    /// `None` when it has no single TV order. Cached per scan.
+    pub(crate) async fn tv_order(
+        &self,
+        id: i64,
+    ) -> TmdbFetch<Option<(String, Vec<crate::episode_group::GroupEpisode>)>> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        let listing = match self
+            .get_json_cached(&format!("/tv/{id}/episode_groups"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::Found(None),
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let Some(group) = crate::episode_group::tv_order_id(&listing) else {
+            return TmdbFetch::Found(None);
+        };
+        match self.tv_order_episodes(&group).await {
+            TmdbFetch::Found(episodes) => TmdbFetch::Found(Some((group, episodes))),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::Found(None),
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
+    /// Every episode of episode group `group`, its specials group included
+    /// ([`crate::episode_group::every_group_episode`]). Cached per scan.
+    pub(crate) async fn tv_order_episodes(
+        &self,
+        group: &str,
+    ) -> TmdbFetch<Vec<crate::episode_group::GroupEpisode>> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        match self
+            .get_json_cached(&format!("/tv/episode_group/{group}"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => {
+                TmdbFetch::Found(crate::episode_group::every_group_episode(&doc))
+            }
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
     /// The regular-season episodes of episode group `group`
     /// ([`crate::episode_group::group_episodes`]). Cached per scan.
     pub(crate) async fn episode_group(
