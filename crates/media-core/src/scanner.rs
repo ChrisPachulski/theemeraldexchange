@@ -1198,8 +1198,8 @@ async fn episode_target(
 /// numbered by its TV order ([`TV_ORDER`]) looks the episode up by the
 /// slot's file, or `file` when no row holds the slot yet
 /// ([`tv_order_lookup`]). Any other show's episode is the one its file's
-/// name titles in TMDB's own season, when it titles one
-/// ([`named_own_episode`]), else TMDB's own episode at the slot.
+/// name titles in TMDB's own season, or the gap rule's
+/// ([`own_season_lookup`]), else TMDB's own episode at the slot.
 async fn lookup_episode(
     db: &Db,
     tmdb: &TmdbClient,
@@ -1221,11 +1221,12 @@ async fn lookup_episode(
             TmdbFetch::Transient => TmdbFetch::Transient,
         });
     }
-    if season >= 1
-        && let Some(named) =
-            named_own_episode(db, tmdb, (show_id, tmdb_id), (season, episode), file).await?
-    {
-        return Ok(TmdbFetch::Found(named));
+    if season >= 1 {
+        match own_season_lookup(db, tmdb, (show_id, tmdb_id), (season, episode), file).await? {
+            OwnLookup::Titled(found) => return Ok(TmdbFetch::Found(found)),
+            OwnLookup::Untitled => return Ok(TmdbFetch::DefinitiveMiss),
+            OwnLookup::Slot => {}
+        }
     }
     let (id, s, e) = episode_target(db, show_id, tmdb_id, season, episode).await?;
     Ok(tmdb.episode(id, s, e).await)
@@ -2688,43 +2689,125 @@ async fn slot_path(
     .await?)
 }
 
-/// The episode of TMDB's own season `season` that the file at local
-/// `(season, episode)` (the slot's row's file, or `file` for a slot no row
-/// holds yet) is titled by in its name, for a show with no split chain.
-/// Files are numbered by Sonarr (TVDB's order) or a disc, and TMDB's own
-/// season can order the same episodes another way: "The.Simpsons.S03E03.
-/// Bart.the.Murderer" is TMDB's 3x4, and its 3x3 is "When Flanders Failed".
-/// The name decides when it titles exactly one episode of the season
-/// ([`file_titled_episode`]); None otherwise, or on any TMDB failure, and
-/// the slot's own episode stands.
-async fn named_own_episode(
+/// How a row on TMDB's own season is titled ([`season_titles`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnTitle<'a> {
+    /// Its file name titles this episode of the season.
+    Named(&'a crate::episode_group::GroupEpisode),
+    /// Its name titles nothing, and no row's name claims the slot's episode
+    /// or the title the row holds: the slot's episode stands.
+    Slot,
+    /// Its name titles nothing, and another row's name claims the slot's
+    /// episode or the title the row holds: the season's one episode no row
+    /// claims, when this is the season's one nameless row, else none.
+    Gap(Option<&'a crate::episode_group::GroupEpisode>),
+}
+
+/// How each of a season's `rows` (episode, stored title, file) is titled
+/// from TMDB's own season `listing`. Files are numbered by Sonarr (TVDB's
+/// order) or a disc, and TMDB's own season can order the same episodes
+/// another way: "The.Simpsons.S03E03.Bart.the.Murderer" is TMDB's 3x4, and
+/// its 3x3 is "When Flanders Failed". A name that titles one episode
+/// decides ([`own_titled_episode`]). A row whose name titles nothing keeps
+/// its slot's episode unless another row's name claims it (or the title the
+/// row holds): then two rows would show one title, so it takes the one
+/// episode of the season no row claims when it is the season's only
+/// nameless row, and none otherwise.
+fn season_titles<'a>(
+    listing: &'a [crate::episode_group::GroupEpisode],
+    rows: &[(i64, Option<&str>, &Path)],
+    season: i64,
+) -> Vec<OwnTitle<'a>> {
+    let named: Vec<_> = rows
+        .iter()
+        .map(|(_, _, file)| own_titled_episode(listing, file, season))
+        .collect();
+    let claimed = |e: &crate::episode_group::GroupEpisode| {
+        named.iter().flatten().any(|n| n.episode == e.episode)
+    };
+    let nameless = named.iter().filter(|n| n.is_none()).count();
+    let unclaimed: Vec<_> = listing.iter().filter(|e| !claimed(e)).collect();
+    let spare = match unclaimed.as_slice() {
+        [only] if nameless == 1 => Some(*only),
+        _ => None,
+    };
+    rows.iter()
+        .zip(named.iter())
+        .map(|((episode, title, _), name)| match name {
+            Some(found) => OwnTitle::Named(found),
+            None if listing.iter().any(|e| {
+                claimed(e)
+                    && (e.episode == *episode || (title.is_some() && e.title.as_deref() == *title))
+            }) =>
+            {
+                OwnTitle::Gap(spare)
+            }
+            None => OwnTitle::Slot,
+        })
+        .collect()
+}
+
+/// What [`own_season_lookup`] found for a slot.
+enum OwnLookup {
+    /// The slot's row is titled by this episode.
+    Titled(TmdbEpisode),
+    /// The slot's row stays untitled ([`OwnTitle::Gap`] with no spare).
+    Untitled,
+    /// The slot's own TMDB episode stands.
+    Slot,
+}
+
+/// The [`season_titles`] title of the row at local `(season, episode)` of a
+/// show on TMDB's own seasons with no split chain, its file being the
+/// slot's row's file, or `file` for a slot no row holds yet. `Slot` when
+/// there is no file, on any TMDB failure, or for a chained show.
+async fn own_season_lookup(
     db: &Db,
     tmdb: &TmdbClient,
     (show_id, tmdb_id): (i64, i64),
     (season, episode): (i64, i64),
     file: Option<&str>,
-) -> Result<Option<TmdbEpisode>, AppError> {
+) -> Result<OwnLookup, AppError> {
     let chained: Option<bool> =
         sqlx::query_scalar("SELECT tmdb_split_chain IS NOT NULL FROM shows WHERE id = ?")
             .bind(show_id)
             .fetch_optional(&db.pool)
             .await?;
     if chained != Some(false) {
-        return Ok(None);
+        return Ok(OwnLookup::Slot);
     }
-    let held = slot_path(db, show_id, (season, episode)).await?;
-    let Some(path) = held.as_deref().or(file) else {
-        return Ok(None);
-    };
-    let TmdbFetch::Found(episodes) = tmdb.season_episodes(tmdb_id, season).await else {
-        return Ok(None);
-    };
-    Ok(
-        own_titled_episode(&episodes, Path::new(path), season).map(|e| TmdbEpisode {
-            title: e.title.clone(),
-            air_date: e.air_date.clone(),
-        }),
+    let mut held: Vec<(i64, Option<String>, String)> = sqlx::query_as(
+        "SELECT e.episode, e.title, m.path FROM episodes e JOIN media_files m ON m.id = e.file_id \
+         WHERE e.show_id = ? AND e.season = ? AND e.episode >= 1",
     )
+    .bind(show_id)
+    .bind(season)
+    .fetch_all(&db.pool)
+    .await?;
+    if !held.iter().any(|(n, _, _)| *n == episode) {
+        let Some(file) = file else {
+            return Ok(OwnLookup::Slot);
+        };
+        held.push((episode, None, file.to_string()));
+    }
+    let TmdbFetch::Found(listing) = tmdb.season_episodes(tmdb_id, season).await else {
+        return Ok(OwnLookup::Slot);
+    };
+    let rows: Vec<_> = held
+        .iter()
+        .map(|(n, title, path)| (*n, title.as_deref(), Path::new(path.as_str())))
+        .collect();
+    let titles = season_titles(&listing, &rows, season);
+    let at = rows.iter().position(|(n, _, _)| *n == episode);
+    let pick = |e: &crate::episode_group::GroupEpisode| TmdbEpisode {
+        title: e.title.clone(),
+        air_date: e.air_date.clone(),
+    };
+    Ok(match at.map(|i| titles[i]) {
+        Some(OwnTitle::Named(e) | OwnTitle::Gap(Some(e))) => OwnLookup::Titled(pick(e)),
+        Some(OwnTitle::Gap(None)) => OwnLookup::Untitled,
+        Some(OwnTitle::Slot) | None => OwnLookup::Slot,
+    })
 }
 
 /// [`file_titled_episode`] for a show on TMDB's own seasons, read only in
@@ -2850,7 +2933,10 @@ async fn store_reenriched_episode(
 /// 4: on TMDB's own seasons, a row whose file name titles another episode
 ///    of its season takes that episode's title and air date
 ///    ([`retitle_by_name`]); bumping re-titles every show once.
-const EPISODE_ORDER_RULE: i64 = 4;
+/// 5: a nameless row holding a title another row of its season claims by
+///    name takes the season's one unclaimed episode when it is the only
+///    nameless row, else is left untitled ([`season_titles`]).
+const EPISODE_ORDER_RULE: i64 = 5;
 
 /// What one [`reconcile_episode_groups`] pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -2863,21 +2949,29 @@ pub struct GroupReconcileReport {
     pub episodes: usize,
     /// Rows on TMDB's own seasons re-titled by their file name.
     pub named: usize,
+    /// Nameless rows whose title another row claims by name, given the
+    /// season's one unclaimed episode.
+    pub filled: usize,
+    /// Nameless rows whose title another row claims by name, left untitled.
+    pub cleared: usize,
     /// Shows left for the next pass by a transient TMDB failure.
     pub transient: usize,
 }
 
-/// Re-title the regular-season rows of a show on TMDB's own seasons whose
-/// file name titles an episode of its season other than the stored one
-/// ([`file_titled_episode`]): the row takes that episode's title and air
-/// date, keeping its slot, file and watch state. A name that titles nothing,
-/// or several episodes, leaves the row as it is. Rows changed, or `None`
-/// on a transient failure (rows done so far keep their new values).
+/// Re-title the regular-season rows of a show on TMDB's own seasons by
+/// [`season_titles`]: a row whose file name titles an episode of its
+/// season other than the stored one takes that episode's title and air
+/// date, keeping its slot, file and watch state; a nameless row holding a
+/// title another row claims takes the season's spare episode, or is left
+/// untitled (and stamped, so the backfill's slot lookup asks the same rule).
+/// Counts go to `report`; false on a transient failure (rows done so far
+/// keep their new values).
 async fn retitle_by_name(
     db: &Db,
     tmdb: &TmdbClient,
     (show_id, tmdb_id): (i64, i64),
-) -> Result<Option<usize>, AppError> {
+    report: &mut GroupReconcileReport,
+) -> Result<bool, AppError> {
     type NamedRow = (i64, i64, Option<String>, Option<String>, String);
     let rows: Vec<NamedRow> = sqlx::query_as(
         "SELECT e.season, e.episode, e.title, e.air_date, m.path FROM episodes e \
@@ -2887,30 +2981,38 @@ async fn retitle_by_name(
     .bind(show_id)
     .fetch_all(&db.pool)
     .await?;
-    let mut listings: HashMap<i64, Vec<crate::episode_group::GroupEpisode>> = HashMap::new();
-    let mut changed = 0usize;
-    for (season, episode, title, air_date, path) in rows {
-        if let std::collections::hash_map::Entry::Vacant(slot) = listings.entry(season) {
-            slot.insert(match tmdb.season_episodes(tmdb_id, season).await {
-                TmdbFetch::Found(episodes) => episodes,
-                TmdbFetch::DefinitiveMiss => Vec::new(),
-                TmdbFetch::Transient => return Ok(None),
+    for chunk in rows.chunk_by(|a, b| a.0 == b.0) {
+        let season = chunk[0].0;
+        let listing = match tmdb.season_episodes(tmdb_id, season).await {
+            TmdbFetch::Found(episodes) => episodes,
+            TmdbFetch::DefinitiveMiss => Vec::new(),
+            TmdbFetch::Transient => return Ok(false),
+        };
+        let held: Vec<_> = chunk
+            .iter()
+            .map(|(_, n, title, _, path)| (*n, title.as_deref(), Path::new(path.as_str())))
+            .collect();
+        let titles = season_titles(&listing, &held, season);
+        for ((_, episode, title, air_date, _), decided) in chunk.iter().zip(titles) {
+            let (found, count) = match decided {
+                OwnTitle::Named(e) => (Some(e), &mut report.named),
+                OwnTitle::Gap(Some(e)) => (Some(e), &mut report.filled),
+                OwnTitle::Gap(None) => (None, &mut report.cleared),
+                OwnTitle::Slot => continue,
+            };
+            let ep = found.map(|e| TmdbEpisode {
+                title: e.title.clone(),
+                air_date: e.air_date.clone(),
             });
+            let now = ep.as_ref().map(|e| (&e.title, &e.air_date));
+            if now.unwrap_or((&None, &None)) == (title, air_date) {
+                continue;
+            }
+            store_reenriched_episode(db, show_id, season, *episode, ep.as_ref()).await?;
+            *count += 1;
         }
-        let Some(found) = own_titled_episode(&listings[&season], Path::new(&path), season) else {
-            continue;
-        };
-        if (&found.title, &found.air_date) == (&title, &air_date) {
-            continue;
-        }
-        let ep = TmdbEpisode {
-            title: found.title.clone(),
-            air_date: found.air_date.clone(),
-        };
-        store_reenriched_episode(db, show_id, season, episode, Some(&ep)).await?;
-        changed += 1;
     }
-    Ok(Some(changed))
+    Ok(true)
 }
 
 /// Post-scan pass for TVDB-ordered shows ([`crate::episode_group`]). A
@@ -3101,14 +3203,10 @@ pub async fn reconcile_episode_groups(
                 "episode order: metadata re-enriched through the show's TVDB order"
             );
         }
-        if group_id.is_none() {
-            match retitle_by_name(db, tmdb, (show_id, tmdb_id)).await? {
-                Some(n) => report.named += n,
-                None => {
-                    report.transient += 1;
-                    continue;
-                }
-            }
+        if group_id.is_none() && !retitle_by_name(db, tmdb, (show_id, tmdb_id), &mut report).await?
+        {
+            report.transient += 1;
+            continue;
         }
         sqlx::query(
             "UPDATE shows SET tmdb_episode_group_key = ?, tmdb_episode_group = ? WHERE id = ?",
@@ -10852,6 +10950,120 @@ mod show_match_tests {
         assert_eq!(stub.hit_count_containing("/season/1/episode/"), 0);
         let again = reconcile_episode_groups(&db, &tmdb).await.unwrap();
         assert_eq!(again.checked, 0);
+    }
+
+    // The Simpsons and Family Guy (replay 2026-11-29): a row re-titled by
+    // name can take the title its neighbour held from the slot, and the
+    // neighbour's name titles nothing, so two rows showed one title. Season
+    // 1: the nameless row is the season's only one and one episode is
+    // claimed by no row, so it takes that one. Season 2: two nameless rows,
+    // so the one whose slot title is claimed is left untitled, and a later
+    // slot lookup does not bring the title back.
+    #[tokio::test]
+    async fn a_nameless_row_gives_up_a_title_another_row_claims() {
+        let root = tempdir().unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "Gap Show", 600, None).await;
+        let rows = [
+            (1, 1, "Gap.Show.S01E01.Alpha.Run.1080p.mkv", "Alpha Run"),
+            (1, 2, "Gap.Show.S01E02.Gamma.Run.1080p.mkv", "Beta Run"),
+            (1, 3, "Gap.Show.S01E03.1080p.mkv", "Gamma Run"),
+            (2, 1, "Gap.Show.S02E01.Echo.Run.1080p.mkv", "Delta Run"),
+            (2, 2, "Gap.Show.S02E02.1080p.mkv", "Echo Run"),
+            (2, 3, "Gap.Show.S02E03.1080p.mkv", "Foxtrot Run"),
+        ];
+        for (season, episode, name, slot_title) in rows {
+            let dir = root
+                .path()
+                .join("Gap Show")
+                .join(format!("Season {season}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            seed_episode_at(&db, show, season, episode, &dir.join(name), 1080).await;
+            sqlx::query(
+                "UPDATE episodes SET title = ? WHERE show_id = ? AND season = ? AND episode = ?",
+            )
+            .bind(slot_title)
+            .bind(show)
+            .bind(season)
+            .bind(episode)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        let details = serde_json::json!({ "name": "Gap Show", "seasons": [
+            {"season_number": 1, "episode_count": 3},
+            {"season_number": 2, "episode_count": 3},
+        ]})
+        .to_string();
+        let listing = |season: i64, names: [&str; 3]| {
+            let episodes: Vec<_> = (1..=3)
+                .zip(names)
+                .map(|(n, name)| {
+                    serde_json::json!({"season_number": season, "episode_number": n,
+                                       "name": name, "air_date": format!("2001-0{season}-0{n}")})
+                })
+                .collect();
+            serde_json::json!({ "episodes": episodes }).to_string()
+        };
+        let one = listing(1, ["Alpha Run", "Beta Run", "Gamma Run"]);
+        let two = listing(2, ["Delta Run", "Echo Run", "Foxtrot Run"]);
+        let stub = StubServer::start(move |raw| {
+            let (path, _) = request(raw);
+            let body = match path.as_str() {
+                "/tv/600" => details.clone(),
+                "/tv/600/season/1" => one.clone(),
+                "/tv/600/season/2" => two.clone(),
+                _ => return (404, "{}".into()),
+            };
+            (200, body)
+        });
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        let titles = || async {
+            let rows: Vec<(i64, i64, Option<String>)> = sqlx::query_as(
+                "SELECT season, episode, title FROM episodes WHERE show_id = ? \
+                 ORDER BY season, episode",
+            )
+            .bind(show)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+            rows
+        };
+        let report = reconcile_episode_groups(&db, &tmdb).await.unwrap();
+        assert_eq!(
+            (
+                report.named,
+                report.filled,
+                report.cleared,
+                report.transient
+            ),
+            (3, 1, 1, 0)
+        );
+        let some = |s: &str| Some(s.to_string());
+        let want = vec![
+            (1, 1, some("Alpha Run")),
+            (1, 2, some("Gamma Run")),
+            (1, 3, some("Beta Run")),
+            (2, 1, some("Echo Run")),
+            (2, 2, None),
+            (2, 3, some("Foxtrot Run")),
+        ];
+        assert_eq!(
+            titles().await,
+            want,
+            "S01E03 takes the spare; S02E02 is left untitled"
+        );
+        let at = lookup_episode(&db, &tmdb, (show, 600), 2, 2, None)
+            .await
+            .unwrap();
+        assert!(
+            matches!(at, TmdbFetch::DefinitiveMiss),
+            "the slot lookup keeps S02E02 untitled"
+        );
+        refetch_episodes(&db, &tmdb, &[(show, 2, 2)]).await.unwrap();
+        assert_eq!(titles().await, want);
+        assert_eq!(stub.hit_count_containing("/episode/"), 0);
     }
 
     // One Piece (live 2026-11-28): TMDB's own seasons (61, 16, 14, ...) are
