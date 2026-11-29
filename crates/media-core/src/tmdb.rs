@@ -1050,7 +1050,9 @@ impl TmdbClient {
         }
         // Only search results, and nothing to weigh them with: TMDB's order
         // (or the stored match among them), no details requests.
-        if ids.len() == searched && (ids.len() == 1 || ev.is_empty()) {
+        // A lone result is weighed when the folder could send the pick past a
+        // title year (below).
+        if ids.len() == searched && (ev.is_empty() || (ids.len() == 1 && year.is_none())) {
             let chosen = prefer(&ids);
             return pool
                 .into_iter()
@@ -1059,6 +1061,9 @@ impl TmdbClient {
         }
         let mut docs: HashMap<i64, serde_json::Value> = HashMap::new();
         let mut candidates: Vec<Candidate> = Vec::new();
+        // Entries that fit the folder but not the title's year.
+        let mut off_year: Vec<(i64, serde_json::Value, Candidate)> = Vec::new();
+        let mut search_fits = false;
         for (i, id) in ids.iter().enumerate() {
             let doc = match self.tv_details(*id).await {
                 TmdbFetch::Found(doc) => doc,
@@ -1068,19 +1073,66 @@ impl TmdbClient {
             let Some(candidate) = Candidate::from_details(&doc) else {
                 continue;
             };
+            let fits = show_match::fits(&candidate, ev);
             // An entry the search did not tie (stored, a folder sibling, the
             // NFO's) is not weighed against the others when the folder rules
             // it out on its own: wrong era, or too small to hold the files. A
             // lone extra used to win by default ("Lost in Space (2018" found
             // nothing, and the folder's other row was the 1965 series).
-            if i >= searched
-                && (!year_compatible(year, candidate.first_air_year)
-                    || !show_match::fits(&candidate, ev))
-            {
-                continue;
+            if i >= searched {
+                if !fits {
+                    continue;
+                }
+                if !year_compatible(year, candidate.first_air_year) {
+                    off_year.push((*id, doc, candidate));
+                    continue;
+                }
+            } else {
+                search_fits |= fits;
             }
             docs.insert(*id, doc);
             candidates.push(candidate);
+        }
+        // Nothing the search tied can hold the folder: the title's year (a
+        // scene or TVDB year) can be more than one off TMDB's. Files named
+        // "Adventure.Time.2008" in the 278-episode folder searched 2008 and
+        // found only the ten-episode, undated "Bubblegum & Marceline"; TMDB
+        // dates the series 2010. Let the folder choose among the year-less
+        // search's entries and the extras the year alone ruled out.
+        if year.is_some() && !ev.is_empty() && !search_fits {
+            for (id, doc, candidate) in off_year {
+                docs.insert(id, doc);
+                candidates.push(candidate);
+            }
+            let params = [("query", query.clone())];
+            let doc = match self.get_json_cached("/search/tv", &params).await {
+                TmdbFetch::Found(doc) => doc,
+                TmdbFetch::DefinitiveMiss => serde_json::Value::Null,
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            };
+            let wide = search_pool(&doc, false, &query, None, country.as_deref());
+            for m in wide.into_iter().take(MAX_SHOW_POOL) {
+                if docs.contains_key(&m.tmdb_id) {
+                    continue;
+                }
+                let doc = match self.tv_details(m.tmdb_id).await {
+                    TmdbFetch::Found(doc) => doc,
+                    TmdbFetch::DefinitiveMiss => continue,
+                    TmdbFetch::Transient => return TmdbFetch::Transient,
+                };
+                let Some(candidate) = Candidate::from_details(&doc) else {
+                    continue;
+                };
+                if show_match::fits(&candidate, ev) {
+                    docs.insert(m.tmdb_id, doc);
+                    candidates.push(candidate);
+                }
+            }
+            // The fitting entries decide; the ones that cannot hold the
+            // folder only stay when nothing fits.
+            if candidates.iter().any(|c| show_match::fits(c, ev)) {
+                candidates.retain(|c| show_match::fits(c, ev));
+            }
         }
         if candidates.is_empty() {
             return TmdbFetch::DefinitiveMiss;

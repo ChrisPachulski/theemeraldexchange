@@ -521,6 +521,7 @@ async fn scan_once_with_probe_bin(
                 + rematch.strays_moved
                 + rematch.strays_repointed
                 + rematch.orphans_attached
+                + rematch.emptied
                 > 0 =>
         {
             tracing::info!(
@@ -533,6 +534,7 @@ async fn scan_once_with_probe_bin(
                 strays_moved = rematch.strays_moved,
                 strays_repointed = rematch.strays_repointed,
                 orphans_attached = rematch.orphans_attached,
+                emptied = rematch.emptied,
                 "show re-match pass complete"
             )
         }
@@ -983,9 +985,10 @@ async fn lookup_episode(
 /// when the rule changes and the next scan re-checks every matched show once.
 ///
 /// 1: folder evidence ranks the title-tied candidates.
-/// 2: a "(2018)" name suffix is a search year, and an entry the search did
-///    not tie must fit the folder on its own (Lost in Space stayed the 1965
-///    series under 1: its "Lost in Space (2018" search found nothing).
+/// 2: a "(2018)" name suffix is a search year, an entry the search did not
+///    tie must fit the folder on its own (Lost in Space stayed the 1965
+///    series under 1: its "Lost in Space (2018" search found nothing), and
+///    the folder may overrule a title year TMDB dates differently.
 pub const SHOW_MATCH_RULE: i64 = 2;
 
 /// What one [`reconcile_show_matches`] pass did.
@@ -1012,6 +1015,8 @@ pub struct MatchReconcileReport {
     pub strays_repointed: usize,
     /// Files with no episode row bound to their folder's show.
     pub orphans_attached: usize,
+    /// Show rows left without episodes, deleted.
+    pub emptied: usize,
 }
 
 /// The episode file a show is searched by in the re-match pass: the first
@@ -1138,6 +1143,13 @@ pub async fn reconcile_show_matches(
     if tmdb.api_key.is_some() {
         report.episodes += refetch_episodes(db, tmdb, &strays.refetch).await?;
     }
+    // Rows the folds and moves emptied (and any a match left without an
+    // episode) are not shows; the file prune sweeps the same way.
+    report.emptied =
+        sqlx::query("DELETE FROM shows WHERE id NOT IN (SELECT DISTINCT show_id FROM episodes)")
+            .execute(&db.pool)
+            .await?
+            .rows_affected() as usize;
     Ok(report)
 }
 
@@ -2129,6 +2141,25 @@ async fn backfill_metadata(
                 .match_show_at(show, Path::new(path), stored, &siblings)
                 .await;
             let show_id = upsert_show(db, show, &scanned_at, m.as_ref()).await?;
+            // The file's episode on an unmatched row moves to the matched one
+            // now, whether or not TMDB has the episode: else the new row
+            // stays empty and the unmatched one keeps the file ("[Sokudo]
+            // Land of the Lustrous" beside an empty "Land of the Lustrous").
+            if m.is_some() {
+                let holder: Option<(i64, i64, i64)> = sqlx::query_as(
+                    "SELECT e.id, e.season, e.episode FROM episodes e \
+                     JOIN shows s ON s.id = e.show_id \
+                     WHERE e.file_id = ? AND e.show_id != ? AND s.tmdb_id IS NULL \
+                     ORDER BY e.id LIMIT 1",
+                )
+                .bind(file_id)
+                .bind(show_id)
+                .fetch_optional(&db.pool)
+                .await?;
+                if let Some((ep_id, s, e)) = holder {
+                    move_episode(db, (ep_id, s, e, file_id), show_id).await?;
+                }
+            }
             // Skip the per-episode round-trip unless the lookup is DUE. "Due"
             // folds in the old `title IS NOT NULL` guard AND the negative cache:
             // a permanently-404 episode (mis-numbered anime/alt-cut) is skipped
@@ -8166,6 +8197,98 @@ mod show_match_tests {
                 .map(|m| m.tmdb_id),
             Some(1972)
         );
+    }
+
+    // "Adventure.Time.2008-S10E04" files (Season 10 of the 278-episode
+    // folder) searched "Adventure Time" for 2008; TMDB dates the series 2010,
+    // so the year guard left only undated spin-offs, and the ten-episode
+    // "Bubblegum & Marceline" (326337) got a row of its own on production.
+    // When nothing the search tied can hold the folder, the year-less search
+    // and the stored match are weighed by the folder instead.
+    #[tokio::test]
+    async fn a_title_year_tvdb_dates_two_years_early_does_not_pick_a_spin_off() {
+        let root = tempdir().unwrap();
+        let mut episodes = Vec::new();
+        for season in 1..=10 {
+            episodes.extend((1..=26).map(|e| (season, e)));
+        }
+        let dir = show_dir(
+            root.path(),
+            "Adventure Time",
+            "Adventure Time",
+            &episodes,
+            None,
+        );
+        let season = dir.join("Season 10");
+        let file =
+            season.join("Adventure.Time.2008-S10E04-Bonnibel.Bubblegum.1080p.BluRay.x265.ImE.mkv");
+        std::fs::write(&file, b"").unwrap();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let ParsedName::Episode { show, .. } =
+            filename::classify(filename::RootKind::Shows, &file, name)
+        else {
+            panic!("not an episode");
+        };
+        assert_eq!(show, "Adventure Time 2008");
+        let stub = tmdb_stub();
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        for stored in [None, Some(15260)] {
+            let m = tmdb.match_show_at(&show, &file, stored, &[]).await.unwrap();
+            assert_eq!(m.tmdb_id, 15260, "stored {stored:?}");
+        }
+    }
+
+    // "[Sokudo] Land of the Lustrous - S01E01" parsed as "Sokudo] Land of
+    // the Lustrous", which nothing matches, so two unmatched rows held the
+    // folder. Parsed right, the backfill matches 74091; TMDB answering no
+    // episode must not leave the new row empty beside the unmatched ones.
+    #[tokio::test]
+    async fn a_group_tagged_unmatched_show_moves_to_its_match_in_one_scan() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join("Land of the Lustrous").join("Season 1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let first = upsert_show(&db, "Sokudo] Land of the Lustrous", "t", None)
+            .await
+            .unwrap();
+        let second = upsert_show(&db, "Sokudo Land of the Lustrous", "t", None)
+            .await
+            .unwrap();
+        let mut files = Vec::new();
+        for e in 1..=12 {
+            let path = dir.join(format!(
+                "[Sokudo] Land of the Lustrous - S01E{e:02} [1080p BD][AV1][dual audio].mkv"
+            ));
+            std::fs::write(&path, b"").unwrap();
+            let file_id = seed_episode_at(&db, first, 1, e, &path, 1080).await;
+            if e == 1 {
+                upsert_episode(&db, second, 1, 1, file_id, None)
+                    .await
+                    .unwrap();
+            }
+            files.push(path);
+        }
+        let stub = tmdb_stub();
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        for path in &files {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let parsed = filename::classify(filename::RootKind::Shows, path, name);
+            backfill_metadata(&db, path.to_str().unwrap(), &parsed, &tmdb)
+                .await
+                .unwrap();
+        }
+        reconcile_show_matches(&db, &tmdb).await.unwrap();
+        let rows: Vec<(Option<i64>, i64)> = sqlx::query_as(
+            "SELECT s.tmdb_id, COUNT(e.id) FROM shows s \
+             LEFT JOIN episodes e ON e.show_id = s.id GROUP BY s.id",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, vec![(Some(74091), 12)]);
+        assert_eq!(file_owners(&db).await, vec![]);
     }
 
     // A Sonarr folder year is TVDB's: "Battlestar Galactica (2003)" holds the

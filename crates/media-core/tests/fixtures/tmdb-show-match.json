@@ -939,6 +939,145 @@
      "popularity": 8.3225
     }
    ]
+  },
+  "Adventure Time|2008": {
+   "results": []
+  },
+  "Adventure Time": {
+   "results": [
+    {
+     "id": 15260,
+     "name": "Adventure Time",
+     "original_name": "Adventure Time",
+     "first_air_date": "2010-04-05",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Young Finn and his shape-shifting dog buddy, Jake, go on a series of surreal adventures as they journey through the post",
+     "poster_path": "/qk3eQ8jW4opJ48gFWYUXWaMT4l.jpg",
+     "popularity": 107.8132
+    },
+    {
+     "id": 131378,
+     "name": "Adventure Time: Fionna and Cake",
+     "original_name": "Adventure Time: Fionna and Cake",
+     "first_air_date": "2023-08-31",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Fionna and Cake – with the help of the former Ice King, Simon Petrikov - embark on a multiverse-hopping adventure and jo",
+     "poster_path": "/fi1b6U1kp73xheECzqwzMn8u3mX.jpg",
+     "popularity": 31.7903
+    },
+    {
+     "id": 256694,
+     "name": "Adventure Time: Side Quests",
+     "original_name": "Adventure Time: Side Quests",
+     "first_air_date": "2026-06-29",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Young hero Finn and his magical dog best friend Jake embark on adventures across the fantastical land of Ooo — partying ",
+     "poster_path": "/9CzcOB5J2ld2mIRMzHIwYGYx1Cn.jpg",
+     "popularity": 16.5008
+    },
+    {
+     "id": 94810,
+     "name": "Adventure Time: Distant Lands",
+     "original_name": "Adventure Time: Distant Lands",
+     "first_air_date": "2020-06-25",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Based on the animated series Adventure Time, these four specials explore the unseen corners of the world with both famil",
+     "poster_path": "/qoxFg9236pkpkBuUbqudPTIHlnW.jpg",
+     "popularity": 12.3296
+    },
+    {
+     "id": 33250,
+     "name": "Adventure Time",
+     "original_name": "Adventure Time",
+     "first_air_date": "1967-04-21",
+     "origin_country": [],
+     "overview": "Adventure Time was a Canadian children's adventure television series which aired on CBC Television in 1967 and 1968. Aim",
+     "poster_path": null,
+     "popularity": 0.1743
+    },
+    {
+     "id": 9016,
+     "name": "Adventure Time",
+     "original_name": "Adventure Time",
+     "first_air_date": "1959-01-01",
+     "origin_country": [],
+     "overview": "Adventure Time was a local children's television show on WTAE-TV 4 in Pittsburgh, Pennsylvania, from 1959 to 1975. It wa",
+     "poster_path": null,
+     "popularity": 0.1309
+    },
+    {
+     "id": 326337,
+     "name": "Adventure Time: Bubblegum & Marceline",
+     "original_name": "Adventure Time: Bubblegum & Marceline",
+     "first_air_date": "",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Princess Bubblegum and Marceline the Vampire Queen journey across the farthest reaches of Ooo, encountering familiar fac",
+     "poster_path": "/bhj7c9HlBKYUcKITQ7MEPTAI0iK.jpg",
+     "popularity": 0.6887
+    },
+    {
+     "id": 308114,
+     "name": "Hurray! Adventure Time",
+     "original_name": "Aventura, strigați: URA!",
+     "first_air_date": "2022-02-22",
+     "origin_country": [
+      "RO"
+     ],
+     "overview": "Hurray! Adventure Time, it's a reality show in which Speak and Stefania go on an adventure, in different exotic areas su",
+     "poster_path": "/mxWiVjIvepC6wxCxUImteXzHVgg.jpg",
+     "popularity": 0.7703
+    },
+    {
+     "id": 256696,
+     "name": "Adventure Time: Heyo BMO",
+     "original_name": "Adventure Time: Heyo BMO",
+     "first_air_date": "",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "In the fantastical Land of Ooo, the little robot BMO is on a new adventure. Now settled in a new neighborhood with new f",
+     "poster_path": "/g8NJAJ2Y6wIryZtCw5mr3Wrw8xN.jpg",
+     "popularity": 0.2021
+    },
+    {
+     "id": 322320,
+     "name": "Adventure Time Extras Shorts",
+     "original_name": "Adventure Time Extras Shorts",
+     "first_air_date": "2015-01-01",
+     "origin_country": [
+      "SA"
+     ],
+     "overview": "",
+     "poster_path": null,
+     "popularity": 0.0517
+    }
+   ]
+  },
+  "Land of the Lustrous": {
+   "results": [
+    {
+     "id": 74091,
+     "name": "Land of the Lustrous",
+     "original_name": "宝石の国",
+     "first_air_date": "2017-10-07",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "In the mysterious future, crystalline organisms called Gems inhabit a world that has been destroyed by six meteors. Each",
+     "poster_path": "/4xCCKt34QfU0krs1XKsQI4152sE.jpg",
+     "popularity": 11.5329
+    }
+   ]
   }
  },
  "details": {
@@ -1802,6 +1941,88 @@
     "tvdb_id": 72180
    }
   },
+  "9016": {
+   "id": 9016,
+   "name": "Adventure Time",
+   "original_name": "Adventure Time",
+   "first_air_date": "1959-01-01",
+   "last_air_date": "1959-01-01",
+   "origin_country": [],
+   "overview": "Adventure Time was a local children's television show on WTAE-TV 4 in Pittsburgh, Pennsylvania, from 1959 to 1975. It was hosted by Paul Shannon, with guitarist",
+   "poster_path": null,
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 1
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
+   }
+  },
+  "15260": {
+   "id": 15260,
+   "name": "Adventure Time",
+   "original_name": "Adventure Time",
+   "first_air_date": "2010-04-05",
+   "last_air_date": "2018-09-03",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Young Finn and his shape-shifting dog buddy, Jake, go on a series of surreal adventures as they journey through the postapocalyptic Land of Ooo.",
+   "poster_path": "/qk3eQ8jW4opJ48gFWYUXWaMT4l.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 17
+    },
+    {
+     "season_number": 1,
+     "episode_count": 26
+    },
+    {
+     "season_number": 2,
+     "episode_count": 26
+    },
+    {
+     "season_number": 3,
+     "episode_count": 26
+    },
+    {
+     "season_number": 4,
+     "episode_count": 26
+    },
+    {
+     "season_number": 5,
+     "episode_count": 52
+    },
+    {
+     "season_number": 6,
+     "episode_count": 43
+    },
+    {
+     "season_number": 7,
+     "episode_count": 26
+    },
+    {
+     "season_number": 8,
+     "episode_count": 27
+    },
+    {
+     "season_number": 9,
+     "episode_count": 14
+    },
+    {
+     "season_number": 10,
+     "episode_count": 13
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt1305826",
+    "tvdb_id": 152831
+   }
+  },
   "31654": {
    "id": 31654,
    "name": "Digimon: Digital Monsters",
@@ -1853,6 +2074,26 @@
    "external_ids": {
     "imdb_id": "tt1704292",
     "tvdb_id": 204781
+   }
+  },
+  "33250": {
+   "id": 33250,
+   "name": "Adventure Time",
+   "original_name": "Adventure Time",
+   "first_air_date": "1967-04-21",
+   "last_air_date": "1967-04-21",
+   "origin_country": [],
+   "overview": "Adventure Time was a Canadian children's adventure television series which aired on CBC Television in 1967 and 1968. Aimed at children, each episode took viewer",
+   "poster_path": null,
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 1
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
    }
   },
   "34549": {
@@ -2327,6 +2568,28 @@
     "tvdb_id": null
    }
   },
+  "74091": {
+   "id": 74091,
+   "name": "Land of the Lustrous",
+   "original_name": "宝石の国",
+   "first_air_date": "2017-10-07",
+   "last_air_date": "2017-12-23",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "In the mysterious future, crystalline organisms called Gems inhabit a world that has been destroyed by six meteors. Each Gem is assigned a role in order to figh",
+   "poster_path": "/4xCCKt34QfU0krs1XKsQI4152sE.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 12
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt7790776",
+    "tvdb_id": 331787
+   }
+  },
   "75758": {
    "id": 75758,
    "name": "Lost in Space",
@@ -2543,6 +2806,28 @@
     "tvdb_id": 361456
    }
   },
+  "94810": {
+   "id": 94810,
+   "name": "Adventure Time: Distant Lands",
+   "original_name": "Adventure Time: Distant Lands",
+   "first_air_date": "2020-06-25",
+   "last_air_date": "2021-09-02",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Based on the animated series Adventure Time, these four specials explore the unseen corners of the world with both familiar and exciting brand-new characters.",
+   "poster_path": "/qoxFg9236pkpkBuUbqudPTIHlnW.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 4
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt11165358",
+    "tvdb_id": 458354
+   }
+  },
   "98034": {
    "id": 98034,
    "name": "Digimon Adventure:",
@@ -2653,6 +2938,32 @@
    "external_ids": {
     "imdb_id": "tt12074628",
     "tvdb_id": 379403
+   }
+  },
+  "131378": {
+   "id": 131378,
+   "name": "Adventure Time: Fionna and Cake",
+   "original_name": "Adventure Time: Fionna and Cake",
+   "first_air_date": "2023-08-31",
+   "last_air_date": "2025-12-25",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Fionna and Cake – with the help of the former Ice King, Simon Petrikov - embark on a multiverse-hopping adventure and journey of self-discovery. All the while a",
+   "poster_path": "/fi1b6U1kp73xheECzqwzMn8u3mX.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 10
+    },
+    {
+     "season_number": 2,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt15248880",
+    "tvdb_id": 408850
    }
   },
   "206957": {
@@ -2801,6 +3112,54 @@
     "tvdb_id": null
    }
   },
+  "256694": {
+   "id": 256694,
+   "name": "Adventure Time: Side Quests",
+   "original_name": "Adventure Time: Side Quests",
+   "first_air_date": "2026-06-29",
+   "last_air_date": "2026-10-02",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Young hero Finn and his magical dog best friend Jake embark on adventures across the fantastical land of Ooo — partying with cloud people and punching evil in t",
+   "poster_path": "/9CzcOB5J2ld2mIRMzHIwYGYx1Cn.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 20
+    },
+    {
+     "season_number": 2,
+     "episode_count": 20
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt32603995",
+    "tvdb_id": 475809
+   }
+  },
+  "256696": {
+   "id": 256696,
+   "name": "Adventure Time: Heyo BMO",
+   "original_name": "Adventure Time: Heyo BMO",
+   "first_air_date": "",
+   "last_air_date": null,
+   "origin_country": [
+    "US"
+   ],
+   "overview": "In the fantastical Land of Ooo, the little robot BMO is on a new adventure. Now settled in a new neighborhood with new friends, BMO approaches each challenge he",
+   "poster_path": "/g8NJAJ2Y6wIryZtCw5mr3Wrw8xN.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 1
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
+   }
+  },
   "287202": {
    "id": 287202,
    "name": "One Piece in Love",
@@ -2825,6 +3184,32 @@
    "external_ids": {
     "imdb_id": "tt36600601",
     "tvdb_id": 461883
+   }
+  },
+  "308114": {
+   "id": 308114,
+   "name": "Hurray! Adventure Time",
+   "original_name": "Aventura, strigați: URA!",
+   "first_air_date": "2022-02-22",
+   "last_air_date": "2023-12-13",
+   "origin_country": [
+    "RO"
+   ],
+   "overview": "Hurray! Adventure Time, it's a reality show in which Speak and Stefania go on an adventure, in different exotic areas such as Vietnam and Cambodia. From fun, lo",
+   "poster_path": "/mxWiVjIvepC6wxCxUImteXzHVgg.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 30
+    },
+    {
+     "season_number": 2,
+     "episode_count": 8
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt30254464",
+    "tvdb_id": null
    }
   },
   "312359": {
@@ -2917,6 +3302,28 @@
    "external_ids": {
     "imdb_id": "tt41538904",
     "tvdb_id": 476514
+   }
+  },
+  "326337": {
+   "id": 326337,
+   "name": "Adventure Time: Bubblegum & Marceline",
+   "original_name": "Adventure Time: Bubblegum & Marceline",
+   "first_air_date": "",
+   "last_air_date": null,
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Princess Bubblegum and Marceline the Vampire Queen journey across the farthest reaches of Ooo, encountering familiar faces and new dangers.",
+   "poster_path": "/bhj7c9HlBKYUcKITQ7MEPTAI0iK.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt43616818",
+    "tvdb_id": 479600
    }
   },
   "330927": {
