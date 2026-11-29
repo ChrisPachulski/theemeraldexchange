@@ -1172,6 +1172,77 @@ impl TmdbClient {
         }
     }
 
+    /// How a series' episodes divide into seasons, under each ordering TMDB
+    /// has for it: its own seasons first, then every original-air-date
+    /// episode group ("TVDB Order", "Wikipedia Seasons"). Each ordering is
+    /// `(season, episode count)` for its regular seasons in season order
+    /// (specials left out). Cached per scan.
+    pub(crate) async fn season_orders(&self, id: i64) -> TmdbFetch<Vec<Vec<(i64, i64)>>> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        let doc = match self.tv_details(id).await {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let number =
+            |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_i64);
+        let mut own: Vec<(i64, i64)> = doc
+            .get("seasons")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|s| Some((number(s, "season_number")?, number(s, "episode_count")?)))
+            .filter(|(season, _)| *season > 0)
+            .collect();
+        own.sort_unstable();
+        let mut orders = vec![own];
+        let groups = match self
+            .get_json_cached(&format!("/tv/{id}/episode_groups"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::Found(orders),
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let air_date_groups = groups
+            .get("results")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|g| number(g, "type") == Some(1))
+            .filter_map(|g| {
+                g.get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            });
+        for group in air_date_groups.collect::<Vec<_>>() {
+            let doc = match self
+                .get_json_cached(&format!("/tv/episode_group/{group}"), &[])
+                .await
+            {
+                TmdbFetch::Found(doc) => doc,
+                TmdbFetch::DefinitiveMiss => continue,
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            };
+            let mut order: Vec<(i64, i64)> = doc
+                .get("groups")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|g| {
+                    let episodes = g.get("episodes")?.as_array()?.len() as i64;
+                    Some((number(g, "order")?, episodes))
+                })
+                .filter(|(season, _)| *season > 0)
+                .collect();
+            order.sort_unstable();
+            orders.push(order);
+        }
+        TmdbFetch::Found(orders)
+    }
+
     /// The TMDB TV entry filed under a TVDB id: `(tmdb_id, name)` of the first
     /// `tv_results` entry of `/find/{tvdb}?external_source=tvdb_id`.
     async fn find_tv_by_tvdb(&self, tvdb: i64) -> TmdbFetch<Option<(i64, String)>> {

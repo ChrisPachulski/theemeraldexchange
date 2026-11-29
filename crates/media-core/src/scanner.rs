@@ -524,6 +524,7 @@ async fn scan_once_with_probe_bin(
                 + rematch.reslotted
                 + rematch.retitled
                 + rematch.rekeyed
+                + rematch.absolute_placed
                 + rematch.emptied
                 > 0 =>
         {
@@ -540,6 +541,7 @@ async fn scan_once_with_probe_bin(
                 reslotted = rematch.reslotted,
                 retitled = rematch.retitled,
                 rekeyed = rematch.rekeyed,
+                absolute_placed = rematch.absolute_placed,
                 emptied = rematch.emptied,
                 "show re-match pass complete"
             )
@@ -1057,6 +1059,9 @@ pub struct MatchReconcileReport {
     /// Shows whose lookup key (`norm_title`) was re-keyed to the one their
     /// files' names give now.
     pub rekeyed: usize,
+    /// Files named by a series-wide number placed in their season
+    /// ([`place_absolute_episodes`]).
+    pub absolute_placed: usize,
     /// Show rows left without episodes, deleted.
     pub emptied: usize,
 }
@@ -1193,12 +1198,15 @@ pub async fn reconcile_show_matches(
         }
     }
     // With every row on its series, files filed under the wrong one go home.
-    let strays = fold_stray_folder_episodes(db).await?;
+    let mut strays = fold_stray_folder_episodes(db).await?;
     report.strays_moved = strays.moved;
     report.strays_repointed = strays.repointed;
     report.orphans_attached = strays.attached;
     report.reslotted = strays.reslotted;
     if tmdb.api_key.is_some() {
+        let (placed, refetch) = place_absolute_episodes(db, tmdb).await?;
+        report.absolute_placed = placed;
+        strays.refetch.extend(refetch);
         report.episodes += refetch_episodes(db, tmdb, &strays.refetch).await?;
     }
     // Rows the folds and moves emptied (and any a match left without an
@@ -1799,6 +1807,196 @@ async fn fold_stray_folder_episodes(db: &Db) -> Result<StrayReport, AppError> {
         );
     }
     Ok(report)
+}
+
+/// Days before a file [`place_absolute_episodes`] could not place is
+/// checked again (TMDB may add a season or an episode group meanwhile).
+const ABSOLUTE_RECHECK_DAYS: i64 = 30;
+
+/// Where series-wide number `number` falls in `order` (`(season, episode
+/// count)` in season order): `(season, episode)`, or `None` past its end.
+fn place_in_order(order: &[(i64, i64)], number: i64) -> Option<(i64, i64)> {
+    let mut before = 0;
+    for &(season, count) in order {
+        if number <= before + count {
+            return Some((season, number - before));
+        }
+        before += count;
+    }
+    None
+}
+
+/// Place every file named by a series-wide number ("One Piece - 517") that
+/// the parser left unnumbered: no row holds it, or one holds it at episode
+/// 0. Only a file in a "Season N" folder of a matched show's folder, with no
+/// season marker in its name. The number is counted through each season
+/// ordering TMDB has for the series ([`TmdbClient::season_orders`]) that
+/// fits the show's numbered rows (no row's episode past its season's count:
+/// TMDB's own One Piece seasons do not fit Sonarr's, its "TVDB Order" group
+/// does). The file takes the slot only when every fitting ordering gives the
+/// same one, in the file's own folder season, and no row has it; anything
+/// else is left unplaced rather than guessed, and checked again after
+/// [`ABSOLUTE_RECHECK_DAYS`]. A slot placed by TMDB's own seasons is
+/// returned for its title; one placed by a group is not, as the episode
+/// lookup goes by TMDB's own seasons. Returns files placed and slots to
+/// re-fetch.
+async fn place_absolute_episodes(
+    db: &Db,
+    tmdb: &TmdbClient,
+) -> Result<(usize, Vec<(i64, i64, i64)>), AppError> {
+    use crate::show_match::{season_dir_number, show_folder};
+    let since = (Utc::now() - chrono::Duration::days(ABSOLUTE_RECHECK_DAYS)).to_rfc3339();
+    let rows: Vec<(i64, String, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT m.id, m.path, \
+         (SELECT e.id FROM episodes e WHERE e.file_id = m.id ORDER BY e.id LIMIT 1), \
+         (SELECT e.show_id FROM episodes e WHERE e.file_id = m.id ORDER BY e.id LIMIT 1) \
+         FROM media_files m \
+         WHERE NOT EXISTS (SELECT 1 FROM episodes e WHERE e.file_id = m.id AND e.episode > 0) \
+         AND NOT EXISTS (SELECT 1 FROM movies v WHERE v.file_id = m.id) \
+         AND NOT EXISTS (SELECT 1 FROM absolute_episode_checks c \
+                         WHERE c.file_id = m.id AND c.checked_at > ?) \
+         ORDER BY m.video_height DESC, m.id",
+    )
+    .bind(&since)
+    .fetch_all(&db.pool)
+    .await?;
+    // Per show: its TMDB id, the orderings that fit its rows, and whether
+    // TMDB's own seasons are one of them. `None`: nothing to place by.
+    type Fit = Option<(Vec<Vec<(i64, i64)>>, bool)>;
+    let mut fits: HashMap<i64, Fit> = HashMap::new();
+    let mut placed = 0usize;
+    let mut refetch = Vec::new();
+    for (file_id, path, held, held_show) in rows {
+        let file = Path::new(&path);
+        let Some(number) = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(filename::absolute_number)
+        else {
+            continue;
+        };
+        let Some(season) = file
+            .parent()
+            .and_then(|d| d.file_name()?.to_str())
+            .and_then(season_dir_number)
+            .filter(|s| *s > 0)
+        else {
+            continue;
+        };
+        let show = match held_show {
+            Some(show) => Some(show),
+            None => match show_folder(file).as_deref().and_then(Path::to_str) {
+                Some(folder) => {
+                    let shows: Vec<i64> = sqlx::query_scalar(
+                        "SELECT DISTINCT e.show_id FROM episodes e \
+                         JOIN media_files m ON m.id = e.file_id \
+                         JOIN shows s ON s.id = e.show_id \
+                         WHERE s.tmdb_id IS NOT NULL AND m.path >= ? AND m.path < ? LIMIT 2",
+                    )
+                    .bind(format!("{folder}/"))
+                    .bind(format!("{folder}0"))
+                    .fetch_all(&db.pool)
+                    .await?;
+                    match shows.as_slice() {
+                        [only] => Some(*only),
+                        _ => None,
+                    }
+                }
+                None => None,
+            },
+        };
+        let Some(show) = show else {
+            continue;
+        };
+        if let std::collections::hash_map::Entry::Vacant(vacant) = fits.entry(show) {
+            let tmdb_id: Option<i64> = sqlx::query_scalar("SELECT tmdb_id FROM shows WHERE id = ?")
+                .bind(show)
+                .fetch_optional(&db.pool)
+                .await?
+                .flatten();
+            let fit = match tmdb_id {
+                None => None,
+                Some(tmdb_id) => match tmdb.season_orders(tmdb_id).await {
+                    TmdbFetch::Transient => continue,
+                    TmdbFetch::DefinitiveMiss => None,
+                    TmdbFetch::Found(orders) => {
+                        let numbered: Vec<(i64, i64)> = sqlx::query_as(
+                            "SELECT season, MAX(episode) FROM episodes \
+                             WHERE show_id = ? AND season > 0 AND episode > 0 GROUP BY season",
+                        )
+                        .bind(show)
+                        .fetch_all(&db.pool)
+                        .await?;
+                        let fits_rows = |order: &Vec<(i64, i64)>| {
+                            numbered.iter().all(|(s, max)| {
+                                order.iter().any(|(os, count)| os == s && count >= max)
+                            })
+                        };
+                        let own = orders.first().is_some_and(fits_rows);
+                        Some((orders.into_iter().filter(fits_rows).collect(), own))
+                    }
+                },
+            };
+            vacant.insert(fit);
+        }
+        let mut slot = None;
+        let mut own = false;
+        if let Some(Some((orders, own_fits))) = fits.get(&show) {
+            let slots: Vec<Option<(i64, i64)>> =
+                orders.iter().map(|o| place_in_order(o, number)).collect();
+            if let Some((Some(first), rest)) = slots.split_first()
+                && rest.iter().all(|s| *s == Some(*first))
+                && first.0 == season
+            {
+                slot = Some(*first);
+                own = *own_fits;
+            }
+        }
+        let free = match slot {
+            Some((s, e)) => sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM episodes WHERE show_id = ? AND season = ? AND episode = ?",
+            )
+            .bind(show)
+            .bind(s)
+            .bind(e)
+            .fetch_optional(&db.pool)
+            .await?
+            .is_none(),
+            None => false,
+        };
+        let Some((s, e)) = slot.filter(|_| free) else {
+            sqlx::query(
+                "INSERT INTO absolute_episode_checks (file_id, checked_at) VALUES (?, ?) \
+                 ON CONFLICT(file_id) DO UPDATE SET checked_at = excluded.checked_at",
+            )
+            .bind(file_id)
+            .bind(now_rfc3339())
+            .execute(&db.pool)
+            .await?;
+            continue;
+        };
+        let moved = match held {
+            Some(ep_id) => move_episode(db, (ep_id, s, e, file_id), show).await?,
+            None => {
+                upsert_episode(db, show, s, e, file_id, None).await?;
+                Some((s, e))
+            }
+        };
+        if own && let Some((s, e)) = moved {
+            refetch.push((show, s, e));
+        }
+        tracing::info!(
+            target: "media_core::scanner",
+            show_id = show,
+            number,
+            season = s,
+            episode = e,
+            path = %path,
+            "absolute-numbered file placed in its season"
+        );
+        placed += 1;
+    }
+    Ok((placed, refetch))
 }
 
 /// Re-number every episode row the parser filed wrong before. A name it
@@ -9063,6 +9261,200 @@ mod show_match_tests {
         assert_eq!(second.rekeyed, 0, "a re-keyed row stays keyed");
     }
 
+    // One Piece (live 2026-11-28): "Season 15/One Piece - 517 [1080p].mkv"
+    // and 34 more were left unnumbered. Sonarr's seasons are TVDB's; TMDB's
+    // own seasons do not fit them (its season 2 is shorter than the
+    // library's), its "TVDB Order" group does, so the number is counted
+    // through that group. Reduced here: TVDB order 2, 4, 2 episodes.
+    // My Hero Academia: TMDB's own seasons fit, "- 01v2" is S01E01 and its
+    // title comes from TMDB. A number landing outside its folder's season,
+    // or under orderings that disagree, stays unplaced.
+    #[tokio::test]
+    async fn absolute_numbers_take_the_slot_every_fitting_season_order_gives() {
+        let root = tempdir().unwrap();
+        let op = root.path().join("One Piece");
+        let mha = root.path().join("My Hero Academia");
+        for dir in [&op, &mha] {
+            for season in ["Season 1", "Season 2", "Season 3"] {
+                std::fs::create_dir_all(dir.join(season)).unwrap();
+            }
+        }
+        let db = Db::connect_memory().await.unwrap();
+        let one_piece = seed_show(&db, "One Piece", 37854, None).await;
+        let hero = seed_show(&db, "My Hero Academia", 65930, None).await;
+        sqlx::query("UPDATE shows SET tmdb_match_rule = ?, content_rating = 'TV-14'")
+            .bind(SHOW_MATCH_RULE)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let file = |dir: &Path, season: &str, name: &str| {
+            let path = dir.join(season).join(name);
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        seed_episode_at(
+            &db,
+            one_piece,
+            1,
+            2,
+            &file(&op, "Season 1", "One Piece - S01E02.mkv"),
+            1080,
+        )
+        .await;
+        seed_episode_at(
+            &db,
+            one_piece,
+            2,
+            4,
+            &file(&op, "Season 2", "One Piece - S02E04.mkv"),
+            1080,
+        )
+        .await;
+        seed_episode_at(
+            &db,
+            hero,
+            2,
+            1,
+            &file(&mha, "Season 2", "My Hero Academia - S02E01.mkv"),
+            1080,
+        )
+        .await;
+        // 7 is TVDB S03E01; 8 is S03E02 and already has a row at episode 0
+        // (an index before this pass); 5 is S02E03, not in "Season 3".
+        let unbound = seed_unbound_file(
+            &db,
+            &file(&op, "Season 3", "One Piece - 007 [1080p].mkv"),
+            1080,
+        )
+        .await;
+        let held = file(&op, "Season 3", "One Piece - 008 [1080p].mkv");
+        seed_episode_at(&db, one_piece, 3, 0, &held, 1080).await;
+        let held_ep: i64 =
+            sqlx::query_scalar("SELECT id FROM episodes WHERE show_id = ? AND season = 3")
+                .bind(one_piece)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let misfiled = seed_unbound_file(
+            &db,
+            &file(&op, "Season 3", "One Piece - 005 [1080p].mkv"),
+            1080,
+        )
+        .await;
+        let origin = seed_unbound_file(
+            &db,
+            &file(
+                &mha,
+                "Season 1",
+                "[ZetaRebel] My Hero Academia - 01v2 - Origin (BD 1080p).mkv",
+            ),
+            1080,
+        )
+        .await;
+        let groups = |sizes: &[usize]| {
+            let groups: Vec<serde_json::Value> = sizes
+                .iter()
+                .enumerate()
+                .map(|(order, n)| serde_json::json!({"order": order, "episodes": vec![serde_json::json!({}); *n]}))
+                .collect();
+            serde_json::json!({ "groups": groups }).to_string()
+        };
+        let seasons = |sizes: &[i64]| {
+            let seasons: Vec<serde_json::Value> = sizes
+                .iter()
+                .enumerate()
+                .map(|(n, count)| serde_json::json!({"season_number": n, "episode_count": count}))
+                .collect();
+            serde_json::json!({ "name": "x", "seasons": seasons }).to_string()
+        };
+        // Specials first in each: TMDB's own seasons 5, 3 (season 2 too short
+        // for S02E04); "TVDB Order" 2, 4, 2; "Wikipedia" 1, 7 (season 1 too
+        // short for S01E02); a story-arc group (not an air-date order).
+        let (op_details, op_groups) = (
+            seasons(&[3, 5, 3]),
+            serde_json::json!({"results": [
+                {"id": "tvdb", "type": 1}, {"id": "wiki", "type": 1}, {"id": "arcs", "type": 5},
+            ]})
+            .to_string(),
+        );
+        let (tvdb, wiki, mha_details) = (
+            groups(&[9, 2, 4, 2]),
+            groups(&[9, 1, 7]),
+            seasons(&[2, 13, 25]),
+        );
+        let stub = StubServer::start(move |raw| {
+            let (path, _) = request(raw);
+            let body = match path.as_str() {
+                "/tv/37854" => op_details.clone(),
+                "/tv/37854/episode_groups" => op_groups.clone(),
+                "/tv/episode_group/tvdb" => tvdb.clone(),
+                "/tv/episode_group/wiki" => wiki.clone(),
+                "/tv/65930" => mha_details.clone(),
+                "/tv/65930/season/1/episode/1" => {
+                    serde_json::json!({"name": "Izuku Midoriya: Origin", "air_date": "2016-04-03"})
+                        .to_string()
+                }
+                _ => return (404, "{}".to_string()),
+            };
+            (200, body)
+        });
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        let report = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        assert_eq!(report.absolute_placed, 3);
+        let slot = |file: i64| {
+            let db = db.clone();
+            async move {
+                sqlx::query_as::<_, (i64, i64, i64, i64, Option<String>)>(
+                    "SELECT id, show_id, season, episode, title FROM episodes WHERE file_id = ?",
+                )
+                .bind(file)
+                .fetch_optional(&db.pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(
+            slot(unbound).await.map(|r| (r.1, r.2, r.3)),
+            Some((one_piece, 3, 1))
+        );
+        let held_id = seed_file_id(&db, &held).await;
+        let moved = slot(held_id).await.unwrap();
+        assert_eq!(
+            (moved.0, moved.2, moved.3),
+            (held_ep, 3, 2),
+            "the row moves, keeping its id"
+        );
+        assert_eq!(
+            slot(misfiled).await,
+            None,
+            "S02E03 is not in its Season 3 folder"
+        );
+        let hero_row = slot(origin).await.unwrap();
+        assert_eq!(
+            (hero_row.1, hero_row.2, hero_row.3, hero_row.4.as_deref()),
+            (hero, 1, 1, Some("Izuku Midoriya: Origin"))
+        );
+        assert!(
+            !stub.hits().iter().any(|h| h.contains("/tv/37854/season/")),
+            "a slot placed by a group is not looked up by TMDB's own seasons"
+        );
+        // The unplaced file is not checked again on the next scan.
+        tmdb.begin_scan();
+        let before = stub.total_hits();
+        let second = reconcile_show_matches(&db, &tmdb).await.unwrap();
+        assert_eq!(second.absolute_placed, 0);
+        assert_eq!(stub.hits()[before..].to_vec(), Vec::<String>::new());
+    }
+
+    async fn seed_file_id(db: &Db, path: &Path) -> i64 {
+        sqlx::query_scalar("SELECT id FROM media_files WHERE path = ?")
+            .bind(path.to_str().unwrap())
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    }
+
     // Steins;Gate (live 2026-11-28): "S01E01 - Turning Point.mkv" and its 23
     // siblings parsed as S0E0. The first took that slot (and gathered watch
     // progress); the rest stayed unbound. Parsed now, the S0E0 row moves to
@@ -10100,6 +10492,30 @@ mod show_match_tests {
                 "reason": reason,
             }));
         }
+        // Files named by a series-wide number and where they sit now.
+        let mut absolute: Vec<serde_json::Value> = Vec::new();
+        for (show, title, season, episode, path) in
+            sqlx::query_as::<_, (i64, String, i64, i64, String)>(
+                "SELECT s.id, s.title, e.season, e.episode, m.path FROM episodes e \
+             JOIN shows s ON s.id = e.show_id JOIN media_files m ON m.id = e.file_id \
+             WHERE e.episode > 0 ORDER BY m.path",
+            )
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+        {
+            let name = Path::new(&path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            if let Some(number) = filename::absolute_number(name) {
+                absolute.push(serde_json::json!({
+                    "show_id": show, "title": title, "number": number,
+                    "slot": [season, episode],
+                    "path": path.strip_prefix(&tree).unwrap_or(&path),
+                }));
+            }
+        }
         let misses: Vec<String> = misses.lock().unwrap().iter().cloned().collect();
         std::fs::write(dir.join("misses.txt"), misses.join("\n")).unwrap();
         std::fs::write(
@@ -10113,6 +10529,8 @@ mod show_match_tests {
                 "strays_repointed": report.strays_repointed,
                 "orphans_attached": report.orphans_attached,
                 "reslotted": report.reslotted, "retitled_count": report.retitled,
+                "rekeyed": report.rekeyed, "absolute_placed": report.absolute_placed,
+                "absolute": absolute,
                 "retitled": retitled, "unbound": unbound,
                 "changes": changes, "merged_into": merged_into, "after": after,
                 "requests": first_scan_requests,

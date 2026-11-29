@@ -604,6 +604,16 @@ fn split_pack_name(cleaned: &str) -> Option<(String, i64)> {
     (!show.is_empty()).then(|| (show.to_string(), season))
 }
 
+/// The series-wide episode number a file is named by ("One Piece - 517
+/// [1080p]", "[ZetaRebel] My Hero Academia - 01v2 - Title"): `Some` only
+/// for a name with no season marker that reads as an absolute number.
+pub fn absolute_number(name: &str) -> Option<i64> {
+    match other_numbering(strip_extension(name))? {
+        (Numbering::Absolute(number), _) => Some(number),
+        _ => None,
+    }
+}
+
 /// `true` when a name carries a `WxH` resolution ("640x480", "1920x1080"),
 /// the token the `NxNN` marker used to read as a season and episode.
 pub fn has_resolution_token(name: &str) -> bool {
@@ -1201,6 +1211,23 @@ mod tests {
     // season's: "One Piece/Season 15/One Piece - 517" is S15E01 or so on
     // TVDB, and media-core has no absolute-to-season map. Left unnumbered
     // rather than filed as S15E517 or S01E517.
+    #[test]
+    fn an_absolute_number_is_read_only_from_a_name_without_a_season_marker() {
+        for (name, want) in [
+            ("One Piece - 517 [1080p] [x265] [pseudo].mkv", Some(517)),
+            (
+                "[ZetaRebel] My Hero Academia - 01v2 - Origin (BD x264 1080p TrueHD).mkv",
+                Some(1),
+            ),
+            ("Dragonball.Z.-.038.-.1080p.BluRay.x264.DHD.mkv", Some(38)),
+            ("One Piece - S14E01 - The Power that Burns Fire.mkv", None),
+            ("Fullmetal.Alchemist.E02.1080p.BluRay.x264.mkv", None),
+            ("Show - 2019 - Special.mkv", None),
+        ] {
+            assert_eq!(absolute_number(name), want, "{name}");
+        }
+    }
+
     #[test]
     fn absolute_numbers_in_long_running_shows_stay_unnumbered() {
         let one_piece: Vec<i64> = (1..=23).collect();

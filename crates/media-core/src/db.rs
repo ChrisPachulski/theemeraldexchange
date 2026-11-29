@@ -112,6 +112,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0021_episodes_file_index",
         include_str!("../migrations/0021_episodes_file_index.sql"),
     ),
+    (
+        22,
+        "0022_absolute_episode_checks",
+        include_str!("../migrations/0022_absolute_episode_checks.sql"),
+    ),
 ];
 
 #[derive(Clone)]
