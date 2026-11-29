@@ -84,6 +84,12 @@ struct ScanCache {
     json: HashMap<String, TmdbFetch<serde_json::Value>>,
     evidence: HashMap<PathBuf, ShowEvidence>,
     shows: HashMap<String, Option<TmdbMatch>>,
+    /// Season listings by `(series, season)`, kept parsed: a
+    /// `/tv/{id}/season/{n}` document is mostly its episodes' crew and guest
+    /// stars (84 % of 105 MB over the live library), and a whole library's
+    /// documents held as JSON values grew media-core past its 768 MiB memory
+    /// limit (OOM-killed 2026-11-29). Not in `json`.
+    seasons: HashMap<(i64, i64), TmdbFetch<Vec<crate::episode_group::GroupEpisode>>>,
 }
 
 /// At most this many title-tied search results are weighed for one show
@@ -1376,7 +1382,8 @@ impl TmdbClient {
     }
 
     /// TMDB's own episodes of season `season` of series `id`
-    /// ([`crate::episode_group::season_listing`]). Cached per scan.
+    /// ([`crate::episode_group::season_listing`]). Cached per scan as the
+    /// parsed listing, never the document; a transient failure is not kept.
     pub(crate) async fn season_episodes(
         &self,
         id: i64,
@@ -1385,14 +1392,41 @@ impl TmdbClient {
         if self.api_key.is_none() {
             return TmdbFetch::Transient;
         }
-        match self
-            .get_json_cached(&format!("/tv/{id}/season/{season}"), &[])
+        let hit = self
+            .scan_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.seasons.get(&(id, season)).cloned());
+        if let Some(hit) = hit {
+            return hit;
+        }
+        let got = match self
+            .get_json(&format!("/tv/{id}/season/{season}"), &[])
             .await
         {
             TmdbFetch::Found(doc) => TmdbFetch::Found(crate::episode_group::season_listing(&doc)),
             TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
-            TmdbFetch::Transient => TmdbFetch::Transient,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.seasons.insert((id, season), got.clone());
         }
+        got
+    }
+
+    /// Forget the season listings this scan has read for series `id`. The
+    /// episode-order pass calls it when it is done with a show, so a pass
+    /// over the whole library holds one show's listings at a time.
+    pub(crate) fn forget_seasons(&self, id: i64) {
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.seasons.retain(|(series, _), _| *series != id);
+        }
+    }
+
+    /// How many season listings the scan cache holds.
+    #[cfg(test)]
+    pub(crate) fn cached_seasons(&self) -> usize {
+        self.scan_cache.lock().map(|c| c.seasons.len()).unwrap_or(0)
     }
 
     /// The regular-season episodes of episode group `group`
@@ -1646,6 +1680,41 @@ impl TmdbClient {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // OOM 2026-11-29: a season document is kept as its parsed listing (the
+    // crew and guest stars dropped), once per scan, until its show is done.
+    #[tokio::test]
+    async fn a_season_listing_is_kept_parsed_until_its_show_is_done() {
+        let stub = stub::StubServer::start(|path| {
+            if path.starts_with("/3/tv/7/season/1") {
+                let doc = json!({"episodes": [{
+                    "season_number": 1, "episode_number": 1, "name": "Pilot",
+                    "air_date": "2001-01-01", "crew": [{"name": "A"}],
+                    "guest_stars": [{"name": "B"}],
+                }]});
+                (200, doc.to_string())
+            } else {
+                (500, "{}".to_string())
+            }
+        });
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        c.begin_scan();
+        let first = c.season_episodes(7, 1).await;
+        let TmdbFetch::Found(episodes) = &first else {
+            panic!("{first:?}");
+        };
+        assert_eq!(episodes[0].title.as_deref(), Some("Pilot"));
+        assert_eq!(c.season_episodes(7, 1).await, first);
+        assert_eq!(stub.hit_count_containing("/season/"), 1);
+        assert_eq!(c.season_episodes(7, 2).await, TmdbFetch::Transient);
+        assert_eq!(c.cached_seasons(), 1, "a transient failure is not kept");
+        c.forget_seasons(8);
+        assert_eq!(c.cached_seasons(), 1);
+        c.forget_seasons(7);
+        assert_eq!(c.cached_seasons(), 0);
+        assert_eq!(c.season_episodes(7, 1).await, first);
+        assert_eq!(stub.hit_count_containing("/season/1"), 2);
+    }
 
     #[tokio::test]
     async fn no_api_key_yields_none() {

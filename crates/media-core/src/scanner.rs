@@ -3450,11 +3450,18 @@ pub async fn reconcile_episode_groups(
     )
     .fetch_all(&db.pool)
     .await?;
+    // The show whose season listings to forget before the next: one show's
+    // at a time, not the library's (OOM-killed at 768 MiB, 2026-11-29).
+    let mut done_with: Option<i64> = None;
     for (show_id, tmdb_id, stored_key, stored_group, max_season, count, files) in rows {
+        if let Some(id) = done_with.take() {
+            tmdb.forget_seasons(id);
+        }
         let key = format!("{tmdb_id}:{max_season}:{count}:{files}:r{EPISODE_ORDER_RULE}");
         if stored_key.as_deref() == Some(key.as_str()) {
             continue;
         }
+        done_with = Some(tmdb_id);
         report.checked += 1;
         let numbered: Vec<(i64, i64)> = sqlx::query_as(
             "SELECT season, MAX(episode) FROM episodes \
@@ -3625,6 +3632,9 @@ pub async fn reconcile_episode_groups(
         .bind(show_id)
         .execute(&db.pool)
         .await?;
+    }
+    if let Some(id) = done_with {
+        tmdb.forget_seasons(id);
     }
     Ok(report)
 }
@@ -11818,6 +11828,11 @@ mod show_match_tests {
             (report.checked, report.refreshed, report.transient),
             (1, 4, 0),
             "rows 1, 2 and 5 re-titled, row 3 takes its slot's air date"
+        );
+        assert_eq!(
+            tmdb.cached_seasons(),
+            0,
+            "the pass forgets a show's listings"
         );
         let some = |s: &str| Some(s.to_string());
         assert_eq!(
