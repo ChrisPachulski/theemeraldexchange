@@ -304,8 +304,37 @@ fn a_matched_row_shows_its_episodes_still_at_its_slot() {
         .into_iter()
         .map(|(k, v)| (k.to_string(), json!(v)))
         .collect();
-    let out = super::remap_stills(stills, &[(3, 4), (4, 3), (1, 2)]);
+    let out = super::remap_stills(stills, &[(3, Some(4)), (4, Some(3)), (1, Some(2))]);
     assert_eq!(json!(out), json!({ "3": "/d", "4": "/c" }));
+}
+
+// Dora the Explorer S1 (live 2026-11-29): 1x4 "Beaches" is TMDB 8 and 1x17
+// "Bugga, Bugga" TMDB 16; 1x8 and 1x16 match no TMDB episode and showed
+// those same stills. They show none; a slot whose own row holds its own
+// episode keeps it.
+#[test]
+fn an_unmatched_row_does_not_show_a_still_another_row_shows() {
+    let stills: IndexMap<String, serde_json::Value> = [
+        ("4", "/4"),
+        ("5", "/5"),
+        ("8", "/8"),
+        ("16", "/16"),
+        ("17", "/17"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), json!(v)))
+    .collect();
+    let rows = [
+        (4, Some(8)),
+        (8, None),
+        (16, None),
+        (17, Some(16)),
+        (5, Some(5)),
+    ];
+    let out = super::remap_stills(stills.clone(), &rows);
+    assert_eq!(json!(out), json!({ "4": "/8", "5": "/5", "17": "/16" }));
+    let out = super::remap_stills(stills, &[(4, Some(8)), (8, Some(8))]);
+    assert_eq!(out["8"], json!("/8"), "both rows hold episode 8");
 }
 
 /// The Simpsons on TMDB's own seasons (replay 2026-11-29): a library row
@@ -349,7 +378,7 @@ async fn stills_follow_the_episode_a_library_row_is_titled_by() {
          episode INTEGER, tmdb_episode INTEGER)",
         "INSERT INTO shows VALUES (1, 71663, 456), (2, 71663, 999)",
         "INSERT INTO episodes VALUES (10, 1, 3, 1, 2), (11, 1, 3, 3, 4), (12, 1, 3, 4, 3), \
-         (13, 1, 3, 5, NULL), (14, 2, 3, 5, 1)",
+         (13, 1, 3, 5, NULL), (14, 2, 3, 5, 1), (15, 1, 3, 6, 5)",
     ] {
         sqlx::query(sql).execute(&mut c).await.unwrap();
     }
@@ -379,9 +408,10 @@ async fn stills_follow_the_episode_a_library_row_is_titled_by() {
         json!({
             "3": "https://image.tmdb.org/t/p/w780/3x4.jpg",
             "4": "https://image.tmdb.org/t/p/w780/3x3.jpg",
-            "5": "https://image.tmdb.org/t/p/w780/3x5.jpg",
+            "6": "https://image.tmdb.org/t/p/w780/3x5.jpg",
         }),
-        "3 and 4 trade; slot 1's episode has no still; another TMDB entry's row is not read"
+        "3 and 4 trade; slot 1's episode has no still; slot 6 shows 3x5, so slot 5, matching \
+         nothing, shows none; another TMDB entry's row is not read"
     );
 }
 

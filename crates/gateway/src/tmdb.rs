@@ -297,7 +297,7 @@ async fn season_stills(
     // (media-core's season_titles) shows that episode's still.
     let matched = match (id.as_i64(), i64::try_from(tvdb_id)) {
         (Some(id), Ok(tvdb)) => {
-            matched_episodes(&st.config.media_db_path, (tvdb, id), i64::from(season))
+            season_pins(&st.config.media_db_path, (tvdb, id), i64::from(season))
                 .await
                 .unwrap_or_else(|e| {
                     tracing::debug!(error = %e, "stills: media.db unread, slots stand");
@@ -309,15 +309,15 @@ async fn season_stills(
     Ok((json!(remap_stills(stills, &matched)), order_known))
 }
 
-/// `(slot, TMDB episode)` for the library rows of TVDB series `tvdb` on
-/// TMDB entry `tmdb` whose title came from another episode of `season`
-/// than the slot's own (`episodes.tmdb_episode`), from media.db opened
-/// read-only per call (media-core owns the file).
-async fn matched_episodes(
+/// `(slot, TMDB episode)` for every library row of `season` of TVDB series
+/// `tvdb` on TMDB entry `tmdb`: the episode its file name matched
+/// (`episodes.tmdb_episode`, maybe the slot's own), `None` when it matched
+/// none. From media.db opened read-only per call (media-core owns it).
+async fn season_pins(
     path: &str,
     (tvdb, tmdb): (i64, i64),
     season: i64,
-) -> Result<Vec<(i64, i64)>, String> {
+) -> Result<Vec<(i64, Option<i64>)>, String> {
     use sqlx::ConnectOptions;
     let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(path)
@@ -325,10 +325,9 @@ async fn matched_episodes(
         .connect()
         .await
         .map_err(|e| format!("open media.db: {e}"))?;
-    let rows = sqlx::query_as::<_, (i64, i64)>(
+    let rows = sqlx::query_as::<_, (i64, Option<i64>)>(
         "SELECT e.episode, e.tmdb_episode FROM episodes e JOIN shows s ON s.id = e.show_id \
-         WHERE s.tvdb_id = ? AND s.tmdb_id = ? AND e.season = ? \
-         AND e.tmdb_episode IS NOT NULL AND e.tmdb_episode != e.episode",
+         WHERE s.tvdb_id = ? AND s.tmdb_id = ? AND e.season = ?",
     )
     .bind(tvdb)
     .bind(tmdb)
@@ -341,15 +340,30 @@ async fn matched_episodes(
 }
 
 /// `stills` (TMDB episode number -> URL) with each `(slot, TMDB episode)`
-/// of `matched` showing that episode's still at the slot, or none when that
-/// episode has none. Read from the unmapped answer, so two rows that trade
-/// places both get the other's.
+/// of `rows` ([`season_pins`]) showing that episode's still at the slot,
+/// or none when that episode has none. Read from the unmapped answer, so two
+/// rows that trade places both get the other's. A row with no episode of its
+/// own whose slot's episode another row shows (Dora 1x8 "Three L'il
+/// Piggies", whose slot is "Beaches", shown by 1x4) shows none: a wrong
+/// picture is worse than none.
 fn remap_stills(
     stills: IndexMap<String, Value>,
-    matched: &[(i64, i64)],
+    rows: &[(i64, Option<i64>)],
 ) -> IndexMap<String, Value> {
     let mut out = stills.clone();
-    for (slot, episode) in matched {
+    let shown_elsewhere = |slot: i64| {
+        rows.iter()
+            .any(|(at, pin)| *at != slot && *pin == Some(slot))
+    };
+    for (slot, pin) in rows {
+        let episode = match pin {
+            Some(episode) if episode != slot => episode,
+            None if shown_elsewhere(*slot) => {
+                out.shift_remove(&slot.to_string());
+                continue;
+            }
+            _ => continue,
+        };
         match stills.get(&episode.to_string()) {
             Some(url) => {
                 out.insert(slot.to_string(), url.clone());
