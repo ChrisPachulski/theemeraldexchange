@@ -86,6 +86,48 @@ pub fn build_router(state: AppState) -> axum::Router {
     routes::router(state)
 }
 
+/// Upsert one `scan_state` (key, value, ts) row. Best-effort: logs on failure
+/// so a scan task never panics on a transient DB error.
+pub(crate) async fn set_scan_state(db: &db::Db, key: &str, value: &str) {
+    let ts = chrono::Utc::now().to_rfc3339();
+    if let Err(e) = sqlx::query(
+        "INSERT INTO scan_state (key, value, ts) VALUES (?, ?, ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(&ts)
+    .execute(&db.pool)
+    .await
+    {
+        tracing::warn!("failed to persist scan_state {key}: {e}");
+    }
+}
+
+pub(crate) async fn get_scan_state(db: &db::Db, key: &str) -> Option<String> {
+    sqlx::query_scalar::<_, String>("SELECT value FROM scan_state WHERE key = ?")
+        .bind(key)
+        .fetch_optional(&db.pool)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Boot: a fresh process runs no scan yet, so a `scan_state` "running" is
+/// one a killed process left behind; mark it idle. On the live library a
+/// manual scan of 2026-05-28 was cut short by a restart, and `GET
+/// /scan/status` read "running" until 2026-11-29: only a manual scan
+/// wrote the row, and none ran again. Call it before the scheduler starts.
+pub async fn reset_scan_state(db: &db::Db) {
+    if get_scan_state(db, "state").await.as_deref() == Some("running") {
+        set_scan_state(db, "state", "idle").await;
+        tracing::info!(
+            job_id = get_scan_state(db, "job_id").await.as_deref().unwrap_or(""),
+            "scan_state: cleared the 'running' an earlier process left"
+        );
+    }
+}
+
 /// Run one scan pass, honoring the `scanning` guard so a scheduled scan and a
 /// manual `POST /api/media/scan` never overlap. Returns `true` when this call
 /// actually ran a scan, `false` when it bailed because another scan held the
@@ -107,9 +149,56 @@ pub async fn run_guarded_scan(state: &AppState, trigger: &str) -> bool {
     }
 
     tracing::info!(trigger, "starting scheduled library scan");
-    // The scan runs on its own spawned task (scan_once_isolated) so a panic in
-    // the pass cannot unwind past the guard release below — a wedged `scanning`
-    // flag would block every future scheduled AND manual scan.
+    let job_id = chrono::Utc::now().timestamp_millis().to_string();
+    run_claimed_scan(state, trigger, &job_id).await;
+    true
+}
+
+/// One full scan (video, music, then [`run_extra_passes`]) for a caller that
+/// holds the `scanning` slot, scheduled or manual, recorded in `scan_state`:
+/// "running" with its job id and start time first, then the report, then
+/// "idle" with the finish time, and the slot released. The passes run on
+/// their own task, so a panic anywhere in them still reaches the reset. A
+/// process killed mid-scan leaves "running", which [`reset_scan_state`]
+/// clears at the next boot.
+pub(crate) async fn run_claimed_scan(state: &AppState, trigger: &str, job_id: &str) {
+    set_scan_state(&state.db, "state", "running").await;
+    set_scan_state(&state.db, "job_id", job_id).await;
+    set_scan_state(&state.db, "started_at", &chrono::Utc::now().to_rfc3339()).await;
+    set_scan_state(&state.db, "finished_at", "").await;
+
+    let passes = {
+        let state = state.clone();
+        let trigger = trigger.to_string();
+        tokio::spawn(async move { scan_passes(&state, &trigger).await })
+    };
+    finish_claimed_scan(state, trigger, passes).await;
+}
+
+/// The tail of [`run_claimed_scan`]: await the passes' task (a panic or
+/// cancellation is recorded as the report), then mark `scan_state` idle
+/// and release the `scanning` slot whatever happened.
+async fn finish_claimed_scan(state: &AppState, trigger: &str, passes: tokio::task::JoinHandle<()>) {
+    use std::sync::atomic::Ordering;
+
+    if let Err(e) = passes.await {
+        tracing::warn!(trigger, "scan task ended abnormally: {e}");
+        set_scan_state(
+            &state.db,
+            "last_report",
+            &serde_json::json!({ "error": e.to_string() }).to_string(),
+        )
+        .await;
+    }
+    set_scan_state(&state.db, "finished_at", &chrono::Utc::now().to_rfc3339()).await;
+    set_scan_state(&state.db, "state", "idle").await;
+    state.scanning.store(false, Ordering::SeqCst);
+}
+
+/// The passes of [`run_claimed_scan`]; each logs its own outcome.
+async fn scan_passes(state: &AppState, trigger: &str) {
+    // The video pass runs on its own spawned task (scan_once_isolated) too,
+    // so its panic surfaces as an Err here.
     match scanner::scan_once_isolated(
         state.db.clone(),
         state.config.library_roots.clone(),
@@ -118,26 +207,47 @@ pub async fn run_guarded_scan(state: &AppState, trigger: &str) -> bool {
     .await
     {
         Ok(report) => {
-            tracing::info!(
-                trigger,
-                files_seen = report.files_seen,
-                files_added = report.files_added,
-                files_updated = report.files_updated,
-                errors = report.errors,
-                tmdb_requests = report.tmdb_requests,
-                tmdb_searches = report.tmdb_searches,
-                "scheduled scan complete"
-            );
+            if trigger == "manual" {
+                tracing::info!(
+                    trigger,
+                    files_seen = report.files_seen,
+                    files_added = report.files_added,
+                    files_updated = report.files_updated,
+                    errors = report.errors,
+                    tmdb_requests = report.tmdb_requests,
+                    tmdb_searches = report.tmdb_searches,
+                    "manual scan complete"
+                );
+            } else {
+                tracing::info!(
+                    trigger,
+                    files_seen = report.files_seen,
+                    files_added = report.files_added,
+                    files_updated = report.files_updated,
+                    errors = report.errors,
+                    tmdb_requests = report.tmdb_requests,
+                    tmdb_searches = report.tmdb_searches,
+                    "scheduled scan complete"
+                );
+            }
+            let json = serde_json::to_string(&report).unwrap_or_else(|_| "{}".into());
+            set_scan_state(&state.db, "last_report", &json).await;
         }
         Err(e) => {
             // Never abort the scheduler on a scan error — log and move on.
-            tracing::warn!(trigger, "scheduled scan failed: {e}");
+            tracing::warn!(trigger, "library scan failed: {e}");
+            set_scan_state(
+                &state.db,
+                "last_report",
+                &serde_json::json!({ "error": e.to_string() }).to_string(),
+            )
+            .await;
         }
     }
 
-    // Music library scan (independent of the video roots + prune above; reuses
-    // the same `scanning` guard so it never overlaps a manual scan). A no-op
-    // when MUSIC_LIBRARY_PATHS is unset. Best-effort — never aborts the loop.
+    // Music library scan (independent of the video roots + prune above). A
+    // no-op when MUSIC_LIBRARY_PATHS is unset. Its summary lands in
+    // `last_music_report`; the video report above drives /scan/status.
     match scanner::scan_music_isolated(
         state.db.clone(),
         state.config.music_roots.clone(),
@@ -146,21 +256,30 @@ pub async fn run_guarded_scan(state: &AppState, trigger: &str) -> bool {
     )
     .await
     {
-        Ok(report) => tracing::info!(
-            trigger,
-            files_seen = report.files_seen,
-            files_added = report.files_added,
-            tracks = report.tracks,
-            errors = report.errors,
-            "music scan complete"
-        ),
-        Err(e) => tracing::warn!(trigger, "music scan failed: {e}"),
+        Ok(report) => {
+            tracing::info!(
+                trigger,
+                files_seen = report.files_seen,
+                files_added = report.files_added,
+                tracks = report.tracks,
+                errors = report.errors,
+                "music scan complete"
+            );
+            let json = serde_json::to_string(&report).unwrap_or_else(|_| "{}".into());
+            set_scan_state(&state.db, "last_music_report", &json).await;
+        }
+        Err(e) => {
+            tracing::warn!(trigger, "music scan failed: {e}");
+            set_scan_state(
+                &state.db,
+                "last_music_report",
+                &serde_json::json!({ "error": e.to_string() }).to_string(),
+            )
+            .await;
+        }
     }
 
     run_extra_passes(state, trigger).await;
-
-    state.scanning.store(false, Ordering::SeqCst);
-    true
 }
 
 /// The photo, audiobook and YouTube passes, then the library poster prefetch
@@ -354,6 +473,64 @@ mod tests {
         // The guard is released after the scan so a subsequent scan can run.
         assert!(!state.scanning.load(Ordering::SeqCst));
         assert!(run_guarded_scan(&state, "test").await);
+    }
+
+    // Live 2026-11-29: scan_state read "running" since a manual scan of
+    // 2026-05-28 that a restart cut short; scheduled scans never wrote it.
+    #[tokio::test]
+    async fn a_scheduled_scan_records_running_then_idle_in_scan_state() {
+        let state = test_state(true, 0).await;
+        assert!(run_guarded_scan(&state, "test").await);
+        assert_eq!(
+            get_scan_state(&state.db, "state").await.as_deref(),
+            Some("idle")
+        );
+        let finished = get_scan_state(&state.db, "finished_at")
+            .await
+            .unwrap_or_default();
+        assert!(!finished.is_empty(), "the finish time is recorded");
+        let report = get_scan_state(&state.db, "last_report")
+            .await
+            .unwrap_or_default();
+        assert!(report.contains("tmdb_requests"), "{report}");
+        assert!(!state.scanning.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn boot_clears_a_running_scan_state_left_by_a_killed_process() {
+        let state = test_state(false, 0).await;
+        set_scan_state(&state.db, "state", "running").await;
+        set_scan_state(&state.db, "job_id", "1780008625359").await;
+        reset_scan_state(&state.db).await;
+        assert_eq!(
+            get_scan_state(&state.db, "state").await.as_deref(),
+            Some("idle")
+        );
+        // An idle (or never written) state is left alone.
+        reset_scan_state(&state.db).await;
+        assert_eq!(
+            get_scan_state(&state.db, "state").await.as_deref(),
+            Some("idle")
+        );
+    }
+
+    // A pass that panics must not leave "running" (or the slot) behind.
+    #[tokio::test]
+    async fn a_panicking_scan_task_still_ends_idle() {
+        let state = test_state(false, 0).await;
+        state.scanning.store(true, Ordering::SeqCst);
+        set_scan_state(&state.db, "state", "running").await;
+        let bad = tokio::spawn(async { panic!("a pass blew up") });
+        finish_claimed_scan(&state, "test", bad).await;
+        assert_eq!(
+            get_scan_state(&state.db, "state").await.as_deref(),
+            Some("idle")
+        );
+        let report = get_scan_state(&state.db, "last_report")
+            .await
+            .unwrap_or_default();
+        assert!(report.contains("error"), "{report}");
+        assert!(!state.scanning.load(Ordering::SeqCst));
     }
 
     #[tokio::test]

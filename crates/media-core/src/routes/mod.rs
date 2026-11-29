@@ -24,7 +24,6 @@ use crate::capability::{self, ClientCaps};
 use crate::config::PrincipalMode;
 use crate::error::{AppError, AppResult};
 use crate::models::{EpisodeRow, MediaFileRow, MovieRow, ShowRow, WatchStateRow};
-use crate::scanner;
 use crate::{AppState, SCHEMA_VERSION};
 
 mod audiobooks;

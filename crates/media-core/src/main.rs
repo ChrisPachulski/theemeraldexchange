@@ -50,6 +50,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let host = state.config.host.clone();
 
+    // No scan runs yet: a scan_state "running" is a killed process's.
+    media_core::reset_scan_state(&state.db).await;
+
     // Boot + periodic library scanner. Reuses the shared `scanning` guard so a
     // scheduled scan never overlaps a manual `POST /api/media/scan`. Without
     // this a freshly deployed instance stays empty until externally poked.
