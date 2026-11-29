@@ -57,6 +57,43 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
  && cp /build/target/release/transcoder /usr/local/bin/transcoder-bin
 
 # ---------------------------------------------------------------------------
+# whisper.cpp for spoken-language identification (src/langid.rs, media-core's
+# language gate). whisper-cli is built from a pinned tag whose commit is checked,
+# CPU only, with static ggml libs and no OpenMP, so the runtime needs nothing
+# beyond libstdc++. GGML_NATIVE is off so the binary never depends on the build
+# host's CPU; amd64 enables AVX2/FMA/F16C/BMI2 by hand (the NAS's Pentium Gold
+# 8505 has them). The multilingual base model (detection needs a multilingual
+# model, not .en) comes from a pinned Hugging Face revision and is checked
+# against its SHA-256. CARGO_BUILD_JOBS caps this compile too (default 2).
+FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS whisper
+
+ARG TARGETARCH
+ARG CARGO_BUILD_JOBS
+ARG WHISPER_CPP_TAG=v1.9.6
+ARG WHISPER_CPP_COMMIT=00c1630c14fc8fc187aa4c5ae3975d81ac2e6517
+ARG WHISPER_MODEL_REV=5359861c739e955e79d9a303bcbc70fb988958b1
+ARG WHISPER_MODEL_SHA256=60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl git cmake make g++ \
+ && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch "$WHISPER_CPP_TAG" https://github.com/ggml-org/whisper.cpp /src \
+ && test "$(git -C /src rev-parse HEAD)" = "$WHISPER_CPP_COMMIT" \
+ && cpu="" \
+ && if [ "$TARGETARCH" = "amd64" ]; then \
+      cpu="-DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON"; \
+    fi \
+ && cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+      -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DWHISPER_BUILD_TESTS=OFF \
+      -DWHISPER_BUILD_SERVER=OFF $cpu \
+ && cmake --build /build --target whisper-cli -j "${CARGO_BUILD_JOBS:-2}" \
+ && install -m 0755 /build/bin/whisper-cli /usr/local/bin/whisper-cli \
+ && mkdir -p /opt/whisper \
+ && curl -fsSL -o /opt/whisper/ggml-base.bin \
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/$WHISPER_MODEL_REV/ggml-base.bin" \
+ && echo "$WHISPER_MODEL_SHA256  /opt/whisper/ggml-base.bin" | sha256sum -c -
+
+# ---------------------------------------------------------------------------
 FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS runtime
 
 WORKDIR /srv
@@ -97,6 +134,11 @@ RUN apt-get update \
 # From the persisted copy made in the builder (the `target/` cache mount that
 # produced it is ephemeral and not present in the builder layer).
 COPY --from=builder /usr/local/bin/transcoder-bin /usr/local/bin/transcoder
+# Language identification (see the whisper stage): binary and model, read-only.
+COPY --from=whisper /usr/local/bin/whisper-cli /usr/local/bin/whisper-cli
+COPY --from=whisper /opt/whisper /opt/whisper
+ENV TRANSCODER_WHISPER_BIN=/usr/local/bin/whisper-cli
+ENV TRANSCODER_WHISPER_MODEL=/opt/whisper/ggml-base.bin
 
 # Bind 0.0.0.0 inside the container so media-core/backend can reach it over
 # the docker network; compose publishes the port to the host loopback only.

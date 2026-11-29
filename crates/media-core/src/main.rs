@@ -3,7 +3,8 @@ use std::sync::atomic::AtomicBool;
 
 use media_core::{
     AppState, artwork::Store as ArtworkStore, build_router, config::Config, db::Db,
-    spawn_codec_tag_backfill, spawn_duplicate_gate, spawn_scheduler, tmdb::TmdbClient,
+    spawn_codec_tag_backfill, spawn_duplicate_gate, spawn_language_gate, spawn_scheduler,
+    tmdb::TmdbClient,
 };
 
 #[tokio::main]
@@ -63,6 +64,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Flag episode slots of one show that hold the same recording (a
     // mislabelled release); flags only, never removes a file.
     let _duplicate_gate = spawn_duplicate_gate(state.clone());
+    // Flag files whose default audio track does not speak the language its tag
+    // claims (a dub tagged eng); the transcoder listens, flags only.
+    let _language_gate = spawn_language_gate(state.clone());
 
     let app = build_router(state);
     let ip: std::net::IpAddr = host

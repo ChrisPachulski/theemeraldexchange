@@ -1171,6 +1171,22 @@ impl TmdbClient {
             .map_or(TmdbFetch::DefinitiveMiss, TmdbFetch::Found)
     }
 
+    /// A title's TMDB `original_language` (ISO 639-1, e.g. `en`), for `kind`
+    /// `tv` or `movie`; `Found(None)` when TMDB carries none. Not cached: the
+    /// language gate stores the answer on the show or movie row.
+    pub async fn original_language(&self, kind: &str, id: i64) -> TmdbFetch<Option<String>> {
+        match self.get_json(&format!("/{kind}/{id}"), &[]).await {
+            TmdbFetch::Found(doc) => TmdbFetch::Found(
+                doc.get("original_language")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty()),
+            ),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
     /// `/tv/{id}?append_to_response=external_ids`, cached per scan.
     async fn tv_details(&self, id: i64) -> TmdbFetch<serde_json::Value> {
         self.get_json_cached(
