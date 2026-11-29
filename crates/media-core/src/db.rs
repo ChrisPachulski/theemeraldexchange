@@ -107,6 +107,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0020_duplicate_episode_gate",
         include_str!("../migrations/0020_duplicate_episode_gate.sql"),
     ),
+    (
+        21,
+        "0021_episodes_file_index",
+        include_str!("../migrations/0021_episodes_file_index.sql"),
+    ),
 ];
 
 #[derive(Clone)]

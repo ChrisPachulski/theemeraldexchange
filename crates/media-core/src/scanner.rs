@@ -2660,6 +2660,11 @@ async fn upsert_episode(
             // an unprobed one, and ties keep the incumbent (no churn).
             let keep_incoming = if file_id == existing_file_id {
                 true
+            } else if replaces_vanished_file(db, existing_file_id, file_id).await? {
+                // A replacement (Sonarr upgrade, rename) is indexed before the
+                // prune drops the vanished file's row, and that row's cascade
+                // would take this episode and its watch state with it.
+                true
             } else {
                 let incoming_h: Option<i64> = file_video_height(db, file_id).await?;
                 let existing_h: Option<i64> = file_video_height(db, existing_file_id).await?;
@@ -2697,6 +2702,23 @@ async fn upsert_episode(
         }
     }
     Ok(())
+}
+
+/// Whether `incoming` replaces `existing` on disk: the existing file is gone
+/// and the incoming one is there. Paths only; a row without a path is never
+/// replaced this way.
+async fn replaces_vanished_file(db: &Db, existing: i64, incoming: i64) -> Result<bool, AppError> {
+    let path = |id: i64| async move {
+        sqlx::query_scalar::<_, String>("SELECT path FROM media_files WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&db.pool)
+            .await
+    };
+    let (Some(old), Some(new)) = (path(existing).await?, path(incoming).await?) else {
+        return Ok(false);
+    };
+    let there = |p: String| async move { tokio::fs::try_exists(p).await.unwrap_or(true) };
+    Ok(!there(old).await && there(new).await)
 }
 
 /// Video extensions the scanner considers. Shared so tests and the walker
@@ -9169,6 +9191,232 @@ mod show_match_tests {
         .await
         .unwrap();
         assert_eq!(unbound, vec![d2_copy, unnumbered]);
+    }
+
+    fn keyless() -> TmdbClient {
+        TmdbClient::new(None)
+    }
+
+    // An unbound "ONE.PIECE.2023" file keys to the anime's "one piece" row by
+    // name; that row has no file in the live-action folder, so the folder
+    // decides (111110), not the name.
+    #[tokio::test]
+    async fn an_unbound_file_of_another_folder_does_not_take_a_same_name_slot() {
+        let root = tempdir().unwrap();
+        let anime_dir = show_dir(
+            root.path(),
+            "One Piece",
+            "One Piece",
+            &[(1, 1), (1, 2)],
+            None,
+        );
+        let live = root.path().join("ONE PIECE (2023)").join("Season 1");
+        std::fs::create_dir_all(&live).unwrap();
+        let db = Db::connect_memory().await.unwrap();
+        let anime = seed_show(&db, "One Piece", 37854, None).await;
+        for e in [1, 2] {
+            seed_episode_at(
+                &db,
+                anime,
+                1,
+                e,
+                &episode_file(&anime_dir, "One Piece", 1, e),
+                1080,
+            )
+            .await;
+        }
+        let path = live.join("ONE.PIECE.2023.S01E05.EAT.AT.BARATIE.2160p.NF.WEB-DL.mkv");
+        std::fs::write(&path, b"x").unwrap();
+        let file_id = seed_unbound_file(&db, &path, 2160).await;
+        let stub = tmdb_stub();
+        let tmdb = client(&stub);
+        tmdb.begin_scan();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let parsed = filename::classify(filename::RootKind::Shows, &path, name);
+        backfill_metadata(&db, path.to_str().unwrap(), &parsed, &tmdb)
+            .await
+            .unwrap();
+        let owner: Option<i64> = sqlx::query_scalar(
+            "SELECT s.tmdb_id FROM episodes e JOIN shows s ON s.id = e.show_id \
+             WHERE e.file_id = ?",
+        )
+        .bind(file_id)
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap()
+        .flatten();
+        assert_eq!(owner, Some(111110));
+    }
+
+    // Production after that scan: the three new Bake Off files have file rows
+    // and no episode row, and their slots are empty (the cascade took them).
+    // The next scan binds them with no TMDB key (no episode lookup can
+    // succeed): the files are unchanged, and the folder is the show's.
+    #[tokio::test]
+    async fn unbound_episode_files_take_their_empty_slots_on_the_next_scan() {
+        let root = tempdir().unwrap();
+        let show_dir = root.path().join("The Great British Bake Off");
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "The Great British Bake Off", 87012, None).await;
+        let names = [
+            (
+                1,
+                1,
+                "The Great British Bake Off - S01E01 - Cakes WEBDL-1080p.mkv",
+            ),
+            (
+                5,
+                2,
+                "The Great British Bake Off - S05E02 - Biscuits WEBDL-1080p.mkv",
+            ),
+            (
+                6,
+                2,
+                "The Great British Bake Off - S06E02 - Biscuits WEBDL-1080p.mkv",
+            ),
+        ];
+        let mut want = BTreeSet::new();
+        let held = show_dir
+            .join("Season 1")
+            .join("The Great British Bake Off - S01E02 - Biscuits WEBDL-1080p.mkv");
+        std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+        std::fs::write(&held, b"x").unwrap();
+        let (size, mtime) = file_stat(&held).unwrap();
+        let held_id = seed_episode_at(&db, show, 1, 2, &held, 1080).await;
+        sqlx::query("UPDATE media_files SET size_bytes = ?, mtime = ? WHERE id = ?")
+            .bind(size)
+            .bind(&mtime)
+            .bind(held_id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        want.insert((show, 1, 2, held_id));
+        for (season, episode, name) in names {
+            let dir = show_dir.join(format!("Season {season}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            let (size, mtime) = file_stat(&path).unwrap();
+            let id = seed_unbound_file(&db, &path, 1080).await;
+            sqlx::query("UPDATE media_files SET size_bytes = ?, mtime = ? WHERE id = ?")
+                .bind(size)
+                .bind(&mtime)
+                .bind(id)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            want.insert((show, season, episode, id));
+        }
+        let roots = vec![LibraryRoot {
+            path: root.path().to_path_buf(),
+            kind: filename::RootKind::Shows,
+        }];
+        let report = scan_once(&db, &roots, &keyless()).await.unwrap();
+        assert_eq!((report.files_added, report.errors), (0, 0), "all unchanged");
+        assert_eq!(episode_slots(&db).await, want);
+    }
+
+    // Production 2026-11-28: Sonarr replaced three Bake Off files (dotted
+    // names, 1080p) with " - " named 1080p ones between scans. The scan
+    // indexed the new files before pruning the vanished ones, so each new
+    // file tied its slot's vanished incumbent on resolution and lost; the
+    // prune then deleted the incumbent's file row and, by cascade, the
+    // episode and its watch state. The new files had no episode row.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_replaced_episode_file_takes_over_its_slot_and_watch_state() {
+        let stub_dir = tempdir().unwrap();
+        let stub = crate::probe::write_echoing_stub_path(stub_dir.path());
+        let root = tempdir().unwrap();
+        let show_dir = root.path().join("The Great British Bake Off");
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_show(&db, "The Great British Bake Off", 87012, None).await;
+        let replaced = [
+            (
+                1,
+                1,
+                "The.Great.British.Bake.Off-S01E01-Cakes.WEBDL-1080p.mkv",
+                "The Great British Bake Off - S01E01 - Cakes WEBDL-1080p.mkv",
+            ),
+            (
+                5,
+                2,
+                "The.Great.British.Bake.Off-S05E02-Biscuits.WEBDL-1080p.mkv",
+                "The Great British Bake Off - S05E02 - Biscuits WEBDL-1080p.mkv",
+            ),
+            (
+                6,
+                2,
+                "The.Great.British.Bake.Off-S06E02-Biscuits.WEBDL-1080p.mkv",
+                "The Great British Bake Off - S06E02 - Biscuits WEBDL-1080p.mkv",
+            ),
+        ];
+        let mut episode_ids = Vec::new();
+        for (season, episode, old, new) in replaced {
+            let dir = show_dir.join(format!("Season {season}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            // The old file is gone from disk; its rows are still there.
+            seed_episode_at(&db, show, season, episode, &dir.join(old), 1080).await;
+            std::fs::write(dir.join(new), b"x").unwrap();
+            let id: i64 = sqlx::query_scalar(
+                "SELECT id FROM episodes WHERE show_id = ? AND season = ? AND episode = ?",
+            )
+            .bind(show)
+            .bind(season)
+            .bind(episode)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            episode_ids.push(id);
+        }
+        sqlx::query(
+            "INSERT INTO media_watch_state (sub, media_kind, media_id, watched_at, completed) \
+             VALUES ('u', 'episode', ?, 't', 1)",
+        )
+        .bind(episode_ids[0])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let roots = vec![LibraryRoot {
+            path: root.path().to_path_buf(),
+            kind: filename::RootKind::Shows,
+        }];
+        let report = scan_once_with_probe_bin(&db, &roots, &keyless(), stub.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            (report.files_added, report.files_removed, report.errors),
+            (3, 3, 0)
+        );
+        for ((season, episode, _, new), id) in replaced.iter().zip(&episode_ids) {
+            let path: Option<(i64, String)> = sqlx::query_as(
+                "SELECT e.id, m.path FROM episodes e JOIN media_files m ON m.id = e.file_id \
+                 WHERE e.show_id = ? AND e.season = ? AND e.episode = ?",
+            )
+            .bind(show)
+            .bind(season)
+            .bind(episode)
+            .fetch_optional(&db.pool)
+            .await
+            .unwrap();
+            let (got_id, path) = path.unwrap_or_else(|| panic!("S{season}E{episode} has no row"));
+            assert_eq!(got_id, *id, "the episode row (and its watch state) is kept");
+            assert!(path.ends_with(new), "{path}");
+        }
+        let watched: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_watch_state")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(watched, 1);
+        let unbound: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM media_files m WHERE NOT EXISTS \
+             (SELECT 1 FROM episodes e WHERE e.file_id = m.id)",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(unbound, 0);
     }
 
     /// Replay [`reconcile_show_matches`] over a copy of a real library. Not
