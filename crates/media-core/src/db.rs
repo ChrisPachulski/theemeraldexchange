@@ -102,6 +102,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0019_show_match_rule",
         include_str!("../migrations/0019_show_match_rule.sql"),
     ),
+    (
+        20,
+        "0020_duplicate_episode_gate",
+        include_str!("../migrations/0020_duplicate_episode_gate.sql"),
+    ),
 ];
 
 #[derive(Clone)]

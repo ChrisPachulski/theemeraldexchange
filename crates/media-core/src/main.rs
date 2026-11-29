@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicBool;
 
 use media_core::{
     AppState, artwork::Store as ArtworkStore, build_router, config::Config, db::Db,
-    spawn_codec_tag_backfill, spawn_scheduler, tmdb::TmdbClient,
+    spawn_codec_tag_backfill, spawn_duplicate_gate, spawn_scheduler, tmdb::TmdbClient,
 };
 
 #[tokio::main]
@@ -57,6 +57,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Fill the 0017 video_codec_tag for HEVC mp4 rows scanned before it, so an
     // hev1 file (no picture on AVPlayer) stops direct-playing without a rescan.
     let _codec_tags = spawn_codec_tag_backfill(state.clone());
+    // Flag episode slots of one show that hold the same recording (a
+    // mislabelled release); flags only, never removes a file.
+    let _duplicate_gate = spawn_duplicate_gate(state.clone());
 
     let app = build_router(state);
     let ip: std::net::IpAddr = host

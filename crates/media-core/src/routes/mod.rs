@@ -31,6 +31,7 @@ mod audiobooks;
 mod catalog;
 mod chapters;
 mod collections;
+mod duplicates;
 mod health;
 mod images;
 mod library;
@@ -60,6 +61,7 @@ use self::collections::{
     add_collection_item, create_collection, delete_collection, delete_collection_item,
     get_collection, list_collections, rename_collection,
 };
+use self::duplicates::list_duplicates;
 use self::health::{health, version};
 use self::images::get_image;
 use self::library::{
@@ -167,6 +169,7 @@ pub fn router(state: AppState) -> Router {
         .route("/chapters/{kind}/{id}", get(get_chapters))
         .route("/scan", post(trigger_scan))
         .route("/scan/status", get(scan_status))
+        .route("/duplicates", get(list_duplicates))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             API_REQUEST_TIMEOUT,

@@ -15,6 +15,7 @@ pub mod codec_tags;
 pub mod config;
 pub mod cron;
 pub mod db;
+pub mod dup_gate;
 pub mod error;
 pub mod filename;
 pub mod models;
@@ -230,6 +231,31 @@ pub fn spawn_codec_tag_backfill(state: AppState) -> tokio::task::JoinHandle<()> 
         )
         .await;
     })
+}
+
+/// Spawn the duplicate-episode gate ([`dup_gate::run_pass`]) on its own task:
+/// one pass after [`dup_gate::BOOT_DELAY`], then one every [`dup_gate::IDLE`],
+/// so the first pass covers the library and later ones only new or changed
+/// episode files. Detached in `main`; yields to any running scan. Returns
+/// `None` when `MEDIA_DUPLICATE_GATE` turns it off.
+pub fn spawn_duplicate_gate(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+    if !dup_gate::enabled_from_env() {
+        tracing::info!("duplicate-episode gate disabled (MEDIA_DUPLICATE_GATE)");
+        return None;
+    }
+    Some(tokio::spawn(async move {
+        tokio::time::sleep(dup_gate::BOOT_DELAY).await;
+        loop {
+            dup_gate::run_pass(
+                &state.db,
+                "ffmpeg",
+                &state.scanning,
+                dup_gate::Pacing::default(),
+            )
+            .await;
+            tokio::time::sleep(dup_gate::IDLE).await;
+        }
+    }))
 }
 
 /// Spawn the background scan scheduler: an optional boot scan plus a periodic
