@@ -1665,6 +1665,22 @@ async fn rebind_show(
             .await?;
     if let Some(target) = holder {
         let moved = merge_show_into(db, show_id, target).await?;
+        // A moved row's title, air date and still pin came from the old
+        // series (Seven Deadly Sins showed Four Knights' titles): cleared
+        // first, so a miss or an outage leaves it untitled for the backfill
+        // and the file-name pass, never the old series'.
+        for &(season, episode) in &moved {
+            sqlx::query(
+                "UPDATE episodes SET title = NULL, air_date = NULL, tmdb_episode = NULL, \
+                 tmdb_lookup_attempts = 0, tmdb_lookup_failed_at = NULL \
+                 WHERE show_id = ? AND season = ? AND episode = ?",
+            )
+            .bind(target)
+            .bind(season)
+            .bind(episode)
+            .execute(&db.pool)
+            .await?;
+        }
         let mut done = 0usize;
         for (season, episode) in moved {
             match lookup_episode(db, tmdb, (target, m.tmdb_id), season, episode, None).await? {
@@ -10479,6 +10495,15 @@ mod show_match_tests {
         )
         .await;
         seed_episode_at(&db, reboot, 1, 1, &bdrip, 1080).await;
+        // The reboot's title and still pin for the slot: the 7DS case, a
+        // merged row showing the wrong series' episode.
+        sqlx::query(
+            "UPDATE episodes SET title = 'Reboot Title', tmdb_episode = 4 WHERE show_id = ?",
+        )
+        .bind(reboot)
+        .execute(&db.pool)
+        .await
+        .unwrap();
 
         // A new BDRip file in the folder, before the pass runs: no row is
         // stored under its name, so the folder's series decides.
@@ -10501,6 +10526,19 @@ mod show_match_tests {
             .await
             .unwrap();
         assert_eq!(eps, 2);
+        let moved: (Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT title, tmdb_episode FROM episodes WHERE show_id = ? AND season = 1 AND episode = 1",
+        )
+        .bind(dub)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_ne!(
+            moved.0.as_deref(),
+            Some("Reboot Title"),
+            "the old series' title goes"
+        );
+        assert_eq!(moved.1, None, "and its still pin");
     }
 
     /// The "Lost in Space (2018)" folder as it is on disk: Sonarr-named
