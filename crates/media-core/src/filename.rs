@@ -614,6 +614,38 @@ pub fn absolute_number(name: &str) -> Option<i64> {
     }
 }
 
+/// The numbers standing alone in a name, in order and once each ("A. 1
+/// Anthony's Friend": 1; "family.ties.121.dvdrip": 121). A number joined to
+/// letters ("1080p", "x264") is not one; a four-digit year is left out.
+pub fn bare_numbers(name: &str) -> Vec<i64> {
+    let mut numbers = Vec::new();
+    for token in strip_extension(name).split(|c: char| !c.is_alphanumeric()) {
+        if token.is_empty() || token.len() > 4 || !token.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(number) = token.parse::<i64>() else {
+            continue;
+        };
+        if token.len() == 4 && (1900..=2099).contains(&number) {
+            continue;
+        }
+        if !numbers.contains(&number) {
+            numbers.push(number);
+        }
+    }
+    numbers
+}
+
+/// The episode a lone three-digit number names in `season` when its first
+/// digit is that season, the DVD-rip `NEE` form ("family.ties.121" in
+/// "Season 1" is episode 21). `None` for any other `numbers`.
+pub fn season_digits_episode(numbers: &[i64], season: i64) -> Option<i64> {
+    match numbers {
+        [n] if (100..=999).contains(n) && n / 100 == season && n % 100 > 0 => Some(n % 100),
+        _ => None,
+    }
+}
+
 /// `true` when a name carries a `WxH` resolution ("640x480", "1920x1080"),
 /// the token the `NxNN` marker used to read as a season and episode.
 pub fn has_resolution_token(name: &str) -> bool {
@@ -1408,5 +1440,27 @@ mod tests {
             ),
             titled("Avatar", Some(2009))
         );
+    }
+
+    #[test]
+    fn bare_numbers_are_the_numbers_standing_alone() {
+        assert_eq!(bare_numbers("A. 1 Anthony's Friend.mp4"), vec![1]);
+        assert_eq!(
+            bare_numbers("family.ties.121.dvdrip-dimension.avi"),
+            vec![121]
+        );
+        assert_eq!(
+            bare_numbers("Dragonball.Z.-.104.-.1080p.BluRay.x264.DHD.mkv"),
+            vec![104]
+        );
+        assert_eq!(
+            bare_numbers("Show Season 7 - Recording 2025-11-01 15-04-51.mp4"),
+            vec![7, 11, 1, 15, 4, 51]
+        );
+        assert_eq!(season_digits_episode(&[121], 1), Some(21));
+        assert_eq!(season_digits_episode(&[121], 2), None);
+        assert_eq!(season_digits_episode(&[100], 1), None);
+        assert_eq!(season_digits_episode(&[38], 0), None);
+        assert_eq!(season_digits_episode(&[121, 122], 1), None);
     }
 }
