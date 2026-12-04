@@ -480,3 +480,111 @@ async fn an_unreachable_upstream_logs_no_url_or_token() {
     assert!(!logs.contains("SECRET-STREAM-TOKEN"), "{logs}");
     assert!(!logs.contains(&url), "{logs}");
 }
+
+// ---- append_token_to_manifest property (fix c1ff7c0) --------------------------------
+
+mod token_props {
+    use super::append_token_to_manifest;
+    use proptest::prelude::*;
+
+    fn tokenized(uri: &str, token: &str) -> String {
+        let sep = if uri.contains('?') { '&' } else { '?' };
+        format!("{uri}{sep}t={token}")
+    }
+
+    fn relative() -> impl Strategy<Value = String> {
+        (
+            "[a-z0-9_]{1,10}",
+            prop::sample::select(vec![".ts", ".m4s", ".m3u8", ".mp4"]),
+            prop::option::of("[a-z]{1,3}=[0-9]{1,3}"),
+        )
+            .prop_map(|(stem, ext, query)| match query {
+                Some(q) => format!("{stem}{ext}?{q}"),
+                None => format!("{stem}{ext}"),
+            })
+    }
+
+    fn absolute() -> impl Strategy<Value = String> {
+        (
+            prop::sample::select(vec!["http://", "https://", "HTTPS://", "Http://"]),
+            "[a-z]{1,8}\\.example/[a-z0-9_]{1,12}\\.(ts|m3u8)",
+        )
+            .prop_map(|(scheme, rest)| format!("{scheme}{rest}"))
+    }
+
+    /// A URI the manifest names, and what the proxy must turn it into.
+    fn uri(token: String) -> impl Strategy<Value = (String, String)> {
+        prop_oneof![
+            relative().prop_map(move |u| {
+                let t = tokenized(&u, &token);
+                (u, t)
+            }),
+            absolute().prop_map(|u| (u.clone(), u)),
+        ]
+    }
+
+    /// One manifest line and the line the proxy must emit for it.
+    fn line(token: String) -> impl Strategy<Value = (String, String)> {
+        let attr_tag = (
+            prop::sample::select(vec![
+                "#EXT-X-MAP:",
+                "#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=90000,",
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"eng\",",
+            ]),
+            prop::collection::vec((uri(token.clone()), any::<bool>()), 1..3),
+        )
+            .prop_map(|(tag, uris)| {
+                let (mut input, mut want) = (tag.to_string(), tag.to_string());
+                for (i, ((u, t), double)) in uris.iter().enumerate() {
+                    let q = if *double { '"' } else { '\'' };
+                    let comma = if i == 0 { "" } else { "," };
+                    input.push_str(&format!("{comma}URI={q}{u}{q}"));
+                    want.push_str(&format!("{comma}URI={q}{t}{q}"));
+                }
+                (input, want)
+            });
+        prop_oneof![
+            // Bare asset lines; the proxy trims them.
+            (uri(token), "[ \t]{0,2}", "[ \t]{0,2}")
+                .prop_map(|((u, t), a, b)| (format!("{a}{u}{b}"), t)),
+            attr_tag,
+            // Tags without a URI attribute and blank lines pass through.
+            prop::sample::select(vec![
+                "#EXTM3U",
+                "#EXT-X-VERSION:7",
+                "#EXT-X-TARGETDURATION:6",
+                "#EXTINF:6.000000,",
+                "#EXT-X-ENDLIST",
+                "#EXT-X-STREAM-INF:BANDWIDTH=4000000,CODECS=\"avc1.640028\"",
+                "",
+            ])
+            .prop_map(|s| (s.to_string(), s.to_string())),
+        ]
+    }
+
+    fn manifest() -> impl Strategy<Value = (String, String, String)> {
+        "[A-Za-z0-9_-]{1,24}".prop_flat_map(|token| {
+            prop::collection::vec(line(token.clone()), 0..12).prop_map(move |lines| {
+                let input: Vec<_> = lines.iter().map(|(i, _)| i.as_str()).collect();
+                let want: Vec<_> = lines.iter().map(|(_, w)| w.as_str()).collect();
+                (token.clone(), input.join("\n"), want.join("\n"))
+            })
+        })
+    }
+
+    proptest! {
+        /// Fix c1ff7c0: the I-frame playlist's quoted URI= went out without the
+        /// token and 401'd. Every relative URI a player fetches, bare or in a
+        /// quoted URI= attribute of any tag, carries the token exactly once;
+        /// absolute URIs, other tags and blank lines are left as they were, and
+        /// the manifest keeps its line count.
+        #[test]
+        fn every_relative_uri_in_a_manifest_carries_the_token(
+            (token, input, want) in manifest(),
+        ) {
+            let got = append_token_to_manifest(&input, &token);
+            prop_assert_eq!(got.split('\n').count(), input.split('\n').count());
+            prop_assert_eq!(got, want);
+        }
+    }
+}
