@@ -1359,3 +1359,42 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod window_props {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn end(w: WindowSpec) -> u64 {
+        w.start_ms + w.len_ms
+    }
+
+    proptest! {
+        /// Fix fc06d0c: both windows sat in the first 8 minutes, so a 22-minute
+        /// episode of two 11-minute segments was sampled in its first segment
+        /// only, and two episodes sharing that segment read as one recording.
+        /// For any runtime long enough to fingerprint, the first window lies in
+        /// the first half, the second wholly in the second half centred on 75 %,
+        /// and both inside the file.
+        #[test]
+        fn the_two_windows_sample_both_halves_of_the_runtime(
+            duration_ms in MIN_DURATION_MS..=12 * 3_600_000u64,
+        ) {
+            let [first, second] = window_plan(duration_ms).expect("long enough to fingerprint");
+            prop_assert_eq!(first.len_ms, u64::from(WINDOW_SECS) * 1000);
+            prop_assert!(first.start_ms <= FIRST_START.0);
+            prop_assert!(end(first) * 2 <= duration_ms, "{:?}", first);
+            prop_assert!(second.start_ms * 2 >= duration_ms, "{:?}", second);
+            prop_assert!(end(second) <= duration_ms, "{:?}", second);
+            prop_assert!(second.len_ms >= first.len_ms);
+            let centre = second.start_ms + second.len_ms / 2;
+            prop_assert!(centre.abs_diff(duration_ms * 3 / 4) <= 1, "centre {}", centre);
+        }
+
+        /// A file too short for two windows is never fingerprinted.
+        #[test]
+        fn a_file_too_short_for_two_windows_has_no_plan(duration_ms in 0..MIN_DURATION_MS) {
+            prop_assert_eq!(window_plan(duration_ms), None);
+        }
+    }
+}

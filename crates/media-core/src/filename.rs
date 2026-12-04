@@ -1552,3 +1552,98 @@ mod tests {
         assert_eq!(season_digits_episode(&[121, 122], 1), None);
     }
 }
+
+#[cfg(test)]
+mod title_props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Ordinary title words, including lowercase joiners and a non-ASCII one.
+    const WORDS: &[&str] = &[
+        "Gems",
+        "Affairs",
+        "Stay",
+        "Job",
+        "Night",
+        "river",
+        "Blue",
+        "Heat",
+        "Devil",
+        "at",
+        "the",
+        "A",
+        "Crossroads",
+        "Amélie",
+        "Train",
+        "Lucky",
+        "Stone",
+        "Max",
+        "II",
+    ];
+    /// Release-flag words that are also ordinary title words.
+    const FLAGS: &[&str] = &[
+        "Proper",
+        "REPACK",
+        "Internal",
+        "Extended",
+        "uncut",
+        "ReMastered",
+        "IMAX",
+    ];
+    /// Tags a release name carries after the year.
+    const TAGS: &[&str] = &[
+        "1080p",
+        "2160p",
+        "720p",
+        "BluRay",
+        "WEB-DL",
+        "WEBRip",
+        "x264",
+        "x265",
+        "HEVC",
+        "DTS-HD",
+        "AAC",
+        "DDP5.1",
+        "HDR",
+        "DV",
+        "PROPER",
+        "REPACK",
+        "EXTENDED",
+        "UNCUT",
+        "IMAX",
+        "REMASTERED",
+    ];
+
+    fn word() -> impl Strategy<Value = &'static str> {
+        prop_oneof![3 => prop::sample::select(WORDS), 2 => prop::sample::select(FLAGS)]
+    }
+
+    proptest! {
+        /// Fix 784d716: "Uncut.Gems.2019..." lost its first word as a release
+        /// tag and never got a movie row. A title before its year keeps every
+        /// word, flag words included, whatever separator and release tags follow
+        /// the year.
+        #[test]
+        fn a_title_before_its_year_keeps_every_word(
+            title in prop::collection::vec(word(), 1..5),
+            year in 1950i64..2030,
+            tags in prop::collection::vec(prop::sample::select(TAGS), 0..5),
+            sep in prop::sample::select(vec![".", " ", "_"]),
+            paren in any::<bool>(),
+            ext in prop::sample::select(vec!["mkv", "mp4", "avi"]),
+        ) {
+            let mut stem = title.join(sep);
+            stem = if paren { format!("{stem} ({year})") } else { format!("{stem}{sep}{year}") };
+            for t in &tags {
+                stem = format!("{stem}{sep}{t}");
+            }
+            let name = format!("{stem}.{ext}");
+            let path = Path::new("/media/Movies/Folder").join(&name);
+            prop_assert_eq!(
+                classify(RootKind::Movies, &path, &name),
+                ParsedName::Movie { title: title.join(" "), year: Some(year) },
+                "{}", name
+            );
+        }
+    }
+}
