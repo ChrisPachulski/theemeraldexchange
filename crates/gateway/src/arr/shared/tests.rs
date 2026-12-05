@@ -936,3 +936,104 @@ fn legacy_sonarr_rows_gain_the_season_from_the_release_name() {
         assert_eq!(read(untouched), untouched);
     }
 }
+
+// --- root-folder choice property (fix 0c16892) ---------------------------------------
+
+mod folder_props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// One spelling of a mount: case and trailing separators vary, so two
+    /// listed folders can normalize alike (distinct mounts on a case-sensitive
+    /// filesystem).
+    fn spelling() -> impl Strategy<Value = String> {
+        (
+            prop::sample::select(vec!["/data/media", "/data/movies", "/mnt/tv"]),
+            prop::collection::vec(any::<bool>(), 12),
+            prop::sample::select(vec!["", "/", "//", "\\"]),
+        )
+            .prop_map(|(base, upper, tail)| {
+                let cased: String = base
+                    .chars()
+                    .zip(upper.iter().cycle())
+                    .map(|(c, up)| if *up { c.to_ascii_uppercase() } else { c })
+                    .collect();
+                format!("{cased}{tail}")
+            })
+    }
+
+    /// The upstream's folder list. Sonarr and Radarr refuse a root folder that
+    /// is already configured, comparing paths without their trailing
+    /// separators, so two entries never differ by those alone; entries that
+    /// differ by case are distinct directories and can both be listed.
+    fn folders() -> impl Strategy<Value = Vec<Value>> {
+        prop::collection::hash_set(spelling(), 1..6).prop_map(|paths| {
+            let mut paths: Vec<String> = paths.into_iter().collect();
+            paths.sort();
+            let mut seen = std::collections::HashSet::new();
+            paths.retain(|p| seen.insert(p.trim_end_matches(['/', '\\']).to_string()));
+            paths
+                .into_iter()
+                .enumerate()
+                .map(|(id, path)| json!({ "id": id, "path": path }))
+                .collect()
+        })
+    }
+
+    fn folders_and_pick() -> impl Strategy<Value = (Vec<Value>, usize)> {
+        folders().prop_flat_map(|f| {
+            let n = f.len();
+            (Just(f), 0..n)
+        })
+    }
+
+    /// The case the property shrank to before the fix: the upstream listed a
+    /// case variant (with a trailing slash) ahead of the configured path, and
+    /// the add went to the variant.
+    #[test]
+    fn a_configured_root_folder_is_not_redirected_to_a_case_variant_listed_first() {
+        let folders = [
+            json!({ "id": 0, "path": "/MnT/TV/" }),
+            json!({ "id": 1, "path": "/mnt/tv" }),
+        ];
+        let got = default_folder(&folders, Some("/mnt/tv")).ok().map(path_str);
+        assert_eq!(got, Some("/mnt/tv"));
+        assert_eq!(
+            find_folder(&folders, "/mnt/tv").map(path_str),
+            Some("/mnt/tv")
+        );
+    }
+
+    proptest! {
+        /// Fix 0c16892: a normalized-only match sent a write meant for
+        /// /data/media to /data/Media when the upstream listed that first. A
+        /// configured path the upstream lists verbatim is the folder chosen.
+        #[test]
+        fn a_configured_root_folder_listed_verbatim_is_the_one_chosen(
+            (folders, pick) in folders_and_pick(),
+        ) {
+            let want = path_str(&folders[pick]).to_string();
+            let got = default_folder(&folders, Some(&want)).ok().map(path_str);
+            prop_assert_eq!(got, Some(want.as_str()), "{:?}", folders);
+            // The caller's own pick and the free-space gate resolve the same way.
+            prop_assert_eq!(find_folder(&folders, &want).map(path_str), Some(want.as_str()));
+        }
+
+        /// Without a verbatim entry the slash- and case-insensitive match still
+        /// applies, and with neither the configured path is refused.
+        #[test]
+        fn a_configured_root_folder_falls_back_to_the_normalized_match(
+            folders in folders(),
+            want in spelling(),
+        ) {
+            let paths: Vec<&str> = folders.iter().map(path_str).collect();
+            let verbatim = paths.iter().copied().find(|p| *p == want);
+            let loose = paths
+                .iter()
+                .copied()
+                .find(|p| normalize_path(p) == normalize_path(&want));
+            let got = default_folder(&folders, Some(&want)).ok().map(path_str);
+            prop_assert_eq!(got, verbatim.or(loose), "{:?}", folders);
+        }
+    }
+}

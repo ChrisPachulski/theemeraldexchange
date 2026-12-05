@@ -1507,3 +1507,69 @@ async fn play_rejects_a_token_for_another_recording_or_kind_and_a_malformed_one(
     assert_eq!(junk.status, StatusCode::UNAUTHORIZED);
     assert_eq!(junk.json()["error"], "invalid_token");
 }
+
+// ---- parse_range properties (fix ad58b86) -------------------------------------------
+
+mod range_props {
+    use crate::dvr::parse_range;
+    use proptest::prelude::*;
+
+    /// A digit run as the parser reads it: past u64 it saturates.
+    fn num(s: &str) -> u64 {
+        s.parse::<u64>().unwrap_or(u64::MAX)
+    }
+
+    fn file_size() -> impl Strategy<Value = u64> {
+        prop_oneof![Just(0u64), 1u64..4096, 4096u64..(1u64 << 40)]
+    }
+
+    proptest! {
+        /// Fix ad58b86: a suffix range `bytes=-N` served the FIRST N bytes, a
+        /// last-byte-pos past EOF was a 416, and `bytes=-` was a 206. Every
+        /// served range now lies inside the file, a suffix range is the file's
+        /// last bytes, a first-byte-pos inside the file is where the body starts,
+        /// and an end past EOF clamps to the last byte.
+        #[test]
+        fn a_served_byte_range_lies_inside_the_file_and_honours_the_header(
+            size in file_size(),
+            a in "[0-9]{0,22}",
+            b in "[0-9]{0,22}",
+            pad in "[ ]{0,2}",
+        ) {
+            let header = format!("{pad}bytes={a}-{b}{pad}");
+            let got = parse_range(Some(&header), size);
+            if a.is_empty() && b.is_empty() {
+                prop_assert_eq!(got, None, "{} is ignored, not a 206", header);
+                return Ok(());
+            }
+            let got = got.expect("a digits-only range is never ignored");
+            if let Ok((start, end)) = got {
+                prop_assert!(start <= end && end < size, "{} on {}: {}-{}", header, size, start, end);
+            }
+            let want = if size == 0 {
+                Err(())
+            } else if a.is_empty() {
+                // Suffix: the last N bytes, all of a file shorter than N; N = 0 asks for nothing.
+                match num(&b) {
+                    0 => Err(()),
+                    n => Ok((size - n.min(size), size - 1)),
+                }
+            } else {
+                let (start, end) = (num(&a), if b.is_empty() { size - 1 } else { num(&b).min(size - 1) });
+                if start >= size || start > end { Err(()) } else { Ok((start, end)) }
+            };
+            prop_assert_eq!(got, want, "{} on {}", header, size);
+        }
+
+        /// Whatever the header, nothing outside the file is ever served.
+        #[test]
+        fn no_header_serves_a_byte_outside_the_file(
+            size in file_size(),
+            header in prop_oneof![".{0,30}", "bytes=[0-9 -]{0,12}", "bytes=.{0,12}"],
+        ) {
+            if let Some(Ok((start, end))) = parse_range(Some(&header), size) {
+                prop_assert!(start <= end && end < size, "{:?} on {}: {}-{}", header, size, start, end);
+            }
+        }
+    }
+}
