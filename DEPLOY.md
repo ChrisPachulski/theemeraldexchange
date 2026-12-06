@@ -150,7 +150,10 @@ What the script actually does (`./scripts/deploy-nas.sh --help` prints its own s
 7. Recreates the stack with `docker compose up -d --no-build`, then
    force-recreates `exchange-cloudflared` (it shares the backend's netns; only
    recreation rebinds it to a new backend container).
-8. Installs the cloudflared stale-netns watchdog cron.
+8. Installs the cloudflared stale-netns watchdog cron and the Docker daemon
+   watchdog cron (`scripts/nas-docker-watchdog.sh`: alerts through Unraid's
+   notifier when the daemon is down, and starts the containers a daemon restart
+   leaves stopped).
 9. **Health-gates the whole stack** (~150s ceiling): backend + recommender +
    media-core + iptv + transcoder must all report docker-healthy. On failure it
    restores the newest `:rollback-<ts>` generation, re-ups, and prints
