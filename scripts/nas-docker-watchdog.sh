@@ -29,6 +29,24 @@
 #      is never started behind the operator's back.
 #   3. One reminder every REMIND_SECS while a condition lasts, and one
 #      "recovered" notice when it clears.
+#   4. Netns rebind (2026-12-05/06: qbittorrent started inside gluetun's netns
+#      while gluetun was still unhealthy, bound its torrent session to no VPN
+#      interface, and sat "firewalled" with 0 DHT nodes for 15 hours while
+#      plain HTTP inside it worked). Each running container on
+#      NETNS_REBIND_CHILDREN whose HostConfig.NetworkMode is container:<parent>
+#      is judged once per child start (State.StartedAt): it needs a restart when
+#      it started before the parent's current start, or while the parent was
+#      not healthy. "Healthy at that moment" is proven by the watchdog having
+#      seen the parent healthy (same parent start) before the child started, or
+#      by a passing probe in the parent's State.Health.Log between the two
+#      starts; with neither, a child that started within NETNS_SETTLE_SECS of
+#      the parent is treated as having raced it. The child is restarted only
+#      once the parent is healthy again (no healthcheck = healthy when running),
+#      never the parent, at most once per child start; a failed restart alerts
+#      once and is not retried for that start. State: STATE_DIR/
+#      eex-docker-watchdog-netns-<child> ("<child start> ok|stale|failed") and
+#      eex-docker-watchdog-netns-parent-<parent> ("<parent start> <first seen
+#      healthy, UTC, or ->").
 #
 # INSTALL ON THE NAS (deploy-nas.sh does this): copy to
 #   /mnt/user/appdata/exchange-backend/scripts/ and run it from Unraid's
@@ -65,6 +83,11 @@
 #   RECOVER_WINDOW_SECS   daemon age under which stopped containers are
 #                         started automatically                     (default 900)
 #   PROBE_TIMEOUT_SECS    timeout on docker info / ps               (default 15)
+#   NETNS_REBIND_CHILDREN space-separated containers the netns rebind rule
+#                         may restart                     (default qbittorrent)
+#   NETNS_SETTLE_SECS     a child that started this soon after its parent, with
+#                         no proof the parent was healthy, is restarted once
+#                                                                    (default 300)
 #   DAEMON_AGE_SECS       override the measured daemon age (tests)
 
 set -euo pipefail
@@ -82,6 +105,8 @@ CONTAINER_THRESHOLD="${CONTAINER_THRESHOLD:-3}"
 REMIND_SECS="${REMIND_SECS:-3600}"
 RECOVER_WINDOW_SECS="${RECOVER_WINDOW_SECS:-900}"
 PROBE_TIMEOUT_SECS="${PROBE_TIMEOUT_SECS:-15}"
+NETNS_REBIND_CHILDREN="${NETNS_REBIND_CHILDREN:-qbittorrent}"
+NETNS_SETTLE_SECS="${NETNS_SETTLE_SECS:-300}"
 EVENT="EEX Docker watchdog"
 UNKNOWN_AGE=999999999
 
@@ -270,6 +295,147 @@ recover() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# netns rebind: restart an allow-listed child that joined its parent's network
+# namespace before that parent was healthy
+# ---------------------------------------------------------------------------
+# Line 1: name running startedAt health networkMode. Then one line per health
+# probe: end (UTC, seconds) exit-code.
+NETNS_TEMPLATE='{{.Name}} {{.State.Running}} {{.State.StartedAt}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.HostConfig.NetworkMode}}{{if .State.Health}}{{range .State.Health.Log}}{{"\n"}}{{.End.UTC.Format "2006-01-02T15:04:05"}} {{.ExitCode}}{{end}}{{end}}'
+
+netns_inspect() {
+  with_timeout "$DOCKER_BIN" inspect -f "$NETNS_TEMPLATE" "$1" 2>/dev/null
+}
+
+to_epoch() {
+  # $1 YYYY-MM-DDTHH:MM:SS in UTC -> epoch seconds (GNU date, then BSD date);
+  # prints nothing when neither can parse it.
+  date -u -d "$1" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%S' "$1" +%s 2>/dev/null || true
+}
+
+netns_rebind_one() {
+  local child="$1" out pout first
+  local _name running c_start _health c_mode
+  local p_name p_running p_start p_health _rest
+  out="$(netns_inspect "$child")" || return 0          # not on this host
+  first="${out%%$'\n'*}"
+  read -r _name running c_start _health c_mode <<< "$first"
+  [[ "$c_mode" == container:* ]] || return 0           # own network, nothing to rebind
+  local p_ref="${c_mode#container:}"
+  if ! pout="$(netns_inspect "$p_ref")"; then
+    log "WAIT: netns: $child shares the network of a missing container ($p_ref), not restarting it"
+    return 0
+  fi
+  first="${pout%%$'\n'*}"
+  read -r p_name p_running p_start p_health _rest <<< "$first"
+  p_name="${p_name#/}"
+  local c_t="${c_start:0:19}" p_t="${p_start:0:19}" healthy=0
+  if [[ "$p_running" == "true" && ( "$p_health" == "healthy" || "$p_health" == "none" ) ]]; then
+    healthy=1
+  fi
+  [[ "$p_running" == "true" ]] || p_health="not running"
+
+  # The parent's first-seen-healthy time for its current start.
+  local pfile="$STATE_DIR/eex-docker-watchdog-netns-parent-$p_name" seen_p="" healthy_since="-"
+  if [[ -f "$pfile" ]]; then read -r seen_p healthy_since < "$pfile" || true; fi
+  [[ "$seen_p" == "$p_t" && -n "$healthy_since" ]] || healthy_since="-"
+  local prior_since="$healthy_since"
+  if [[ "$DRY_RUN" != "1" ]]; then
+    # Recorded even while the child is stopped, so a child started later can
+    # prove its parent was already healthy.
+    if [[ "$healthy" == "1" ]]; then
+      [[ "$healthy_since" != "-" ]] || healthy_since="$(date -u '+%Y-%m-%dT%H:%M:%S')"
+    else
+      healthy_since="-"
+    fi
+    printf '%s %s\n' "$p_t" "$healthy_since" > "$pfile"
+  fi
+  healthy_since="$prior_since"
+  [[ "$running" == "true" ]] || return 0                # stopped: step 2 owns it
+
+  # This child start's stored verdict.
+  local cfile="$STATE_DIR/eex-docker-watchdog-netns-$child" seen_c="" verdict="" why=""
+  if [[ -f "$cfile" ]]; then read -r seen_c verdict < "$cfile" || true; fi
+  [[ "$seen_c" == "$c_t" ]] || verdict=""
+  local fresh=0
+  [[ -n "$verdict" ]] || fresh=1
+
+  # shellcheck disable=SC2071 # ISO-8601 UTC timestamps: string order is time order
+  if [[ "$verdict" == "failed" ]]; then
+    :
+  elif [[ "$c_t" < "$p_t" ]]; then
+    verdict=stale; why="started $c_t, before $p_name's current start $p_t"
+  elif [[ -z "$verdict" ]]; then
+    if [[ "$healthy" == "0" ]]; then
+      verdict=stale; why="started $c_t while $p_name is $p_health"
+    elif [[ "$healthy_since" != "-" ]] && ! [[ "$c_t" < "$healthy_since" ]]; then
+      verdict=ok; why="started $c_t, after the watchdog saw $p_name healthy at $healthy_since"
+    else
+      local end code
+      while read -r end code; do
+        [[ -n "$end" && "$code" == "0" ]] || continue
+        if ! [[ "$end" < "$p_t" ]] && ! [[ "$c_t" < "$end" ]]; then
+          verdict=ok; why="started $c_t, after $p_name passed a health probe at $end"
+          break
+        fi
+      done < <(printf '%s\n' "$pout" | tail -n +2)
+    fi
+    if [[ -z "$verdict" ]]; then
+      local ce pe
+      ce="$(to_epoch "$c_t")"; pe="$(to_epoch "$p_t")"
+      if [[ "$ce" =~ ^[0-9]+$ && "$pe" =~ ^[0-9]+$ ]] && [[ $((ce - pe)) -lt "$NETNS_SETTLE_SECS" ]]; then
+        verdict=stale; why="started $c_t, $((ce - pe))s after $p_name with no sign $p_name was healthy yet"
+      else
+        verdict=ok; why="started $c_t, well after $p_name started $p_t"
+      fi
+    fi
+  fi
+
+  case "$verdict" in
+    ok)
+      if [[ "$fresh" == "1" ]]; then
+        log "OK: netns: $child $why, leaving it"
+        [[ "$DRY_RUN" == "1" ]] || printf '%s %s\n' "$c_t" ok > "$cfile"
+      fi
+      ;;
+    failed)
+      log "STILL: netns: restarting $child (started $c_t) failed on an earlier pass, not retrying; restart it by hand"
+      ;;
+    stale)
+      if [[ "$healthy" == "0" ]]; then
+        log "WAIT: netns: $child must rebind to $p_name's network ($why); waiting for $p_name to be healthy (now $p_health)"
+        [[ "$DRY_RUN" == "1" ]] || printf '%s %s\n' "$c_t" stale > "$cfile"
+        return 0
+      fi
+      if [[ "$DRY_RUN" == "1" ]]; then
+        log "[dry-run] would restart $child: $why; $p_name is healthy now"
+        return 0
+      fi
+      if with_timeout "$DOCKER_BIN" restart "$child" >/dev/null 2>&1; then
+        local new_t
+        out="$(netns_inspect "$child")" || out=""
+        read -r _name running new_t _rest <<< "${out%%$'\n'*}"
+        new_t="${new_t:0:19}"
+        log "ACTION: netns: restarted $child to rebind it to $p_name's network ($why)"
+        printf '%s %s\n' "${new_t:-$c_t}" ok > "$cfile"
+      else
+        log "ERROR: netns: could not restart $child ($why); not retrying for this start"
+        printf '%s %s\n' "$c_t" failed > "$cfile"
+        notify alert "Docker watchdog could not restart $child on the NAS" \
+          "$child shares $p_name's network and $why, so it may have no working VPN interface. docker restart $child failed." \
+          "Fix: docker restart $child on the NAS, then check its torrents connect." || true
+      fi
+      ;;
+  esac
+}
+
+netns_rebind_pass() {
+  local child
+  for child in $NETNS_REBIND_CHILDREN; do
+    netns_rebind_one "$child"
+  done
+}
+
 do_check() {
   if [[ "$REQUIRE_MOUNT" == "1" ]] && command -v mountpoint >/dev/null 2>&1 \
     && ! mountpoint -q "$DOCKER_ROOT"; then
@@ -298,6 +464,8 @@ do_check() {
       if [[ "$DRY_RUN" != "1" ]]; then stopped="$(stopped_expected)"; fi
     fi
   fi
+
+  netns_rebind_pass
 
   if [[ -z "$stopped" ]]; then
     track containers 1 "$CONTAINER_THRESHOLD" "" "" "" "All expected containers are running again on the NAS"

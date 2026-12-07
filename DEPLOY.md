@@ -152,8 +152,11 @@ What the script actually does (`./scripts/deploy-nas.sh --help` prints its own s
    recreation rebinds it to a new backend container).
 8. Installs the cloudflared stale-netns watchdog cron and the Docker daemon
    watchdog cron (`scripts/nas-docker-watchdog.sh`: alerts through Unraid's
-   notifier when the daemon is down, and starts the containers a daemon restart
-   leaves stopped).
+   notifier when the daemon is down and starts the containers a daemon restart
+   leaves stopped. It also restarts qbittorrent, or any container listed in
+   `NETNS_REBIND_CHILDREN`, once if it joined its parent's network namespace
+   (gluetun's) before that parent was healthy; the restart waits until the
+   parent is healthy again).
 9. **Health-gates the whole stack** (~150s ceiling): backend + recommender +
    media-core + iptv + transcoder must all report docker-healthy. On failure it
    restores the newest `:rollback-<ts>` generation, re-ups, and prints
