@@ -7,9 +7,12 @@ export function normalizeRootFolderPath(p: string): string {
   return p.replace(/[\\/]+$/, '').toLowerCase()
 }
 
-// Pick the operator-curated root folder by exact path (after normalizing
-// trailing slashes and case, the gateway's normalize_path rule) when it exists
-// in the live folder list; otherwise fall back to the first folder
+// Pick the operator-curated root folder when it exists in the live folder
+// list: the byte-identical path first, else the first path equal after
+// normalizing trailing slashes and case (the gateway's find_folder rule). On a
+// case-sensitive filesystem /data/Media and /data/media are two mounts, and a
+// normalized-only match pre-fills whichever the upstream lists first.
+// Otherwise fall back to the first folder
 // Sonarr/Radarr returns. The client always submits rootFolderPath, which
 // bypasses the server's own default; tests/vectors/arr-add-defaults.json
 // holds both sides to the same cases.
@@ -20,7 +23,9 @@ export function pickDefaultRootFolder(
   if (!folders || folders.length === 0) return null
   if (configuredPath) {
     const target = normalizeRootFolderPath(configuredPath)
-    const match = folders.find((f) => normalizeRootFolderPath(f.path) === target)
+    const match =
+      folders.find((f) => f.path === configuredPath) ??
+      folders.find((f) => normalizeRootFolderPath(f.path) === target)
     if (match) return match.path
   }
   return folders[0].path
