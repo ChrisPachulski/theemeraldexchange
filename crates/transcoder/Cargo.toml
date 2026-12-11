@@ -52,3 +52,4 @@ sentry-tracing = "0.49"
 [dev-dependencies]
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
+proptest.workspace = true
