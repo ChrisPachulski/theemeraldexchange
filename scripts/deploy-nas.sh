@@ -37,6 +37,9 @@
 #                   is git archive HEAD. Commit first unless you know better.
 #   --skip-ci-gate  Ship HEAD without waiting for a green GitHub Actions
 #                   verdict (scripts/ci-gate.sh). Same as SKIP_CI_GATE=1.
+#                   Waives EVERY check; when one check unrelated to the
+#                   change is red, CI_GATE_ALLOW_RED=<check> (e.g. audit)
+#                   waives only that one.
 #   --build-on-nas  Legacy path: compile each service on the NAS through
 #                   nas-safe-build.sh instead of pulling the CI images. Only
 #                   for when GHCR is unreachable; it is slow and has wedged
@@ -466,6 +469,18 @@ scp -q "$(dirname "$0")/nas-cloudflared-watchdog.sh" "${NAS_USER}@${NAS_HOST}:${
 ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-cloudflared-watchdog.sh \
   && printf '*/2 * * * * ${APPDATA}/scripts/nas-cloudflared-watchdog.sh >> /var/log/eex-cf-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-cloudflared-watchdog.cron \
   && update_cron" || echo '[deploy] WARN: could not install cloudflared watchdog cron'
+
+# Install/refresh the Docker daemon watchdog. On 2026-12-05 dockerd died while
+# the containers ran on without Docker's DNS: /api/health stayed 200, Live TV
+# and search answered 504 for six hours, and nothing told the operator.
+# scripts/nas-docker-watchdog.sh alerts through Unraid's notifier and starts
+# the containers a daemon restart leaves stopped. Odd minutes, so it does not
+# run on the same tick as the cloudflared watchdog.
+echo "→ Installing Docker daemon watchdog (dynamix cron, every 2 min)"
+scp -q "$(dirname "$0")/nas-docker-watchdog.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/nas-docker-watchdog.sh"
+ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-docker-watchdog.sh \
+  && printf '1-59/2 * * * * ${APPDATA}/scripts/nas-docker-watchdog.sh >> /var/log/exchange-docker-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-docker-watchdog.cron \
+  && update_cron" || echo '[deploy] WARN: could not install Docker watchdog cron'
 
 # Post-deploy healthcheck. The 5s log tail this replaces was shorter than the
 # container's 20s health start_period, so a crash-looping or boot-failing

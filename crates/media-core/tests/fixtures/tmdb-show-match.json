@@ -1,0 +1,3514 @@
+{
+ "_comment": "Real TMDB responses (2026-11-28), trimmed to the fields media-core reads: /search/tv for the shows the wrong-series audit and the library replay turned up, /tv/{id}?append_to_response=external_ids for their title-tied candidates, /find/{tvdb}?external_source=tvdb_id for folder TVDB ids.",
+ "search": {
+  "Teenage Mutant Ninja Turtles": {
+   "results": [
+    {
+     "id": 51817,
+     "name": "Teenage Mutant Ninja Turtles",
+     "original_name": "Teenage Mutant Ninja Turtles",
+     "first_air_date": "2012-09-28",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "The Teenage Mutant Ninja Turtles are back in an all-new animated series on Nickelodeon! Surfacing topside for the first ",
+     "poster_path": "/n0DN6kJf0kGeuNFUYLT6eZe5ERR.jpg",
+     "popularity": 68.273
+    },
+    {
+     "id": 160,
+     "name": "Teenage Mutant Ninja Turtles",
+     "original_name": "Teenage Mutant Ninja Turtles",
+     "first_air_date": "1987-12-14",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Four turtles fall into the sewers and are befriended by Hamato Yoshi a Japanese man sent to New York who was forced to l",
+     "poster_path": "/AaihPizftZo5YCqzEgHMwkceaEo.jpg",
+     "popularity": 51.6935
+    },
+    {
+     "id": 2284,
+     "name": "Teenage Mutant Ninja Turtles",
+     "original_name": "Teenage Mutant Ninja Turtles",
+     "first_air_date": "2003-02-08",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "When four pet turtles were bathed in alien ooze, they began to mutate and became the Teenage Mutant Ninja Turtles. Raise",
+     "poster_path": "/sEb6sTxyGoguCX4fK1G0hyzyLcv.jpg",
+     "popularity": 36.6186
+    },
+    {
+     "id": 81026,
+     "name": "Rise of the Teenage Mutant Ninja Turtles",
+     "original_name": "Rise of the Teenage Mutant Ninja Turtles",
+     "first_air_date": "2018-07-20",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Rise up! The Teenage Mutant Ninja Turtles get an all-new look, new weapons, and awesome new powers! Join the legendary h",
+     "poster_path": "/4LZxcn6nWG1yWBKG0RD98HY13b4.jpg",
+     "popularity": 21.3864
+    },
+    {
+     "id": 231394,
+     "name": "Tales of the Teenage Mutant Ninja Turtles",
+     "original_name": "Tales of the Teenage Mutant Ninja Turtles",
+     "first_air_date": "2024-08-08",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "The Turtles — Leo, Raph, Donnie and Mikey — each will go it alone for the first time. Faced with new threats and teaming",
+     "poster_path": "/o0ZlpvK0Ewd3iJYUyYPfwAAeR88.jpg",
+     "popularity": 7.2846
+    },
+    {
+     "id": 29955,
+     "name": "Mutant Turtles: Superman Legend",
+     "original_name": "ミュータント タートルズ 超人伝説編",
+     "first_air_date": "1996-05-21",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "When the Teenage Mutant Ninja Turtles acquire Mutastones from Crys-Mu, the spirit of light, they acquire the ability to ",
+     "poster_path": "/tUAkpZfNYlDctO0QzpvUofihFoo.jpg",
+     "popularity": 3.2325
+    },
+    {
+     "id": 307428,
+     "name": "TeenageMutantNinjaTurtles3D",
+     "original_name": "TeenageMutantNinjaTurtles3D",
+     "first_air_date": "2022-01-01",
+     "origin_country": [
+      "SA"
+     ],
+     "overview": "",
+     "poster_path": null,
+     "popularity": 0.0549
+    }
+   ]
+  },
+  "One Piece": {
+   "results": [
+    {
+     "id": 37854,
+     "name": "One Piece",
+     "original_name": "ワンピース",
+     "first_air_date": "1999-10-20",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "Years ago, the fearsome Pirate King, Gol D. Roger was executed leaving a huge pile of treasure and the famous \"One Piece",
+     "poster_path": "/dB4EDhre2dsC2kxYDavyKWqLQwi.jpg",
+     "popularity": 317.7153
+    },
+    {
+     "id": 111110,
+     "name": "ONE PIECE",
+     "original_name": "ONE PIECE",
+     "first_air_date": "2023-08-31",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "With his straw hat and ragtag crew, young pirate Monkey D. Luffy goes on an epic voyage for treasure.",
+     "poster_path": "/blWCPEqDGLBuLB9u89CxP9ORQP4.jpg",
+     "popularity": 29.8814
+    },
+    {
+     "id": 318918,
+     "name": "LEGO ONE PIECE",
+     "original_name": "LEGO ONE PIECE",
+     "first_air_date": "2026-09-29",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "The Straw Hats hit the high seas in a two-part LEGO special! Join Luffy, Nami, Usopp and the crew on their epic journey,",
+     "poster_path": "/hTUHZ337JzqPvRXBQ3lu0GBkOvz.jpg",
+     "popularity": 7.3874
+    },
+    {
+     "id": 241709,
+     "name": "THE ONE PIECE",
+     "original_name": "THE ONE PIECE",
+     "first_air_date": "",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "Determined to become King of the Pirates, Monkey D. Luffy leads his Straw Hat crew across treacherous seas in search of ",
+     "poster_path": "/tcBHXNxz62RaAiDRbkm6DEwiXbJ.jpg",
+     "popularity": 2.7336
+    },
+    {
+     "id": 334601,
+     "name": "One Piece Log: Fish-Man Island Saga",
+     "original_name": "SPECIAL EDITED VERSION『ONE PIECE』魚人島編",
+     "first_air_date": "2024-11-03",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "Two years after the Summit War, Monkey D. Luffy plans to reunite with the Straw Hat Pirates in the Sabaody Archipelago. ",
+     "poster_path": "/5pdBg9PvI4NX78i1ZvRKdciPIJC.jpg",
+     "popularity": 7.6139
+    },
+    {
+     "id": 243471,
+     "name": "One Piece Characters Log",
+     "original_name": "ワンピース キャラクターズLog",
+     "first_air_date": "2016-06-20",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "One Piece Characters Log is a series of recap episodes for the One Piece anime, made to commemorate the release of One P",
+     "poster_path": "/aHRHoWK4fSItzAoQO6uz3gm0OYl.jpg",
+     "popularity": 4.8313
+    },
+    {
+     "id": 316804,
+     "name": "ONE PIECE BONUS CONTENT",
+     "original_name": "ONE PIECE BONUS CONTENT",
+     "first_air_date": "2026-03-17",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Take a voyage behind the scenes in this showcase of the effects, Easter eggs and jaw-dropping stunts that brought Season",
+     "poster_path": "/vsa5qAIgtSHPgXdf32RRjyyphkg.jpg",
+     "popularity": 1.3794
+    },
+    {
+     "id": 287202,
+     "name": "One Piece in Love",
+     "original_name": "恋するワンピース",
+     "first_air_date": "2025-04-01",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "The story is about three high school students: a young male student, his girlfriend and a third wheel who is a One Piece",
+     "poster_path": "/7dl79wHu9ab1JK7WSUtbUHegBEX.jpg",
+     "popularity": 3.4863
+    },
+    {
+     "id": 318421,
+     "name": "ONE PIECE: Into the Grand Line: Official Podcast",
+     "original_name": "ONE PIECE: Into the Grand Line: Official Podcast",
+     "first_air_date": "2026-03-13",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "The Straw Hats take the helm for a deep dive into the making of season 2, featuring candid chats with the cast, crew and",
+     "poster_path": "/sF94dv9FYrBdoYrVGiSV2Qx8pvg.jpg",
+     "popularity": 1.811
+    },
+    {
+     "id": 341739,
+     "name": "One Piece D&D",
+     "original_name": "One Piece D&D",
+     "first_air_date": "2020-04-12",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "One Piece D&D is produced and streamed by Rustage, it is a D&D inspired One Piece Adventure streamed on his twitch and u",
+     "poster_path": "/c8H7E3IEOAhdlhPjOJcaP1DoeGm.jpg",
+     "popularity": 0.1919
+    },
+    {
+     "id": 343319,
+     "name": "ONE PIECE 麦わら劇場",
+     "original_name": "ONE PIECE 麦わら劇場",
+     "first_air_date": "2015-10-17",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "",
+     "poster_path": null,
+     "popularity": 0.1449
+    },
+    {
+     "id": 99112,
+     "name": "A Piece of Your Mind",
+     "original_name": "반의 반",
+     "first_air_date": "2020-03-23",
+     "origin_country": [
+      "KR"
+     ],
+     "overview": "Moon Ha-won is an AI programmer and he is the founder of AH Company. He is a consistent person with a good heart. Meanwh",
+     "poster_path": "/u25Bd08J1kdsLXdHymXkFJsseV7.jpg",
+     "popularity": 4.9068
+    },
+    {
+     "id": 37534,
+     "name": "Uta~Kata",
+     "original_name": "うた∽かた",
+     "first_air_date": "2004-10-03",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "Before you make a deal with a girl in a mirror, reflect seriously on the source of the offer. Ichika fails to heed this ",
+     "poster_path": "/8AM1KrRrJrD1mK7uc1auQMHRmp5.jpg",
+     "popularity": 4.0122
+    },
+    {
+     "id": 251,
+     "name": "Aqua Teen Hunger Force",
+     "original_name": "Aqua Teen Hunger Force",
+     "first_air_date": "2000-12-30",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "The surreal adventures of three anthropomorphic fast food items: Master Shake, Frylock and Meatwad, and their human next",
+     "poster_path": "/jCWOkfMLsT2sGHadCkmR65MWtJu.jpg",
+     "popularity": 38.8172
+    }
+   ]
+  },
+  "Avatar The Last Airbender": {
+   "results": [
+    {
+     "id": 246,
+     "name": "Avatar: The Last Airbender",
+     "original_name": "Avatar: The Last Airbender",
+     "first_air_date": "2005-02-21",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "In a war-torn world of elemental magic, a young boy reawakens to undertake a dangerous mystic quest to fulfill his desti",
+     "poster_path": "/yaGt4GIutpbXHsv48tWceWg6s56.jpg",
+     "popularity": 34.5489
+    },
+    {
+     "id": 82452,
+     "name": "Avatar: The Last Airbender",
+     "original_name": "Avatar: The Last Airbender",
+     "first_air_date": "2024-02-22",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "A young boy known as the Avatar must master the four elemental powers to save a world at war — and fight a ruthless enem",
+     "poster_path": "/lzZpWEaqzP0qVA5nkCc5ASbNcSy.jpg",
+     "popularity": 37.3722
+    }
+   ]
+  },
+  "Thomas the Tank Engine & Friends": {
+   "results": [
+    {
+     "id": 242531,
+     "name": "Thomas the Tank Engine and Friends",
+     "original_name": "Thomas the Tank Engine and Friends",
+     "first_air_date": "2022-02-27",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "Children's entertainment",
+     "poster_path": "/hh9m27NHRWjWV4YFgFwQAmGkdyN.jpg",
+     "popularity": 0.6934
+    },
+    {
+     "id": 2304,
+     "name": "Thomas & Friends",
+     "original_name": "Thomas & Friends",
+     "first_air_date": "1984-10-09",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "Thomas & Friends is a British children's television series, which had its first broadcast on the ITV network on 4 Septem",
+     "poster_path": "/wrFb5dE2yxUjz3a5V7PEXPPzsFU.jpg",
+     "popularity": 73.5745
+    }
+   ]
+  },
+  "Digimon Adventure": {
+   "results": [
+    {
+     "id": 98034,
+     "name": "Digimon Adventure:",
+     "original_name": "デジモンアドベンチャー：",
+     "first_air_date": "2020-04-05",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "It's the year 2020. The Network has become something humans can no longer do without in their daily lives. But what huma",
+     "poster_path": "/7Qspx2eFX0uBSQLLlAKnYrjZgse.jpg",
+     "popularity": 33.6186
+    },
+    {
+     "id": 99042,
+     "name": "Digimon Adventure 20th Memorial Story",
+     "original_name": "デジモンアドベンチャー20th メモリアルストーリー",
+     "first_air_date": "2019-11-22",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "A crowdfunding campaign opened for the \"Digimon Adventure Memorial Story Project.\" It was for 5 shorts that included a p",
+     "poster_path": "/gsKlxSkuiLGCL9tq6SE7q1IAaxM.jpg",
+     "popularity": 3.8734
+    },
+    {
+     "id": 31654,
+     "name": "Digimon: Digital Monsters",
+     "original_name": "デジモンアドベンチャー",
+     "first_air_date": "1999-03-07",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "While at summer camp, seven kids come across seven Digivices and are transported to a strange digital world. In this new",
+     "poster_path": "/vFJAiBNUlzEVa54mXgHGumr1z1s.jpg",
+     "popularity": 39.9019
+    }
+   ]
+  },
+  "Dragon Ball Super": {
+   "results": [
+    {
+     "id": 312359,
+     "name": "Dragon Ball Super: Beerus",
+     "original_name": "ドラゴンボール超 ビルス",
+     "first_air_date": "2026-10-11",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "When Beerus, the God of Destruction, awakens in search of a worthy rival, Goku and his friends face an epic battle to st",
+     "poster_path": "/AojgldgsOlzZV8ahyOzaiAjJWvV.jpg",
+     "popularity": 65.6955
+    },
+    {
+     "id": 62715,
+     "name": "Dragon Ball Super",
+     "original_name": "ドラゴンボール超（スーパー）",
+     "first_air_date": "2015-07-05",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "With Majin Buu defeated, Goku has taken a completely new role as...a radish farmer?! With Earth at peace, our heroes hav",
+     "poster_path": "/qEUrbXJ2qt4Rg84Btlx4STOhgte.jpg",
+     "popularity": 29.6581
+    },
+    {
+     "id": 80020,
+     "name": "Super Dragon Ball Heroes",
+     "original_name": "スーパードラゴンボールヒーローズ",
+     "first_air_date": "2018-07-01",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "Trunks returns from the future to train with Goku and Vegeta. However, it disappears without warning. Then the mysteriou",
+     "poster_path": "/8jq6xv5c1WK7KAPOXCsodm8eUxp.jpg",
+     "popularity": 26.3998
+    }
+   ]
+  },
+  "Friends": {
+   "results": [
+    {
+     "id": 1668,
+     "name": "Friends",
+     "original_name": "Friends",
+     "first_air_date": "1994-09-22",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Six young people from New York City, on their own and struggling to survive in the real world, find the companionship, c",
+     "poster_path": "/2koX1xLkpTQM4IZebYvKysFW1Nh.jpg",
+     "popularity": 973.4989
+    },
+    {
+     "id": 50821,
+     "name": "Among Friends",
+     "original_name": "Barátok közt",
+     "first_air_date": "1998-10-26",
+     "origin_country": [
+      "HU"
+     ],
+     "overview": "Miklós introduces viewers into the world of Money and Charm.",
+     "poster_path": "/mT6VFzwGPddwGjWGxzNOy4JVL8.jpg",
+     "popularity": 124.3854
+    },
+    {
+     "id": 2304,
+     "name": "Thomas & Friends",
+     "original_name": "Thomas & Friends",
+     "first_air_date": "1984-10-09",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "Thomas & Friends is a British children's television series, which had its first broadcast on the ITV network on 4 Septem",
+     "poster_path": "/wrFb5dE2yxUjz3a5V7PEXPPzsFU.jpg",
+     "popularity": 73.5745
+    },
+    {
+     "id": 36062,
+     "name": "Best Friends",
+     "original_name": "SpangaS",
+     "first_air_date": "2007-09-03",
+     "origin_country": [
+      "NL"
+     ],
+     "overview": "Best Friends follows the life of a group of friends at their high school ‘Spangalis College’. Inside and outside of scho",
+     "poster_path": "/2bH7QQ7WQfnbt1CWiX8BE5E2V4t.jpg",
+     "popularity": 92.1845
+    },
+    {
+     "id": 4606,
+     "name": "Garfield and Friends",
+     "original_name": "Garfield and Friends",
+     "first_air_date": "1988-09-17",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "The animated stories of Garfield the cat, Odie the dog, their owner Jon and the trouble they get into. And also Orson th",
+     "poster_path": "/3HyTfZ9sSCoZPYrYHMffhRVm3Af.jpg",
+     "popularity": 57.9261
+    },
+    {
+     "id": 4887,
+     "name": "Barney & Friends",
+     "original_name": "Barney & Friends",
+     "first_air_date": "1992-04-06",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Barney & Friends is an American children's television series aimed at children from ages 2 to 5. The series, which first",
+     "poster_path": "/ijt54PA1pZ2ae68ODBk3vfWSK0e.jpg",
+     "popularity": 39.7848
+    },
+    {
+     "id": 936,
+     "name": "Super Friends",
+     "original_name": "Super Friends",
+     "first_air_date": "1973-09-08",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "The most powerful heroes ever--Superman, Wonder Woman, Aquaman, Batman and Robin--join forces with teenagers Wendy and M",
+     "poster_path": "/3AvUm2Lf7YnEb7yHIJmC87mh0kK.jpg",
+     "popularity": 31.0113
+    },
+    {
+     "id": 126506,
+     "name": "Smiling Friends",
+     "original_name": "Smiling Friends",
+     "first_air_date": "2020-04-01",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Smiling Friends Inc. is a small company whose main purpose is to bring happiness and make people smile. The series follo",
+     "poster_path": "/q3CSxl3G06MBc73TpHWwBYYTPxL.jpg",
+     "popularity": 20.8369
+    },
+    {
+     "id": 241609,
+     "name": "Your Friends & Neighbors",
+     "original_name": "Your Friends & Neighbors",
+     "first_air_date": "2025-04-10",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "When a financial titan suddenly finds himself divorced and jobless, he starts robbing his wealthy neighbors to stay aflo",
+     "poster_path": "/lcp63INKEsVHUly9eayx7gEEOcG.jpg",
+     "popularity": 29.4046
+    },
+    {
+     "id": 127635,
+     "name": "Spidey and His Amazing Friends",
+     "original_name": "Spidey and His Amazing Friends",
+     "first_air_date": "2021-08-06",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Follow Peter Parker, Gwen Stacy and Miles Morales and their adventures as the young heroes team up with Hulk, Ms. Marvel",
+     "poster_path": "/etO5jDS5WgR4Y1lTyXhQcilJ6u2.jpg",
+     "popularity": 56.426
+    },
+    {
+     "id": 81425,
+     "name": "Talking Tom and Friends",
+     "original_name": "Talking Tom and Friends",
+     "first_air_date": "2014-12-23",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Armed with technological gear, great ideas and an unfailing sense of humour, Talking Tom and his friends are on a missio",
+     "poster_path": "/u6We7ht3z8bSIaUF8P7DEwopOPi.jpg",
+     "popularity": 35.7966
+    },
+    {
+     "id": 1126,
+     "name": "Happy Tree Friends",
+     "original_name": "Happy Tree Friends",
+     "first_air_date": "2000-12-01",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "This action and adventure comedy is drawn in simple appearance and combines cute forest animals with extreme graphic vio",
+     "poster_path": "/ztbEMJuGfj3QmceGTiwI7kFwBok.jpg",
+     "popularity": 20.9107
+    },
+    {
+     "id": 3527,
+     "name": "My Friends Tigger & Pooh",
+     "original_name": "My Friends Tigger & Pooh",
+     "first_air_date": "2007-05-12",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Pooh, Tigger, and friends from the Hundred Acre Wood welcome new neighbors — an adorable six-year-old girl named Darby a",
+     "poster_path": "/pjFdWwr36A5ZO8K5W5NuPRS7Bil.jpg",
+     "popularity": 35.1429
+    },
+    {
+     "id": 298550,
+     "name": "Friends Sex and Games",
+     "original_name": "Friends Sex and Games",
+     "first_air_date": "2026-10-16",
+     "origin_country": [
+      "DE"
+     ],
+     "overview": "A group of friends starts a daring game. Everyone throws their keys into a bowl—whoever picks one spends the night with ",
+     "poster_path": "/zijeb3WqqTIYJm3mmp1sb0uNGUj.jpg",
+     "popularity": 23.5341
+    },
+    {
+     "id": 44333,
+     "name": "Carol Burnett and Friends",
+     "original_name": "Carol Burnett and Friends",
+     "first_air_date": "1972-10-01",
+     "origin_country": [],
+     "overview": "Carol Burnett and Friends was a syndicated, truncated version of The Carol Burnett Show, showing only the sketches.The s",
+     "poster_path": null,
+     "popularity": 12.8802
+    },
+    {
+     "id": 31428,
+     "name": "Angela and Friends",
+     "original_name": "Angela and Friends",
+     "first_air_date": "2009-11-09",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "Daily chat show, hosted by Angela Griffin, that combines topical debate with five lifestyle clubs: Diet and Health, Beau",
+     "poster_path": "/j02elNgo62LETB22E3iGmcgyAMI.jpg",
+     "popularity": 14.7044
+    },
+    {
+     "id": 1052,
+     "name": "Fat Friends",
+     "original_name": "Fat Friends",
+     "first_air_date": "2000-10-12",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "Fat Friends is an ITV drama created by Kay Mellor, broadcast from 12 October 2000 to 24 March 2005. It follows a group o",
+     "poster_path": "/AiaWESXEPYlg7HcFSH8cyLGTFNe.jpg",
+     "popularity": 9.7085
+    },
+    {
+     "id": 239028,
+     "name": "Happy Friends",
+     "original_name": "快乐老友记",
+     "first_air_date": "2023-11-09",
+     "origin_country": [
+      "CN"
+     ],
+     "overview": "",
+     "poster_path": "/tv5YPBExl7ZFafuveJu1auttjqE.jpg",
+     "popularity": 15.1141
+    },
+    {
+     "id": 79024,
+     "name": "Aikatsu Friends!",
+     "original_name": "アイカツフレンズ!",
+     "first_air_date": "2018-04-05",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "Aine Yūki is good at making friends, and is enrolled in Star Harmony Academy's general education track. She befriends Mi",
+     "poster_path": "/pM5ND1TiH6jArgMjMbJcnGMhk5W.jpg",
+     "popularity": 15.5591
+    },
+    {
+     "id": 33749,
+     "name": "Friends and Heroes",
+     "original_name": "Friends and Heroes",
+     "first_air_date": "2007-03-12",
+     "origin_country": [
+      "CA",
+      "GB",
+      "US"
+     ],
+     "overview": "Friends and Heroes is a Christian children's program that airs on TBN, Smile of a Child TV, and was also shown on BBC TV",
+     "poster_path": "/gOSRh3fMV18SzQzAWDEwTDraa0R.jpg",
+     "popularity": 7.9396
+    }
+   ]
+  },
+  "The Great British Bake Off": {
+   "results": [
+    {
+     "id": 87012,
+     "name": "The Great British Bake Off",
+     "original_name": "The Great British Bake Off",
+     "first_air_date": "2017-08-29",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "Britain's best amateur bakers compete in the iconic white tent - all united in their aim to prove their baking skills an",
+     "poster_path": "/zZBzkM3XXZHOauKlHSv3Vg6e4iZ.jpg",
+     "popularity": 18.5434
+    },
+    {
+     "id": 34549,
+     "name": "The Great British Bake Off",
+     "original_name": "The Great British Bake Off",
+     "first_air_date": "2010-08-17",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "This British television baking competition selects from amongst its competitors the best amateur baker. The series is cr",
+     "poster_path": "/bNa02AorKSBRfWfVPmsL7SJrdfs.jpg",
+     "popularity": 12.1478
+    },
+    {
+     "id": 206957,
+     "name": "The Great British Bake Off: An Extra Slice",
+     "original_name": "The Great British Bake Off: An Extra Slice",
+     "first_air_date": "2017-08-31",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "The show that gives fans another bite of Bake Off when one helping just isn't enough. Jo Brand chats to a panel of celeb",
+     "poster_path": "/t0nPEXPG0MBjlMCTH2oUkVso9NN.jpg",
+     "popularity": 16.0415
+    },
+    {
+     "id": 61162,
+     "name": "The Great British Bake Off: An Extra Slice",
+     "original_name": "The Great British Bake Off: An Extra Slice",
+     "first_air_date": "2014-08-08",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "Jo Brand is joined by three different celebrity Bake Off fans to shine a spotlight on the good, the bad and the soggy bo",
+     "poster_path": "/weIEmbrT2KrXeohm5Evs05lpjhN.jpg",
+     "popularity": 6.4513
+    },
+    {
+     "id": 333854,
+     "name": "The Great British Bake Off: Second Helpings",
+     "original_name": "The Great British Bake Off: Second Helpings",
+     "first_air_date": "2026-09-22",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "Second Helpings is the companion show to The Great British Bake Off, offering a lively mix of discussion, interviews and",
+     "poster_path": "/qXeO04SrBT9eMtBfWwLH99hemE2.jpg",
+     "popularity": 3.1605
+    },
+    {
+     "id": 81492,
+     "name": "Junior Bake Off",
+     "original_name": "Junior Bake Off",
+     "first_air_date": "2011-10-31",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "A spinoff of 'The Great British Bake Off', this show features children aged 9-13 competing to be ‘Junior Bake Off’ Champ",
+     "poster_path": "/A2BGLw6nP0cS9Uj0WY2t6y2S8lo.jpg",
+     "popularity": 8.7897
+    },
+    {
+     "id": 79207,
+     "name": "Bake Off: The Professionals",
+     "original_name": "Bake Off: The Professionals",
+     "first_air_date": "2018-05-06",
+     "origin_country": [
+      "GB"
+     ],
+     "overview": "Teams of professional pastry chefs do battle in the kitchen.",
+     "poster_path": "/u21hiUGvF57N5pKRKIsDQOjh77i.jpg",
+     "popularity": 6.4244
+    },
+    {
+     "id": 127400,
+     "name": "Le meilleur pâtissier du Québec",
+     "original_name": "Le meilleur pâtissier du Québec",
+     "first_air_date": "2022-01-18",
+     "origin_country": [
+      "CA"
+     ],
+     "overview": "Hosted by Marie-Ève Janvier and Joël Legendre, the competition welcomes 10 amateur pastry chefs, only one of whom will w",
+     "poster_path": "/kLh0iu84zJZsrI2c073qbjaKehQ.jpg",
+     "popularity": 1.1583
+    }
+   ]
+  },
+  "Digimon Digital Monsters": {
+   "results": [
+    {
+     "id": 31654,
+     "name": "Digimon: Digital Monsters",
+     "original_name": "デジモンアドベンチャー",
+     "first_air_date": "1999-03-07",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "While at summer camp, seven kids come across seven Digivices and are transported to a strange digital world. In this new",
+     "poster_path": "/vFJAiBNUlzEVa54mXgHGumr1z1s.jpg",
+     "popularity": 39.9019
+    },
+    {
+     "id": 8991,
+     "name": "Digimon Frontier",
+     "original_name": "デジモンフロンティア",
+     "first_air_date": "2002-04-07",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "Five children receive strange messages on their cell phones that lead them to a train that takes them to the Digital Wor",
+     "poster_path": "/oPdbgUOdvgw3HUKCUv4cVWantdI.jpg",
+     "popularity": 16.7302
+    },
+    {
+     "id": 9302,
+     "name": "Digimon Tamers",
+     "original_name": "デジモンテイマーズ",
+     "first_air_date": "2001-04-01",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "Takato, Ruki, and Lee are children who have, by fate, received real Digimon, unlike the imaginary ones in the card game ",
+     "poster_path": "/r8MYNECZkwprDATctOc8rDFQ8at.jpg",
+     "popularity": 15.6772
+    }
+   ]
+  },
+  "Lost in Space": {
+   "results": [
+    {
+     "id": 3051,
+     "name": "Lost in Space",
+     "original_name": "Lost in Space",
+     "first_air_date": "1965-09-15",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "The space family Robinson is sent on a five-year mission to find a new planet to colonise. The voyage is sabotaged time ",
+     "poster_path": "/f7xArCMZPBW7SoCsqsOXvc3X8Ry.jpg",
+     "popularity": 36.959
+    },
+    {
+     "id": 75758,
+     "name": "Lost in Space",
+     "original_name": "Lost in Space",
+     "first_air_date": "2018-04-13",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "After crash-landing on an alien planet, the Robinson family fights against all odds to survive and escape. But they're s",
+     "poster_path": "/y8NJnTXzb4rio9uvVYFVrXEMofU.jpg",
+     "popularity": 22.8153
+    },
+    {
+     "id": 88041,
+     "name": "Astra Lost in Space",
+     "original_name": "彼方のアストラ",
+     "first_air_date": "2019-07-03",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "In the year 2063, eight high school students and a kid are flown out to Planet Camp, tasked with surviving on their own ",
+     "poster_path": "/1oWkjOncGp10NpMyS28DEIfFiFL.jpg",
+     "popularity": 9.1487
+    },
+    {
+     "id": 330927,
+     "name": "Love Lost in the Space",
+     "original_name": "Love Lost in the Space",
+     "first_air_date": "",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Betrayed by her husband and left to die in space, she wakes up ten years in the past with a second chance. Determined to",
+     "poster_path": "/uztHZ8621Fe1eZ9kDUW1c4jttLV.jpg",
+     "popularity": 0.0718
+    },
+    {
+     "id": 2328,
+     "name": "Power Rangers",
+     "original_name": "Power Rangers",
+     "first_air_date": "1993-08-28",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "A team of teenagers with attitude are recruited to save Angel Grove from the evil witch, Rita Repulsa, and later, Lord Z",
+     "poster_path": "/qx3SJlAp2RK656TusqKx1qEqVMW.jpg",
+     "popularity": 44.3817
+    },
+    {
+     "id": 3303,
+     "name": "Space Ghost and Dino Boy",
+     "original_name": "Space Ghost and Dino Boy",
+     "first_air_date": "1966-09-10",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Intergalactic policeman Space Ghost navigates the cosmos in his tricked-out spaceship, The Phantom Cruiser, battling vil",
+     "poster_path": "/hD2ciSqTHxnvF0MQbJdMBmi6XM4.jpg",
+     "popularity": 11.9176
+    }
+   ]
+  },
+  "Battlestar Galactica|2003": {
+   "results": [
+    {
+     "id": 71365,
+     "name": "Battlestar Galactica",
+     "original_name": "Battlestar Galactica",
+     "first_air_date": "2003-12-08",
+     "origin_country": [
+      "CA"
+     ],
+     "overview": "A re-imagining of the original series in which a \"rag-tag fugitive fleet\" of the last remnants of mankind flees pursuing",
+     "poster_path": "/imTQ4nBdA68TVpLaWhhQJnb7NQh.jpg",
+     "popularity": 9.6038
+    }
+   ]
+  },
+  "Battlestar Galactica": {
+   "results": [
+    {
+     "id": 1972,
+     "name": "Battlestar Galactica",
+     "original_name": "Battlestar Galactica",
+     "first_air_date": "2004-10-18",
+     "origin_country": [
+      "CA",
+      "US",
+      "GB"
+     ],
+     "overview": "When an old enemy, the Cylons, resurface and obliterate the 12 colonies, the crew of the aged Galactica protect a small ",
+     "poster_path": "/99PJSbcO2LeM10uOGWeFihNp77j.jpg",
+     "popularity": 51.855
+    },
+    {
+     "id": 501,
+     "name": "Battlestar Galactica",
+     "original_name": "Battlestar Galactica",
+     "first_air_date": "1978-09-17",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "When the 12 Colonies of Man are wiped out by a cybernetic race called the Cylons, Commander Adama and the crew of the ba",
+     "poster_path": "/27jl4H9PauenZlmVBbOO1pr1lGf.jpg",
+     "popularity": 18.704
+    },
+    {
+     "id": 71365,
+     "name": "Battlestar Galactica",
+     "original_name": "Battlestar Galactica",
+     "first_air_date": "2003-12-08",
+     "origin_country": [
+      "CA"
+     ],
+     "overview": "A re-imagining of the original series in which a \"rag-tag fugitive fleet\" of the last remnants of mankind flees pursuing",
+     "poster_path": "/imTQ4nBdA68TVpLaWhhQJnb7NQh.jpg",
+     "popularity": 9.6038
+    },
+    {
+     "id": 33240,
+     "name": "Battlestar Galactica: Blood & Chrome",
+     "original_name": "Battlestar Galactica: Blood & Chrome",
+     "first_air_date": "2012-11-09",
+     "origin_country": [
+      "US",
+      "CA"
+     ],
+     "overview": "The first Cylon war has been raging for 10 years and a young Ensign William Adama joins the fleet. He's disappointed not",
+     "poster_path": "/fuHuvxnfcPXZauX1Pm7qwmc9k5L.jpg",
+     "popularity": 4.1454
+    },
+    {
+     "id": 4621,
+     "name": "Galactica 1980",
+     "original_name": "Galactica 1980",
+     "first_air_date": "1980-01-27",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "30 years after the original Battlestar Galactica series. Upon reaching Earth, the inhabitants of the renegade starfleet ",
+     "poster_path": "/spBhYAvmJnP6wSxT1omQn7TZwoY.jpg",
+     "popularity": 8.3225
+    }
+   ]
+  },
+  "Adventure Time|2008": {
+   "results": []
+  },
+  "Adventure Time": {
+   "results": [
+    {
+     "id": 15260,
+     "name": "Adventure Time",
+     "original_name": "Adventure Time",
+     "first_air_date": "2010-04-05",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Young Finn and his shape-shifting dog buddy, Jake, go on a series of surreal adventures as they journey through the post",
+     "poster_path": "/qk3eQ8jW4opJ48gFWYUXWaMT4l.jpg",
+     "popularity": 107.8132
+    },
+    {
+     "id": 131378,
+     "name": "Adventure Time: Fionna and Cake",
+     "original_name": "Adventure Time: Fionna and Cake",
+     "first_air_date": "2023-08-31",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Fionna and Cake – with the help of the former Ice King, Simon Petrikov - embark on a multiverse-hopping adventure and jo",
+     "poster_path": "/fi1b6U1kp73xheECzqwzMn8u3mX.jpg",
+     "popularity": 31.7903
+    },
+    {
+     "id": 256694,
+     "name": "Adventure Time: Side Quests",
+     "original_name": "Adventure Time: Side Quests",
+     "first_air_date": "2026-06-29",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Young hero Finn and his magical dog best friend Jake embark on adventures across the fantastical land of Ooo — partying ",
+     "poster_path": "/9CzcOB5J2ld2mIRMzHIwYGYx1Cn.jpg",
+     "popularity": 16.5008
+    },
+    {
+     "id": 94810,
+     "name": "Adventure Time: Distant Lands",
+     "original_name": "Adventure Time: Distant Lands",
+     "first_air_date": "2020-06-25",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Based on the animated series Adventure Time, these four specials explore the unseen corners of the world with both famil",
+     "poster_path": "/qoxFg9236pkpkBuUbqudPTIHlnW.jpg",
+     "popularity": 12.3296
+    },
+    {
+     "id": 33250,
+     "name": "Adventure Time",
+     "original_name": "Adventure Time",
+     "first_air_date": "1967-04-21",
+     "origin_country": [],
+     "overview": "Adventure Time was a Canadian children's adventure television series which aired on CBC Television in 1967 and 1968. Aim",
+     "poster_path": null,
+     "popularity": 0.1743
+    },
+    {
+     "id": 9016,
+     "name": "Adventure Time",
+     "original_name": "Adventure Time",
+     "first_air_date": "1959-01-01",
+     "origin_country": [],
+     "overview": "Adventure Time was a local children's television show on WTAE-TV 4 in Pittsburgh, Pennsylvania, from 1959 to 1975. It wa",
+     "poster_path": null,
+     "popularity": 0.1309
+    },
+    {
+     "id": 326337,
+     "name": "Adventure Time: Bubblegum & Marceline",
+     "original_name": "Adventure Time: Bubblegum & Marceline",
+     "first_air_date": "",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "Princess Bubblegum and Marceline the Vampire Queen journey across the farthest reaches of Ooo, encountering familiar fac",
+     "poster_path": "/bhj7c9HlBKYUcKITQ7MEPTAI0iK.jpg",
+     "popularity": 0.6887
+    },
+    {
+     "id": 308114,
+     "name": "Hurray! Adventure Time",
+     "original_name": "Aventura, strigați: URA!",
+     "first_air_date": "2022-02-22",
+     "origin_country": [
+      "RO"
+     ],
+     "overview": "Hurray! Adventure Time, it's a reality show in which Speak and Stefania go on an adventure, in different exotic areas su",
+     "poster_path": "/mxWiVjIvepC6wxCxUImteXzHVgg.jpg",
+     "popularity": 0.7703
+    },
+    {
+     "id": 256696,
+     "name": "Adventure Time: Heyo BMO",
+     "original_name": "Adventure Time: Heyo BMO",
+     "first_air_date": "",
+     "origin_country": [
+      "US"
+     ],
+     "overview": "In the fantastical Land of Ooo, the little robot BMO is on a new adventure. Now settled in a new neighborhood with new f",
+     "poster_path": "/g8NJAJ2Y6wIryZtCw5mr3Wrw8xN.jpg",
+     "popularity": 0.2021
+    },
+    {
+     "id": 322320,
+     "name": "Adventure Time Extras Shorts",
+     "original_name": "Adventure Time Extras Shorts",
+     "first_air_date": "2015-01-01",
+     "origin_country": [
+      "SA"
+     ],
+     "overview": "",
+     "poster_path": null,
+     "popularity": 0.0517
+    }
+   ]
+  },
+  "Land of the Lustrous": {
+   "results": [
+    {
+     "id": 74091,
+     "name": "Land of the Lustrous",
+     "original_name": "宝石の国",
+     "first_air_date": "2017-10-07",
+     "origin_country": [
+      "JP"
+     ],
+     "overview": "In the mysterious future, crystalline organisms called Gems inhabit a world that has been destroyed by six meteors. Each",
+     "poster_path": "/4xCCKt34QfU0krs1XKsQI4152sE.jpg",
+     "popularity": 11.5329
+    }
+   ]
+  }
+ },
+ "details": {
+  "160": {
+   "id": 160,
+   "name": "Teenage Mutant Ninja Turtles",
+   "original_name": "Teenage Mutant Ninja Turtles",
+   "first_air_date": "1987-12-14",
+   "last_air_date": "1996-11-02",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Four turtles fall into the sewers and are befriended by Hamato Yoshi a Japanese man sent to New York who was forced to live in the sewers. One day he sees a str",
+   "poster_path": "/AaihPizftZo5YCqzEgHMwkceaEo.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 18
+    },
+    {
+     "season_number": 1,
+     "episode_count": 5
+    },
+    {
+     "season_number": 2,
+     "episode_count": 13
+    },
+    {
+     "season_number": 3,
+     "episode_count": 47
+    },
+    {
+     "season_number": 4,
+     "episode_count": 39
+    },
+    {
+     "season_number": 5,
+     "episode_count": 22
+    },
+    {
+     "season_number": 6,
+     "episode_count": 16
+    },
+    {
+     "season_number": 7,
+     "episode_count": 27
+    },
+    {
+     "season_number": 8,
+     "episode_count": 8
+    },
+    {
+     "season_number": 9,
+     "episode_count": 8
+    },
+    {
+     "season_number": 10,
+     "episode_count": 8
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0131613",
+    "tvdb_id": 74582
+   }
+  },
+  "246": {
+   "id": 246,
+   "name": "Avatar: The Last Airbender",
+   "original_name": "Avatar: The Last Airbender",
+   "first_air_date": "2005-02-21",
+   "last_air_date": "2008-07-19",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "In a war-torn world of elemental magic, a young boy reawakens to undertake a dangerous mystic quest to fulfill his destiny as the Avatar, and bring peace to the",
+   "poster_path": "/yaGt4GIutpbXHsv48tWceWg6s56.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 24
+    },
+    {
+     "season_number": 1,
+     "episode_count": 20
+    },
+    {
+     "season_number": 2,
+     "episode_count": 20
+    },
+    {
+     "season_number": 3,
+     "episode_count": 21
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0417299",
+    "tvdb_id": 74852
+   }
+  },
+  "501": {
+   "id": 501,
+   "name": "Battlestar Galactica",
+   "original_name": "Battlestar Galactica",
+   "first_air_date": "1978-09-17",
+   "last_air_date": "1979-04-29",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "When the 12 Colonies of Man are wiped out by a cybernetic race called the Cylons, Commander Adama and the crew of the battlestar Galactica lead a ragtag fleet o",
+   "poster_path": "/27jl4H9PauenZlmVBbOO1pr1lGf.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 21
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0076984",
+    "tvdb_id": 71173
+   }
+  },
+  "936": {
+   "id": 936,
+   "name": "Super Friends",
+   "original_name": "Super Friends",
+   "first_air_date": "1973-09-08",
+   "last_air_date": "1985-10-26",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "The most powerful heroes ever--Superman, Wonder Woman, Aquaman, Batman and Robin--join forces with teenagers Wendy and Marvin and their dog, Marvel the Wonderdo",
+   "poster_path": "/3AvUm2Lf7YnEb7yHIJmC87mh0kK.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 2
+    },
+    {
+     "season_number": 1,
+     "episode_count": 16
+    },
+    {
+     "season_number": 2,
+     "episode_count": 15
+    },
+    {
+     "season_number": 3,
+     "episode_count": 32
+    },
+    {
+     "season_number": 4,
+     "episode_count": 8
+    },
+    {
+     "season_number": 5,
+     "episode_count": 8
+    },
+    {
+     "season_number": 6,
+     "episode_count": 6
+    },
+    {
+     "season_number": 7,
+     "episode_count": 8
+    },
+    {
+     "season_number": 8,
+     "episode_count": 8
+    },
+    {
+     "season_number": 9,
+     "episode_count": 8
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0069641",
+    "tvdb_id": 254222
+   }
+  },
+  "1126": {
+   "id": 1126,
+   "name": "Happy Tree Friends",
+   "original_name": "Happy Tree Friends",
+   "first_air_date": "2000-12-01",
+   "last_air_date": "2026-09-04",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "This action and adventure comedy is drawn in simple appearance and combines cute forest animals with extreme graphic violence. Each episode revolves around the ",
+   "poster_path": "/ztbEMJuGfj3QmceGTiwI7kFwBok.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 38
+    },
+    {
+     "season_number": 1,
+     "episode_count": 27
+    },
+    {
+     "season_number": 2,
+     "episode_count": 28
+    },
+    {
+     "season_number": 3,
+     "episode_count": 25
+    },
+    {
+     "season_number": 4,
+     "episode_count": 9
+    },
+    {
+     "season_number": 5,
+     "episode_count": 39
+    },
+    {
+     "season_number": 6,
+     "episode_count": 11
+    },
+    {
+     "season_number": 7,
+     "episode_count": 13
+    },
+    {
+     "season_number": 8,
+     "episode_count": 5
+    },
+    {
+     "season_number": 9,
+     "episode_count": 6
+    },
+    {
+     "season_number": 10,
+     "episode_count": 7
+    },
+    {
+     "season_number": 11,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0770762",
+    "tvdb_id": 80534
+   }
+  },
+  "1668": {
+   "id": 1668,
+   "name": "Friends",
+   "original_name": "Friends",
+   "first_air_date": "1994-09-22",
+   "last_air_date": "2004-05-06",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Six young people from New York City, on their own and struggling to survive in the real world, find the companionship, comfort and support they get from each ot",
+   "poster_path": "/2koX1xLkpTQM4IZebYvKysFW1Nh.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 39
+    },
+    {
+     "season_number": 1,
+     "episode_count": 24
+    },
+    {
+     "season_number": 2,
+     "episode_count": 24
+    },
+    {
+     "season_number": 3,
+     "episode_count": 25
+    },
+    {
+     "season_number": 4,
+     "episode_count": 23
+    },
+    {
+     "season_number": 5,
+     "episode_count": 23
+    },
+    {
+     "season_number": 6,
+     "episode_count": 23
+    },
+    {
+     "season_number": 7,
+     "episode_count": 23
+    },
+    {
+     "season_number": 8,
+     "episode_count": 23
+    },
+    {
+     "season_number": 9,
+     "episode_count": 23
+    },
+    {
+     "season_number": 10,
+     "episode_count": 17
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0108778",
+    "tvdb_id": 79168
+   }
+  },
+  "1972": {
+   "id": 1972,
+   "name": "Battlestar Galactica",
+   "original_name": "Battlestar Galactica",
+   "first_air_date": "2004-10-18",
+   "last_air_date": "2009-03-20",
+   "origin_country": [
+    "CA",
+    "US",
+    "GB"
+   ],
+   "overview": "When an old enemy, the Cylons, resurface and obliterate the 12 colonies, the crew of the aged Galactica protect a small civilian fleet - the last of humanity - ",
+   "poster_path": "/99PJSbcO2LeM10uOGWeFihNp77j.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 47
+    },
+    {
+     "season_number": 1,
+     "episode_count": 13
+    },
+    {
+     "season_number": 2,
+     "episode_count": 20
+    },
+    {
+     "season_number": 3,
+     "episode_count": 20
+    },
+    {
+     "season_number": 4,
+     "episode_count": 20
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0407362",
+    "tvdb_id": 73545
+   }
+  },
+  "2284": {
+   "id": 2284,
+   "name": "Teenage Mutant Ninja Turtles",
+   "original_name": "Teenage Mutant Ninja Turtles",
+   "first_air_date": "2003-02-08",
+   "last_air_date": "2009-02-28",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "When four pet turtles were bathed in alien ooze, they began to mutate and became the Teenage Mutant Ninja Turtles. Raised in New York City sewers by their foste",
+   "poster_path": "/sEb6sTxyGoguCX4fK1G0hyzyLcv.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 23
+    },
+    {
+     "season_number": 1,
+     "episode_count": 26
+    },
+    {
+     "season_number": 2,
+     "episode_count": 26
+    },
+    {
+     "season_number": 3,
+     "episode_count": 26
+    },
+    {
+     "season_number": 4,
+     "episode_count": 25
+    },
+    {
+     "season_number": 5,
+     "episode_count": 12
+    },
+    {
+     "season_number": 6,
+     "episode_count": 26
+    },
+    {
+     "season_number": 7,
+     "episode_count": 13
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0318913",
+    "tvdb_id": 71032
+   }
+  },
+  "2304": {
+   "id": 2304,
+   "name": "Thomas & Friends",
+   "original_name": "Thomas & Friends",
+   "first_air_date": "1984-10-09",
+   "last_air_date": "2021-01-20",
+   "origin_country": [
+    "GB"
+   ],
+   "overview": "Thomas & Friends is a British children's television series, which had its first broadcast on the ITV network on 4 September 1984. It is based on The Railway Ser",
+   "poster_path": "/wrFb5dE2yxUjz3a5V7PEXPPzsFU.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 153
+    },
+    {
+     "season_number": 1,
+     "episode_count": 26
+    },
+    {
+     "season_number": 2,
+     "episode_count": 26
+    },
+    {
+     "season_number": 3,
+     "episode_count": 26
+    },
+    {
+     "season_number": 4,
+     "episode_count": 26
+    },
+    {
+     "season_number": 5,
+     "episode_count": 26
+    },
+    {
+     "season_number": 6,
+     "episode_count": 26
+    },
+    {
+     "season_number": 7,
+     "episode_count": 26
+    },
+    {
+     "season_number": 8,
+     "episode_count": 26
+    },
+    {
+     "season_number": 9,
+     "episode_count": 26
+    },
+    {
+     "season_number": 10,
+     "episode_count": 28
+    },
+    {
+     "season_number": 11,
+     "episode_count": 26
+    },
+    {
+     "season_number": 12,
+     "episode_count": 20
+    },
+    {
+     "season_number": 13,
+     "episode_count": 20
+    },
+    {
+     "season_number": 14,
+     "episode_count": 20
+    },
+    {
+     "season_number": 15,
+     "episode_count": 20
+    },
+    {
+     "season_number": 16,
+     "episode_count": 20
+    },
+    {
+     "season_number": 17,
+     "episode_count": 26
+    },
+    {
+     "season_number": 18,
+     "episode_count": 26
+    },
+    {
+     "season_number": 19,
+     "episode_count": 26
+    },
+    {
+     "season_number": 20,
+     "episode_count": 28
+    },
+    {
+     "season_number": 21,
+     "episode_count": 18
+    },
+    {
+     "season_number": 22,
+     "episode_count": 26
+    },
+    {
+     "season_number": 23,
+     "episode_count": 23
+    },
+    {
+     "season_number": 24,
+     "episode_count": 23
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0086815",
+    "tvdb_id": 78949
+   }
+  },
+  "2328": {
+   "id": 2328,
+   "name": "Power Rangers",
+   "original_name": "Power Rangers",
+   "first_air_date": "1993-08-28",
+   "last_air_date": "2023-09-29",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "A team of teenagers with attitude are recruited to save Angel Grove from the evil witch, Rita Repulsa, and later, Lord Zedd, Emperor of all he sees, and their h",
+   "poster_path": "/qx3SJlAp2RK656TusqKx1qEqVMW.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 46
+    },
+    {
+     "season_number": 1,
+     "episode_count": 60
+    },
+    {
+     "season_number": 2,
+     "episode_count": 52
+    },
+    {
+     "season_number": 3,
+     "episode_count": 43
+    },
+    {
+     "season_number": 4,
+     "episode_count": 50
+    },
+    {
+     "season_number": 5,
+     "episode_count": 45
+    },
+    {
+     "season_number": 6,
+     "episode_count": 43
+    },
+    {
+     "season_number": 7,
+     "episode_count": 45
+    },
+    {
+     "season_number": 8,
+     "episode_count": 40
+    },
+    {
+     "season_number": 9,
+     "episode_count": 40
+    },
+    {
+     "season_number": 10,
+     "episode_count": 40
+    },
+    {
+     "season_number": 11,
+     "episode_count": 38
+    },
+    {
+     "season_number": 12,
+     "episode_count": 38
+    },
+    {
+     "season_number": 13,
+     "episode_count": 38
+    },
+    {
+     "season_number": 14,
+     "episode_count": 32
+    },
+    {
+     "season_number": 15,
+     "episode_count": 32
+    },
+    {
+     "season_number": 16,
+     "episode_count": 32
+    },
+    {
+     "season_number": 17,
+     "episode_count": 32
+    },
+    {
+     "season_number": 18,
+     "episode_count": 23
+    },
+    {
+     "season_number": 19,
+     "episode_count": 22
+    },
+    {
+     "season_number": 20,
+     "episode_count": 22
+    },
+    {
+     "season_number": 21,
+     "episode_count": 20
+    },
+    {
+     "season_number": 22,
+     "episode_count": 22
+    },
+    {
+     "season_number": 23,
+     "episode_count": 22
+    },
+    {
+     "season_number": 24,
+     "episode_count": 22
+    },
+    {
+     "season_number": 25,
+     "episode_count": 22
+    },
+    {
+     "season_number": 26,
+     "episode_count": 22
+    },
+    {
+     "season_number": 27,
+     "episode_count": 22
+    },
+    {
+     "season_number": 28,
+     "episode_count": 22
+    },
+    {
+     "season_number": 29,
+     "episode_count": 22
+    },
+    {
+     "season_number": 30,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0106064",
+    "tvdb_id": 72553
+   }
+  },
+  "3051": {
+   "id": 3051,
+   "name": "Lost in Space",
+   "original_name": "Lost in Space",
+   "first_air_date": "1965-09-15",
+   "last_air_date": "1968-03-06",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "The space family Robinson is sent on a five-year mission to find a new planet to colonise. The voyage is sabotaged time and again by an inept stowaway, Dr. Zach",
+   "poster_path": "/f7xArCMZPBW7SoCsqsOXvc3X8Ry.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 57
+    },
+    {
+     "season_number": 1,
+     "episode_count": 29
+    },
+    {
+     "season_number": 2,
+     "episode_count": 30
+    },
+    {
+     "season_number": 3,
+     "episode_count": 24
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0058824",
+    "tvdb_id": 72923
+   }
+  },
+  "3303": {
+   "id": 3303,
+   "name": "Space Ghost and Dino Boy",
+   "original_name": "Space Ghost and Dino Boy",
+   "first_air_date": "1966-09-10",
+   "last_air_date": "1967-09-16",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Intergalactic policeman Space Ghost navigates the cosmos in his tricked-out spaceship, The Phantom Cruiser, battling villains like Brak and Zorak in his legenda",
+   "poster_path": "/hD2ciSqTHxnvF0MQbJdMBmi6XM4.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 3
+    },
+    {
+     "season_number": 1,
+     "episode_count": 60
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0060026",
+    "tvdb_id": 76830
+   }
+  },
+  "4606": {
+   "id": 4606,
+   "name": "Garfield and Friends",
+   "original_name": "Garfield and Friends",
+   "first_air_date": "1988-09-17",
+   "last_air_date": "1994-12-10",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "The animated stories of Garfield the cat, Odie the dog, their owner Jon and the trouble they get into. And also Orson the Pig and his adventures on a farm with ",
+   "poster_path": "/3HyTfZ9sSCoZPYrYHMffhRVm3Af.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 39
+    },
+    {
+     "season_number": 2,
+     "episode_count": 78
+    },
+    {
+     "season_number": 3,
+     "episode_count": 54
+    },
+    {
+     "season_number": 4,
+     "episode_count": 48
+    },
+    {
+     "season_number": 5,
+     "episode_count": 48
+    },
+    {
+     "season_number": 6,
+     "episode_count": 48
+    },
+    {
+     "season_number": 7,
+     "episode_count": 48
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0094469",
+    "tvdb_id": 77054
+   }
+  },
+  "4621": {
+   "id": 4621,
+   "name": "Galactica 1980",
+   "original_name": "Galactica 1980",
+   "first_air_date": "1980-01-27",
+   "last_air_date": "1980-05-04",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "30 years after the original Battlestar Galactica series. Upon reaching Earth, the inhabitants of the renegade starfleet take action when they realize earthlings",
+   "poster_path": "/spBhYAvmJnP6wSxT1omQn7TZwoY.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0080221",
+    "tvdb_id": 71170
+   }
+  },
+  "4887": {
+   "id": 4887,
+   "name": "Barney & Friends",
+   "original_name": "Barney & Friends",
+   "first_air_date": "1992-04-06",
+   "last_air_date": "2010-11-02",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Barney & Friends is an American children's television series aimed at children from ages 2 to 5. The series, which first aired on April 6, 1992, features the ti",
+   "poster_path": "/ijt54PA1pZ2ae68ODBk3vfWSK0e.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 73
+    },
+    {
+     "season_number": 1,
+     "episode_count": 30
+    },
+    {
+     "season_number": 2,
+     "episode_count": 18
+    },
+    {
+     "season_number": 3,
+     "episode_count": 20
+    },
+    {
+     "season_number": 4,
+     "episode_count": 20
+    },
+    {
+     "season_number": 5,
+     "episode_count": 20
+    },
+    {
+     "season_number": 6,
+     "episode_count": 20
+    },
+    {
+     "season_number": 7,
+     "episode_count": 20
+    },
+    {
+     "season_number": 8,
+     "episode_count": 20
+    },
+    {
+     "season_number": 9,
+     "episode_count": 20
+    },
+    {
+     "season_number": 10,
+     "episode_count": 40
+    },
+    {
+     "season_number": 11,
+     "episode_count": 40
+    },
+    {
+     "season_number": 12,
+     "episode_count": 10
+    },
+    {
+     "season_number": 13,
+     "episode_count": 10
+    },
+    {
+     "season_number": 14,
+     "episode_count": 20
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0144701",
+    "tvdb_id": 72180
+   }
+  },
+  "9016": {
+   "id": 9016,
+   "name": "Adventure Time",
+   "original_name": "Adventure Time",
+   "first_air_date": "1959-01-01",
+   "last_air_date": "1959-01-01",
+   "origin_country": [],
+   "overview": "Adventure Time was a local children's television show on WTAE-TV 4 in Pittsburgh, Pennsylvania, from 1959 to 1975. It was hosted by Paul Shannon, with guitarist",
+   "poster_path": null,
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 1
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
+   }
+  },
+  "15260": {
+   "id": 15260,
+   "name": "Adventure Time",
+   "original_name": "Adventure Time",
+   "first_air_date": "2010-04-05",
+   "last_air_date": "2018-09-03",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Young Finn and his shape-shifting dog buddy, Jake, go on a series of surreal adventures as they journey through the postapocalyptic Land of Ooo.",
+   "poster_path": "/qk3eQ8jW4opJ48gFWYUXWaMT4l.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 17
+    },
+    {
+     "season_number": 1,
+     "episode_count": 26
+    },
+    {
+     "season_number": 2,
+     "episode_count": 26
+    },
+    {
+     "season_number": 3,
+     "episode_count": 26
+    },
+    {
+     "season_number": 4,
+     "episode_count": 26
+    },
+    {
+     "season_number": 5,
+     "episode_count": 52
+    },
+    {
+     "season_number": 6,
+     "episode_count": 43
+    },
+    {
+     "season_number": 7,
+     "episode_count": 26
+    },
+    {
+     "season_number": 8,
+     "episode_count": 27
+    },
+    {
+     "season_number": 9,
+     "episode_count": 14
+    },
+    {
+     "season_number": 10,
+     "episode_count": 13
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt1305826",
+    "tvdb_id": 152831
+   }
+  },
+  "31654": {
+   "id": 31654,
+   "name": "Digimon: Digital Monsters",
+   "original_name": "デジモンアドベンチャー",
+   "first_air_date": "1999-03-07",
+   "last_air_date": "2001-03-25",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "While at summer camp, seven kids come across seven Digivices and are transported to a strange digital world. In this new world they make friends with creatures ",
+   "poster_path": "/vFJAiBNUlzEVa54mXgHGumr1z1s.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 54
+    },
+    {
+     "season_number": 2,
+     "episode_count": 50
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0210418",
+    "tvdb_id": 72241
+   }
+  },
+  "33240": {
+   "id": 33240,
+   "name": "Battlestar Galactica: Blood & Chrome",
+   "original_name": "Battlestar Galactica: Blood & Chrome",
+   "first_air_date": "2012-11-09",
+   "last_air_date": "2012-12-07",
+   "origin_country": [
+    "US",
+    "CA"
+   ],
+   "overview": "The first Cylon war has been raging for 10 years and a young Ensign William Adama joins the fleet. He's disappointed not to be assigned to a fighter but to a fr",
+   "poster_path": "/fuHuvxnfcPXZauX1Pm7qwmc9k5L.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 2
+    },
+    {
+     "season_number": 1,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt1704292",
+    "tvdb_id": 204781
+   }
+  },
+  "33250": {
+   "id": 33250,
+   "name": "Adventure Time",
+   "original_name": "Adventure Time",
+   "first_air_date": "1967-04-21",
+   "last_air_date": "1967-04-21",
+   "origin_country": [],
+   "overview": "Adventure Time was a Canadian children's adventure television series which aired on CBC Television in 1967 and 1968. Aimed at children, each episode took viewer",
+   "poster_path": null,
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 1
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
+   }
+  },
+  "34549": {
+   "id": 34549,
+   "name": "The Great British Bake Off",
+   "original_name": "The Great British Bake Off",
+   "first_air_date": "2010-08-17",
+   "last_air_date": "2016-10-27",
+   "origin_country": [
+    "GB"
+   ],
+   "overview": "This British television baking competition selects from amongst its competitors the best amateur baker. The series is credited with reinvigorating interest in b",
+   "poster_path": "/bNa02AorKSBRfWfVPmsL7SJrdfs.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 11
+    },
+    {
+     "season_number": 1,
+     "episode_count": 6
+    },
+    {
+     "season_number": 2,
+     "episode_count": 11
+    },
+    {
+     "season_number": 3,
+     "episode_count": 14
+    },
+    {
+     "season_number": 4,
+     "episode_count": 15
+    },
+    {
+     "season_number": 5,
+     "episode_count": 16
+    },
+    {
+     "season_number": 6,
+     "episode_count": 16
+    },
+    {
+     "season_number": 7,
+     "episode_count": 11
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt1877368",
+    "tvdb_id": 184871
+   }
+  },
+  "36062": {
+   "id": 36062,
+   "name": "Best Friends",
+   "original_name": "SpangaS",
+   "first_air_date": "2007-09-03",
+   "last_air_date": "2022-04-28",
+   "origin_country": [
+    "NL"
+   ],
+   "overview": "Best Friends follows the life of a group of friends at their high school ‘Spangalis College’. Inside and outside of school exciting and challenging experiences ",
+   "poster_path": "/2bH7QQ7WQfnbt1CWiX8BE5E2V4t.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 11
+    },
+    {
+     "season_number": 1,
+     "episode_count": 150
+    },
+    {
+     "season_number": 2,
+     "episode_count": 130
+    },
+    {
+     "season_number": 3,
+     "episode_count": 129
+    },
+    {
+     "season_number": 4,
+     "episode_count": 180
+    },
+    {
+     "season_number": 5,
+     "episode_count": 1
+    },
+    {
+     "season_number": 6,
+     "episode_count": 8
+    },
+    {
+     "season_number": 7,
+     "episode_count": 180
+    },
+    {
+     "season_number": 8,
+     "episode_count": 180
+    },
+    {
+     "season_number": 9,
+     "episode_count": 180
+    },
+    {
+     "season_number": 10,
+     "episode_count": 180
+    },
+    {
+     "season_number": 11,
+     "episode_count": 180
+    },
+    {
+     "season_number": 12,
+     "episode_count": 181
+    },
+    {
+     "season_number": 13,
+     "episode_count": 180
+    },
+    {
+     "season_number": 14,
+     "episode_count": 159
+    },
+    {
+     "season_number": 15,
+     "episode_count": 128
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt1112587",
+    "tvdb_id": 226231
+   }
+  },
+  "37854": {
+   "id": 37854,
+   "name": "One Piece",
+   "original_name": "ワンピース",
+   "first_air_date": "1999-10-20",
+   "last_air_date": "2026-09-27",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "Years ago, the fearsome Pirate King, Gol D. Roger was executed leaving a huge pile of treasure and the famous \"One Piece\" behind. Whoever claims the \"One Piece\"",
+   "poster_path": "/dB4EDhre2dsC2kxYDavyKWqLQwi.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 39
+    },
+    {
+     "season_number": 1,
+     "episode_count": 61
+    },
+    {
+     "season_number": 2,
+     "episode_count": 16
+    },
+    {
+     "season_number": 3,
+     "episode_count": 14
+    },
+    {
+     "season_number": 4,
+     "episode_count": 39
+    },
+    {
+     "season_number": 5,
+     "episode_count": 13
+    },
+    {
+     "season_number": 6,
+     "episode_count": 52
+    },
+    {
+     "season_number": 7,
+     "episode_count": 33
+    },
+    {
+     "season_number": 8,
+     "episode_count": 35
+    },
+    {
+     "season_number": 9,
+     "episode_count": 73
+    },
+    {
+     "season_number": 10,
+     "episode_count": 45
+    },
+    {
+     "season_number": 11,
+     "episode_count": 26
+    },
+    {
+     "season_number": 12,
+     "episode_count": 14
+    },
+    {
+     "season_number": 13,
+     "episode_count": 101
+    },
+    {
+     "season_number": 14,
+     "episode_count": 58
+    },
+    {
+     "season_number": 15,
+     "episode_count": 62
+    },
+    {
+     "season_number": 16,
+     "episode_count": 50
+    },
+    {
+     "season_number": 17,
+     "episode_count": 56
+    },
+    {
+     "season_number": 18,
+     "episode_count": 55
+    },
+    {
+     "season_number": 19,
+     "episode_count": 74
+    },
+    {
+     "season_number": 20,
+     "episode_count": 14
+    },
+    {
+     "season_number": 21,
+     "episode_count": 197
+    },
+    {
+     "season_number": 22,
+     "episode_count": 67
+    },
+    {
+     "season_number": 23,
+     "episode_count": 25
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0388629",
+    "tvdb_id": 81797
+   }
+  },
+  "50821": {
+   "id": 50821,
+   "name": "Among Friends",
+   "original_name": "Barátok közt",
+   "first_air_date": "1998-10-26",
+   "last_air_date": "2021-07-17",
+   "origin_country": [
+    "HU"
+   ],
+   "overview": "Miklós introduces viewers into the world of Money and Charm.",
+   "poster_path": "/mT6VFzwGPddwGjWGxzNOy4JVL8.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 368
+    },
+    {
+     "season_number": 2,
+     "episode_count": 450
+    },
+    {
+     "season_number": 3,
+     "episode_count": 444
+    },
+    {
+     "season_number": 4,
+     "episode_count": 438
+    },
+    {
+     "season_number": 5,
+     "episode_count": 434
+    },
+    {
+     "season_number": 6,
+     "episode_count": 446
+    },
+    {
+     "season_number": 7,
+     "episode_count": 460
+    },
+    {
+     "season_number": 8,
+     "episode_count": 456
+    },
+    {
+     "season_number": 9,
+     "episode_count": 462
+    },
+    {
+     "season_number": 10,
+     "episode_count": 450
+    },
+    {
+     "season_number": 11,
+     "episode_count": 454
+    },
+    {
+     "season_number": 12,
+     "episode_count": 438
+    },
+    {
+     "season_number": 13,
+     "episode_count": 448
+    },
+    {
+     "season_number": 14,
+     "episode_count": 404
+    },
+    {
+     "season_number": 15,
+     "episode_count": 418
+    },
+    {
+     "season_number": 16,
+     "episode_count": 428
+    },
+    {
+     "season_number": 17,
+     "episode_count": 492
+    },
+    {
+     "season_number": 18,
+     "episode_count": 502
+    },
+    {
+     "season_number": 19,
+     "episode_count": 496
+    },
+    {
+     "season_number": 20,
+     "episode_count": 490
+    },
+    {
+     "season_number": 21,
+     "episode_count": 488
+    },
+    {
+     "season_number": 22,
+     "episode_count": 488
+    },
+    {
+     "season_number": 23,
+     "episode_count": 502
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0175383",
+    "tvdb_id": 274211
+   }
+  },
+  "51817": {
+   "id": 51817,
+   "name": "Teenage Mutant Ninja Turtles",
+   "original_name": "Teenage Mutant Ninja Turtles",
+   "first_air_date": "2012-09-28",
+   "last_air_date": "2017-11-12",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "The Teenage Mutant Ninja Turtles are back in an all-new animated series on Nickelodeon! Surfacing topside for the first time on their fifteenth birthday, the ti",
+   "poster_path": "/n0DN6kJf0kGeuNFUYLT6eZe5ERR.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 26
+    },
+    {
+     "season_number": 2,
+     "episode_count": 26
+    },
+    {
+     "season_number": 3,
+     "episode_count": 26
+    },
+    {
+     "season_number": 4,
+     "episode_count": 26
+    },
+    {
+     "season_number": 5,
+     "episode_count": 20
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt1877889",
+    "tvdb_id": 261451
+   }
+  },
+  "61162": {
+   "id": 61162,
+   "name": "The Great British Bake Off: An Extra Slice",
+   "original_name": "The Great British Bake Off: An Extra Slice",
+   "first_air_date": "2014-08-08",
+   "last_air_date": "2016-10-28",
+   "origin_country": [
+    "GB"
+   ],
+   "overview": "Jo Brand is joined by three different celebrity Bake Off fans to shine a spotlight on the good, the bad and the soggy bottomed from the most recent episode.",
+   "poster_path": "/weIEmbrT2KrXeohm5Evs05lpjhN.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 10
+    },
+    {
+     "season_number": 2,
+     "episode_count": 10
+    },
+    {
+     "season_number": 3,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt4057258",
+    "tvdb_id": 284546
+   }
+  },
+  "62715": {
+   "id": 62715,
+   "name": "Dragon Ball Super",
+   "original_name": "ドラゴンボール超（スーパー）",
+   "first_air_date": "2015-07-05",
+   "last_air_date": "2018-03-25",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "With Majin Buu defeated, Goku has taken a completely new role as...a radish farmer?! With Earth at peace, our heroes have settled into normal lives. But they ca",
+   "poster_path": "/qEUrbXJ2qt4Rg84Btlx4STOhgte.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 131
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt4644488",
+    "tvdb_id": 295068
+   }
+  },
+  "71365": {
+   "id": 71365,
+   "name": "Battlestar Galactica",
+   "original_name": "Battlestar Galactica",
+   "first_air_date": "2003-12-08",
+   "last_air_date": "2003-12-09",
+   "origin_country": [
+    "CA"
+   ],
+   "overview": "A re-imagining of the original series in which a \"rag-tag fugitive fleet\" of the last remnants of mankind flees pursuing robots while simultaneously searching f",
+   "poster_path": "/imTQ4nBdA68TVpLaWhhQJnb7NQh.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 12
+    },
+    {
+     "season_number": 1,
+     "episode_count": 2
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt0314979",
+    "tvdb_id": null
+   }
+  },
+  "74091": {
+   "id": 74091,
+   "name": "Land of the Lustrous",
+   "original_name": "宝石の国",
+   "first_air_date": "2017-10-07",
+   "last_air_date": "2017-12-23",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "In the mysterious future, crystalline organisms called Gems inhabit a world that has been destroyed by six meteors. Each Gem is assigned a role in order to figh",
+   "poster_path": "/4xCCKt34QfU0krs1XKsQI4152sE.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 12
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt7790776",
+    "tvdb_id": 331787
+   }
+  },
+  "75758": {
+   "id": 75758,
+   "name": "Lost in Space",
+   "original_name": "Lost in Space",
+   "first_air_date": "2018-04-13",
+   "last_air_date": "2021-12-01",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "After crash-landing on an alien planet, the Robinson family fights against all odds to survive and escape. But they're surrounded by hidden dangers.",
+   "poster_path": "/y8NJnTXzb4rio9uvVYFVrXEMofU.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 5
+    },
+    {
+     "season_number": 1,
+     "episode_count": 10
+    },
+    {
+     "season_number": 2,
+     "episode_count": 10
+    },
+    {
+     "season_number": 3,
+     "episode_count": 8
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt5232792",
+    "tvdb_id": 343253
+   }
+  },
+  "80020": {
+   "id": 80020,
+   "name": "Super Dragon Ball Heroes",
+   "original_name": "スーパードラゴンボールヒーローズ",
+   "first_air_date": "2018-07-01",
+   "last_air_date": "2024-08-08",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "Trunks returns from the future to train with Goku and Vegeta. However, it disappears without warning. Then the mysterious Fu bursts in, telling them that Trunks",
+   "poster_path": "/8jq6xv5c1WK7KAPOXCsodm8eUxp.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 2
+    },
+    {
+     "season_number": 1,
+     "episode_count": 6
+    },
+    {
+     "season_number": 2,
+     "episode_count": 13
+    },
+    {
+     "season_number": 3,
+     "episode_count": 11
+    },
+    {
+     "season_number": 4,
+     "episode_count": 8
+    },
+    {
+     "season_number": 5,
+     "episode_count": 10
+    },
+    {
+     "season_number": 6,
+     "episode_count": 6
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt8433216",
+    "tvdb_id": 347734
+   }
+  },
+  "81026": {
+   "id": 81026,
+   "name": "Rise of the Teenage Mutant Ninja Turtles",
+   "original_name": "Rise of the Teenage Mutant Ninja Turtles",
+   "first_air_date": "2018-07-20",
+   "last_air_date": "2020-08-07",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Rise up! The Teenage Mutant Ninja Turtles get an all-new look, new weapons, and awesome new powers! Join the legendary heroes, Raph, Leo, Donnie and Mikey as th",
+   "poster_path": "/4LZxcn6nWG1yWBKG0RD98HY13b4.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 46
+    },
+    {
+     "season_number": 2,
+     "episode_count": 24
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt6601082",
+    "tvdb_id": 342246
+   }
+  },
+  "82452": {
+   "id": 82452,
+   "name": "Avatar: The Last Airbender",
+   "original_name": "Avatar: The Last Airbender",
+   "first_air_date": "2024-02-22",
+   "last_air_date": "2026-06-25",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "A young boy known as the Avatar must master the four elemental powers to save a world at war — and fight a ruthless enemy bent on stopping him.",
+   "poster_path": "/lzZpWEaqzP0qVA5nkCc5ASbNcSy.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 8
+    },
+    {
+     "season_number": 2,
+     "episode_count": 7
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt9018736",
+    "tvdb_id": 385925
+   }
+  },
+  "87012": {
+   "id": 87012,
+   "name": "The Great British Bake Off",
+   "original_name": "The Great British Bake Off",
+   "first_air_date": "2017-08-29",
+   "last_air_date": "2026-11-24",
+   "origin_country": [
+    "GB"
+   ],
+   "overview": "Britain's best amateur bakers compete in the iconic white tent - all united in their aim to prove their baking skills and impress judges Paul Hollywood and Prue",
+   "poster_path": "/zZBzkM3XXZHOauKlHSv3Vg6e4iZ.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 18
+    },
+    {
+     "season_number": 1,
+     "episode_count": 10
+    },
+    {
+     "season_number": 2,
+     "episode_count": 10
+    },
+    {
+     "season_number": 3,
+     "episode_count": 10
+    },
+    {
+     "season_number": 4,
+     "episode_count": 10
+    },
+    {
+     "season_number": 5,
+     "episode_count": 10
+    },
+    {
+     "season_number": 6,
+     "episode_count": 10
+    },
+    {
+     "season_number": 7,
+     "episode_count": 10
+    },
+    {
+     "season_number": 8,
+     "episode_count": 10
+    },
+    {
+     "season_number": 9,
+     "episode_count": 10
+    },
+    {
+     "season_number": 10,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "",
+    "tvdb_id": null
+   }
+  },
+  "88041": {
+   "id": 88041,
+   "name": "Astra Lost in Space",
+   "original_name": "彼方のアストラ",
+   "first_air_date": "2019-07-03",
+   "last_air_date": "2019-09-18",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "In the year 2063, eight high school students and a kid are flown out to Planet Camp, tasked with surviving on their own for a few days. But shortly after arrivi",
+   "poster_path": "/1oWkjOncGp10NpMyS28DEIfFiFL.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 12
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt10483250",
+    "tvdb_id": 361456
+   }
+  },
+  "94810": {
+   "id": 94810,
+   "name": "Adventure Time: Distant Lands",
+   "original_name": "Adventure Time: Distant Lands",
+   "first_air_date": "2020-06-25",
+   "last_air_date": "2021-09-02",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Based on the animated series Adventure Time, these four specials explore the unseen corners of the world with both familiar and exciting brand-new characters.",
+   "poster_path": "/qoxFg9236pkpkBuUbqudPTIHlnW.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 4
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt11165358",
+    "tvdb_id": 458354
+   }
+  },
+  "98034": {
+   "id": 98034,
+   "name": "Digimon Adventure:",
+   "original_name": "デジモンアドベンチャー：",
+   "first_air_date": "2020-04-05",
+   "last_air_date": "2021-09-26",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "It's the year 2020. The Network has become something humans can no longer do without in their daily lives. But what humans don't know is that on the other side ",
+   "poster_path": "/7Qspx2eFX0uBSQLLlAKnYrjZgse.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 1
+    },
+    {
+     "season_number": 1,
+     "episode_count": 67
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt11645760",
+    "tvdb_id": 376003
+   }
+  },
+  "99042": {
+   "id": 99042,
+   "name": "Digimon Adventure 20th Memorial Story",
+   "original_name": "デジモンアドベンチャー20th メモリアルストーリー",
+   "first_air_date": "2019-11-22",
+   "last_air_date": "2020-12-25",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "A crowdfunding campaign opened for the \"Digimon Adventure Memorial Story Project.\" It was for 5 shorts that included a prequel of the upcoming film and side sto",
+   "poster_path": "/gsKlxSkuiLGCL9tq6SE7q1IAaxM.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 5
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": 380103
+   }
+  },
+  "111110": {
+   "id": 111110,
+   "name": "ONE PIECE",
+   "original_name": "ONE PIECE",
+   "first_air_date": "2023-08-31",
+   "last_air_date": "2026-03-10",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "With his straw hat and ragtag crew, young pirate Monkey D. Luffy goes on an epic voyage for treasure.",
+   "poster_path": "/blWCPEqDGLBuLB9u89CxP9ORQP4.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 8
+    },
+    {
+     "season_number": 2,
+     "episode_count": 8
+    },
+    {
+     "season_number": 3,
+     "episode_count": 1
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt11737520",
+    "tvdb_id": 392276
+   }
+  },
+  "126506": {
+   "id": 126506,
+   "name": "Smiling Friends",
+   "original_name": "Smiling Friends",
+   "first_air_date": "2020-04-01",
+   "last_air_date": "2026-04-12",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Smiling Friends Inc. is a small company whose main purpose is to bring happiness and make people smile. The series follows the day-to-day lives and misadventure",
+   "poster_path": "/q3CSxl3G06MBc73TpHWwBYYTPxL.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 8
+    },
+    {
+     "season_number": 1,
+     "episode_count": 9
+    },
+    {
+     "season_number": 2,
+     "episode_count": 8
+    },
+    {
+     "season_number": 3,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt12074628",
+    "tvdb_id": 379403
+   }
+  },
+  "131378": {
+   "id": 131378,
+   "name": "Adventure Time: Fionna and Cake",
+   "original_name": "Adventure Time: Fionna and Cake",
+   "first_air_date": "2023-08-31",
+   "last_air_date": "2025-12-25",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Fionna and Cake – with the help of the former Ice King, Simon Petrikov - embark on a multiverse-hopping adventure and journey of self-discovery. All the while a",
+   "poster_path": "/fi1b6U1kp73xheECzqwzMn8u3mX.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 10
+    },
+    {
+     "season_number": 2,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt15248880",
+    "tvdb_id": 408850
+   }
+  },
+  "206957": {
+   "id": 206957,
+   "name": "The Great British Bake Off: An Extra Slice",
+   "original_name": "The Great British Bake Off: An Extra Slice",
+   "first_air_date": "2017-08-31",
+   "last_air_date": "2025-11-07",
+   "origin_country": [
+    "GB"
+   ],
+   "overview": "The show that gives fans another bite of Bake Off when one helping just isn't enough. Jo Brand chats to a panel of celebrities about all the action, and meets t",
+   "poster_path": "/t0nPEXPG0MBjlMCTH2oUkVso9NN.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 10
+    },
+    {
+     "season_number": 2,
+     "episode_count": 10
+    },
+    {
+     "season_number": 3,
+     "episode_count": 10
+    },
+    {
+     "season_number": 4,
+     "episode_count": 10
+    },
+    {
+     "season_number": 5,
+     "episode_count": 10
+    },
+    {
+     "season_number": 6,
+     "episode_count": 10
+    },
+    {
+     "season_number": 7,
+     "episode_count": 10
+    },
+    {
+     "season_number": 8,
+     "episode_count": 10
+    },
+    {
+     "season_number": 9,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
+   }
+  },
+  "231394": {
+   "id": 231394,
+   "name": "Tales of the Teenage Mutant Ninja Turtles",
+   "original_name": "Tales of the Teenage Mutant Ninja Turtles",
+   "first_air_date": "2024-08-08",
+   "last_air_date": "2025-12-12",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "The Turtles — Leo, Raph, Donnie and Mikey — each will go it alone for the first time. Faced with new threats and teaming up with old allies, the Turtles will di",
+   "poster_path": "/o0ZlpvK0Ewd3iJYUyYPfwAAeR88.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 12
+    },
+    {
+     "season_number": 2,
+     "episode_count": 12
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt28521741",
+    "tvdb_id": 438875
+   }
+  },
+  "241709": {
+   "id": 241709,
+   "name": "THE ONE PIECE",
+   "original_name": "THE ONE PIECE",
+   "first_air_date": "",
+   "last_air_date": null,
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "Determined to become King of the Pirates, Monkey D. Luffy leads his Straw Hat crew across treacherous seas in search of the legendary One Piece while facing rut",
+   "poster_path": "/tcBHXNxz62RaAiDRbkm6DEwiXbJ.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 1
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt30476502",
+    "tvdb_id": 464521
+   }
+  },
+  "242531": {
+   "id": 242531,
+   "name": "Thomas the Tank Engine and Friends",
+   "original_name": "Thomas the Tank Engine and Friends",
+   "first_air_date": "2022-02-27",
+   "last_air_date": "2023-01-23",
+   "origin_country": [
+    "GB"
+   ],
+   "overview": "Children's entertainment",
+   "poster_path": "/hh9m27NHRWjWV4YFgFwQAmGkdyN.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 4
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt27583913",
+    "tvdb_id": null
+   }
+  },
+  "243471": {
+   "id": 243471,
+   "name": "One Piece Characters Log",
+   "original_name": "ワンピース キャラクターズLog",
+   "first_air_date": "2016-06-20",
+   "last_air_date": "2016-09-12",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "One Piece Characters Log is a series of recap episodes for the One Piece anime, made to commemorate the release of One Piece Film: Gold. The episodes recap the ",
+   "poster_path": "/aHRHoWK4fSItzAoQO6uz3gm0OYl.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 9
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
+   }
+  },
+  "256694": {
+   "id": 256694,
+   "name": "Adventure Time: Side Quests",
+   "original_name": "Adventure Time: Side Quests",
+   "first_air_date": "2026-06-29",
+   "last_air_date": "2026-10-02",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Young hero Finn and his magical dog best friend Jake embark on adventures across the fantastical land of Ooo — partying with cloud people and punching evil in t",
+   "poster_path": "/9CzcOB5J2ld2mIRMzHIwYGYx1Cn.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 20
+    },
+    {
+     "season_number": 2,
+     "episode_count": 20
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt32603995",
+    "tvdb_id": 475809
+   }
+  },
+  "256696": {
+   "id": 256696,
+   "name": "Adventure Time: Heyo BMO",
+   "original_name": "Adventure Time: Heyo BMO",
+   "first_air_date": "",
+   "last_air_date": null,
+   "origin_country": [
+    "US"
+   ],
+   "overview": "In the fantastical Land of Ooo, the little robot BMO is on a new adventure. Now settled in a new neighborhood with new friends, BMO approaches each challenge he",
+   "poster_path": "/g8NJAJ2Y6wIryZtCw5mr3Wrw8xN.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 1
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
+   }
+  },
+  "287202": {
+   "id": 287202,
+   "name": "One Piece in Love",
+   "original_name": "恋するワンピース",
+   "first_air_date": "2025-04-01",
+   "last_air_date": "2025-04-05",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "The story is about three high school students: a young male student, his girlfriend and a third wheel who is a One Piece fanatic. Their names are similar to the",
+   "poster_path": "/7dl79wHu9ab1JK7WSUtbUHegBEX.jpg",
+   "seasons": [
+    {
+     "season_number": 0,
+     "episode_count": 1
+    },
+    {
+     "season_number": 1,
+     "episode_count": 5
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt36600601",
+    "tvdb_id": 461883
+   }
+  },
+  "308114": {
+   "id": 308114,
+   "name": "Hurray! Adventure Time",
+   "original_name": "Aventura, strigați: URA!",
+   "first_air_date": "2022-02-22",
+   "last_air_date": "2023-12-13",
+   "origin_country": [
+    "RO"
+   ],
+   "overview": "Hurray! Adventure Time, it's a reality show in which Speak and Stefania go on an adventure, in different exotic areas such as Vietnam and Cambodia. From fun, lo",
+   "poster_path": "/mxWiVjIvepC6wxCxUImteXzHVgg.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 30
+    },
+    {
+     "season_number": 2,
+     "episode_count": 8
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt30254464",
+    "tvdb_id": null
+   }
+  },
+  "312359": {
+   "id": 312359,
+   "name": "Dragon Ball Super: Beerus",
+   "original_name": "ドラゴンボール超 ビルス",
+   "first_air_date": "2026-10-11",
+   "last_air_date": "2026-11-22",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "When Beerus, the God of Destruction, awakens in search of a worthy rival, Goku and his friends face an epic battle to stop him from destroying Earth.\n\nRemastere",
+   "poster_path": "/AojgldgsOlzZV8ahyOzaiAjJWvV.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 19
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt39395275",
+    "tvdb_id": 473154
+   }
+  },
+  "316804": {
+   "id": 316804,
+   "name": "ONE PIECE BONUS CONTENT",
+   "original_name": "ONE PIECE BONUS CONTENT",
+   "first_air_date": "2026-03-17",
+   "last_air_date": "2026-09-29",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Take a voyage behind the scenes in this showcase of the effects, Easter eggs and jaw-dropping stunts that brought Season 2 to life.",
+   "poster_path": "/vsa5qAIgtSHPgXdf32RRjyyphkg.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 5
+    },
+    {
+     "season_number": 2,
+     "episode_count": 2
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt41450549",
+    "tvdb_id": null
+   }
+  },
+  "318421": {
+   "id": 318421,
+   "name": "ONE PIECE: Into the Grand Line: Official Podcast",
+   "original_name": "ONE PIECE: Into the Grand Line: Official Podcast",
+   "first_air_date": "2026-03-13",
+   "last_air_date": "2026-03-13",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "The Straw Hats take the helm for a deep dive into the making of season 2, featuring candid chats with the cast, crew and Oda himself.",
+   "poster_path": "/sF94dv9FYrBdoYrVGiSV2Qx8pvg.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 6
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt50483514",
+    "tvdb_id": null
+   }
+  },
+  "318918": {
+   "id": 318918,
+   "name": "LEGO ONE PIECE",
+   "original_name": "LEGO ONE PIECE",
+   "first_air_date": "2026-09-29",
+   "last_air_date": "2026-09-29",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "The Straw Hats hit the high seas in a two-part LEGO special! Join Luffy, Nami, Usopp and the crew on their epic journey, fully reimagined brick by brick.",
+   "poster_path": "/hTUHZ337JzqPvRXBQ3lu0GBkOvz.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 2
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt41538904",
+    "tvdb_id": 476514
+   }
+  },
+  "326337": {
+   "id": 326337,
+   "name": "Adventure Time: Bubblegum & Marceline",
+   "original_name": "Adventure Time: Bubblegum & Marceline",
+   "first_air_date": "",
+   "last_air_date": null,
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Princess Bubblegum and Marceline the Vampire Queen journey across the farthest reaches of Ooo, encountering familiar faces and new dangers.",
+   "poster_path": "/bhj7c9HlBKYUcKITQ7MEPTAI0iK.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt43616818",
+    "tvdb_id": 479600
+   }
+  },
+  "330927": {
+   "id": 330927,
+   "name": "Love Lost in the Space",
+   "original_name": "Love Lost in the Space",
+   "first_air_date": "",
+   "last_air_date": "2026-07-09",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "Betrayed by her husband and left to die in space, she wakes up ten years in the past with a second chance. Determined to rewrite her future, she rejects her che",
+   "poster_path": "/uztHZ8621Fe1eZ9kDUW1c4jttLV.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 1
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
+   }
+  },
+  "333854": {
+   "id": 333854,
+   "name": "The Great British Bake Off: Second Helpings",
+   "original_name": "The Great British Bake Off: Second Helpings",
+   "first_air_date": "2026-09-22",
+   "last_air_date": "2026-11-17",
+   "origin_country": [
+    "GB"
+   ],
+   "overview": "Second Helpings is the companion show to The Great British Bake Off, offering a lively mix of discussion, interviews and behind-the-scenes features. Hosted by J",
+   "poster_path": "/qXeO04SrBT9eMtBfWwLH99hemE2.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 10
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": 482425
+   }
+  },
+  "334601": {
+   "id": 334601,
+   "name": "One Piece Log: Fish-Man Island Saga",
+   "original_name": "SPECIAL EDITED VERSION『ONE PIECE』魚人島編",
+   "first_air_date": "2024-11-03",
+   "last_air_date": "2025-03-30",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "Two years after the Summit War, Monkey D. Luffy plans to reunite with the Straw Hat Pirates in the Sabaody Archipelago. However, the Marines obstruct Luffy's pa",
+   "poster_path": "/5pdBg9PvI4NX78i1ZvRKdciPIJC.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 21
+    }
+   ],
+   "external_ids": {
+    "imdb_id": "tt33992229",
+    "tvdb_id": null
+   }
+  },
+  "341739": {
+   "id": 341739,
+   "name": "One Piece D&D",
+   "original_name": "One Piece D&D",
+   "first_air_date": "2020-04-12",
+   "last_air_date": "2021-03-04",
+   "origin_country": [
+    "US"
+   ],
+   "overview": "One Piece D&D is produced and streamed by Rustage, it is a D&D inspired One Piece Adventure streamed on his twitch and uploaded to his second channel, it stars ",
+   "poster_path": "/c8H7E3IEOAhdlhPjOJcaP1DoeGm.jpg",
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 24
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
+   }
+  },
+  "343319": {
+   "id": 343319,
+   "name": "ONE PIECE 麦わら劇場",
+   "original_name": "ONE PIECE 麦わら劇場",
+   "first_air_date": "2015-10-17",
+   "last_air_date": "2015-11-14",
+   "origin_country": [
+    "JP"
+   ],
+   "overview": "",
+   "poster_path": null,
+   "seasons": [
+    {
+     "season_number": 1,
+     "episode_count": 5
+    }
+   ],
+   "external_ids": {
+    "imdb_id": null,
+    "tvdb_id": null
+   }
+  }
+ },
+ "find": {
+  "74582": {
+   "tv_results": [
+    {
+     "id": 160,
+     "name": "Teenage Mutant Ninja Turtles",
+     "first_air_date": "1987-12-14",
+     "origin_country": [
+      "US"
+     ]
+    }
+   ]
+  },
+  "74852": {
+   "tv_results": [
+    {
+     "id": 246,
+     "name": "Avatar: The Last Airbender",
+     "first_air_date": "2005-02-21",
+     "origin_country": [
+      "US"
+     ]
+    }
+   ]
+  },
+  "78949": {
+   "tv_results": [
+    {
+     "id": 2304,
+     "name": "Thomas & Friends",
+     "first_air_date": "1984-10-09",
+     "origin_country": [
+      "GB"
+     ]
+    }
+   ]
+  },
+  "81797": {
+   "tv_results": [
+    {
+     "id": 37854,
+     "name": "One Piece",
+     "first_air_date": "1999-10-20",
+     "origin_country": [
+      "JP"
+     ]
+    }
+   ]
+  },
+  "284546": {
+   "tv_results": [
+    {
+     "id": 61162,
+     "name": "The Great British Bake Off: An Extra Slice",
+     "first_air_date": "2014-08-08",
+     "origin_country": [
+      "GB"
+     ]
+    }
+   ]
+  },
+  "392276": {
+   "tv_results": [
+    {
+     "id": 111110,
+     "name": "ONE PIECE",
+     "first_air_date": "2023-08-31",
+     "origin_country": [
+      "US"
+     ]
+    }
+   ]
+  }
+ }
+}

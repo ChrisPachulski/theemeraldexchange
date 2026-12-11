@@ -13,6 +13,10 @@ use super::*;
 pub(super) struct EpisodeMeta {
     pub(super) episode_title: Option<String>,
     pub(super) show_title: String,
+    /// The show row and its TMDB series: two shows can share a title
+    /// ("Cowboy Bebop" the anime and the live-action series).
+    pub(super) show_id: i64,
+    pub(super) show_tmdb_id: Option<i64>,
     pub(super) poster_path: Option<String>,
     pub(super) poster_blurhash: Option<String>,
     pub(super) season: i64,
@@ -81,6 +85,20 @@ pub(super) async fn fetch_movie_meta(
     fetch_title_meta(state, "movies", ids).await
 }
 
+/// One `fetch_episode_meta` row: episode id and title, show title, id and
+/// TMDB id, poster path and blurhash, season, episode.
+type EpisodeMetaRow = (
+    i64,
+    Option<String>,
+    String,
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    i64,
+    i64,
+);
+
 /// Batch-resolve `episodes.id → EpisodeMeta` (joined to the parent show for its
 /// title + poster) for the watch shelf.
 pub(super) async fn fetch_episode_meta(
@@ -92,25 +110,30 @@ pub(super) async fn fetch_episode_meta(
         ids,
         |ph| {
             format!(
-                "SELECT e.id, e.title, s.title, s.poster_path, i.blurhash, e.season, e.episode \
+                "SELECT e.id, e.title, s.title, s.id, s.tmdb_id, s.poster_path, i.blurhash, \
+                 e.season, e.episode \
                  FROM episodes e JOIN shows s ON e.show_id = s.id \
                  LEFT JOIN images i ON i.key = 'tmdb' || s.poster_path WHERE e.id IN ({ph})"
             )
         },
-        |(id, episode_title, show_title, poster_path, poster_blurhash, season, episode): (
-            i64,
-            Option<String>,
-            String,
-            Option<String>,
-            Option<String>,
-            i64,
-            i64,
-        )| {
+        |(
+            id,
+            episode_title,
+            show_title,
+            show_id,
+            show_tmdb_id,
+            poster_path,
+            poster_blurhash,
+            season,
+            episode,
+        ): EpisodeMetaRow| {
             (
                 id,
                 EpisodeMeta {
                     episode_title,
                     show_title,
+                    show_id,
+                    show_tmdb_id,
                     poster_path,
                     poster_blurhash,
                     season,

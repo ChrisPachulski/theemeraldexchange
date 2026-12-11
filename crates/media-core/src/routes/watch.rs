@@ -78,6 +78,8 @@ pub(super) async fn get_watch(
                     if let Some(e) = episode_meta.get(&r.media_id) {
                         obj.insert("title".into(), json!(e.episode_title));
                         obj.insert("show_title".into(), json!(e.show_title));
+                        obj.insert("show_id".into(), json!(e.show_id));
+                        obj.insert("show_tmdb_id".into(), json!(e.show_tmdb_id));
                         obj.insert("poster_path".into(), json!(e.poster_path));
                         obj.insert("poster_blurhash".into(), json!(e.poster_blurhash));
                         obj.insert("season".into(), json!(e.season));
@@ -207,6 +209,63 @@ mod tests {
         assert_eq!(items[0]["sub"], "plex:1");
         assert_eq!(items[0]["media_id"], movie_id);
         assert_eq!(items[0]["position_secs"], 120);
+    }
+
+    // Two shows can share a title; the row names which one it is.
+    #[tokio::test]
+    async fn episode_watch_rows_carry_the_show_id_and_tmdb_id() {
+        let state = test_state().await;
+        let mut episodes = Vec::new();
+        for (i, tmdb) in [Some(30991_i64), None].into_iter().enumerate() {
+            let file_id = seed_media_file(&state, &format!("/lib/bebop{i}.mkv")).await;
+            let show: i64 = sqlx::query(
+                "INSERT INTO shows (title, added_at, tmdb_id) VALUES ('Cowboy Bebop', 't', ?)",
+            )
+            .bind(tmdb)
+            .execute(&state.db.pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+            let episode: i64 = sqlx::query(
+                "INSERT INTO episodes (show_id, season, episode, title, file_id) \
+                 VALUES (?, 1, 1, 'Asteroid Blues', ?)",
+            )
+            .bind(show)
+            .bind(file_id)
+            .execute(&state.db.pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+            episodes.push((episode, show, tmdb));
+        }
+        let app = crate::build_router(state);
+        for (episode, _, _) in &episodes {
+            let post = app
+                .clone()
+                .oneshot(json_req(
+                    "POST",
+                    "/api/media/watch?sub=plex:1",
+                    json!({"media_kind": "episode", "media_id": episode, "position_secs": 60})
+                        .to_string(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(post.status(), StatusCode::OK);
+        }
+
+        let get = app
+            .oneshot(req("GET", "/api/media/watch?sub=plex:1"))
+            .await
+            .unwrap();
+        let v = body_json(get).await;
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        for (episode, show, tmdb) in episodes {
+            let row = items.iter().find(|r| r["media_id"] == episode).unwrap();
+            assert_eq!(row["show_title"], "Cowboy Bebop");
+            assert_eq!(row["show_id"], show);
+            assert_eq!(row["show_tmdb_id"], json!(tmdb));
+        }
     }
 
     #[tokio::test]

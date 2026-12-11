@@ -1,0 +1,797 @@
+{
+  "_source": "Captured 2026-11-28 from api.themoviedb.org (/tv/{id}?append_to_response=external_ids, /search/tv, /tv/{id}/season/{s}/episode/{e}, /tv/{id}/season/{s}), trimmed to the fields the split-show rule and its callers read. The Great British Bake Off is one TVDB series (184871, UK series 1-17) that TMDB splits into 34549 (BBC, 7 seasons) and 87012 (Channel 4, 10 seasons). Doctor Who is the non-split control: TMDB 121/57243/239770 each carry their own TVDB id.",
+  "details": {
+    "121": {
+      "id": 121,
+      "name": "Doctor Who",
+      "original_name": "Doctor Who",
+      "origin_country": [
+        "GB"
+      ],
+      "first_air_date": "1963-11-23",
+      "last_air_date": "1989-12-06",
+      "number_of_seasons": 26,
+      "seasons": [
+        {
+          "season_number": 0,
+          "episode_count": 1579,
+          "air_date": "1991-08-26",
+          "name": "Specials"
+        },
+        {
+          "season_number": 1,
+          "episode_count": 42,
+          "air_date": "1963-11-23",
+          "name": "Season 1"
+        },
+        {
+          "season_number": 2,
+          "episode_count": 39,
+          "air_date": "1964-10-31",
+          "name": "Season 2"
+        },
+        {
+          "season_number": 3,
+          "episode_count": 45,
+          "air_date": "1965-09-11",
+          "name": "Season 3"
+        },
+        {
+          "season_number": 4,
+          "episode_count": 43,
+          "air_date": "1966-09-10",
+          "name": "Season 4"
+        },
+        {
+          "season_number": 5,
+          "episode_count": 40,
+          "air_date": "1967-09-02",
+          "name": "Season 5"
+        },
+        {
+          "season_number": 6,
+          "episode_count": 44,
+          "air_date": "1968-08-10",
+          "name": "Season 6"
+        },
+        {
+          "season_number": 7,
+          "episode_count": 25,
+          "air_date": "1970-01-03",
+          "name": "Season 7"
+        },
+        {
+          "season_number": 8,
+          "episode_count": 25,
+          "air_date": "1971-01-02",
+          "name": "Season 8"
+        },
+        {
+          "season_number": 9,
+          "episode_count": 26,
+          "air_date": "1972-01-01",
+          "name": "Season 9"
+        },
+        {
+          "season_number": 10,
+          "episode_count": 26,
+          "air_date": "1972-12-30",
+          "name": "Season 10"
+        },
+        {
+          "season_number": 11,
+          "episode_count": 26,
+          "air_date": "1973-12-15",
+          "name": "Season 11"
+        },
+        {
+          "season_number": 12,
+          "episode_count": 20,
+          "air_date": "1974-12-28",
+          "name": "Season 12"
+        },
+        {
+          "season_number": 13,
+          "episode_count": 26,
+          "air_date": "1975-08-30",
+          "name": "Season 13"
+        },
+        {
+          "season_number": 14,
+          "episode_count": 26,
+          "air_date": "1976-09-04",
+          "name": "Season 14"
+        },
+        {
+          "season_number": 15,
+          "episode_count": 26,
+          "air_date": "1977-09-03",
+          "name": "Season 15"
+        },
+        {
+          "season_number": 16,
+          "episode_count": 26,
+          "air_date": "1978-09-02",
+          "name": "The Key to Time"
+        },
+        {
+          "season_number": 17,
+          "episode_count": 20,
+          "air_date": "1979-09-01",
+          "name": "Season 17"
+        },
+        {
+          "season_number": 18,
+          "episode_count": 28,
+          "air_date": "1980-08-30",
+          "name": "Season 18"
+        },
+        {
+          "season_number": 19,
+          "episode_count": 26,
+          "air_date": "1982-01-04",
+          "name": "Season 19"
+        },
+        {
+          "season_number": 20,
+          "episode_count": 22,
+          "air_date": "1983-01-03",
+          "name": "Season 20"
+        },
+        {
+          "season_number": 21,
+          "episode_count": 24,
+          "air_date": "1984-01-05",
+          "name": "Season 21"
+        },
+        {
+          "season_number": 22,
+          "episode_count": 13,
+          "air_date": "1985-01-05",
+          "name": "Season 22"
+        },
+        {
+          "season_number": 23,
+          "episode_count": 14,
+          "air_date": "1986-09-06",
+          "name": "The Trial of a Time Lord"
+        },
+        {
+          "season_number": 24,
+          "episode_count": 14,
+          "air_date": "1987-09-07",
+          "name": "Season 24"
+        },
+        {
+          "season_number": 25,
+          "episode_count": 14,
+          "air_date": "1988-10-05",
+          "name": "Season 25"
+        },
+        {
+          "season_number": 26,
+          "episode_count": 14,
+          "air_date": "1989-09-06",
+          "name": "Season 26"
+        }
+      ],
+      "external_ids": {
+        "tvdb_id": 76107,
+        "imdb_id": "tt0056751"
+      }
+    },
+    "34549": {
+      "id": 34549,
+      "name": "The Great British Bake Off",
+      "original_name": "The Great British Bake Off",
+      "origin_country": [
+        "GB"
+      ],
+      "first_air_date": "2010-08-17",
+      "last_air_date": "2016-10-27",
+      "number_of_seasons": 7,
+      "seasons": [
+        {
+          "season_number": 0,
+          "episode_count": 11,
+          "air_date": "2010-08-17",
+          "name": "Specials"
+        },
+        {
+          "season_number": 1,
+          "episode_count": 6,
+          "air_date": "2010-08-17",
+          "name": "Series 1"
+        },
+        {
+          "season_number": 2,
+          "episode_count": 11,
+          "air_date": "2011-08-16",
+          "name": "Series 2"
+        },
+        {
+          "season_number": 3,
+          "episode_count": 14,
+          "air_date": "2012-08-14",
+          "name": "Series 3"
+        },
+        {
+          "season_number": 4,
+          "episode_count": 15,
+          "air_date": "2013-08-20",
+          "name": "Series 4"
+        },
+        {
+          "season_number": 5,
+          "episode_count": 16,
+          "air_date": "2014-08-06",
+          "name": "Series 5"
+        },
+        {
+          "season_number": 6,
+          "episode_count": 16,
+          "air_date": "2015-08-05",
+          "name": "Series 6"
+        },
+        {
+          "season_number": 7,
+          "episode_count": 11,
+          "air_date": "2016-08-24",
+          "name": "Series 7"
+        }
+      ],
+      "external_ids": {
+        "tvdb_id": 184871,
+        "imdb_id": "tt1877368"
+      }
+    },
+    "57243": {
+      "id": 57243,
+      "name": "Doctor Who",
+      "original_name": "Doctor Who",
+      "origin_country": [
+        "GB"
+      ],
+      "first_air_date": "2005-03-26",
+      "last_air_date": "2021-12-05",
+      "number_of_seasons": 13,
+      "seasons": [
+        {
+          "season_number": 0,
+          "episode_count": 199,
+          "air_date": "2005-11-18",
+          "name": "Specials"
+        },
+        {
+          "season_number": 1,
+          "episode_count": 13,
+          "air_date": "2005-03-26",
+          "name": "Series 1"
+        },
+        {
+          "season_number": 2,
+          "episode_count": 13,
+          "air_date": "2006-04-15",
+          "name": "Series 2"
+        },
+        {
+          "season_number": 3,
+          "episode_count": 13,
+          "air_date": "2007-04-01",
+          "name": "Series 3"
+        },
+        {
+          "season_number": 4,
+          "episode_count": 13,
+          "air_date": "2008-04-05",
+          "name": "Series 4"
+        },
+        {
+          "season_number": 5,
+          "episode_count": 13,
+          "air_date": "2010-04-03",
+          "name": "Series 5"
+        },
+        {
+          "season_number": 6,
+          "episode_count": 13,
+          "air_date": "2011-04-23",
+          "name": "Series 6"
+        },
+        {
+          "season_number": 7,
+          "episode_count": 13,
+          "air_date": "2012-09-01",
+          "name": "Series 7"
+        },
+        {
+          "season_number": 8,
+          "episode_count": 12,
+          "air_date": "2014-08-23",
+          "name": "Series 8"
+        },
+        {
+          "season_number": 9,
+          "episode_count": 12,
+          "air_date": "2015-09-19",
+          "name": "Series 9"
+        },
+        {
+          "season_number": 10,
+          "episode_count": 12,
+          "air_date": "2017-04-15",
+          "name": "Series 10"
+        },
+        {
+          "season_number": 11,
+          "episode_count": 10,
+          "air_date": "2018-10-07",
+          "name": "Series 11"
+        },
+        {
+          "season_number": 12,
+          "episode_count": 10,
+          "air_date": "2020-01-01",
+          "name": "Series 12"
+        },
+        {
+          "season_number": 13,
+          "episode_count": 6,
+          "air_date": "2021-10-31",
+          "name": "Flux"
+        }
+      ],
+      "external_ids": {
+        "tvdb_id": 78804,
+        "imdb_id": "tt0436992"
+      }
+    },
+    "87012": {
+      "id": 87012,
+      "name": "The Great British Bake Off",
+      "original_name": "The Great British Bake Off",
+      "origin_country": [
+        "GB"
+      ],
+      "first_air_date": "2017-08-29",
+      "last_air_date": "2026-11-24",
+      "number_of_seasons": 10,
+      "seasons": [
+        {
+          "season_number": 0,
+          "episode_count": 18,
+          "air_date": "2017-12-25",
+          "name": "Specials"
+        },
+        {
+          "season_number": 1,
+          "episode_count": 10,
+          "air_date": "2017-08-25",
+          "name": "Series 1"
+        },
+        {
+          "season_number": 2,
+          "episode_count": 10,
+          "air_date": "2018-08-27",
+          "name": "Series 2"
+        },
+        {
+          "season_number": 3,
+          "episode_count": 10,
+          "air_date": "2019-08-23",
+          "name": "Series 3"
+        },
+        {
+          "season_number": 4,
+          "episode_count": 10,
+          "air_date": "2020-09-20",
+          "name": "Series 4"
+        },
+        {
+          "season_number": 5,
+          "episode_count": 10,
+          "air_date": "2021-09-20",
+          "name": "Series 5"
+        },
+        {
+          "season_number": 6,
+          "episode_count": 10,
+          "air_date": "2022-09-11",
+          "name": "Series 6"
+        },
+        {
+          "season_number": 7,
+          "episode_count": 10,
+          "air_date": "2023-09-26",
+          "name": "Series 14"
+        },
+        {
+          "season_number": 8,
+          "episode_count": 10,
+          "air_date": "2024-09-24",
+          "name": "Series 15"
+        },
+        {
+          "season_number": 9,
+          "episode_count": 10,
+          "air_date": "2025-09-02",
+          "name": "Series 16"
+        },
+        {
+          "season_number": 10,
+          "episode_count": 10,
+          "air_date": "2026-09-22",
+          "name": "Series 17"
+        }
+      ],
+      "external_ids": {
+        "tvdb_id": null,
+        "imdb_id": ""
+      }
+    },
+    "239770": {
+      "id": 239770,
+      "name": "Doctor Who",
+      "original_name": "Doctor Who",
+      "origin_country": [
+        "GB"
+      ],
+      "first_air_date": "2024-05-11",
+      "last_air_date": "2025-05-31",
+      "number_of_seasons": 2,
+      "seasons": [
+        {
+          "season_number": 0,
+          "episode_count": 5,
+          "air_date": "2023-11-25",
+          "name": "Specials"
+        },
+        {
+          "season_number": 1,
+          "episode_count": 8,
+          "air_date": "2024-05-11",
+          "name": "Season 1"
+        },
+        {
+          "season_number": 2,
+          "episode_count": 8,
+          "air_date": "2025-04-12",
+          "name": "Season 2"
+        }
+      ],
+      "external_ids": {
+        "tvdb_id": 449991,
+        "imdb_id": "tt31433814"
+      }
+    }
+  },
+  "search": {
+    "The Great British Bake Off": {
+      "page": 1,
+      "results": [
+        {
+          "id": 87012,
+          "name": "The Great British Bake Off",
+          "original_name": "The Great British Bake Off",
+          "first_air_date": "2017-08-29",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 34549,
+          "name": "The Great British Bake Off",
+          "original_name": "The Great British Bake Off",
+          "first_air_date": "2010-08-17",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 206957,
+          "name": "The Great British Bake Off: An Extra Slice",
+          "original_name": "The Great British Bake Off: An Extra Slice",
+          "first_air_date": "2017-08-31",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 61162,
+          "name": "The Great British Bake Off: An Extra Slice",
+          "original_name": "The Great British Bake Off: An Extra Slice",
+          "first_air_date": "2014-08-08",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 333854,
+          "name": "The Great British Bake Off: Second Helpings",
+          "original_name": "The Great British Bake Off: Second Helpings",
+          "first_air_date": "2026-09-22",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 81492,
+          "name": "Junior Bake Off",
+          "original_name": "Junior Bake Off",
+          "first_air_date": "2011-10-31",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 79207,
+          "name": "Bake Off: The Professionals",
+          "original_name": "Bake Off: The Professionals",
+          "first_air_date": "2018-05-06",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 127400,
+          "name": "Le meilleur pâtissier du Québec",
+          "original_name": "Le meilleur pâtissier du Québec",
+          "first_air_date": "2022-01-18",
+          "origin_country": [
+            "CA"
+          ]
+        }
+      ]
+    },
+    "Doctor Who": {
+      "page": 1,
+      "results": [
+        {
+          "id": 57243,
+          "name": "Doctor Who",
+          "original_name": "Doctor Who",
+          "first_air_date": "2005-03-26",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 121,
+          "name": "Doctor Who",
+          "original_name": "Doctor Who",
+          "first_air_date": "1963-11-23",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 239770,
+          "name": "Doctor Who",
+          "original_name": "Doctor Who",
+          "first_air_date": "2024-05-11",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 1056,
+          "name": "Doctor Who Confidential",
+          "original_name": "Doctor Who Confidential",
+          "first_air_date": "2005-03-26",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 293780,
+          "name": "Doctor Who: Behind the Sofa",
+          "original_name": "Doctor Who: Behind the Sofa",
+          "first_air_date": "2018-07-02",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 61643,
+          "name": "Doctor Who Extra",
+          "original_name": "Doctor Who Extra",
+          "first_air_date": "2014-08-23",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 454,
+          "name": "Totally Doctor Who",
+          "original_name": "Totally Doctor Who",
+          "first_air_date": "2006-04-13",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 203946,
+          "name": "Doctor Who: Unleashed",
+          "original_name": "Doctor Who: Unleashed",
+          "first_air_date": "2024-05-11",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 71638,
+          "name": "Doctor Who Greatest Moments",
+          "original_name": "Doctor Who Greatest Moments",
+          "first_air_date": "2009-08-20",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 129387,
+          "name": "Doctor Who: Dreamland",
+          "original_name": "Doctor Who: Dreamland",
+          "first_air_date": "2009-11-21",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 53071,
+          "name": "Doctor Who: The Doctors Revisited",
+          "original_name": "Doctor Who: The Doctors Revisited",
+          "first_air_date": "2013-01-27",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 240310,
+          "name": "Doctor Who: Video Commentaries",
+          "original_name": "Doctor Who: Video Commentaries",
+          "first_air_date": "2023-11-25",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 34599,
+          "name": "Doctor Who: Scream of the Shalka",
+          "original_name": "Doctor Who: Scream of the Shalka",
+          "first_air_date": "2003-11-13",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 99472,
+          "name": "Doctor Who: Lost in Time",
+          "original_name": "Doctor Who: Lost in Time",
+          "first_air_date": "1965-03-27",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 302412,
+          "name": "Doctor Who: Galaxy 4",
+          "original_name": "Doctor Who: Galaxy 4",
+          "first_air_date": "2021-11-15",
+          "origin_country": [
+            "US"
+          ]
+        },
+        {
+          "id": 105596,
+          "name": "Doctor Who: Real Time",
+          "original_name": "Doctor Who: Real Time",
+          "first_air_date": "2002-08-02",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 337603,
+          "name": "Doctor Who: TARDIS Crew",
+          "original_name": "Doctor Who: TARDIS Crew",
+          "first_air_date": "",
+          "origin_country": [
+            "GB"
+          ]
+        },
+        {
+          "id": 241690,
+          "name": "Doctor Who Then & Now",
+          "original_name": "Doctor Who Then & Now",
+          "first_air_date": "1987-01-01",
+          "origin_country": [
+            "US"
+          ]
+        },
+        {
+          "id": 336982,
+          "name": "Doctor Who",
+          "original_name": "Doctor Who",
+          "first_air_date": "",
+          "origin_country": [
+            "GB",
+            "US"
+          ]
+        },
+        {
+          "id": 217156,
+          "name": "Doctor Who Monster Files",
+          "original_name": "Doctor Who Monster Files",
+          "first_air_date": "2008-04-05",
+          "origin_country": [
+            "GB"
+          ]
+        }
+      ]
+    }
+  },
+  "episodes": {
+    "34549/1/2": {
+      "name": "Biscuits Week",
+      "air_date": "2010-08-24"
+    },
+    "87012/1/2": {
+      "name": "Biscuit Week",
+      "air_date": "2017-09-05"
+    },
+    "87012/4/1": {
+      "name": "Cake Week",
+      "air_date": "2020-09-22"
+    },
+    "34549/7/10": {
+      "name": "The Final",
+      "air_date": "2016-10-26"
+    }
+  },
+  "seasons": {
+    "87012/1": {
+      "episodes": [
+        {
+          "episode_number": 1,
+          "still_path": "/7XH5gOMBBNs3Exd9iWH0ZAUEyxi.jpg"
+        },
+        {
+          "episode_number": 2,
+          "still_path": "/qfBOj8ClCNpbQ5gEVSBuRbVZTph.jpg"
+        },
+        {
+          "episode_number": 3,
+          "still_path": "/mumf9tMpzC0YmxQEkD4EWCKIJJX.jpg"
+        },
+        {
+          "episode_number": 4,
+          "still_path": "/kIvoMyeM9tiEo3BRahGs4knSr9c.jpg"
+        },
+        {
+          "episode_number": 5,
+          "still_path": "/5HKnGWQ4QHIrejO0CqAoe2aoTjc.jpg"
+        },
+        {
+          "episode_number": 6,
+          "still_path": "/AgTNVrG2hekDeDVaTB0jclpq4Ep.jpg"
+        },
+        {
+          "episode_number": 7,
+          "still_path": "/sJ9E5XMtRm7pMAeEpuWHGmbtA2Y.jpg"
+        },
+        {
+          "episode_number": 8,
+          "still_path": "/mFiWWzhnbmHVl7j1jZSkraQKo0O.jpg"
+        },
+        {
+          "episode_number": 9,
+          "still_path": "/uXY1RROdVbBn2Qppb6u9WvYUc21.jpg"
+        },
+        {
+          "episode_number": 10,
+          "still_path": "/3N9YmAPBnHe00vHgv9xuy0lEidb.jpg"
+        }
+      ]
+    }
+  }
+}

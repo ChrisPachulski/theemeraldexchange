@@ -850,3 +850,190 @@ fn obj_keeps_insertion_order_and_spread_semantics() {
         r#"{"z":1,"inner":{"y":true,"x":0}}"#
     );
 }
+
+/// The canary: a hand-picked Sonarr release from a season pack. Its grab-log
+/// record must carry the season, as the automatic pipeline's does, or
+/// Downloads loses the "Season N" label (6 such rows in prod by 2026-11-27).
+#[tokio::test]
+async fn an_interactive_grab_logs_the_release_season() {
+    use std::sync::atomic::AtomicUsize;
+    let dir = tempfile::tempdir().unwrap();
+    let log = log_in(&dir);
+    let pick = GrabPick {
+        guid: "g".into(),
+        indexer_id: 9.0,
+        allow_over_cap: false,
+    };
+    let releases = vec![json!({
+        "guid": "g", "indexerId": 9, "title": "Show.S03.1080p",
+        "size": DEC_GB, "qualityWeight": 50, "seasonNumber": 3
+    })];
+    let posted = AtomicUsize::new(0);
+    let out = interactive(&log, pick, Some(releases), 200, None, &posted).await;
+    assert!(matches!(out, InteractiveGrab::Grabbed { .. }), "{out:?}");
+    let text = std::fs::read_to_string(dir.path().join("grabs.jsonl")).unwrap();
+    let done: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(done["type"], "grab_succeeded");
+    assert_eq!(done["release"]["seasonNumber"], 3, "{text}");
+}
+
+/// Every writer's record decodes in the Apple client, which requires
+/// `sizeBytes` and `qualityWeight`; key order matches the automatic logs.
+#[test]
+fn a_release_summary_fills_the_fields_readers_require() {
+    let bare = release_summary(&json!({ "title": "T", "qualityWeight": null }));
+    assert_eq!(
+        bare.json(),
+        r#"{"title":"T","sizeBytes":0,"qualityWeight":0}"#
+    );
+    let full = release_summary(&json!({
+        "title": "T", "size": 12, "qualityWeight": 5, "seasonNumber": 2, "guid": "x"
+    }));
+    assert_eq!(
+        full.json(),
+        r#"{"title":"T","sizeBytes":12,"qualityWeight":5,"seasonNumber":2}"#
+    );
+}
+
+/// The six pre-d22861b rows on prod, as logged: the reader supplies the
+/// season from the release name, keeps the key order, and leaves every other
+/// line (Radarr, a row that has its season, a name without one) untouched.
+#[test]
+fn legacy_sonarr_rows_gain_the_season_from_the_release_name() {
+    let raw = |s: &str| serde_json::from_str::<Box<RawValue>>(s).unwrap();
+    let read = |s: &str| with_legacy_season(raw(s)).get().to_string();
+    for (title, season) in [
+        (
+            "Reacher.2022.S01.1080p.BluRay.x265.HEVC.10bit.AAC.5.1-Vyndros",
+            1,
+        ),
+        (
+            "Reacher.S02.2023.Complete.1080p.Amazon.WEB-DL.AVC.DDP.5.1-DBTV",
+            2,
+        ),
+        ("Reacher.S03.COMPLETE.1080p.WEB-DL.x264.6CH-Pahe.in", 3),
+        (
+            "Lanterns.2026.S01E03.OutKast.1080p.HMAX.WEB-DL.MULTi.DDP5.1.Atmos.H.26",
+            1,
+        ),
+    ] {
+        let line = format!(
+            r#"{{"ts":"t","app":"sonarr","itemId":5,"type":"grab_succeeded","release":{{"title":"{title}","sizeBytes":1,"qualityWeight":5}}}}"#
+        );
+        assert_eq!(
+            read(&line),
+            format!(
+                r#"{{"ts":"t","app":"sonarr","itemId":5,"type":"grab_succeeded","release":{{"title":"{title}","sizeBytes":1,"qualityWeight":5,"seasonNumber":{season}}}}}"#
+            )
+        );
+    }
+    for untouched in [
+        r#"{"app":"radarr","release":{"title":"Film.S01.2024","sizeBytes":1}}"#,
+        r#"{"app":"sonarr","release":{"title":"Show.S04","seasonNumber":2}}"#,
+        r#"{"app":"sonarr","release":{"title":"Show.Complete.Series.1080p"}}"#,
+        r#"{"app":"sonarr","type":"grab_started"}"#,
+    ] {
+        assert_eq!(read(untouched), untouched);
+    }
+}
+
+// --- root-folder choice property (fix 0c16892) ---------------------------------------
+
+mod folder_props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// One spelling of a mount: case and trailing separators vary, so two
+    /// listed folders can normalize alike (distinct mounts on a case-sensitive
+    /// filesystem).
+    fn spelling() -> impl Strategy<Value = String> {
+        (
+            prop::sample::select(vec!["/data/media", "/data/movies", "/mnt/tv"]),
+            prop::collection::vec(any::<bool>(), 12),
+            prop::sample::select(vec!["", "/", "//", "\\"]),
+        )
+            .prop_map(|(base, upper, tail)| {
+                let cased: String = base
+                    .chars()
+                    .zip(upper.iter().cycle())
+                    .map(|(c, up)| if *up { c.to_ascii_uppercase() } else { c })
+                    .collect();
+                format!("{cased}{tail}")
+            })
+    }
+
+    /// The upstream's folder list. Sonarr and Radarr refuse a root folder that
+    /// is already configured, comparing paths without their trailing
+    /// separators, so two entries never differ by those alone; entries that
+    /// differ by case are distinct directories and can both be listed.
+    fn folders() -> impl Strategy<Value = Vec<Value>> {
+        prop::collection::hash_set(spelling(), 1..6).prop_map(|paths| {
+            let mut paths: Vec<String> = paths.into_iter().collect();
+            paths.sort();
+            let mut seen = std::collections::HashSet::new();
+            paths.retain(|p| seen.insert(p.trim_end_matches(['/', '\\']).to_string()));
+            paths
+                .into_iter()
+                .enumerate()
+                .map(|(id, path)| json!({ "id": id, "path": path }))
+                .collect()
+        })
+    }
+
+    fn folders_and_pick() -> impl Strategy<Value = (Vec<Value>, usize)> {
+        folders().prop_flat_map(|f| {
+            let n = f.len();
+            (Just(f), 0..n)
+        })
+    }
+
+    /// The case the property shrank to before the fix: the upstream listed a
+    /// case variant (with a trailing slash) ahead of the configured path, and
+    /// the add went to the variant.
+    #[test]
+    fn a_configured_root_folder_is_not_redirected_to_a_case_variant_listed_first() {
+        let folders = [
+            json!({ "id": 0, "path": "/MnT/TV/" }),
+            json!({ "id": 1, "path": "/mnt/tv" }),
+        ];
+        let got = default_folder(&folders, Some("/mnt/tv")).ok().map(path_str);
+        assert_eq!(got, Some("/mnt/tv"));
+        assert_eq!(
+            find_folder(&folders, "/mnt/tv").map(path_str),
+            Some("/mnt/tv")
+        );
+    }
+
+    proptest! {
+        /// Fix 0c16892: a normalized-only match sent a write meant for
+        /// /data/media to /data/Media when the upstream listed that first. A
+        /// configured path the upstream lists verbatim is the folder chosen.
+        #[test]
+        fn a_configured_root_folder_listed_verbatim_is_the_one_chosen(
+            (folders, pick) in folders_and_pick(),
+        ) {
+            let want = path_str(&folders[pick]).to_string();
+            let got = default_folder(&folders, Some(&want)).ok().map(path_str);
+            prop_assert_eq!(got, Some(want.as_str()), "{:?}", folders);
+            // The caller's own pick and the free-space gate resolve the same way.
+            prop_assert_eq!(find_folder(&folders, &want).map(path_str), Some(want.as_str()));
+        }
+
+        /// Without a verbatim entry the slash- and case-insensitive match still
+        /// applies, and with neither the configured path is refused.
+        #[test]
+        fn a_configured_root_folder_falls_back_to_the_normalized_match(
+            folders in folders(),
+            want in spelling(),
+        ) {
+            let paths: Vec<&str> = folders.iter().map(path_str).collect();
+            let verbatim = paths.iter().copied().find(|p| *p == want);
+            let loose = paths
+                .iter()
+                .copied()
+                .find(|p| normalize_path(p) == normalize_path(&want));
+            let got = default_folder(&folders, Some(&want)).ok().map(path_str);
+            prop_assert_eq!(got, verbatim.or(loose), "{:?}", folders);
+        }
+    }
+}

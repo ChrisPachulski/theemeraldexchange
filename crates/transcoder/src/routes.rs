@@ -11,6 +11,7 @@
 //! transcoder when online, 503 when not". This crate exposes the surface that
 //! turns that seam real.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use std::time::Duration;
@@ -32,7 +33,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::concurrency::Busy;
-use crate::plan::{TranscodePlan, plan_sidecar_subtitle, plan_transcode, plan_transcode_forced};
+use crate::langid::{LangId, LangIdRequest};
+use crate::plan::{
+    TranscodePlan, needs_audio_start_probe, plan_sidecar_subtitle, plan_transcode,
+    plan_transcode_forced, reencode_late_packet_configured_audio,
+};
 use crate::session::{SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index};
 
 /// Transcoder app state — the session manager + principal posture.
@@ -41,6 +46,8 @@ pub struct AppState {
     pub sessions: SessionManager,
     pub principal_mode: PrincipalMode,
     pub internal_principal_secret: Option<Arc<String>>,
+    /// Spoken-language identification for media-core's language gate.
+    pub langid: LangId,
 }
 
 impl AppState {
@@ -83,10 +90,17 @@ impl AppState {
             sessions.media_roots().is_empty(),
             std::env::var("TRANSCODER_ALLOW_ANY_PATH").as_deref() == Ok("1"),
         )?;
+        let langid = LangId::from_env(sessions.ffmpeg_bin());
+        if !langid.available() {
+            tracing::info!(
+                "language identification unavailable (TRANSCODER_WHISPER_BIN / TRANSCODER_WHISPER_MODEL)"
+            );
+        }
         Ok(AppState {
             sessions,
             principal_mode,
             internal_principal_secret: secret,
+            langid,
         })
     }
 }
@@ -116,6 +130,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/grant", post(grant))
         .route("/warm", post(warm))
+        .route("/langid", post(langid))
         .route("/session/{id}/index.m3u8", get(session_manifest))
         .route("/session/{id}/{segment}", get(session_segment))
         .route("/session/{id}/heartbeat", post(session_heartbeat))
@@ -258,6 +273,12 @@ pub struct GrantFile {
     pub video_height: Option<i64>,
     #[serde(default)]
     pub video_profile: Option<String>,
+    /// The video sample-entry tag ("hev1"/"hvc1"/...). decide() denies direct
+    /// play for hev1 HEVC; without it here the planner would answer DirectPlay
+    /// to a grant media-core already routed to the transcoder. Absent from an
+    /// older media-core: None, the pre-tag decision.
+    #[serde(default)]
+    pub video_codec_tag: Option<String>,
     #[serde(default)]
     pub hdr_format: Option<String>,
     /// Audio/subtitle tracks as JSON arrays, exactly as media-core stores them.
@@ -283,6 +304,7 @@ impl GrantFile {
             video_codec: self.video_codec,
             video_height: self.video_height,
             video_profile: self.video_profile,
+            video_codec_tag: self.video_codec_tag,
             hdr_format: self.hdr_format,
             audio_tracks_json: self.audio_tracks_json,
             subtitle_tracks_json: self.subtitle_tracks_json,
@@ -344,6 +366,37 @@ async fn warm(
     StatusCode::ACCEPTED.into_response()
 }
 
+/// Spoken-language identification for media-core's language gate (see
+/// `crate::langid`). Answers when all windows are done, tens of seconds on the
+/// NAS; one request at a time, 503 `langid_busy` for a second. 503
+/// `langid_unavailable` when whisper or its model is not installed.
+async fn langid(State(state): State<AppState>, Json(req): Json<LangIdRequest>) -> Response {
+    if req.path.trim().is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "empty_path" })),
+        )
+            .into_response();
+    }
+    if !state.sessions.is_source_path_allowed(&req.path) {
+        return source_path_forbidden();
+    }
+    let unavailable = |error: &str| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": error })),
+        )
+            .into_response()
+    };
+    if !state.langid.available() {
+        return unavailable("langid_unavailable");
+    }
+    let Some(_slot) = state.langid.try_slot() else {
+        return unavailable("langid_busy");
+    };
+    Json(state.langid.identify(&req.path).await).into_response()
+}
+
 /// 403 for a source path outside the media root(s); never echoes the path.
 fn source_path_forbidden() -> Response {
     (
@@ -355,7 +408,7 @@ fn source_path_forbidden() -> Response {
 
 /// Derive the `ffprobe` path from the configured ffmpeg path (same install
 /// prefix); falls back to a bare `ffprobe` on `PATH`.
-fn ffprobe_bin(ffmpeg_bin: &str) -> String {
+pub(crate) fn ffprobe_bin(ffmpeg_bin: &str) -> String {
     match ffmpeg_bin.strip_suffix("ffmpeg") {
         Some(prefix) => format!("{prefix}ffprobe"),
         None => "ffprobe".to_string(),
@@ -390,6 +443,54 @@ async fn probe_dolby_vision(ffmpeg_bin: &str, path: &str) -> bool {
     };
     let text = String::from_utf8_lossy(&output.stdout);
     text.contains("Dolby Vision") || text.contains("DOVI configuration")
+}
+
+/// Start time (seconds) of every audio stream in `path`, keyed by absolute
+/// stream index. The probe window matches Plex's (20 s / 20 MB): ffmpeg's
+/// default 5 s window misses a track that starts at 5.4 s. Bounded by a
+/// timeout; ANY failure returns an empty map, which leaves the plan unchanged.
+async fn probe_audio_start_secs(ffmpeg_bin: &str, path: &str) -> HashMap<i64, f64> {
+    let mut cmd = tokio::process::Command::new(ffprobe_bin(ffmpeg_bin));
+    cmd.args([
+        "-v",
+        "error",
+        "-analyzeduration",
+        "20000000",
+        "-probesize",
+        "20000000",
+        "-select_streams",
+        "a",
+        "-show_entries",
+        "stream=index,start_time",
+        "-print_format",
+        "json",
+        path,
+    ]);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::null());
+    match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
+        Some(o) if o.status.success() => parse_stream_start_secs(&o.stdout),
+        _ => HashMap::new(),
+    }
+}
+
+/// Parse ffprobe's `-show_entries stream=index,start_time -print_format json`
+/// output. ffprobe prints `start_time` as a string; a stream without one
+/// (or with "N/A") is left out.
+fn parse_stream_start_secs(stdout: &[u8]) -> HashMap<i64, f64> {
+    let Ok(doc) = serde_json::from_slice::<Value>(stdout) else {
+        return HashMap::new();
+    };
+    doc.get("streams")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let index = s.get("index")?.as_i64()?;
+            let start = s.get("start_time")?.as_str()?.parse::<f64>().ok()?;
+            Some((index, start))
+        })
+        .collect()
 }
 
 /// `POST /api/transcode/grant` — plan + start. Direct-play files return a plan
@@ -488,11 +589,28 @@ async fn grant(
         .max_bitrate
         .filter(|bps| *bps > 0)
         .and_then(|bps| u32::try_from(bps / 1000).ok());
-    let plan = if force_transcode {
+    let mut plan = if force_transcode {
         plan_transcode_forced(&row, &caps)
     } else {
         plan_transcode(&row, &caps)
     };
+
+    // A copied AC-3/E-AC-3 track that starts late breaks the fMP4 init segment
+    // (see reencode_late_packet_configured_audio). Only plans that copy one
+    // into fMP4 pay for the start-time probe (~50 ms); a failed probe keeps
+    // the plan as it was.
+    if needs_audio_start_probe(&plan, &row) {
+        let starts = probe_audio_start_secs(state.sessions.ffmpeg_bin(), &input_path).await;
+        let changed = reencode_late_packet_configured_audio(&mut plan, &row, &starts);
+        if !changed.is_empty() {
+            tracing::info!(
+                media_kind = %media_kind,
+                media_id = %media_id,
+                streams = ?changed,
+                "late-starting AC-3/E-AC-3 re-encoded to AAC for the fMP4 init segment"
+            );
+        }
+    }
 
     if let TranscodePlan::DirectPlay { reason } = &plan {
         return Json(json!({
@@ -594,7 +712,8 @@ async fn grant(
 /// the faster-than-realtime encoder reaching a freshly-requested frontier
 /// segment; bounded so a request for a segment that will never exist (e.g. a
 /// far-forward seek past where the encoder will reach in time) can't hang.
-const NATIVE_SEGMENT_WAIT: Duration = Duration::from_secs(20);
+/// Shared with the gateway, whose transcode timeout is derived from it.
+const NATIVE_SEGMENT_WAIT: Duration = media_core::playback_budget::NATIVE_ASSET_WAIT;
 const NATIVE_SEGMENT_POLL: Duration = Duration::from_millis(500);
 
 /// True for native Apple HLS clients (AVPlayer / AVKit on iOS, tvOS, Safari),
@@ -1062,20 +1181,50 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use tower::ServiceExt;
 
+    #[test]
+    fn parses_ffprobe_audio_start_times() {
+        // Captured from Howl's Moving Castle (2004) on the NAS.
+        let out = br#"{"programs":[],"streams":[{"index":1,"codec_name":"eac3","start_time":"0.000000"},{"index":2,"codec_name":"dts","start_time":"5.400000"},{"index":3,"codec_name":"ac3","start_time":"5.400000"}]}"#;
+        let starts = parse_stream_start_secs(out);
+        assert_eq!(starts.len(), 3);
+        assert_eq!(starts[&1], 0.0);
+        assert_eq!(starts[&3], 5.4);
+    }
+
+    #[test]
+    fn unparseable_probe_output_is_empty() {
+        assert!(parse_stream_start_secs(b"not json").is_empty());
+        assert!(
+            parse_stream_start_secs(br#"{"streams":[{"index":1,"start_time":"N/A"}]}"#).is_empty()
+        );
+    }
+
     fn write_stub(dir: &std::path::Path) -> std::path::PathBuf {
+        write_stub_with_sidecar_delay(dir, 0)
+    }
+
+    /// The route stub, with the sidecar subtitle extraction taking
+    /// `sidecar_delay_secs` before it writes `subtitles.vtt` (a large remux
+    /// demuxes end to end: 42 s for a 7.4 GB UHD WEB-DL on the NAS).
+    fn write_stub_with_sidecar_delay(
+        dir: &std::path::Path,
+        sidecar_delay_secs: u32,
+    ) -> std::path::PathBuf {
         let path = dir.join("ffmpeg_stub.sh");
         let mut f = std::fs::File::create(&path).unwrap();
-        let script = "#!/bin/sh\n\
+        let script = format!(
+            "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
              case \"$last\" in *subtitles.vtt.partial)\n\
-               printf 'WEBVTT\\n' > \"$last\"; exit 0;; esac\n\
+               sleep {sidecar_delay_secs}; printf 'WEBVTT\\n' > \"$last\"; exit 0;; esac\n\
              case \"$last\" in *.jpg.*.partial)\n\
                printf 'JPEG' > \"$last\"; exit 0;; esac\n\
              printf '#EXTM3U\\n' > \"$last\"\n\
              printf 'seg' > \"$d/seg_00000.ts\"\n\
-             sleep 30\n";
+             sleep 30\n"
+        );
         f.write_all(script.as_bytes()).unwrap();
         let mut perms = std::fs::metadata(&path).unwrap().permissions();
         perms.set_mode(0o755);
@@ -1095,6 +1244,7 @@ mod tests {
             sessions: mgr,
             principal_mode: mode,
             internal_principal_secret: None,
+            langid: LangId::default(),
         }
     }
 
@@ -1109,6 +1259,7 @@ mod tests {
             video_codec: Some("hevc".into()),
             video_height: Some(1080),
             video_profile: Some("main".into()),
+            video_codec_tag: None,
             hdr_format: None,
             audio_tracks_json: "[{\"index\":1,\"codec\":\"aac\"}]".into(),
             subtitle_tracks_json: "[]".into(),
@@ -1154,6 +1305,7 @@ mod tests {
             sessions: mgr,
             principal_mode: PrincipalMode::Off,
             internal_principal_secret: None,
+            langid: LangId::default(),
         }
     }
 
@@ -1175,6 +1327,50 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn langid_rejects_path_outside_media_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let media = tmp.path().join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let app = router(state_confined(&tmp, vec![media]));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/transcode/langid")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"path":"/etc/passwd"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(!tmp.path().join("probe_called").exists());
+    }
+
+    #[tokio::test]
+    async fn langid_without_whisper_is_unavailable_and_probes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let media = tmp.path().join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let inside = media.join("a.mkv");
+        std::fs::write(&inside, b"x").unwrap();
+        let app = router(state_confined(&tmp, vec![media]));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/transcode/langid")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "path": inside }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!tmp.path().join("probe_called").exists());
     }
 
     #[tokio::test]
@@ -1296,6 +1492,61 @@ mod tests {
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["directPlay"], true);
         assert_eq!(v["transcode"], false);
+    }
+
+    #[tokio::test]
+    async fn grant_hev1_mp4_to_apple_caps_starts_session_not_direct_play() {
+        // media-core denies direct play for an hev1 HEVC mp4 and hands it
+        // here; the grant must carry the tag through GrantFile so the planner
+        // agrees (a DirectPlay answer would make media-core 503 the grant).
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(state_with(
+            &tmp,
+            Caps {
+                max_total: 4,
+                max_cpu: 4,
+            },
+            PrincipalMode::Off,
+        ));
+        let mut file = h264_file();
+        file.container = Some("mov".into());
+        file.video_codec = Some("hevc".into());
+        file.video_codec_tag = Some("hev1".into());
+        let body = json!({
+            "file": file,
+            "caps": {
+                "containers": ["mp4"],
+                "video_codecs": ["h264", "hevc"],
+                "hdr": false,
+                "audio_codecs": ["aac"],
+                "hls_fmp4_hevc": true,
+                "native_hls": true
+            },
+            "media_kind": "movie",
+            "media_id": 986,
+            "sub": "plex:42",
+            "start_secs": 0
+        })
+        .to_string();
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/transcode/grant")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["directPlay"], false, "{v}");
+        assert_eq!(v["transcode"], true, "{v}");
+        assert!(v["manifestUrl"].as_str().unwrap().ends_with("/index.m3u8"));
     }
 
     #[tokio::test]
@@ -1465,6 +1716,82 @@ mod tests {
         .unwrap();
         assert!(subs.contains("subtitles.vtt\n"), "{subs}");
         assert!(subs.ends_with("#EXT-X-ENDLIST\n"), "{subs}");
+    }
+
+    // 2026-11-22: The Polar Express (7.4 GB UHD WEB-DL, English SubRip) never
+    // started on the Apple TV. The master advertised the subtitle rendition at
+    // once, tvOS auto-selected it, and AVPlayer will not start an item while a
+    // selected rendition is unavailable: subtitles.vtt took 42 s to extract,
+    // the gateway answered 504 at 15 s, and the player sat at 0:00 until the
+    // app's 25 s load timeout. A rendition is advertised only once it exists.
+    #[tokio::test]
+    async fn native_master_omits_subtitle_rendition_until_sidecar_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stub = write_stub_with_sidecar_delay(tmp.path(), 30);
+        let app = router(AppState {
+            sessions: SessionManager::new(
+                Limiter::new(Caps {
+                    max_total: 4,
+                    max_cpu: 4,
+                }),
+                stub.to_string_lossy().into_owned(),
+                tmp.path().join("sessions"),
+                HwEncoder::VideoToolbox,
+            ),
+            principal_mode: PrincipalMode::Off,
+            internal_principal_secret: None,
+            langid: LangId::default(),
+        });
+        let mut file = h264_file();
+        file.subtitle_tracks_json =
+            "[{\"index\":2,\"codec\":\"subrip\",\"language\":\"eng\",\"forced\":false}]".into();
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/transcode/grant")
+                    .header("content-type", "application/json")
+                    .body(Body::from(grant_body(&file)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let session_id = v["sessionId"].as_str().unwrap();
+
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri(format!("/api/transcode/session/{session_id}/index.m3u8"))
+                    .header("user-agent", "AppleCoreMedia/1.0.0 (Apple TV)")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let master = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(
+            !master.contains("TYPE=SUBTITLES"),
+            "a rendition whose subtitles.vtt is not written yet blocks AVPlayer at 0:00: {master}"
+        );
+        assert!(!master.contains("SUBTITLES=\"subs\""), "{master}");
+        assert!(
+            master.contains("media.m3u8"),
+            "the video variant is still served: {master}"
+        );
     }
 
     #[tokio::test]

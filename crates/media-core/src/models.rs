@@ -39,6 +39,11 @@ pub struct FileProbe {
     pub video_codec: Option<String>,
     pub video_height: Option<i64>,
     pub video_profile: Option<String>,
+    /// The main video stream's ffprobe `codec_tag_string` ("hev1", "hvc1",
+    /// "avc1", or "[0][0][0][0]" for a container with no FourCC). HEVC in MP4
+    /// tagged hev1 has no picture on Apple players; see `capability::decide`.
+    #[serde(default)]
+    pub video_codec_tag: Option<String>,
     pub hdr_format: Option<String>,
     pub audio_tracks: Vec<AudioTrack>,
     pub subtitle_tracks: Vec<SubtitleTrack>,
@@ -73,6 +78,11 @@ pub struct MediaFileRow {
     pub video_codec: Option<String>,
     pub video_height: Option<i64>,
     pub video_profile: Option<String>,
+    /// `media_files.video_codec_tag` (migration 0017): the probed sample-entry
+    /// tag of the main video stream. NULL for rows scanned before the column
+    /// existed and not yet backfilled; [`crate::capability::decide`] treats
+    /// NULL as unknown and keeps its pre-tag behavior.
+    pub video_codec_tag: Option<String>,
     pub hdr_format: Option<String>,
     pub audio_tracks_json: String,
     pub subtitle_tracks_json: String,
@@ -222,6 +232,7 @@ mod tests {
             video_codec: None,
             video_height: None,
             video_profile: None,
+            video_codec_tag: None,
             hdr_format: None,
             audio_tracks_json: audio_json.to_string(),
             subtitle_tracks_json: subtitle_json.to_string(),

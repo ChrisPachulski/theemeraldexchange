@@ -203,6 +203,17 @@ fn parse_ffprobe_json(doc: &Value) -> FileProbe {
         .and_then(Value::as_str)
         .map(str::to_string);
 
+    // The sample-entry / FourCC tag ("hev1" vs "hvc1" for HEVC in MP4). Kept
+    // verbatim, including ffprobe's "[0][0][0][0]" for a container that has
+    // no FourCC (Matroska), so the column never reads as "unprobed" (NULL)
+    // for a file that was probed. capability::decide denies hev1 direct play.
+    let video_codec_tag = video
+        .and_then(|s| s.get("codec_tag_string"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
     let hdr_format = video.and_then(detect_hdr);
 
     let audio_tracks = streams
@@ -286,6 +297,7 @@ fn parse_ffprobe_json(doc: &Value) -> FileProbe {
         video_codec,
         video_height,
         video_profile,
+        video_codec_tag,
         hdr_format,
         audio_tracks,
         subtitle_tracks,
@@ -985,6 +997,67 @@ mod tests {
         // Per-stream tags (language) are NOT hoisted into the format map.
         assert!(!probe.format_tags.contains_key("language"));
         assert_eq!(probe.duration_secs, Some(215));
+    }
+
+    // HEVC in MP4 tagged hev1 (in-band parameter sets): the tag is recorded so
+    // the direct-play decision can route it away from AVPlayer, which shows
+    // no picture for hev1. Shape captured from The Intern (2015) x265 mp4.
+    #[test]
+    fn hevc_mp4_codec_tag_string_is_captured() {
+        for tag in ["hev1", "hvc1"] {
+            let doc = json!({
+                "format": { "format_name": "mov,mp4,m4a,3gp,3g2,mj2" },
+                "streams": [
+                    {
+                        "index": 0,
+                        "codec_type": "video",
+                        "codec_name": "hevc",
+                        "codec_tag_string": tag,
+                        "codec_tag": "0x31766568",
+                        "profile": "Main 10",
+                        "height": 800
+                    },
+                    { "index": 1, "codec_type": "audio", "codec_name": "aac",
+                      "codec_tag_string": "mp4a", "channels": 6 }
+                ]
+            });
+            let probe = parse_ffprobe_json(&doc);
+            assert_eq!(probe.video_codec_tag.as_deref(), Some(tag));
+        }
+    }
+
+    // The tag comes from the MAIN video stream, not cover art ahead of it;
+    // Matroska's zero FourCC is kept verbatim; an absent field is None.
+    #[test]
+    fn codec_tag_follows_main_video_and_absent_is_none() {
+        let doc = json!({
+            "streams": [
+                { "index": 0, "codec_type": "video", "codec_name": "mjpeg",
+                  "codec_tag_string": "[0][0][0][0]", "disposition": { "attached_pic": 1 } },
+                { "index": 1, "codec_type": "video", "codec_name": "hevc",
+                  "codec_tag_string": "hev1" }
+            ]
+        });
+        assert_eq!(
+            parse_ffprobe_json(&doc).video_codec_tag.as_deref(),
+            Some("hev1")
+        );
+
+        let mkv = json!({
+            "streams": [
+                { "index": 0, "codec_type": "video", "codec_name": "hevc",
+                  "codec_tag_string": "[0][0][0][0]" }
+            ]
+        });
+        assert_eq!(
+            parse_ffprobe_json(&mkv).video_codec_tag.as_deref(),
+            Some("[0][0][0][0]")
+        );
+
+        let bare = json!({
+            "streams": [ { "index": 0, "codec_type": "video", "codec_name": "h264" } ]
+        });
+        assert_eq!(parse_ffprobe_json(&bare).video_codec_tag, None);
     }
 
     // A whitespace-only format_name trims to empty and is dropped.

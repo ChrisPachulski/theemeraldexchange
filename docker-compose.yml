@@ -359,6 +359,10 @@ services:
       # under this cap by LRU eviction); /data/artwork holds the covers taken
       # from tags, outside the cap.
       MEDIA_IMAGE_CACHE_MB: "${MEDIA_IMAGE_CACHE_MB:-2048}"
+      # Spoken-language gate (src/lang_gate.rs): asks the transcoder to listen to
+      # each episode and movie file once and flags a dub whose tag lies. On by
+      # default; off parks it. Flags only, never moves a file.
+      MEDIA_LANGUAGE_GATE: "${MEDIA_LANGUAGE_GATE:-on}"
       RUST_LOG: "${MEDIA_CORE_LOG:-media_core=info}"
 
   # ── iptv — Rust live TV / EPG / DVR service ───────────────────────────────
@@ -547,6 +551,10 @@ services:
       # than running unauthenticated. Secret MUST match the backend's value.
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET:-}"
       MEDIA_INTERNAL_PRINCIPAL_MODE: "${MEDIA_INTERNAL_PRINCIPAL_MODE:-enforce}"
+      # Spoken-language identification for media-core's language gate
+      # (crates/transcoder/src/langid.rs): whisper threads per detection, one
+      # file at a time at nice 19. The binary and model paths come from the image.
+      TRANSCODER_WHISPER_THREADS: "${TRANSCODER_WHISPER_THREADS:-2}"
       RUST_LOG: "${TRANSCODER_LOG:-transcoder=info,tower_http=info}"
 
   cloudflared:

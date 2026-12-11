@@ -7,6 +7,8 @@
 //! can fetch it cookielessly; its member must still be allowed.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
@@ -35,6 +37,7 @@ const RELATED_CAP: usize = 20;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/tmdb/credits", get(credits))
+        .route("/api/tmdb/stills", get(stills))
         .route("/api/tmdb/person/{person_id}", get(person))
         .route("/api/tmdb/person/{person_id}/credits", get(person_credits))
         .route("/api/tmdb/trending/{kind}", get(trending))
@@ -196,6 +199,427 @@ async fn credits(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri)
         }
         _ => err(StatusCode::BAD_REQUEST, "invalid_query"),
     }
+}
+
+// --- episode stills --------------------------------------------------------------------
+
+/// TMDB's still CDN at a TV card's size.
+const STILL_BASE: &str = "https://image.tmdb.org/t/p/w780";
+
+/// GET /api/tmdb/stills?tvdbId=&season=: `{ stills: { "<episode>": url } }`,
+/// TMDB's per-episode stills for one season. Sonarr has no screenshot for many
+/// older shows, so the apps' episode cards all showed the same series art
+/// (24 on the Apple TV, 2026-11-18). An unknown show or season is empty.
+async fn stills(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) -> Response {
+    if !st.config.tmdb_configured() {
+        return not_configured();
+    }
+    let q = query_pairs(&uri);
+    let Some(tvdb_id) = positive_id(query_first(&q, "tvdbId")) else {
+        return err(StatusCode::BAD_REQUEST, "invalid_tvdbId");
+    };
+    let Some(season) = query_first(&q, "season").and_then(|s| s.parse::<u32>().ok()) else {
+        return err(StatusCode::BAD_REQUEST, "invalid_season");
+    };
+    let key = format!("{tvdb_id}:{season}");
+    if let Some(stills) = st.stills_cache.seasons.get(&key) {
+        return Json(json!({ "stills": stills })).into_response();
+    }
+    match season_stills(&st, tvdb_id, season).await {
+        Ok((stills, cacheable)) => {
+            if cacheable {
+                st.stills_cache.seasons.put(&key, stills.clone());
+            }
+            Json(json!({ "stills": stills })).into_response()
+        }
+        Err(failure) => failure,
+    }
+}
+
+/// TVDB `season`'s stills as the route answers them and whether the answer
+/// may be cached, or the failure response (never cached). An answer that
+/// rests on a TMDB failure further in (the TVDB order, or the split lookup
+/// past the found entry) is given but not cached, so the next call retries.
+async fn season_stills(
+    st: &AppState,
+    tvdb_id: u64,
+    season: u32,
+) -> Result<(Value, bool), Response> {
+    let find = tmdb_fetch(
+        st,
+        &format!("/find/{tvdb_id}"),
+        &[("external_source", "tvdb_id")],
+    )
+    .await;
+    if !find.is_success() {
+        return Err(failed("tmdb_find_failed", &find));
+    }
+    let Some(data) = parse(&find) else {
+        return Err(internal());
+    };
+    let Some(id) = data.pointer("/tv_results/0/id").filter(|v| truthy(v)) else {
+        return Ok((json!({}), true));
+    };
+    // A TVDB-ordered show (One Piece): TVDB season N is not TMDB's own.
+    let (order, order_known) = tvdb_order_stills(st, id, season).await;
+    if let Some(stills) = order {
+        return Ok((json!(stills), true));
+    }
+    let mut reply = tmdb_fetch(st, &format!("/tv/{}/season/{season}", js_string(id)), &[]).await;
+    let own = reply.status != StatusCode::NOT_FOUND;
+    if reply.status == StatusCode::NOT_FOUND {
+        // Past the found entry's last season: a split show continues in a
+        // later same-name TMDB entry (Bake Off UK series 8 = 87012 season 1).
+        let Some((next_id, next_season)) = split_season(st, id, tvdb_id, season).await else {
+            // Not split: a season TMDB's own seasons lack may sit in a group
+            // that extends them (Dragon Ball's TVDB seasons 2-6).
+            return Ok(match other_order_stills(st, id, season).await {
+                Some(stills) => (json!(stills), true),
+                None => (json!({}), false),
+            });
+        };
+        reply = tmdb_fetch(st, &format!("/tv/{next_id}/season/{next_season}"), &[]).await;
+        if reply.status == StatusCode::NOT_FOUND {
+            return Ok((json!({}), true));
+        }
+    }
+    if !reply.is_success() {
+        return Err(failed("tmdb_season_failed", &reply));
+    }
+    let Some(body) = parse(&reply) else {
+        return Err(internal());
+    };
+    let stills = project_stills(&body);
+    if !own {
+        return Ok((json!(stills), order_known));
+    }
+    // A library row titled by another episode of its season than its slot's
+    // (media-core's season_titles) shows that episode's still.
+    let matched = match (id.as_i64(), i64::try_from(tvdb_id)) {
+        (Some(id), Ok(tvdb)) => {
+            season_pins(&st.config.media_db_path, (tvdb, id), i64::from(season))
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::debug!(error = %e, "stills: media.db unread, slots stand");
+                    Vec::new()
+                })
+        }
+        _ => Vec::new(),
+    };
+    Ok((json!(remap_stills(stills, &matched)), order_known))
+}
+
+/// `(slot, TMDB episode)` for every library row of `season` of TVDB series
+/// `tvdb` on TMDB entry `tmdb`: the episode its file name matched
+/// (`episodes.tmdb_episode`, maybe the slot's own), `None` when it matched
+/// none. From media.db opened read-only per call (media-core owns it).
+async fn season_pins(
+    path: &str,
+    (tvdb, tmdb): (i64, i64),
+    season: i64,
+) -> Result<Vec<(i64, Option<i64>)>, String> {
+    use sqlx::ConnectOptions;
+    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .connect()
+        .await
+        .map_err(|e| format!("open media.db: {e}"))?;
+    let rows = sqlx::query_as::<_, (i64, Option<i64>)>(
+        "SELECT e.episode, e.tmdb_episode FROM episodes e JOIN shows s ON s.id = e.show_id \
+         WHERE s.tvdb_id = ? AND s.tmdb_id = ? AND e.season = ?",
+    )
+    .bind(tvdb)
+    .bind(tmdb)
+    .bind(season)
+    .fetch_all(&mut conn)
+    .await
+    .map_err(|e| e.to_string());
+    let _ = sqlx::Connection::close(conn).await;
+    rows
+}
+
+/// `stills` (TMDB episode number -> URL) with each `(slot, TMDB episode)`
+/// of `rows` ([`season_pins`]) showing that episode's still at the slot,
+/// or none when that episode has none. Read from the unmapped answer, so two
+/// rows that trade places both get the other's. A row with no episode of its
+/// own whose slot's episode another row shows (Dora 1x8 "Three L'il
+/// Piggies", whose slot is "Beaches", shown by 1x4) shows none: a wrong
+/// picture is worse than none.
+fn remap_stills(
+    stills: IndexMap<String, Value>,
+    rows: &[(i64, Option<i64>)],
+) -> IndexMap<String, Value> {
+    let mut out = stills.clone();
+    let shown_elsewhere = |slot: i64| {
+        rows.iter()
+            .any(|(at, pin)| *at != slot && *pin == Some(slot))
+    };
+    for (slot, pin) in rows {
+        let episode = match pin {
+            Some(episode) if episode != slot => episode,
+            None if shown_elsewhere(*slot) => {
+                out.shift_remove(&slot.to_string());
+                continue;
+            }
+            _ => continue,
+        };
+        match stills.get(&episode.to_string()) {
+            Some(url) => {
+                out.insert(slot.to_string(), url.clone());
+            }
+            None => {
+                out.shift_remove(&slot.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// How long a stills answer and a series' TVDB order are kept. The
+/// gateway had no stills cache to match; this is the trailer resolver's 3
+/// hours, its other cache of slow-changing TMDB-derived data. Stills and
+/// episode groups change when someone edits them on TMDB, which is rare.
+const STILLS_TTL: std::time::Duration = std::time::Duration::from_secs(3 * 60 * 60);
+/// Past this many keys a cache starts over (a household library holds a
+/// few hundred shows).
+const STILLS_MAX: usize = 4096;
+
+/// A string-keyed map whose entries expire after [`STILLS_TTL`].
+pub struct TtlMap<V> {
+    entries: std::sync::Mutex<HashMap<String, (V, std::time::Instant)>>,
+}
+
+impl<V> Default for TtlMap<V> {
+    fn default() -> Self {
+        Self {
+            entries: std::sync::Mutex::default(),
+        }
+    }
+}
+
+impl<V: Clone> TtlMap<V> {
+    fn get(&self, key: &str) -> Option<V> {
+        let entries = self.entries.lock().ok()?;
+        let (value, at) = entries.get(key)?;
+        (at.elapsed() < STILLS_TTL).then(|| value.clone())
+    }
+
+    fn put(&self, key: &str, value: V) {
+        if let Ok(mut entries) = self.entries.lock() {
+            if entries.len() >= STILLS_MAX {
+                entries.clear();
+            }
+            entries.insert(key.to_string(), (value, std::time::Instant::now()));
+        }
+    }
+}
+
+/// /api/tmdb/stills' caches: each answer by "<tvdb id>:<season>", and each
+/// series' TVDB order by TMDB series id (one listing and one group request
+/// per series, whichever season is asked). Failures are never kept.
+#[derive(Default)]
+pub struct StillsCache {
+    seasons: TtlMap<Value>,
+    orders: TtlMap<TvdbOrder>,
+}
+
+type TvdbOrder = Option<Arc<Vec<media_core::episode_group::GroupEpisode>>>;
+
+/// Series `found`'s TVDB order ([`media_core::episode_group`]), through
+/// [`StillsCache`]: `Ok(None)` when it has none, `Err` when TMDB failed.
+async fn tvdb_order(st: &AppState, found: &Value) -> Result<TvdbOrder, ()> {
+    use media_core::episode_group::{group_episodes, tvdb_order_id};
+    let series = js_string(found);
+    if let Some(hit) = st.stills_cache.orders.get(&series) {
+        return Ok(hit);
+    }
+    let listing = tmdb_fetch(st, &format!("/tv/{series}/episode_groups"), &[]).await;
+    if listing.status == StatusCode::NOT_FOUND {
+        st.stills_cache.orders.put(&series, None);
+        return Ok(None);
+    }
+    if !listing.is_success() {
+        return Err(());
+    }
+    let Some(group) = parse(&listing).as_ref().and_then(tvdb_order_id) else {
+        st.stills_cache.orders.put(&series, None);
+        return Ok(None);
+    };
+    let doc = tmdb_fetch(st, &format!("/tv/episode_group/{group}"), &[]).await;
+    let Some(doc) = parse(&doc).filter(|_| doc.is_success()) else {
+        return Err(());
+    };
+    let order = Some(Arc::new(group_episodes(&doc)));
+    st.stills_cache.orders.put(&series, order.clone());
+    Ok(order)
+}
+
+/// Stills for TVDB `season` from the series' TVDB order ([`tvdb_order`]),
+/// keyed by TVDB episode number, when that order numbers the season
+/// differently from TMDB's own (One Piece's TVDB season 15 is TMDB 13x517
+/// onwards). `None` without a TVDB order, when it lacks the season or
+/// numbers it as TMDB does, or on a TMDB failure: the route then answers
+/// from TMDB's own season, as before. The flag is `false` after a TMDB
+/// failure, when that answer must not be cached.
+async fn tvdb_order_stills(
+    st: &AppState,
+    found: &Value,
+    season: u32,
+) -> (Option<IndexMap<String, Value>>, bool) {
+    let episodes = match tvdb_order(st, found).await {
+        Ok(Some(episodes)) => episodes,
+        Ok(None) => return (None, true),
+        Err(()) => return (None, false),
+    };
+    let season = i64::from(season);
+    if !episodes.iter().any(|e| e.season == season)
+        || media_core::episode_group::season_is_own(&episodes, season)
+    {
+        return (None, true);
+    }
+    let stills = episodes
+        .iter()
+        .filter(|e| e.season == season)
+        .filter_map(|e| {
+            let path = e.still_path.as_deref()?;
+            Some((
+                e.episode.to_string(),
+                Value::String(format!("{STILL_BASE}{path}")),
+            ))
+        })
+        .collect();
+    (Some(stills), true)
+}
+
+/// Stills for TVDB `season`, a season TMDB's own seasons lack, from the
+/// series' one other air-date group that only extends TMDB's own numbering
+/// ([`media_core::episode_group::keeps_own_seasons`]), keyed by TVDB
+/// episode number. The rule media-core's episode titles follow, less its
+/// check against the library's titled rows, which only media-core has.
+/// `None` when there is no such group, it lacks the season, or TMDB failed.
+async fn other_order_stills(
+    st: &AppState,
+    found: &Value,
+    season: u32,
+) -> Option<IndexMap<String, Value>> {
+    let episodes = other_order(st, found).await?;
+    let season = i64::from(season);
+    let stills: IndexMap<String, Value> = episodes
+        .iter()
+        .filter(|e| e.season == season)
+        .filter_map(|e| {
+            let path = e.still_path.as_deref()?;
+            Some((
+                e.episode.to_string(),
+                Value::String(format!("{STILL_BASE}{path}")),
+            ))
+        })
+        .collect();
+    episodes
+        .iter()
+        .any(|e| e.season == season)
+        .then_some(stills)
+}
+
+/// Series `found`'s one air-date group that is not a TVDB order and only
+/// extends TMDB's own seasons, through [`StillsCache`]. `None` when it has
+/// none (kept) or TMDB failed (not kept).
+async fn other_order(st: &AppState, found: &Value) -> TvdbOrder {
+    use media_core::episode_group::{group_episodes, keeps_own_seasons, other_order_ids};
+    let series = js_string(found);
+    let key = format!("{series}:other");
+    if let Some(hit) = st.stills_cache.orders.get(&key) {
+        return hit;
+    }
+    let listing = tmdb_fetch(st, &format!("/tv/{series}/episode_groups"), &[]).await;
+    if listing.status == StatusCode::NOT_FOUND {
+        st.stills_cache.orders.put(&key, None);
+        return None;
+    }
+    let ids = other_order_ids(&parse(&listing).filter(|_| listing.is_success())?);
+    if ids.is_empty() {
+        st.stills_cache.orders.put(&key, None);
+        return None;
+    }
+    let details = tmdb_fetch(st, &format!("/tv/{series}"), &[]).await;
+    let details = parse(&details).filter(|_| details.is_success())?;
+    let own: Vec<i64> = details
+        .get("seasons")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("season_number").and_then(Value::as_i64))
+        .filter(|s| *s > 0)
+        .collect();
+    let mut extending = Vec::new();
+    for id in ids {
+        let doc = tmdb_fetch(st, &format!("/tv/episode_group/{id}"), &[]).await;
+        let doc = parse(&doc).filter(|_| doc.is_success())?;
+        let episodes = group_episodes(&doc);
+        if keeps_own_seasons(&episodes, &own) {
+            extending.push(episodes);
+        }
+    }
+    let order = match extending.len() {
+        1 => extending.pop().map(Arc::new),
+        _ => None,
+    };
+    st.stills_cache.orders.put(&key, order.clone());
+    order
+}
+
+/// The TMDB `(tmdb_id, season)` that TVDB `season` of a split show lives
+/// at, by the rule media-core's episode enrichment uses
+/// ([`media_core::tmdb_split`]); `None` when the show is not split, the
+/// split is ambiguous, or TMDB failed (the route then answers empty, as for
+/// any unknown season).
+async fn split_season(
+    st: &AppState,
+    found: &Value,
+    tvdb_id: u64,
+    season: u32,
+) -> Option<(i64, i64)> {
+    use media_core::tmdb::TmdbFetch;
+    let fetch = |path: String, query: Vec<(&'static str, String)>| async move {
+        let params: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let reply = tmdb_fetch(st, &path, &params).await;
+        if reply.status == StatusCode::NOT_FOUND {
+            TmdbFetch::DefinitiveMiss
+        } else if !reply.is_success() {
+            TmdbFetch::Transient
+        } else {
+            parse(&reply).map_or(TmdbFetch::Transient, TmdbFetch::Found)
+        }
+    };
+    let found = found.as_i64()?;
+    let tvdb = i64::try_from(tvdb_id).ok()?;
+    match media_core::tmdb_split::resolve(fetch, found, Some(tvdb), i64::from(season)).await {
+        TmdbFetch::Found(Some(chain)) => {
+            let (id, s, _) = chain.map(i64::from(season), 1)?;
+            // The chain only ever moves a season off the found entry.
+            (id != found).then_some((id, s))
+        }
+        _ => None,
+    }
+}
+
+/// Episode number -> still URL, for the episodes TMDB has a still for.
+fn project_stills(season: &Value) -> IndexMap<String, Value> {
+    season
+        .get("episodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.get("episode_number").and_then(Value::as_u64)?;
+            let path = e
+                .get("still_path")
+                .and_then(Value::as_str)
+                .filter(|p| p.starts_with('/'))?;
+            Some((n.to_string(), Value::String(format!("{STILL_BASE}{path}"))))
+        })
+        .collect()
 }
 
 // --- person ----------------------------------------------------------------------------
