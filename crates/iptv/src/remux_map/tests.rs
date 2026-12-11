@@ -403,3 +403,120 @@ async fn a_channel_seen_as_non_h264_is_redialed_as_a_reencode() {
     assert!(!argvs[0].contains(&"libx264".to_string()));
     assert!(argvs[1].contains(&"libx264".to_string()));
 }
+
+// ---- media-sequence continuity property (fix 4bc7b2a) -------------------------------
+
+mod continuity_props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// One manifest load. `swap` is a fresh ffmpeg session (a sibling failover
+    /// or a respawn) whose muxer restarts at `restart`; otherwise the live
+    /// window slides forward by `advance`. `segs` is how many segments the
+    /// window lists: at least one, because ffmpeg's HLS muxer writes no
+    /// playlist until its first segment is cut, and a missing playlist is a
+    /// retry, not a rewrite. `lead_disc` puts ffmpeg's cold-start
+    /// discontinuity first.
+    #[derive(Debug, Clone)]
+    struct Load {
+        swap: bool,
+        restart: i64,
+        advance: i64,
+        segs: usize,
+        lead_disc: bool,
+    }
+
+    fn load() -> impl Strategy<Value = Load> {
+        (
+            prop::bool::weighted(0.3),
+            0i64..40,
+            0i64..4,
+            1usize..6,
+            any::<bool>(),
+        )
+            .prop_map(|(swap, restart, advance, segs, lead_disc)| Load {
+                swap,
+                restart,
+                advance,
+                segs,
+                lead_disc,
+            })
+    }
+
+    /// An ffmpeg live playlist whose window starts at local sequence `first`.
+    fn playlist(first: i64, segs: usize, lead_disc: bool) -> String {
+        let mut out = vec![
+            "#EXTM3U".to_string(),
+            "#EXT-X-VERSION:3".into(),
+            "#EXT-X-TARGETDURATION:2".into(),
+            format!("#EXT-X-MEDIA-SEQUENCE:{first}"),
+        ];
+        if lead_disc {
+            out.push("#EXT-X-DISCONTINUITY".into());
+        }
+        for i in 0..segs {
+            out.push("#EXTINF:2.000000,".into());
+            out.push(format!("seg_{:05}.ts", first + i as i64));
+        }
+        out.join("\n")
+    }
+
+    fn header(text: &str, prefix: &str) -> Option<i64> {
+        text.lines()
+            .find_map(|l| l.strip_prefix(prefix)?.parse().ok())
+    }
+
+    proptest! {
+        /// Fix 4bc7b2a: a session swap restarted the client-facing
+        /// MEDIA-SEQUENCE at 0 under the same manifest URL and AVPlayer froze
+        /// (-12312). Over any run of loads and swaps the client-facing sequence
+        /// never goes backwards, no segment of a new session reuses a number
+        /// an older session already served, every segment is still served, and
+        /// the discontinuity sequence counts the swaps.
+        #[test]
+        fn the_client_facing_media_sequence_never_goes_backwards(
+            loads in prop::collection::vec(load(), 1..30),
+        ) {
+            let mut conts = HashMap::new();
+            let mut sign = |rid: &str| rid.to_string();
+            let (mut session, mut local, mut swaps) = (0u32, 0i64, 0i64);
+            let (mut prev_seq, mut served_max, mut before_swap) = (i64::MIN, -1i64, -1i64);
+            for (i, l) in loads.iter().enumerate() {
+                if i == 0 {
+                    local = l.restart;
+                } else if l.swap {
+                    session += 1;
+                    swaps += 1;
+                    local = l.restart;
+                    before_swap = served_max;
+                } else {
+                    local += l.advance;
+                }
+                let text = playlist(local, l.segs, l.lead_disc);
+                let out = rewrite_remux_manifest(
+                    &text,
+                    "42",
+                    &format!("sess-{session}"),
+                    "subZ",
+                    &mut conts,
+                    None,
+                    &mut sign,
+                );
+                let seq = header(&out, "#EXT-X-MEDIA-SEQUENCE:").expect("the header is kept");
+                let disc = header(&out, "#EXT-X-DISCONTINUITY-SEQUENCE:").unwrap_or(0);
+                let served = out
+                    .lines()
+                    .filter(|x| x.starts_with("/api/iptv/stream/live/42/remux/seg?t="))
+                    .count() as i64;
+                prop_assert_eq!(served, l.segs as i64, "load {}: {}", i, out);
+                prop_assert!(seq >= prev_seq, "load {}: sequence {} after {}", i, seq, prev_seq);
+                if served > 0 {
+                    prop_assert!(seq > before_swap, "load {}: {} reuses a number up to {}", i, seq, before_swap);
+                    served_max = served_max.max(seq + served - 1);
+                }
+                prop_assert_eq!(disc, swaps, "load {}", i);
+                prev_seq = seq;
+            }
+        }
+    }
+}

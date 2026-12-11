@@ -281,6 +281,22 @@
       ],
       "expected_path": "/x",
       "matched": true
+    },
+    {
+      "name": "a verbatim folder over a case variant listed first",
+      "configured": "/data/media/movies",
+      "folders": [
+        {
+          "id": 1,
+          "path": "/data/Media/Movies"
+        },
+        {
+          "id": 2,
+          "path": "/data/media/movies"
+        }
+      ],
+      "expected_path": "/data/media/movies",
+      "matched": true
     }
   ]
 }

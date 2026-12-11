@@ -700,6 +700,17 @@ pub fn normalize_path(p: &str) -> String {
     p.trim_end_matches(['/', '\\']).to_lowercase()
 }
 
+/// The listed folder `want` names: the byte-identical path first, else the
+/// first one equal under [`normalize_path`]. On a case-sensitive filesystem
+/// `/data/Media` and `/data/media` are two mounts that normalize alike, and a
+/// normalized-only match sends the add to whichever the upstream lists first.
+fn find_folder<'a>(folders: &'a [Value], want: &str) -> Option<&'a Value> {
+    folders.iter().find(|f| path_str(f) == want).or_else(|| {
+        let want = normalize_path(want);
+        folders.iter().find(|f| normalize_path(path_str(f)) == want)
+    })
+}
+
 fn name_of(p: &Value) -> String {
     p.get("name")
         .and_then(Value::as_str)
@@ -862,16 +873,14 @@ fn allowlisted(raw: &Map<String, Value>, allow: &[&str]) -> Map<String, Value> {
         .collect()
 }
 
-/// The folder a policy-free add lands in: the configured default (compared
-/// normalized), else the first.
+/// The folder a policy-free add lands in: the configured default (verbatim,
+/// else compared normalized), else the first.
 fn default_folder<'a>(
     folders: &'a [Value],
     configured: Option<&str>,
 ) -> Result<&'a Value, Unresolved> {
     let found = match configured {
-        Some(c) => folders
-            .iter()
-            .find(|f| normalize_path(path_str(f)) == normalize_path(c)),
+        Some(c) => find_folder(folders, c),
         None => folders.first(),
     };
     found.ok_or_else(|| Unresolved {
@@ -944,14 +953,11 @@ pub async fn validate_honored(
         Err(u) => return Ok(Err(u)),
     };
     let folder = match raw.get("rootFolderPath").and_then(Value::as_str) {
-        Some(want) if !want.is_empty() => folders
-            .iter()
-            .find(|f| normalize_path(path_str(f)) == normalize_path(want))
-            .ok_or_else(|| Unresolved {
-                expected_path: Some(want.to_string()),
-                available_paths: Some(folder_paths(&folders)),
-                ..Unresolved::new("unknown_root_folder")
-            }),
+        Some(want) if !want.is_empty() => find_folder(&folders, want).ok_or_else(|| Unresolved {
+            expected_path: Some(want.to_string()),
+            available_paths: Some(folder_paths(&folders)),
+            ..Unresolved::new("unknown_root_folder")
+        }),
         _ => default_folder(&folders, configured),
     };
     let folder = match folder {
@@ -1004,13 +1010,7 @@ pub fn gate_root_folder_space(
             ));
         }
     };
-    let found = want.as_str().and_then(|w| {
-        folders.iter().find(|f| path_str(f) == w).or_else(|| {
-            folders
-                .iter()
-                .find(|f| normalize_path(path_str(f)) == normalize_path(w))
-        })
-    });
+    let found = want.as_str().and_then(|w| find_folder(folders, w));
     let Some(folder) = found else {
         return Err((
             StatusCode::BAD_REQUEST,
