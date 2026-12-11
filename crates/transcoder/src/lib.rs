@@ -17,6 +17,7 @@ pub mod args;
 pub mod concurrency;
 pub mod encoders;
 pub mod keyframes;
+pub mod langid;
 pub mod plan;
 pub mod routes;
 pub mod session;

@@ -33,6 +33,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::concurrency::Busy;
+use crate::langid::{LangId, LangIdRequest};
 use crate::plan::{
     TranscodePlan, needs_audio_start_probe, plan_sidecar_subtitle, plan_transcode,
     plan_transcode_forced, reencode_late_packet_configured_audio,
@@ -45,6 +46,8 @@ pub struct AppState {
     pub sessions: SessionManager,
     pub principal_mode: PrincipalMode,
     pub internal_principal_secret: Option<Arc<String>>,
+    /// Spoken-language identification for media-core's language gate.
+    pub langid: LangId,
 }
 
 impl AppState {
@@ -87,10 +90,17 @@ impl AppState {
             sessions.media_roots().is_empty(),
             std::env::var("TRANSCODER_ALLOW_ANY_PATH").as_deref() == Ok("1"),
         )?;
+        let langid = LangId::from_env(sessions.ffmpeg_bin());
+        if !langid.available() {
+            tracing::info!(
+                "language identification unavailable (TRANSCODER_WHISPER_BIN / TRANSCODER_WHISPER_MODEL)"
+            );
+        }
         Ok(AppState {
             sessions,
             principal_mode,
             internal_principal_secret: secret,
+            langid,
         })
     }
 }
@@ -120,6 +130,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/grant", post(grant))
         .route("/warm", post(warm))
+        .route("/langid", post(langid))
         .route("/session/{id}/index.m3u8", get(session_manifest))
         .route("/session/{id}/{segment}", get(session_segment))
         .route("/session/{id}/heartbeat", post(session_heartbeat))
@@ -355,6 +366,37 @@ async fn warm(
     StatusCode::ACCEPTED.into_response()
 }
 
+/// Spoken-language identification for media-core's language gate (see
+/// `crate::langid`). Answers when all windows are done, tens of seconds on the
+/// NAS; one request at a time, 503 `langid_busy` for a second. 503
+/// `langid_unavailable` when whisper or its model is not installed.
+async fn langid(State(state): State<AppState>, Json(req): Json<LangIdRequest>) -> Response {
+    if req.path.trim().is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "empty_path" })),
+        )
+            .into_response();
+    }
+    if !state.sessions.is_source_path_allowed(&req.path) {
+        return source_path_forbidden();
+    }
+    let unavailable = |error: &str| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": error })),
+        )
+            .into_response()
+    };
+    if !state.langid.available() {
+        return unavailable("langid_unavailable");
+    }
+    let Some(_slot) = state.langid.try_slot() else {
+        return unavailable("langid_busy");
+    };
+    Json(state.langid.identify(&req.path).await).into_response()
+}
+
 /// 403 for a source path outside the media root(s); never echoes the path.
 fn source_path_forbidden() -> Response {
     (
@@ -366,7 +408,7 @@ fn source_path_forbidden() -> Response {
 
 /// Derive the `ffprobe` path from the configured ffmpeg path (same install
 /// prefix); falls back to a bare `ffprobe` on `PATH`.
-fn ffprobe_bin(ffmpeg_bin: &str) -> String {
+pub(crate) fn ffprobe_bin(ffmpeg_bin: &str) -> String {
     match ffmpeg_bin.strip_suffix("ffmpeg") {
         Some(prefix) => format!("{prefix}ffprobe"),
         None => "ffprobe".to_string(),
@@ -1202,6 +1244,7 @@ mod tests {
             sessions: mgr,
             principal_mode: mode,
             internal_principal_secret: None,
+            langid: LangId::default(),
         }
     }
 
@@ -1262,6 +1305,7 @@ mod tests {
             sessions: mgr,
             principal_mode: PrincipalMode::Off,
             internal_principal_secret: None,
+            langid: LangId::default(),
         }
     }
 
@@ -1283,6 +1327,50 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn langid_rejects_path_outside_media_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let media = tmp.path().join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let app = router(state_confined(&tmp, vec![media]));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/transcode/langid")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"path":"/etc/passwd"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(!tmp.path().join("probe_called").exists());
+    }
+
+    #[tokio::test]
+    async fn langid_without_whisper_is_unavailable_and_probes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let media = tmp.path().join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let inside = media.join("a.mkv");
+        std::fs::write(&inside, b"x").unwrap();
+        let app = router(state_confined(&tmp, vec![media]));
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/transcode/langid")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "path": inside }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!tmp.path().join("probe_called").exists());
     }
 
     #[tokio::test]
@@ -1652,6 +1740,7 @@ mod tests {
             ),
             principal_mode: PrincipalMode::Off,
             internal_principal_secret: None,
+            langid: LangId::default(),
         });
         let mut file = h264_file();
         file.subtitle_tracks_json =

@@ -19,6 +19,7 @@ pub mod dup_gate;
 pub mod episode_group;
 pub mod error;
 pub mod filename;
+pub mod lang_gate;
 pub mod models;
 pub mod playback_budget;
 pub mod podcasts;
@@ -376,6 +377,36 @@ pub fn spawn_duplicate_gate(state: AppState) -> Option<tokio::task::JoinHandle<(
             )
             .await;
             tokio::time::sleep(dup_gate::IDLE).await;
+        }
+    }))
+}
+
+/// Spawn the spoken-language gate (`lang_gate`): after a boot delay, one pass
+/// over unchecked episode and movie files, then another after every idle
+/// period. The listening happens in the transcoder; media-core only asks and
+/// judges. Returns `None` when `MEDIA_LANGUAGE_GATE` turns it off or no
+/// transcoder URL is configured.
+pub fn spawn_language_gate(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+    if !lang_gate::enabled_from_env() {
+        tracing::info!("language gate disabled (MEDIA_LANGUAGE_GATE)");
+        return None;
+    }
+    let Some(transcoder) = lang_gate::Transcoder::from_config(&state.config) else {
+        tracing::info!("language gate idle: no MEDIA_TRANSCODER_URL");
+        return None;
+    };
+    Some(tokio::spawn(async move {
+        tokio::time::sleep(lang_gate::BOOT_DELAY).await;
+        loop {
+            lang_gate::run_pass(
+                &state.db,
+                &transcoder,
+                &state.tmdb,
+                &state.scanning,
+                lang_gate::Pacing::default(),
+            )
+            .await;
+            tokio::time::sleep(lang_gate::IDLE).await;
         }
     }))
 }

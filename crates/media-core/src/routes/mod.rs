@@ -33,6 +33,7 @@ mod collections;
 mod duplicates;
 mod health;
 mod images;
+mod language;
 mod library;
 mod markers;
 mod music;
@@ -63,6 +64,7 @@ use self::collections::{
 use self::duplicates::list_duplicates;
 use self::health::{health, version};
 use self::images::get_image;
+use self::language::list_language_checks;
 use self::library::{
     get_episode, get_movie, get_show, list_episodes, list_episodes_all, list_movies, list_shows,
 };
@@ -169,6 +171,7 @@ pub fn router(state: AppState) -> Router {
         .route("/scan", post(trigger_scan))
         .route("/scan/status", get(scan_status))
         .route("/duplicates", get(list_duplicates))
+        .route("/language-checks", get(list_language_checks))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             API_REQUEST_TIMEOUT,
