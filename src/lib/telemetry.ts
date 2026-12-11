@@ -56,6 +56,9 @@ interface ServerTelemetryConfig {
   release: string
 }
 
+// Sentry's documented deny list for the v10 sendDefaultPii:false header behaviour.
+const PII_HEADERS = ['forwarded', '-ip', 'remote-', 'via', '-user']
+
 const SENSITIVE_KEY = /authorization|cookie|password|secret|token|email|username|\bsub\b|device|media_?path|title/i
 const TOKEN_QUERY = /([?&](?:t|u|token)=)[^&#\s]+/gi
 const INVITE_FRAGMENT = /(#[/]invite[/])[^/?#\s]+/gi
@@ -127,8 +130,21 @@ function initialize(dsn: string, environment: string, release?: string): boolean
     // Crash-data islands: error capture only. No performance tracing so we don't
     // ship spans to a self-hoster's Glitchtip.
     tracesSampleRate: 0,
-    // Don't leak PII into a self-hosted island unless explicitly opted in.
-    sendDefaultPii: false,
+    // Don't leak PII into a self-hosted island. Sentry 11 dropped sendDefaultPii
+    // and collects by default, so the restrictive set is spelled out here.
+    dataCollection: {
+      userInfo: false,
+      cookies: false,
+      httpHeaders: { request: { deny: PII_HEADERS }, response: { deny: PII_HEADERS } },
+      httpBodies: [],
+      urlQueryParams: { deny: PII_HEADERS },
+      genAI: { inputs: false, outputs: false },
+      mcp: { inputs: false, outputs: false },
+      databaseQueryData: false,
+      graphQL: { document: false, variables: false },
+      queues: false,
+      stackFrameVariables: false,
+    },
     integrations: (defaults) => defaults.filter((integration) => integration.name !== 'BrowserSession'),
     // Opting out after boot drops every event from then on.
     beforeSend: (event) => (crashReportsOff ? null : (scrubTelemetryValue(event) as typeof event)),
