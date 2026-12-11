@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
 use recommender::{config::Config, db, http};
+use tracing::Level;
+use tracing_subscriber::Layer;
+use tracing_subscriber::filter::{LevelFilter, filter_fn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -18,7 +21,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|_| "recommender=info,eex_recommender=info,media_core=info".into()),
         )
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
-        .with(sentry_tracing::layer())
+        .with(sentry_tracing::SpanLayer::new().with_filter(LevelFilter::INFO))
+        .with(
+            sentry_tracing::BreadcrumbLayer::new().with_filter(filter_fn(|m| {
+                matches!(*m.level(), Level::WARN | Level::INFO)
+            })),
+        )
+        .with(sentry_tracing::ErrorLayer::new().with_filter(LevelFilter::ERROR))
         .init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();

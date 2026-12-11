@@ -1,3 +1,6 @@
+use tracing::Level;
+use tracing_subscriber::Layer;
+use tracing_subscriber::filter::{LevelFilter, filter_fn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use transcoder::args::HwEncoder;
@@ -17,9 +20,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::registry()
         .with(env_filter)
         .with(tracing_subscriber::fmt::layer())
-        // Bridge tracing into Glitchtip: error!/warn! events (including the
-        // drained ffmpeg stderr in session.rs) become issues. Inert with no DSN.
-        .with(sentry_tracing::layer())
+        // Bridge tracing into Glitchtip: error! events (including the drained
+        // ffmpeg stderr in session.rs) become issues; warn!/info! ride along as
+        // breadcrumbs. Inert with no DSN.
+        .with(sentry_tracing::SpanLayer::new().with_filter(LevelFilter::INFO))
+        .with(
+            sentry_tracing::BreadcrumbLayer::new().with_filter(filter_fn(|m| {
+                matches!(*m.level(), Level::WARN | Level::INFO)
+            })),
+        )
+        .with(sentry_tracing::ErrorLayer::new().with_filter(LevelFilter::ERROR))
         .init();
 
     // Boot-time hardware-encoder detection (§4.4). Honor TRANSCODER_HW_ENCODER
