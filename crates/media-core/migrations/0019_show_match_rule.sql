@@ -1,0 +1,13 @@
+-- Wrong-series show matches (see src/show_match.rs): a title search ties
+-- same-name series (TMNT 1987 / 2003 / 2012, Avatar: The Last Airbender 2005
+-- / 2024, One Piece anime / live action), and the tie fell to TMDB's moving
+-- popularity order, so some shows were stored against the wrong series and
+-- every episode title, air date and still came from it.
+--
+-- tmdb_match_rule: the SHOW_MATCH_RULE version (src/scanner.rs) this show's
+--                  TMDB match was last checked under against its folder
+--                  (season and episode coverage, folder/NFO TVDB id, folder
+--                  year). NULL = never; the post-scan pass checks it once and
+--                  re-binds the show when the folder rules the stored series
+--                  out. Bumping SHOW_MATCH_RULE re-checks every show once.
+ALTER TABLE shows ADD COLUMN tmdb_match_rule INTEGER;

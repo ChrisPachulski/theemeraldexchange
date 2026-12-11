@@ -2,32 +2,7 @@
 
 use super::*;
 
-/// Upsert one `scan_state` (key, value, ts) row. Best-effort: logs on failure
-/// so the background task never panics on a transient DB error.
-pub(super) async fn set_scan_state(db: &crate::db::Db, key: &str, value: &str) {
-    let ts = chrono::Utc::now().to_rfc3339();
-    if let Err(e) = sqlx::query(
-        "INSERT INTO scan_state (key, value, ts) VALUES (?, ?, ?) \
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts",
-    )
-    .bind(key)
-    .bind(value)
-    .bind(&ts)
-    .execute(&db.pool)
-    .await
-    {
-        tracing::warn!("failed to persist scan_state {key}: {e}");
-    }
-}
-
-pub(super) async fn get_scan_state(db: &crate::db::Db, key: &str) -> Option<String> {
-    sqlx::query_scalar::<_, String>("SELECT value FROM scan_state WHERE key = ?")
-        .bind(key)
-        .fetch_optional(&db.pool)
-        .await
-        .ok()
-        .flatten()
-}
+use crate::get_scan_state;
 
 /// Authorize a scan trigger. A full library rescan is an expensive, DoS-prone
 /// operation, so outside `Off` mode (local/dev, no auth boundary) it is gated to
@@ -85,79 +60,17 @@ pub(super) async fn trigger_scan(
     }
 
     let job_id = chrono::Utc::now().timestamp_millis().to_string();
-    let started_at = chrono::Utc::now().to_rfc3339();
 
     // CANCELLATION SAFETY: spawn the background task IMMEDIATELY after the
     // compare_exchange claim, with no intervening await. The bookkeeping
-    // writes below run inside the spawned task: if they ran here and the
-    // handler future was dropped mid-await (client disconnect, TimeoutLayer),
-    // the spawn would never happen and `scanning` would stay true, 409-ing
-    // every future POST /scan forever.
+    // writes run inside the spawned task: if they ran here and the handler
+    // future was dropped mid-await (client disconnect, TimeoutLayer), the
+    // spawn would never happen and `scanning` would stay true, 409-ing every
+    // future POST /scan forever. run_claimed_scan resets `scan_state` and the
+    // flag on every exit, a panicking pass included.
     let bg = state.clone();
     let bg_job_id = job_id.clone();
-    tokio::spawn(async move {
-        set_scan_state(&bg.db, "state", "running").await;
-        set_scan_state(&bg.db, "job_id", &bg_job_id).await;
-        set_scan_state(&bg.db, "started_at", &started_at).await;
-        set_scan_state(&bg.db, "finished_at", "").await;
-
-        // scan_once_isolated contains a panic in the scan pass as an Err, so
-        // the state/flag resets below always run — otherwise one bad file
-        // would leave `scanning` true and 409 every future POST /scan.
-        let result = scanner::scan_once_isolated(
-            bg.db.clone(),
-            bg.config.library_roots.clone(),
-            bg.tmdb.clone(),
-        )
-        .await;
-        match result {
-            Ok(report) => {
-                let json = serde_json::to_string(&report).unwrap_or_else(|_| "{}".into());
-                set_scan_state(&bg.db, "last_report", &json).await;
-            }
-            Err(e) => {
-                tracing::warn!("background scan failed: {e}");
-                set_scan_state(
-                    &bg.db,
-                    "last_report",
-                    &json!({ "error": e.to_string() }).to_string(),
-                )
-                .await;
-            }
-        }
-
-        // Music library scan in the same background task (a no-op when
-        // MUSIC_LIBRARY_PATHS is unset). Its summary lands in `last_music_report`
-        // for observability; the video report above still drives /scan/status.
-        match scanner::scan_music_isolated(
-            bg.db.clone(),
-            bg.config.music_roots.clone(),
-            bg.config.artwork_dir.clone(),
-            bg.artwork.clone(),
-        )
-        .await
-        {
-            Ok(report) => {
-                let json = serde_json::to_string(&report).unwrap_or_else(|_| "{}".into());
-                set_scan_state(&bg.db, "last_music_report", &json).await;
-            }
-            Err(e) => {
-                tracing::warn!("background music scan failed: {e}");
-                set_scan_state(
-                    &bg.db,
-                    "last_music_report",
-                    &json!({ "error": e.to_string() }).to_string(),
-                )
-                .await;
-            }
-        }
-
-        crate::run_extra_passes(&bg, "manual").await;
-
-        set_scan_state(&bg.db, "finished_at", &chrono::Utc::now().to_rfc3339()).await;
-        set_scan_state(&bg.db, "state", "idle").await;
-        bg.scanning.store(false, Ordering::SeqCst);
-    });
+    tokio::spawn(async move { crate::run_claimed_scan(&bg, "manual", &bg_job_id).await });
 
     Ok((
         StatusCode::ACCEPTED,

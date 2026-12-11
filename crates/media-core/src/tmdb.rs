@@ -12,9 +12,15 @@
 //! a classic v3 key rides the `api_key` query param, and all logged reqwest
 //! errors are URL-stripped so the key never leaks into logs either way.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
+
+use crate::show_match::{self, Candidate, ShowEvidence};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TmdbMatch {
@@ -59,7 +65,36 @@ pub struct TmdbClient {
     /// internally, cheap to clone). Building a fresh client per call defeated
     /// connection reuse and re-initialized TLS state on every TMDB hit.
     client: reqwest::Client,
+    /// Per-scan memo of show picks (see [`ScanCache`]); shared by clones,
+    /// cleared by [`TmdbClient::begin_scan`].
+    scan_cache: Arc<Mutex<ScanCache>>,
+    /// Every TMDB request this client has sent, and how many were searches
+    /// (`/search/...`); shared by clones. [`TmdbClient::request_counts`].
+    requests: Arc<(AtomicUsize, AtomicUsize)>,
 }
+
+/// What one library scan has already asked TMDB and read from show folders,
+/// so a show is decided once per scan however many of its files are new:
+/// the GET responses a show pick issues (search, details, find; transient
+/// failures are not kept), each show folder's [`ShowEvidence`], and each
+/// finished pick. Cleared at the start of every scan so TMDB changes and new
+/// files are seen by the next one.
+#[derive(Default)]
+struct ScanCache {
+    json: HashMap<String, TmdbFetch<serde_json::Value>>,
+    evidence: HashMap<PathBuf, ShowEvidence>,
+    shows: HashMap<String, Option<TmdbMatch>>,
+    /// Season listings by `(series, season)`, kept parsed: a
+    /// `/tv/{id}/season/{n}` document is mostly its episodes' crew and guest
+    /// stars (84 % of 105 MB over the live library), and a whole library's
+    /// documents held as JSON values grew media-core past its 768 MiB memory
+    /// limit (OOM-killed 2026-11-29). Not in `json`.
+    seasons: HashMap<(i64, i64), TmdbFetch<Vec<crate::episode_group::GroupEpisode>>>,
+}
+
+/// At most this many title-tied search results are weighed for one show
+/// (each costs a details request); TMDB's order decides which.
+const MAX_SHOW_POOL: usize = 8;
 
 const API_BASE: &str = "https://api.themoviedb.org/3";
 
@@ -122,7 +157,7 @@ const TITLE_STOPWORDS: &[&str] = &["the", "a", "an", "of", "and", "or", "to", "i
 
 /// Normalize a title into lowercased alphanumeric tokens with stopwords removed.
 /// Used only for match-confidence scoring, never for what gets stored.
-fn title_tokens(s: &str) -> Vec<String> {
+pub(crate) fn title_tokens(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
@@ -240,10 +275,11 @@ fn strip_trailing_country(name: &str) -> Option<(String, String)> {
 /// * a trailing **country marker** ("The Office (UK)") → an ISO 3166-1 alpha-2
 ///   hint (`GB`/`US`) that [`parse_search_response_scored`] uses to break the
 ///   same-name popularity tie toward the matching `origin_country`; and
-/// * a trailing **scene release year** ("The American Experiment 2026"), which
-///   TMDB's year-less TV name never matches verbatim — strip it for the query
-///   and surface it as the year hint (`year_compatible` ±1 still rejects a
-///   wrong-era remake).
+/// * a trailing **release year**, bare ("The American Experiment 2026") or in
+///   Sonarr's folder style ("Lost in Space (2018)"), which TMDB's year-less TV
+///   name never matches verbatim ("Lost in Space (2018" returns no results)
+///   — strip it for the query and surface it as the year hint
+///   (`year_compatible` ±1 still rejects a wrong-era remake).
 ///
 /// A title that is *only* a year ("1923") or *only* a country token is left
 /// intact so the query is never emptied; an explicit `year` always wins over
@@ -254,10 +290,12 @@ fn show_search_terms(title: &str, year: Option<i64>) -> (String, Option<i64>, Op
         None => (title.trim_end().to_string(), None),
     };
     let trimmed = trimmed.trim_end();
-    if let Some(last) = trimmed.rsplit(' ').next()
-        && last.len() == 4
-        && last.chars().all(|c| c.is_ascii_digit())
-        && let Ok(y) = last.parse::<i64>()
+    // "2026" or a Sonarr folder-style "(2018)" (also a dangling "(2018").
+    let last = trimmed.rsplit(' ').next().unwrap_or("");
+    let bare = last.trim_matches(|c| matches!(c, '(' | ')'));
+    if bare.len() == 4
+        && bare.chars().all(|c| c.is_ascii_digit())
+        && let Ok(y) = bare.parse::<i64>()
         && (1900..=2099).contains(&y)
     {
         let stripped = trimmed[..trimmed.len() - last.len()].trim_end();
@@ -322,7 +360,27 @@ fn parse_search_response_scored(
     year: Option<i64>,
     country_hint: Option<&str>,
 ) -> Option<TmdbMatch> {
-    let results = doc.get("results")?.as_array()?;
+    search_pool(doc, is_movie, query_title, year, country_hint)
+        .into_iter()
+        .next()
+}
+
+/// Every candidate of a search response tied at the best title score, in
+/// TMDB's order, after the wrong-era guard; narrowed to the ones whose
+/// `origin_country` carries `country_hint` when any of them do. Its first
+/// entry is [`parse_search_response_scored`]'s pick; a TV show pick weighs
+/// the rest against the show folder ([`crate::show_match`]). Empty when no
+/// candidate shares a non-stopword token with the query.
+fn search_pool(
+    doc: &serde_json::Value,
+    is_movie: bool,
+    query_title: &str,
+    year: Option<i64>,
+    country_hint: Option<&str>,
+) -> Vec<TmdbMatch> {
+    let Some(results) = doc.get("results").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
     let query = title_tokens(query_title);
 
     // No usable query tokens: nothing to score against, so defer to TMDB's
@@ -332,10 +390,13 @@ fn parse_search_response_scored(
         return results
             .iter()
             .filter_map(|r| parse_one(r, is_movie))
-            .find(|c| year_compatible(year, c.year));
+            .find(|c| year_compatible(year, c.year))
+            .into_iter()
+            .collect();
     }
 
-    let mut best: Option<(f64, bool, TmdbMatch)> = None;
+    let mut best = 0.0_f64;
+    let mut tied: Vec<(bool, TmdbMatch)> = Vec::new();
     for result in results {
         let Some(candidate) = parse_one(result, is_movie) else {
             continue;
@@ -347,30 +408,24 @@ fn parse_search_response_scored(
         if score <= 0.0 {
             continue;
         }
+        // A strictly higher title score restarts the tie; a lower one is out.
+        // Only `<`/`>` comparisons, so an exact float equality never decides.
+        if score > best {
+            best = score;
+            tied.clear();
+        } else if score < best {
+            continue;
+        }
         let country_match = country_hint
             .map(|h| origin_country_matches(result, h))
             .unwrap_or(false);
-        // Strictly-higher title score always wins; on an exact score tie a
-        // country-hint match beats a non-match (else keep the incumbent, i.e.
-        // the earliest/most-popular result). Only `<`/`>` comparisons so an
-        // exact-equality float compare never enters the decision.
-        let is_better = match best.as_ref() {
-            None => true,
-            Some((b_score, b_country, _)) => {
-                if score > *b_score {
-                    true
-                } else if score < *b_score {
-                    false
-                } else {
-                    country_match && !*b_country
-                }
-            }
-        };
-        if is_better {
-            best = Some((score, country_match, candidate));
-        }
+        tied.push((country_match, candidate));
     }
-    best.map(|(_, _, m)| m)
+    // On a tie a country-hint match beats a non-match ("The Office" UK vs US).
+    if tied.iter().any(|(country, _)| *country) {
+        tied.retain(|(country, _)| *country);
+    }
+    tied.into_iter().map(|(_, m)| m).collect()
 }
 
 /// Pure parser over an `/external_ids` response: pulls a non-empty `imdb_id`
@@ -473,7 +528,18 @@ impl TmdbClient {
             api_key,
             base: API_BASE.to_string(),
             client,
+            scan_cache: Arc::default(),
+            requests: Arc::default(),
         }
+    }
+
+    /// `(requests, searches)` this client (and its clones) has sent so far;
+    /// a caller diffs two readings to count one stretch, like a scan.
+    pub fn request_counts(&self) -> (usize, usize) {
+        (
+            self.requests.0.load(Ordering::Relaxed),
+            self.requests.1.load(Ordering::Relaxed),
+        )
     }
 
     /// Test-only constructor pointing the client at an arbitrary API base (a
@@ -498,6 +564,12 @@ impl TmdbClient {
     /// A GET on `url` carrying the TMDB credential: Bearer header for a v4
     /// token, `api_key` query param for a v3 key (see [`is_v4_token`]).
     fn authed_get(&self, url: &str, key: &str) -> reqwest::RequestBuilder {
+        // Every TMDB request is built here once per send (a retry builds
+        // again), so this counts what goes out.
+        self.requests.0.fetch_add(1, Ordering::Relaxed);
+        if url.contains("/search/") {
+            self.requests.1.fetch_add(1, Ordering::Relaxed);
+        }
         let rb = self.client.get(url);
         if is_v4_token(key) {
             rb.bearer_auth(key)
@@ -786,6 +858,709 @@ impl TmdbClient {
         }
     }
 
+    /// GET a TMDB API path (`/tv/{id}`, `/search/tv`) as JSON: `Found` for a
+    /// parsed 2xx body, `DefinitiveMiss` for a 404, `Transient` for anything
+    /// else (no key, send/timeout, 429 after one Retry-After wait, 5xx, bad
+    /// JSON). The fetch [`crate::tmdb_split::resolve`] runs on.
+    async fn get_json(
+        &self,
+        path: &str,
+        query: &[(&'static str, String)],
+    ) -> TmdbFetch<serde_json::Value> {
+        let Some(api_key) = self.api_key.as_deref() else {
+            return TmdbFetch::Transient;
+        };
+        let url = format!("{}{path}", self.base);
+        let send = || async { self.authed_get(&url, api_key).query(query).send().await };
+        let resp = match send().await {
+            Ok(r) if r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                let wait = retry_after_duration(r.headers());
+                tracing::warn!(
+                    target: "media_core::tmdb",
+                    "get {path} rate-limited (429), retrying in {:?}", wait
+                );
+                tokio::time::sleep(wait).await;
+                send().await
+            }
+            other => other,
+        };
+        let resp = match resp {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(
+                    target: "media_core::tmdb",
+                    "get {path} send failed: {}",
+                    e.without_url()
+                );
+                return TmdbFetch::Transient;
+            }
+        };
+        if !resp.status().is_success() {
+            if status_is_definitive_miss(resp.status()) {
+                return TmdbFetch::DefinitiveMiss;
+            }
+            tracing::warn!(
+                target: "media_core::tmdb",
+                "get {path} non-2xx: {}",
+                resp.status()
+            );
+            return TmdbFetch::Transient;
+        }
+        match resp.json::<serde_json::Value>().await {
+            Ok(doc) => TmdbFetch::Found(doc),
+            Err(e) => {
+                tracing::warn!(
+                    target: "media_core::tmdb",
+                    "get {path} json failed: {}",
+                    e.without_url()
+                );
+                TmdbFetch::Transient
+            }
+        }
+    }
+
+    /// The split-show chain for a show matched to TV entry `tmdb_id` whose
+    /// local seasons run up to `local_max_season` (see [`crate::tmdb_split`]).
+    pub async fn split_chain(
+        &self,
+        tmdb_id: i64,
+        local_tvdb: Option<i64>,
+        local_max_season: i64,
+    ) -> TmdbFetch<Option<crate::tmdb_split::SplitChain>> {
+        crate::tmdb_split::resolve(
+            |path, query| async move { self.get_json(&path, &query).await },
+            tmdb_id,
+            local_tvdb,
+            local_max_season,
+        )
+        .await
+    }
+
+    /// Forget everything the previous scan cached ([`ScanCache`]). The scanner
+    /// calls it at the start of every library pass.
+    pub fn begin_scan(&self) {
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            *cache = ScanCache::default();
+        }
+    }
+
+    /// [`Self::get_json`] through the per-scan cache. A transient failure is
+    /// not cached, so a later file of the same show retries it.
+    async fn get_json_cached(
+        &self,
+        path: &str,
+        query: &[(&'static str, String)],
+    ) -> TmdbFetch<serde_json::Value> {
+        let mut key = path.to_string();
+        for (k, v) in query {
+            key.push_str(&format!("&{k}={v}"));
+        }
+        let hit = self
+            .scan_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.json.get(&key).cloned());
+        if let Some(hit) = hit {
+            return hit;
+        }
+        let got = self.get_json(path, query).await;
+        if !matches!(got, TmdbFetch::Transient)
+            && let Ok(mut cache) = self.scan_cache.lock()
+        {
+            cache.json.insert(key, got.clone());
+        }
+        got
+    }
+
+    /// The title-tied TV candidates for a query ([`search_pool`]), retrying
+    /// without `first_air_date_year` when the strict filter returns nothing
+    /// (the ±1 wrong-era guard still applies), like [`Self::match_with_outcome`].
+    ///
+    /// `widen` also adds the year-less search's candidates when the strict one
+    /// found some, for the folder evidence to choose between: a Sonarr folder
+    /// year is TVDB's, which can be a year before TMDB's ("Battlestar Galactica
+    /// (2003)" is TMDB's 2004 series; the strict 2003 search returns only the
+    /// two-episode miniseries).
+    async fn search_tv_pool(
+        &self,
+        query: &str,
+        year: Option<i64>,
+        country: Option<&str>,
+        widen: bool,
+    ) -> TmdbFetch<Vec<TmdbMatch>> {
+        let mut params = vec![("query", query.to_string())];
+        if let Some(y) = year {
+            params.push(("first_air_date_year", y.to_string()));
+        }
+        let mut pool: Vec<TmdbMatch> = Vec::new();
+        loop {
+            let doc = match self.get_json_cached("/search/tv", &params).await {
+                TmdbFetch::Found(doc) => doc,
+                TmdbFetch::DefinitiveMiss => serde_json::Value::Null,
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            };
+            for m in search_pool(&doc, false, query, year, country) {
+                if !pool.iter().any(|p| p.tmdb_id == m.tmdb_id) {
+                    pool.push(m);
+                }
+            }
+            if params.len() == 1 || (!pool.is_empty() && !widen) {
+                return TmdbFetch::Found(pool);
+            }
+            params.truncate(1);
+        }
+    }
+
+    /// Pick the TMDB series a show folder holds. The title-tied search
+    /// candidates ([`search_pool`], at most [`MAX_SHOW_POOL`]) plus, when the
+    /// folder carries a TVDB id, the entry TMDB files under it (if its name
+    /// shares a word with the query and its era fits) are weighed against
+    /// `ev` by [`show_match::rank`]. Details (one request per candidate,
+    /// cached per scan) are fetched only when there is a choice the folder
+    /// can inform, or an entry the search did not return needs its title.
+    ///
+    /// `stored` is the show's current match. It wins whenever the evidence
+    /// cannot rule it out, so a TMDB popularity swing never moves a show.
+    /// `extra` are entries to weigh even when the search does not tie them:
+    /// the stored match in the re-match pass (which asks "does the folder rule
+    /// it out?") and the series other rows already hold for files in the same
+    /// folder (a folder is one show: 19 "Digimon Adventure S01Exx" files in the
+    /// 1999 "Digimon - Digital Monsters" folder are not the 2020 reboot).
+    ///
+    /// Unenriched: no imdb/tvdb ids or rating yet ([`Self::enrich`]).
+    pub(crate) async fn pick_show(
+        &self,
+        title: &str,
+        ev: &ShowEvidence,
+        stored: Option<i64>,
+        extra: &[i64],
+    ) -> TmdbFetch<TmdbMatch> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        let (query, year, country) = show_search_terms(title, None);
+        let mut pool = match self
+            .search_tv_pool(&query, year, country.as_deref(), !ev.is_empty())
+            .await
+        {
+            TmdbFetch::Found(pool) => pool,
+            TmdbFetch::DefinitiveMiss => Vec::new(),
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        pool.truncate(MAX_SHOW_POOL);
+        let mut ids: Vec<i64> = pool.iter().map(|m| m.tmdb_id).collect();
+        let searched = ids.len();
+        for id in extra {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        if let Some(tvdb) = ev.local_tvdb() {
+            match self.find_tv_by_tvdb(tvdb).await {
+                TmdbFetch::Found(Some((id, name))) => {
+                    let overlap = title_match_score(&title_tokens(&query), &title_tokens(&name));
+                    if overlap > 0.0 && !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                TmdbFetch::Found(None) | TmdbFetch::DefinitiveMiss => {}
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            }
+        }
+        let prefer = |survivors: &[i64]| match stored {
+            Some(s) if survivors.contains(&s) => s,
+            _ => survivors[0],
+        };
+        if ids.is_empty() {
+            return TmdbFetch::DefinitiveMiss;
+        }
+        // Only search results, and nothing to weigh them with: TMDB's order
+        // (or the stored match among them), no details requests.
+        // A lone result is weighed when the folder could send the pick past a
+        // title year (below).
+        if ids.len() == searched && (ev.is_empty() || (ids.len() == 1 && year.is_none())) {
+            let chosen = prefer(&ids);
+            return pool
+                .into_iter()
+                .find(|m| m.tmdb_id == chosen)
+                .map_or(TmdbFetch::DefinitiveMiss, TmdbFetch::Found);
+        }
+        let mut docs: HashMap<i64, serde_json::Value> = HashMap::new();
+        let mut candidates: Vec<Candidate> = Vec::new();
+        // Entries that fit the folder but not the title's year.
+        let mut off_year: Vec<(i64, serde_json::Value, Candidate)> = Vec::new();
+        let mut search_fits = false;
+        for (i, id) in ids.iter().enumerate() {
+            let doc = match self.tv_details(*id).await {
+                TmdbFetch::Found(doc) => doc,
+                TmdbFetch::DefinitiveMiss => continue,
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            };
+            let Some(candidate) = Candidate::from_details(&doc) else {
+                continue;
+            };
+            let fits = show_match::fits(&candidate, ev);
+            // An entry the search did not tie (stored, a folder sibling, the
+            // NFO's) is not weighed against the others when the folder rules
+            // it out on its own: wrong era, or too small to hold the files. A
+            // lone extra used to win by default ("Lost in Space (2018" found
+            // nothing, and the folder's other row was the 1965 series).
+            if i >= searched {
+                if !fits {
+                    continue;
+                }
+                if !year_compatible(year, candidate.first_air_year) {
+                    off_year.push((*id, doc, candidate));
+                    continue;
+                }
+            } else {
+                search_fits |= fits;
+            }
+            docs.insert(*id, doc);
+            candidates.push(candidate);
+        }
+        // Nothing the search tied can hold the folder: the title's year (a
+        // scene or TVDB year) can be more than one off TMDB's. Files named
+        // "Adventure.Time.2008" in the 278-episode folder searched 2008 and
+        // found only the ten-episode, undated "Bubblegum & Marceline"; TMDB
+        // dates the series 2010. Let the folder choose among the year-less
+        // search's entries and the extras the year alone ruled out.
+        if year.is_some() && !ev.is_empty() && !search_fits {
+            for (id, doc, candidate) in off_year {
+                docs.insert(id, doc);
+                candidates.push(candidate);
+            }
+            let params = [("query", query.clone())];
+            let doc = match self.get_json_cached("/search/tv", &params).await {
+                TmdbFetch::Found(doc) => doc,
+                TmdbFetch::DefinitiveMiss => serde_json::Value::Null,
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            };
+            let wide = search_pool(&doc, false, &query, None, country.as_deref());
+            for m in wide.into_iter().take(MAX_SHOW_POOL) {
+                if docs.contains_key(&m.tmdb_id) {
+                    continue;
+                }
+                let doc = match self.tv_details(m.tmdb_id).await {
+                    TmdbFetch::Found(doc) => doc,
+                    TmdbFetch::DefinitiveMiss => continue,
+                    TmdbFetch::Transient => return TmdbFetch::Transient,
+                };
+                let Some(candidate) = Candidate::from_details(&doc) else {
+                    continue;
+                };
+                if show_match::fits(&candidate, ev) {
+                    docs.insert(m.tmdb_id, doc);
+                    candidates.push(candidate);
+                }
+            }
+            // The fitting entries decide; the ones that cannot hold the
+            // folder only stay when nothing fits.
+            if candidates.iter().any(|c| show_match::fits(c, ev)) {
+                candidates.retain(|c| show_match::fits(c, ev));
+            }
+        }
+        if candidates.is_empty() {
+            return TmdbFetch::DefinitiveMiss;
+        }
+        let survivors = show_match::rank(&candidates, ev, &query);
+        let chosen = prefer(&survivors);
+        pool.into_iter()
+            .find(|m| m.tmdb_id == chosen)
+            .or_else(|| docs.get(&chosen).and_then(|d| parse_one(d, false)))
+            .map_or(TmdbFetch::DefinitiveMiss, TmdbFetch::Found)
+    }
+
+    /// A title's TMDB `original_language` (ISO 639-1, e.g. `en`), for `kind`
+    /// `tv` or `movie`; `Found(None)` when TMDB carries none. Not cached: the
+    /// language gate stores the answer on the show or movie row.
+    pub async fn original_language(&self, kind: &str, id: i64) -> TmdbFetch<Option<String>> {
+        match self.get_json(&format!("/{kind}/{id}"), &[]).await {
+            TmdbFetch::Found(doc) => TmdbFetch::Found(
+                doc.get("original_language")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty()),
+            ),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
+    /// `/tv/{id}?append_to_response=external_ids`, cached per scan.
+    async fn tv_details(&self, id: i64) -> TmdbFetch<serde_json::Value> {
+        self.get_json_cached(
+            &format!("/tv/{id}"),
+            &[("append_to_response", "external_ids".to_string())],
+        )
+        .await
+    }
+
+    /// A series' TMDB name (`/tv/{id}`, cached per scan).
+    pub(crate) async fn show_name(&self, id: i64) -> TmdbFetch<String> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        match self.tv_details(id).await {
+            TmdbFetch::Found(doc) => doc
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map_or(TmdbFetch::DefinitiveMiss, |s| {
+                    TmdbFetch::Found(s.to_string())
+                }),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
+    /// How a series' episodes divide into seasons, under each ordering TMDB
+    /// has for it: its own seasons first, then every original-air-date
+    /// episode group ("TVDB Order", "Wikipedia Seasons"). Each ordering is
+    /// `(season, episode count)` for its regular seasons in season order
+    /// (specials left out). Cached per scan.
+    pub(crate) async fn season_orders(&self, id: i64) -> TmdbFetch<Vec<Vec<(i64, i64)>>> {
+        let own = match self.own_seasons(id).await {
+            TmdbFetch::Found(own) => own,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let number =
+            |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_i64);
+        let mut orders = vec![own];
+        let groups = match self
+            .get_json_cached(&format!("/tv/{id}/episode_groups"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::Found(orders),
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let air_date_groups = groups
+            .get("results")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|g| number(g, "type") == Some(1))
+            .filter_map(|g| {
+                g.get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            });
+        for group in air_date_groups.collect::<Vec<_>>() {
+            let doc = match self
+                .get_json_cached(&format!("/tv/episode_group/{group}"), &[])
+                .await
+            {
+                TmdbFetch::Found(doc) => doc,
+                TmdbFetch::DefinitiveMiss => continue,
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            };
+            let mut order: Vec<(i64, i64)> = doc
+                .get("groups")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|g| {
+                    let episodes = g.get("episodes")?.as_array()?.len() as i64;
+                    Some((number(g, "order")?, episodes))
+                })
+                .filter(|(season, _)| *season > 0)
+                .collect();
+            order.sort_unstable();
+            orders.push(order);
+        }
+        TmdbFetch::Found(orders)
+    }
+
+    /// TMDB's own regular seasons of a series as `(season, episode count)`
+    /// in season order, from its (per-scan cached) details.
+    pub(crate) async fn own_seasons(&self, id: i64) -> TmdbFetch<Vec<(i64, i64)>> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        let doc = match self.tv_details(id).await {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let number =
+            |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_i64);
+        let mut own: Vec<(i64, i64)> = doc
+            .get("seasons")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|s| Some((number(s, "season_number")?, number(s, "episode_count")?)))
+            .filter(|(season, _)| *season > 0)
+            .collect();
+        own.sort_unstable();
+        TmdbFetch::Found(own)
+    }
+
+    /// The series' TVDB order ([`crate::episode_group`]): its group id and
+    /// regular-season episodes, `None` when it has no single TVDB order.
+    /// Cached per scan.
+    pub(crate) async fn tvdb_order(
+        &self,
+        id: i64,
+    ) -> TmdbFetch<Option<(String, Vec<crate::episode_group::GroupEpisode>)>> {
+        let listing = match self
+            .get_json_cached(&format!("/tv/{id}/episode_groups"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::Found(None),
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let Some(group) = crate::episode_group::tvdb_order_id(&listing) else {
+            return TmdbFetch::Found(None);
+        };
+        match self.episode_group(&group).await {
+            TmdbFetch::Found(episodes) => TmdbFetch::Found(Some((group, episodes))),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::Found(None),
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
+    /// The series' other air-date groups ([`crate::episode_group::other_order_ids`])
+    /// with their regular-season episodes. Cached per scan.
+    pub(crate) async fn other_orders(
+        &self,
+        id: i64,
+    ) -> TmdbFetch<Vec<(String, Vec<crate::episode_group::GroupEpisode>)>> {
+        let listing = match self
+            .get_json_cached(&format!("/tv/{id}/episode_groups"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::Found(Vec::new()),
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let mut orders = Vec::new();
+        for group in crate::episode_group::other_order_ids(&listing) {
+            match self.episode_group(&group).await {
+                TmdbFetch::Found(episodes) => orders.push((group, episodes)),
+                TmdbFetch::DefinitiveMiss => {}
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            }
+        }
+        TmdbFetch::Found(orders)
+    }
+
+    /// The series' aired-on-TV order ([`crate::episode_group::tv_order_id`]):
+    /// its group id and every episode it files ([`Self::tv_order_episodes`]),
+    /// `None` when it has no single TV order. Cached per scan.
+    pub(crate) async fn tv_order(
+        &self,
+        id: i64,
+    ) -> TmdbFetch<Option<(String, Vec<crate::episode_group::GroupEpisode>)>> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        let listing = match self
+            .get_json_cached(&format!("/tv/{id}/episode_groups"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::Found(None),
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let Some(group) = crate::episode_group::tv_order_id(&listing) else {
+            return TmdbFetch::Found(None);
+        };
+        match self.tv_order_episodes(&group).await {
+            TmdbFetch::Found(episodes) => TmdbFetch::Found(Some((group, episodes))),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::Found(None),
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
+    /// Every episode of episode group `group`, its specials group included
+    /// ([`crate::episode_group::every_group_episode`]). Cached per scan.
+    pub(crate) async fn tv_order_episodes(
+        &self,
+        group: &str,
+    ) -> TmdbFetch<Vec<crate::episode_group::GroupEpisode>> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        match self
+            .get_json_cached(&format!("/tv/episode_group/{group}"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => {
+                TmdbFetch::Found(crate::episode_group::every_group_episode(&doc))
+            }
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
+    /// TMDB's own episodes of season `season` of series `id`
+    /// ([`crate::episode_group::season_listing`]). Cached per scan as the
+    /// parsed listing, never the document; a transient failure is not kept.
+    pub(crate) async fn season_episodes(
+        &self,
+        id: i64,
+        season: i64,
+    ) -> TmdbFetch<Vec<crate::episode_group::GroupEpisode>> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        let hit = self
+            .scan_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.seasons.get(&(id, season)).cloned());
+        if let Some(hit) = hit {
+            return hit;
+        }
+        let got = match self
+            .get_json(&format!("/tv/{id}/season/{season}"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => TmdbFetch::Found(crate::episode_group::season_listing(&doc)),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.seasons.insert((id, season), got.clone());
+        }
+        got
+    }
+
+    /// Forget the season listings this scan has read for series `id`. The
+    /// episode-order pass calls it when it is done with a show, so a pass
+    /// over the whole library holds one show's listings at a time.
+    pub(crate) fn forget_seasons(&self, id: i64) {
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.seasons.retain(|(series, _), _| *series != id);
+        }
+    }
+
+    /// How many season listings the scan cache holds.
+    #[cfg(test)]
+    pub(crate) fn cached_seasons(&self) -> usize {
+        self.scan_cache.lock().map(|c| c.seasons.len()).unwrap_or(0)
+    }
+
+    /// The regular-season episodes of episode group `group`
+    /// ([`crate::episode_group::group_episodes`]). Cached per scan.
+    pub(crate) async fn episode_group(
+        &self,
+        group: &str,
+    ) -> TmdbFetch<Vec<crate::episode_group::GroupEpisode>> {
+        if self.api_key.is_none() {
+            return TmdbFetch::Transient;
+        }
+        match self
+            .get_json_cached(&format!("/tv/episode_group/{group}"), &[])
+            .await
+        {
+            TmdbFetch::Found(doc) => TmdbFetch::Found(crate::episode_group::group_episodes(&doc)),
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
+    /// The TMDB TV entry filed under a TVDB id: `(tmdb_id, name)` of the first
+    /// `tv_results` entry of `/find/{tvdb}?external_source=tvdb_id`.
+    async fn find_tv_by_tvdb(&self, tvdb: i64) -> TmdbFetch<Option<(i64, String)>> {
+        let doc = match self
+            .get_json_cached(
+                &format!("/find/{tvdb}"),
+                &[("external_source", "tvdb_id".to_string())],
+            )
+            .await
+        {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let hit = doc
+            .get("tv_results")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|r| r.first())
+            .and_then(|r| {
+                let id = r.get("id")?.as_i64()?;
+                let name = r.get("name")?.as_str()?.to_string();
+                Some((id, name))
+            });
+        TmdbFetch::Found(hit)
+    }
+
+    /// The [`ShowEvidence`] of a show folder, read once per scan off the
+    /// async runtime.
+    async fn folder_evidence(&self, folder: &Path) -> ShowEvidence {
+        let hit = self
+            .scan_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.evidence.get(folder).cloned());
+        if let Some(hit) = hit {
+            return hit;
+        }
+        let owned = folder.to_path_buf();
+        let ev = tokio::task::spawn_blocking(move || ShowEvidence::gather(&owned))
+            .await
+            .unwrap_or_default();
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.evidence.insert(folder.to_path_buf(), ev.clone());
+        }
+        ev
+    }
+
+    /// The evidence for the show folder holding `file` (empty when the path
+    /// has no folder).
+    pub(crate) async fn evidence_for_file(&self, file: &Path) -> ShowEvidence {
+        match show_match::show_folder(file) {
+            Some(folder) => self.folder_evidence(&folder).await,
+            None => ShowEvidence::default(),
+        }
+    }
+
+    /// Match the show of the episode file at `file`: [`Self::pick_show`] with
+    /// its folder's evidence, enriched like [`Self::match_show`]. `stored` is
+    /// the show row's current match, kept unless the folder rules it out;
+    /// `siblings` the series other rows hold for files in the same folder.
+    /// Decided once per scan per (title, folder, stored, siblings); `None` on no key,
+    /// no match or a transient failure (logged), never failing the scan.
+    pub async fn match_show_at(
+        &self,
+        title: &str,
+        file: &Path,
+        stored: Option<i64>,
+        siblings: &[i64],
+    ) -> Option<TmdbMatch> {
+        let folder = show_match::show_folder(file);
+        let key = format!("{title}\u{0}{folder:?}\u{0}{stored:?}\u{0}{siblings:?}");
+        let hit = self
+            .scan_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.shows.get(&key).cloned());
+        if let Some(hit) = hit {
+            return hit;
+        }
+        let ev = self.evidence_for_file(file).await;
+        let picked = match self.pick_show(title, &ev, stored, siblings).await {
+            TmdbFetch::Found(m) => Some(self.enrich("tv", m).await),
+            TmdbFetch::DefinitiveMiss => None,
+            TmdbFetch::Transient => {
+                tracing::warn!(
+                    target: "media_core::tmdb",
+                    "show pick for {title:?} failed transiently"
+                );
+                return None;
+            }
+        };
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.shows.insert(key, picked.clone());
+        }
+        picked
+    }
+
     /// Search TMDB for a movie. Returns `None` if no key, no match, or any
     /// error (logged). On a hit, also fetches `imdb_id`.
     pub async fn match_movie(&self, title: &str, year: Option<i64>) -> Option<TmdbMatch> {
@@ -894,10 +1669,16 @@ impl TmdbClient {
         };
         // Both searches completed but returned no acceptable candidate: a
         // definitive no-results, safe for the caller to negcache.
-        let mut found = match found {
+        let found = match found {
             Some(m) => m,
             None => return TmdbFetch::DefinitiveMiss,
         };
+        TmdbFetch::Found(self.enrich(kind, found).await)
+    }
+
+    /// Fill a search hit's `imdb_id`/`tvdb_id` (`/external_ids`) and US
+    /// rating; each miss just leaves its field `None`.
+    pub(crate) async fn enrich(&self, kind: &str, mut found: TmdbMatch) -> TmdbMatch {
         let ext = self.external_ids(kind, found.tmdb_id).await;
         found.imdb_id = ext.imdb_id;
         found.tvdb_id = ext.tvdb_id;
@@ -907,7 +1688,7 @@ impl TmdbClient {
             // column NULL; the backfill path re-attempts with negcache gating.
             TmdbFetch::DefinitiveMiss | TmdbFetch::Transient => None,
         };
-        TmdbFetch::Found(found)
+        found
     }
 }
 
@@ -915,6 +1696,41 @@ impl TmdbClient {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // OOM 2026-11-29: a season document is kept as its parsed listing (the
+    // crew and guest stars dropped), once per scan, until its show is done.
+    #[tokio::test]
+    async fn a_season_listing_is_kept_parsed_until_its_show_is_done() {
+        let stub = stub::StubServer::start(|path| {
+            if path.starts_with("/3/tv/7/season/1") {
+                let doc = json!({"episodes": [{
+                    "season_number": 1, "episode_number": 1, "name": "Pilot",
+                    "air_date": "2001-01-01", "crew": [{"name": "A"}],
+                    "guest_stars": [{"name": "B"}],
+                }]});
+                (200, doc.to_string())
+            } else {
+                (500, "{}".to_string())
+            }
+        });
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        c.begin_scan();
+        let first = c.season_episodes(7, 1).await;
+        let TmdbFetch::Found(episodes) = &first else {
+            panic!("{first:?}");
+        };
+        assert_eq!(episodes[0].title.as_deref(), Some("Pilot"));
+        assert_eq!(c.season_episodes(7, 1).await, first);
+        assert_eq!(stub.hit_count_containing("/season/"), 1);
+        assert_eq!(c.season_episodes(7, 2).await, TmdbFetch::Transient);
+        assert_eq!(c.cached_seasons(), 1, "a transient failure is not kept");
+        c.forget_seasons(8);
+        assert_eq!(c.cached_seasons(), 1);
+        c.forget_seasons(7);
+        assert_eq!(c.cached_seasons(), 0);
+        assert_eq!(c.season_episodes(7, 1).await, first);
+        assert_eq!(stub.hit_count_containing("/season/1"), 2);
+    }
 
     #[tokio::test]
     async fn no_api_key_yields_none() {
@@ -949,6 +1765,21 @@ mod tests {
         assert_eq!(
             show_search_terms("Severance", None),
             ("Severance".to_string(), None, None)
+        );
+    }
+
+    #[test]
+    fn show_search_reads_a_folder_style_year() {
+        for name in ["Lost in Space (2018)", "Lost in Space (2018"] {
+            assert_eq!(
+                show_search_terms(name, None),
+                ("Lost in Space".to_string(), Some(2018), None),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            show_search_terms("(1923)", None),
+            ("(1923)".to_string(), None, None)
         );
     }
 

@@ -650,7 +650,42 @@ fn parse(lines: Vec<String>) -> Vec<Box<RawValue>> {
     lines
         .iter()
         .filter_map(|l| serde_json::from_str::<Box<RawValue>>(l).ok())
+        .map(with_legacy_season)
         .collect()
+}
+
+/// Interactive Sonarr grabs logged before d22861b (2026-11-27) have no
+/// `release.seasonNumber`, so Downloads showed them without "Season N" (6
+/// rows on prod). The season is in the release name ("Show.S03.1080p",
+/// "Show.S01E01..."), so it is read from there as the log is read; the file
+/// is never rewritten. Any other line comes back byte for byte.
+fn with_legacy_season(raw: Box<RawValue>) -> Box<RawValue> {
+    static SEASON: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\bS(\d{2})(?:E\d{2,3})*\b").expect("season pattern")
+    });
+    type Fields = indexmap::IndexMap<String, Box<RawValue>>;
+    let fill = || -> Option<Box<RawValue>> {
+        let mut event: Fields = serde_json::from_str(raw.get()).ok()?;
+        if event.get("app")?.get() != r#""sonarr""# {
+            return None;
+        }
+        let mut release: Fields = serde_json::from_str(event.get("release")?.get()).ok()?;
+        if release.contains_key("seasonNumber") {
+            return None;
+        }
+        let title: String = serde_json::from_str(release.get("title")?.get()).ok()?;
+        let season: u32 = SEASON.captures(&title)?[1].parse().ok()?;
+        release.insert(
+            "seasonNumber".into(),
+            RawValue::from_string(season.to_string()).ok()?,
+        );
+        event.insert(
+            "release".into(),
+            serde_json::value::to_raw_value(&release).ok()?,
+        );
+        serde_json::value::to_raw_value(&event).ok()
+    };
+    fill().unwrap_or(raw)
 }
 
 /// A JSON array of raw events.
@@ -663,6 +698,17 @@ pub fn events_response(events: &[Box<RawValue>]) -> Response {
 /// Trailing separators dropped, lowercased: how folder paths are compared.
 pub fn normalize_path(p: &str) -> String {
     p.trim_end_matches(['/', '\\']).to_lowercase()
+}
+
+/// The listed folder `want` names: the byte-identical path first, else the
+/// first one equal under [`normalize_path`]. On a case-sensitive filesystem
+/// `/data/Media` and `/data/media` are two mounts that normalize alike, and a
+/// normalized-only match sends the add to whichever the upstream lists first.
+fn find_folder<'a>(folders: &'a [Value], want: &str) -> Option<&'a Value> {
+    folders.iter().find(|f| path_str(f) == want).or_else(|| {
+        let want = normalize_path(want);
+        folders.iter().find(|f| normalize_path(path_str(f)) == want)
+    })
 }
 
 fn name_of(p: &Value) -> String {
@@ -827,16 +873,14 @@ fn allowlisted(raw: &Map<String, Value>, allow: &[&str]) -> Map<String, Value> {
         .collect()
 }
 
-/// The folder a policy-free add lands in: the configured default (compared
-/// normalized), else the first.
+/// The folder a policy-free add lands in: the configured default (verbatim,
+/// else compared normalized), else the first.
 fn default_folder<'a>(
     folders: &'a [Value],
     configured: Option<&str>,
 ) -> Result<&'a Value, Unresolved> {
     let found = match configured {
-        Some(c) => folders
-            .iter()
-            .find(|f| normalize_path(path_str(f)) == normalize_path(c)),
+        Some(c) => find_folder(folders, c),
         None => folders.first(),
     };
     found.ok_or_else(|| Unresolved {
@@ -909,14 +953,11 @@ pub async fn validate_honored(
         Err(u) => return Ok(Err(u)),
     };
     let folder = match raw.get("rootFolderPath").and_then(Value::as_str) {
-        Some(want) if !want.is_empty() => folders
-            .iter()
-            .find(|f| normalize_path(path_str(f)) == normalize_path(want))
-            .ok_or_else(|| Unresolved {
-                expected_path: Some(want.to_string()),
-                available_paths: Some(folder_paths(&folders)),
-                ..Unresolved::new("unknown_root_folder")
-            }),
+        Some(want) if !want.is_empty() => find_folder(&folders, want).ok_or_else(|| Unresolved {
+            expected_path: Some(want.to_string()),
+            available_paths: Some(folder_paths(&folders)),
+            ..Unresolved::new("unknown_root_folder")
+        }),
         _ => default_folder(&folders, configured),
     };
     let folder = match folder {
@@ -969,13 +1010,7 @@ pub fn gate_root_folder_space(
             ));
         }
     };
-    let found = want.as_str().and_then(|w| {
-        folders.iter().find(|f| path_str(f) == w).or_else(|| {
-            folders
-                .iter()
-                .find(|f| normalize_path(path_str(f)) == normalize_path(w))
-        })
-    });
+    let found = want.as_str().and_then(|w| find_folder(folders, w));
     let Some(folder) = found else {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1258,6 +1293,25 @@ pub fn map_history(raw: &Value) -> Vec<Value> {
     rows.into_iter().map(|(_, v)| v).collect()
 }
 
+/// The grab log's `release` record, from an upstream release. Every grab
+/// path (both automatic pipelines and the interactive grab) builds it here,
+/// so a reader can count on its fields: `sizeBytes` and `qualityWeight`
+/// default to 0 (the Apple client decodes them as required), and
+/// `seasonNumber` rides along whenever the release has one, which Downloads
+/// shows as "Season N". The interactive grab once built its own and dropped
+/// the season.
+pub fn release_summary(r: &Value) -> Obj {
+    let present = |k: &str| r.get(k).filter(|v| !v.is_null()).cloned();
+    Obj::new()
+        .opt("title", present("title"))
+        .put("sizeBytes", present("size").unwrap_or_else(|| 0.into()))
+        .put(
+            "qualityWeight",
+            present("qualityWeight").unwrap_or_else(|| 0.into()),
+        )
+        .opt("seasonNumber", present("seasonNumber"))
+}
+
 /// A hand-picked release to grab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrabPick {
@@ -1322,17 +1376,7 @@ pub async fn execute_interactive_grab(
     };
     let size = as_num(picked.get("size")).unwrap_or(0.0);
     let title = picked.get("title").cloned();
-    let release = Obj::new()
-        .opt("title", title.clone())
-        .put("sizeBytes", num(size))
-        .put(
-            "qualityWeight",
-            picked
-                .get("qualityWeight")
-                .filter(|v| !v.is_null())
-                .cloned()
-                .unwrap_or_else(|| 0.into()),
-        );
+    let release = release_summary(picked);
     if cap_for(picked).is_some_and(|c| size > c) && !req.pick.allow_over_cap {
         let ev = base
             .clone()

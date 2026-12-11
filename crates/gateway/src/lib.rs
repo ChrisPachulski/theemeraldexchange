@@ -77,6 +77,8 @@ pub struct AppState {
     pub plex_links: Arc<plex::Links>,
     /// POST /api/telemetry/tunnel's bucket.
     pub tunnel: Arc<media_core::rate_limit::RateLimiter>,
+    /// /api/tmdb/stills' answers and series' TVDB orders.
+    pub stills_cache: Arc<tmdb::StillsCache>,
 }
 
 impl AppState {
@@ -98,6 +100,7 @@ impl AppState {
             certs: Arc::default(),
             plex_links: Arc::default(),
             tunnel: Arc::new(telemetry::tunnel_limiter()),
+            stills_cache: Arc::default(),
             config: Arc::new(config),
         }
     }

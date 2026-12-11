@@ -45,10 +45,30 @@ describe('public Apple release pages', () => {
     const association = JSON.parse(
       read('public/.well-known/apple-app-site-association'),
     ) as {
+      applinks?: unknown
       webcredentials?: { apps?: string[] }
     }
 
     expect(association).toEqual({
+      applinks: {
+        details: [
+          {
+            appIDs: ['8PS43TX4WW.com.theemeraldexchange.app'],
+            components: [
+              {
+                '/': '/*',
+                '#': '/invite/*',
+                comment: 'A shared invite link opens the app with the server and code filled in',
+              },
+              {
+                '/': '/*',
+                '#': '/link/*',
+                comment: "A TV's sign-in QR opens the app, which approves the TV in one tap",
+              },
+            ],
+          },
+        ],
+      },
       webcredentials: {
         apps: ['8PS43TX4WW.com.theemeraldexchange.app'],
       },

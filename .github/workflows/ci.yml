@@ -9,10 +9,14 @@ on:
   # so main can sit without its sha- images; this rebuilds them on demand.
   workflow_dispatch:
 
-# Cancel in-progress runs for the same ref when a new commit lands.
+# A PR's new commit cancels its in-progress run. On main every sha runs to
+# the end: deploy-nas.sh's CI gate needs a verdict for the sha it ships, and
+# a push landing mid-run used to leave that sha "cancelled", which the gate
+# refuses (5910c7c had to be deployed in place of 845e06a, 2026-11-27). The
+# group gets the sha on main, so runs there never queue behind each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name != 'pull_request' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least-privilege token (production-readiness re-review): every job here only
 # checks out code and uploads workflow artifacts (artifact upload uses the
@@ -238,12 +242,7 @@ jobs:
         run: echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
 
       - name: cargo audit
-        # RUSTSEC-2026-0367/0368/0369: zip 8.6's ZipArchive::extract /
-        # ZipStreamReader::extract (SUID bits, symlink targets, permissions
-        # through symlinks). zip arrives only through candle-core (^8.6, for
-        # .npz/.pth reading), which never calls extract, and the recommender
-        # loads model.safetensors only. Drop these once candle moves to zip >= 9.
-        run: cargo audit --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369
+        run: cargo audit
 
       # ── License gate (deny.toml) ──────────────────────────────────────────
       # Keep GPL/AGPL out of the LINKED dependency trees. The only deliberate
@@ -312,7 +311,7 @@ jobs:
 
       - name: Log in to GHCR
         if: env.PUSH == 'true'
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

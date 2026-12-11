@@ -75,6 +75,8 @@ pub(super) async fn get_playlist(
                     if let Some(e) = episode_meta.get(media_id) {
                         obj.insert("title".into(), json!(e.episode_title));
                         obj.insert("show_title".into(), json!(e.show_title));
+                        obj.insert("show_id".into(), json!(e.show_id));
+                        obj.insert("show_tmdb_id".into(), json!(e.show_tmdb_id));
                         obj.insert("poster_path".into(), json!(e.poster_path));
                         obj.insert("poster_blurhash".into(), json!(e.poster_blurhash));
                         obj.insert("season".into(), json!(e.season));

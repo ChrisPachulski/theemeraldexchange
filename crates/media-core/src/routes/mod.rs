@@ -24,15 +24,16 @@ use crate::capability::{self, ClientCaps};
 use crate::config::PrincipalMode;
 use crate::error::{AppError, AppResult};
 use crate::models::{EpisodeRow, MediaFileRow, MovieRow, ShowRow, WatchStateRow};
-use crate::scanner;
 use crate::{AppState, SCHEMA_VERSION};
 
 mod audiobooks;
 mod catalog;
 mod chapters;
 mod collections;
+mod duplicates;
 mod health;
 mod images;
+mod language;
 mod library;
 mod markers;
 mod music;
@@ -60,8 +61,10 @@ use self::collections::{
     add_collection_item, create_collection, delete_collection, delete_collection_item,
     get_collection, list_collections, rename_collection,
 };
+use self::duplicates::list_duplicates;
 use self::health::{health, version};
 use self::images::get_image;
+use self::language::list_language_checks;
 use self::library::{
     get_episode, get_movie, get_show, list_episodes, list_episodes_all, list_movies, list_shows,
 };
@@ -167,6 +170,8 @@ pub fn router(state: AppState) -> Router {
         .route("/chapters/{kind}/{id}", get(get_chapters))
         .route("/scan", post(trigger_scan))
         .route("/scan/status", get(scan_status))
+        .route("/duplicates", get(list_duplicates))
+        .route("/language-checks", get(list_language_checks))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             API_REQUEST_TIMEOUT,
