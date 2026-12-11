@@ -98,14 +98,27 @@ describe('src/lib/telemetry', () => {
   })
 
   // C. Sentry.init config invariants (§15 crash-data islands / no PII)
-  it('initialises with tracesSampleRate 0 and sendDefaultPii false', async () => {
+  it('initialises with tracesSampleRate 0 and every dataCollection category off', async () => {
     stubWindow({ glitchtipDsn: 'https://injected@glitchtip.test/1' })
     vi.stubEnv('VITE_GLITCHTIP_DSN', '')
     const { initTelemetry } = await loadFresh()
     initTelemetry()
     const opts = vi.mocked(Sentry.init).mock.calls[0][0]
     expect(opts?.tracesSampleRate).toBe(0)
-    expect(opts?.sendDefaultPii).toBe(false)
+    const denied = { deny: ['forwarded', '-ip', 'remote-', 'via', '-user'] }
+    expect(opts?.dataCollection).toEqual({
+      userInfo: false,
+      cookies: false,
+      httpHeaders: { request: denied, response: denied },
+      httpBodies: [],
+      urlQueryParams: denied,
+      genAI: { inputs: false, outputs: false },
+      mcp: { inputs: false, outputs: false },
+      databaseQueryData: false,
+      graphQL: { document: false, variables: false },
+      queues: false,
+      stackFrameVariables: false,
+    })
     expect(opts?.integrations).toBeTypeOf('function')
     const filtered = (opts?.integrations as (defaults: Array<{ name: string }>) => Array<{ name: string }>)([
       { name: 'BrowserSession' },
