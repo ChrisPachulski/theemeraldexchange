@@ -4,11 +4,10 @@
 
 ## Platform
 
-web
+adaptive
 
-Native iOS/tvOS clients (EmeraldKit, milestone M2) are the roadmap target;
-the platform value flips to `adaptive` when they land with their own design
-language. Until then the shipped product is the web SPA.
+The web client lives here. Native iOS, iPadOS and tvOS clients share the
+same gateway and live in `theemeraldexchange-apple`.
 
 ## Register
 
@@ -73,10 +72,9 @@ confirmations, not hidden modes.
 
 ## Capabilities and Constraints
 
-- Stack: React/TypeScript SPA (Vite) with a Node server (`server/`); Rust
-  crates provide media-core and the transcoder (hardware VAAPI encode);
-  a recommender sidecar handles personalization; `EmeraldKit/` is the Swift
-  package staged for the M2 Apple clients.
+- React and TypeScript power the web client. The Rust gateway links the auth
+  crate and talks to media-core, the transcoder, IPTV and the recommender.
+  The Swift client binds the same account and playback contracts.
 - In-browser playback of the local library ships via transcoded HLS through
   media-core and the transcoder when `USE_MEDIA_CORE=1`.
 - **Live** appears only when IPTV is enabled; **Users** is owner-only.
@@ -183,10 +181,7 @@ library or is merely tracked.
 
 ## Roadmap
 
-M1 (IPTV core) and M1.5 (the cross-service contract gate) shipped. M3 (the
-Rust media-core) is live in enforce mode and M4 (the transcoder) is deployed
-with hardware VAAPI encode — the web SPA already plays the local library
-through them. M2 brings the Apple clients (the App-Store target) and M5 the
-native media clients; both remain ahead. The repository is public so the
-self-host installer can fetch from it; redistribution is not granted (see
-LICENSE).
+The media library, live TV, hardware-assisted transcoding and native Apple
+clients are implemented. Track Apple releases in the client project. For
+server work, preserve member identity across clients and test playback
+through a real first frame. See [the integration checks](README.md#build--test).

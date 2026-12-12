@@ -19,14 +19,16 @@ sub-namespace, telemetry-pii-scrub, device-token-kid-rotation, internal-principa
 | `sub` — local | `^local:[0-9A-HJKMNP-TV-Z]{26}$` | `src/sub.rs:18` |
 | `sub` — Apple | `^apple:[0-9]{6}\.[0-9a-f]{32}\.[0-9]{4}$` | `src/sub.rs:21` |
 | `sub` — Google | `^google:[0-9]{1,32}$` | `src/sub.rs:25` |
+| `sub` — WorkOS | `^workos:user_[0-9A-HJKMNP-TV-Z]{26}$` | `src/sub.rs` |
 | Device token — TTL, kid | 180 days, `device-v1` | `src/device_token.rs:24`, `:20` |
 | Internal principal — TTL, kid | 60 s, `internal-v1` | `src/internal_principal.rs:18`, `:17` |
 | Stream token — verify skew | nbf +30 s, exp −5 s | `src/stream_token.rs:104-105` |
 
 Renaming an HKDF info string does not fail loudly — it silently rotates every key
 derived under that label (`src/hkdf.rs:10-12`). The `sub` regex literals are
-themselves the contract; the Rust, TS, and Swift implementations must match
-exactly (`src/sub.rs:4-6`).
+themselves the contract; the Rust and Swift implementations must match exactly.
+Run `scripts/check-server-vectors.sh` from the Apple checkout with the server
+root as its argument to compare shared fixtures.
 
 ## Traps
 
@@ -36,8 +38,8 @@ exactly (`src/sub.rs:4-6`).
   migration cannot reuse the label for something else (`src/hkdf.rs:17-22`).
 - **Stream-token HMAC input is not `serde_json`.** serde emits fields in declaration
   order, not alphabetical; `canonical.rs` mirrors the TS emitter (`src/canonical.rs:3-10`).
-- **`parse_sub` requires the provider prefix.** Grace-window normalization of legacy
-  bare-Plex-ID subs is TS-side; it depends on a per-deployment timer (`src/sub.rs:70-73`).
+- **`parse_sub` requires the provider prefix.** Preserve it when a member links a TV.
+  A WorkOS account and a local account use distinct namespaces.
 - **Unknown `StreamKind` wire values are rejected, not ignored**
   (`src/stream_token.rs:29-31`, `:48-59`).
 

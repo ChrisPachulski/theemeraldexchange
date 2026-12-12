@@ -27,13 +27,14 @@ the transcoder — is implementation detail, never visible from inside the exper
 - **You own the box** — self-hosted on your NAS; household signals never leave it.
 - **Live + on-demand** — an IPTV core with smoothed live cable, alongside a scanned,
   metadata-rich media library.
-- **Three ways in, one allowlist** — WorkOS AuthKit (Google/Apple/email), Sign in with
-  Apple, and Sign in with Google, all converging on a single owner-controlled invite list.
+- **One membership list** — the server can offer Plex, Sign in with Apple,
+  Google and WorkOS AuthKit. An existing member can approve a TV from their phone.
+
 - **Hardware transcoding** — HEVC→H.264 via Intel VAAPI on the NAS iGPU, software fallback off-box.
 - **Local-first recommendations** — a Rust + sqlite-vec scoring sidecar; your taste never
   leaves the NAS.
-- **Built to ship native** — the web client is the reference surface; native iOS/tvOS is the
-  distribution target.
+- **Native Apple clients** — EmeraldMobile and EmeraldTV share the server with
+  the web app. The Apple clients and their SDK live in a separate repository.
 
 ## Run your own Emerald server
 
@@ -111,7 +112,7 @@ you the SPA + backend (auth, search, \*arr bridges). For the full local stack, s
 
 ## Architecture
 
-Four runtimes, one product:
+The web and Apple clients share the services described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 - **Web client** (`src/`) — React 19 + Vite + TypeScript SPA. Entry `src/main.tsx`, shell in
   `src/App.tsx`. Static bundle (Netlify in prod) talking to the backend over `/api/*`.
@@ -131,12 +132,15 @@ Four runtimes, one product:
 
 ## Authentication
 
-No homegrown password store. Identity comes from three parallel providers, all converging on a
-single invite/members allowlist:
+The server advertises configured providers at `/api/auth/methods`.
 
-- **Sign in with Apple** (RS256, alg/aud/iss/nonce-pinned)
-- **Sign in with Google** (RS256, issuer/audience-pinned across configured web/native clients)
-- **WorkOS AuthKit** (redirect to a hosted login page; `workos:` subs)
+- **Sign in with Apple** and **Google** verify provider identity tokens.
+- **WorkOS AuthKit** supports browser, email and native sign-in.
+- **Plex** supports PIN pairing where configured.
+
+A phone link returns the member's own provider and subject to the linked
+device. The server issues device credentials. The Apple client stores
+the paired account using its server and member identity.
 
 Normal login requires an active member/admin identity or invite redemption. Fresh-install state
 never grants normal login; ownership begins with the operator's own sub in `ADMIN_SUBS`.
@@ -228,8 +232,25 @@ upstreams, the Glitchtip stack, and the Cloudflare tunnel. The compose file
 npm run build      # tsc -b && vite build
 npm test           # vitest run (SPA + repo contracts)
 
-cargo test --workspace
+cargo test --locked --workspace --all-targets
 ```
+
+For a first-frame playback check on Linux or macOS with Python 3, FFmpeg and
+FFprobe, run the same commands as the integration workflow. The tests use a
+generated movie and temporary accounts and databases on loopback.
+
+```bash
+cargo build --locked -p gateway -p media-core -p transcoder --bins
+python3 -B tests/playback_probe_test.py -v
+cargo test --locked -p gateway --lib playback_probe_decodes -- --ignored
+```
+
+See [Playback check](DEPLOY.md#playback-check) for the NAS watchdog.
+
+Run `npm run test:e2e:playback` with the gateway built to check H.264 and
+AAC playback through the browser. The test uses installed Google Chrome.
+For a separate Google Chrome for Testing installation, set `EEX_CHROME_PATH`
+to its executable. This setting only changes the playback browser.
 
 ## Node runtime policy
 
@@ -252,34 +273,19 @@ These declarations must always agree:
 `FROM` tags — `.nvmrc`, `engines` and both workflows are left behind. Node only builds the SPA
 now (the backend image has no Node runtime), but the declarations still have to agree.
 
-Upgrade when the current line reaches EOL or the next LTS lands; check the
-[release schedule](https://nodejs.org/en/about/previous-releases) rather than assuming. Node 26 is
-the Current line until it becomes LTS on 2026-10-28. From Node 27 onward every line is LTS — the
-odd/even split goes away, and so does most of this section.
+Check the [Node release schedule](https://nodejs.org/en/about/previous-releases)
+before planning an upgrade and update the files in the table together.
 
 ## Deploy
 
-Two tracks (see **[DEPLOY.md](./DEPLOY.md)**):
-
-- **Self-host (LAN, easy)** — `selfhost/`: pull-based multi-arch images, 4 core services,
-  optional profiles. The quickstart at the top of this README.
-- **Owner full deployment** — the same images/compose with every profile on: NAS
-  (`docker-compose` with `COMPOSE_PROFILES=remote-cloudflare,telemetry` → backend, recommender,
-  media-core, transcoder, cloudflared, and the 4-container Glitchtip stack) behind a Cloudflare
-  Tunnel, SPA on Netlify. One configuration of the same product — nothing
-  the self-host track gives up is lost here.
-
-## Docs
-
-- **[PRODUCT.md](./PRODUCT.md)** — audience, principles, scope.
-- **[DESIGN.md](./DESIGN.md)** — the design contract (palette, type, motion).
-- **[DEPLOY.md](./DEPLOY.md)** — NAS setup and ongoing deploys.
-- **[goal-apple-companion.md](./goal-apple-companion.md)** — server-side companion to the Apple client repo: the cross-repo audit (2026-07-06) and the endpoint specs each Apple feature needs.
-- **[crates/emerald-contracts/README.md](./crates/emerald-contracts/README.md)** — the cross-language
-  token/HKDF/`sub` contract and its test-vector oracle.
+The [self-host bundle](selfhost/docker-compose.yml) runs the gateway,
+media-core, transcoder, IPTV and recommender services, with optional Tailscale
+access. The [owner deployment](DEPLOY.md) also supports Cloudflare Tunnel,
+Netlify and the optional GlitchTip stack.
 
 ## Documentation
 
+- [Shared Swift and Rust contracts](crates/emerald-contracts/README.md) cover identity and playback formats.
 - **[ARCHITECTURE.md](./ARCHITECTURE.md)**: services, trust boundaries, data stores, and the
   request flow across the backend and its sidecars.
 - **[CHANGELOG.md](./CHANGELOG.md)**: release history, grouped by month and area.
@@ -299,14 +305,10 @@ Two tracks (see **[DEPLOY.md](./DEPLOY.md)**):
 
 ## Status
 
-The **backend track is shipped and running on the NAS**: the IPTV core, the locked cross-service
-contract (byte-parity test vectors enforced in CI), the Rust media-core (library scan /
-metadata / serve), and the ffmpeg transcoder (HEVC→H.264, hardware-encoded via Intel VAAPI).
-The **Apple client track** (native iOS/tvOS, `EmeraldMobile` + `EmeraldTV`) lives in a
-separate repo and ships through TestFlight; this repo carries its server half — the
-device-link pairing routes (`/api/auth/device/*`), Sign in with Apple, the `EmeraldKit` Swift
-package, and the endpoint specs in `goal-apple-companion.md`. Offline downloads and the
-Plex-Pass-equivalent tier are still ahead.
+The Rust gateway serves browser and native clients. The separate
+`theemeraldexchange-apple` project owns the shipping Swift package, Apple
+builds and distribution. This repository provides device pairing, media
+and live playback, the account APIs, and the canonical [test vectors](tests/vectors).
 
 ## License
 
