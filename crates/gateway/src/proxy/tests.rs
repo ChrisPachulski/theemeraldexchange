@@ -390,9 +390,25 @@ async fn the_iptv_proxy_passes_a_gzipped_body_through_untouched() {
     );
 }
 
-#[tokio::test]
-async fn the_readiness_poll_is_bounded_by_wall_clock() {
+// A failed manifest check still returns the grant so the native player can
+// retry. Neither the playlist nor optional previews may strand the request.
+async fn playback_with_slow_probe(slow_path: Option<&str>) -> Vec<super::fake::Call> {
     let fake = Fake::start(SECRET).await;
+    let asset = |name: &str, body: &str| Route {
+        slow: slow_path == Some(name),
+        body: body.into(),
+        ..Route::json(
+            "GET",
+            &format!("/tc/api/transcode/session/s9/{name}"),
+            200,
+            Value::Null,
+        )
+    };
+    let playlist = if slow_path == Some("iframe.m3u8") {
+        "#EXTM3U\n#EXTINF:3,\nseg_00000.ts\n"
+    } else {
+        "#EXTM3U\n"
+    };
     fake.set_routes(vec![
         Route::json(
             "POST",
@@ -406,13 +422,8 @@ async fn the_readiness_poll_is_bounded_by_wall_clock() {
             200,
             json!({ "sessionId": "s9", "manifestUrl": "/api/transcode/session/s9/index.m3u8" }),
         ),
-        // Never lists a segment.
-        Route::json(
-            "GET",
-            "/tc/api/transcode/session/s9/index.m3u8",
-            200,
-            json!("#EXTM3U"),
-        ),
+        asset("index.m3u8", playlist),
+        asset("iframe.m3u8", ""),
     ]);
     let dir = tempfile::tempdir().unwrap();
     let mut st = state(&fake, &dir, &[]).await;
@@ -423,33 +434,46 @@ async fn the_readiness_poll_is_bounded_by_wall_clock() {
     let cookie = member(&st, ADMIN, "admin", "admin").await;
     let app = crate::router(st);
     let started = Instant::now();
-    let r = send(
-        &app,
-        json_req(
-            "POST",
-            "/api/media/playback/movie/7",
-            Some(&cookie),
-            Some(&json!({})),
-        ),
-    )
-    .await;
+    let req = json_req(
+        "POST",
+        "/api/media/playback/movie/7",
+        Some(&cookie),
+        Some(&json!({})),
+    );
+    let r = tokio::time::timeout(Duration::from_secs(3), send(&app, req))
+        .await
+        .expect("a slow probe exceeded the playback startup budget");
     let took = started.elapsed();
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(took < Duration::from_secs(3), "{took:?}");
     let b: Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(b["delivery"], "hls");
-    assert_eq!(
-        b["trickplayUrl"],
-        Value::Null,
-        "no iframe probe for a session never ready"
-    );
-    let probes = fake
-        .settle()
-        .await
+    assert_eq!(b["trickplayUrl"], Value::Null);
+    fake.settle().await
+}
+
+#[tokio::test]
+async fn the_readiness_poll_is_bounded_by_wall_clock() {
+    let calls = playback_with_slow_probe(None).await;
+    assert!(!calls.iter().any(|c| c.path.ends_with("iframe.m3u8")));
+    let probes = calls
         .iter()
         .filter(|c| c.path.ends_with("index.m3u8"))
         .count();
     assert!((2..=10).contains(&probes), "{probes} probes");
+}
+
+#[tokio::test]
+async fn readiness_deadline_includes_a_stalled_response_body() {
+    let calls = playback_with_slow_probe(Some("index.m3u8")).await;
+    assert!(calls.iter().any(|c| c.path.ends_with("index.m3u8")));
+    assert!(!calls.iter().any(|c| c.path.ends_with("iframe.m3u8")));
+}
+
+#[tokio::test]
+async fn a_stalling_preview_cannot_hold_up_ready_video() {
+    let calls = playback_with_slow_probe(Some("iframe.m3u8")).await;
+    assert!(calls.iter().any(|c| c.path.ends_with("iframe.m3u8")));
 }
 
 // --- an unreachable upstream never logs the stream token -------------------------------

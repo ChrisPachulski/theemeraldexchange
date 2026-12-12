@@ -13,7 +13,7 @@
 //! - `/youtube/...`: the session; an unrated catalog, hidden from any cap.
 //! - everything else: the session.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::Router;
@@ -602,7 +602,13 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
     };
 
     let tc = &st.config.transcoder_url;
-    let ready = wait_ready(&st, &format!("{tc}{manifest}"), &auth).await;
+    let deadline = Instant::now() + st.proxy.timings.ready_deadline;
+    let ready = wait_ready(&st, &format!("{tc}{manifest}"), &auth, deadline).await;
+    if !ready {
+        // The player can still retry the granted session. Report this even
+        // though the grant itself returns 200. URLs and session IDs are private.
+        tracing::warn!(event = "manifest_not_ready", "HLS startup deadline reached");
+    }
 
     let token = media_token::sign(
         secret,
@@ -635,14 +641,21 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
     // Trick-play: one probe proves the I-frame rendition exists (it 404s for
     // copy-remux or no-duration sessions); a failure is just no previews.
     let mut trickplay = Value::Null;
-    if ready && let Some(base) = manifest.strip_suffix("/index.m3u8") {
+    // Optional previews get at most a second of the *remaining* startup time.
+    let preview_budget = deadline
+        .saturating_duration_since(Instant::now())
+        .min(Duration::from_secs(1));
+    if ready
+        && !preview_budget.is_zero()
+        && let Some(base) = manifest.strip_suffix("/index.m3u8")
+    {
         let iframe = format!("{base}/iframe.m3u8");
         let req = st
             .upstream
             .client()
             .get(format!("{tc}{iframe}"))
             .headers(auth.clone());
-        let reply = st.upstream.fetch(req, LAN_TIMEOUT, "transcoder").await;
+        let reply = st.upstream.fetch(req, preview_budget, "transcoder").await;
         if reply.is_success()
             && String::from_utf8_lossy(&reply.body).contains("#EXT-X-I-FRAMES-ONLY")
         {
@@ -665,19 +678,25 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
 
 /// Poll the manifest until it lists a segment (`.ts` or fMP4 `.m4s`), within
 /// a wall-clock deadline. A failed probe is transient.
-async fn wait_ready(st: &AppState, url: &str, auth: &HeaderMap) -> bool {
+async fn wait_ready(st: &AppState, url: &str, auth: &HeaderMap, deadline: Instant) -> bool {
     static SEGMENT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let segment = SEGMENT
         .get_or_init(|| regex::Regex::new(r"(?m)\.(?:ts|m4s)(\?|\s|$)").expect("static regex"));
     let Proxy { timings, .. } = &*st.proxy;
-    let deadline = Instant::now() + timings.ready_deadline;
-    while Instant::now() < deadline {
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         let req = st.upstream.client().get(url).headers(auth.clone());
-        let reply = st.upstream.fetch(req, LAN_TIMEOUT, "transcoder").await;
+        let reply = st
+            .upstream
+            .fetch(req, remaining.min(LAN_TIMEOUT), "transcoder")
+            .await;
         if reply.is_success() && segment.is_match(&String::from_utf8_lossy(&reply.body)) {
             return true;
         }
-        tokio::time::sleep(timings.ready_poll).await;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        tokio::time::sleep(timings.ready_poll.min(left)).await;
     }
     false
 }
