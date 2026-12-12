@@ -2,6 +2,7 @@
    track-switcher helpers alongside the default IptvPlayer component so they can be
    unit-tested directly; fast-refresh is irrelevant for these pure functions. */
 import { useEffect, useRef, useState } from 'react'
+import type HlsInstance from 'hls.js'
 import type { StreamGrant } from '../../lib/api/iptv'
 import { canonicalLanguage, languageName, preferredTrackIndex } from '../../lib/playbackPrefs'
 import './IptvPlayer.css'
@@ -157,6 +158,32 @@ export function selectedSubtitleFromVideo(video: HTMLVideoElement): number {
 
 function safePlay(video: HTMLVideoElement): void {
   void video.play().catch(() => undefined)
+}
+
+/** A VOD remux can have audio at zero and video one AAC frame later. Chrome
+ * exposes only the intersection as playable. Start at its first sample so
+ * hls.js doesn't have to recover from a stall at zero. Live positioning,
+ * explicit seeks and larger gaps stay under the normal player policy. */
+export function attachHlsSource(
+  hls: HlsInstance,
+  events: typeof HlsInstance.Events,
+  video: HTMLVideoElement,
+  url: string,
+  vodHls: boolean,
+) {
+  if (vodHls) {
+    const alignStart = () => {
+      const buffered = video.buffered
+      if (!buffered.length) return
+      hls.off(events.FRAG_BUFFERED, alignStart)
+      if (video.seeking || video.currentTime !== 0) return
+      const start = buffered.start(0)
+      if (start > 0 && start <= 0.1) video.currentTime = start
+    }
+    hls.on(events.FRAG_BUFFERED, alignStart)
+  }
+  hls.loadSource(url)
+  hls.attachMedia(video)
 }
 
 export function setNativeAudioTrack(video: VideoWithTracks, trackId: number): void {
@@ -1097,8 +1124,7 @@ export default function IptvPlayer({
         video.addEventListener('playing', stallWatchdog.onProgress)
         video.addEventListener('timeupdate', stallWatchdog.onProgress)
 
-        hls.loadSource(grant.url)
-        hls.attachMedia(video)
+        attachHlsSource(hls, Hls.Events, video, grant.url, vodHls)
         cleanupEngine = () => {
           stallWatchdog.cleanup()
           video.removeEventListener('waiting', stallWatchdog.onStall)

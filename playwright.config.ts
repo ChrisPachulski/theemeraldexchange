@@ -15,11 +15,9 @@ import { defineConfig, devices } from '@playwright/test'
 //      mocking. Run: npm run test:e2e:integration
 //
 //   3. `playback-chrome` (PW_INTEGRATION=1 + real Chrome) — the MSE playback
-//      regression gate. MUST run on branded Chrome (channel: 'chrome'):
-//      the bundled open-source Chromium ships WITHOUT the proprietary
-//      H.264/AAC decoders, so a real-codec HLS fixture "fails" there even
-//      when production browsers play it fine (the grey-box class of bug this
-//      gate exists for was only reproducible in real Chrome). CI installs it
+//      regression gate. Use branded Chrome (the installed channel or a
+//      Google Chrome for Testing executable supplied via EEX_CHROME_PATH).
+//      The test needs working H.264/AAC decoders. CI installs Chrome
 //      via `npx playwright install chrome`; locally the project is skipped
 //      loudly when no Chrome install is found.
 //      Run: npm run test:e2e:playback
@@ -52,7 +50,11 @@ const CHROME_PATHS: Partial<Record<NodeJS.Platform, string[]>> = {
     'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
   ],
 }
-const chromeAvailable = (CHROME_PATHS[process.platform] ?? []).some((p) => existsSync(p))
+const chromePath = process.env.EEX_CHROME_PATH?.trim()
+if (INTEGRATION && chromePath && !existsSync(chromePath)) {
+  throw new Error('EEX_CHROME_PATH must point to an installed Chrome executable.')
+}
+const chromeAvailable = !!chromePath || (CHROME_PATHS[process.platform] ?? []).some((p) => existsSync(p))
 if (INTEGRATION && !chromeAvailable) {
   console.warn(
     '\n[playwright] ⚠ real Chrome not found — the `playback-chrome` MSE gate is SKIPPED.\n' +
@@ -92,7 +94,10 @@ export default defineConfig({
                 {
                   name: 'playback-chrome',
                   // Branded Chrome for proprietary H.264/AAC — see header.
-                  use: { ...devices['Desktop Chrome'], channel: 'chrome' },
+                  use: {
+                    ...devices['Desktop Chrome'],
+                    ...(chromePath ? { launchOptions: { executablePath: chromePath } } : { channel: 'chrome' }),
+                  },
                   testDir: 'tests/e2e/playback',
                 },
               ]

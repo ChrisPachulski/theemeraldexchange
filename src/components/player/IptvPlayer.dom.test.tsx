@@ -27,6 +27,7 @@ const { FakeHls, hlsInstances } = vi.hoisted(() => {
     static isSupported = () => true
     static Events = {
       MANIFEST_PARSED: 'hlsManifestParsed',
+      FRAG_BUFFERED: 'hlsFragBuffered',
       AUDIO_TRACKS_UPDATED: 'hlsAudioTracksUpdated',
       AUDIO_TRACK_SWITCHED: 'hlsAudioTrackSwitched',
       SUBTITLE_TRACKS_UPDATED: 'hlsSubtitleTracksUpdated',
@@ -57,6 +58,9 @@ const { FakeHls, hlsInstances } = vi.hoisted(() => {
       const list = this.handlers.get(event) ?? []
       list.push(handler)
       this.handlers.set(event, list)
+    }
+    off(event: string, handler: Handler) {
+      this.handlers.set(event, (this.handlers.get(event) ?? []).filter((h) => h !== handler))
     }
     emit(event: string, ...args: unknown[]) {
       for (const handler of this.handlers.get(event) ?? []) handler(event, ...args)
@@ -113,8 +117,8 @@ afterEach(() => {
 
 /** Mount the player and wait for the async hls.js setup (dynamic import) to
  *  construct the engine. Returns the live FakeHls instance. */
-async function mountHlsPlayer() {
-  const utils = render(<IptvPlayer grant={hlsGrant()} />)
+async function mountHlsPlayer(vodHls = false) {
+  const utils = render(<IptvPlayer grant={hlsGrant()} vodHls={vodHls} />)
   await waitFor(() => expect(hlsInstances).toHaveLength(1))
   return { ...utils, hls: hlsInstances[0] }
 }
@@ -124,6 +128,30 @@ function fatalError(type: string) {
 }
 
 describe('IptvPlayer (mounted) — hls.js engine wiring', () => {
+  it.each([
+    { name: 'one AAC frame before video', vod: true, start: 0.023222, position: 0, want: 0.023222 },
+    { name: 'a real gap', vod: true, start: 3, position: 0, want: 0 },
+    { name: 'a live channel', vod: false, start: 0.023222, position: 0, want: 0 },
+    { name: 'a resume position', vod: true, start: 0.023222, position: 60, want: 60 },
+  ])('handles the first playable range for $name only at startup', async ({ vod, start, position, want }) => {
+    const { hls } = await mountHlsPlayer(vod)
+    const video = screen.getByTestId('iptv-player-video') as HTMLVideoElement
+    video.currentTime = position
+    let length = 0
+    Object.defineProperty(video, 'buffered', {
+      get: () => ({ length, start: () => start, end: () => 120 }),
+    })
+    hls.emit(FakeHls.Events.FRAG_BUFFERED)
+    expect(video.currentTime).toBe(position)
+    length = 1
+    hls.emit(FakeHls.Events.FRAG_BUFFERED)
+    expect(video.currentTime).toBe(want)
+    // Seeking back to zero later belongs to the viewer.
+    video.currentTime = 0
+    hls.emit(FakeHls.Events.FRAG_BUFFERED)
+    expect(video.currentTime).toBe(0)
+  })
+
   it('loads the grant URL into hls.js and attaches the <video> element', async () => {
     const { hls } = await mountHlsPlayer()
 

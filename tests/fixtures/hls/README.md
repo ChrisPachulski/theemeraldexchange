@@ -8,10 +8,10 @@ backend `/api/transcode` proxy and decoded by REAL Chrome via MSE —
 the regression gate for the grey-box playback bug class (MSE append
 failures that no server-side check can see).
 
-The codecs are deliberately the exact pair the production transcoder
-emits (h264 + aac, 2 channels): bundled Chromium cannot decode them
-(no proprietary codecs), which is why the consuming spec runs on
-`channel: 'chrome'` only.
+The test requires a Chrome build that decodes H.264 and AAC stereo. It uses
+the installed Chrome channel or the Google Chrome for Testing executable at
+`EEX_CHROME_PATH`. The first video sample is 23.222 ms after audio starts.
+Preserve that offset to exercise the VOD player's startup alignment.
 
 Generated once and committed (do not regenerate on CI; byte-stability
 keeps the gate deterministic):
