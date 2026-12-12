@@ -23,9 +23,12 @@
 #
 # Email: the alert is handed over SSH to Unraid's own notifier on the NAS, which
 # mails it with the SMTP settings already saved there (Settings > Notifications).
-# No mail credentials live on this Mac. When the NAS itself is unreachable the
-# email cannot go out: the log gets an "email not sent" line, the macOS
-# notification still shows, and the recovery email arrives once the NAS is back.
+# No mail password lives on this Mac. When the NAS does not answer SSH (it is
+# down, or its .local name stopped resolving), the alert is sent from this Mac
+# instead with the gws CLI's saved Google sign-in, to the address in
+# review-server.mailto (mode 600, one line) beside the installed copy. The log
+# records which way each fallback went; with no mailto file or no gws it says
+# "email not sent" and the macOS notification is all there is.
 #
 # EEX_MONITOR_NO_NOTIFY=1 prints the notification instead of sending it;
 # EEX_MONITOR_NO_NOTIFY=desktop skips only the macOS notification.
@@ -39,6 +42,7 @@ STATE="$HERE/.review-server-state"
 LOG="$HERE/review-server.log"
 NAS="${EEX_MONITOR_NAS-root@theemeraldexchange.local}"
 UNRAID_NOTIFY=/usr/local/emhttp/webGui/scripts/notify
+MAILTO_FILE="$HERE/review-server.mailto"
 FAILS_TO_ALERT=2     # runs; one failed run is a blip
 REALERT_RUNS=36      # runs; 6 hours at the 10-minute interval
 CERT_WARN_DAYS=14    # days
@@ -57,14 +61,29 @@ ALERTED="$(state_get ALERTED)"; ALERTED="${ALERTED:-0}"
 CERT_DAY="$(state_get CERT_DAY)"
 LAST_OK="$(state_get LAST_OK)"
 
+mail_from_mac() {  # title, message; 0 when Gmail accepted it
+  local to
+  [ -r "$MAILTO_FILE" ] || return 1
+  command -v gws >/dev/null 2>&1 || return 1
+  to="$(tr -d '[:space:]' < "$MAILTO_FILE")"
+  [ -n "$to" ] || return 1
+  gws gmail +send --to "$to" --subject "$1" \
+    --body "$2 (Sent from the Mac: the NAS did not answer SSH.)" </dev/null >/dev/null 2>&1
+}
+
 notify() {  # title, message, Unraid severity (alert, warning or normal)
+  local now
   if [ "${EEX_MONITOR_NO_NOTIFY:-0}" = "1" ]; then echo "NOTIFY: $1 | $2"; return; fi
   if [ -n "$NAS" ]; then
     # shellcheck disable=SC2029  # the quoted title and message are meant to expand here
-    ssh -o ConnectTimeout=10 -o BatchMode=yes "$NAS" \
+    if ! ssh -o ConnectTimeout=10 -o BatchMode=yes "$NAS" \
       "$UNRAID_NOTIFY -e 'Review server monitor' -s $(printf '%q' "$1") -d $(printf '%q' "$2") -i ${3:-normal}" \
-      </dev/null >/dev/null 2>&1 \
-      || echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] email not sent: no SSH answer from the NAS" >> "$LOG"
+      </dev/null >/dev/null 2>&1; then
+      now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      if mail_from_mac "$1" "$2"; then echo "[$now] email sent from the Mac: no SSH answer from the NAS" >> "$LOG"
+      else echo "[$now] email not sent: no SSH answer from the NAS and no send from the Mac" >> "$LOG"
+      fi
+    fi
   fi
   [ "${EEX_MONITOR_NO_NOTIFY:-0}" = "desktop" ] && return
   osascript -e "display notification \"$(echo "$2" | tr '\n' ' ' | sed 's/"/\\"/g')\" with title \"$1\" sound name \"Basso\"" 2>/dev/null || true
