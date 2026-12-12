@@ -28,6 +28,8 @@ pub mod usage;
 
 #[cfg(test)]
 mod edge_goldens;
+#[cfg(all(test, unix))]
+mod playback_probe_test;
 #[cfg(test)]
 mod store_goldens;
 #[cfg(test)]

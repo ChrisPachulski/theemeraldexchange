@@ -24,11 +24,12 @@ api.theemeraldexchange.com       ──▶ Cloudflare Tunnel
                                        │    └─ SQLite at /mnt/user/appdata/exchange-backend/recommender-db/exchange.db
                                        ├─▶ exchange-media-core    (Rust, library scan/serve; loopback :8002)
                                        │    └─▶ exchange-transcoder (Rust + ffmpeg/VAAPI HLS; loopback :8003)
+                                       ├─▶ exchange-iptv          (Rust, live TV and DVR, loopback :8004)
                                        └─▶ glitchtip (+ -db, -redis, -worker) — telemetry; loopback :8100
 ```
 
-`docker-compose.yml` defines **10 services**: `backend`, `recommender`,
-`media-core`, `transcoder`, plus the profile-gated `cloudflared`
+`docker-compose.yml` defines **11 services** including `backend`, `recommender`,
+`media-core`, `transcoder`, `iptv`, plus the profile-gated `cloudflared`
 (`remote-cloudflare`), `tailscale` (`remote`), and the Glitchtip four
 (`telemetry`). The owner deployment sets
 `COMPOSE_PROFILES=remote-cloudflare,telemetry` in `.env.production`
@@ -176,7 +177,7 @@ release is rolled back.
 The deploy itself is a pull + recreate; the wait is CI (npm ci + two Rust
 release builds) before `ci-gate.sh` lets it proceed.
 
-### 6. Verify end-to-end
+### 6. Verify gateway connectivity and release
 
 ```bash
 curl -s https://api.theemeraldexchange.com/api/health
@@ -377,6 +378,58 @@ must report the `release` sha the script printed — if it doesn't, the NAS is
 running stale code.
 
 ---
+
+## Playback check
+
+The existing NAS Docker watchdog runs [the probe](scripts/playback-probe.py)
+inside `exchange-backend` every two minutes when Docker is available. Running
+there exercises the same service DNS as the gateway. The public `/api/health`
+check only queries `server.db`. Keep it cheap so an optional outage does not
+take down the tunnel.
+
+Run a single check from the server checkout on the Docker host with
+`docker exec -i exchange-backend python3 -I - < scripts/playback-probe.py`.
+For the self-host bundle use `docker compose exec -T backend python3 -I - < scripts/playback-probe.py`
+with the self-host compose file selected. The self-host bundle has no NAS watchdog.
+
+| Result | What was checked | Where to look on failure |
+|---|---|---|
+| `ok: dependencies` | Gateway, limits and each enabled service responded over fresh connections. No media was requested. | For `media-core`, `transcoder`, `iptv` or `recommender`, check service status and DNS from the gateway. |
+| `ok: frame` | A private fixture was granted, the manifest and first segment were fetched, FFmpeg decoded one frame, and the session was stopped. | For `grant`, check fixture availability and access. For `manifest`, `segment` or `decode`, inspect the transcoder and scratch space. |
+| `failed: config` | The requested playback check could not use its local configuration. | Check file ownership, permissions, media support and the fields below. |
+| `failed: stop` | The stop call failed. | Check active sessions and idle cleanup. |
+| `failed: probe` | The helper could not complete. | Check the staged scripts and gateway container runtime. |
+
+The watchdog alerts through Unraid after two consecutive failures by default,
+then reminds at the normal watchdog interval and reports recovery. The playback
+check never restarts services. Its normal deadline is 45 seconds, with a
+separate five seconds for cleanup after receiving a usable stop URL. The
+watchdog bounds the Docker invocation at 60 seconds. A grant that times out
+before returning its session details must expire through the server's idle reaper.
+
+### Optional first-frame check
+
+Use a short, rights-cleared test movie in the indexed library. The probe
+expects a private JSON file at `/app/data/playback-probe.json` inside the
+gateway, readable by the gateway user with mode `0600` or `0400`.
+The file has two fields, a positive integer `movie_id` and a string
+`device_token` from an already authorized account with access to that clip.
+Keep the file outside source control, logs, shell history and shared backups.
+Use a read-only secret mount where available.
+
+For one check run
+`docker exec -i exchange-backend python3 -I - --frame < scripts/playback-probe.py`.
+For the existing watchdog, an empty `playback-probe.enabled` file next to
+`nas-docker-watchdog.sh` on the host opts in. It contains no credential.
+While the marker is present, a missing or unreadable configuration fails
+the check. Removing the marker restores dependency-only checks.
+
+This mode uses a real HLS session and a transcode slot briefly, even when
+the clip supports direct play. It does not update watch progress, access an
+IPTV provider or test the public network path. The probe never creates a user
+or pairs a device. If no credential has been approved for this purpose, leave
+the marker absent. The integration workflow exercises the complete path with a
+disposable local identity and generated media.
 
 ## Troubleshooting
 

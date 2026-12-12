@@ -56,6 +56,12 @@ const FAKE_DOCKER = [
   '}',
   'case "$1" in',
   '  info) [[ -f "$dir/daemon-down" ]] && exit 1; exit 0 ;;',
+  '  exec)',
+  '    cat >/dev/null',
+  '    if [[ -f "$dir/probe-error" ]]; then cat "$dir/probe-error"; exit 1; fi',
+  '    if [[ -f "$dir/probe-frame" ]]; then echo "ok: frame"; exit 0; fi',
+  '    echo "ok: dependencies"',
+  '    exit 0 ;;',
   '  ps) cat "$dir/stopped" 2>/dev/null; exit 0 ;;',
   '  inspect)',
   '    if [[ "$3" == *State.Running* ]]; then [[ -f "$dir/info-$4" ]] || exit 1; cat "$dir/info-$4"; exit 0; fi',
@@ -103,6 +109,7 @@ function rig(extraEnv: Record<string, string> = {}): Rig {
     dir,
     env: {
       DOCKER_BIN: join(dir, 'docker'),
+      PLAYBACK_PROBE_MARKER: join(dir, 'probe-enabled'),
       NOTIFY_BIN: join(dir, 'notify'),
       STATE_DIR: dir,
       AUTOSTART_FILE: join(dir, 'autostart'),
@@ -174,6 +181,49 @@ describe('nas-docker-watchdog.sh', () => {
     expect(lines[1]).toMatch(/-i normal/)
     expect(stdout).toMatch(/OK: daemon up/)
     expect(r.read('calls.log')).not.toMatch(/^(start|restart|stop)/m)
+  })
+
+  it('alerts on a persistent playback outage with a healthy daemon, then reports recovery', () => {
+    const r = rig()
+    r.set('probe-error', 'failed: media-core')
+    run([], r.env)
+    expect(r.read('notify.log')).toBe('')
+    run([], r.env)
+    const alerted = r.read('notify.log')
+    expect(alerted).toContain('-i alert')
+    expect(alerted).toMatch(/playback.*media-core/i)
+    run([], r.env)
+    expect(r.read('notify.log')).toBe(alerted)
+    r.clear('probe-error')
+    run([], r.env)
+    const calls = r.read('calls.log')
+    expect(calls).toMatch(/exec -i exchange-backend python3 -I -/)
+    expect(calls).not.toMatch(/^(start|restart|stop)/m)
+    const recovered = r.read('notify.log').trim().split('\n')[1]
+    expect(recovered).toContain('-i normal')
+    expect(recovered).toMatch(/playback.*recovered/i)
+  })
+
+  it('never forwards raw probe output to notices and never launches playback on a dry run', () => {
+    const r = rig()
+    r.set('probe-error', 'sensitive-fixture')
+    run(['--dry-run'], r.env)
+    expect(r.read('calls.log')).not.toMatch(/^exec /m)
+    run([], r.env)
+    const second = run([], r.env)
+    expect(r.read('notify.log')).toMatch(/playback/i)
+    expect(second.stdout + r.read('notify.log')).not.toContain('sensitive-fixture')
+  })
+
+  it('requires frame proof when the operator enabled the test clip', () => {
+    const r = rig({ PLAYBACK_THRESHOLD: '1' })
+    r.set('probe-enabled', '')
+    run([], r.env)
+    expect(r.read('calls.log')).toMatch(/python3 -I - --frame/)
+    expect(r.read('notify.log')).toContain('-i alert')
+    r.set('probe-frame', '')
+    run([], r.env)
+    expect(r.read('notify.log')).toContain('-i normal')
   })
 
   it('reminds again once the reminder gap has passed', () => {

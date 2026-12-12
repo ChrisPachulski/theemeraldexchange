@@ -14,6 +14,8 @@
 .env.*
 !.env.example
 !.env.production.example
+**/playback-probe.json
+**/playback-probe.enabled
 
 # ---- Dependencies / build output --------------------------------------------
 node_modules
