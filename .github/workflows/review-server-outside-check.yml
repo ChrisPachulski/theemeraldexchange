@@ -1,0 +1,150 @@
+name: Review server outside check
+
+# scripts/security/review-server-monitor.sh watches the App Review server from
+# the NAS and from the dev Mac, but neither can alert when the NAS is down
+# while the Mac sleeps. This is the third vantage point, outside the house:
+# GitHub's runners run the same script twice an hour. Its only alert channel
+# is GitHub's own "workflow run failed" email to the owner, so a run FAILS
+# only when a new alert is due and succeeds otherwise:
+#   - "down" = the script's FAILS reaches 3 over three attempts a minute
+#     apart, so a one-off network blip on the runner never alerts;
+#   - one email per outage, again every 6 hours while it stays down. The only
+#     state is an Actions cache entry review-server-down-<epoch of the alert>;
+#     recovery deletes it.
+# The address is the REVIEW_SERVER_URL secret and never appears in the file
+# or the log (the repo is public). Dispatch with simulate_down to test the
+# alert path against a dead local port.
+on:
+  schedule:
+    - cron: '17,47 * * * *'   # twice an hour, off the top of the hour
+  workflow_dispatch:
+    inputs:
+      simulate_down:
+        description: 'Check a dead local address instead, to test the alert path'
+        type: boolean
+        default: false
+
+# Runs never overlap: two runs racing on the marker could mail twice.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+# Read the repo; actions: write only to delete the marker caches.
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  check:
+    if: github.repository == 'ChrisPachulski/theemeraldexchange'
+    runs-on: ubuntu-latest
+    # Three attempts a minute apart plus the cache steps take ~3 min.
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the review server (up to 3 attempts, 60 s apart)
+        id: check
+        shell: bash
+        env:
+          REVIEW_SERVER_URL: ${{ secrets.REVIEW_SERVER_URL }}
+          SIMULATE_DOWN: ${{ inputs.simulate_down || false }}
+        run: |
+          set -u
+          if [ "$SIMULATE_DOWN" = "true" ]; then
+            URL='https://127.0.0.1:9'
+            echo "::notice::simulate_down: checking a dead local port instead of the review server"
+          else
+            URL="$REVIEW_SERVER_URL"
+          fi
+          if [ -z "$URL" ]; then
+            echo "::notice::REVIEW_SERVER_URL is not set; nothing checked"
+            echo "state=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DIR="$(mktemp -d "$RUNNER_TEMP/review-monitor.XXXXXX")"
+          printf '%s\n' "$URL" > "$DIR/review-server.url"
+          FAILS=0
+          for attempt in 1 2 3; do
+            [ "$attempt" -gt 1 ] && sleep 60
+            EEX_MONITOR_DIR="$DIR" EEX_MONITOR_NAS='' EEX_MONITOR_NO_NOTIFY=1 \
+              bash scripts/security/review-server-monitor.sh || true
+            FAILS="$(grep -E '^FAILS=' "$DIR/.review-server-state" 2>/dev/null | head -1 | cut -d= -f2)"
+            FAILS="${FAILS:-0}"
+            echo "attempt $attempt: FAILS=$FAILS"
+            [ "$FAILS" = "0" ] && break
+          done
+          rm -rf "$DIR"
+          if [ "$FAILS" -ge 3 ]; then echo "state=down" >> "$GITHUB_OUTPUT"
+          else echo "state=up" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The primary key never exists, so only the restore-keys prefix can
+      # match: the newest review-server-down-<epoch> marker, if any.
+      - name: Look for an open outage marker
+        id: marker
+        if: steps.check.outputs.state == 'down' || steps.check.outputs.state == 'up'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .review-server-down
+          key: review-server-none-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: review-server-down-
+
+      - name: Decide (alert, still down, recovered)
+        id: decide
+        if: steps.check.outputs.state == 'down' || steps.check.outputs.state == 'up'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STATE: ${{ steps.check.outputs.state }}
+          MATCHED: ${{ steps.marker.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          NOW="$(date +%s)"
+          SINCE=""
+          case "$MATCHED" in
+            review-server-down-*) SINCE="${MATCHED#review-server-down-}" ;;
+          esac
+          delete_markers() {
+            gh cache list --key review-server-down- --limit 100 --json key --jq '.[].key' \
+              | while read -r key; do gh cache delete "$key"; done
+          }
+          if [ "$STATE" = "down" ]; then
+            if [ -z "$SINCE" ]; then
+              echo "alert=true" >> "$GITHUB_OUTPUT"
+            elif [ $((NOW - SINCE)) -lt 21600 ]; then
+              echo "::warning::The App Review server is still down; already reported $(( (NOW - SINCE) / 60 )) min ago"
+              echo "alert=false" >> "$GITHUB_OUTPUT"
+            else
+              delete_markers
+              echo "alert=true" >> "$GITHUB_OUTPUT"
+            fi
+            echo "epoch=$NOW" >> "$GITHUB_OUTPUT"
+          else
+            if [ -n "$SINCE" ]; then
+              delete_markers
+              echo "::notice::The App Review server answers from GitHub again; the outage is closed"
+            fi
+            echo "alert=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Saved before the failing step, so the marker exists even though the
+      # job ends failed.
+      - name: Record the alert
+        if: steps.decide.outputs.alert == 'true'
+        run: echo "${{ steps.decide.outputs.epoch }}" > .review-server-down
+
+      - name: Save the outage marker
+        if: steps.decide.outputs.alert == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .review-server-down
+          key: review-server-down-${{ steps.decide.outputs.epoch }}
+
+      - name: Alert (fails the run, so GitHub emails the owner)
+        if: steps.decide.outputs.alert == 'true'
+        run: |
+          echo "::error::The App Review server did not answer from GitHub three times in a row (see the check step for which checks failed)"
+          exit 1

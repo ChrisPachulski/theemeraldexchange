@@ -23,8 +23,17 @@
 #      address even when this Mac is on a VPN or away. No answer from the
 #      checker is "not checked", never an alert.
 #
-# Drift -> macOS notification + a line in exposure-drift.log. First run writes
-# the baseline and stays quiet.
+# Drift -> an email, a macOS notification and a line in exposure-drift.log.
+# First run writes the baseline and stays quiet.
+#
+# Email: the alert is handed over SSH to Unraid's notifier on the NAS, which
+# mails it with the SMTP settings saved there; when the NAS does not answer it
+# is sent from this Mac with the gws CLI's saved Google sign-in, to the address
+# in review-server.mailto (mode 600, one line, shared with
+# review-server-monitor.sh) beside the installed copy. The same set of alerts
+# is mailed once, then again after REMAIL_SECS while it lasts, and one
+# "cleared" email follows when a mailed drift is gone. The macOS notification
+# alone went unseen for six months of Plex alerts (2026).
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -32,6 +41,22 @@ BASELINE="$HERE/.exposure-baseline.json"
 LOG="$HERE/exposure-drift.log"
 NAS="root@theemeraldexchange.local"
 SSH="ssh -o ConnectTimeout=10 -o BatchMode=yes"
+MAILED="$HERE/.exposure-mailed"       # line 1: checksum of the mailed alerts; line 2: epoch
+MAILTO_FILE="$HERE/review-server.mailto"
+UNRAID_NOTIFY=/usr/local/emhttp/webGui/scripts/notify
+REMAIL_SECS=86400                     # seconds; one reminder a day while the same drift lasts
+
+email() {  # title, message, Unraid severity (alert, warning or normal); 0 when it left
+  local to
+  # shellcheck disable=SC2029  # the quoted title and message are meant to expand here
+  $SSH "$NAS" "$UNRAID_NOTIFY -e 'Exposure monitor' -s $(printf '%q' "$1") -d $(printf '%q' "$2") -i $3" </dev/null >/dev/null 2>&1 && return 0
+  [ -r "$MAILTO_FILE" ] || return 1
+  command -v gws >/dev/null 2>&1 || return 1
+  to="$(tr -d '[:space:]' < "$MAILTO_FILE")"
+  [ -n "$to" ] || return 1
+  gws gmail +send --to "$to" --subject "$1" \
+    --body "$2 (Sent from the Mac: the NAS did not answer SSH.)" </dev/null >/dev/null 2>&1
+}
 
 # Hostnames this project exposes. Keep in sync with the tunnel ingress.
 HOSTS="theemeraldexchange.com www.theemeraldexchange.com api.theemeraldexchange.com sonarr.theemeraldexchange.com radarr.theemeraldexchange.com sab.theemeraldexchange.com"
@@ -105,8 +130,22 @@ if [ -n "$ALERTS" ]; then
   printf "[%s] DRIFT:\n%b\n" "$TS" "$ALERTS" >> "$LOG"
   MSG="$(printf '%b' "$ALERTS" | head -4)"
   osascript -e "display notification \"$(echo "$MSG" | tr '\n' ' ' | sed 's/"/\\"/g')\" with title \"⚠️ EEX exposure drift\" sound name \"Basso\"" 2>/dev/null || true
+  SUM="$(printf '%b' "$ALERTS" | cksum | tr -d ' ')"
+  OLD_SUM="$(sed -n '1p' "$MAILED" 2>/dev/null)"
+  OLD_AT="$(sed -n '2p' "$MAILED" 2>/dev/null)"
+  case "$OLD_AT" in ''|*[!0-9]*) OLD_AT=0 ;; esac
+  if [ "$SUM" != "$OLD_SUM" ] || [ $(( $(date +%s) - OLD_AT )) -ge "$REMAIL_SECS" ]; then
+    if email "EEX exposure drift" "$(printf '%b' "$ALERTS" | tr '\n' ' ')" alert; then
+      printf '%s\n%s\n' "$SUM" "$(date +%s)" > "$MAILED"
+    else
+      printf "[%s] email not sent: no SSH answer from the NAS and no send from the Mac\n" "$TS" >> "$LOG"
+    fi
+  fi
   echo "DRIFT DETECTED — see $LOG"
 else
+  if [ -f "$MAILED" ]; then
+    email "EEX exposure drift cleared" "The latest run found nothing new: DNS, Plex Remote Access and port $WAN_PORT are fine, and no port binding was added since the run before." normal && rm -f "$MAILED"
+  fi
   echo "[$TS] OK — DNS/ports/Plex all within baseline; port $WAN_PORT from the internet: $WAN_STATE."
 fi
 
