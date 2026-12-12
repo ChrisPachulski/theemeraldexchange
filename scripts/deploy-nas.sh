@@ -636,7 +636,11 @@ if [ -z "$deployed_release" ]; then
   # don't fail a verified-healthy deploy on it.
   echo "[deploy] WARN: could not read /api/version for the drift check — verify manually:" >&2
   echo "         ssh ${NAS_USER}@${NAS_HOST} 'curl -s http://127.0.0.1:3001/api/version'" >&2
-elif [ "$deployed_release" != "$DEPLOY_SHA_SHORT" ]; then
+elif [ "${#deployed_release}" -lt 7 ] || [ "${DEPLOY_SHA#"$deployed_release"}" = "$DEPLOY_SHA" ]; then
+  # The release must be a prefix of the shipped commit, not equal to the local
+  # short sha: git picks the short length from the object count, so CI's
+  # shallow checkout bakes 7 characters where a full clone prints 8. Comparing
+  # the two strings failed a healthy 60241aa deploy on 2026-12-11.
   echo "✗ RELEASE DRIFT: /api/version reports release '${deployed_release}' but this run shipped ${DEPLOY_SHA_SHORT}." >&2
   echo "  The stack is healthy but serving the WRONG build — the guarded image did not" >&2
   echo "  actually take. Re-run nas-safe-build.sh for backend, then recreate with" >&2
