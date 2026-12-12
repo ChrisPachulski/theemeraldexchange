@@ -482,6 +482,22 @@ ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-docker-watchdog.s
   && printf '1-59/2 * * * * ${APPDATA}/scripts/nas-docker-watchdog.sh >> /var/log/exchange-docker-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-docker-watchdog.cron \
   && update_cron" || echo '[deploy] WARN: could not install Docker watchdog cron'
 
+# Install/refresh the NAS copy of the review-server monitor. Apple's reviewers
+# sign in to the review server (the exchange-review compose project, public
+# through Tailscale Funnel on 8443) on every submission. The dev Mac runs the
+# same script from launchd, but only while it is awake; this copy is always on
+# and mails through Unraid's notifier. The address is read once from the Funnel
+# status and kept in a mode-600 file, never in this repo. A NAS with no Funnel
+# gets an empty file, and the script then does nothing.
+echo "→ Installing review-server monitor (dynamix cron, every 10 min)"
+scp -q "$(dirname "$0")/security/review-server-monitor.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/review-server-monitor.sh"
+ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/review-server-monitor.sh \
+  && mkdir -p ${APPDATA}/review-monitor \
+  && { test -s ${APPDATA}/review-monitor/review-server.url || tailscale funnel status 2>/dev/null | grep -m1 -oE 'https://[^ ]+:8443' > ${APPDATA}/review-monitor/review-server.url; true; } \
+  && chmod 600 ${APPDATA}/review-monitor/review-server.url \
+  && printf '3-59/10 * * * * EEX_MONITOR_NAS=local EEX_MONITOR_DIR=${APPDATA}/review-monitor ${APPDATA}/scripts/review-server-monitor.sh >> /var/log/exchange-review-monitor.log 2>&1\n' > /boot/config/plugins/dynamix/eex-review-monitor.cron \
+  && update_cron" || echo '[deploy] WARN: could not install review-server monitor cron'
+
 # Post-deploy healthcheck. The 5s log tail this replaces was shorter than the
 # container's 20s health start_period, so a crash-looping or boot-failing
 # backend (bad migration, config-gate crash) shipped with an
