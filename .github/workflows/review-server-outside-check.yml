@@ -3,7 +3,10 @@ name: Review server outside check
 # scripts/security/review-server-monitor.sh watches the App Review server from
 # the NAS and from the dev Mac, but neither can alert when the NAS is down
 # while the Mac sleeps. This is the third vantage point, outside the house:
-# GitHub's runners run the same script twice an hour. Its only alert channel
+# GitHub's runners run the same script on a twice-hourly schedule. GitHub
+# starts scheduled runs hours late on this repo and drops some (none in the
+# first 10 hours), so the heartbeat in review-server-monitor.sh is the cover
+# that counts and this is a slow second opinion. Its only alert channel
 # is GitHub's own "workflow run failed" email to the owner, so a run FAILS
 # only when a new alert is due and succeeds otherwise:
 #   - "down" = the script's FAILS reaches 3 over three attempts a minute

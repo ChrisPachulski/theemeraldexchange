@@ -8,8 +8,9 @@
 #   - on the NAS, from Unraid's dynamix cron every 10 minutes (deploy-nas.sh
 #     installs it). Always on; it is the copy that normally mails.
 #   - on the dev Mac, from launchd every 10 minutes. It is the only copy that
-#     can speak when the NAS itself is down, and the only one that sees the
-#     server from outside the NAS.
+#     can speak when the NAS itself is down (the heartbeat below covers that
+#     while the Mac is asleep), and the only one that sees the server from
+#     outside the NAS.
 #
 # INSTALL ON THE MAC, same pattern as exposure-monitor.sh:
 #   mkdir -p ~/.local/share/eex-security
@@ -42,7 +43,17 @@
 # mailto file or no gws it says "email not sent". A copy mails "recovered" only
 # for an outage it mailed itself.
 #
-# EEX_MONITOR_NO_NOTIFY=1 prints the notification instead of sending it;
+# HEARTBEAT: a dead man's switch at healthchecks.io for when the NAS dies
+# while the Mac sleeps. When heartbeat.url (mode 600, one line) sits beside
+# the installed copy, every run ends with a GET of that address; the service
+# mails the owner when the pings stop. While this copy holds an outage whose
+# email did not leave (ALERTED=1, MAILED not 1) it GETs <url>/fail instead, so
+# the service mails in place of the failed notifier, on every run until the
+# email leaves or the server recovers. Only the NAS has the file; without it
+# nothing changes. The address stays out of this file and out of the logs.
+#
+# EEX_MONITOR_NO_NOTIFY=1 prints the notification (and the heartbeat) instead
+# of sending it;
 # EEX_MONITOR_NO_NOTIFY=desktop skips only the macOS notification.
 # EEX_MONITOR_NAS=<user@host> picks the SSH target; "local" means this copy runs
 # on the NAS; empty turns the email off.
@@ -58,6 +69,7 @@ NAS="${EEX_MONITOR_NAS-root@theemeraldexchange.local}"
 NAS_STATE="${EEX_MONITOR_NAS_STATE:-/mnt/user/appdata/exchange-backend/review-monitor/.review-server-state}"
 UNRAID_NOTIFY=/usr/local/emhttp/webGui/scripts/notify
 MAILTO_FILE="$HERE/review-server.mailto"
+HEARTBEAT_FILE="$HERE/heartbeat.url"
 FAILS_TO_ALERT=3     # runs; the Mac copy waits one run more, so the NAS copy speaks first
 [ "$NAS" = "local" ] && FAILS_TO_ALERT=2   # runs; one failed run is a blip
 REALERT_RUNS=36      # runs; 6 hours at the 10-minute interval
@@ -195,3 +207,18 @@ if [ -n "$CERT_DAYS" ] && [ "$CERT_DAYS" -lt "$CERT_WARN_DAYS" ]; then
 fi
 
 printf 'FAILS=%s\nALERTED=%s\nMAILED=%s\nCERT_DAY=%s\nLAST_OK=%s\nCERT_DAYS=%s\n' "$FAILS" "$ALERTED" "$MAILED" "$CERT_DAY" "$LAST_OK" "$CERT_DAYS" > "$STATE"
+
+# Heartbeat: "fail" while this copy holds an outage whose email did not leave.
+HEARTBEAT=""
+[ -r "$HEARTBEAT_FILE" ] && HEARTBEAT="$(tr -d '[:space:]' < "$HEARTBEAT_FILE")"
+if [ -n "$HEARTBEAT" ]; then
+  HB_KIND=ok
+  [ "$ALERTED" = "1" ] && [ "$MAILED" != "1" ] && HB_KIND=fail
+  if [ "${EEX_MONITOR_NO_NOTIFY:-0}" = "1" ]; then
+    echo "HEARTBEAT: $HB_KIND"
+  else
+    [ "$HB_KIND" = "fail" ] && HEARTBEAT="${HEARTBEAT%/}/fail"
+    curl -fsS -m 10 --retry 2 -o /dev/null "$HEARTBEAT" >/dev/null 2>&1 \
+      || echo "[$(stamp)] heartbeat not delivered" >> "$LOG"
+  fi
+fi
