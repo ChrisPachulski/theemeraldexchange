@@ -10,14 +10,18 @@
 # State (.exposure-baseline.json) + logs live next to the installed copy.
 # Run manually any time from the repo:  bash scripts/security/exposure-monitor.sh
 #
-# Runs locally (launchd/cron), no LLM cost. Three checks, each compared to a
-# baseline so it only shouts on CHANGE:
+# Runs locally (launchd/cron), no LLM cost. Four checks; the port-binding one
+# is compared to a baseline so it only shouts on CHANGE:
 #   1. Public DNS — every known hostname must resolve to Cloudflare or Netlify
 #      ranges. Anything else (a residential/ISP IP) = origin leak.
 #   2. NAS container port bindings — flags NEW services bound to 0.0.0.0
 #      (reachable on the LAN IP, bypassing Cloudflare).
 #   3. Plex Remote Access — PublishServerOnPlexOnlineKey must stay 0
 #      (1 = Plex is publishing the home WAN IP to plex.tv again).
+#   4. Internet reachability — TCP WAN_PORT (Plex, 32400) must not answer from
+#      outside. An outside checker is asked from the NAS, so it tests the home
+#      address even when this Mac is on a VPN or away. No answer from the
+#      checker is "not checked", never an alert.
 #
 # Drift -> macOS notification + a line in exposure-drift.log. First run writes
 # the baseline and stays quiet.
@@ -74,6 +78,18 @@ if [ -n "$PLEX_PUBLISH" ] && [ "$PLEX_PUBLISH" != "0" ]; then
   add_alert "PLEX REMOTE ACCESS RE-ENABLED: PublishServerOnPlexOnlineKey=$PLEX_PUBLISH (publishing home WAN IP to plex.tv). Re-disable in Plex → Settings → Remote Access."
 fi
 
+# --- 4. Internet reachability ------------------------------------------------
+# One request per run: the checker asks for at most one a minute.
+WAN_PORT=32400
+WAN_OUT="$($SSH "$NAS" "curl -s -m 20 https://ifconfig.co/port/$WAN_PORT" 2>/dev/null | tr -d ' \n')"
+case "$WAN_OUT" in
+  *'"reachable":true'*)
+    WAN_STATE="open"
+    add_alert "PORT $WAN_PORT ANSWERS FROM THE INTERNET: a router forward or UPnP mapping exposes Plex on the home address. Remove the forward in the router, and check Plex → Settings → Remote Access is off." ;;
+  *'"reachable":false'*) WAN_STATE="closed" ;;
+  *) WAN_STATE="not checked (the outside checker gave no answer)" ;;
+esac
+
 CUR="{\"dns\":\"$DNS_STATE\",\"nas_ports\":\"$NAS_PORTS\",\"plex_publish\":\"$PLEX_PUBLISH\"}"
 
 # --- baseline diff for NEW 0.0.0.0 binds -----------------------------------
@@ -91,7 +107,7 @@ if [ -n "$ALERTS" ]; then
   osascript -e "display notification \"$(echo "$MSG" | tr '\n' ' ' | sed 's/"/\\"/g')\" with title \"⚠️ EEX exposure drift\" sound name \"Basso\"" 2>/dev/null || true
   echo "DRIFT DETECTED — see $LOG"
 else
-  echo "[$TS] OK — DNS/ports/Plex all within baseline."
+  echo "[$TS] OK — DNS/ports/Plex all within baseline; port $WAN_PORT from the internet: $WAN_STATE."
 fi
 
 # refresh baseline (always, so a single drift doesn't re-alert forever)
