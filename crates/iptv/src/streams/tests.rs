@@ -1904,6 +1904,55 @@ async fn the_manifest_starts_a_remux_and_serves_stable_signed_segment_urls() {
 }
 
 #[tokio::test]
+async fn recovery_an_early_stall_keeps_the_published_window_for_one_same_feed_retry() {
+    let stalled = format!(
+        "echo 'Output #0, hls' >&2\n{SEGS}\
+         echo \"Opening 'seg_00004.ts' for writing\" >&2\n{LIVE}"
+    );
+    let (t, fake) = remux_setup(&stalled).await;
+    fake.again(&stalled);
+    let pl = t.watch("10").await;
+    assert_eq!(pl.status, StatusCode::OK);
+    let body = pl.text();
+    let segment = body
+        .lines()
+        .find(|line| line.contains("/remux/seg?"))
+        .unwrap();
+    let session = t.remux_session("10").unwrap();
+    assert_eq!(t.get(segment).await.status, StatusCode::OK);
+
+    // A burst filled the player, then the input dried up before 20 s.
+    // Keep serving the already advertised segments during the redial.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(13)).await;
+    tokio::time::resume();
+    until("early stall detected", || {
+        fake.pids().len() == 2 || t.remux_session("10").is_none()
+    })
+    .await;
+    let retained = t.get(segment).await;
+    assert_eq!(
+        retained.status,
+        StatusCode::OK,
+        "lost a buffered segment on first stall"
+    );
+    assert_eq!(retained.text(), "seg0");
+    assert_eq!(t.remux_session("10").as_deref(), Some(session.as_str()));
+    let argv = fake.argvs();
+    assert_eq!(argv.len(), 2);
+    for args in argv {
+        let input = args.iter().position(|s| s == "-i").unwrap();
+        assert_eq!(args[input + 1], format!("{}/live/u/p/10.ts", t.panel));
+    }
+    // A second short-lived failure must fall back to the normal cooldown.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(19)).await;
+    tokio::time::resume();
+    until("no third dial", || t.remux_session("10").is_none()).await;
+    assert_eq!(fake.pids().len(), 2);
+}
+
+#[tokio::test]
 async fn a_poll_of_a_running_session_skips_the_sibling_scan() {
     let (t, fake) = remux_setup(&format!("{SEGS}{LIVE}")).await;
     let first = t.watch("10").await;

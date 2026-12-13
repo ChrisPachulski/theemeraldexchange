@@ -386,6 +386,31 @@ that trigger automatically. The updated IPTV service runs
 transaction, using an NHL logo only if the current feed supplies one in the
 same directory. Existing channel numbers and playback routes stay intact.
 
+### Diagnosing a live TV interruption
+
+Run `scripts/live-timeline.sh 2h` from the checkout. The output combines UTC
+gateway requests, current IPTV worker events and saved launch summaries.
+Filtering happens on the NAS. Only timings, event labels, flags, counts and
+HTTP statuses cross SSH. Successful segment downloads are omitted. A 200
+playlist response alone cannot establish that a picture was moving.
+
+- `startup_timeout` means no segment opened before the deadline. Allow up to
+  18 seconds for a cold start. A serious timestamp warning can shorten that wait.
+- `stall` means segment production stopped. A new session with four published
+  segments can retry once in place. `retry=1` means a replacement process
+  started. Check the next `resumed=1` summary for progress.
+- `static=1` can be an on-screen graphic. `freeze` requires healthy motion and
+  audio first, then two separate still samples with the same stalled media
+  clock. This recovery reopens the same source at most once per session.
+  `IPTV_FEED_CHECK=0` disables picture checks. Segment watchdogs remain active.
+
+Migration 0012 separates the last positive picture check (`verified_at`)
+from the last check attempt (`checked_at`). A retained correction of unknown
+age has no verification date. Migration 0013 keeps the latest 512 completed
+worker summaries in `iptv.db` and prunes entries older than seven days on
+insert. The summaries contain no channel, viewer, session or media data.
+Writes are best effort. A crash can leave a gap in the timeline.
+
 ---
 
 ## Troubleshooting

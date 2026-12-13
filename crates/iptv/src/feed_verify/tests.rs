@@ -587,6 +587,94 @@ async fn records_nothing_when_no_upstream_slot_is_free() {
 }
 
 #[tokio::test]
+async fn a_slate_or_failed_capture_preserves_a_correction_until_real_evidence_returns() {
+    let h = harness(plain(1), feeds()).await;
+    let now = h.io.now_ms();
+    let correction = FeedCheck::new(
+        SUBJECT,
+        "mislabeled",
+        Some("showtime.us"),
+        Some("showtime2.us"),
+        Some(22599),
+        Some(0.98),
+    );
+    record_feed_check(&h.pool, &correction, now - 86_400_000)
+        .await
+        .unwrap();
+    for reason in [
+        STILL_PICTURE,
+        "subject capture failed",
+        "picture inconclusive",
+        "no candidate matched",
+    ] {
+        record_outcome(
+            &h.pool,
+            SUBJECT,
+            Some("showtime.us"),
+            &unknown(reason, None),
+            now,
+        )
+        .await
+        .unwrap();
+        let rec = check(&h.pool, SUBJECT).await.unwrap();
+        assert_eq!(rec.verdict, "mislabeled");
+        assert_eq!(rec.reason.as_deref(), Some(reason));
+        assert_eq!(rec.checked_at, crate::feed_checks::iso_ms(now));
+        assert_eq!(
+            rec.verified_at,
+            Some(crate::feed_checks::iso_ms(now - 86_400_000))
+        );
+        assert_eq!(
+            effective_epg_id(&h.pool, SUBJECT).await.unwrap().as_deref(),
+            Some("showtime2.us")
+        );
+    }
+    let fresh = Outcome::Carries {
+        epg_id: "showtime.us".into(),
+        matched_stream_id: Some(123),
+        score: Some(0.98),
+        cached: false,
+    };
+    record_outcome(&h.pool, SUBJECT, Some("showtime.us"), &fresh, now + 1)
+        .await
+        .unwrap();
+    let rec = check(&h.pool, SUBJECT).await.unwrap();
+    assert_eq!(rec.verdict, "match");
+    assert_eq!(rec.verified_at, Some(crate::feed_checks::iso_ms(now + 1)));
+    assert_eq!(rec.reason, None);
+    record_outcome(
+        &h.pool,
+        SUBJECT,
+        Some("new.us"),
+        &unknown(STILL_PICTURE, None),
+        now + 2,
+    )
+    .await
+    .unwrap();
+    let relisted = check(&h.pool, SUBJECT).await.unwrap();
+    assert_eq!(relisted.verdict, "inconclusive");
+    assert_eq!(relisted.verified_at, None);
+}
+
+#[tokio::test]
+async fn a_returning_comparison_feed_is_checked_even_after_an_inconclusive_attempt() {
+    let h = harness(plain(1), feeds()).await;
+    let mut c = FeedCheck::new(
+        SUBJECT,
+        "inconclusive",
+        Some("showtime.us"),
+        None,
+        None,
+        None,
+    );
+    c.reason = Some(NO_SIBLING_REASON.into());
+    record_feed_check(&h.pool, &c, h.io.now_ms()).await.unwrap();
+    let outcome = h.live().await;
+    assert_eq!(carries(&outcome.outcome).0, "showtime.us");
+    assert!(!h.io.captured().is_empty());
+}
+
+#[tokio::test]
 async fn uses_a_fresh_verdict_without_capturing_anything() {
     let h = harness(plain(2), feeds()).await;
     let c = FeedCheck::new(
@@ -814,6 +902,18 @@ async fn standalone_keeps_a_mislabel_when_the_carried_channels_stream_is_name_re
         assert_eq!(reason(&o), NO_SIBLING_REASON, "{q}");
         assert_eq!(h.io.captured(), Vec::<i64>::new());
         let rec = check(&h.pool, SUBJECT).await.unwrap();
+        let verified: Option<String> =
+            sqlx::query_scalar("SELECT verified_at FROM channel_feed_checks WHERE stream_id = ?")
+                .bind(SUBJECT)
+                .fetch_one(&h.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            verified,
+            Some(crate::feed_checks::iso_ms(
+                h.io.now_ms() - 2 * 24 * 3_600_000
+            ))
+        );
         assert_eq!(
             (
                 rec.verdict.as_str(),

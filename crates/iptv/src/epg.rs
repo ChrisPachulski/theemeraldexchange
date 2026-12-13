@@ -202,8 +202,13 @@ impl Stage {
         })
     }
 
-    /// Stage one row; false for filler, which only moves the first start.
+    /// A real programme is stored. Filler moves the replacement boundary.
+    /// Invalid intervals must do neither, even for a placeholder title.
     pub async fn add(&mut self, row: Programme) -> Result<bool, String> {
+        // The parser has normalized both endpoints to UTC.
+        if row.stop_utc <= row.start_utc {
+            return Ok(false);
+        }
         match self.first_start.get(&row.channel_id) {
             Some(first) if *first <= row.start_utc => {}
             _ => {
@@ -709,7 +714,9 @@ async fn ingest_external(
 /// provider programmes stored.
 pub async fn refresh(pool: &SqlitePool, cfg: &Config, now: DateTime<Utc>) -> Result<usize, String> {
     let (cutoff, _) = window(now);
-    sqlx::query("DELETE FROM epg_programs WHERE stop_utc < ?")
+    // Old malformed rows can survive the overlap check (stop <= first
+    // start) and collide with a corrected (channel, start) on the next import.
+    sqlx::query("DELETE FROM epg_programs WHERE stop_utc < ? OR stop_utc <= start_utc")
         .bind(&cutoff)
         .execute(pool)
         .await
@@ -898,6 +905,50 @@ mod tests {
         assert!(is_placeholder_title(Some("  SIGN-OFF! ")));
         assert!(!is_placeholder_title(Some("Unknown")));
         assert!(!is_placeholder_title(None));
+    }
+
+    #[tokio::test]
+    async fn recovery_invalid_programme_times_cannot_replace_a_good_schedule() {
+        let (p, _dir) = db().await;
+        let panel = Panel::start().await;
+        programme(&p, "news.us", "10:30", "11:00", "Keep this").await;
+        let incoming = xml(
+            &[],
+            &[
+                ("news.us", "10:35", "10:10", "Backwards"),
+                ("news.us", "10:50", "10:50", "Off air"),
+                ("other.us", "10:00", "11:00", "Valid"),
+            ],
+        );
+        assert_eq!(provider(&p, &panel, incoming).await.unwrap(), 1);
+        assert_eq!(
+            schedule(&p, "news.us").await,
+            rows(&[("10:30", "Keep this")])
+        );
+        assert_eq!(schedule(&p, "other.us").await, rows(&[("10:00", "Valid")]));
+    }
+
+    #[tokio::test]
+    async fn recovery_a_corrected_guide_row_survives_an_old_backwards_entry_with_the_same_key() {
+        let (p, _dir) = db().await;
+        let panel = Panel::start().await;
+        programme(&p, "news.us", "10:35", "10:10", "Old").await;
+        let incoming = xml(
+            &[],
+            &[
+                ("news.us", "10:35", "11:10", "Corrected"),
+                ("sports.us", "11:00", "12:00", "Other station"),
+            ],
+        );
+        assert_eq!(provider(&p, &panel, incoming).await.unwrap(), 2);
+        assert_eq!(
+            schedule(&p, "news.us").await,
+            rows(&[("10:35", "Corrected")])
+        );
+        assert_eq!(
+            schedule(&p, "sports.us").await,
+            rows(&[("11:00", "Other station")])
+        );
     }
 
     #[tokio::test]

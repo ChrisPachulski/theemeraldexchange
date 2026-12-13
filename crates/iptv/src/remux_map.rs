@@ -68,7 +68,6 @@ struct State {
     index: HashMap<String, Indexed>,
     redirects: HashMap<String, Redirect>,
     last_connect: HashMap<String, Instant>,
-    spawn_at: HashMap<String, Instant>,
     streak: HashMap<String, u32>,
     cont: HashMap<String, Continuity>,
 }
@@ -123,6 +122,27 @@ impl LiveMap {
         }
     }
 
+    /// A segment lookup or the playlist's preflight can be the first to see
+    /// an exited child. Account for that exit exactly once under the same lock
+    /// that removes the entry, regardless of which request got here first.
+    fn active_or_reap(&self, st: &mut State, k: &str, now: Instant) -> Option<Entry> {
+        let entry = &st.index.get(k)?.entry;
+        if self.remux.is_active(&entry.session_id) {
+            return Some(entry.clone());
+        }
+        if self.remux.is_dead(&entry.dialed_stream_id) {
+            // A confirmed placeholder already has its own retry policy.
+            st.streak.remove(k);
+            st.last_connect.remove(k);
+        } else if now.saturating_duration_since(entry.started_at) < FAST_FAIL {
+            *st.streak.entry(k.to_string()).or_default() += 1;
+        } else {
+            st.streak.remove(k);
+        }
+        st.index.remove(k);
+        None
+    }
+
     /// The live entry for (tuned channel, viewer), starting a remux when none
     /// exists or its ffmpeg exited. `Ok(None)` when the channel is in its
     /// reconnect cooldown, the cap deferred the dial, or every candidate feed
@@ -131,30 +151,8 @@ impl LiveMap {
     pub fn ensure(&self, o: &EnsureOpts, now: Instant) -> Result<Option<Entry>, String> {
         let k = key(o.stream_id, o.sub);
         let mut st = self.st.lock().unwrap();
-        if let Some(ix) = st.index.get(&k)
-            && !self.remux.is_active(&ix.entry.session_id)
-        {
-            if self.remux.is_dead(&ix.entry.dialed_stream_id) {
-                // A dead placeholder, not a corrupt feed: the sibling is a
-                // different connection, so no backoff and no dial gate.
-                st.streak.remove(&k);
-                st.last_connect.remove(&k);
-            } else {
-                let lived = st
-                    .spawn_at
-                    .get(&k)
-                    .map_or(Duration::ZERO, |t| now.saturating_duration_since(*t));
-                if lived < FAST_FAIL {
-                    *st.streak.entry(k.clone()).or_default() += 1;
-                } else {
-                    st.streak.remove(&k);
-                }
-            }
-            st.index.remove(&k);
-            st.spawn_at.remove(&k);
-        }
-        if let Some(ix) = st.index.get(&k) {
-            return Ok(Some(ix.entry.clone()));
+        if let Some(entry) = self.active_or_reap(&mut st, &k, now) {
+            return Ok(Some(entry));
         }
         let delay = reconnect_delay(st.streak.get(&k).copied().unwrap_or(0));
         if !delay.is_zero()
@@ -179,7 +177,6 @@ impl LiveMap {
             return Ok(None);
         };
         st.last_connect.insert(k.clone(), now);
-        st.spawn_at.insert(k.clone(), now);
         let entry = Entry {
             session_id: started.session_id,
             dir: started.dir,
@@ -234,12 +231,7 @@ impl LiveMap {
     pub fn get_active(&self, stream_id: &str, sub: &str) -> Option<Entry> {
         let k = key(stream_id, sub);
         let mut st = self.st.lock().unwrap();
-        let e = st.index.get(&k)?.entry.clone();
-        if !self.remux.is_active(&e.session_id) {
-            st.index.remove(&k);
-            return None;
-        }
-        Some(e)
+        self.active_or_reap(&mut st, &k, Instant::now())
     }
 
     /// Drop the entry and stop its session.

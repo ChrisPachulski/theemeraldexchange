@@ -183,6 +183,21 @@ fn quiet_remux() -> crate::remux::tests::R {
 }
 
 #[tokio::test]
+async fn a_burst_of_stills_across_listings_pauses_only_the_idle_sweep() {
+    let (p, _dir) = seeded().await;
+    let r = quiet_remux();
+    let now = ms(NOW);
+    for (i, listing) in ["one", "two", "one", "three", "four"].iter().enumerate() {
+        assert!(sweep_idle(&p, &r.remux, "9-15", now).await);
+        let mut check = FeedCheck::new(i as i64, "inconclusive", Some(listing), None, None, None);
+        check.reason = Some("subject shows a still picture".into());
+        record_feed_check(&p, &check, now - 1000).await.unwrap();
+    }
+    assert!(!sweep_idle(&p, &r.remux, "9-15", now).await);
+    assert!(sweep_idle(&p, &r.remux, "9-15", now + 16 * 60_000).await);
+}
+
+#[tokio::test]
 async fn keeps_clear_of_a_recording_about_to_start() {
     let (p, _d) = seeded().await;
     let r = quiet_remux();

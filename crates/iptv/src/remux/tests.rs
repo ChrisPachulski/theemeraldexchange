@@ -478,6 +478,32 @@ async fn one_jump_over_an_hour_without_progress_relaunches_in_place() {
 }
 
 #[tokio::test]
+async fn recovery_a_busy_input_without_a_first_segment_cannot_hold_the_slot_forever() {
+    // A live socket can keep passing the per-read timeout without ever
+    // yielding usable video. Even the output header is not a segment.
+    let r = r(&format!("{OUTPUT}{LIVE}"));
+    let s = r.start("74", "plex:test").unwrap();
+    r.launched(1).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(15)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        r.remux.is_active(&s.session_id),
+        "cut off a slow first playlist"
+    );
+    r.remux.heartbeat(&s.session_id);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    tokio::time::resume();
+    r.gone(&s.session_id).await;
+    assert_eq!(r.remux.live_upstream_count(), 0);
+    assert_eq!(r.fake.argvs().len(), 1, "redialed without a waiting viewer");
+    assert!(
+        !r.dead.is_dead("74"),
+        "a timeout is not an off-air placeholder"
+    );
+}
+
+#[tokio::test]
 async fn a_muxer_that_stops_cutting_segments_is_relaunched_in_place() {
     let segs: String = (1..=3)
         .map(|i| {
@@ -877,6 +903,164 @@ fn capture_args(url: &str) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn completed_workers_leave_an_anonymous_summary_across_restarts() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("iptv.db");
+    let pool = crate::db::open(path.to_str().unwrap()).await.unwrap();
+    let fake = Fake::new(&format!(
+        "{OUTPUT}echo \"Opening 'seg_00000.ts' for writing\" >&2\n{}{LIVE}",
+        storm_lines(TS_STORM_LINES)
+    ));
+    fake.again(LIVE);
+    let r = remux_with(fake, &[], proven());
+    r.remux.keep_history(&pool);
+    let s = r.start("13579", "plex:private-profile").unwrap();
+    r.launched(2).await;
+    r.remux.stop(&s.session_id, "test");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM remux_runs")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            < 2
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    pool.close().await;
+    let pool = crate::db::open(path.to_str().unwrap()).await.unwrap();
+    let saved: Vec<(String, i64, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT outcome,segments,first_segment_ms IS NOT NULL,clock_warning,resumed,retry_spawned \
+         FROM remux_runs ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        saved,
+        [
+            ("stall".into(), 1, true, true, false, true),
+            ("stop".into(), 0, false, false, true, false)
+        ]
+    );
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('remux_runs') ORDER BY cid")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        columns,
+        [
+            "id",
+            "ended_ms",
+            "lived_ms",
+            "first_segment_ms",
+            "segments",
+            "clock_warning",
+            "static_picture",
+            "resumed",
+            "retry_spawned",
+            "outcome"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_running_optional_decoder_yields_to_memory_pressure() {
+    let child = Command::new("sleep")
+        .arg("10")
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let viewer = CancellationToken::new();
+    let released = read_frames(child, viewer.clone(), std::future::ready(()));
+    let capture = tokio::time::timeout(Duration::from_secs(3), released)
+        .await
+        .expect("decoder reaped");
+    assert!(capture.killed && !capture.ok && capture.frames.is_empty());
+    assert!(!viewer.is_cancelled());
+}
+
+#[tokio::test]
+async fn a_proven_freeze_reopens_only_the_same_source_once_in_the_same_session() {
+    // Each local probe reads a different closed window. The first shows
+    // healthy A/V, the next two a repeated picture with no audio packets.
+    let script = r#"
+case "$*" in
+  *framecrc*)
+    case "$*" in
+      *seg_00000.ts*) cp "$c/window5" index.m3u8; cat "$c/live"; cat "$c/av" >&2;;
+      *seg_00005.ts*) cp "$c/window10" index.m3u8; cat "$c/still"; cat "$c/video" >&2;;
+      *seg_00010.ts*) cp "$c/window15" index.m3u8; cat "$c/still"; cat "$c/video" >&2;;
+      *) exit 1;;
+    esac
+    exit 0;;
+esac
+if [ ! -f index.m3u8 ]; then cp "$c/window0" index.m3u8; fi
+"#;
+    let fake = Fake::new(&format!("{script}{OUTPUT}exec sleep 12\n"));
+    let ctl = fake.ctl();
+    for start in [0, 5, 10, 15] {
+        let window = (start..start + 5)
+            .map(|i| format!("#EXTINF:2.000,\nseg_{i:05}.ts\n"))
+            .collect::<String>();
+        std::fs::write(ctl.join(format!("window{start}")), window).unwrap();
+    }
+    for (file, live) in [("live", true), ("still", false)] {
+        let bytes = (0..5)
+            .flat_map(|i| {
+                (0..64 * 36).map(move |j| {
+                    if j % 2 == 0 {
+                        220u8
+                    } else if live {
+                        20 + i * 20
+                    } else {
+                        20
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        std::fs::write(ctl.join(file), bytes).unwrap();
+    }
+    let video = "#tb 0: 1/1\n0,0,0,1,2304,0x0\n0,2,2,1,2304,0x0\n0,4,4,1,2304,0x0\n0,6,6,1,2304,0x0\n0,8,8,1,2304,0x0\n";
+    std::fs::write(ctl.join("video"), video).unwrap();
+    std::fs::write(
+        ctl.join("av"),
+        format!("{video}#tb 1: 1/1\n1,0,0,1,64,0x0\n1,8,8,1,64,0x0\n"),
+    )
+    .unwrap();
+    let r = remux_with(
+        fake,
+        &[("IPTV_MAX_UPSTREAM_CONNECTIONS", "1")],
+        Timings {
+            picture_interval: Duration::from_millis(60),
+            ..Timings::default()
+        },
+    );
+    let s = r.start("78", "plex:a").unwrap();
+    r.launched(5).await;
+    let calls = r.fake.argvs();
+    assert_eq!(calls.len(), 5, "only one repair permitted per session");
+    assert!(
+        calls[1..4]
+            .iter()
+            .all(|args| flag(args, "-protocol_whitelist") == "file,concat"
+                && flag(args, "-i").starts_with("concat:")
+                && !flag(args, "-i").contains("://"))
+    );
+    assert_eq!(flag(&calls[0], "-i"), flag(&calls[4], "-i"));
+    assert!(flag(&calls[4], "-hls_flags").contains("discont_start"));
+    assert_eq!(r.ids(), std::slice::from_ref(&s.session_id));
+    assert_eq!(r.remux.live_upstream_count(), 1);
+    assert!(!r.remux.is_dead("78"));
+    r.remux.stop(&s.session_id, "test");
+    r.gone(&s.session_id).await;
+}
+
+#[tokio::test]
 async fn a_capture_takes_only_a_free_slot_and_counts_against_the_cap_until_it_exits() {
     let r = capped();
     r.start("40", "plex:a").unwrap();
@@ -936,7 +1120,35 @@ async fn yield_leaves_a_capture_alone_when_the_cap_has_room() {
 mod real_ffmpeg {
     //! Run the real ffmpeg on PATH through the egress proxy to a local provider.
     use super::*;
+    use crate::streams::{MANIFEST_WAIT, START_SEGMENTS};
     use futures_util::StreamExt;
+
+    // The five-second shell-stub deadline assumes instant encoding. Check
+    // the real player's startup budget, then allow real-time processing of
+    // the additional two-second segments used to examine splices.
+    async fn published(remux: &Remux, s: &Started, target: usize) -> String {
+        let start = Instant::now();
+        let extra = target.saturating_sub(START_SEGMENTS) as u64;
+        let limit = MANIFEST_WAIT + Duration::from_secs(2 * extra);
+        loop {
+            let text = std::fs::read_to_string(&s.manifest_path).unwrap_or_default();
+            let count = text.lines().filter(|l| l.ends_with(".ts")).count();
+            let age = start.elapsed();
+            assert!(
+                remux.is_active(&s.session_id),
+                "worker exited with {count} segments"
+            );
+            assert!(
+                count >= START_SEGMENTS || age < MANIFEST_WAIT,
+                "only {count} segments at startup"
+            );
+            assert!(age < limit, "only {count}/{target} segments after {age:?}");
+            if count >= target {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
 
     #[tokio::test]
     async fn a_real_ffmpeg_remux_writes_a_playable_starting_window() {
@@ -961,6 +1173,8 @@ mod real_ffmpeg {
                 "libx264",
                 "-preset",
                 "ultrafast",
+                "-threads",
+                "1",
                 "-g",
                 "25",
                 "-c:a",
@@ -975,11 +1189,11 @@ mod real_ffmpeg {
         assert!(made.success());
         let bytes = std::fs::read(&src).unwrap();
         let (remux, s) = play(dir.path(), bytes).await;
-        until("a four-segment window", || {
-            crate::remux_map::manifest_ready(&s.manifest_path, 4)
-        })
-        .await;
-        let text = std::fs::read_to_string(&s.manifest_path).unwrap();
+        let text = published(&remux, &s, START_SEGMENTS).await;
+        assert!(crate::remux_map::manifest_ready(
+            &s.manifest_path,
+            START_SEGMENTS
+        ));
         assert!(text.contains("#EXT-X-MEDIA-SEQUENCE:0"), "{text}");
         assert!(s.dir.join("seg_00000.ts").metadata().unwrap().len() > 0);
         assert!(
@@ -997,12 +1211,18 @@ mod real_ffmpeg {
             async move {
                 let chunks: Vec<Vec<u8>> = bytes.chunks(64 * 1024).map(<[u8]>::to_vec).collect();
                 let pace = Duration::from_millis(3000 / chunks.len().max(1) as u64);
-                let feed =
-                    futures_util::stream::unfold(chunks.into_iter(), move |mut it| async move {
-                        let c = it.next()?;
-                        tokio::time::sleep(pace).await;
+                // A busy runner can wake a timer late. Anchor every chunk
+                // to the start so scheduling delays do not accumulate and
+                // turn a 3 s fixture into a 5 s playback test timeout.
+                let start = Instant::now();
+                let feed = futures_util::stream::unfold(
+                    chunks.into_iter().enumerate(),
+                    move |mut it| async move {
+                        let (i, c) = it.next()?;
+                        sleep_until(start + pace * (i as u32 + 1)).await;
                         Some((Ok::<_, std::io::Error>(c), it))
-                    });
+                    },
+                );
                 axum::body::Body::from_stream(feed.chain(futures_util::stream::pending()))
             }
         });
@@ -1106,18 +1326,14 @@ mod real_ffmpeg {
         let dir = tempfile::tempdir().unwrap();
         let (remux, s) = play(dir.path(), bytes).await;
         // Read only finished segments. Leave the last GOP to the live writer.
-        until("continuous video after the damaged timestamps", || {
-            let text = std::fs::read_to_string(&s.manifest_path).unwrap_or_default();
-            for duration in text.lines().filter_map(|l| l.strip_prefix("#EXTINF:")) {
-                let seconds: f64 = duration.trim_end_matches(',').parse().unwrap();
-                assert!(
-                    (seconds - 2.0).abs() < 0.05,
-                    "broken segment duration: {seconds}"
-                );
-            }
-            text.lines().filter(|l| l.ends_with(".ts")).count() >= segments
-        })
-        .await;
+        let text = published(&remux, &s, segments).await;
+        for duration in text.lines().filter_map(|l| l.strip_prefix("#EXTINF:")) {
+            let seconds: f64 = duration.trim_end_matches(',').parse().unwrap();
+            assert!(
+                (seconds - 2.0).abs() < 0.05,
+                "broken segment duration: {seconds}"
+            );
+        }
         let mut data = Vec::new();
         for n in 0..segments {
             data.extend(std::fs::read(s.dir.join(format!("seg_{n:05}.ts"))).unwrap());
