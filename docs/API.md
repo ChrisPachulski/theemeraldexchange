@@ -85,7 +85,7 @@ otherwise be able to poison another user's recommendation rotation.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/health` | public | Liveness/readiness probe used by the Docker healthcheck and cloudflared. Probes `server.db` with `SELECT 1`; 503 on failure. (`app.ts:162`) |
-| GET | `/api/limits` | public (session optional) | Configured limits/feature flags the SPA needs pre-login (min free space, size caps, which integrations are configured). Two fields (`defaultSonarrRootFolderPath`, `defaultRadarrRootFolderPath`) are withheld unless a session is present. `accountDeletionEnabled: true` advertises `DELETE /api/account/self` to the Apple app. (`app.ts:178`) |
+| GET | `/api/limits` | public (session optional) | Configured limits/feature flags the SPA needs pre-login (min free space, size caps, which integrations are configured). Two fields (`defaultSonarrRootFolderPath`, `defaultRadarrRootFolderPath`) are withheld unless a session is present. `accountDeletionEnabled: true` advertises `DELETE /api/account/self` to the Apple app. `signinLinkEnabled` is `true` unless `SIGNIN_LINK_DISABLED` is set; clients show the sign-in link actions only when it is exactly `true`. (`app.ts:178`) |
 
 ## /api/auth (server/auth.ts)
 
@@ -118,6 +118,24 @@ native PIN flow of their own.
 | POST | `/api/auth/device/link/start` | public | Device generates an 8-char link code and registers it. (`deviceLink.ts:67`) |
 | POST | `/api/auth/device/link/claim` | session (cookie/bearer) | The signed-in member (any provider) binds their identity to the code from a browser. (`deviceLink.ts:102`) |
 | POST | `/api/auth/device/link/poll` | public | Device polls the code; once claimed, mints a device-token Bearer identical in shape to the Plex device-pair path. (`deviceLink.ts:123`) |
+
+## /api/auth/device/signin-link (crates/auth/src/signin_link.rs)
+
+Personal sign-in links: a one-time address, `<spa-origin>/tv/ABCDE-FGHJK`, that
+typed into the Apple app's server address box selects the server and signs the
+device in as the member. A bearer credential: one use, 7 days, one live link
+per member (a new mint revokes the member's earlier unredeemed link). Only
+sha256(code) is stored; the plaintext is returned once at mint and never
+logged. The code is 10 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`;
+input is trimmed, upper-cased, and spaces and dashes dropped. Revoking a member
+or deleting an account revokes their links, and redeem re-checks membership.
+All three routes 404 under `SIGNIN_LINK_DISABLED=1`.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| POST | `/api/auth/device/signin-link` | session (cookie/bearer; same CSRF gate as `/link/claim`) | Mint a link for the caller. No body. `201 {"code":"ABCDEFGHJK","url":"https://<spa-origin>/tv/ABCDE-FGHJK","expires_at":<epoch s>,"sub":"<sub>"}`. |
+| POST | `/api/admin/members/:sub/signin-link` | admin (same CSRF gate) | Mint a link for an active member; same `201` body. `404 {"error":"not_found"}` when the sub is not an active member; `403 {"error":"cannot_mint_for_admin"}` when the target is another admin (role admin or in `ADMIN_SUBS`). |
+| POST | `/api/auth/device/signin-link/redeem` | public (native-bootstrap CSRF exemption; own rate limit `signin_link`: 10/min per trusted client, 60/min global; body cap 2048 bytes) | Body `{code, device_id, device_name, device_platform}`. `200` with the `/link/poll` authorized body (`{"status":"authorized","token",...,"server_id",...,"user":{sub,username,role}}`, role read live); `200 {"status":"denied","reason":"unknown_code"}` (no such code, replaced, revoked, or the member is no longer allowed), `"expired"`, or `"used"`; `400 {"error":"invalid_request"}` for a malformed code or an empty `device_id`. The row is consumed (guarded) before the token is minted, so racing redeems mint one token. |
 
 ## /api/auth/device (server/routes/device.ts)
 
@@ -153,7 +171,7 @@ native PIN flow of their own.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| DELETE | `/api/account/self` | session (cookie/bearer) | Self-service account deletion for the Apple clients (Guideline 5.1.1(v)). Revokes the caller's members row and every invite they issued in one transaction, then cascade-revokes every device token (including the one authorizing the call), IPTV playlist tokens, favorites and watch history, the API key, passkeys, policy, feedback, watchlist, and (when `USE_MEDIA_CORE=1`) media-core watch state. `204` empty on success or replay; `409 {"error":"last_admin"}` when the caller is the only remaining administrator or is listed in `ADMIN_SUBS`. Erasure steps that fail are logged, never surfaced. (`account.ts`) |
+| DELETE | `/api/account/self` | session (cookie/bearer) | Self-service account deletion for the Apple clients (Guideline 5.1.1(v)). Revokes the caller's members row, every invite they issued and their unredeemed sign-in links in one transaction, then cascade-revokes every device token (including the one authorizing the call), IPTV playlist tokens, favorites and watch history, the API key, passkeys, policy, feedback, watchlist, and (when `USE_MEDIA_CORE=1`) media-core watch state. `204` empty on success or replay; `409 {"error":"last_admin"}` when the caller is the only remaining administrator or is listed in `ADMIN_SUBS`. Erasure steps that fail are logged, never surfaced. (`account.ts`) |
 
 ## /api/admin/invites, /api/admin/members (server/routes/adminInvites.ts)
 
@@ -163,7 +181,7 @@ native PIN flow of their own.
 | POST | `/api/admin/invites` | admin | Issue a new invite; returns the plaintext code exactly once. Body `{ label?, expiresInDays?, maxUses?, role? }`; `role: 'admin'` mints an owner invite whose redeemer becomes an admin (for members whose sub is not known ahead of time). (`adminInvites.ts:47`) |
 | DELETE | `/api/admin/invites/:prefix` | admin | Revoke an invite by its code-hash prefix. (`adminInvites.ts:92`) |
 | GET | `/api/admin/members` | admin | List members (active + revoked), including synthesized rows for `ADMIN_SUBS` owners who never redeemed an invite. (`adminInvites.ts:116`) |
-| DELETE | `/api/admin/members/:sub` | admin | Revoke a member; cascades to device-token and IPTV-playlist-token revocation. (`adminInvites.ts:143`) |
+| DELETE | `/api/admin/members/:sub` | admin | Revoke a member; cascades to their invites, unredeemed sign-in links, device tokens and IPTV playlist tokens. (`adminInvites.ts:143`) |
 
 ## /api/sonarr (server/routes/sonarr.ts)
 

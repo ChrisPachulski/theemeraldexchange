@@ -132,6 +132,9 @@ services:
       # production gate sees an unset value inside the container and exits
       # at boot. Default 0 keeps the gate locked.
       ALLOW_UNSCOPED_PLEX_LOGIN: "${ALLOW_UNSCOPED_PLEX_LOGIN:-0}"
+      # Personal sign-in links (one-use /tv/<code> addresses for the Apple app)
+      # are on by default; 1 turns the routes off and hides the web actions.
+      SIGNIN_LINK_DISABLED: "${SIGNIN_LINK_DISABLED:-}"
       PLEX_SERVER_URL: "${PLEX_SERVER_URL:-}"
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS}"
       # Trust CF-Connecting-IP/True-Client-IP for per-client auth buckets

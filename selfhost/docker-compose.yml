@@ -67,6 +67,9 @@ services:
       # Emergency production boot opt-in when Plex is configured without a
       # server id. This does not bypass the members/provider authorization gate.
       ALLOW_UNSCOPED_PLEX_LOGIN: "${ALLOW_UNSCOPED_PLEX_LOGIN:-0}"
+      # Personal sign-in links (one-use /tv/<code> addresses for the Apple app)
+      # are on by default; 1 turns the routes off and hides the web actions.
+      SIGNIN_LINK_DISABLED: "${SIGNIN_LINK_DISABLED:-}"
       # Federated login providers. Identity-token verification uses public
       # provider keys, so no Apple/Google client secret is required here.
       APPLE_CLIENT_ID: "${APPLE_CLIENT_ID:-}"
