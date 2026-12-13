@@ -32,11 +32,18 @@ use crate::egress::{Egress, FFMPEG_PROXIED_PROTOCOLS};
 use crate::fingerprint::{FP_FPS, FP_FRAME_BYTES};
 use crate::streams::{DEAD_FEED_CLEAN_EOF, DeadFeeds, UPSTREAM_USER_AGENT, encode_uri_component};
 
+mod history;
+pub(crate) mod memory;
+mod picture;
+
 /// A channel seen serving non-H.264 video is re-encoded this long.
 const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
-/// Discontinuity lines inside the storm window that mean the remux writes garbage.
+/// A provider can send keepalives forever without a single playable frame.
+/// Allow the 15 s playlist wait and one Retry-After interval for a slow start.
+const FIRST_SEGMENT_LIMIT: Duration = Duration::from_secs(18);
+/// Discontinuity bursts and large jumps warrant a progress check even at startup.
 pub const TS_STORM_LINES: u32 = 30;
-/// One discontinuity bigger than this (microseconds, 1 h) freezes segment output.
+/// Jump large enough to arm the progress watchdog, in microseconds (1 h).
 pub const TS_JUMP_RELAUNCH_US: f64 = 3_600_000_000.0;
 /// A feed-check capture is killed past this.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -57,10 +64,13 @@ static PASS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([?&])password=[
 /// Watchdog and lifetime constants. Tests shorten them; prod uses `default()`.
 #[derive(Clone, Copy)]
 pub(crate) struct Timings {
-    /// No new segment for this long after the first one is a wedged muxer.
-    /// Provider burst gaps reach about 7.5 s.
+    /// After a segment or a severe clock warning, allow for provider
+    /// bursts (gaps of about 10 s) before declaring the muxer stuck.
     pub stall: Duration,
-    /// A dial younger than this that faults is not relaunched; the session ends.
+    /// Time between bounded samples of already published segments.
+    pub picture_interval: Duration,
+    /// Minimum healthy run for repeated in-place retries. A new session
+    /// that already supplied its starting window gets one early retry.
     pub relaunch_floor: Duration,
     pub storm_window: Duration,
     /// A clean EOF sooner than this is a dead-channel placeholder.
@@ -76,6 +86,7 @@ impl Default for Timings {
     fn default() -> Self {
         Timings {
             stall: Duration::from_secs(12),
+            picture_interval: Duration::from_secs(16),
             relaunch_floor: Duration::from_secs(20),
             storm_window: Duration::from_secs(10),
             dead_lifetime: DEAD_FEED_CLEAN_EOF,
@@ -136,8 +147,8 @@ pub(crate) enum Verdict {
     Log { arm_stall: bool },
     /// A copy session's input is not H.264: remember the channel, kill.
     Reencode(String),
-    /// A storm or a single huge jump: kill (relaunch in place when proven).
-    Kill(String),
+    /// FFmpeg reports corrections too. Only stalled output calls for a redial.
+    WatchClock(String),
 }
 
 /// The stderr reader's state for one ffmpeg launch.
@@ -185,7 +196,7 @@ impl Probe {
                 .and_then(|c| c[1].parse().ok())
                 .unwrap_or(0.0);
             if jump.abs() > TS_JUMP_RELAUNCH_US {
-                return Verdict::Kill(format!(
+                return Verdict::WatchClock(format!(
                     "single timestamp jump over an hour (jumpHours={:.2})",
                     jump / 3.6e9
                 ));
@@ -198,8 +209,8 @@ impl Probe {
                 self.storm_count = 0;
             }
             self.storm_count += 1;
-            if self.storm_count >= TS_STORM_LINES {
-                return Verdict::Kill(format!(
+            if self.storm_count == TS_STORM_LINES {
+                return Verdict::WatchClock(format!(
                     "timestamp-discontinuity storm (lines={})",
                     self.storm_count
                 ));
@@ -256,7 +267,12 @@ impl CaptureTask {
     }
 
     pub async fn frames(self) -> Capture {
-        self.done.await.unwrap_or_default()
+        // Dropping a JoinHandle detaches the task. An interrupted sweep
+        // must also stop the decoder and give back its provider slot.
+        let guard = self.kill.drop_guard();
+        let result = self.done.await.unwrap_or_default();
+        guard.disarm();
+        result
     }
 }
 
@@ -280,6 +296,9 @@ pub struct Listed {
 
 struct Shared {
     ffmpeg: PathBuf,
+    picture_checks: bool,
+    picture_slot: tokio::sync::Semaphore,
+    history: std::sync::OnceLock<tokio::sync::mpsc::Sender<history::Run>>,
     tmp_dir: PathBuf,
     cap: usize,
     preset: String,
@@ -312,6 +331,20 @@ struct Plan {
     proxy: [String; 2],
 }
 
+/// Repair only invalid packet times on the video-copy path. A decoder can
+/// receive frames in a different order than they are displayed (B-frames).
+/// Preserve that difference when advancing a repeated or backwards DTS.
+/// For a negative or implausibly large delay, use the initial reorder delay
+/// if valid. Do not do arithmetic on a missing decode timestamp.
+fn video_clock_filter() -> String {
+    let decode = "if(lte(DTS,PREV_OUTDTS),PREV_OUTDTS+max(DURATION,1),DTS)";
+    let initial = "if(between((STARTPTS-STARTDTS)*TB,0,1),STARTPTS-STARTDTS,0)";
+    let delay = format!("if(between((PTS-DTS)*TB,0,1),PTS-DTS,{initial})");
+    format!(
+        "setts=dts='if(eq(DTS,NOPTS),DTS,{decode})':pts='if(eq(DTS,NOPTS),PTS,{decode}+{delay})'"
+    )
+}
+
 impl Remux {
     pub fn new(
         config: &Config,
@@ -331,6 +364,9 @@ impl Remux {
     ) -> Self {
         let shared = Arc::new(Shared {
             ffmpeg: PathBuf::from(&config.iptv_ffmpeg_bin),
+            picture_checks: config.iptv_feed_check,
+            picture_slot: tokio::sync::Semaphore::new(1),
+            history: std::sync::OnceLock::new(),
             tmp_dir: PathBuf::from(&config.iptv_remux_tmp_dir),
             cap: config.iptv_max_upstream_connections as usize,
             preset: config.iptv_reencode_preset.clone(),
@@ -392,6 +428,9 @@ impl Remux {
     /// Start a feed-check ffmpeg that opens a provider connection, or None when
     /// the upstream cap leaves no free slot. It counts until it exits.
     pub fn capture_aux(&self, args: Vec<String>) -> Option<CaptureTask> {
+        if !memory::room_for(1) {
+            return None;
+        }
         let mut inner = self.0.inner.lock().unwrap();
         if self.0.cap > 0 && self.count(&inner) >= self.0.cap {
             return None;
@@ -401,6 +440,17 @@ impl Remux {
 
     /// Start a local ffmpeg capture (a session's segments; no provider connection).
     pub fn capture_local(&self, args: Vec<String>) -> CaptureTask {
+        if !memory::room_for(1) {
+            return CaptureTask {
+                kill: CancellationToken::new(),
+                done: tokio::spawn(async {
+                    Capture {
+                        killed: true,
+                        ..Capture::default()
+                    }
+                }),
+            };
+        }
         self.spawn_capture(args, None)
     }
 
@@ -433,7 +483,7 @@ impl Remux {
         let sh = self.0.clone();
         let token = kill.clone();
         let done = tokio::spawn(async move {
-            let c = read_frames(child, token).await;
+            let c = read_frames(child, token, memory::under_pressure()).await;
             let mut inner = sh.inner.lock().unwrap();
             inner.aux.remove(&id);
             inner.draining.remove(&id);
@@ -724,9 +774,13 @@ impl Remux {
         a.extend(p.proxy.iter().cloned());
         a.extend(
             [
-                // +igndts drops the provider's broken input DTS.
+                // Keep DTS so FFmpeg can remove a source clock jump from
+                // both tracks. Ignoring it left a 33-bit wrap in the HLS
+                // timeline. Also catch jumps shorter than the 10 s default.
                 "-fflags",
-                "+discardcorrupt+genpts+igndts",
+                "+discardcorrupt+genpts",
+                "-dts_delta_threshold",
+                "1",
                 // Ceilings for late-declaring HEVC channels, not fixed waits.
                 "-probesize",
                 "10M",
@@ -764,7 +818,10 @@ impl Remux {
             // Downscale only; the comma is escaped for the filtergraph parser.
             a.push(format!("scale=-2:min({}\\,ih)", sh.max_height));
         } else {
-            a.extend(["-c:v", "copy"].map(s));
+            // Keep the input timebase. Without -copytb 1, FFmpeg 5 can
+            // report TB as 1/fps while packets are still in 90 kHz ticks.
+            a.extend(["-c:v", "copy", "-copytb", "1", "-bsf:v"].map(s));
+            a.push(video_clock_filter());
         }
         a.extend(
             [
@@ -775,6 +832,11 @@ impl Remux {
                 "2",
                 "-b:a",
                 "160k",
+                // A splice can overlap a full AAC packet (~21 ms at 48 kHz).
+                // Align samples to the corrected clock instead of accumulating
+                // one packet of lip-sync error on every reset.
+                "-af",
+                "aresample=async=1:min_hard_comp=0.020",
                 "-avoid_negative_ts",
                 "make_zero",
                 "-max_muxing_queue_size",
@@ -833,14 +895,20 @@ impl Remux {
     }
 }
 
-/// Read a capture's stdout frames (the first two minutes) until it exits;
-/// SIGKILL on `kill` or past the timeout.
-async fn read_frames(mut child: Child, kill: CancellationToken) -> Capture {
+/// Read a capture's stdout frames (the first two minutes) until it exits.
+/// Stop on cancellation, low memory or timeout. Only optional comparisons
+/// use this path. A viewer or recording never depends on this budget.
+async fn read_frames(
+    mut child: Child,
+    kill: CancellationToken,
+    pressure: impl Future<Output = ()>,
+) -> Capture {
     let deadline = Instant::now() + CAPTURE_TIMEOUT;
     let stop = async {
         tokio::select! {
             _ = kill.cancelled() => {}
             _ = sleep_until(deadline) => {}
+            _ = pressure => {}
         }
     };
     tokio::pin!(stop);
@@ -868,6 +936,7 @@ async fn read_frames(mut child: Child, kill: CancellationToken) -> Capture {
         tokio::select! {
             st = child.wait() => st,
             _ = &mut stop => {
+                stopped = true;
                 let _ = child.start_kill();
                 child.wait().await
             }
@@ -875,8 +944,8 @@ async fn read_frames(mut child: Child, kill: CancellationToken) -> Capture {
     };
     match status {
         Ok(st) => Capture {
-            ok: st.code() == Some(0),
-            killed: exit_signal(&st).is_some(),
+            ok: !stopped && st.code() == Some(0),
+            killed: stopped || exit_signal(&st).is_some(),
             frames,
         },
         Err(_) => Capture {
@@ -903,19 +972,40 @@ async fn supervise(
     let sh = remux.0.clone();
     let t = sh.t;
     let mut rx_open = true;
+    let mut initial_launch = true;
+    let mut watch_picture = sh.picture_checks;
     loop {
         let spawned = Instant::now();
         let pid = child.id();
         let mut lines = BufReader::new(child.stderr.take().expect("stderr piped")).split(b'\n');
         let mut probe = Probe::new(plan.reencode, t.storm_window);
+        let first_segment_deadline = spawned + FIRST_SEGMENT_LIMIT;
         let mut stall: Option<Instant> = None;
         let mut term_kill: Option<Instant> = None;
         let mut stderr_open = true;
         let mut killed = false;
         let mut relaunch = false;
+        let mut run = history::Run {
+            resumed: !initial_launch,
+            ..Default::default()
+        };
+        let static_picture = std::sync::atomic::AtomicBool::new(false);
+        let watch = picture::watch(&remux, &plan, !initial_launch, &static_picture);
+        tokio::pin!(watch);
         let status = loop {
             tokio::select! {
                 st = child.wait() => break st,
+                _ = &mut watch, if watch_picture && !killed && term_kill.is_none() => {
+                    // One confirmed freeze repair per session. Reuse the
+                    // same source, slot and signed window after the old
+                    // process exits, exactly like a segment stall.
+                    watch_picture = false;
+                    relaunch = true;
+                    run.outcome = "freeze";
+                    kill(&plan, &mut child, "repeated picture and stalled media clock", true, spawned);
+                    killed = true;
+                    stall = None;
+                }
                 seg = lines.next_segment(), if stderr_open => {
                     let Ok(Some(raw)) = seg else {
                         stderr_open = false;
@@ -924,38 +1014,60 @@ async fn supervise(
                     if killed {
                         continue;
                     }
-                    let text = remux.scrub(&String::from_utf8_lossy(&raw));
+                    // Parse before redacting: short credentials can also
+                    // occur in "Output", "Opening" and clock values. Only
+                    // scrubbed text may leave this block through tracing.
+                    let text = String::from_utf8_lossy(&raw);
                     let line = text.trim();
                     if line.is_empty() {
                         continue;
                     }
                     match probe.line(line, Instant::now()) {
                         Verdict::Reencode(codec) => {
+                            run.outcome = "reencode";
                             sh.reencode
                                 .lock()
                                 .unwrap()
                                 .insert(plan.stream_id.clone(), Instant::now() + REENCODE_MEMORY);
-                            tracing::warn!(session_id = plan.session_id, codec, "input video is not H.264; re-encoding");
+                            tracing::warn!(session_id = plan.session_id, codec = remux.scrub(&codec), "input video is not H.264; re-encoding");
                             killed = true;
                             stall = None;
                             let _ = child.start_kill();
                         }
-                        Verdict::Kill(reason) => {
-                            relaunch = kill(&plan, &mut child, &reason, probe.saw_output, spawned, t);
-                            killed = true;
-                            stall = None;
+                        Verdict::WatchClock(reason) => {
+                            run.clock_warning = true;
+                            // Only an actual new segment can extend the deadline.
+                            // Reopening here can replay the very same damaged packet.
+                            stall.get_or_insert_with(|| first_segment_deadline.min(Instant::now() + t.stall));
+                            tracing::warn!(session_id = plan.session_id, "{reason}; watching segment progress");
                         }
                         Verdict::Log { arm_stall } => {
                             if arm_stall {
+                                run.first_segment_ms.get_or_insert_with(|| spawned.elapsed().as_millis() as i64);
+                                run.segments += 1;
                                 stall = Some(Instant::now() + t.stall);
                             }
-                            tracing::warn!(session_id = plan.session_id, "{line}");
+                            tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
                         }
                     }
                 }
-                _ = sleep_until(stall.unwrap_or_else(Instant::now)), if stall.is_some() => {
-                    let reason = format!("no new segment (stallMs={})", t.stall.as_millis());
-                    relaunch = kill(&plan, &mut child, &reason, probe.saw_output, spawned, t);
+                _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if !killed && term_kill.is_none() => {
+                    run.outcome = if run.segments == 0 { "startup_timeout" } else { "stall" };
+                    let reason = if stall.is_none() {
+                        format!("no first segment (startupMs={})", FIRST_SEGMENT_LIMIT.as_millis())
+                    } else {
+                        format!("no new segment (stallMs={})", t.stall.as_millis())
+                    };
+                    // A provider can send a whole window in one burst, then
+                    // stall. Preserve the signed segments the player is still
+                    // reading through one same-feed retry. An inherited playlist
+                    // must never qualify the next short-lived child for a retry.
+                    relaunch = stall.is_some() && probe.saw_output
+                        && (spawned.elapsed() >= t.relaunch_floor
+                            || (initial_launch && crate::remux_map::manifest_ready(
+                                &plan.manifest_path, crate::streams::START_SEGMENTS,
+                            )));
+                    kill(&plan, &mut child, &reason, relaunch, spawned);
                     killed = true;
                     stall = None;
                 }
@@ -991,6 +1103,11 @@ async fn supervise(
             // ffmpeg traps SIGTERM and exits (0, none), the same shape as a
             // provider EOF; draining holds exactly the children we signalled.
             let torn_down = inner.draining.remove(&child_id);
+            if torn_down {
+                run.outcome = "stop";
+            } else if run.outcome.is_empty() {
+                run.outcome = if code == Some(0) { "eof" } else { "error" };
+            }
             if code == Some(0) && signal.is_none() && !torn_down && lived < t.dead_lifetime {
                 sh.dead.strike(&plan.stream_id);
                 tracing::warn!(
@@ -1037,8 +1154,18 @@ async fn supervise(
                 None
             }
         };
+        if let Some(tx) = sh.history.get() {
+            run.ended_ms = chrono::Utc::now().timestamp_millis();
+            run.lived_ms = lived.as_millis() as i64;
+            run.retry_spawned = next.is_some();
+            run.static_picture = static_picture.load(Ordering::Relaxed);
+            if tx.try_send(run).is_err() {
+                tracing::warn!("remux summary queue unavailable");
+            }
+        }
         match next {
             Some((c, id)) => {
+                initial_launch = false;
                 child = c;
                 child_id = id;
             }
@@ -1050,31 +1177,20 @@ async fn supervise(
     }
 }
 
-/// SIGKILL a faulted launch. True when it proved itself (output, past the
-/// floor) and is relaunched in place; a young dial that faults means the fresh
-/// connection is bad, so the session ends and the reconnect throttle applies.
-fn kill(
-    plan: &Plan,
-    child: &mut Child,
-    reason: &str,
-    saw_output: bool,
-    spawned: Instant,
-    t: Timings,
-) -> bool {
-    let relaunch = saw_output && spawned.elapsed() >= t.relaunch_floor;
+/// Stop the stalled process. Its replacement, if any, waits for it to exit.
+fn kill(plan: &Plan, child: &mut Child, reason: &str, relaunch: bool, spawned: Instant) {
     tracing::warn!(
         session_id = plan.session_id,
         stream_id = plan.stream_id,
         lived_ms = spawned.elapsed().as_millis() as u64,
         "{reason}; {}",
         if relaunch {
-            "relaunching ffmpeg in place to re-base timestamps"
+            "relaunching ffmpeg in place on the same feed"
         } else {
             "ending the session"
         }
     );
     let _ = child.start_kill();
-    relaunch
 }
 
 #[cfg(unix)]

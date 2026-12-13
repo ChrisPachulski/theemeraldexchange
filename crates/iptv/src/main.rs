@@ -31,17 +31,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(Config::from_env().inspect_err(|e| tracing::error!("iptv config error: {e}"))?);
     let pool = db::open(&config.iptv_db_path).await?;
     let state = api::AppState::new(pool.clone(), config.clone());
+    let sync = CatalogSync::new(pool.clone(), config.clone());
     // Idle feed checks: every minute, only in the overnight window and only
     // when nobody has watched for 30 minutes (IPTV_FEED_CHECK=0 turns it off).
     let _sweep = feed_sweep::enabled(&config)
-        .then(|| feed_sweep::spawn(pool.clone(), state.streams.clone(), config.clone()));
+        .then(|| feed_sweep::spawn(sync.clone(), state.streams.clone(), config.clone()));
     // DVR: a tick now, then every 20 s (DVR_ENABLED; state.dvr is None otherwise).
     let dvr_job = state
         .dvr
         .clone()
         .map(|r| dvr::spawn_scheduler(pool.clone(), r, dvr::TICK_EVERY));
     let _backup = backup::spawn(pool.clone(), config.clone());
-    let sync = CatalogSync::new(pool, config.clone());
 
     let _jobs = if config.sync_enabled() {
         scheduler::spawn(sync, &config.iptv_sync_cron)

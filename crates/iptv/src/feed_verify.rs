@@ -72,6 +72,7 @@ const SESSION_GAP_MS: u64 = 1_000;
 const STANDALONE_GAP_MS: u64 = 3_000;
 /// The on-tune scheduler remembers this many checked sessions.
 const STARTED_MEMORY: usize = 500;
+pub(crate) const STILL_PICTURE: &str = "subject shows a still picture";
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// "Is this check still wanted?" (the sweep's idle test reads the DB).
@@ -206,12 +207,11 @@ async fn record_outcome(
             record_feed_check(pool, &c, at).await
         }
         Outcome::Unknown { reason, score } => {
-            // Nothing to compare is no evidence against a mislabel: the carried
-            // channel's streams may be name-resolved or gone. Keep the verdict
-            // and restamp it, so the sweep moves on instead of clearing the
-            // correction or picking this stream again.
+            // No usable comparison (a missing sibling, slate or failed
+            // capture) cannot refute a correction. Pace the next check
+            // without advancing verified_at or losing the last good result.
             if let Some(mut prior) = get_feed_check(pool, stream_id).await?
-                && reason == NO_SIBLING_REASON
+                && (score.is_none() || reason == "picture inconclusive")
                 && prior.verdict == "mislabeled"
                 && prior.listed_epg_id.as_deref() == listed
             {
@@ -256,6 +256,7 @@ async fn record_corroboration(
         return Ok(());
     }
     if let Some(prior) = get_feed_check(pool, *candidate).await?
+        && prior.reason.is_none()
         && feed_check_is_fresh(&prior, Some(epg_id), now)
     {
         return Ok(());
@@ -387,7 +388,7 @@ async fn compare_against<I: FeedIo>(
         let captured_at = io.now_ms();
         let footage = match footage(io, subject, mode, &candidate).await {
             Footage::Frames { subject, .. } if is_still(&subject) => {
-                Footage::SubjectFailed("subject shows a still picture")
+                Footage::SubjectFailed(STILL_PICTURE)
             }
             Footage::Frames { candidate, .. } if is_still(&candidate) => {
                 Footage::Skip("candidate shows a still picture")
@@ -554,8 +555,18 @@ pub async fn check_live_session<I: FeedIo>(
         _ => None,
     };
 
+    // Recheck a carried correction on tune after a quiet period, or
+    // immediately when a missing comparison feed becomes available.
+    let has_sibling = list.iter().any(|c| c.role == Role::Sibling);
+    let deferred = |prior: &FeedCheck| {
+        prior.reason.as_deref() == Some(NO_SIBLING_REASON)
+            || (prior.verdict == "mislabeled"
+                && prior.reason.is_some()
+                && prior.checked_at <= crate::feed_checks::iso_ms(io.now_ms() - 15 * 60_000))
+    };
     if let Some(prior) = get_feed_check(pool, subject).await?
         && feed_check_is_fresh(&prior, listed.as_deref(), io.now_ms())
+        && !(has_sibling && deferred(&prior))
     {
         let outcome = match known_carried_epg_id(Some(&prior), listed.as_deref()) {
             Some(epg_id) => Outcome::Carries {
@@ -573,7 +584,7 @@ pub async fn check_live_session<I: FeedIo>(
             switch_to,
         });
     }
-    if !list.iter().any(|c| c.role == Role::Sibling) {
+    if !has_sibling {
         let outcome = unknown(NO_SIBLING_REASON, None);
         record(&outcome).await?;
         return Ok(LiveCheck {

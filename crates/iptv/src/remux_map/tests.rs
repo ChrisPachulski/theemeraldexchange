@@ -227,6 +227,31 @@ async fn a_fast_failure_throttles_the_redial_until_the_cooldown_elapses() {
 }
 
 #[tokio::test]
+async fn recovery_status_polls_do_not_erase_the_fast_failure_backoff() {
+    let m = map();
+    let first = m.ensure("1", "u", 0).unwrap();
+    m.exit(&first).await;
+    // A segment request and then the playlist handler both check get_active
+    // before ensure. Neither lookup should consume the failure.
+    for _ in 0..2 {
+        assert!(m.map.get_active("1", "u").is_none());
+    }
+    assert!(
+        m.ensure("1", "u", 500).is_none(),
+        "redialed inside the first cooldown"
+    );
+    let second = m.ensure("1", "u", 5_100).unwrap();
+    m.exit(&second).await;
+    assert!(m.map.get_active("1", "u").is_none());
+    assert!(
+        m.ensure("1", "u", 11_000).is_none(),
+        "did not widen the cooldown"
+    );
+    assert!(m.ensure("1", "u", 15_200).is_some());
+    assert_eq!(m.dialed().await, vec!["http://up/1"; 3]);
+}
+
+#[tokio::test]
 async fn a_long_healthy_session_redials_at_once() {
     let m = map();
     let a = m.ensure("1", "u", 1_000).unwrap();

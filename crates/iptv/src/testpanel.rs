@@ -19,6 +19,8 @@ use crate::xtream::{Client, Creds};
 enum Reply {
     Json(Value),
     Status(u16),
+    RetryLater,
+    HungBody,
     Redirect(String),
     Bytes(Vec<u8>),
 }
@@ -26,8 +28,10 @@ enum Reply {
 #[derive(Default)]
 struct Inner {
     replies: Mutex<HashMap<String, Reply>>,
+    next: Mutex<HashMap<String, Reply>>,
     feeds: Mutex<HashMap<String, Reply>>,
     hits: AtomicUsize,
+    episode_hits: Mutex<Vec<i64>>,
     feed_hits: Mutex<Vec<String>>,
 }
 
@@ -42,6 +46,16 @@ async fn serve(
 ) -> Response {
     inner.hits.fetch_add(1, Ordering::SeqCst);
     let action = q.get("action").cloned().unwrap_or_default();
+    if action == "get_series_info" {
+        inner
+            .episode_hits
+            .lock()
+            .unwrap()
+            .push(q["series_id"].parse().unwrap());
+    }
+    if let Some(reply) = inner.next.lock().unwrap().remove(&action) {
+        return respond(Some(reply));
+    }
     let replies = inner.replies.lock().unwrap();
     let reply = q
         .get("series_id")
@@ -70,12 +84,48 @@ fn respond(reply: Option<Reply>) -> Response {
         Some(Reply::Bytes(b)) => b.into_response(),
         Some(Reply::Json(v)) => axum::Json(v).into_response(),
         Some(Reply::Status(s)) => StatusCode::from_u16(s).unwrap().into_response(),
+        Some(Reply::RetryLater) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "120")],
+        )
+            .into_response(),
+        Some(Reply::HungBody) => {
+            use futures_util::StreamExt;
+            let start = futures_util::stream::iter([Ok::<_, std::io::Error>("[")]);
+            axum::body::Body::from_stream(start.chain(futures_util::stream::pending()))
+                .into_response()
+        }
         Some(Reply::Redirect(to)) => (StatusCode::FOUND, [(header::LOCATION, to)]).into_response(),
         None => axum::Json(Value::Array(vec![])).into_response(),
     }
 }
 
 impl Panel {
+    /// Return this result once, then resume serving the usual fixture.
+    pub fn next_reply(&self, action: &str, value: Value) {
+        self.inner
+            .next
+            .lock()
+            .unwrap()
+            .insert(action.to_string(), Reply::Json(value));
+    }
+
+    pub fn next_bytes(&self, action: &str, bytes: &[u8]) {
+        self.inner
+            .next
+            .lock()
+            .unwrap()
+            .insert(action.to_string(), Reply::Bytes(bytes.to_vec()));
+    }
+
+    pub fn next_status(&self, action: &str, status: u16) {
+        self.inner
+            .next
+            .lock()
+            .unwrap()
+            .insert(action.to_string(), Reply::Status(status));
+    }
+
     pub async fn start() -> Self {
         let inner = Arc::new(Inner::default());
         let app = axum::Router::new()
@@ -103,6 +153,12 @@ impl Panel {
     pub fn set_status(&self, key: &str, status: u16) {
         self.put(key, Reply::Status(status));
     }
+    pub fn set_retry_after(&self, key: &str) {
+        self.put(key, Reply::RetryLater);
+    }
+    pub fn set_hung_body(&self, key: &str) {
+        self.put(key, Reply::HungBody);
+    }
     pub fn set_redirect(&self, key: &str, to: &str) {
         self.put(key, Reply::Redirect(to.to_string()));
     }
@@ -112,6 +168,9 @@ impl Panel {
     }
     pub fn set_feed_status(&self, path: &str, status: u16) {
         self.put_feed(path, Reply::Status(status));
+    }
+    pub fn hold_feed(&self, path: &str) {
+        self.put_feed(path, Reply::HungBody);
     }
     pub fn set_feed_redirect(&self, path: &str, to: &str) {
         self.put_feed(path, Reply::Redirect(to.to_string()));
@@ -128,6 +187,9 @@ impl Panel {
     }
     pub fn hits(&self) -> usize {
         self.inner.hits.load(Ordering::SeqCst)
+    }
+    pub fn episode_hits(&self) -> Vec<i64> {
+        self.inner.episode_hits.lock().unwrap().clone()
     }
 
     pub fn config(&self) -> Config {

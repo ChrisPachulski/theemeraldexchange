@@ -1,6 +1,6 @@
 //! Recurring jobs (iptvScheduler.ts): catalog sync on IPTV_SYNC_CRON (6h by
-//! default), a bootstrap sync at boot only when `last_sync` is missing or older
-//! than 7 days, and the 03:00 sweep that hard-deletes title-link tombstones
+//! default), startup recovery of an interrupted refresh or a missing or stale
+//! catalog, and the 03:00 sweep that hard-deletes title-link tombstones
 //! older than 14 days. Cron times are local time, as node-cron's were.
 //! Failures go out as `tracing::error!`, which the sentry layer in main turns
 //! into Glitchtip issues.
@@ -13,7 +13,7 @@ pub(crate) use media_core::cron::{every, parse_cron};
 use sqlx::SqlitePool;
 use tokio::task::JoinHandle;
 
-use crate::sync::{CatalogSync, get_state};
+use crate::sync::CatalogSync;
 
 pub const DEFAULT_SYNC_CRON: &str = "0 */6 * * *";
 const TOMBSTONE_SWEEP_CRON: &str = "0 3 * * *";
@@ -45,13 +45,7 @@ pub async fn tombstone_sweep(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
 pub fn spawn(sync: Arc<CatalogSync>, sync_cron: &str) -> Vec<JoinHandle<()>> {
     let boot = sync.clone();
     let bootstrap = tokio::spawn(async move {
-        let last = match get_state(&boot.pool, "last_sync").await {
-            Ok(row) => row,
-            Err(e) => return tracing::error!(error = %e, "iptv bootstrap check failed"),
-        };
-        if needs_bootstrap(last.as_ref().map(|(_, ts)| ts.as_str()), Utc::now())
-            && let Err(e) = boot.sync_once().await
-        {
+        if let Err(e) = boot.on_start().await {
             tracing::error!(error = %e, "iptv bootstrap sync failed");
         }
     });
@@ -88,7 +82,7 @@ pub fn spawn(sync: Arc<CatalogSync>, sync_cron: &str) -> Vec<JoinHandle<()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::put_state;
+    use crate::sync::{get_state, put_state};
     use crate::testpanel::Panel;
     use crate::xtream::iso;
     use chrono::Local;
@@ -153,6 +147,95 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(left, vec![2, 3]);
+    }
+
+    #[tokio::test]
+    async fn boot_retries_an_uncommitted_catalog_but_a_completed_failure_does_not_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::db::open(dir.path().join("iptv.db").to_str().unwrap())
+            .await
+            .unwrap();
+        let panel = Panel::start().await;
+        let sync = CatalogSync::new(pool.clone(), Arc::new(panel.config()));
+        let now = Utc::now();
+        put_state(
+            &pool,
+            "last_sync",
+            "ok",
+            &iso(now - chrono::Duration::hours(6)),
+        )
+        .await
+        .unwrap();
+        put_state(
+            &pool,
+            "sync_phase",
+            "catalog",
+            &iso(now - chrono::Duration::minutes(10)),
+        )
+        .await
+        .unwrap();
+        panel.set_status("get_live_categories", 401);
+        let mut hits = 0;
+        for attempt in 0..2 {
+            let mut jobs = spawn(sync.clone(), DEFAULT_SYNC_CRON).into_iter();
+            jobs.next().unwrap().await.unwrap();
+            jobs.for_each(|j| j.abort());
+            if attempt == 0 {
+                hits = panel.hits();
+                assert!(hits > 0);
+            }
+        }
+        assert_eq!(panel.hits(), hits);
+        assert!(
+            get_state(&pool, "last_sync")
+                .await
+                .unwrap()
+                .unwrap()
+                .0
+                .starts_with("error:")
+        );
+    }
+
+    #[tokio::test]
+    async fn boot_resumes_an_interrupted_guide_once_without_redownloading_the_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::db::open(dir.path().join("iptv.db").to_str().unwrap())
+            .await
+            .unwrap();
+        let panel = Panel::start().await;
+        let sync = CatalogSync::new(pool.clone(), Arc::new(panel.config()));
+        let now = Utc::now();
+        put_state(
+            &pool,
+            "last_sync",
+            "ok",
+            &iso(now - chrono::Duration::hours(6)),
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO channels (stream_id,name,epg_channel_id,fetched_at) VALUES (23,'News','news.us',?)")
+            .bind(iso(now-chrono::Duration::minutes(5))).execute(&pool).await.unwrap();
+        let time = |delta| (now + chrono::Duration::minutes(delta)).format("%Y%m%d%H%M%S +0000");
+        panel.set_feed("/xmltv.php",format!(r#"<tv><programme channel="news.us" start="{}" stop="{}"><title>Recovered</title></programme></tv>"#,time(-20),time(40)));
+        for _ in 0..2 {
+            let mut jobs = spawn(sync.clone(), DEFAULT_SYNC_CRON).into_iter();
+            jobs.next().unwrap().await.unwrap();
+            jobs.for_each(|job| job.abort());
+        }
+        assert_eq!(panel.hits(), 0);
+        assert_eq!(panel.feed_hits(), ["/xmltv.php"]);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM epg_programs WHERE title='Recovered'"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
+        let (value, ts) = get_state(&pool, "last_sync").await.unwrap().unwrap();
+        assert_eq!(value, "ok");
+        assert!(ts >= iso(now));
     }
 
     #[tokio::test]

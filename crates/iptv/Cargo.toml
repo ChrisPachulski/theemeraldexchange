@@ -46,8 +46,8 @@ quick-xml = "0.42.0"
 regex.workspace = true
 
 [features]
-# Off by default so `cargo test` needs no ffmpeg. On, src/remux/tests.rs runs
-# one remux through a REAL ffmpeg against a local fake provider:
+# Off by default so `cargo test` needs no ffmpeg. The live-remux tests use
+# ffmpeg and ffprobe on PATH with a local provider and synthetic clock faults.
 #   cargo test -p iptv --features requires-ffmpeg
 requires-ffmpeg = []
 

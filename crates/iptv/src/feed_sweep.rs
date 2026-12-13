@@ -41,6 +41,9 @@ pub const VIEWER_QUIET: Duration = Duration::from_secs(30 * 60);
 /// Checks per run, and the wait after each one that dialed.
 const MAX_CHECKS: usize = 30;
 const GAP_MS: u64 = 20_000;
+/// Avoid hammering the panel when several distinct listings deliver slates.
+const STILL_WINDOW_MS: i64 = 15 * 60_000;
+const STILL_LISTINGS: i64 = 4;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -184,13 +187,40 @@ pub async fn sweep_idle(pool: &SqlitePool, remux: &Remux, hours: &str, now: i64)
     if remux.live_upstream_count() > 0
         || remux.last_viewer_activity().elapsed() < VIEWER_QUIET
         || !sweep_window_open(now, hours)
+        || !crate::remux::memory::room_for(2)
     {
         return false;
     }
     match recording_starts_soon(pool, now).await {
-        Ok(soon) => !soon,
+        Ok(true) => return false,
+        Ok(false) => {}
         Err(e) => {
             tracing::warn!(error = %e, "feed check sweep: dvr read failed");
+            return false;
+        }
+    }
+    // Check the stored observations so an overnight run cannot restart a
+    // minute later and repeat the burst. This never blocks a viewing request.
+    let stills: Result<i64, _> = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT listed_epg_id) FROM channel_feed_checks \
+         WHERE reason = ? AND checked_at > ? AND checked_at <= ?",
+    )
+    .bind(crate::feed_verify::STILL_PICTURE)
+    .bind(iso_ms(now - STILL_WINDOW_MS))
+    .bind(iso_ms(now))
+    .fetch_one(pool)
+    .await;
+    match stills {
+        Ok(n) if n >= STILL_LISTINGS => {
+            tracing::info!(
+                listings = n,
+                "idle sweep paused after multiple still pictures"
+            );
+            false
+        }
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!(error = %e, "feed check sweep: recent checks unavailable");
             false
         }
     }
@@ -238,11 +268,16 @@ pub fn enabled(config: &Config) -> bool {
 }
 
 /// Every minute, one sweep run (at most one at a time).
-pub fn spawn(pool: SqlitePool, streams: Arc<Streams>, config: Arc<Config>) -> JoinHandle<()> {
+pub fn spawn(
+    sync: Arc<crate::sync::CatalogSync>,
+    streams: Arc<Streams>,
+    config: Arc<Config>,
+) -> JoinHandle<()> {
     let cron = crate::scheduler::parse_cron("* * * * *").expect("minute cron parses");
     tokio::spawn(crate::scheduler::every(cron, move || {
-        let (pool, streams, config) = (pool.clone(), streams.clone(), config.clone());
+        let (sync, streams, config) = (sync.clone(), streams.clone(), config.clone());
         async move {
+            let pool = &sync.pool;
             let Ok(creds) = Creds::from_config(&config) else {
                 return;
             };
@@ -251,13 +286,14 @@ pub fn spawn(pool: SqlitePool, streams: Arc<Streams>, config: Arc<Config>) -> Jo
             let hours = config.iptv_feed_sweep_hours_utc.clone();
             let idle = || -> crate::feed_verify::BoxFuture<'_, bool> {
                 Box::pin(sweep_idle(
-                    &pool,
+                    pool,
                     &remux,
                     &hours,
                     chrono::Utc::now().timestamp_millis(),
                 ))
             };
-            if let Err(e) = run_sweep(&pool, &streams.feed, &io, &idle, MAX_CHECKS, GAP_MS).await {
+            let sweep = run_sweep(pool, &streams.feed, &io, &idle, MAX_CHECKS, GAP_MS);
+            if let Some(Err(e)) = sync.while_idle(sweep).await {
                 tracing::error!(error = %e, "feed check sweep failed");
             }
         }
