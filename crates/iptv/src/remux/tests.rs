@@ -968,6 +968,28 @@ async fn completed_workers_leave_an_anonymous_summary_across_restarts() {
 }
 
 #[tokio::test]
+async fn cancelling_an_idle_comparison_reaps_its_decoder_and_leaves_playback_alone() {
+    let r = capped();
+    let session = r.start("40", "plex:a").unwrap();
+    let c = r.remux.capture_aux(capture_args("https://x/b.ts")).unwrap();
+    let kill = c.kill.clone();
+    let mut waiting = Box::pin(c.frames());
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("unexpected capture exit"),
+        _ = r.launched(2) => {}
+    }
+    drop(waiting);
+    assert!(kill.is_cancelled());
+    until("idle worker to yield its slot", || {
+        r.remux.live_upstream_count() == 1
+    })
+    .await;
+    assert!(r.remux.is_active(&session.session_id));
+    r.remux.stop(&session.session_id, "test");
+}
+
+#[tokio::test]
 async fn a_running_optional_decoder_yields_to_memory_pressure() {
     let child = Command::new("sleep")
         .arg("10")

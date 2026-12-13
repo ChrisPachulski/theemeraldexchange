@@ -31,6 +31,10 @@ WORKER = (
     ("remux session stopped", "stopped"),
     ("ffmpeg exited", "exited"),
     ("retrying transient catalog read", "catalog retry"),
+    ("episode lookups paused", "episode lookups paused"),
+    ("resuming interrupted guide refresh", "guide recovery started"),
+    ("interrupted guide refresh completed", "guide recovery finished"),
+    ("feed check sweep failed", "idle check failed"),
     ("idle sweep paused", "idle checks paused"),
     ("stopping optional picture check", "memory pressure"),
 )

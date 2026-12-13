@@ -411,6 +411,18 @@ worker summaries in `iptv.db` and prunes entries older than seven days on
 insert. The summaries contain no channel, viewer, session or media data.
 Writes are best effort. A crash can leave a gap in the timeline.
 
+During catalog imports, idle comparisons release their provider slots and
+wait for a later sweep. The worker fetches episodes once for each changed
+or uncached series ID. A rate limit stops the batch and preserves the
+remaining IDs for a future sync. The provider's `Retry-After` also applies
+across restarts. Cached episodes remain available.
+
+If maintenance interrupts a refresh, startup checks `sync_phase` in
+`iptv_sync_state`. Before the catalog commit, it retries the import. After
+commit, it refreshes only the guide. For upgrades from older workers, a
+channel `fetched_at` newer than `last_sync` identifies that second case.
+A normal success or a recorded error clears the checkpoint.
+
 ---
 
 ## Troubleshooting

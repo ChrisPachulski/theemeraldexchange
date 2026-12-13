@@ -267,7 +267,12 @@ impl CaptureTask {
     }
 
     pub async fn frames(self) -> Capture {
-        self.done.await.unwrap_or_default()
+        // Dropping a JoinHandle detaches the task. An interrupted sweep
+        // must also stop the decoder and give back its provider slot.
+        let guard = self.kill.drop_guard();
+        let result = self.done.await.unwrap_or_default();
+        guard.disarm();
+        result
     }
 }
 
