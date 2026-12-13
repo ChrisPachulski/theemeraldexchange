@@ -168,3 +168,43 @@ describe('UserMenu — account details and self-deletion', () => {
     expect(localStorage.getItem('eex.suggestionMode')).toBe('trending')
   })
 })
+
+describe('UserMenu — TV sign-in link', () => {
+  it('hides the action unless the server reports signinLinkEnabled exactly true', () => {
+    openMenu()
+    expect(screen.queryByRole('button', { name: 'Get a TV sign-in link' })).not.toBeInTheDocument()
+    cleanup()
+    limits.current = { signinLinkEnabled: false }
+    openMenu()
+    expect(screen.queryByRole('button', { name: 'Get a TV sign-in link' })).not.toBeInTheDocument()
+  })
+
+  it('mints a link for the member and shows the address', async () => {
+    limits.current = { signinLinkEnabled: true }
+    const fetchMock = vi.fn(async () =>
+      Response.json(
+        {
+          code: 'ABCDEFGHJK',
+          url: 'https://theemeraldexchange.com/tv/ABCDE-FGHJK',
+          expires_at: 1_800_000_000,
+          sub: 'plex:1',
+        },
+        { status: 201 },
+      ),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    openMenu()
+    fireEvent.click(screen.getByRole('button', { name: 'Get a TV sign-in link' }))
+    expect(await screen.findByLabelText('Sign-in address')).toHaveTextContent(
+      'theemeraldexchange.com/tv/ABCDE-FGHJK',
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/api\/auth\/device\/signin-link$/),
+      expect.objectContaining({ method: 'POST', credentials: 'include' }),
+    )
+    // The menu closed behind the modal, which stays up on a click inside it.
+    fireEvent.mouseDown(screen.getByLabelText('Sign-in address'))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+})

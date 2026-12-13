@@ -7,12 +7,16 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 import { initTelemetryFromServer } from './lib/telemetry'
 import { consumeInviteFragment } from './lib/inviteFragment'
 import { consumeLinkFragment } from './lib/linkFragment'
+import { consumeSigninLinkPath } from './lib/signinLinkPath'
+import { SigninLinkNotice } from './components/auth/SigninLinkNotice'
 import { setReduceMotion, storedReduceMotion } from './lib/reduceMotion'
 import App from './App'
 import './index.css'
 
-// Invite fragments are bearer secrets. Consume them before telemetry or React
-// can observe the startup URL, including when the visitor is already signed in.
+// Invite fragments and `/tv/<CODE>` sign-in addresses are bearer secrets.
+// Consume them before telemetry or React can observe the startup URL,
+// including when the visitor is already signed in.
+const signinLinkLanding = consumeSigninLinkPath()
 const initialInviteCode = consumeInviteFragment()
 consumeLinkFragment()
 setReduceMotion(storedReduceMotion())
@@ -26,7 +30,7 @@ createRoot(document.getElementById('root')!).render(
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <ConfirmProvider>
-          <App initialInviteCode={initialInviteCode} />
+          {signinLinkLanding ? <SigninLinkNotice /> : <App initialInviteCode={initialInviteCode} />}
         </ConfirmProvider>
       </QueryClientProvider>
     </ErrorBoundary>

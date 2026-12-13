@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   createInvite,
@@ -13,9 +14,11 @@ import {
   type MemberView,
 } from '../../lib/auth'
 import { ApiError } from '../../lib/api/errors'
+import { mintMemberSigninLink } from '../../lib/api/signinLink'
 import { useLimits } from '../../lib/hooks/useLimits'
 import { OPEN_POLICY, type Policy } from '../../lib/parentalGate'
 import { useConfirm } from '../confirm/useConfirm'
+import { SigninLinkModal } from './SigninLinkModal'
 import './InvitesPanel.css'
 
 // Owner-only allowlist management: issue single-use invite codes (shown
@@ -93,6 +96,8 @@ export function InvitesPanel() {
   const [policyTarget, setPolicyTarget] = useState<MemberView | null>(null)
   const [showHistory, setShowHistory] = useState(false)
   const [showRevoked, setShowRevoked] = useState(false)
+  const [signinTarget, setSigninTarget] = useState<MemberView | null>(null)
+  const signinLinkEnabled = useLimits().data?.signinLinkEnabled === true
 
   const invitesQ = useQuery({
     queryKey: INVITES_KEY,
@@ -362,6 +367,16 @@ export function InvitesPanel() {
                       >
                         Restrictions
                       </button>
+                      {signinLinkEnabled && (
+                        <button
+                          type="button"
+                          className="invites-panel__btn"
+                          aria-label={`TV sign-in link for ${m.display_name || m.sub}`}
+                          onClick={() => setSigninTarget(m)}
+                        >
+                          TV sign-in link
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="invites-panel__btn invites-panel__btn--danger"
@@ -401,6 +416,17 @@ export function InvitesPanel() {
           </p>
         )}
       </div>
+      {/* Portalled: the dropdown's transform would trap a fixed overlay. */}
+      {signinTarget &&
+        createPortal(
+          <SigninLinkModal
+            key={signinTarget.sub}
+            mint={() => mintMemberSigninLink(signinTarget.sub)}
+            memberName={signinTarget.display_name || signinTarget.sub}
+            onClose={() => setSigninTarget(null)}
+          />,
+          document.body,
+        )}
     </details>
   )
 }

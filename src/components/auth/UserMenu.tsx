@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { authModeFromUser, useAuth, type AuthMode } from '../../lib/auth'
 import { apiUrl } from '../../lib/api/base'
 import { throwApiError } from '../../lib/api/errors'
+import { mintOwnSigninLink } from '../../lib/api/signinLink'
 import { useLimits } from '../../lib/hooks/useLimits'
 import { useConfirm } from '../confirm/useConfirm'
 import { DiscordNotifications } from './DiscordNotifications'
@@ -10,6 +11,7 @@ import { DevicesPanel } from './DevicesPanel'
 import { InvitesPanel } from './InvitesPanel'
 import { LinkDeviceModal } from './LinkDeviceModal'
 import { PreferencesPanel } from './PreferencesPanel'
+import { SigninLinkModal } from './SigninLinkModal'
 import { PlaybackSettings } from '../media/PlaybackSettings'
 import './UserMenu.css'
 
@@ -24,8 +26,9 @@ import './UserMenu.css'
 //              the home network.
 //   4. Cards:  collapsible settings — admin-only Discord webhook config and
 //              invites, then everyone's AI key, devices, preferences, playback
-//   5. Actions: link a device, sign out, and Delete account when the server
-//              offers self-deletion
+//   5. Actions: link a device, get a TV sign-in link when the server offers
+//              them, sign out, and Delete account when the server offers
+//              self-deletion
 
 const APP_LINKS = [
   { name: 'Sonarr', href: 'https://sonarr.theemeraldexchange.com' },
@@ -73,14 +76,16 @@ export function UserMenu() {
   const { data: limits } = useLimits()
   const [open, setOpen] = useState(false)
   const [linking, setLinking] = useState(false)
+  const [signinLink, setSigninLink] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
     const onDocClick = (e: MouseEvent) => {
-      // A confirm dialog opened from a panel in here renders outside this
-      // subtree; clicking it must not close the menu and unmount that panel.
-      if ((e.target as Element).closest?.('dialog')) return
+      // A confirm dialog or a portalled modal opened from a panel in here
+      // renders outside this subtree; clicking it must not close the menu and
+      // unmount that panel.
+      if ((e.target as Element).closest?.('dialog, [role="dialog"]')) return
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
     const onEsc = (e: KeyboardEvent) => {
@@ -212,6 +217,18 @@ export function UserMenu() {
             >
               Link a TV or phone
             </button>
+            {limits?.signinLinkEnabled === true && (
+              <button
+                type="button"
+                className="user-menu__signout"
+                onClick={() => {
+                  setOpen(false)
+                  setSigninLink(true)
+                }}
+              >
+                Get a TV sign-in link
+              </button>
+            )}
             <button
               type="button"
               className="user-menu__signout"
@@ -256,6 +273,7 @@ export function UserMenu() {
         </div>
       )}
       {linking && <LinkDeviceModal initialCode="" onClose={() => setLinking(false)} />}
+      {signinLink && <SigninLinkModal mint={mintOwnSigninLink} onClose={() => setSigninLink(false)} />}
     </div>
   )
 }

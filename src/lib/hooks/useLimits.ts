@@ -49,6 +49,10 @@ export type Limits = {
   /** /api/dvr is mounted (DVR_ENABLED with IPTV on). Record and Recordings
    *  show only when true; absent on older backends, so DVR stays hidden. */
   dvrEnabled?: boolean
+  /** The personal sign-in link routes are mounted (SIGNIN_LINK_DISABLED is
+   *  unset). The mint actions show only when this is exactly true; absent on
+   *  older backends, so they stay hidden. */
+  signinLinkEnabled?: boolean
 }
 
 const DEFAULT_LIMITS: Limits = {
