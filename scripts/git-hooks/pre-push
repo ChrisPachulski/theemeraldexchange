@@ -14,7 +14,10 @@ cd "$(git rev-parse --show-toplevel)"
 command -v cargo >/dev/null 2>&1 || export PATH="$HOME/.cargo/bin:$PATH"
 
 # stdin: <local ref> <local sha> <remote ref> <remote sha> per pushed ref.
-range=""
+# Collect the touched files of EVERY pushed ref: a multi-ref push must not be
+# checked against the last ref's range alone.
+files=""
+pushed=0
 while read -r _local_ref local_sha _remote_ref remote_sha; do
   [[ "$local_sha" =~ ^0+$ ]] && continue                    # ref deletion
   if [[ "$remote_sha" =~ ^0+$ ]]; then                       # new remote branch
@@ -23,9 +26,10 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
     base="$remote_sha"
   fi
   range="${base:+$base..}$local_sha"
+  files+="$(git diff --name-only "$range" 2>/dev/null || git show --name-only --format= "$range")"$'\n'
+  pushed=1
 done
-[[ -n "$range" ]] || exit 0
-files=$(git diff --name-only "$range" 2>/dev/null || git show --name-only --format= "$range")
+[[ "$pushed" == 1 ]] || exit 0
 
 if grep -qE '^(crates/|Cargo\.(toml|lock)$|rust-toolchain)' <<<"$files"; then
   echo "[pre-push] Rust changed: cargo fmt --check + clippy -D warnings"
