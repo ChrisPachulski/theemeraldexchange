@@ -669,9 +669,13 @@ async fn schedule_does_not_switch_a_viewer_who_already_left() {
         },
     );
     active.store(false, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The scheduler clears running after the final callback opportunity.
+    // A fixed delay can inspect the counter before the check has finished.
+    crate::remux::tests::until("feed check to finish after the viewer left", || {
+        !sched.running.load(Ordering::SeqCst)
+    })
+    .await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert!(!sched.running.load(Ordering::SeqCst));
 }
 
 #[tokio::test]
