@@ -187,6 +187,10 @@ services:
       # Live TV + DVR: the iptv service below owns iptv.db and every provider
       # connection; /api/iptv and /api/dvr forward there.
       IPTV_SERVICE_URL: "${IPTV_SERVICE_URL:-http://iptv:8004}"
+      # DVR (record from the guide): DVR_ENABLED=1 in .env turns it on for both the
+      # backend and iptv; unset keeps it off. Recordings go to /data/recordings
+      # (the image's DVR_DIR), on the iptv data volume.
+      DVR_ENABLED: "${DVR_ENABLED:-}"
 
   recommender:
     # The Rust recommender (crates/recommender, bin eex-recommender). Context is
@@ -439,6 +443,10 @@ services:
       # Escape hatch for the first boot on a moved iptv.db whose ledger
       # checksums differ from crates/iptv/migrations (DEPLOY.md). Leave unset.
       ALLOW_MIGRATION_CHECKSUM_MISMATCH: "${ALLOW_MIGRATION_CHECKSUM_MISMATCH:-}"
+      # DVR (record from the guide): DVR_ENABLED=1 in .env turns it on for both the
+      # backend and iptv; unset keeps it off. Recordings go to /data/recordings
+      # (the image's DVR_DIR), on the iptv data volume.
+      DVR_ENABLED: "${DVR_ENABLED:-}"
       RUST_LOG: "${IPTV_LOG:-iptv=info}"
 
   # ── transcoder (M4) — Rust HLS transcode service ──────────────────────────
