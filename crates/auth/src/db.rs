@@ -29,6 +29,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(10, "0010_title_ratings_rt_audience"),
     migration!(11, "0011_device_link_codes"),
     migration!(12, "0012_invite_role"),
+    migration!(13, "0013_signin_links"),
 ];
 
 /// Open (creating if needed) and migrate. Same pragmas as the Node opener:
@@ -128,6 +129,7 @@ mod tests {
             "device_tokens",
             "device_token_revocations",
             "device_link_codes",
+            "signin_links",
             "server_state",
         ] {
             assert!(tables.iter().any(|n| n == t), "missing {t}");
