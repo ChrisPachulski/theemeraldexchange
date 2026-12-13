@@ -61,7 +61,7 @@ fn args(files: &[String]) -> Vec<String> {
     let input = format!("concat:{}", files.join("|"));
     [
         "-v",
-        "error",
+        "quiet", // stderr is the framecrc data pipe; -xerror fails a bad sample.
         "-nostdin",
         "-xerror",
         "-protocol_whitelist",
@@ -74,10 +74,13 @@ fn args(files: &[String]) -> Vec<String> {
         "1",
         "-i",
         &input,
+        // A video-only interval may still advertise AAC in the programme
+        // map. With no packets it has no sample rate, and mapping that
+        // stream would fail the entire check. Select only usable A/V.
         "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
+        "0:u",
+        "-sn",
+        "-dn",
         "-vf",
         "scale=64:36:flags=area,format=gray",
         "-c:v",
@@ -176,7 +179,9 @@ pub(super) async fn watch(remux: &Remux, plan: &Plan, resumed: bool, static_pict
 
 #[derive(Default)]
 struct Detector {
-    healthy_av: bool,
+    /// A healthy sample covers one possible transition and two checks.
+    /// A long-running slate cannot keep a past broadcast armed forever.
+    recent_av: u8,
     prior: Option<(Vec<u8>, Fault)>,
     reported: bool,
 }
@@ -229,6 +234,11 @@ fn parse(frames: &[u8], data: &[u8]) -> Option<Sample> {
     let mut video = Clock::default();
     let mut audio = Clock::default();
     for line in std::str::from_utf8(data).ok()?.lines() {
+        if let Some(kind) = line.strip_prefix("#media_type ")
+            && !matches!(kind.trim(), "0: video" | "1: audio")
+        {
+            return None;
+        }
         if let Some(tb) = line.strip_prefix("#tb ") {
             let (stream, ratio) = tb.split_once(':')?;
             let (n, d) = ratio.trim().split_once('/')?;
@@ -299,14 +309,19 @@ impl Detector {
             *self = Self::default();
             return Decision::Continue;
         };
+        let recently_healthy = self.recent_av > 0;
+        self.recent_av = self.recent_av.saturating_sub(1);
         if s.motion {
-            *self = Self {
-                healthy_av: s.video.span() >= 6.0 && s.audio.span() >= 6.0,
-                ..Self::default()
-            };
+            if s.video.span() >= 6.0 && s.audio.span() >= 6.0 {
+                self.recent_av = 3;
+            }
+            self.prior = None;
+            self.reported = false;
             return Decision::Continue;
         }
-        let fault = if s.audio.span() <= 0.0 {
+        // The muxer can release its last two queued AAC packets well after
+        // audio stops. They span only ~21 ms of a ten-second window.
+        let fault = if s.audio.span() <= 0.0 || (s.audio.count <= 2 && s.audio.span() < 0.05) {
             Fault::Audio
         } else if s.video.span() <= 0.0 {
             Fault::Video
@@ -324,13 +339,13 @@ impl Detector {
                 .as_ref()
                 .is_some_and(|(image, _)| !similar(image, &s.image))
             {
-                self.healthy_av = false;
+                self.recent_av = 0;
             }
             self.prior = Some((s.image, fault));
             self.reported = false;
             return Decision::Continue;
         }
-        if self.healthy_av && fault != Fault::Neither {
+        if recently_healthy && fault != Fault::Neither {
             return Decision::Recover;
         }
         if !self.reported {
@@ -349,7 +364,7 @@ mod tests {
     #[test]
     fn real_ffmpeg_uses_closed_local_segments_with_independent_audio_and_video_clocks() {
         use std::process::Command;
-        let inspect = |source: &str, audio: bool| {
+        let inspect = |source: &str, audio: bool, lost: bool| {
             let dir = tempfile::tempdir().unwrap();
             let mut encoder = Command::new("ffmpeg");
             encoder.current_dir(dir.path()).args([
@@ -410,6 +425,21 @@ mod tests {
                 .iter()
                 .map(|s| dir.path().join(s).display().to_string())
                 .collect();
+            if lost {
+                // This muxer's first video/audio PIDs are 0x100/0x101.
+                // Keep the programme map advertising AAC but drop its packets.
+                for file in &files {
+                    let original = std::fs::read(file).unwrap();
+                    let missing: Vec<_> = original
+                        .chunks_exact(188)
+                        .filter(|p| u16::from_be_bytes([p[1] & 31, p[2]]) != 0x101)
+                        .flatten()
+                        .copied()
+                        .collect();
+                    assert!(missing.len() < original.len());
+                    std::fs::write(file, missing).unwrap();
+                }
+            }
             let out = Command::new("ffmpeg").args(args(&files)).output().unwrap();
             assert!(
                 out.status.success(),
@@ -418,14 +448,20 @@ mod tests {
             );
             parse(&out.stdout, &out.stderr)
         };
-        let live = inspect("testsrc2", true).unwrap();
+        let live = inspect("testsrc2", true, false).unwrap();
         assert!(live.motion && live.video.span() >= 6.0 && live.audio.span() >= 6.0);
-        let scoreboard = inspect("smptebars", true).unwrap();
+        let scoreboard = inspect("smptebars", true, false).unwrap();
         assert!(!scoreboard.motion && scoreboard.audio.span() >= 6.0);
-        let frozen = inspect("smptebars", false).unwrap();
+        let frozen = inspect("smptebars", false, false).unwrap();
         assert!(!frozen.motion && frozen.audio.count == 0 && frozen.video.span() >= 6.0);
+        let lost = inspect("smptebars", true, true).unwrap();
+        assert!(!lost.motion && lost.audio.count == 0 && lost.video.span() >= 6.0);
+        let mut d = Detector::default();
+        assert_eq!(d.observe(Some(live)), Decision::Continue);
+        assert_eq!(d.observe(Some(lost)), Decision::Continue);
+        assert_eq!(d.observe(Some(frozen)), Decision::Recover);
         assert!(
-            inspect("color", false).is_none(),
+            inspect("color", false, false).is_none(),
             "black frames cannot prove a freeze"
         );
     }
@@ -478,6 +514,31 @@ mod tests {
         assert_eq!(d.observe(sample(true, true, 8)), Decision::Continue);
         assert_eq!(d.observe(still()), Decision::Continue);
         assert_eq!(d.observe(still()), Decision::Recover);
+    }
+
+    #[test]
+    fn one_transition_and_a_final_pair_of_audio_packets_do_not_mask_the_freeze() {
+        let mut d = Detector::default();
+        d.observe(sample(true, true, 5));
+        let mut crossing = sample(true, true, 5).unwrap();
+        crossing.audio.last = 48000 * 2;
+        d.observe(Some(crossing));
+        d.observe(sample(false, false, 5));
+        let mut residual = sample(false, true, 5).unwrap();
+        residual.audio.count = 2;
+        residual.audio.last = 1024;
+        assert_eq!(d.observe(Some(residual)), Decision::Recover);
+    }
+
+    #[test]
+    fn an_old_baseline_cannot_arm_a_permanent_slate() {
+        let mut d = Detector::default();
+        d.observe(sample(true, true, 5));
+        for _ in 0..4 {
+            d.observe(sample(false, true, 5));
+        }
+        d.observe(sample(false, false, 5));
+        assert_ne!(d.observe(sample(false, false, 5)), Decision::Recover);
     }
 
     #[test]
