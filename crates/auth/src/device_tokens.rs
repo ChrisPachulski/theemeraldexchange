@@ -52,6 +52,16 @@ fn iso_secs(secs: i64) -> String {
 
 /// Mint a token and insert its row.
 pub async fn mint(pool: &SqlitePool, keys: &Keys, input: &MintInput<'_>) -> Result<String> {
+    mint_on(pool, keys, input).await
+}
+
+/// [`mint`] on any executor: a sign-in that must issue under its own write
+/// transaction passes that transaction's connection, so the token row commits
+/// together with the checks that authorized it.
+pub async fn mint_on<'e, E>(exec: E, keys: &Keys, input: &MintInput<'_>) -> Result<String>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
     if !valid_sub(input.sub) {
         return Err(Error::InvalidSub);
     }
@@ -88,7 +98,7 @@ pub async fn mint(pool: &SqlitePool, keys: &Keys, input: &MintInput<'_>) -> Resu
     .bind(DEFAULT_KID)
     .bind(iso_secs(now))
     .bind(iso_secs(exp))
-    .execute(pool)
+    .execute(exec)
     .await?;
     Ok(token)
 }

@@ -80,6 +80,29 @@ pub async fn effective_role(pool: &SqlitePool, admin_subs: &[String], sub: &str)
     })
 }
 
+/// The effective role of an allowed `sub` read on `conn`, or None when it is
+/// not allowed: [`member_status`] and [`effective_role`] in one read. Called
+/// on a write transaction's connection (BEGIN IMMEDIATE), it sees every
+/// revocation committed before the lock was taken.
+pub(crate) async fn live_role(
+    conn: &mut sqlx::SqliteConnection,
+    admin_subs: &[String],
+    sub: &str,
+) -> Result<Option<Role>> {
+    if !valid_sub(sub) {
+        return Ok(None);
+    }
+    if admin_subs.iter().any(|a| a == sub) {
+        return Ok(Some(Role::Admin));
+    }
+    Ok(
+        sqlx::query_scalar("SELECT role FROM members WHERE sub = ? AND revoked_at IS NULL")
+            .bind(sub)
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
 /// Every member, active and revoked, newest first (the admin list).
 pub async fn list(pool: &SqlitePool) -> Result<Vec<Member>> {
     Ok(sqlx::query_as(
