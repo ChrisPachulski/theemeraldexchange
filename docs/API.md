@@ -129,13 +129,19 @@ sha256(code) is stored; the plaintext is returned once at mint and never
 logged. The code is 10 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`;
 input is trimmed, upper-cased, and spaces and dashes dropped. Revoking a member
 or deleting an account revokes their links, and redeem re-checks membership.
+A link an admin minted for someone else is a delegation: it never yields an
+admin session (redeem refuses it if the member was promoted since), and it
+lives only while its issuer is still an allowed admin; revoking or deleting the
+issuer revokes the links they issued, and redeem re-checks the issuer live.
+Mints re-check the holder (and the issuer) under the write lock, so a mint
+racing a revocation stores nothing (404 `not_found`).
 All three routes 404 under `SIGNIN_LINK_DISABLED=1`.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | POST | `/api/auth/device/signin-link` | session (cookie/bearer; same CSRF gate as `/link/claim`) | Mint a link for the caller. No body. `201 {"code":"ABCDEFGHJK","url":"https://<spa-origin>/tv/ABCDE-FGHJK","expires_at":<epoch s>,"sub":"<sub>"}`. |
 | POST | `/api/admin/members/:sub/signin-link` | admin (same CSRF gate) | Mint a link for an active member; same `201` body. `404 {"error":"not_found"}` when the sub is not an active member; `403 {"error":"cannot_mint_for_admin"}` when the target is another admin (role admin or in `ADMIN_SUBS`). |
-| POST | `/api/auth/device/signin-link/redeem` | public (native-bootstrap CSRF exemption; own rate limit `signin_link`: 10/min per trusted client, 60/min global; body cap 2048 bytes) | Body `{code, device_id, device_name, device_platform}`. `200` with the `/link/poll` authorized body (`{"status":"authorized","token",...,"server_id",...,"user":{sub,username,role}}`, role read live); `200 {"status":"denied","reason":"unknown_code"}` (no such code, replaced, revoked, or the member is no longer allowed), `"expired"`, or `"used"`; `400 {"error":"invalid_request"}` for a malformed code or an empty `device_id`. The row is consumed (guarded) before the token is minted, so racing redeems mint one token. |
+| POST | `/api/auth/device/signin-link/redeem` | public (native-bootstrap CSRF exemption; own rate limit `signin_link`: 10/min per trusted client, 60/min global; body cap 2048 bytes) | Body `{code, device_id, device_name, device_platform}`. `200` with the `/link/poll` authorized body (`{"status":"authorized","token",...,"server_id",...,"user":{sub,username,role}}`, role read live); `200 {"status":"denied","reason":"unknown_code"}` (no such code, replaced, revoked, the member is no longer allowed, a delegated link whose member is now an admin, or a delegated link whose issuer is no longer an allowed admin; the row stays unconsumed), `"expired"`, or `"used"`; `400 {"error":"invalid_request"}` for a malformed code or an empty `device_id`. The row is consumed (guarded) before the token is minted, so racing redeems mint one token. |
 
 ## /api/auth/device (server/routes/device.ts)
 
@@ -171,7 +177,7 @@ All three routes 404 under `SIGNIN_LINK_DISABLED=1`.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| DELETE | `/api/account/self` | session (cookie/bearer) | Self-service account deletion for the Apple clients (Guideline 5.1.1(v)). Revokes the caller's members row, every invite they issued and their unredeemed sign-in links in one transaction, then cascade-revokes every device token (including the one authorizing the call), IPTV playlist tokens, favorites and watch history, the API key, passkeys, policy, feedback, watchlist, and (when `USE_MEDIA_CORE=1`) media-core watch state. `204` empty on success or replay; `409 {"error":"last_admin"}` when the caller is the only remaining administrator or is listed in `ADMIN_SUBS`. Erasure steps that fail are logged, never surfaced. (`account.ts`) |
+| DELETE | `/api/account/self` | session (cookie/bearer) | Self-service account deletion for the Apple clients (Guideline 5.1.1(v)). Revokes the caller's members row, every invite they issued and their unredeemed sign-in links (theirs and the ones they issued) in one transaction, then cascade-revokes every device token (including the one authorizing the call), IPTV playlist tokens, favorites and watch history, the API key, passkeys, policy, feedback, watchlist, and (when `USE_MEDIA_CORE=1`) media-core watch state. `204` empty on success or replay; `409 {"error":"last_admin"}` when the caller is the only remaining administrator or is listed in `ADMIN_SUBS`. Erasure steps that fail are logged, never surfaced. (`account.ts`) |
 
 ## /api/admin/invites, /api/admin/members (server/routes/adminInvites.ts)
 
@@ -181,7 +187,7 @@ All three routes 404 under `SIGNIN_LINK_DISABLED=1`.
 | POST | `/api/admin/invites` | admin | Issue a new invite; returns the plaintext code exactly once. Body `{ label?, expiresInDays?, maxUses?, role? }`; `role: 'admin'` mints an owner invite whose redeemer becomes an admin (for members whose sub is not known ahead of time). (`adminInvites.ts:47`) |
 | DELETE | `/api/admin/invites/:prefix` | admin | Revoke an invite by its code-hash prefix. (`adminInvites.ts:92`) |
 | GET | `/api/admin/members` | admin | List members (active + revoked), including synthesized rows for `ADMIN_SUBS` owners who never redeemed an invite. (`adminInvites.ts:116`) |
-| DELETE | `/api/admin/members/:sub` | admin | Revoke a member; cascades to their invites, unredeemed sign-in links, device tokens and IPTV playlist tokens. (`adminInvites.ts:143`) |
+| DELETE | `/api/admin/members/:sub` | admin | Revoke a member; cascades to their invites, unredeemed sign-in links (theirs and the ones they issued), device tokens and IPTV playlist tokens. (`adminInvites.ts:143`) |
 
 ## /api/sonarr (server/routes/sonarr.ts)
 
