@@ -111,17 +111,28 @@ impl CatalogSync {
         now: impl Fn() -> DateTime<Utc>,
     ) -> Result<SyncStats, String> {
         let fetched_at = &iso(started);
-        let x = Client::new(
+        let mut x = Client::new(
             Creds::from_config(&self.config)?,
             self.config.iptv_list_timeout_ms,
         )?;
 
+        // Read once, before any fetch. Confirm empty lists only where the
+        // reconcile would actually prune a previously populated catalog.
+        x.populated_lists = sqlx::query_scalar(
+            "SELECT 'get_live_streams' WHERE EXISTS (SELECT 1 FROM channels) \
+             UNION ALL SELECT 'get_vod_streams' WHERE EXISTS (SELECT 1 FROM vod) \
+             UNION ALL SELECT 'get_series' WHERE EXISTS (SELECT 1 FROM series) \
+             UNION ALL SELECT 'get_' || kind || '_categories' FROM categories GROUP BY kind",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
         let (live_cats, vod_cats, series_cats) = tokio::try_join!(
             x.categories(Kind::Live),
             x.categories(Kind::Vod),
             x.categories(Kind::Series)
         )?;
-        let (mut live, vod, series) = tokio::try_join!(
+        let (live, vod, series) = tokio::try_join!(
             x.live_streams(fetched_at),
             x.vod_streams(fetched_at),
             x.series_list(fetched_at)
@@ -141,21 +152,6 @@ impl CatalogSync {
         .all(|n| *n == 0)
         {
             return Err("xtream_empty_response".into());
-        }
-
-        // A panel can still serve movies and shows while its live list is
-        // temporarily empty. Confirm once before pruning a whole lineup.
-        // This is outside the transaction: an error preserves the last sync,
-        // and two valid empty replies still allow genuine removals.
-        if live.is_empty()
-            && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM channels)")
-                .fetch_one(&self.pool)
-                .await
-                .map_err(db_err)?
-        {
-            tracing::warn!("empty live list for a populated catalog, confirming before removal");
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            live = x.live_streams(fetched_at).await?;
         }
 
         // Episode expansion, 4 at a time to spare the provider. A failed series
@@ -685,6 +681,75 @@ mod tests {
         );
         let (value, _) = get_state(p, "last_sync").await.unwrap().unwrap();
         assert_eq!(value, "error:xtream.get_vod_streams_not_a_list");
+    }
+
+    #[tokio::test]
+    async fn a_wrong_list_shape_cannot_replace_the_lineup_with_channel_zero() {
+        let (panel, sync, _dir) = setup().await;
+        let now = Utc::now();
+        done(sync.sync_at(now).await.unwrap());
+        panel.set("get_live_streams", json!([{"error":"failed to authorize"}]));
+        let err = sync
+            .sync_at(now + chrono::TimeDelta::seconds(5))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "xtream.get_live_streams_invalid_row");
+        assert_eq!(
+            count(
+                &sync.pool,
+                "SELECT COUNT(*) FROM channels WHERE stream_id=10"
+            )
+            .await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn single_blank_category_vod_and_series_reads_cannot_prune_working_titles() {
+        let (panel, sync, _dir) = setup().await;
+        let now = Utc::now();
+        done(sync.sync_at(now).await.unwrap());
+        for action in [
+            "get_live_categories",
+            "get_vod_categories",
+            "get_series_categories",
+            "get_vod_streams",
+            "get_series",
+        ] {
+            panel.next_reply(action, json!([]));
+        }
+        let s = done(
+            sync.sync_at(now + chrono::TimeDelta::seconds(5))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            (s.categories, s.channels, s.vod, s.series, s.episodes),
+            (3, 1, 1, 1, 1)
+        );
+        assert_eq!(
+            count(
+                &sync.pool,
+                "SELECT COUNT(*) FROM iptv_title_link WHERE removed_at IS NULL"
+            )
+            .await,
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_live_read_then_one_empty_response_cannot_clear_the_catalog() {
+        let (panel, sync, _dir) = setup().await;
+        let now = Utc::now();
+        done(sync.sync_at(now).await.unwrap());
+        panel.next_status("get_live_streams", 502);
+        panel.set("get_live_streams", json!([]));
+        let err = sync
+            .sync_at(now + chrono::TimeDelta::seconds(5))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "xtream.get_live_streams_unconfirmed_empty");
+        assert_eq!(count(&sync.pool, "SELECT COUNT(*) FROM channels").await, 1);
     }
 
     #[tokio::test]

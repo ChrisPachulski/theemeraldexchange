@@ -383,6 +383,13 @@ impl Kind {
 pub struct Client {
     creds: Creds,
     http: reqwest::Client,
+    /// Bulk actions that would remove existing rows on an empty response.
+    pub(crate) populated_lists: Vec<String>,
+}
+
+enum ListFailure {
+    Transient(String),
+    Rejected(String),
 }
 
 impl Client {
@@ -392,7 +399,11 @@ impl Client {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.without_url().to_string())?;
-        Ok(Client { creds, http })
+        Ok(Client {
+            creds,
+            http,
+            populated_lists: Vec::new(),
+        })
     }
 
     async fn get_json(&self, url: Url, label: &str) -> Result<Value, String> {
@@ -406,21 +417,98 @@ impl Client {
             .map_err(|e| format!("{label}_bad_json: {}", e.without_url()))
     }
 
-    /// Catalog lists are JSON arrays. Anything else (an auth-error object, null,
-    /// an HTML page) fails the sync: read as empty, the reconcile would delete
-    /// that whole kind.
-    async fn get_list(&self, action: &str) -> Result<Value, String> {
+    // Keep the cause, never the body or URL (both can carry credentials).
+    async fn list_once(&self, url: Url, action: &str) -> Result<Value, ListFailure> {
+        use ListFailure::{Rejected, Transient};
         let label = format!("xtream.{action}");
-        let raw = self
-            .get_json(
-                build_player_api_url(&self.creds, Some(action), &[])?,
-                &label,
-            )
-            .await?;
-        if raw.is_array() {
-            Ok(raw)
-        } else {
-            Err(format!("{label}_not_a_list"))
+        let response = fetch_guarded(&self.http, url, None, false)
+            .await
+            .map_err(|e| match e {
+                FetchError::Timeout => Transient(format!("{label}_request_timeout")),
+                FetchError::Failed(_) => Transient(format!("{label}_transport")),
+                other => Rejected(other.diagnostic(&label)),
+            })?;
+        let status = response.status();
+        if !status.is_success() || status == reqwest::StatusCode::PARTIAL_CONTENT {
+            let message = format!("{label}_{}", status.as_u16());
+            return Err(
+                if matches!(status.as_u16(), 206 | 408 | 500 | 502 | 503 | 504)
+                    && !response
+                        .headers()
+                        .contains_key(reqwest::header::RETRY_AFTER)
+                {
+                    Transient(message)
+                } else {
+                    Rejected(message)
+                },
+            );
+        }
+        let bytes = response.bytes().await.map_err(|e| {
+            if e.is_timeout() {
+                Transient(format!("{label}_body_timeout"))
+            } else {
+                Transient(format!("{label}_body_interrupted"))
+            }
+        })?;
+        let raw: Value = serde_json::from_slice(&bytes).map_err(|e| {
+            if e.is_eof() && matches!(bytes.trim_ascii_start().first(), None | Some(b'[')) {
+                Transient(format!("{label}_truncated_json"))
+            } else {
+                Rejected(format!("{label}_invalid_json"))
+            }
+        })?;
+        let Some(rows) = raw.as_array() else {
+            return Err(Rejected(format!("{label}_not_a_list")));
+        };
+        // Panels sometimes wrap an error object in an array. The permissive
+        // row parsers would otherwise coerce a missing primary key to zero
+        // and reconcile away the actual catalog.
+        let key = match action {
+            "get_series" => "series_id",
+            "get_live_streams" | "get_vod_streams" => "stream_id",
+            _ => "category_id",
+        };
+        if rows.iter().any(|row| match &row[key] {
+            Value::Number(n) => n.as_i64().is_none(),
+            Value::String(s) => s.trim().parse::<i64>().is_err(),
+            _ => true,
+        }) {
+            return Err(Rejected(format!("{label}_invalid_row")));
+        }
+        Ok(raw)
+    }
+
+    /// One extra attempt per bulk read. Confirming an unexpectedly empty
+    /// lineup shares this budget. Account and episode requests are excluded.
+    async fn get_list(&self, action: &str) -> Result<Value, String> {
+        use ListFailure::{Rejected, Transient};
+        let label = format!("xtream.{action}");
+        let url = build_player_api_url(&self.creds, Some(action), &[])?;
+        let confirm_empty = self.populated_lists.iter().any(|s| s == action);
+        let needs_confirmation =
+            |v: &Value| confirm_empty && v.as_array().is_some_and(Vec::is_empty);
+        let saw_empty = match self.list_once(url.clone(), action).await {
+            Ok(rows) if needs_confirmation(&rows) => {
+                tracing::warn!(
+                    action,
+                    "confirming empty list before clearing a populated catalog"
+                );
+                true
+            }
+            Ok(rows) => return Ok(rows),
+            Err(Rejected(e)) => return Err(e),
+            Err(Transient(reason)) => {
+                tracing::warn!(action, %reason, "retrying transient catalog read");
+                false
+            }
+        };
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        match self.list_once(url, action).await {
+            Ok(rows) if !saw_empty && needs_confirmation(&rows) => {
+                Err(format!("{label}_unconfirmed_empty"))
+            }
+            Ok(rows) => Ok(rows),
+            Err(Rejected(e) | Transient(e)) => Err(e),
         }
     }
 
@@ -485,12 +573,7 @@ pub async fn send_guarded(
 ) -> Result<reqwest::Response, String> {
     fetch_guarded(http, url, None, false)
         .await
-        .map_err(|e| match e {
-            FetchError::Blocked(e) => format!("{label}_blocked: {e}"),
-            FetchError::Failed(e) => format!("{label}_failed: {e}"),
-            FetchError::BadRedirect => format!("{label}_bad_redirect"),
-            FetchError::TooManyRedirects => format!("{label}_too_many_redirects"),
-        })
+        .map_err(|e| e.diagnostic(label))
 }
 
 #[derive(Debug)]
@@ -499,11 +582,22 @@ pub enum FetchError {
     Blocked(String),
     /// A transport error (the message never carries the URL).
     Failed(String),
+    Timeout,
     BadRedirect,
     TooManyRedirects,
 }
 
 impl FetchError {
+    fn diagnostic(self, label: &str) -> String {
+        match self {
+            Self::Blocked(e) => format!("{label}_blocked: {e}"),
+            Self::Failed(e) => format!("{label}_failed: {e}"),
+            Self::Timeout => format!("{label}_request_timeout"),
+            Self::BadRedirect => format!("{label}_bad_redirect"),
+            Self::TooManyRedirects => format!("{label}_too_many_redirects"),
+        }
+    }
+
     /// The TS SsrfBlockedError cases (a refused hop or a redirect loop).
     pub fn is_blocked(&self) -> bool {
         matches!(self, FetchError::Blocked(_) | FetchError::TooManyRedirects)
@@ -529,10 +623,13 @@ pub async fn fetch_guarded(
         if let Some(r) = range {
             req = req.header(reqwest::header::RANGE, r);
         }
-        let res = req
-            .send()
-            .await
-            .map_err(|e| FetchError::Failed(e.without_url().to_string()))?;
+        let res = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                FetchError::Timeout
+            } else {
+                FetchError::Failed(e.without_url().to_string())
+            }
+        })?;
         if res.status().is_redirection()
             && let Some(loc) = res
                 .headers()
@@ -751,6 +848,61 @@ mod tests {
         );
         assert!(parse_series_info(&json!({"episodes": {"1": "not-an-array"}}), 7).is_empty());
         assert!(parse_series_info(&json!({}), 7).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_catalog_distinguishes_incomplete_bodies_and_respects_retry_after() {
+        let p = Panel::start().await;
+        let client = Client::new(Creds::from_config(&p.config()).unwrap(), 600).unwrap();
+        p.set_retry_after("get_vod_streams");
+        assert_eq!(
+            client.vod_streams("t").await.unwrap_err(),
+            "xtream.get_vod_streams_503"
+        );
+        assert_eq!(p.hits(), 1);
+        p.set_hung_body("get_vod_streams");
+        assert_eq!(
+            client.vod_streams("t").await.unwrap_err(),
+            "xtream.get_vod_streams_body_timeout"
+        );
+        assert_eq!(p.hits(), 3);
+    }
+
+    #[tokio::test]
+    async fn partial_catalog_body_recovers_once_and_a_persistent_failure_stops() {
+        let p = Panel::start().await;
+        p.set(
+            "get_vod_streams",
+            json!([{"stream_id": 71, "name": "Back"}]),
+        );
+        p.next_bytes("get_vod_streams", br#"[{"stream_id": 2"#);
+        let client = p.client();
+        assert_eq!(client.vod_streams("t").await.unwrap()[0].stream_id, 71);
+        assert_eq!(p.hits(), 2);
+        p.set_status("get_live_streams", 503);
+        assert_eq!(
+            client.live_streams("t").await.unwrap_err(),
+            "xtream.get_live_streams_503"
+        );
+        assert_eq!(p.hits(), 4);
+    }
+
+    #[tokio::test]
+    async fn catalog_retry_excludes_denials_rate_limits_bad_syntax_and_account_requests() {
+        let p = Panel::start().await;
+        let client = p.client();
+        for status in [401, 403, 429] {
+            p.next_status("get_live_streams", status);
+            let hits = p.hits();
+            assert!(client.live_streams("t").await.is_err());
+            assert_eq!(p.hits(), hits + 1);
+        }
+        p.next_bytes("get_live_streams", b"<html>Private panel error</html>");
+        let error = client.live_streams("t").await.unwrap_err();
+        assert_eq!(error, "xtream.get_live_streams_invalid_json");
+        p.next_status("", 503);
+        assert!(client.account_info().await.is_err());
+        assert_eq!(p.hits(), 5);
     }
 
     #[tokio::test]

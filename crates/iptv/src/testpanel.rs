@@ -19,6 +19,8 @@ use crate::xtream::{Client, Creds};
 enum Reply {
     Json(Value),
     Status(u16),
+    RetryLater,
+    HungBody,
     Redirect(String),
     Bytes(Vec<u8>),
 }
@@ -26,7 +28,7 @@ enum Reply {
 #[derive(Default)]
 struct Inner {
     replies: Mutex<HashMap<String, Reply>>,
-    next: Mutex<HashMap<String, Value>>,
+    next: Mutex<HashMap<String, Reply>>,
     feeds: Mutex<HashMap<String, Reply>>,
     hits: AtomicUsize,
     feed_hits: Mutex<Vec<String>>,
@@ -43,8 +45,8 @@ async fn serve(
 ) -> Response {
     inner.hits.fetch_add(1, Ordering::SeqCst);
     let action = q.get("action").cloned().unwrap_or_default();
-    if let Some(value) = inner.next.lock().unwrap().remove(&action) {
-        return axum::Json(value).into_response();
+    if let Some(reply) = inner.next.lock().unwrap().remove(&action) {
+        return respond(Some(reply));
     }
     let replies = inner.replies.lock().unwrap();
     let reply = q
@@ -74,6 +76,17 @@ fn respond(reply: Option<Reply>) -> Response {
         Some(Reply::Bytes(b)) => b.into_response(),
         Some(Reply::Json(v)) => axum::Json(v).into_response(),
         Some(Reply::Status(s)) => StatusCode::from_u16(s).unwrap().into_response(),
+        Some(Reply::RetryLater) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "120")],
+        )
+            .into_response(),
+        Some(Reply::HungBody) => {
+            use futures_util::StreamExt;
+            let start = futures_util::stream::iter([Ok::<_, std::io::Error>("[")]);
+            axum::body::Body::from_stream(start.chain(futures_util::stream::pending()))
+                .into_response()
+        }
         Some(Reply::Redirect(to)) => (StatusCode::FOUND, [(header::LOCATION, to)]).into_response(),
         None => axum::Json(Value::Array(vec![])).into_response(),
     }
@@ -86,7 +99,23 @@ impl Panel {
             .next
             .lock()
             .unwrap()
-            .insert(action.to_string(), value);
+            .insert(action.to_string(), Reply::Json(value));
+    }
+
+    pub fn next_bytes(&self, action: &str, bytes: &[u8]) {
+        self.inner
+            .next
+            .lock()
+            .unwrap()
+            .insert(action.to_string(), Reply::Bytes(bytes.to_vec()));
+    }
+
+    pub fn next_status(&self, action: &str, status: u16) {
+        self.inner
+            .next
+            .lock()
+            .unwrap()
+            .insert(action.to_string(), Reply::Status(status));
     }
 
     pub async fn start() -> Self {
@@ -115,6 +144,12 @@ impl Panel {
     }
     pub fn set_status(&self, key: &str, status: u16) {
         self.put(key, Reply::Status(status));
+    }
+    pub fn set_retry_after(&self, key: &str) {
+        self.put(key, Reply::RetryLater);
+    }
+    pub fn set_hung_body(&self, key: &str) {
+        self.put(key, Reply::HungBody);
     }
     pub fn set_redirect(&self, key: &str, to: &str) {
         self.put(key, Reply::Redirect(to.to_string()));
