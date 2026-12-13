@@ -32,6 +32,9 @@ use crate::egress::{Egress, FFMPEG_PROXIED_PROTOCOLS};
 use crate::fingerprint::{FP_FPS, FP_FRAME_BYTES};
 use crate::streams::{DEAD_FEED_CLEAN_EOF, DeadFeeds, UPSTREAM_USER_AGENT, encode_uri_component};
 
+pub(crate) mod memory;
+mod picture;
+
 /// A channel seen serving non-H.264 video is re-encoded this long.
 const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
 /// A provider can send keepalives forever without a single playable frame.
@@ -63,6 +66,8 @@ pub(crate) struct Timings {
     /// After a segment or a severe clock warning, allow for provider
     /// bursts (gaps of about 10 s) before declaring the muxer stuck.
     pub stall: Duration,
+    /// Time between bounded samples of already published segments.
+    pub picture_interval: Duration,
     /// Minimum healthy run for repeated in-place retries. A new session
     /// that already supplied its starting window gets one early retry.
     pub relaunch_floor: Duration,
@@ -80,6 +85,7 @@ impl Default for Timings {
     fn default() -> Self {
         Timings {
             stall: Duration::from_secs(12),
+            picture_interval: Duration::from_secs(16),
             relaunch_floor: Duration::from_secs(20),
             storm_window: Duration::from_secs(10),
             dead_lifetime: DEAD_FEED_CLEAN_EOF,
@@ -284,6 +290,8 @@ pub struct Listed {
 
 struct Shared {
     ffmpeg: PathBuf,
+    picture_checks: bool,
+    picture_slot: tokio::sync::Semaphore,
     tmp_dir: PathBuf,
     cap: usize,
     preset: String,
@@ -349,6 +357,8 @@ impl Remux {
     ) -> Self {
         let shared = Arc::new(Shared {
             ffmpeg: PathBuf::from(&config.iptv_ffmpeg_bin),
+            picture_checks: config.iptv_feed_check,
+            picture_slot: tokio::sync::Semaphore::new(1),
             tmp_dir: PathBuf::from(&config.iptv_remux_tmp_dir),
             cap: config.iptv_max_upstream_connections as usize,
             preset: config.iptv_reencode_preset.clone(),
@@ -410,6 +420,9 @@ impl Remux {
     /// Start a feed-check ffmpeg that opens a provider connection, or None when
     /// the upstream cap leaves no free slot. It counts until it exits.
     pub fn capture_aux(&self, args: Vec<String>) -> Option<CaptureTask> {
+        if !memory::room_for(1) {
+            return None;
+        }
         let mut inner = self.0.inner.lock().unwrap();
         if self.0.cap > 0 && self.count(&inner) >= self.0.cap {
             return None;
@@ -419,6 +432,17 @@ impl Remux {
 
     /// Start a local ffmpeg capture (a session's segments; no provider connection).
     pub fn capture_local(&self, args: Vec<String>) -> CaptureTask {
+        if !memory::room_for(1) {
+            return CaptureTask {
+                kill: CancellationToken::new(),
+                done: tokio::spawn(async {
+                    Capture {
+                        killed: true,
+                        ..Capture::default()
+                    }
+                }),
+            };
+        }
         self.spawn_capture(args, None)
     }
 
@@ -451,7 +475,7 @@ impl Remux {
         let sh = self.0.clone();
         let token = kill.clone();
         let done = tokio::spawn(async move {
-            let c = read_frames(child, token).await;
+            let c = read_frames(child, token, memory::under_pressure()).await;
             let mut inner = sh.inner.lock().unwrap();
             inner.aux.remove(&id);
             inner.draining.remove(&id);
@@ -863,14 +887,20 @@ impl Remux {
     }
 }
 
-/// Read a capture's stdout frames (the first two minutes) until it exits;
-/// SIGKILL on `kill` or past the timeout.
-async fn read_frames(mut child: Child, kill: CancellationToken) -> Capture {
+/// Read a capture's stdout frames (the first two minutes) until it exits.
+/// Stop on cancellation, low memory or timeout. Only optional comparisons
+/// use this path. A viewer or recording never depends on this budget.
+async fn read_frames(
+    mut child: Child,
+    kill: CancellationToken,
+    pressure: impl Future<Output = ()>,
+) -> Capture {
     let deadline = Instant::now() + CAPTURE_TIMEOUT;
     let stop = async {
         tokio::select! {
             _ = kill.cancelled() => {}
             _ = sleep_until(deadline) => {}
+            _ = pressure => {}
         }
     };
     tokio::pin!(stop);
@@ -898,6 +928,7 @@ async fn read_frames(mut child: Child, kill: CancellationToken) -> Capture {
         tokio::select! {
             st = child.wait() => st,
             _ = &mut stop => {
+                stopped = true;
                 let _ = child.start_kill();
                 child.wait().await
             }
@@ -905,8 +936,8 @@ async fn read_frames(mut child: Child, kill: CancellationToken) -> Capture {
     };
     match status {
         Ok(st) => Capture {
-            ok: st.code() == Some(0),
-            killed: exit_signal(&st).is_some(),
+            ok: !stopped && st.code() == Some(0),
+            killed: stopped || exit_signal(&st).is_some(),
             frames,
         },
         Err(_) => Capture {
@@ -934,6 +965,7 @@ async fn supervise(
     let t = sh.t;
     let mut rx_open = true;
     let mut initial_launch = true;
+    let mut watch_picture = sh.picture_checks;
     loop {
         let spawned = Instant::now();
         let pid = child.id();
@@ -945,9 +977,21 @@ async fn supervise(
         let mut stderr_open = true;
         let mut killed = false;
         let mut relaunch = false;
+        let watch = picture::watch(&remux, &plan, !initial_launch);
+        tokio::pin!(watch);
         let status = loop {
             tokio::select! {
                 st = child.wait() => break st,
+                _ = &mut watch, if watch_picture && !killed && term_kill.is_none() => {
+                    // One confirmed freeze repair per session. Reuse the
+                    // same source, slot and signed window after the old
+                    // process exits, exactly like a segment stall.
+                    watch_picture = false;
+                    relaunch = true;
+                    kill(&plan, &mut child, "repeated picture and stalled media clock", true, spawned);
+                    killed = true;
+                    stall = None;
+                }
                 seg = lines.next_segment(), if stderr_open => {
                     let Ok(Some(raw)) = seg else {
                         stderr_open = false;

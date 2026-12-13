@@ -903,6 +903,99 @@ fn capture_args(url: &str) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn a_running_optional_decoder_yields_to_memory_pressure() {
+    let child = Command::new("sleep")
+        .arg("10")
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let viewer = CancellationToken::new();
+    let released = read_frames(child, viewer.clone(), std::future::ready(()));
+    let capture = tokio::time::timeout(Duration::from_secs(3), released)
+        .await
+        .expect("decoder reaped");
+    assert!(capture.killed && !capture.ok && capture.frames.is_empty());
+    assert!(!viewer.is_cancelled());
+}
+
+#[tokio::test]
+async fn a_proven_freeze_reopens_only_the_same_source_once_in_the_same_session() {
+    // Each local probe reads a different closed window. The first shows
+    // healthy A/V, the next two a repeated picture with no audio packets.
+    let script = r#"
+case "$*" in
+  *framecrc*)
+    case "$*" in
+      *seg_00000.ts*) cp "$c/window5" index.m3u8; cat "$c/live"; cat "$c/av" >&2;;
+      *seg_00005.ts*) cp "$c/window10" index.m3u8; cat "$c/still"; cat "$c/video" >&2;;
+      *seg_00010.ts*) cp "$c/window15" index.m3u8; cat "$c/still"; cat "$c/video" >&2;;
+      *) exit 1;;
+    esac
+    exit 0;;
+esac
+if [ ! -f index.m3u8 ]; then cp "$c/window0" index.m3u8; fi
+"#;
+    let fake = Fake::new(&format!("{script}{OUTPUT}exec sleep 12\n"));
+    let ctl = fake.ctl();
+    for start in [0, 5, 10, 15] {
+        let window = (start..start + 5)
+            .map(|i| format!("#EXTINF:2.000,\nseg_{i:05}.ts\n"))
+            .collect::<String>();
+        std::fs::write(ctl.join(format!("window{start}")), window).unwrap();
+    }
+    for (file, live) in [("live", true), ("still", false)] {
+        let bytes = (0..5)
+            .flat_map(|i| {
+                (0..64 * 36).map(move |j| {
+                    if j % 2 == 0 {
+                        220u8
+                    } else if live {
+                        20 + i * 20
+                    } else {
+                        20
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        std::fs::write(ctl.join(file), bytes).unwrap();
+    }
+    let video = "#tb 0: 1/1\n0,0,0,1,2304,0x0\n0,2,2,1,2304,0x0\n0,4,4,1,2304,0x0\n0,6,6,1,2304,0x0\n0,8,8,1,2304,0x0\n";
+    std::fs::write(ctl.join("video"), video).unwrap();
+    std::fs::write(
+        ctl.join("av"),
+        format!("{video}#tb 1: 1/1\n1,0,0,1,64,0x0\n1,8,8,1,64,0x0\n"),
+    )
+    .unwrap();
+    let r = remux_with(
+        fake,
+        &[("IPTV_MAX_UPSTREAM_CONNECTIONS", "1")],
+        Timings {
+            picture_interval: Duration::from_millis(60),
+            ..Timings::default()
+        },
+    );
+    let s = r.start("78", "plex:a").unwrap();
+    r.launched(5).await;
+    let calls = r.fake.argvs();
+    assert_eq!(calls.len(), 5, "only one repair permitted per session");
+    assert!(
+        calls[1..4]
+            .iter()
+            .all(|args| flag(args, "-protocol_whitelist") == "file,concat"
+                && flag(args, "-i").starts_with("concat:")
+                && !flag(args, "-i").contains("://"))
+    );
+    assert_eq!(flag(&calls[0], "-i"), flag(&calls[4], "-i"));
+    assert!(flag(&calls[4], "-hls_flags").contains("discont_start"));
+    assert_eq!(r.ids(), std::slice::from_ref(&s.session_id));
+    assert_eq!(r.remux.live_upstream_count(), 1);
+    assert!(!r.remux.is_dead("78"));
+    r.remux.stop(&s.session_id, "test");
+    r.gone(&s.session_id).await;
+}
+
+#[tokio::test]
 async fn a_capture_takes_only_a_free_slot_and_counts_against_the_cap_until_it_exits() {
     let r = capped();
     r.start("40", "plex:a").unwrap();
