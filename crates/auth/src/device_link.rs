@@ -24,7 +24,7 @@ use crate::signin::{error, internal, json_body, text};
 use crate::{AuthMode, AuthState, Error, RequireAuth, Result, Role, js_space, js_trim};
 
 /// No 0/O/1/I, so the code survives being read off a TV and typed on a phone.
-const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+pub(crate) const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH: usize = 8;
 pub const LINK_CODE_TTL_SECS: i64 = 600;
 const POLL_INTERVAL_SECS: i64 = 2;
@@ -45,7 +45,7 @@ pub fn generate_code() -> String {
 }
 
 /// Trimmed, upper-cased, spaces and dashes dropped ("abcd-efgh" works).
-fn normalize_code(raw: Option<&Value>) -> String {
+pub(crate) fn normalize_code(raw: Option<&Value>) -> String {
     raw.and_then(Value::as_str)
         .map(|s| {
             js_trim(s)
@@ -80,24 +80,24 @@ struct Claimed {
 }
 
 #[derive(Serialize)]
-struct Denied {
-    status: &'static str,
-    reason: &'static str,
+pub(crate) struct Denied {
+    pub(crate) status: &'static str,
+    pub(crate) reason: &'static str,
 }
 
 #[derive(Serialize)]
-struct Authorized<'a> {
-    status: &'static str,
-    token: String,
-    server_id: String,
-    user: LinkedUser<'a>,
+pub(crate) struct Authorized<'a> {
+    pub(crate) status: &'static str,
+    pub(crate) token: String,
+    pub(crate) server_id: String,
+    pub(crate) user: LinkedUser<'a>,
 }
 
 #[derive(Serialize)]
-struct LinkedUser<'a> {
-    sub: &'a str,
-    username: &'a str,
-    role: Role,
+pub(crate) struct LinkedUser<'a> {
+    pub(crate) sub: &'a str,
+    pub(crate) username: &'a str,
+    pub(crate) role: Role,
 }
 
 #[derive(sqlx::FromRow)]
@@ -126,7 +126,7 @@ async fn row(st: &AuthState, code: &str) -> Result<Option<Row>> {
 
 /// The SPA origin for verify_url: the request's own origin when the backend
 /// serves the SPA, else the first allowed origin, else the request's.
-fn spa_origin(st: &AuthState, uri: &Uri, headers: &HeaderMap) -> String {
+pub(crate) fn spa_origin(st: &AuthState, uri: &Uri, headers: &HeaderMap) -> String {
     let own = || crate::workos::request_origin(uri, headers).unwrap_or_default();
     if st.config.serve_spa {
         own()

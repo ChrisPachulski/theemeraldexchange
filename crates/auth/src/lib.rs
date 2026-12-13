@@ -20,6 +20,7 @@ pub mod ratelimit;
 pub mod reconcile;
 pub mod session;
 mod signin;
+mod signin_link;
 pub mod workos;
 
 #[cfg(test)]
@@ -102,8 +103,14 @@ impl AuthState {
 
 /// The auth routes, at their full /api paths: /api/me, /api/auth/*,
 /// /api/devices/*, /api/admin/{devices,invites,members}. CSRF, CORS and the
-/// request id are the gateway's layers.
+/// request id are the gateway's layers. The sign-in link routes are absent
+/// (404) under SIGNIN_LINK_DISABLED.
 pub fn router(state: AuthState) -> Router {
+    let signin_links = if state.config.signin_link_disabled {
+        Router::new()
+    } else {
+        signin_link::routes()
+    };
     Router::new()
         .route("/api/me", get(me))
         .route("/api/auth/logout", post(logout))
@@ -111,6 +118,7 @@ pub fn router(state: AuthState) -> Router {
         .merge(plex::routes())
         .merge(workos::routes())
         .merge(device_link::routes())
+        .merge(signin_links)
         .merge(devices::routes())
         .merge(admin::routes())
         .with_state(state)

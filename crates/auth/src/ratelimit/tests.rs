@@ -352,3 +352,12 @@ fn unverified_jwt_sub_reads_the_payload_without_verifying() {
         assert_eq!(unverified_jwt_sub(&bad), None, "{bad}");
     }
 }
+
+#[test]
+fn signin_link_redeem_is_at_least_as_strict_as_the_pin_kind() {
+    assert_eq!(Kind::SigninLink.as_str(), "signin_link");
+    assert_eq!(Kind::SigninLink.client_limit(), 10);
+    assert_eq!(Kind::SigninLink.global_limit(), 60);
+    assert!(Kind::SigninLink.client_limit() <= Kind::Pin.client_limit());
+    assert!(Kind::SigninLink.global_limit() <= Kind::Pin.global_limit());
+}

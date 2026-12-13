@@ -37,6 +37,8 @@ fn app(allowed: &[&str], is_prod: bool, gate: Gate) -> Router {
         .route("/api/transcode/session/{id}/heartbeat", any(ok))
         // Cookie-authed auth paths: never in the bootstrap list.
         .route("/api/auth/device/link/claim", any(ok))
+        .route("/api/auth/device/signin-link", any(ok))
+        .route("/api/admin/members/{sub}/signin-link", any(ok))
         .route("/api/auth/plex/check", any(ok));
     for path in NATIVE_BOOTSTRAP_PATHS {
         r = r.route(path, any(ok));
@@ -343,10 +345,13 @@ async fn bootstrap_with_a_cookie_is_gated() {
 #[tokio::test]
 async fn non_bootstrap_auth_paths_stay_gated() {
     let a = prod();
-    // The cookie-authed claim, and the web Plex sign-in (it sets the session
-    // cookie, so a cookieless cross-origin POST stays gated: session fixation).
+    // The cookie-authed claim and sign-in link mints, and the web Plex sign-in
+    // (it sets the session cookie, so a cookieless cross-origin POST stays
+    // gated: session fixation).
     for path in [
         "/api/auth/device/link/claim",
+        "/api/auth/device/signin-link",
+        "/api/admin/members/plex:1/signin-link",
         "/api/auth/plex/check",
         "/echo",
     ] {
@@ -464,6 +469,8 @@ async fn app_state_changing_routes_reject_bad_or_missing_origin() {
     let (_db, a) = composed().await;
     let cases = [
         ("POST", "/api/auth/logout"),
+        ("POST", "/api/auth/device/signin-link"),
+        ("POST", "/api/admin/members/plex:1/signin-link"),
         ("POST", "/api/sab/api/queue/foo/pause"),
         ("POST", "/api/sab/api/queue/foo/resume"),
         ("DELETE", "/api/sab/api/queue/foo"),
@@ -504,4 +511,39 @@ async fn app_state_changing_routes_accept_the_allowed_origin() {
     let h = [("cookie", COOKIE), ("origin", ALLOWED)];
     let (status, _) = send(&a, "DELETE", "/api/radarr/api/v3/movie/42", &h).await;
     assert_ne!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn app_signin_link_mints_are_gated_like_the_claim_and_redeem_is_a_bootstrap() {
+    let (_db, a) = composed().await;
+    // The mints carry the session cookie, so they get exactly the claim's
+    // treatment: a hostile or missing Origin is refused before the handler.
+    for path in [
+        "/api/auth/device/link/claim",
+        "/api/auth/device/signin-link",
+        "/api/admin/members/plex:1/signin-link",
+    ] {
+        for headers in [
+            &[("cookie", COOKIE), ("origin", HOSTILE)][..],
+            &[("cookie", COOKIE)][..],
+        ] {
+            let (status, body) = send(&a, "POST", path, headers).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path} {headers:?}");
+            assert_eq!(body["reason"], "bad_origin");
+        }
+        // The allowed origin reaches the handler (no session: 401).
+        let h = [("cookie", COOKIE), ("origin", ALLOWED)];
+        let (status, _) = send(&a, "POST", path, &h).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    // Redeem is the native app's cookieless, Origin-less token mint.
+    let path = "/api/auth/device/signin-link/redeem";
+    let (status, body) = send(&a, "POST", path, &[]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({ "error": "invalid_request" }));
+    let (status, body) = send(&a, "POST", path, &[("origin", HOSTILE)]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["reason"], "bad_origin");
+    let (status, _) = send(&a, "POST", path, &[("cookie", COOKIE)]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

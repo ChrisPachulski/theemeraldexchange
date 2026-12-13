@@ -105,7 +105,7 @@ pub enum SafeRevocation {
 /// takes the write lock before the actor is re-read, so two admins revoking
 /// each other serialise and the second fails closed. Self-revocation is refused
 /// first, so a live distinct actor proves an authority remains afterwards. The
-/// target's unrevoked invites are revoked with them.
+/// target's unrevoked invites and sign-in links are revoked with them.
 pub async fn revoke_safely(
     pool: &SqlitePool,
     admin_subs: &[String],
@@ -158,6 +158,7 @@ pub async fn revoke_safely(
         return Ok(SafeRevocation::NotFound);
     }
     revoke_invites_of(&mut tx, target, &now).await?;
+    crate::signin_link::revoke_for_sub(&mut tx, target).await?;
     tx.commit().await?;
     Ok(SafeRevocation::Revoked)
 }
@@ -169,8 +170,8 @@ pub enum SelfRevocation {
     LastAdmin,
 }
 
-/// Revoke the caller's own membership and every invite they issued (account
-/// deletion). An ADMIN_SUBS owner is always refused (the env would re-admit
+/// Revoke the caller's own membership, every invite they issued and their
+/// unredeemed sign-in links (account deletion). An ADMIN_SUBS owner is always refused (the env would re-admit
 /// them on the next sign-in), and so is the last administrator: another
 /// active admin row, or an ADMIN_SUBS entry that has not signed in yet, must
 /// remain. A sub with no active row is `AlreadyRevoked` (an idempotent replay).
@@ -223,6 +224,7 @@ pub async fn revoke_self(
         .execute(&mut *tx)
         .await?;
     revoke_invites_of(&mut tx, sub, &now).await?;
+    crate::signin_link::revoke_for_sub(&mut tx, sub).await?;
     tx.commit().await?;
     Ok(SelfRevocation::Revoked)
 }

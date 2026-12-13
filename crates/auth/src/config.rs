@@ -53,6 +53,9 @@ pub struct Config {
     pub iptv_service_url: String,
     /// IPTV_DISABLED=1|true: no IPTV surface, so nothing to call.
     pub iptv_disabled: bool,
+    /// SIGNIN_LINK_DISABLED=1|true: the personal sign-in link routes are not
+    /// mounted (404) and /api/limits says `signinLinkEnabled: false`.
+    pub signin_link_disabled: bool,
     /// The nightly expired-device-token sweep (node-cron syntax).
     pub token_sweep_cron: String,
 }
@@ -234,6 +237,10 @@ impl Config {
                 .into()
             }),
             iptv_disabled: matches!(get("IPTV_DISABLED").as_deref(), Some("1" | "true")),
+            signin_link_disabled: matches!(
+                get("SIGNIN_LINK_DISABLED").as_deref(),
+                Some("1" | "true")
+            ),
             token_sweep_cron: get("TOKEN_SWEEP_CRON").unwrap_or_else(|| "15 3 * * *".into()),
         })
     }

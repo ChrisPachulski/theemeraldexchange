@@ -29,6 +29,8 @@ const SWEEP_EVERY: Duration = Duration::from_secs(60);
 pub enum Kind {
     /// Device-link start.
     Pin,
+    /// Sign-in link redeem: a guessable bearer credential, so the strictest.
+    SigninLink,
     /// Device-link poll and Plex PIN poll (one shared set of buckets).
     Check,
     Apple,
@@ -40,6 +42,7 @@ impl Kind {
     fn as_str(self) -> &'static str {
         match self {
             Kind::Pin => "pin",
+            Kind::SigninLink => "signin_link",
             Kind::Check => "check",
             Kind::Apple => "apple",
             Kind::Google => "google",
@@ -51,7 +54,7 @@ impl Kind {
     /// verify plus an authZ decision each, with no innocuous polling.
     fn client_limit(self) -> u32 {
         match self {
-            Kind::Pin => 10,
+            Kind::Pin | Kind::SigninLink => 10,
             Kind::Check => 300,
             Kind::Apple | Kind::Google | Kind::Workos => 20,
         }
@@ -60,6 +63,7 @@ impl Kind {
     fn global_limit(self) -> u32 {
         match self {
             Kind::Pin => 120,
+            Kind::SigninLink => 60,
             Kind::Check => 600,
             Kind::Apple | Kind::Google | Kind::Workos => 200,
         }
