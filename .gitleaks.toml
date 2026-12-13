@@ -1,0 +1,25 @@
+# Gitleaks config, picked up from the repo root by CI (.github/workflows/gitleaks.yml)
+# and by the local claude-sync pre-commit hook.
+[extend]
+useDefault = true
+
+# Old commits whose only findings are test vectors and placeholders, reviewed
+# 2026-12-13 (each matched value was read):
+#   tests/vectors/*.json             fixed test keys and the HMACs derived from them
+#   crates/media-core/src/tmdb.rs    "0123..." placeholder key in a unit test
+#   crates/ytresolve/src/potoken.rs  literal token in a unit test
+#   server/services/*.test.ts        placeholder secret and a fake JWT (files deleted since)
+# Only these past commits are skipped; every new commit is scanned in full.
+# Never add a commit here to wave through a real value: fix the commit instead.
+[[allowlists]]
+description = "historic test vectors and placeholders"
+commits = [
+  "018b5a3d67234fcf39c1b8ba62b85d43f28718cc",
+  "24641d651badb6f7d8cd9ab427c1942d45ac637e",
+  "2c9b907d39d07a94225639475475f5bff8e53ad0",
+  "47a1209fb2fe2bee8c7281a399d80e2838f64845",
+  "a096032c367c646b2b29b8f9f414183a0f615526",
+  "d0f8dfff2c8680f46ff5000c597f62a6528361fa",
+  "d1e4222bcf8b009b406a679bc58eb6fa4aa72ff7",
+  "eaed42b558a4392f94975f90cdf390a56a5a8455",
+]
