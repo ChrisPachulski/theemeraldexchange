@@ -452,3 +452,9 @@ jobs:
             echo 'deploy-nas.sh must route every build through nas-safe-build.sh' >&2
             exit 1
           fi
+
+      # The scripts' own Python tests (offline fixtures, standard library only;
+      # ubuntu-latest ships python3). Nothing ran scripts/test_live_timeline.py
+      # before this step.
+      - name: Script unit tests
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
