@@ -817,3 +817,145 @@ async fn a_mint_racing_a_revocation_stores_no_live_link() {
     assert!(store_link(&st, &h, PLEX).await.unwrap().is_some());
     assert_eq!(row_count(&st, live).await, 1);
 }
+
+async fn load_row(st: &AuthState, code: &str) -> Row {
+    sqlx::query_as(
+        "SELECT sub, issued_by, username, auth_mode, expires_at, consumed_at, revoked_at \
+         FROM signin_links WHERE code_hash = ?",
+    )
+    .bind(hash_code(code))
+    .fetch_one(&st.pool)
+    .await
+    .unwrap()
+}
+
+const TV: Device<'static> = Device {
+    id: "ulid-tv-1",
+    name: "Living room",
+    platform: "tvos",
+};
+
+#[tokio::test]
+async fn a_member_revoked_before_issuance_gets_no_token() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, ADMIN, "admin", "google").await;
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    add_member(&st.pool, PLEX, "user", "plex").await;
+    let app = crate::router(st.clone());
+    let keys = st.device_keys.as_deref().unwrap();
+
+    // The redeem's early checks passed; the member is revoked before issuance.
+    let code = code_of(&mint_own_ok(&app, &st, APPLE, "p").await);
+    let row = load_row(&st, &code).await;
+    set_revoked(&st.pool, APPLE).await;
+    let issued = issue_token(
+        &st,
+        keys,
+        &hash_code(&code),
+        &row,
+        AuthMode::Apple,
+        &TV,
+        st.now(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(issued, Issued::NotAllowed));
+    assert_eq!(
+        row_count(&st, "SELECT COUNT(*) FROM device_tokens").await,
+        0
+    );
+    assert_eq!(
+        link_state(&st, &code).await,
+        (false, false),
+        "left unconsumed"
+    );
+
+    // A delegated link whose issuer is revoked in the same window.
+    let admin = cookie(&st, ADMIN, "Owner", Role::Admin);
+    let code = code_of(
+        &post(&app, &admin_path(PLEX), None, &[("cookie", &admin)])
+            .await
+            .json(),
+    );
+    let row = load_row(&st, &code).await;
+    set_revoked(&st.pool, ADMIN).await;
+    let issued = issue_token(
+        &st,
+        keys,
+        &hash_code(&code),
+        &row,
+        AuthMode::Plex,
+        &TV,
+        st.now(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(issued, Issued::NotAllowed));
+    assert_eq!(
+        row_count(&st, "SELECT COUNT(*) FROM device_tokens").await,
+        0
+    );
+    assert_eq!(
+        link_state(&st, &code).await,
+        (false, false),
+        "left unconsumed"
+    );
+}
+
+#[tokio::test]
+async fn issuance_mints_exactly_one_token_with_the_live_role() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let keys = st.device_keys.as_deref().unwrap();
+    let code = code_of(&mint_own_ok(&app, &st, APPLE, "p").await);
+    let row = load_row(&st, &code).await;
+    sqlx::query("UPDATE members SET role = 'admin' WHERE sub = ?")
+        .bind(APPLE)
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    let Issued::Token { token, role, .. } = issue_token(
+        &st,
+        keys,
+        &hash_code(&code),
+        &row,
+        AuthMode::Apple,
+        &TV,
+        st.now(),
+    )
+    .await
+    .unwrap() else {
+        panic!("not issued");
+    };
+    assert_eq!(role, Role::Admin);
+    let claims = device_tokens::verify(&st.pool, keys, &token, unix_now())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (claims.sub.as_str(), claims.role.as_str()),
+        (APPLE, "admin")
+    );
+    assert_eq!(
+        row_count(&st, "SELECT COUNT(*) FROM device_tokens").await,
+        1
+    );
+    assert_eq!(link_state(&st, &code).await, (true, false));
+    let again = issue_token(
+        &st,
+        keys,
+        &hash_code(&code),
+        &row,
+        AuthMode::Apple,
+        &TV,
+        st.now(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(again, Issued::Used));
+    assert_eq!(
+        row_count(&st, "SELECT COUNT(*) FROM device_tokens").await,
+        1
+    );
+}

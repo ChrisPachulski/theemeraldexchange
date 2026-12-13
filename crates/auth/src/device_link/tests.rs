@@ -390,3 +390,100 @@ async fn start_and_poll_reject_bad_bodies() {
     assert!(logs.contains("outcome=\"invalid\""), "{logs}");
     assert!(logs.contains("provider=\"link\""), "{logs}");
 }
+
+/// start -> claim by `sub` over its cookie; the code.
+async fn claimed(app: &Router, st: &AuthState, sub: &str) -> String {
+    let code = started(app).await;
+    let cookie = cookie(st, sub, "ana", Role::User);
+    let claim = post(
+        app,
+        "/claim",
+        &json!({ "code": code }).to_string(),
+        &[("cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(claim.status, 200, "{}", claim.text);
+    code
+}
+
+async fn token_count(st: &AuthState) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM device_tokens")
+        .fetch_one(&st.pool)
+        .await
+        .unwrap()
+}
+
+async fn consumed(st: &AuthState, code: &str) -> bool {
+    let at: Option<i64> =
+        sqlx::query_scalar("SELECT consumed_at FROM device_link_codes WHERE code = ?")
+            .bind(code)
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    at.is_some()
+}
+
+#[tokio::test]
+async fn a_member_revoked_after_the_claim_gets_no_token() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, WORKOS, "user", "workos").await;
+    let app = crate::router(st.clone());
+    let code = claimed(&app, &st, WORKOS).await;
+    set_revoked(&st.pool, WORKOS).await;
+    let r = post(&app, "/poll", &poll_body(&code, "ulid-tv-1"), &[]).await;
+    assert_eq!(r.text, r#"{"status":"denied","reason":"unknown_code"}"#);
+    assert_eq!(token_count(&st).await, 0);
+    assert!(!consumed(&st, &code).await, "left unconsumed");
+}
+
+#[tokio::test]
+async fn a_member_revoked_before_issuance_gets_no_token() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, WORKOS, "user", "workos").await;
+    let app = crate::router(st.clone());
+    let code = claimed(&app, &st, WORKOS).await;
+    // The poll's early checks passed; the member is revoked before issuance.
+    let row = row(&st, &code).await.unwrap().unwrap();
+    set_revoked(&st.pool, WORKOS).await;
+    let keys = st.device_keys.as_deref().unwrap();
+    let issued = issue_token(&st, keys, &code, &row, WORKOS, AuthMode::Workos, st.now())
+        .await
+        .unwrap();
+    assert!(issued.is_none());
+    assert_eq!(token_count(&st).await, 0);
+    assert!(!consumed(&st, &code).await, "left unconsumed");
+}
+
+#[tokio::test]
+async fn a_poll_mints_exactly_one_token_with_the_live_role() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, WORKOS, "user", "workos").await;
+    let app = crate::router(st.clone());
+    let code = claimed(&app, &st, WORKOS).await;
+    // Promoted after the claim: the role is read when the token is issued.
+    sqlx::query("UPDATE members SET role = 'admin' WHERE sub = ?")
+        .bind(WORKOS)
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    let done = post(&app, "/poll", &poll_body(&code, "ulid-tv-1"), &[]).await;
+    let body = done.json();
+    assert_eq!(
+        body["user"],
+        json!({ "sub": WORKOS, "username": "ana", "role": "admin" }),
+        "{}",
+        done.text
+    );
+    let claims = device_tokens::verify(
+        &st.pool,
+        st.device_keys.as_deref().unwrap(),
+        body["token"].as_str().unwrap(),
+        unix_now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(claims.role, "admin");
+    assert_eq!(token_count(&st).await, 1);
+    assert!(consumed(&st, &code).await);
+}

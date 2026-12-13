@@ -164,12 +164,12 @@ pub(crate) async fn store_link(
     // Re-checked under the write lock: a revocation (or demotion) that
     // committed after the handler's check must not be followed by a live row.
     let admin_subs = &st.config.admin_subs;
-    let holder_role = live_role(&mut tx, admin_subs, &h.sub).await?;
+    let holder_role = members::live_role(&mut tx, admin_subs, &h.sub).await?;
     let authorized = if issued_by == h.sub {
         holder_role.is_some()
     } else {
         holder_role == Some(Role::User)
-            && live_role(&mut tx, admin_subs, issued_by).await? == Some(Role::Admin)
+            && members::live_role(&mut tx, admin_subs, issued_by).await? == Some(Role::Admin)
     };
     if !authorized {
         tx.rollback().await?;
@@ -203,27 +203,6 @@ pub(crate) async fn store_link(
     .await?;
     tx.commit().await?;
     Ok(Some((code, expires_at)))
-}
-
-/// `sub`'s effective role read inside `tx` (members::member_status and
-/// effective_role on the locked connection), or None when it is not allowed.
-async fn live_role(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    admin_subs: &[String],
-    sub: &str,
-) -> Result<Option<Role>> {
-    if !crate::valid_sub(sub) {
-        return Ok(None);
-    }
-    if admin_subs.iter().any(|a| a == sub) {
-        return Ok(Some(Role::Admin));
-    }
-    Ok(
-        sqlx::query_scalar("SELECT role FROM members WHERE sub = ? AND revoked_at IS NULL")
-            .bind(sub)
-            .fetch_optional(&mut **tx)
-            .await?,
-    )
 }
 
 /// A link for the caller. Over a cookie the session's name stands in when
@@ -275,7 +254,7 @@ async fn mint_for_member(
 }
 
 #[derive(sqlx::FromRow)]
-struct Row {
+pub(crate) struct Row {
     sub: String,
     issued_by: String,
     username: String,
@@ -355,59 +334,25 @@ async fn redeem_inner(
     if row.expires_at < now {
         return Ok(denied("expired"));
     }
-    // The same allowlist verdict every sign-in uses, read now: a member
-    // revoked since the mint gets nothing.
-    let admin_subs = &st.config.admin_subs;
-    if members::member_status(&st.pool, admin_subs, &row.sub).await? != MemberStatus::Allowed {
-        return Ok(denied("unknown_code"));
-    }
     let Some(auth_mode) = AuthMode::parse(&row.auth_mode) else {
         return Ok(denied("unknown_code"));
     };
-    let role = members::effective_role(&st.pool, admin_subs, &row.sub).await?;
-    // A link an admin minted for someone else is a delegation: it never
-    // yields an admin session (the member may have been promoted since), and
-    // it lives only while its issuer is still an allowed admin.
-    if row.issued_by != row.sub
-        && (role == Role::Admin
-            || members::member_status(&st.pool, admin_subs, &row.issued_by).await?
-                != MemberStatus::Allowed
-            || members::effective_role(&st.pool, admin_subs, &row.issued_by).await? != Role::Admin)
-    {
-        return Ok(denied("unknown_code"));
-    }
     let keys = st.device_keys.as_deref().ok_or(Error::NoDeviceSecret)?;
-    // Consume before minting, guarded, so two racing redeems mint one token.
-    let won = sqlx::query(
-        "UPDATE signin_links SET consumed_at = ?, consumed_device_id = ? \
-         WHERE code_hash = ? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at >= ?",
-    )
-    .bind(now)
-    .bind(device_id)
-    .bind(&code_hash)
-    .bind(now)
-    .execute(&st.pool)
-    .await?
-    .rows_affected();
-    if won == 0 {
-        return Ok(denied("used"));
-    }
-    let server_id = crate::ensure_server_id(&st.pool).await?;
-    let token = device_tokens::mint(
-        &st.pool,
-        keys,
-        &MintInput {
-            sub: &row.sub,
-            role,
-            auth_mode,
-            device_id,
-            device_platform,
-            device_name,
-            username: Some(&row.username),
-            server_id: &server_id,
-        },
-    )
-    .await?;
+    let device = Device {
+        id: device_id,
+        name: device_name,
+        platform: device_platform,
+    };
+    let (token, server_id, role) =
+        match issue_token(st, keys, &code_hash, &row, auth_mode, &device, now).await? {
+            Issued::Token {
+                token,
+                server_id,
+                role,
+            } => (token, server_id, role),
+            Issued::Used => return Ok(denied("used")),
+            Issued::NotAllowed => return Ok(denied("unknown_code")),
+        };
     outcome.record(Outcome::Authorized, Reason::SigninLink);
     Ok(Json(Authorized {
         status: "authorized",
@@ -420,6 +365,101 @@ async fn redeem_inner(
         },
     })
     .into_response())
+}
+
+/// The device a redeem signs in.
+pub(crate) struct Device<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) platform: &'a str,
+}
+
+pub(crate) enum Issued {
+    Token {
+        token: String,
+        server_id: String,
+        role: Role,
+    },
+    /// Another redeem consumed the row first.
+    Used,
+    /// The member (or a delegating issuer) is no longer allowed.
+    NotAllowed,
+}
+
+/// Consume the link, re-check the member (and a delegating issuer) and mint
+/// the device token, in one BEGIN IMMEDIATE write transaction. A revocation
+/// either commits before this takes the lock, so the read below sees it and
+/// the transaction rolls back (the link stays unconsumed), or it waits for this
+/// commit, and the device-token cascade that follows the revocation then
+/// revokes the token row inserted here. No token row lands after a cascade.
+///
+/// The membership verdict is the one every sign-in uses, read live; so is the
+/// role. A link an admin minted for someone else is a delegation: it never
+/// yields an admin session (the member may have been promoted since), and it
+/// lives only while its issuer is still an allowed admin.
+pub(crate) async fn issue_token(
+    st: &AuthState,
+    keys: &device_tokens::Keys,
+    code_hash: &str,
+    row: &Row,
+    auth_mode: AuthMode,
+    device: &Device<'_>,
+    now: i64,
+) -> Result<Issued> {
+    let admin_subs = &st.config.admin_subs;
+    // Before the lock: it writes once, on a connection of its own.
+    let server_id = crate::ensure_server_id(&st.pool).await?;
+    let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
+    // Consume before minting, guarded, so two racing redeems mint one token.
+    let won = sqlx::query(
+        "UPDATE signin_links SET consumed_at = ?, consumed_device_id = ? \
+         WHERE code_hash = ? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at >= ?",
+    )
+    .bind(now)
+    .bind(device.id)
+    .bind(code_hash)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if won == 0 {
+        tx.rollback().await?;
+        return Ok(Issued::Used);
+    }
+    let role = members::live_role(&mut tx, admin_subs, &row.sub).await?;
+    let allowed = match role {
+        None => false,
+        Some(_) if row.issued_by == row.sub => true,
+        Some(Role::Admin) => false,
+        Some(Role::User) => {
+            members::live_role(&mut tx, admin_subs, &row.issued_by).await? == Some(Role::Admin)
+        }
+    };
+    let (Some(role), true) = (role, allowed) else {
+        tx.rollback().await?;
+        return Ok(Issued::NotAllowed);
+    };
+    let token = device_tokens::mint_on(
+        &mut *tx,
+        keys,
+        &MintInput {
+            sub: &row.sub,
+            role,
+            auth_mode,
+            device_id: device.id,
+            device_platform: device.platform,
+            device_name: device.name,
+            username: Some(&row.username),
+            server_id: &server_id,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Issued::Token {
+        token,
+        server_id,
+        role,
+    })
 }
 
 /// A revoked member's unredeemed links die with them, both the links that

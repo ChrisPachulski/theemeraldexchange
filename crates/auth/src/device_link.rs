@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::device_tokens::{self, MintInput};
+use crate::members;
 use crate::outcome::{Outcome, Phase, Provider, Reason, Reporter};
 use crate::ratelimit::Kind;
 use crate::signin::{error, internal, json_body, text};
@@ -101,22 +102,21 @@ pub(crate) struct LinkedUser<'a> {
 }
 
 #[derive(sqlx::FromRow)]
-struct Row {
+pub(crate) struct Row {
     device_id: String,
     device_name: String,
     device_platform: String,
     expires_at: i64,
     claimed_sub: Option<String>,
     claimed_username: Option<String>,
-    claimed_role: Option<String>,
     claimed_auth_mode: Option<String>,
     consumed_at: Option<i64>,
 }
 
-async fn row(st: &AuthState, code: &str) -> Result<Option<Row>> {
+pub(crate) async fn row(st: &AuthState, code: &str) -> Result<Option<Row>> {
     Ok(sqlx::query_as(
         "SELECT device_id, device_name, device_platform, expires_at, claimed_sub, \
-         claimed_username, claimed_role, claimed_auth_mode, consumed_at \
+         claimed_username, claimed_auth_mode, consumed_at \
          FROM device_link_codes WHERE code = ?",
     )
     .bind(code)
@@ -322,33 +322,82 @@ async fn poll_inner(
     let Some(sub) = row.claimed_sub.as_deref() else {
         return Ok(Json(json!({ "status": "pending" })).into_response());
     };
-    let role = row
-        .claimed_role
-        .as_deref()
-        .and_then(Role::parse)
-        .unwrap_or(Role::User);
-    let username = row.claimed_username.as_deref().unwrap_or(sub);
     // A claim always records the mode (TS's `?? 'plex'` default had no row to
     // serve), so a row without one is refused rather than guessed.
     let Some(auth_mode) = row.claimed_auth_mode.as_deref().and_then(AuthMode::parse) else {
         return Ok(denied("unknown_code"));
     };
+    let username = row.claimed_username.as_deref().unwrap_or(sub);
     let keys = st.device_keys.as_deref().ok_or(Error::NoDeviceSecret)?;
+    let Some(Issued {
+        token,
+        server_id,
+        role,
+    }) = issue_token(st, keys, &code, &row, sub, auth_mode, now).await?
+    else {
+        return Ok(denied("unknown_code"));
+    };
+    outcome.record(Outcome::Authorized, Reason::DeviceLink);
+    Ok(Json(Authorized {
+        status: "authorized",
+        token,
+        server_id,
+        user: LinkedUser {
+            sub,
+            username,
+            role,
+        },
+    })
+    .into_response())
+}
+
+pub(crate) struct Issued {
+    pub(crate) token: String,
+    pub(crate) server_id: String,
+    pub(crate) role: Role,
+}
+
+/// Consume the claimed code, re-check that `sub` is still allowed and mint
+/// the device token, in one BEGIN IMMEDIATE write transaction; None (the code
+/// left unconsumed) when the code was consumed first or the member is no
+/// longer allowed. A revocation either commits before this takes the lock, so
+/// the read below sees it and the transaction rolls back, or it waits for this
+/// commit, and the device-token cascade that follows the revocation then
+/// revokes the token row inserted here. No token row lands after a cascade.
+/// The role is the one that read returns, not the claim's snapshot.
+pub(crate) async fn issue_token(
+    st: &AuthState,
+    keys: &device_tokens::Keys,
+    code: &str,
+    row: &Row,
+    sub: &str,
+    auth_mode: AuthMode,
+    now: i64,
+) -> Result<Option<Issued>> {
+    let username = row.claimed_username.as_deref().unwrap_or(sub);
+    // Before the lock: it writes once, on a connection of its own.
+    let server_id = crate::ensure_server_id(&st.pool).await?;
+    let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
     // Consume before minting, guarded, so two racing polls mint one token.
     let won = sqlx::query(
         "UPDATE device_link_codes SET consumed_at = ? WHERE code = ? AND consumed_at IS NULL",
     )
     .bind(now)
-    .bind(&code)
-    .execute(&st.pool)
+    .bind(code)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
-    if won == 0 {
-        return Ok(denied("unknown_code"));
-    }
-    let server_id = crate::ensure_server_id(&st.pool).await?;
-    let token = device_tokens::mint(
-        &st.pool,
+    let role = if won == 0 {
+        None
+    } else {
+        members::live_role(&mut tx, &st.config.admin_subs, sub).await?
+    };
+    let Some(role) = role else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    let token = device_tokens::mint_on(
+        &mut *tx,
         keys,
         &MintInput {
             sub,
@@ -362,18 +411,12 @@ async fn poll_inner(
         },
     )
     .await?;
-    outcome.record(Outcome::Authorized, Reason::DeviceLink);
-    Ok(Json(Authorized {
-        status: "authorized",
+    tx.commit().await?;
+    Ok(Some(Issued {
         token,
         server_id,
-        user: LinkedUser {
-            sub,
-            username,
-            role,
-        },
-    })
-    .into_response())
+        role,
+    }))
 }
 
 #[cfg(test)]
