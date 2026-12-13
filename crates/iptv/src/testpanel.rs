@@ -26,6 +26,7 @@ enum Reply {
 #[derive(Default)]
 struct Inner {
     replies: Mutex<HashMap<String, Reply>>,
+    next: Mutex<HashMap<String, Value>>,
     feeds: Mutex<HashMap<String, Reply>>,
     hits: AtomicUsize,
     feed_hits: Mutex<Vec<String>>,
@@ -42,6 +43,9 @@ async fn serve(
 ) -> Response {
     inner.hits.fetch_add(1, Ordering::SeqCst);
     let action = q.get("action").cloned().unwrap_or_default();
+    if let Some(value) = inner.next.lock().unwrap().remove(&action) {
+        return axum::Json(value).into_response();
+    }
     let replies = inner.replies.lock().unwrap();
     let reply = q
         .get("series_id")
@@ -76,6 +80,15 @@ fn respond(reply: Option<Reply>) -> Response {
 }
 
 impl Panel {
+    /// Return this result once, then resume serving the usual fixture.
+    pub fn next_reply(&self, action: &str, value: Value) {
+        self.inner
+            .next
+            .lock()
+            .unwrap()
+            .insert(action.to_string(), value);
+    }
+
     pub async fn start() -> Self {
         let inner = Arc::new(Inner::default());
         let app = axum::Router::new()

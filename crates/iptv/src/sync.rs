@@ -121,7 +121,7 @@ impl CatalogSync {
             x.categories(Kind::Vod),
             x.categories(Kind::Series)
         )?;
-        let (live, vod, series) = tokio::try_join!(
+        let (mut live, vod, series) = tokio::try_join!(
             x.live_streams(fetched_at),
             x.vod_streams(fetched_at),
             x.series_list(fetched_at)
@@ -141,6 +141,21 @@ impl CatalogSync {
         .all(|n| *n == 0)
         {
             return Err("xtream_empty_response".into());
+        }
+
+        // A panel can still serve movies and shows while its live list is
+        // temporarily empty. Confirm once before pruning a whole lineup.
+        // This is outside the transaction: an error preserves the last sync,
+        // and two valid empty replies still allow genuine removals.
+        if live.is_empty()
+            && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM channels)")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(db_err)?
+        {
+            tracing::warn!("empty live list for a populated catalog, confirming before removal");
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            live = x.live_streams(fetched_at).await?;
         }
 
         // Episode expansion, 4 at a time to spare the provider. A failed series
@@ -670,6 +685,60 @@ mod tests {
         );
         let (value, _) = get_state(p, "last_sync").await.unwrap().unwrap();
         assert_eq!(value, "error:xtream.get_vod_streams_not_a_list");
+    }
+
+    #[tokio::test]
+    async fn recovery_one_empty_live_list_cannot_erase_a_populated_lineup() {
+        let (panel, sync, _dir) = setup().await;
+        let now = Utc::now();
+        done(sync.sync_at(now).await.unwrap());
+        panel.next_reply("get_live_streams", json!([]));
+        let refreshed = done(
+            sync.sync_at(now + chrono::TimeDelta::seconds(5))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(refreshed.channels, 1);
+        assert_eq!(
+            count(
+                &sync.pool,
+                "SELECT COUNT(*) FROM channels WHERE stream_id = 10"
+            )
+            .await,
+            1
+        );
+
+        // A genuine removal must still be reconciled.
+        panel.set("get_live_streams", json!([]));
+        let cleared = done(
+            sync.sync_at(now + chrono::TimeDelta::seconds(10))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(cleared.channels, 0);
+        assert_eq!(count(&sync.pool, "SELECT COUNT(*) FROM channels").await, 0);
+    }
+
+    #[tokio::test]
+    async fn recovery_failed_confirmation_keeps_the_last_good_lineup() {
+        let (panel, sync, _dir) = setup().await;
+        let now = Utc::now();
+        done(sync.sync_at(now).await.unwrap());
+        panel.next_reply("get_live_streams", json!([]));
+        panel.set_status("get_live_streams", 503);
+        assert!(
+            sync.sync_at(now + chrono::TimeDelta::seconds(5))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            count(
+                &sync.pool,
+                "SELECT COUNT(*) FROM channels WHERE stream_id = 10"
+            )
+            .await,
+            1
+        );
     }
 
     #[tokio::test]
