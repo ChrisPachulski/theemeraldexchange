@@ -1403,7 +1403,7 @@ async fn on_demand_bytes(
 }
 
 /// Starting window the first manifest response waits for.
-const START_SEGMENTS: usize = 4;
+pub(crate) const START_SEGMENTS: usize = 4;
 /// Well inside the client's 25 s readiness watchdog; a cold HEVC probe (10M
 /// analyzeduration) can push the first segment past 8 s.
 const MANIFEST_WAIT: Duration = Duration::from_secs(15);

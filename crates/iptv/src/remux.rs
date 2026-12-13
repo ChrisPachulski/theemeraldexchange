@@ -34,6 +34,9 @@ use crate::streams::{DEAD_FEED_CLEAN_EOF, DeadFeeds, UPSTREAM_USER_AGENT, encode
 
 /// A channel seen serving non-H.264 video is re-encoded this long.
 const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
+/// A provider can send keepalives forever without a single playable frame.
+/// Allow the 15 s playlist wait and one Retry-After interval for a slow start.
+const FIRST_SEGMENT_LIMIT: Duration = Duration::from_secs(18);
 /// Discontinuity bursts and large jumps warrant a progress check even at startup.
 pub const TS_STORM_LINES: u32 = 30;
 /// Jump large enough to arm the progress watchdog, in microseconds (1 h).
@@ -60,7 +63,8 @@ pub(crate) struct Timings {
     /// After a segment or a severe clock warning, allow for provider
     /// bursts (gaps of about 10 s) before declaring the muxer stuck.
     pub stall: Duration,
-    /// A dial younger than this that faults is not relaunched; the session ends.
+    /// Minimum healthy run for repeated in-place retries. A new session
+    /// that already supplied its starting window gets one early retry.
     pub relaunch_floor: Duration,
     pub storm_window: Duration,
     /// A clean EOF sooner than this is a dead-channel placeholder.
@@ -929,11 +933,13 @@ async fn supervise(
     let sh = remux.0.clone();
     let t = sh.t;
     let mut rx_open = true;
+    let mut initial_launch = true;
     loop {
         let spawned = Instant::now();
         let pid = child.id();
         let mut lines = BufReader::new(child.stderr.take().expect("stderr piped")).split(b'\n');
         let mut probe = Probe::new(plan.reencode, t.storm_window);
+        let first_segment_deadline = spawned + FIRST_SEGMENT_LIMIT;
         let mut stall: Option<Instant> = None;
         let mut term_kill: Option<Instant> = None;
         let mut stderr_open = true;
@@ -972,7 +978,7 @@ async fn supervise(
                         Verdict::WatchClock(reason) => {
                             // Only an actual new segment can extend the deadline.
                             // Reopening here can replay the very same damaged packet.
-                            stall.get_or_insert_with(|| Instant::now() + t.stall);
+                            stall.get_or_insert_with(|| first_segment_deadline.min(Instant::now() + t.stall));
                             tracing::warn!(session_id = plan.session_id, "{reason}; watching segment progress");
                         }
                         Verdict::Log { arm_stall } => {
@@ -983,9 +989,22 @@ async fn supervise(
                         }
                     }
                 }
-                _ = sleep_until(stall.unwrap_or_else(Instant::now)), if stall.is_some() => {
-                    let reason = format!("no new segment (stallMs={})", t.stall.as_millis());
-                    relaunch = kill(&plan, &mut child, &reason, probe.saw_output, spawned, t);
+                _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if !killed && term_kill.is_none() => {
+                    let reason = if stall.is_none() {
+                        format!("no first segment (startupMs={})", FIRST_SEGMENT_LIMIT.as_millis())
+                    } else {
+                        format!("no new segment (stallMs={})", t.stall.as_millis())
+                    };
+                    // A provider can send a whole window in one burst, then
+                    // stall. Preserve the signed segments the player is still
+                    // reading through one same-feed retry. An inherited playlist
+                    // must never qualify the next short-lived child for a retry.
+                    relaunch = stall.is_some() && probe.saw_output
+                        && (spawned.elapsed() >= t.relaunch_floor
+                            || (initial_launch && crate::remux_map::manifest_ready(
+                                &plan.manifest_path, crate::streams::START_SEGMENTS,
+                            )));
+                    kill(&plan, &mut child, &reason, relaunch, spawned);
                     killed = true;
                     stall = None;
                 }
@@ -1069,6 +1088,7 @@ async fn supervise(
         };
         match next {
             Some((c, id)) => {
+                initial_launch = false;
                 child = c;
                 child_id = id;
             }
@@ -1080,31 +1100,20 @@ async fn supervise(
     }
 }
 
-/// SIGKILL a faulted launch. True when it proved itself (output, past the
-/// floor) and is relaunched in place; a young dial that faults means the fresh
-/// connection is bad, so the session ends and the reconnect throttle applies.
-fn kill(
-    plan: &Plan,
-    child: &mut Child,
-    reason: &str,
-    saw_output: bool,
-    spawned: Instant,
-    t: Timings,
-) -> bool {
-    let relaunch = saw_output && spawned.elapsed() >= t.relaunch_floor;
+/// Stop the stalled process. Its replacement, if any, waits for it to exit.
+fn kill(plan: &Plan, child: &mut Child, reason: &str, relaunch: bool, spawned: Instant) {
     tracing::warn!(
         session_id = plan.session_id,
         stream_id = plan.stream_id,
         lived_ms = spawned.elapsed().as_millis() as u64,
         "{reason}; {}",
         if relaunch {
-            "relaunching ffmpeg in place to re-base timestamps"
+            "relaunching ffmpeg in place on the same feed"
         } else {
             "ending the session"
         }
     );
     let _ = child.start_kill();
-    relaunch
 }
 
 #[cfg(unix)]

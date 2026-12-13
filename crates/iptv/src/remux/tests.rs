@@ -478,6 +478,32 @@ async fn one_jump_over_an_hour_without_progress_relaunches_in_place() {
 }
 
 #[tokio::test]
+async fn recovery_a_busy_input_without_a_first_segment_cannot_hold_the_slot_forever() {
+    // A live socket can keep passing the per-read timeout without ever
+    // yielding usable video. Even the output header is not a segment.
+    let r = r(&format!("{OUTPUT}{LIVE}"));
+    let s = r.start("74", "plex:test").unwrap();
+    r.launched(1).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(15)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        r.remux.is_active(&s.session_id),
+        "cut off a slow first playlist"
+    );
+    r.remux.heartbeat(&s.session_id);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    tokio::time::resume();
+    r.gone(&s.session_id).await;
+    assert_eq!(r.remux.live_upstream_count(), 0);
+    assert_eq!(r.fake.argvs().len(), 1, "redialed without a waiting viewer");
+    assert!(
+        !r.dead.is_dead("74"),
+        "a timeout is not an off-air placeholder"
+    );
+}
+
+#[tokio::test]
 async fn a_muxer_that_stops_cutting_segments_is_relaunched_in_place() {
     let segs: String = (1..=3)
         .map(|i| {
