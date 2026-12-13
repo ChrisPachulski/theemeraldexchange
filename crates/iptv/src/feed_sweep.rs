@@ -268,11 +268,16 @@ pub fn enabled(config: &Config) -> bool {
 }
 
 /// Every minute, one sweep run (at most one at a time).
-pub fn spawn(pool: SqlitePool, streams: Arc<Streams>, config: Arc<Config>) -> JoinHandle<()> {
+pub fn spawn(
+    sync: Arc<crate::sync::CatalogSync>,
+    streams: Arc<Streams>,
+    config: Arc<Config>,
+) -> JoinHandle<()> {
     let cron = crate::scheduler::parse_cron("* * * * *").expect("minute cron parses");
     tokio::spawn(crate::scheduler::every(cron, move || {
-        let (pool, streams, config) = (pool.clone(), streams.clone(), config.clone());
+        let (sync, streams, config) = (sync.clone(), streams.clone(), config.clone());
         async move {
+            let pool = &sync.pool;
             let Ok(creds) = Creds::from_config(&config) else {
                 return;
             };
@@ -281,13 +286,14 @@ pub fn spawn(pool: SqlitePool, streams: Arc<Streams>, config: Arc<Config>) -> Jo
             let hours = config.iptv_feed_sweep_hours_utc.clone();
             let idle = || -> crate::feed_verify::BoxFuture<'_, bool> {
                 Box::pin(sweep_idle(
-                    &pool,
+                    pool,
                     &remux,
                     &hours,
                     chrono::Utc::now().timestamp_millis(),
                 ))
             };
-            if let Err(e) = run_sweep(&pool, &streams.feed, &io, &idle, MAX_CHECKS, GAP_MS).await {
+            let sweep = run_sweep(pool, &streams.feed, &io, &idle, MAX_CHECKS, GAP_MS);
+            if let Some(Err(e)) = sync.while_idle(sweep).await {
                 tracing::error!(error = %e, "feed check sweep failed");
             }
         }

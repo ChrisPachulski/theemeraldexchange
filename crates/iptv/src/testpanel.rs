@@ -31,6 +31,7 @@ struct Inner {
     next: Mutex<HashMap<String, Reply>>,
     feeds: Mutex<HashMap<String, Reply>>,
     hits: AtomicUsize,
+    episode_hits: Mutex<Vec<i64>>,
     feed_hits: Mutex<Vec<String>>,
 }
 
@@ -45,6 +46,13 @@ async fn serve(
 ) -> Response {
     inner.hits.fetch_add(1, Ordering::SeqCst);
     let action = q.get("action").cloned().unwrap_or_default();
+    if action == "get_series_info" {
+        inner
+            .episode_hits
+            .lock()
+            .unwrap()
+            .push(q["series_id"].parse().unwrap());
+    }
     if let Some(reply) = inner.next.lock().unwrap().remove(&action) {
         return respond(Some(reply));
     }
@@ -161,6 +169,9 @@ impl Panel {
     pub fn set_feed_status(&self, path: &str, status: u16) {
         self.put_feed(path, Reply::Status(status));
     }
+    pub fn hold_feed(&self, path: &str) {
+        self.put_feed(path, Reply::HungBody);
+    }
     pub fn set_feed_redirect(&self, path: &str, to: &str) {
         self.put_feed(path, Reply::Redirect(to.to_string()));
     }
@@ -176,6 +187,9 @@ impl Panel {
     }
     pub fn hits(&self) -> usize {
         self.inner.hits.load(Ordering::SeqCst)
+    }
+    pub fn episode_hits(&self) -> Vec<i64> {
+        self.inner.episode_hits.lock().unwrap().clone()
     }
 
     pub fn config(&self) -> Config {

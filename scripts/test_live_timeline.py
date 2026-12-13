@@ -39,6 +39,19 @@ class TimelineTest(unittest.TestCase):
             self.assertIn("retry=1", rows[0][1])
             self.assertEqual(list(live.history(db, 4)), [])
 
+    def test_provider_backoff_and_catalog_recovery_are_distinct(self):
+        prefix = "2026-12-13T12:01:02.234567890Z iptv::sync: "
+        log = [prefix + event for event in (
+            "episode lookups paused reason=429",
+            "resuming interrupted guide refresh",
+            "interrupted guide refresh completed programmes=42",
+            "feed check sweep failed error=database is locked",
+        )]
+        self.assertEqual([msg for _, msg in live.events(log, True)], [
+            "worker episode lookups paused", "worker guide recovery started",
+            "worker guide recovery finished", "worker idle check failed",
+        ])
+
     def test_window_keeps_duration_and_timestamp_support(self):
         self.assertEqual(live.cutoff("1h30m", 6000), 600)
         self.assertEqual(live.cutoff("2026-12-13T00:00:00Z", 0), 1797120000)

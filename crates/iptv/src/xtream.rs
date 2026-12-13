@@ -392,6 +392,20 @@ enum ListFailure {
     Rejected(String),
 }
 
+pub(crate) enum EpisodeReply {
+    Rows(Vec<EpisodeRow>),
+    Pause { reason: String, until: i64 },
+}
+
+fn retry_at(value: &str, now: i64) -> Option<i64> {
+    if let Ok(seconds) = value.trim().parse::<i64>() {
+        return (seconds >= 0).then(|| now.saturating_add(seconds));
+    }
+    DateTime::parse_from_rfc2822(value)
+        .ok()
+        .map(|d| d.timestamp())
+}
+
 impl Client {
     pub fn new(creds: Creds, timeout_ms: u64) -> Result<Self, String> {
         let http = reqwest::Client::builder()
@@ -549,15 +563,69 @@ impl Client {
     }
 
     pub async fn series_info(&self, series_id: i64) -> Result<Vec<EpisodeRow>, String> {
+        match self.episode_list(series_id, Utc::now().timestamp()).await? {
+            EpisodeReply::Rows(rows) => Ok(rows),
+            EpisodeReply::Pause { reason, .. } => Err(format!("xtream.get_series_info_{reason}")),
+        }
+    }
+
+    /// No retries here. A busy or rate-limited panel must stop the entire
+    /// expansion, including requests for other titles.
+    pub(crate) async fn episode_list(
+        &self,
+        series_id: i64,
+        now: i64,
+    ) -> Result<EpisodeReply, String> {
         let url = build_player_api_url(
             &self.creds,
             Some("get_series_info"),
             &[("series_id", series_id.to_string())],
         )?;
-        Ok(parse_series_info(
-            &self.get_json(url, "xtream.get_series_info").await?,
-            series_id,
-        ))
+        let pause = |reason: String, until: Option<i64>| {
+            Ok(EpisodeReply::Pause {
+                reason,
+                until: until.unwrap_or(now + 15 * 60),
+            })
+        };
+        let Ok(res) = send_guarded(&self.http, url, "xtream.get_series_info").await else {
+            return pause("transport".into(), None);
+        };
+        let status = res.status().as_u16();
+        if !res.status().is_success() {
+            let retry = res.headers().get(reqwest::header::RETRY_AFTER);
+            if matches!(status, 401 | 403 | 408 | 429 | 502 | 503 | 504) || retry.is_some() {
+                let until = retry
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|v| retry_at(v, now));
+                return pause(status.to_string(), until);
+            }
+            return Err(format!("xtream.get_series_info_{status}"));
+        }
+        let body: Value = match res.json().await {
+            Ok(body) => body,
+            Err(e) if e.is_timeout() || e.is_body() => return pause("interrupted".into(), None),
+            Err(_) => return Err("xtream.get_series_info_bad_json".into()),
+        };
+        if matches!(
+            str_(&body["user_info"]["auth"]).as_deref(),
+            Some("0" | "false")
+        ) {
+            return pause("account_denied".into(), None);
+        }
+        if !matches!(
+            body.get("episodes"),
+            Some(Value::Object(_) | Value::Array(_))
+        ) {
+            return Err("xtream.get_series_info_missing_episodes".into());
+        }
+        let rows = parse_series_info(&body, series_id);
+        if rows
+            .iter()
+            .any(|e| matches!(e.episode_id.as_str(), "" | "undefined" | "null"))
+        {
+            return Err("xtream.get_series_info_invalid_row".into());
+        }
+        Ok(EpisodeReply::Rows(rows))
     }
 }
 
@@ -866,6 +934,14 @@ mod tests {
             "xtream.get_vod_streams_body_timeout"
         );
         assert_eq!(p.hits(), 3);
+    }
+
+    #[test]
+    fn retry_after_understands_delta_seconds_and_http_dates() {
+        assert_eq!(retry_at("120", 1000), Some(1120));
+        assert_eq!(retry_at("Thu, 01 Jan 1970 00:20:00 GMT", 1000), Some(1200));
+        assert_eq!(retry_at("-10", 1000), None);
+        assert_eq!(retry_at("later", 1000), None);
     }
 
     #[tokio::test]

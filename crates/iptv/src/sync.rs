@@ -1,21 +1,23 @@
 //! Catalog sync (`syncOnce` in iptvSync.ts; the EPG half is `epg::refresh`).
 //!
-//! One run fetches categories and the three catalog lists, expands every series
-//! 4-wide, then writes everything in ONE transaction: upsert, delete what this
+//! One run fetches categories and the three catalog lists, expands only
+//! changed or missing episodes, then writes in ONE transaction: upsert, delete what this
 //! run did not see (by `fetched_at`), soft-delete orphaned title links, re-link
 //! and prune categories. Rows go in as one JSON array per table through
 //! `json_each`, so the write lock is held for SQL time only, not per-row
 //! round-trips.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::SqlitePool;
+use tokio::sync::watch;
 
 use crate::config::Config;
 use crate::xtream::{self, Client, Creds, Kind, iso};
+
+mod episodes;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyncStats {
@@ -39,13 +41,13 @@ pub enum SyncResult {
 pub struct CatalogSync {
     pub pool: SqlitePool,
     config: Arc<Config>,
-    running: AtomicBool,
+    running: watch::Sender<bool>,
 }
 
-struct Release<'a>(&'a AtomicBool);
+struct Release<'a>(&'a watch::Sender<bool>);
 impl Drop for Release<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.0.send_replace(false);
     }
 }
 
@@ -54,8 +56,34 @@ impl CatalogSync {
         Arc::new(CatalogSync {
             pool,
             config,
-            running: AtomicBool::new(false),
+            running: watch::Sender::new(false),
         })
+    }
+
+    /// A catalog refresh has priority over the overnight picture sweep.
+    /// Subscribe before checking the state so a refresh that begins during
+    /// a capture also interrupts it, even if the refresh ends quickly.
+    pub(crate) async fn while_idle<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        let mut running = self.running.subscribe();
+        if *running.borrow() {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            _ = running.changed() => None,
+            result = work => Some(result),
+        }
+    }
+
+    fn begin(&self) -> Option<Release<'_>> {
+        let acquired = self.running.send_if_modified(|running| {
+            if *running {
+                return false;
+            }
+            *running = true;
+            true
+        });
+        acquired.then(|| Release(&self.running))
     }
 
     /// Single-flight: a call while another run is in progress returns `Busy`.
@@ -64,45 +92,101 @@ impl CatalogSync {
         self.sync_at(Utc::now()).await
     }
 
+    /// A stopped container may have committed titles while still staging
+    /// the guide. Resume that stage without repeating thousands of requests.
+    /// A recorded failure is a completed attempt, never a retry-on-boot loop.
+    pub(crate) async fn on_start(&self) -> Result<(), String> {
+        let now = Utc::now();
+        let last = get_state(&self.pool, "last_sync").await.map_err(db_err)?;
+        let last_ts = last.as_ref().map(|(_, ts)| ts.as_str());
+        let phase = get_state(&self.pool, "sync_phase")
+            .await
+            .map_err(db_err)?
+            .filter(|(_, ts)| last_ts.is_none_or(|t| ts.as_str() > t));
+        let mut resume_guide = phase.as_ref().is_some_and(|(step, ts)| {
+            step == "guide" && !crate::scheduler::needs_bootstrap(Some(ts), now)
+        });
+        if !resume_guide && (phase.is_some() || crate::scheduler::needs_bootstrap(last_ts, now)) {
+            self.sync_once().await?;
+            return Ok(());
+        }
+        // Older binaries had no phase row. All three lists were committed
+        // in one transaction and share the run's fetched_at.
+        let mut legacy = None;
+        if !resume_guide
+            && let Some(ts) = last_ts
+            && let Ok(completed) = DateTime::parse_from_rfc3339(ts)
+        {
+            resume_guide = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM channels \
+                 WHERE julianday(fetched_at) > julianday(?) AND julianday(fetched_at) <= julianday(?))",
+            )
+            .bind(ts)
+            .bind(iso(now))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+            legacy = Some(completed.timestamp());
+        }
+        if !resume_guide {
+            return Ok(());
+        }
+        let Some(_release) = self.begin() else {
+            return Ok(());
+        };
+        if let Some(since) = legacy {
+            episodes::retain_unverified(&self.pool, since, &iso(now)).await?;
+        }
+        tracing::info!("resuming interrupted guide refresh");
+        let result = crate::epg::refresh(&self.pool, &self.config, now).await;
+        let programmes = self.finish(result, Utc::now()).await?;
+        tracing::info!(programmes, "interrupted guide refresh completed");
+        Ok(())
+    }
+
     /// `sync_once` with the clock started at `started`; later times are
     /// `started` plus elapsed, so a test can pin the EPG window.
     pub(crate) async fn sync_at(&self, started: DateTime<Utc>) -> Result<SyncResult, String> {
-        if self
-            .running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        let Some(_release) = self.begin() else {
             return Ok(SyncResult::Busy { busy: true });
-        }
-        let _release = Release(&self.running);
+        };
         let t0 = std::time::Instant::now();
         let now = || started + chrono::TimeDelta::from_std(t0.elapsed()).unwrap_or_default();
+        put_state(&self.pool, "sync_phase", "catalog", &iso(started))
+            .await
+            .map_err(db_err)?;
         let outcome = self.run(started, now).await;
         let finished = now();
-        match outcome {
-            Ok(mut stats) => {
-                put_state(&self.pool, "last_sync", "ok", &iso(finished))
-                    .await
-                    .map_err(|e| e.to_string())?;
-                stats.started_at = iso(started);
-                stats.finished_at = iso(finished);
-                stats.duration_ms = (finished - started).num_milliseconds();
-                Ok(SyncResult::Done(stats))
-            }
-            Err(e) => {
-                if let Err(pe) = put_state(
-                    &self.pool,
-                    "last_sync",
-                    &format!("error:{e}"),
-                    &iso(finished),
-                )
-                .await
-                {
-                    tracing::warn!("could not record sync error state: {pe}");
-                }
-                Err(e)
-            }
-        }
+        let mut stats = self.finish(outcome, finished).await?;
+        stats.started_at = iso(started);
+        stats.finished_at = iso(finished);
+        stats.duration_ms = (finished - started).num_milliseconds();
+        Ok(SyncResult::Done(stats))
+    }
+
+    async fn finish<T>(
+        &self,
+        outcome: Result<T, String>,
+        finished: DateTime<Utc>,
+    ) -> Result<T, String> {
+        let value = match &outcome {
+            Ok(_) => "ok".to_owned(),
+            Err(e) => format!("error:{e}"),
+        };
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        sqlx::query(UPSERT_STATE)
+            .bind("last_sync")
+            .bind(value)
+            .bind(iso(finished))
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query("DELETE FROM iptv_sync_state WHERE key='sync_phase'")
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        outcome
     }
 
     async fn run(
@@ -132,7 +216,7 @@ impl CatalogSync {
             x.categories(Kind::Vod),
             x.categories(Kind::Series)
         )?;
-        let (live, vod, series) = tokio::try_join!(
+        let (live, vod, mut series) = tokio::try_join!(
             x.live_streams(fetched_at),
             x.vod_streams(fetched_at),
             x.series_list(fetched_at)
@@ -154,22 +238,17 @@ impl CatalogSync {
             return Err("xtream_empty_response".into());
         }
 
-        // Episode expansion, 4 at a time to spare the provider. A failed series
-        // is logged and skipped, never fatal.
-        let cursor = AtomicUsize::new(0);
-        let episodes = Mutex::new(Vec::new());
-        let worker = || async {
-            while let Some(s) = series.get(cursor.fetch_add(1, Ordering::SeqCst)) {
-                match x.series_info(s.series_id).await {
-                    Ok(eps) => episodes.lock().unwrap().extend(eps),
-                    Err(e) => tracing::warn!(series_id = s.series_id, "series_info failed: {e}"),
-                }
-            }
-        };
-        tokio::join!(worker(), worker(), worker(), worker());
-        let episodes = episodes.into_inner().unwrap();
+        let (episodes, retry) =
+            episodes::expand(&self.pool, &x, &mut series, || now().timestamp()).await?;
 
         let mut tx = self.pool.begin().await.map_err(db_err)?;
+        sqlx::query(UPSERT_STATE)
+            .bind(episodes::KEY)
+            .bind(retry)
+            .bind(fetched_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
         for (kind, cats) in [
             (Kind::Live, &live_cats),
             (Kind::Vod, &vod_cats),
@@ -241,6 +320,13 @@ impl CatalogSync {
         }
         // Re-listed titles get their link back (removed_at cleared).
         exec(&mut tx, LINK_TITLES, &[]).await?;
+        sqlx::query(UPSERT_STATE)
+            .bind("sync_phase")
+            .bind("guide")
+            .bind(fetched_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
 
         let epg = crate::epg::refresh(&self.pool, &self.config, now()).await?;
@@ -274,22 +360,22 @@ pub async fn get_state(
         .await
 }
 
+const UPSERT_STATE: &str = "INSERT INTO iptv_sync_state (key, value, ts) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, ts=excluded.ts";
+
 pub async fn put_state(
     pool: &SqlitePool,
     key: &str,
     value: &str,
     ts: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO iptv_sync_state (key, value, ts) VALUES (?1, ?2, ?3) \
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value, ts=excluded.ts",
-    )
-    .bind(key)
-    .bind(value)
-    .bind(ts)
-    .execute(pool)
-    .await
-    .map(|_| ())
+    sqlx::query(UPSERT_STATE)
+        .bind(key)
+        .bind(value)
+        .bind(ts)
+        .execute(pool)
+        .await
+        .map(|_| ())
 }
 
 fn db_err(e: sqlx::Error) -> String {
@@ -825,11 +911,235 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn aborting_the_first_guide_download_resumes_only_the_guide() {
+        let (panel, sync, _dir) = setup().await;
+        panel.hold_feed("/xmltv.php");
+        {
+            let run = sync.sync_once();
+            let arrived = async {
+                while panel.feed_hits().is_empty() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            };
+            tokio::select! {
+                _=run=>panic!("test guide must still be open"),
+                observed=tokio::time::timeout(std::time::Duration::from_secs(5),arrived)=>observed.unwrap(),
+            }
+        }
+        let baseline = panel.hits();
+        assert_eq!(
+            get_state(&sync.pool, "sync_phase")
+                .await
+                .unwrap()
+                .unwrap()
+                .0,
+            "guide"
+        );
+        assert!(get_state(&sync.pool, "last_sync").await.unwrap().is_none());
+        panel.set_feed("/xmltv.php", b"<tv></tv>");
+        sync.on_start().await.unwrap();
+        sync.on_start().await.unwrap();
+        assert_eq!(panel.hits(), baseline);
+        assert_eq!(panel.feed_hits(), ["/xmltv.php", "/xmltv.php"]);
+        assert!(get_state(&sync.pool, "sync_phase").await.unwrap().is_none());
+        assert_eq!(
+            get_state(&sync.pool, "last_sync").await.unwrap().unwrap().0,
+            "ok"
+        );
+    }
+
+    #[tokio::test]
+    async fn panel_denial_wrapped_in_json_stops_episode_requests_immediately() {
+        let (panel, sync, _dir) = setup().await;
+        panel.set(
+            "get_series",
+            serde_json::Value::Array(
+                (1..=8)
+                    .map(|i| json!({"series_id":i,"name":"Control"}))
+                    .collect(),
+            ),
+        );
+        panel.set("get_series_info", json!({"user_info":{"auth":0}}));
+        let result = done(sync.sync_once().await.unwrap());
+        assert_eq!(result.series, 8);
+        assert_eq!(panel.episode_hits().len(), 1);
+        assert_eq!(result.episodes, 0);
+    }
+
+    #[tokio::test]
+    async fn a_large_duplicated_list_needs_only_changed_or_uncached_episode_reads() {
+        let (panel, sync, _dir) = setup().await;
+        sqlx::query("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<3990) \
+            INSERT INTO series(series_id,name,last_modified,fetched_at) SELECT n,'Title','1000','old' FROM seq")
+            .execute(&sync.pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO series_episodes(episode_id,series_id,season,episode_num) \
+            SELECT CAST(series_id AS TEXT),series_id,1,1 FROM series WHERE series_id<>3990",
+        )
+        .execute(&sync.pool)
+        .await
+        .unwrap();
+        let mut input = Vec::new();
+        for id in 1..=3990 {
+            let version = if id <= 10 { 2000 } else { 1000 };
+            for _ in 0..2 {
+                input.push(json!({"series_id":id,"name":"Title","last_modified":version}));
+            }
+            if id <= 10 || id == 3990 {
+                panel.set(
+                    &format!("get_series_info:{id}"),
+                    json!({"episodes":{"1":[{"id":id,"episode_num":1}]}}),
+                );
+            }
+        }
+        panel.set("get_series", serde_json::Value::Array(input));
+        let result = done(sync.sync_once().await.unwrap());
+        assert_eq!((result.series, result.episodes), (3990, 11));
+        assert_eq!(panel.episode_hits(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 3990]);
+        assert_eq!(
+            count(&sync.pool, "SELECT count(*) FROM series_episodes").await,
+            3990
+        );
+    }
+
+    #[tokio::test]
+    async fn one_episode_read_per_changed_series_retries_failed_versions_without_losing_cache() {
+        let (panel, sync, _dir) = setup().await;
+        let now = Utc::now();
+        let stamp = |minutes| now + chrono::TimeDelta::minutes(minutes);
+        let list = |version| {
+            json!([
+                {"series_id":"30","name":"First","last_modified":version},
+                {"series_id":30,"name":"Final","last_modified":version}
+            ])
+        };
+        panel.set("get_series", list(1234));
+        let first = done(sync.sync_at(stamp(0)).await.unwrap());
+        assert_eq!((first.series, first.episodes), (1, 1));
+        assert_eq!(panel.episode_hits(), [30]);
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT name FROM series")
+                .fetch_one(&sync.pool)
+                .await
+                .unwrap(),
+            "Final"
+        );
+        done(sync.sync_at(stamp(1)).await.unwrap());
+        assert_eq!(panel.episode_hits(), [30]);
+        panel.set("get_series", list(9876));
+        panel.next_status("get_series_info", 500);
+        done(sync.sync_at(stamp(2)).await.unwrap());
+        assert_eq!(panel.episode_hits(), [30, 30]);
+        assert_eq!(
+            count(&sync.pool, "SELECT COUNT(*) FROM series_episodes").await,
+            1
+        );
+        done(sync.sync_at(stamp(3)).await.unwrap());
+        done(sync.sync_at(stamp(4)).await.unwrap());
+        assert_eq!(panel.episode_hits(), [30, 30, 30]);
+        sqlx::query("DELETE FROM series_episodes")
+            .execute(&sync.pool)
+            .await
+            .unwrap();
+        done(sync.sync_at(stamp(5)).await.unwrap());
+        assert_eq!(
+            panel.episode_hits(),
+            [30, 30, 30, 30],
+            "missing episodes must be repaired"
+        );
+    }
+
+    #[tokio::test]
+    async fn episode_limit_halts_the_batch_but_preserves_titles_guide_and_retry_work() {
+        for status in [429, 503] {
+            let (panel, sync, _dir) = setup().await;
+            let now = Utc::now();
+            let list = |version| {
+                json!([
+                    {"series_id":30,"name":"one","last_modified":version},
+                    {"series_id":31,"name":"two","last_modified":version}
+                ])
+            };
+            panel.set("get_series", list(1234));
+            panel.set(
+                "get_series_info:31",
+                json!({"episodes":{"1":[{"id":"201","episode_num":1}]}}),
+            );
+            done(sync.sync_at(now).await.unwrap());
+            assert_eq!(panel.episode_hits().len(), 2);
+            panel.set("get_series", list(9876));
+            if status == 429 {
+                panel.next_status("get_series_info", 429)
+            } else {
+                panel.set_retry_after("get_series_info:30")
+            }
+            let second = done(
+                sync.sync_at(now + chrono::TimeDelta::minutes(1))
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!((second.series, second.channels), (2, 1));
+            assert_eq!(
+                panel.episode_hits().len(),
+                3,
+                "requested more episodes after a limit"
+            );
+            assert_eq!(
+                count(&sync.pool, "SELECT COUNT(*) FROM series_episodes").await,
+                2
+            );
+            fixture(&panel);
+            panel.set("get_series", list(9876));
+            panel.set(
+                "get_series_info:30",
+                json!({"episodes":{"1":[{"id":"101","episode_num":1}]}}),
+            );
+            if status == 503 {
+                done(
+                    sync.sync_at(now + chrono::TimeDelta::minutes(2))
+                        .await
+                        .unwrap(),
+                );
+                assert_eq!(panel.episode_hits(), [30, 31, 30], "ignored Retry-After");
+            }
+            done(
+                sync.sync_at(now + chrono::TimeDelta::hours(6))
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(panel.episode_hits(), [30, 31, 30, 30, 31]);
+            assert!(panel.feed_hits().len() >= 3);
+        }
+    }
+
+    #[tokio::test]
     async fn a_failed_series_info_skips_that_series_only() {
         let (panel, sync, _dir) = setup().await;
         panel.set_status("get_series_info", 500);
         let s = done(sync.sync_once().await.unwrap());
         assert_eq!((s.series, s.episodes), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn refresh_interrupts_idle_work_and_keeps_it_out_until_the_writer_releases() {
+        let (_panel, sync, _dir) = setup().await;
+        let mut background = Box::pin(sync.while_idle(std::future::pending::<()>()));
+        tokio::select! {
+            biased;
+            _ = &mut background => panic!("idle work declined without a refresh"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let mut refresh = Box::pin(sync.sync_once());
+        tokio::select! {
+            biased;
+            _ = &mut refresh => panic!("the panel has not yet supplied the catalog"),
+            _ = &mut background => {}
+        }
+        assert_eq!(sync.while_idle(async { 1 }).await, None);
+        drop(refresh);
+        assert_eq!(sync.while_idle(async { 2 }).await, Some(2));
+        done(sync.sync_once().await.unwrap());
+        assert_eq!(sync.while_idle(async { 3 }).await, Some(3));
     }
 
     #[tokio::test]
