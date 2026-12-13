@@ -1406,7 +1406,7 @@ async fn on_demand_bytes(
 pub(crate) const START_SEGMENTS: usize = 4;
 /// Well inside the client's 25 s readiness watchdog; a cold HEVC probe (10M
 /// analyzeduration) can push the first segment past 8 s.
-const MANIFEST_WAIT: Duration = Duration::from_secs(15);
+pub(crate) const MANIFEST_WAIT: Duration = Duration::from_secs(15);
 
 /// 503 for a missing session: terminal when every candidate feed is dead,
 /// otherwise a transient warming retry (re-dialing here is the churn that

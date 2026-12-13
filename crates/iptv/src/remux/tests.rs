@@ -1120,7 +1120,35 @@ async fn yield_leaves_a_capture_alone_when_the_cap_has_room() {
 mod real_ffmpeg {
     //! Run the real ffmpeg on PATH through the egress proxy to a local provider.
     use super::*;
+    use crate::streams::{MANIFEST_WAIT, START_SEGMENTS};
     use futures_util::StreamExt;
+
+    // The five-second shell-stub deadline assumes instant encoding. Check
+    // the real player's startup budget, then allow real-time processing of
+    // the additional two-second segments used to examine splices.
+    async fn published(remux: &Remux, s: &Started, target: usize) -> String {
+        let start = Instant::now();
+        let extra = target.saturating_sub(START_SEGMENTS) as u64;
+        let limit = MANIFEST_WAIT + Duration::from_secs(2 * extra);
+        loop {
+            let text = std::fs::read_to_string(&s.manifest_path).unwrap_or_default();
+            let count = text.lines().filter(|l| l.ends_with(".ts")).count();
+            let age = start.elapsed();
+            assert!(
+                remux.is_active(&s.session_id),
+                "worker exited with {count} segments"
+            );
+            assert!(
+                count >= START_SEGMENTS || age < MANIFEST_WAIT,
+                "only {count} segments at startup"
+            );
+            assert!(age < limit, "only {count}/{target} segments after {age:?}");
+            if count >= target {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
 
     #[tokio::test]
     async fn a_real_ffmpeg_remux_writes_a_playable_starting_window() {
@@ -1145,6 +1173,8 @@ mod real_ffmpeg {
                 "libx264",
                 "-preset",
                 "ultrafast",
+                "-threads",
+                "1",
                 "-g",
                 "25",
                 "-c:a",
@@ -1159,11 +1189,11 @@ mod real_ffmpeg {
         assert!(made.success());
         let bytes = std::fs::read(&src).unwrap();
         let (remux, s) = play(dir.path(), bytes).await;
-        until("a four-segment window", || {
-            crate::remux_map::manifest_ready(&s.manifest_path, 4)
-        })
-        .await;
-        let text = std::fs::read_to_string(&s.manifest_path).unwrap();
+        let text = published(&remux, &s, START_SEGMENTS).await;
+        assert!(crate::remux_map::manifest_ready(
+            &s.manifest_path,
+            START_SEGMENTS
+        ));
         assert!(text.contains("#EXT-X-MEDIA-SEQUENCE:0"), "{text}");
         assert!(s.dir.join("seg_00000.ts").metadata().unwrap().len() > 0);
         assert!(
@@ -1296,18 +1326,14 @@ mod real_ffmpeg {
         let dir = tempfile::tempdir().unwrap();
         let (remux, s) = play(dir.path(), bytes).await;
         // Read only finished segments. Leave the last GOP to the live writer.
-        until("continuous video after the damaged timestamps", || {
-            let text = std::fs::read_to_string(&s.manifest_path).unwrap_or_default();
-            for duration in text.lines().filter_map(|l| l.strip_prefix("#EXTINF:")) {
-                let seconds: f64 = duration.trim_end_matches(',').parse().unwrap();
-                assert!(
-                    (seconds - 2.0).abs() < 0.05,
-                    "broken segment duration: {seconds}"
-                );
-            }
-            text.lines().filter(|l| l.ends_with(".ts")).count() >= segments
-        })
-        .await;
+        let text = published(&remux, &s, segments).await;
+        for duration in text.lines().filter_map(|l| l.strip_prefix("#EXTINF:")) {
+            let seconds: f64 = duration.trim_end_matches(',').parse().unwrap();
+            assert!(
+                (seconds - 2.0).abs() < 0.05,
+                "broken segment duration: {seconds}"
+            );
+        }
         let mut data = Vec::new();
         for n in 0..segments {
             data.extend(std::fs::read(s.dir.join(format!("seg_{n:05}.ts"))).unwrap());
