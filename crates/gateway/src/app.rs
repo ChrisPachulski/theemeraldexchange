@@ -233,15 +233,17 @@ fn secret_query() -> &'static Regex {
 
 /// A sign-in link address (`/tv/<code>`) is a bearer credential in the
 /// path: a browser opening it reaches the SPA fallback through this log.
+/// request_log passes the bare path, so it matches at the start as well as
+/// after whitespace (a whole log line); `/api/tv/...` never matches.
 fn signin_link_path() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?i)( /tv/)[^\s?#]+").expect("static regex"))
+    R.get_or_init(|| Regex::new(r"(?i)(^|\s)(/tv/)[^\s?#/]+").expect("static regex"))
 }
 
 pub fn redact_request_secrets(line: &str) -> String {
     let line = secret_query().replace_all(line, "${1}[redacted]");
     signin_link_path()
-        .replace_all(&line, "${1}[redacted]")
+        .replace_all(&line, "${1}${2}[redacted]")
         .into_owned()
 }
 

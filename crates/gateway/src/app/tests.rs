@@ -438,3 +438,35 @@ async fn routing_sees_the_normalized_path() {
         assert_eq!((r.status, &r.body), (want.status, &want.body), "{spelling}");
     }
 }
+
+#[test]
+fn redacts_the_bare_signin_link_path_request_log_passes() {
+    // request_log hands over the bare path and query, not a whole line.
+    for (path, want) in [
+        ("/tv/ABCDE-FGHJK", "/tv/[redacted]"),
+        ("/tv/abcdefghjk?x=1", "/tv/[redacted]?x=1"),
+        ("/TV/ABCDEFGHJK/", "/TV/[redacted]/"),
+        ("/api/tv/shows", "/api/tv/shows"),
+        ("/api/tv/shows?x=1", "/api/tv/shows?x=1"),
+        ("/tv", "/tv"),
+    ] {
+        assert_eq!(redact_request_secrets(path), want, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_signin_link_landing_never_logs_the_code() {
+    capture_logs();
+    let (_dir, app) = edge_with(Router::new()).await;
+    for path in ["/tv/ABCDE-FGHJK", "/tv/abcdefghjk?x=1"] {
+        send(&app, get_req(path)).await;
+    }
+    let logs = logs();
+    assert!(logs.contains("<-- GET /tv/[redacted] ["), "{logs}");
+    assert!(logs.contains("--> GET /tv/[redacted] "), "{logs}");
+    assert!(logs.contains("<-- GET /tv/[redacted]?x=1 ["), "{logs}");
+    assert!(logs.contains("--> GET /tv/[redacted]?x=1 "), "{logs}");
+    for code in ["ABCDE-FGHJK", "abcdefghjk", "ABCDEFGHJK"] {
+        assert!(!logs.contains(code), "{code} leaked: {logs}");
+    }
+}
