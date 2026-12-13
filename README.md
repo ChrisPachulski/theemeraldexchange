@@ -1,13 +1,13 @@
 <div align="center">
 
-<img src="public/brand/mark-3em.svg" alt="The Emerald Exchange" width="88" />
+<img src="public/brand/kraken-mark-192.png" alt="The Emerald Exchange" width="88" />
 
 # The Emerald Exchange
 
-**An invite-only, self-hosted streaming platform your household owns end to end** — a
-Plex-style experience for live and on-demand media, built to ship as native iOS/tvOS apps.
+*The polish of a streaming service. The ownership of a homelab. Your household gets both.*
 
-![Web](https://img.shields.io/badge/web-React_19_+_Vite-61dafb?style=flat-square)
+[![CI](https://github.com/ChrisPachulski/theemeraldexchange/actions/workflows/ci.yml/badge.svg)](https://github.com/ChrisPachulski/theemeraldexchange/actions/workflows/ci.yml)
+&nbsp;![Web](https://img.shields.io/badge/web-React_19_+_Vite-61dafb?style=flat-square)
 &nbsp;![API](https://img.shields.io/badge/api-Rust_(axum)-dea584?style=flat-square)
 &nbsp;![Core](https://img.shields.io/badge/media--core-Rust-dea584?style=flat-square)
 &nbsp;![Recs](https://img.shields.io/badge/recommender-Rust-dea584?style=flat-square)
@@ -15,31 +15,41 @@ Plex-style experience for live and on-demand media, built to ship as native iOS/
 
 </div>
 
+Home media makes you choose. The hosted apps are slick, but the account and the rules belong to
+someone else. The \*arr stack is yours, but it hands your family an operator's dashboard and a
+download queue.
+
+**The Emerald Exchange is an invite-only, self-hosted streaming platform your household owns end
+to end**: a Plex-style experience for live and on-demand media, built to ship as native
+iOS/tvOS apps.
+
 Members sign in, browse the library, watch live and on-demand, and request new titles; the
 owner curates and administers. The plumbing underneath — the \*arr stack, SAB, IPTV providers,
-the transcoder — is implementation detail, never visible from inside the experience.
+the transcoder — is implementation detail: members never see a tool's name; only the owner's
+admin panels use them.
 
 <!-- screenshot: add a hero screenshot of the web client here once captured —
      ![The Emerald Exchange](public/screenshot.png) -->
 
 ## Features
 
-- **You own the box** — self-hosted on your NAS; household signals never leave it.
+- **You own the box** — self-hosted on your NAS; household signals stay on it (one opt-in
+  exception, below).
 - **Live + on-demand** — an IPTV core with smoothed live cable, alongside a scanned,
   metadata-rich media library.
 - **One membership list** — the server can offer Plex, Sign in with Apple,
   Google and WorkOS AuthKit. An existing member can approve a TV from their phone.
-
 - **Hardware transcoding** — HEVC→H.264 via Intel VAAPI on the NAS iGPU, software fallback off-box.
-- **Local-first recommendations** — a Rust + sqlite-vec scoring sidecar; your taste never
-  leaves the NAS.
+- **Local-first recommendations** — a Rust + sqlite-vec scoring sidecar ranks on the box. The
+  exception is opt-in: with an Anthropic key set (owner deployment only), the nightly optimizer
+  sends Claude 24 hours of outcome counts and the TMDB IDs of its best and worst picks.
 - **Native Apple clients** — EmeraldMobile and EmeraldTV share the server with
   the web app. The Apple clients and their SDK live in a separate repository.
 
-## Run your own Emerald server
+## Quick start: run your own Emerald server
 
 Like running a Jellyfin server: prebuilt multi-arch images (amd64 + arm64), no accounts, no
-domain, no build. On any box with Docker:
+domain, no build. On any box with Docker and its Compose plugin (and a POSIX shell with curl):
 
 ```bash
 mkdir emerald && cd emerald
@@ -47,12 +57,19 @@ curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/m
 docker compose up -d
 ```
 
+Check it: once the backend container reports healthy, the gateway answers on port 3001.
+
+```bash
+$ curl -fsS http://localhost:3001/api/health
+{"ok":true}
+```
+
 The installer generates every secret and asks for your media folder. Then **make yourself the
 owner**: put your provider sub (`workos:user_…`, `plex:<id>`, `apple:<subject>` or
 `google:<subject>`) in `ADMIN_SUBS` in `.env`, restart, sign in with that provider, and invite
 your household from the avatar menu.
 
-Everything else is opt-in, one flag each:
+Everything else is opt-in, one row each:
 
 | Capability | Turn it on with |
 |---|---|
@@ -60,21 +77,28 @@ Everything else is opt-in, one flag each:
 | Remote access (public, via Cloudflare Tunnel + your domain) | `COMPOSE_PROFILES=remote-cloudflare` + `TUNNEL_TOKEN` — **owner deployment only** (root `docker-compose.yml`); not in the self-host bundle |
 | Richer metadata & discovery | `TMDB_READ_ACCESS_TOKEN` (free key) |
 | IMDb / Rotten Tomatoes / Metacritic scores on cards | `OMDB_API_KEY` (free key) |
-| Requests & downloads (existing Sonarr / Radarr / SAB) | `SONARR_API_KEY` / `RADARR_API_KEY` / `SAB_API_KEY` |
+| Requests & downloads (existing Sonarr / Radarr / SAB) | `SONARR_URL` + `SONARR_API_KEY` / `RADARR_URL` + `RADARR_API_KEY` / `SAB_URL` + `SAB_API_KEY`, plus `DEFAULT_ROOT_FOLDER_PATH` (the gateway refuses to boot with a Sonarr or Radarr key and no root folder) |
 | Live TV (your Xtream/IPTV provider) | `XTREAM_HOST` / `XTREAM_USERNAME` / `XTREAM_PASSWORD` |
 | Sign in with Apple | `APPLE_CLIENT_ID` (`ENABLE_APPLE_SIGN_IN=1` is an optional fail-fast assertion) |
 | Sign in with Google | `GOOGLE_CLIENT_ID` (`ENABLE_GOOGLE_SIGN_IN=1` is an optional fail-fast assertion) |
 | WorkOS AuthKit (hosted login page) | `WORKOS_CLIENT_ID` + `WORKOS_API_KEY` + `WORKOS_REDIRECT_URI` (`ENABLE_WORKOS_SIGN_IN=1` optional assertion) |
-| Error telemetry (self-hosted Glitchtip) | `COMPOSE_PROFILES=telemetry` + `TELEMETRY_ENABLED=1` — **owner deployment only** (root `docker-compose.yml`); not in the self-host bundle |
+| Error telemetry (self-hosted Glitchtip) | `COMPOSE_PROFILES=telemetry` + `EEX_TELEMETRY_DSN` (`TELEMETRY_ENABLED=1` is an optional fail-fast assertion), plus the `GLITCHTIP_*` secrets in [DEPLOY.md](DEPLOY.md) — **owner deployment only** (root `docker-compose.yml`); not in the self-host bundle |
 
 With everything off you still get the core product: library browsing + playback, owner-controlled
 invites, and local-first recommendations — but at least one sign-in provider must be configured.
+
+<details>
+<summary><strong>Artwork</strong>: with media-core on, posters and thumbnails come from your own box</summary>
 
 **Artwork.** media-core serves every poster, cover and photo thumbnail itself as a resized
 WebP, from a store on its data volume capped at `MEDIA_IMAGE_CACHE_MB` (default 2048; covers
 taken from your files sit outside the cap). The first scan downloads each library poster once
 from TMDB, two at a time, so on a large library it runs for minutes; later scans fetch only
 new titles.
+</details>
+
+<details>
+<summary><strong>Platforms</strong>: Linux, macOS and Windows, amd64 and arm64</summary>
 
 **Platforms.** Images are multi-arch (linux/amd64 + linux/arm64) and boot-verified on both
 after every publish (`verify-images`):
@@ -86,6 +110,13 @@ after every publish (`verify-images`):
   (Ubuntu) shell**, not PowerShell — it's a POSIX script. `MEDIA_PATH` can point at
   `/mnt/c/...`, though a path inside WSL's own filesystem scans faster.
 
+arm64 boxes transcode on CPU (Intel VAAPI hardware encode is x86-only) and fall back to
+yt-dlp for trailers — everything else is identical across platforms.
+</details>
+
+<details>
+<summary><strong>Apple <code>container</code> and Microsoft WSL Containers</strong>: single images yes, the full stack not yet</summary>
+
 **Apple `container` and Microsoft WSL Containers (`wslc`).** Both new first-party runtimes
 run our images — they're standard OCI, and the backend is verified live on Apple `container`
 1.0 (macOS 26, Apple Silicon): `container run` of the GHCR image boots healthy with the SPA
@@ -94,9 +125,7 @@ bundle needs (inter-service DNS, health-ordered startup): Apple `container` reso
 container names only after a sudo `container system dns` setup, and `wslc` (public preview,
 GA fall 2026) doesn't list Compose at all. Until they do, use a Compose-capable runtime for
 the full stack; single-image runs on either are fully supported.
-
-arm64 boxes transcode on CPU (Intel VAAPI hardware encode is x86-only) and fall back to
-yt-dlp for trailers — everything else is identical across platforms.
+</details>
 
 ## Quick start (development)
 
@@ -105,12 +134,66 @@ npm install
 npm run dev        # SPA on :5173 + backend together; Vite proxies /api/* in dev
 ```
 
+The gateway needs FFmpeg 6 or newer installed: it checks at boot and exits without it.
+
 Copy `.env.example` to `.env.local` (gitignored) and fill it in — never commit API keys,
 tokens, or DSNs. The media sidecars are opt-in: with their flags off, `npm run dev` alone gives
 you the SPA + backend (auth, search, \*arr bridges). For the full local stack, see
 **[Full-stack development](#full-stack-development)**.
 
 ## Architecture
+
+One Rust gateway is the only door. Every client talks to it over `/api`, and it reaches the
+sidecars over the compose network, where none of them publishes a port in the self-host bundle.
+
+```mermaid
+%%{init: {"flowchart": {"defaultRenderer": "elk"}} }%%
+flowchart TD
+  web["Web app: React SPA"]
+  apple["EmeraldMobile and EmeraldTV"]
+  tunnel["Tailscale tunnel, Cloudflare for the owner"]
+  gw["eex-gateway on port 3001"]
+  authdb[("server.db: members, invites, devices")]
+  mc["media-core on port 8002"]
+  tc{{"transcoder on port 8003"}}
+  iptv["iptv on port 8004"]
+  rec["recommender on port 8000"]
+  lib[/"your media folder, read-only"/]
+  mediadb[("media.db")]
+  iptvdb[("iptv.db")]
+  recdb[("exchange.db with sqlite-vec")]
+  arr[/"Sonarr, Radarr, SAB, TMDB"/]
+  prov[/"your IPTV provider"/]
+
+  web -->|"/api"| gw
+  apple -->|"/api"| gw
+  tunnel -.->|"optional remote access"| gw
+  gw --> authdb
+  gw -->|"library, artwork, direct play"| mc
+  gw -->|"HLS for files that need it"| tc
+  gw -->|"live TV and guide"| iptv
+  gw -->|"rankings, feedback"| rec
+  gw -.->|"requests, metadata"| arr
+  mc --> lib
+  mc --> mediadb
+  tc --> lib
+  iptv --> iptvdb
+  iptv --> prov
+  rec --> recdb
+
+  classDef client fill:#2a4858,stroke:#00f0ff,color:#e0e0e0
+  classDef edge fill:#3a2a4a,stroke:#ff00aa,color:#e0e0e0
+  classDef core fill:#1a3a2a,stroke:#00ff88,color:#e0e0e0
+  classDef service fill:#1a1a2a,stroke:#8888cc,color:#c0c0c0
+  classDef store fill:#3a3a1a,stroke:#ffcc00,color:#e0e0e0
+  classDef external fill:#2a1a1a,stroke:#ff4444,color:#c0c0c0
+  class web,apple client
+  class tunnel edge
+  class gw core
+  class mc,tc,iptv,rec service
+  class authdb,mediadb,iptvdb,recdb store
+  class lib,arr,prov external
+```
 
 The web and Apple clients share the services described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -127,8 +210,8 @@ The web and Apple clients share the services described in [ARCHITECTURE.md](ARCH
   TV, guide, DVR), `transcoder` (ffmpeg-HLS sessions) and `recommender`.
 - **Recommender** (`crates/recommender`, binary `eex-recommender`) — sqlite-vec retrieval, a
   per-household learned ranker and MiniLM embeddings (candle), with its TMDB ingest, featurize
-  and nightly optimizer jobs scheduled in process. Local-first: household signals never leave
-  the NAS.
+  and nightly optimizer jobs scheduled in process. Local-first: household signals stay on
+  the NAS, except the opt-in optimizer exchange described under Features.
 
 ## Authentication
 
@@ -221,10 +304,10 @@ Point media-core at it with `MEDIA_TRANSCODER_URL=http://localhost:8003` (unset,
 answers transcode-required files with 503). Set `TRANSCODER_FFMPEG_BIN` if `ffmpeg` isn't on PATH.
 </details>
 
-What honestly needs the NAS: hardware VAAPI encode (the Intel iGPU at `/dev/dri` — on a dev
+What honestly needs the NAS: hardware VAAPI encode (an Intel iGPU at `/dev/dri`, which the NAS has — on a dev
 laptop the boot probe demotes to software x264, correct but slow), the real Sonarr/Radarr/SAB/IPTV
 upstreams, the Glitchtip stack, and the Cloudflare tunnel. The compose file
-(`docker-compose.yml`) is the authoritative env reference for every service.
+(`docker-compose.yml`) shows the environment each service runs with in the owner deployment.
 
 ## Build & test
 
@@ -254,6 +337,12 @@ to its executable. This setting only changes the playback browser.
 
 ## Node runtime policy
 
+One Node line at a time, currently **Node 26**, declared in six places that must agree. A
+Dependabot base-image bump updates only one of them.
+
+<details>
+<summary>The six declarations and the upgrade rule</summary>
+
 The project targets **one** Node line at a time — currently **Node 26**. `engines.node` is a hard
 floor equal to the line we ship, not a wider compatibility promise: it says `>=26` because nothing
 below 26 is tested.
@@ -275,6 +364,7 @@ now (the backend image has no Node runtime), but the declarations still have to 
 
 Check the [Node release schedule](https://nodejs.org/en/about/previous-releases)
 before planning an upgrade and update the files in the table together.
+</details>
 
 ## Deploy
 
