@@ -34,9 +34,9 @@ use crate::streams::{DEAD_FEED_CLEAN_EOF, DeadFeeds, UPSTREAM_USER_AGENT, encode
 
 /// A channel seen serving non-H.264 video is re-encoded this long.
 const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
-/// Discontinuity lines inside the storm window that mean the remux writes garbage.
+/// Discontinuity bursts and large jumps warrant a progress check even at startup.
 pub const TS_STORM_LINES: u32 = 30;
-/// One discontinuity bigger than this (microseconds, 1 h) freezes segment output.
+/// Jump large enough to arm the progress watchdog, in microseconds (1 h).
 pub const TS_JUMP_RELAUNCH_US: f64 = 3_600_000_000.0;
 /// A feed-check capture is killed past this.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -57,8 +57,8 @@ static PASS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([?&])password=[
 /// Watchdog and lifetime constants. Tests shorten them; prod uses `default()`.
 #[derive(Clone, Copy)]
 pub(crate) struct Timings {
-    /// No new segment for this long after the first one is a wedged muxer.
-    /// Provider burst gaps reach about 7.5 s.
+    /// After a segment or a severe clock warning, allow for provider
+    /// bursts (gaps of about 10 s) before declaring the muxer stuck.
     pub stall: Duration,
     /// A dial younger than this that faults is not relaunched; the session ends.
     pub relaunch_floor: Duration,
@@ -136,8 +136,8 @@ pub(crate) enum Verdict {
     Log { arm_stall: bool },
     /// A copy session's input is not H.264: remember the channel, kill.
     Reencode(String),
-    /// A storm or a single huge jump: kill (relaunch in place when proven).
-    Kill(String),
+    /// FFmpeg reports corrections too. Only stalled output calls for a redial.
+    WatchClock(String),
 }
 
 /// The stderr reader's state for one ffmpeg launch.
@@ -185,7 +185,7 @@ impl Probe {
                 .and_then(|c| c[1].parse().ok())
                 .unwrap_or(0.0);
             if jump.abs() > TS_JUMP_RELAUNCH_US {
-                return Verdict::Kill(format!(
+                return Verdict::WatchClock(format!(
                     "single timestamp jump over an hour (jumpHours={:.2})",
                     jump / 3.6e9
                 ));
@@ -198,8 +198,8 @@ impl Probe {
                 self.storm_count = 0;
             }
             self.storm_count += 1;
-            if self.storm_count >= TS_STORM_LINES {
-                return Verdict::Kill(format!(
+            if self.storm_count == TS_STORM_LINES {
+                return Verdict::WatchClock(format!(
                     "timestamp-discontinuity storm (lines={})",
                     self.storm_count
                 ));
@@ -310,6 +310,20 @@ struct Plan {
     upstream: String,
     reencode: bool,
     proxy: [String; 2],
+}
+
+/// Repair only invalid packet times on the video-copy path. A decoder can
+/// receive frames in a different order than they are displayed (B-frames).
+/// Preserve that difference when advancing a repeated or backwards DTS.
+/// For a negative or implausibly large delay, use the initial reorder delay
+/// if valid. Do not do arithmetic on a missing decode timestamp.
+fn video_clock_filter() -> String {
+    let decode = "if(lte(DTS,PREV_OUTDTS),PREV_OUTDTS+max(DURATION,1),DTS)";
+    let initial = "if(between((STARTPTS-STARTDTS)*TB,0,1),STARTPTS-STARTDTS,0)";
+    let delay = format!("if(between((PTS-DTS)*TB,0,1),PTS-DTS,{initial})");
+    format!(
+        "setts=dts='if(eq(DTS,NOPTS),DTS,{decode})':pts='if(eq(DTS,NOPTS),PTS,{decode}+{delay})'"
+    )
 }
 
 impl Remux {
@@ -724,9 +738,13 @@ impl Remux {
         a.extend(p.proxy.iter().cloned());
         a.extend(
             [
-                // +igndts drops the provider's broken input DTS.
+                // Keep DTS so FFmpeg can remove a source clock jump from
+                // both tracks. Ignoring it left a 33-bit wrap in the HLS
+                // timeline. Also catch jumps shorter than the 10 s default.
                 "-fflags",
-                "+discardcorrupt+genpts+igndts",
+                "+discardcorrupt+genpts",
+                "-dts_delta_threshold",
+                "1",
                 // Ceilings for late-declaring HEVC channels, not fixed waits.
                 "-probesize",
                 "10M",
@@ -764,7 +782,10 @@ impl Remux {
             // Downscale only; the comma is escaped for the filtergraph parser.
             a.push(format!("scale=-2:min({}\\,ih)", sh.max_height));
         } else {
-            a.extend(["-c:v", "copy"].map(s));
+            // Keep the input timebase. Without -copytb 1, FFmpeg 5 can
+            // report TB as 1/fps while packets are still in 90 kHz ticks.
+            a.extend(["-c:v", "copy", "-copytb", "1", "-bsf:v"].map(s));
+            a.push(video_clock_filter());
         }
         a.extend(
             [
@@ -775,6 +796,11 @@ impl Remux {
                 "2",
                 "-b:a",
                 "160k",
+                // A splice can overlap a full AAC packet (~21 ms at 48 kHz).
+                // Align samples to the corrected clock instead of accumulating
+                // one packet of lip-sync error on every reset.
+                "-af",
+                "aresample=async=1:min_hard_comp=0.020",
                 "-avoid_negative_ts",
                 "make_zero",
                 "-max_muxing_queue_size",
@@ -924,7 +950,10 @@ async fn supervise(
                     if killed {
                         continue;
                     }
-                    let text = remux.scrub(&String::from_utf8_lossy(&raw));
+                    // Parse before redacting: short credentials can also
+                    // occur in "Output", "Opening" and clock values. Only
+                    // scrubbed text may leave this block through tracing.
+                    let text = String::from_utf8_lossy(&raw);
                     let line = text.trim();
                     if line.is_empty() {
                         continue;
@@ -935,21 +964,22 @@ async fn supervise(
                                 .lock()
                                 .unwrap()
                                 .insert(plan.stream_id.clone(), Instant::now() + REENCODE_MEMORY);
-                            tracing::warn!(session_id = plan.session_id, codec, "input video is not H.264; re-encoding");
+                            tracing::warn!(session_id = plan.session_id, codec = remux.scrub(&codec), "input video is not H.264; re-encoding");
                             killed = true;
                             stall = None;
                             let _ = child.start_kill();
                         }
-                        Verdict::Kill(reason) => {
-                            relaunch = kill(&plan, &mut child, &reason, probe.saw_output, spawned, t);
-                            killed = true;
-                            stall = None;
+                        Verdict::WatchClock(reason) => {
+                            // Only an actual new segment can extend the deadline.
+                            // Reopening here can replay the very same damaged packet.
+                            stall.get_or_insert_with(|| Instant::now() + t.stall);
+                            tracing::warn!(session_id = plan.session_id, "{reason}; watching segment progress");
                         }
                         Verdict::Log { arm_stall } => {
                             if arm_stall {
                                 stall = Some(Instant::now() + t.stall);
                             }
-                            tracing::warn!(session_id = plan.session_id, "{line}");
+                            tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
                         }
                     }
                 }
