@@ -15,6 +15,11 @@ dist-ssr
 .env.local
 .env.*.local
 .env.production
+# Every other env file (backups, per-host copies) holds real secrets too, and
+# this repo is public: ignore them all and re-include only the empty templates.
+.env.*
+*.env
+!.env.example
 !.env.production.example
 
 # Optional playback test credential and host opt-in are local to the operator.
