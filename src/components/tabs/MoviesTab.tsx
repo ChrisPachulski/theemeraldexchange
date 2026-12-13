@@ -501,7 +501,7 @@ export function MoviesTab() {
           rows={browseRows}
           genres={libraryGenres}
           onGenre={showGenre}
-          emptyHint={library.error ? "Couldn't load your Radarr library." : 'Your library is empty. Add something from Discover.'}
+          emptyHint={library.error ? "Couldn't load your movie library." : 'Your library is empty. Add something from Discover.'}
         />
       ) : (
         <>
@@ -721,7 +721,7 @@ function DiscoverResults({ query, loading, error, results, libraryByTmdb, onCard
   if (error) {
     return (
       <div className="tv-tab__error">
-        <p>Couldn't reach Radarr; the server may be down or misconfigured.</p>
+        <p>Couldn't reach the movie library; the server may be down or misconfigured.</p>
         <p className="tv-tab__error-detail">{String(error)}</p>
       </div>
     )
@@ -770,7 +770,7 @@ function LibraryResults({ query, letter, genre, loading, error, items, watchOf, 
   if (error) {
     return (
       <div className="tv-tab__error">
-        <p>Couldn't load your Radarr library.</p>
+        <p>Couldn't load your movie library.</p>
         <p className="tv-tab__error-detail">{String(error)}</p>
       </div>
     )

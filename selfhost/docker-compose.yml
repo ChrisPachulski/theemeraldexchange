@@ -90,6 +90,8 @@ services:
       # Richer metadata/discovery (free key from themoviedb.org)
       TMDB_READ_ACCESS_TOKEN: "${TMDB_READ_ACCESS_TOKEN:-}"
       TMDB_API_KEY: "${TMDB_API_KEY:-}"
+      # IMDb / Rotten Tomatoes / Metacritic scores on cards (free key from omdbapi.com)
+      OMDB_API_KEY: "${OMDB_API_KEY:-}"
       # Live TV + DVR are served by the iptv service below.
       IPTV_SERVICE_URL: "http://iptv:8004"
       # Media library + local recommendations: on by default (the point of

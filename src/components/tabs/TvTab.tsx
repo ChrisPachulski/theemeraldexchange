@@ -571,7 +571,7 @@ export function TvTab() {
           rows={browseRows}
           genres={libraryGenres}
           onGenre={showGenre}
-          emptyHint={library.error ? "Couldn't load your Sonarr library." : 'Your library is empty. Add something from Discover.'}
+          emptyHint={library.error ? "Couldn't load your TV library." : 'Your library is empty. Add something from Discover.'}
         />
       ) : (
         <>
@@ -825,7 +825,7 @@ function DiscoverResults({ query, loading, error, results, libraryByTvdb, onCard
   if (error) {
     return (
       <div className="tv-tab__error">
-        <p>Couldn't reach Sonarr; the server may be down or misconfigured.</p>
+        <p>Couldn't reach the TV library; the server may be down or misconfigured.</p>
         <p className="tv-tab__error-detail">{String(error)}</p>
       </div>
     )
@@ -873,7 +873,7 @@ function LibraryResults({ query, letter, genre, loading, error, items, onCardCli
   if (error) {
     return (
       <div className="tv-tab__error">
-        <p>Couldn't load your Sonarr library.</p>
+        <p>Couldn't load your TV library.</p>
         <p className="tv-tab__error-detail">{String(error)}</p>
       </div>
     )
