@@ -84,7 +84,7 @@ struct Minted {
 
 /// Who a link signs in as: the member's record, snapshotted at mint (the
 /// role is not: redeem reads it live).
-struct Holder {
+pub(crate) struct Holder {
     sub: String,
     username: String,
     auth_mode: AuthMode,
@@ -120,9 +120,8 @@ async fn holder(st: &AuthState, sub: &str, fallback_name: Option<&str>) -> Resul
     }))
 }
 
-/// Store a fresh link for `h` and revoke their earlier unredeemed ones, in
-/// one write transaction; 201 with the plaintext code, the only time it
-/// leaves the server.
+/// 201 with the plaintext code (the only time it leaves the server), or 404
+/// when the authorization no longer holds under the write lock.
 async fn issue(
     st: &AuthState,
     h: &Holder,
@@ -130,10 +129,52 @@ async fn issue(
     uri: &Uri,
     headers: &HeaderMap,
 ) -> Result<Response> {
+    let Some((code, expires_at)) = store_link(st, h, issued_by).await? else {
+        return Ok(not_found());
+    };
+    tracing::info!(
+        event = "signin_link",
+        action = "minted",
+        "sign-in link minted"
+    );
+    Ok((
+        StatusCode::CREATED,
+        Json(Minted {
+            url: format!("{}/tv/{}", spa_origin(st, uri, headers), dashed(&code)),
+            code,
+            expires_at,
+            sub: h.sub.clone(),
+        }),
+    )
+        .into_response())
+}
+
+/// Store a fresh link for `h` and revoke their earlier unredeemed ones, in
+/// one write transaction. The code and its expiry, or None when the
+/// authorization no longer holds.
+pub(crate) async fn store_link(
+    st: &AuthState,
+    h: &Holder,
+    issued_by: &str,
+) -> Result<Option<(String, i64)>> {
     let now = st.now();
     let code = generate_code();
     let expires_at = now + SIGNIN_LINK_TTL_SECS;
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
+    // Re-checked under the write lock: a revocation (or demotion) that
+    // committed after the handler's check must not be followed by a live row.
+    let admin_subs = &st.config.admin_subs;
+    let holder_role = live_role(&mut tx, admin_subs, &h.sub).await?;
+    let authorized = if issued_by == h.sub {
+        holder_role.is_some()
+    } else {
+        holder_role == Some(Role::User)
+            && live_role(&mut tx, admin_subs, issued_by).await? == Some(Role::Admin)
+    };
+    if !authorized {
+        tx.rollback().await?;
+        return Ok(None);
+    }
     sqlx::query("DELETE FROM signin_links WHERE expires_at < ?")
         .bind(now - SIGNIN_LINK_TTL_SECS)
         .execute(&mut *tx)
@@ -161,21 +202,28 @@ async fn issue(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    tracing::info!(
-        event = "signin_link",
-        action = "minted",
-        "sign-in link minted"
-    );
-    Ok((
-        StatusCode::CREATED,
-        Json(Minted {
-            url: format!("{}/tv/{}", spa_origin(st, uri, headers), dashed(&code)),
-            code,
-            expires_at,
-            sub: h.sub.clone(),
-        }),
+    Ok(Some((code, expires_at)))
+}
+
+/// `sub`'s effective role read inside `tx` (members::member_status and
+/// effective_role on the locked connection), or None when it is not allowed.
+async fn live_role(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    admin_subs: &[String],
+    sub: &str,
+) -> Result<Option<Role>> {
+    if !crate::valid_sub(sub) {
+        return Ok(None);
+    }
+    if admin_subs.iter().any(|a| a == sub) {
+        return Ok(Some(Role::Admin));
+    }
+    Ok(
+        sqlx::query_scalar("SELECT role FROM members WHERE sub = ? AND revoked_at IS NULL")
+            .bind(sub)
+            .fetch_optional(&mut **tx)
+            .await?,
     )
-        .into_response())
 }
 
 /// A link for the caller. Over a cookie the session's name stands in when
@@ -229,6 +277,7 @@ async fn mint_for_member(
 #[derive(sqlx::FromRow)]
 struct Row {
     sub: String,
+    issued_by: String,
     username: String,
     auth_mode: String,
     expires_at: i64,
@@ -291,7 +340,7 @@ async fn redeem_inner(
     // timing oracle, and the plaintext never reaches the database.
     let code_hash = hash_code(&code);
     let row: Option<Row> = sqlx::query_as(
-        "SELECT sub, username, auth_mode, expires_at, consumed_at, revoked_at \
+        "SELECT sub, issued_by, username, auth_mode, expires_at, consumed_at, revoked_at \
          FROM signin_links WHERE code_hash = ?",
     )
     .bind(&code_hash)
@@ -316,6 +365,17 @@ async fn redeem_inner(
         return Ok(denied("unknown_code"));
     };
     let role = members::effective_role(&st.pool, admin_subs, &row.sub).await?;
+    // A link an admin minted for someone else is a delegation: it never
+    // yields an admin session (the member may have been promoted since), and
+    // it lives only while its issuer is still an allowed admin.
+    if row.issued_by != row.sub
+        && (role == Role::Admin
+            || members::member_status(&st.pool, admin_subs, &row.issued_by).await?
+                != MemberStatus::Allowed
+            || members::effective_role(&st.pool, admin_subs, &row.issued_by).await? != Role::Admin)
+    {
+        return Ok(denied("unknown_code"));
+    }
     let keys = st.device_keys.as_deref().ok_or(Error::NoDeviceSecret)?;
     // Consume before minting, guarded, so two racing redeems mint one token.
     let won = sqlx::query(
@@ -362,7 +422,8 @@ async fn redeem_inner(
     .into_response())
 }
 
-/// A revoked member's unredeemed links die with them (inside the revoke's
+/// A revoked member's unredeemed links die with them, both the links that
+/// sign in as them and the links they issued for others (inside the revoke's
 /// transaction, so no window leaves one usable).
 pub(crate) async fn revoke_for_sub(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
@@ -370,9 +431,10 @@ pub(crate) async fn revoke_for_sub(
 ) -> Result<()> {
     sqlx::query(
         "UPDATE signin_links SET revoked_at = ? \
-         WHERE sub = ? AND consumed_at IS NULL AND revoked_at IS NULL",
+         WHERE (sub = ? OR issued_by = ?) AND consumed_at IS NULL AND revoked_at IS NULL",
     )
     .bind(chrono::Utc::now().timestamp())
+    .bind(sub)
     .bind(sub)
     .execute(&mut **tx)
     .await?;

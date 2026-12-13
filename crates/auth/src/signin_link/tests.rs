@@ -668,3 +668,152 @@ async fn the_url_uses_the_spa_origin() {
         format!("http://eex.local:8080/tv/{}", dashed(&code_of(&v)))
     );
 }
+
+/// The `signin_links` row for `code`: (consumed, revoked).
+async fn link_state(st: &AuthState, code: &str) -> (bool, bool) {
+    let (consumed, revoked): (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT consumed_at, revoked_at FROM signin_links WHERE code_hash = ?")
+            .bind(hash_code(code))
+            .fetch_one(&st.pool)
+            .await
+            .unwrap();
+    (consumed.is_some(), revoked.is_some())
+}
+
+#[tokio::test]
+async fn a_delegated_link_never_yields_an_admin_session() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, ADMIN, "admin", "google").await;
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let admin = cookie(&st, ADMIN, "Owner", Role::Admin);
+    let r = post(&app, &admin_path(APPLE), None, &[("cookie", &admin)]).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+    let code = code_of(&r.json());
+
+    // Promoted between the admin's mint and the redeem.
+    sqlx::query("UPDATE members SET role = 'admin' WHERE sub = ?")
+        .bind(APPLE)
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(redeem_with(&app, &code).await.text, denied("unknown_code"));
+    assert_eq!(
+        link_state(&st, &code).await,
+        (false, false),
+        "left unconsumed"
+    );
+    assert_eq!(
+        row_count(&st, "SELECT COUNT(*) FROM device_tokens").await,
+        0
+    );
+
+    // An admin's own link, from the menu or the admin route, still signs in as admin.
+    let own = code_of(&mint_own_ok(&app, &st, ADMIN, "Owner").await);
+    let body = redeem_with(&app, &own).await.json();
+    assert_eq!(body["user"]["role"], "admin", "{body}");
+    let own = post(&app, &admin_path(ADMIN), None, &[("cookie", &admin)]).await;
+    let body = redeem_with(&app, &code_of(&own.json())).await.json();
+    assert_eq!(body["user"]["role"], "admin", "{body}");
+}
+
+/// Two admins; the second (WORKOS) mints for a regular member (APPLE).
+async fn delegated_setup() -> (TestDb, AuthState, Router, String) {
+    let db = pool().await;
+    let st = AuthState::new((*db).clone(), config(&[("IPTV_DISABLED", "1")]));
+    add_member(&st.pool, ADMIN, "admin", "google").await;
+    add_member(&st.pool, WORKOS, "admin", "workos").await;
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let issuer = cookie(&st, WORKOS, "Second", Role::Admin);
+    let r = post(&app, &admin_path(APPLE), None, &[("cookie", &issuer)]).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+    let code = code_of(&r.json());
+    (db, st, app, code)
+}
+
+#[tokio::test]
+async fn an_issuer_revoked_by_another_admin_takes_their_links_with_them() {
+    let (_db, st, app, code) = delegated_setup().await;
+    let admin = cookie(&st, ADMIN, "Owner", Role::Admin);
+    let del = call(
+        &app,
+        "DELETE",
+        &format!("/api/admin/members/{WORKOS}"),
+        &[("cookie", &admin)],
+        None,
+    )
+    .await;
+    assert_eq!(del.status, 200, "{}", del.text);
+    assert_eq!(link_state(&st, &code).await, (false, true), "cascaded");
+    assert_eq!(redeem_with(&app, &code).await.text, denied("unknown_code"));
+}
+
+#[tokio::test]
+async fn an_issuer_who_deletes_their_account_takes_their_links_with_them() {
+    let (_db, st, app, code) = delegated_setup().await;
+    assert_eq!(
+        crate::revoke_self(&st.pool, &st.config.admin_subs, WORKOS)
+            .await
+            .unwrap(),
+        crate::members::SelfRevocation::Revoked
+    );
+    assert_eq!(link_state(&st, &code).await, (false, true), "cascaded");
+    assert_eq!(redeem_with(&app, &code).await.text, denied("unknown_code"));
+}
+
+#[tokio::test]
+async fn an_issuer_demoted_to_user_takes_their_links_with_them() {
+    let (_db, st, app, code) = delegated_setup().await;
+    sqlx::query("UPDATE members SET role = 'user' WHERE sub = ?")
+        .bind(WORKOS)
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    assert_eq!(redeem_with(&app, &code).await.text, denied("unknown_code"));
+    assert_eq!(
+        link_state(&st, &code).await,
+        (false, false),
+        "left unconsumed"
+    );
+
+    // Revoked behind the cascade's back: the live issuer check refuses too.
+    let (_db, st, app, code) = delegated_setup().await;
+    set_revoked(&st.pool, WORKOS).await;
+    assert_eq!(redeem_with(&app, &code).await.text, denied("unknown_code"));
+    assert_eq!(
+        row_count(&st, "SELECT COUNT(*) FROM device_tokens").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_mint_racing_a_revocation_stores_no_live_link() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, ADMIN, "admin", "google").await;
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let live = "SELECT COUNT(*) FROM signin_links WHERE revoked_at IS NULL";
+
+    // The handler resolved the holder, then the member was revoked before
+    // the write lock was taken.
+    let h = holder(&st, APPLE, None).await.unwrap().unwrap();
+    set_revoked(&st.pool, APPLE).await;
+    assert!(store_link(&st, &h, APPLE).await.unwrap().is_none());
+    assert!(store_link(&st, &h, ADMIN).await.unwrap().is_none());
+    assert_eq!(row_count(&st, live).await, 0);
+
+    // A delegated mint whose issuer lost admin in the same window.
+    add_member(&st.pool, PLEX, "user", "plex").await;
+    let h = holder(&st, PLEX, None).await.unwrap().unwrap();
+    sqlx::query("UPDATE members SET role = 'user' WHERE sub = ?")
+        .bind(ADMIN)
+        .execute(&st.pool)
+        .await
+        .unwrap();
+    assert!(store_link(&st, &h, ADMIN).await.unwrap().is_none());
+    assert_eq!(row_count(&st, live).await, 0);
+
+    // Still allowed: the same path stores the link.
+    assert!(store_link(&st, &h, PLEX).await.unwrap().is_some());
+    assert_eq!(row_count(&st, live).await, 1);
+}
