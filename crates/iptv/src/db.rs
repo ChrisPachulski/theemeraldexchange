@@ -27,6 +27,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(9, "0009_epg_derived"),
     migration!(10, "0010_feed_check_reason"),
     migration!(11, "0011_retire_legacy_icon_trigger"),
+    migration!(12, "0012_feed_verification_time"),
 ];
 
 /// Open (creating if needed) and migrate. Same pragmas as the Node opener:
@@ -77,7 +78,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             rows.iter().map(|r| r.0).collect::<Vec<_>>(),
-            (1..=11).collect::<Vec<_>>()
+            (1..=12).collect::<Vec<_>>()
         );
 
         // Read the files themselves (not the embedded copies), LF-normalize, hash.
@@ -90,6 +91,31 @@ mod tests {
                 .collect();
             assert_eq!(stored, &want, "checksum of v{version} {name}");
         }
+    }
+
+    #[tokio::test]
+    async fn verification_upgrade_only_backfills_positive_dated_observations() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        media_core::db::migrate(&pool, &MIGRATIONS[..11], false)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO channel_feed_checks (stream_id,verdict,checked_at,reason) VALUES \
+            (1,'match','t1',NULL),(2,'mislabeled','t2',NULL),\
+            (3,'mislabeled','t3','no sibling'),(4,'inconclusive','t4',NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        media_core::db::migrate(&pool, MIGRATIONS, false)
+            .await
+            .unwrap();
+        let dates: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT verified_at FROM channel_feed_checks ORDER BY stream_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(dates, [Some("t1".into()), Some("t2".into()), None, None]);
     }
 
     #[tokio::test]

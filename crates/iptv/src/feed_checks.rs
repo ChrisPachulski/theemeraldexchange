@@ -36,6 +36,8 @@ pub struct FeedCheck {
     /// Why the check ended so (feed_verify's outcome reason); NULL before 0009.
     pub reason: Option<String>,
     pub checked_at: String,
+    /// Last positive picture evidence for this listing, when known.
+    pub verified_at: Option<String>,
 }
 
 impl FeedCheck {
@@ -57,6 +59,7 @@ impl FeedCheck {
             score,
             reason: None,
             checked_at: String::new(),
+            verified_at: None,
         }
     }
 }
@@ -136,12 +139,16 @@ pub async fn record_feed_check(
     c: &FeedCheck,
     at_ms: i64,
 ) -> Result<(), sqlx::Error> {
+    let confirmed = matches!(c.verdict.as_str(), "match" | "mislabeled") && c.reason.is_none();
+    let attempt = iso_ms(at_ms);
     sqlx::query(
-        "INSERT INTO channel_feed_checks (stream_id, verdict, listed_epg_id, actual_epg_id, matched_stream_id, score, reason, checked_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+        "INSERT INTO channel_feed_checks (stream_id, verdict, listed_epg_id, actual_epg_id, matched_stream_id, score, reason, checked_at, verified_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(stream_id) DO UPDATE SET verdict = excluded.verdict, listed_epg_id = excluded.listed_epg_id, \
            actual_epg_id = excluded.actual_epg_id, matched_stream_id = excluded.matched_stream_id, \
-           score = excluded.score, reason = excluded.reason, checked_at = excluded.checked_at",
+           score = excluded.score, reason = excluded.reason, checked_at = excluded.checked_at, \
+           verified_at = CASE WHEN excluded.verified_at IS NOT NULL THEN excluded.verified_at \
+             WHEN channel_feed_checks.listed_epg_id IS excluded.listed_epg_id THEN channel_feed_checks.verified_at END",
     )
     .bind(c.stream_id)
     .bind(&c.verdict)
@@ -150,7 +157,8 @@ pub async fn record_feed_check(
     .bind(c.matched_stream_id)
     .bind(c.score)
     .bind(&c.reason)
-    .bind(iso_ms(at_ms))
+    .bind(&attempt)
+    .bind(confirmed.then_some(&attempt))
     .execute(pool)
     .await?;
     Ok(())
