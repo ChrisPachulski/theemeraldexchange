@@ -28,6 +28,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(10, "0010_feed_check_reason"),
     migration!(11, "0011_retire_legacy_icon_trigger"),
     migration!(12, "0012_feed_verification_time"),
+    migration!(13, "0013_remux_runs"),
 ];
 
 /// Open (creating if needed) and migrate. Same pragmas as the Node opener:
@@ -78,7 +79,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             rows.iter().map(|r| r.0).collect::<Vec<_>>(),
-            (1..=12).collect::<Vec<_>>()
+            (1..=13).collect::<Vec<_>>()
         );
 
         // Read the files themselves (not the embedded copies), LF-normalize, hash.
@@ -91,6 +92,42 @@ mod tests {
                 .collect();
             assert_eq!(stored, &want, "checksum of v{version} {name}");
         }
+    }
+
+    #[tokio::test]
+    async fn remux_history_is_bounded_by_age_and_launch_count() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        media_core::db::migrate(&pool, MIGRATIONS, false)
+            .await
+            .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<514) \
+              INSERT INTO remux_runs (ended_ms,lived_ms,outcome) SELECT i,30,'stop' FROM n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (count, first): (i64, i64) =
+            sqlx::query_as("SELECT COUNT(*),MIN(ended_ms) FROM remux_runs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((count, first), (512, 3));
+        sqlx::query(
+            "INSERT INTO remux_runs (ended_ms,lived_ms,outcome) VALUES (604801000,10,'stop')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM remux_runs")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(sqlx::query("INSERT INTO remux_runs (ended_ms,lived_ms,outcome) VALUES (604801000,10,'arbitrary text')")
+            .execute(&pool).await.is_err());
     }
 
     #[tokio::test]

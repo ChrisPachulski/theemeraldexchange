@@ -2,6 +2,7 @@
 
 use super::{Plan, Remux, memory};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
@@ -15,6 +16,7 @@ fn sequence(name: &str) -> Option<u64> {
     }
     name[4..9].parse().ok()
 }
+
 /// Only the trailing ten seconds of complete, newly published files. No
 /// player URLs, open segment or footage from the previous connection.
 fn window(text: &str, after: Option<u64>) -> Option<(u64, Vec<&str>)> {
@@ -134,10 +136,10 @@ async fn sample(remux: &Remux, plan: &Plan, after: &mut Option<u64>) -> Option<S
     let frames = bounded(child.stdout.take()?);
     let clocks = bounded(child.stderr.take()?);
     tokio::select! {
-        out = async { tokio::try_join!(frames,clocks,child.wait()) } => {
-            let (frames,clocks,status)=out.ok()?;
+        out = async { tokio::try_join!(frames, clocks, child.wait()) } => {
+            let (frames, clocks, status) = out.ok()?;
             if !status.success() { return None; }
-            parse(&frames,&clocks)
+            parse(&frames, &clocks)
         }
         _ = memory::under_pressure() => None,
         _ = tokio::time::sleep(SAMPLE_TIMEOUT) => None,
@@ -146,7 +148,7 @@ async fn sample(remux: &Remux, plan: &Plan, after: &mut Option<u64>) -> Option<S
 
 /// Polled alongside the current FFmpeg child. Dropping this future cancels
 /// an outstanding probe. A new child starts with no picture evidence.
-pub(super) async fn watch(remux: &Remux, plan: &Plan, resumed: bool) {
+pub(super) async fn watch(remux: &Remux, plan: &Plan, resumed: bool, static_picture: &AtomicBool) {
     let mut detector = Detector::default();
     let mut after = if resumed {
         tokio::fs::read_to_string(&plan.manifest_path)
@@ -159,11 +161,14 @@ pub(super) async fn watch(remux: &Remux, plan: &Plan, resumed: bool) {
     loop {
         tokio::time::sleep(remux.0.t.picture_interval).await;
         match detector.observe(sample(remux, plan, &mut after).await) {
-            Decision::Recover => return,
-            Decision::Static => tracing::info!(
-                stream_id = plan.stream_id,
-                "static picture without corroborated clock failure"
-            ),
+            Decision::Recover => {
+                static_picture.store(true, Ordering::Relaxed);
+                return;
+            }
+            Decision::Static => {
+                static_picture.store(true, Ordering::Relaxed);
+                tracing::info!("static picture without corroborated clock failure");
+            }
             Decision::Continue => {}
         }
     }

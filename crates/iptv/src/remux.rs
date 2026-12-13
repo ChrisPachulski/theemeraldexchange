@@ -32,6 +32,7 @@ use crate::egress::{Egress, FFMPEG_PROXIED_PROTOCOLS};
 use crate::fingerprint::{FP_FPS, FP_FRAME_BYTES};
 use crate::streams::{DEAD_FEED_CLEAN_EOF, DeadFeeds, UPSTREAM_USER_AGENT, encode_uri_component};
 
+mod history;
 pub(crate) mod memory;
 mod picture;
 
@@ -292,6 +293,7 @@ struct Shared {
     ffmpeg: PathBuf,
     picture_checks: bool,
     picture_slot: tokio::sync::Semaphore,
+    history: std::sync::OnceLock<tokio::sync::mpsc::Sender<history::Run>>,
     tmp_dir: PathBuf,
     cap: usize,
     preset: String,
@@ -359,6 +361,7 @@ impl Remux {
             ffmpeg: PathBuf::from(&config.iptv_ffmpeg_bin),
             picture_checks: config.iptv_feed_check,
             picture_slot: tokio::sync::Semaphore::new(1),
+            history: std::sync::OnceLock::new(),
             tmp_dir: PathBuf::from(&config.iptv_remux_tmp_dir),
             cap: config.iptv_max_upstream_connections as usize,
             preset: config.iptv_reencode_preset.clone(),
@@ -977,7 +980,12 @@ async fn supervise(
         let mut stderr_open = true;
         let mut killed = false;
         let mut relaunch = false;
-        let watch = picture::watch(&remux, &plan, !initial_launch);
+        let mut run = history::Run {
+            resumed: !initial_launch,
+            ..Default::default()
+        };
+        let static_picture = std::sync::atomic::AtomicBool::new(false);
+        let watch = picture::watch(&remux, &plan, !initial_launch, &static_picture);
         tokio::pin!(watch);
         let status = loop {
             tokio::select! {
@@ -988,6 +996,7 @@ async fn supervise(
                     // process exits, exactly like a segment stall.
                     watch_picture = false;
                     relaunch = true;
+                    run.outcome = "freeze";
                     kill(&plan, &mut child, "repeated picture and stalled media clock", true, spawned);
                     killed = true;
                     stall = None;
@@ -1010,6 +1019,7 @@ async fn supervise(
                     }
                     match probe.line(line, Instant::now()) {
                         Verdict::Reencode(codec) => {
+                            run.outcome = "reencode";
                             sh.reencode
                                 .lock()
                                 .unwrap()
@@ -1020,6 +1030,7 @@ async fn supervise(
                             let _ = child.start_kill();
                         }
                         Verdict::WatchClock(reason) => {
+                            run.clock_warning = true;
                             // Only an actual new segment can extend the deadline.
                             // Reopening here can replay the very same damaged packet.
                             stall.get_or_insert_with(|| first_segment_deadline.min(Instant::now() + t.stall));
@@ -1027,6 +1038,8 @@ async fn supervise(
                         }
                         Verdict::Log { arm_stall } => {
                             if arm_stall {
+                                run.first_segment_ms.get_or_insert_with(|| spawned.elapsed().as_millis() as i64);
+                                run.segments += 1;
                                 stall = Some(Instant::now() + t.stall);
                             }
                             tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
@@ -1034,6 +1047,7 @@ async fn supervise(
                     }
                 }
                 _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if !killed && term_kill.is_none() => {
+                    run.outcome = if run.segments == 0 { "startup_timeout" } else { "stall" };
                     let reason = if stall.is_none() {
                         format!("no first segment (startupMs={})", FIRST_SEGMENT_LIMIT.as_millis())
                     } else {
@@ -1084,6 +1098,11 @@ async fn supervise(
             // ffmpeg traps SIGTERM and exits (0, none), the same shape as a
             // provider EOF; draining holds exactly the children we signalled.
             let torn_down = inner.draining.remove(&child_id);
+            if torn_down {
+                run.outcome = "stop";
+            } else if run.outcome.is_empty() {
+                run.outcome = if code == Some(0) { "eof" } else { "error" };
+            }
             if code == Some(0) && signal.is_none() && !torn_down && lived < t.dead_lifetime {
                 sh.dead.strike(&plan.stream_id);
                 tracing::warn!(
@@ -1130,6 +1149,15 @@ async fn supervise(
                 None
             }
         };
+        if let Some(tx) = sh.history.get() {
+            run.ended_ms = chrono::Utc::now().timestamp_millis();
+            run.lived_ms = lived.as_millis() as i64;
+            run.retry_spawned = next.is_some();
+            run.static_picture = static_picture.load(Ordering::Relaxed);
+            if tx.try_send(run).is_err() {
+                tracing::warn!("remux summary queue unavailable");
+            }
+        }
         match next {
             Some((c, id)) => {
                 initial_launch = false;

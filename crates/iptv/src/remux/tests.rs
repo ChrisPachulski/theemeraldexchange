@@ -903,6 +903,71 @@ fn capture_args(url: &str) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn completed_workers_leave_an_anonymous_summary_across_restarts() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("iptv.db");
+    let pool = crate::db::open(path.to_str().unwrap()).await.unwrap();
+    let fake = Fake::new(&format!(
+        "{OUTPUT}echo \"Opening 'seg_00000.ts' for writing\" >&2\n{}{LIVE}",
+        storm_lines(TS_STORM_LINES)
+    ));
+    fake.again(LIVE);
+    let r = remux_with(fake, &[], proven());
+    r.remux.keep_history(&pool);
+    let s = r.start("13579", "plex:private-profile").unwrap();
+    r.launched(2).await;
+    r.remux.stop(&s.session_id, "test");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM remux_runs")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            < 2
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    pool.close().await;
+    let pool = crate::db::open(path.to_str().unwrap()).await.unwrap();
+    let saved: Vec<(String, i64, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT outcome,segments,first_segment_ms IS NOT NULL,clock_warning,resumed,retry_spawned \
+         FROM remux_runs ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        saved,
+        [
+            ("stall".into(), 1, true, true, false, true),
+            ("stop".into(), 0, false, false, true, false)
+        ]
+    );
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('remux_runs') ORDER BY cid")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        columns,
+        [
+            "id",
+            "ended_ms",
+            "lived_ms",
+            "first_segment_ms",
+            "segments",
+            "clock_warning",
+            "static_picture",
+            "resumed",
+            "retry_spawned",
+            "outcome"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_running_optional_decoder_yields_to_memory_pressure() {
     let child = Command::new("sleep")
         .arg("10")
@@ -1116,12 +1181,18 @@ mod real_ffmpeg {
             async move {
                 let chunks: Vec<Vec<u8>> = bytes.chunks(64 * 1024).map(<[u8]>::to_vec).collect();
                 let pace = Duration::from_millis(3000 / chunks.len().max(1) as u64);
-                let feed =
-                    futures_util::stream::unfold(chunks.into_iter(), move |mut it| async move {
-                        let c = it.next()?;
-                        tokio::time::sleep(pace).await;
+                // A busy runner can wake a timer late. Anchor every chunk
+                // to the start so scheduling delays do not accumulate and
+                // turn a 3 s fixture into a 5 s playback test timeout.
+                let start = Instant::now();
+                let feed = futures_util::stream::unfold(
+                    chunks.into_iter().enumerate(),
+                    move |mut it| async move {
+                        let (i, c) = it.next()?;
+                        sleep_until(start + pace * (i as u32 + 1)).await;
                         Some((Ok::<_, std::io::Error>(c), it))
-                    });
+                    },
+                );
                 axum::body::Body::from_stream(feed.chain(futures_util::stream::pending()))
             }
         });
