@@ -26,6 +26,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(8, "0008_feed_checks"),
     migration!(9, "0009_epg_derived"),
     migration!(10, "0010_feed_check_reason"),
+    migration!(11, "0011_retire_legacy_icon_trigger"),
 ];
 
 /// Open (creating if needed) and migrate. Same pragmas as the Node opener:
@@ -76,7 +77,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             rows.iter().map(|r| r.0).collect::<Vec<_>>(),
-            (1..=10).collect::<Vec<_>>()
+            (1..=11).collect::<Vec<_>>()
         );
 
         // Read the files themselves (not the embedded copies), LF-normalize, hash.
@@ -89,6 +90,31 @@ mod tests {
                 .collect();
             assert_eq!(stored, &want, "checksum of v{version} {name}");
         }
+    }
+
+    #[tokio::test]
+    async fn upgrade_retires_the_legacy_hockey_icon_trigger() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        media_core::db::migrate(&pool, &MIGRATIONS[..10], false)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER nhl_event_icons_after_legacy_sync AFTER UPDATE OF ts ON iptv_sync_state \
+             WHEN NEW.key='last_sync' BEGIN SELECT 1; END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        media_core::db::migrate(&pool, MIGRATIONS, false)
+            .await
+            .unwrap();
+        let triggers: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name='nhl_event_icons_after_legacy_sync'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(triggers, 0);
     }
 
     #[tokio::test]

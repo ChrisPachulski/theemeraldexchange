@@ -211,6 +211,9 @@ impl CatalogSync {
             )
             .await?;
         }
+        // Only borrow artwork from the current catalog, never a stale row
+        // or a URL guessed from the event's changing slot or channel number.
+        exec(&mut tx, include_str!("nhl_event_icons.sql"), &[]).await?;
         exec(&mut tx, SOFT_DELETE_LINKS, &[]).await?;
         for (kind, cats) in [
             (Kind::Live, &live_cats),
@@ -461,6 +464,100 @@ mod tests {
             SyncResult::Done(s) => s,
             SyncResult::Busy { .. } => panic!("expected a completed sync"),
         }
+    }
+
+    #[tokio::test]
+    async fn hockey_slots_do_not_inherit_the_shared_football_placeholder() {
+        use crate::catalog::{self, ListOpts};
+
+        let (panel, sync, _dir) = setup().await;
+        let offline = "https://art.example/offline.png";
+        let hockey = "https://art.example/nhl.png";
+        let specific = "https://art.example/nhl13.png";
+        let other = "https://other.example/offline.png";
+        let mut rows = json!([
+            {"stream_id":11, "num":51, "name":"NHL 11: Visitors @ Toronto Maple Leafs | Home Stream", "stream_icon":offline},
+            {"stream_id":12, "num":52, "name":"NHL 12: Visitors @ Toronto Maple Leafs | Away Stream", "stream_icon":offline},
+            {"stream_id":13, "num":53, "name":"NHL 13: Toronto Maple Leafs [National Feed]", "stream_icon":specific},
+            {"stream_id":14, "num":54, "name":"NFL 11: Home Stream", "stream_icon":offline},
+            {"stream_id":15, "num":55, "name":"NHL 04: Other source", "stream_icon":other},
+            {"stream_id":16, "num":56, "name":"NHL 05: No art"},
+            {"stream_id":17, "num":57, "name":"US (TV) NHL", "stream_icon":hockey}
+        ]);
+        panel.set("get_live_streams", rows.clone());
+        done(sync.sync_once().await.unwrap());
+        let search = ListOpts {
+            q: Some("Toronto Maple Leafs".into()),
+            ..Default::default()
+        };
+        let page = catalog::list_live(&sync.pool, &search).await.unwrap();
+        assert_eq!(page.total, 3);
+        assert_eq!(page.items[0].stream_icon.as_deref(), Some(hockey));
+        assert_eq!(page.items[1].stream_icon.as_deref(), Some(hockey));
+        assert_eq!(page.items[2].stream_icon.as_deref(), Some(specific));
+        let now = catalog::epg_now(&sync.pool, &[11, 12], "2026-01-01T00:00:00Z")
+            .await
+            .unwrap();
+        assert_eq!(now.len(), 2);
+        assert!(
+            now.iter()
+                .all(|row| row.stream_icon.as_deref() == Some(hockey))
+        );
+
+        // The same slots are reused and renumbered for tomorrow's games.
+        rows[0]["name"] = json!("NHL 11: Next game");
+        rows[0]["num"] = json!(81);
+        rows[1]["stream_icon"] = json!("https://art.example/team.png");
+        panel.set("get_live_streams", rows);
+        done(sync.sync_once().await.unwrap());
+        let all = catalog::list_live(&sync.pool, &ListOpts::default())
+            .await
+            .unwrap();
+        let icon = |id| {
+            all.items
+                .iter()
+                .find(|c| c.stream_id == id)
+                .unwrap()
+                .stream_icon
+                .as_deref()
+        };
+        assert_eq!(icon(11), Some(hockey));
+        assert_eq!(icon(12), Some("https://art.example/team.png"));
+        assert_eq!(icon(14), Some(offline));
+        assert_eq!(icon(15), Some(other));
+        assert_eq!(icon(16), None);
+    }
+
+    #[tokio::test]
+    async fn hockey_fallback_requires_a_current_public_sibling_and_an_exact_placeholder() {
+        use crate::catalog::{ListOpts, list_live};
+
+        let (panel, sync, _dir) = setup().await;
+        let offline = "https://logos.example/sport/offline.png";
+        let signed = "https://logos.example/sport/offline.png?image=custom";
+        let mut rows = json!([
+            {"stream_id":1, "num":1, "name":"NHL 11: Home", "stream_icon":offline},
+            {"stream_id":2, "num":2, "name":"NHL 12: Away", "stream_icon":signed},
+            {"stream_id":3, "num":3, "name":"NHL", "stream_icon":"https://logos.example/sport/nhl.png"},
+            {"stream_id":4, "num":4, "name":"NHL", "stream_icon":"https://logos.example/nhl.png"},
+            {"stream_id":5, "num":5, "name":"Restricted", "is_adult":1, "stream_icon":"https://logos.example/sport/nhl.png"}
+        ]);
+        panel.set("get_live_streams", rows.clone());
+        done(sync.sync_once().await.unwrap());
+        let first = list_live(&sync.pool, &ListOpts::default()).await.unwrap();
+        assert_eq!(
+            first.items[0].stream_icon.as_deref(),
+            Some("https://logos.example/sport/nhl.png")
+        );
+        assert_eq!(first.items[1].stream_icon.as_deref(), Some(signed));
+
+        // Only a restricted row and a different directory remain today.
+        // Yesterday's public row must not authorize a guessed URL.
+        rows.as_array_mut().unwrap().remove(2);
+        panel.set("get_live_streams", rows);
+        done(sync.sync_once().await.unwrap());
+        let next = list_live(&sync.pool, &ListOpts::default()).await.unwrap();
+        assert_eq!(next.items[0].stream_icon.as_deref(), Some(offline));
     }
 
     #[tokio::test]

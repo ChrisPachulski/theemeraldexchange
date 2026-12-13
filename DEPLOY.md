@@ -376,6 +376,16 @@ After any deploy, `curl -s https://api.theemeraldexchange.com/api/version`
 must report the `release` sha the script printed — if it doesn't, the NAS is
 running stale code.
 
+### IPTV artwork on upgrade
+
+Older installations may have the `nhl_event_icons_after_legacy_sync` trigger
+in `iptv.db`. It corrects the provider's shared football placeholder on
+numbered NHL channels when a catalog refresh finishes. Migration 0011 removes
+that trigger automatically. The updated IPTV service runs
+[`nhl_event_icons.sql`](crates/iptv/src/nhl_event_icons.sql) in the catalog
+transaction, using an NHL logo only if the current feed supplies one in the
+same directory. Existing channel numbers and playback routes stay intact.
+
 ---
 
 ## Troubleshooting
