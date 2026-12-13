@@ -231,9 +231,17 @@ fn secret_query() -> &'static Regex {
     })
 }
 
+/// A sign-in link address (`/tv/<code>`) is a bearer credential in the
+/// path: a browser opening it reaches the SPA fallback through this log.
+fn signin_link_path() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"(?i)( /tv/)[^\s?#]+").expect("static regex"))
+}
+
 pub fn redact_request_secrets(line: &str) -> String {
-    secret_query()
-        .replace_all(line, "${1}[redacted]")
+    let line = secret_query().replace_all(line, "${1}[redacted]");
+    signin_link_path()
+        .replace_all(&line, "${1}[redacted]")
         .into_owned()
 }
 
@@ -441,6 +449,7 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         sab_enabled: bool,
         account_deletion_enabled: bool,
         dvr_enabled: bool,
+        signin_link_enabled: bool,
     }
     let c = &st.config;
     let signed_in = auth::session::read_cookie(&headers)
@@ -471,6 +480,7 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         sab_enabled: c.sab_enabled(),
         account_deletion_enabled: true,
         dvr_enabled: c.dvr_mounted(),
+        signin_link_enabled: !c.auth.signin_link_disabled,
     })
     .into_response()
 }

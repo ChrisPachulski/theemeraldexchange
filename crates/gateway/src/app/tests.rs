@@ -47,6 +47,15 @@ fn redacts_secret_query_values() {
             "<-- GET /api/iptv/epg/grid?type=full",
             "<-- GET /api/iptv/epg/grid?type=full",
         ),
+        (
+            "<-- GET /tv/ABCDE-FGHJK [id] ua=\"x\"",
+            "<-- GET /tv/[redacted] [id] ua=\"x\"",
+        ),
+        (
+            "--> GET /tv/abcdefghjk?x=1 200 1ms [id]",
+            "--> GET /tv/[redacted]?x=1 200 1ms [id]",
+        ),
+        ("<-- GET /api/tv/shows [id]", "<-- GET /api/tv/shows [id]"),
     ] {
         assert_eq!(redact_request_secrets(line), want);
     }
@@ -292,6 +301,7 @@ async fn limits_flags_follow_the_config() {
             "iptvEnabled": true, "mediaEnabled": false, "musicEnabled": false,
             "youtubeEnabled": false, "sonarrEnabled": false, "radarrEnabled": false,
             "sabEnabled": false, "accountDeletionEnabled": true, "dvrEnabled": false,
+            "signinLinkEnabled": true,
         })
     );
     // Music and YouTube need the media proxy too.
@@ -326,6 +336,9 @@ async fn limits_flags_follow_the_config() {
         (b["iptvEnabled"].clone(), b["dvrEnabled"].clone()),
         (json!(false), json!(false))
     );
+    // The sign-in link off-switch.
+    let b = limits_body(&[("SIGNIN_LINK_DISABLED", "1")], false).await;
+    assert_eq!(b["signinLinkEnabled"], json!(false));
     let b = limits_body(&[("SAB_API_KEY", "k"), ("RADARR_API_KEY", "k")], false).await;
     assert_eq!(
         (b["sabEnabled"].clone(), b["radarrEnabled"].clone()),
