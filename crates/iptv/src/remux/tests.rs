@@ -181,10 +181,11 @@ fn r(run: &str) -> R {
     remux_with(Fake::new(run), &[], Timings::default())
 }
 
-/// Relaunches allowed at once (the floor is 0).
+/// Exercise a proven stream's recovery without waiting for real-time deadlines.
 fn proven() -> Timings {
     Timings {
         relaunch_floor: Duration::ZERO,
+        stall: Duration::from_millis(200),
         ..Timings::default()
     }
 }
@@ -260,7 +261,9 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
         "-http_proxy",
         &proxy,
         "-fflags",
-        "+discardcorrupt+genpts+igndts",
+        "+discardcorrupt+genpts",
+        "-dts_delta_threshold",
+        "1",
         "-probesize",
         "10M",
         "-analyzeduration",
@@ -273,12 +276,18 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
         "https://x/y.ts",
         "-c:v",
         "copy",
+        "-copytb",
+        "1",
+        "-bsf:v",
+        &video_clock_filter(),
         "-c:a",
         "aac",
         "-ac",
         "2",
         "-b:a",
         "160k",
+        "-af",
+        "aresample=async=1:min_hard_comp=0.020",
         "-avoid_negative_ts",
         "make_zero",
         "-max_muxing_queue_size",
@@ -376,7 +385,33 @@ fn storm_lines(n: u32) -> String {
 }
 
 #[tokio::test]
-async fn a_storm_on_a_proven_dial_relaunches_in_place_with_discont_start() {
+async fn a_corrected_clock_jump_does_not_kill_a_working_stream() {
+    // FFmpeg reports its new offset even when the correction succeeded.
+    let fake = Fake::new(&format!(
+        "{OUTPUT}echo \"Opening 'seg_00000.ts' for writing\" >&2\n\
+         echo '[aist#0:1/aac] timestamp discontinuity (stream id=257): 95140931356, new offset= -95140931356' >&2\n\
+         {}\
+         sleep 0.1\n\
+         echo \"Opening 'seg_00001.ts' for writing\" >&2\n\
+         touch continued\n{LIVE}",
+        storm_lines(TS_STORM_LINES)
+    ));
+    let r = remux_with(fake, &[], Timings::default());
+    let s = r.start("65", "plex:test").unwrap();
+    until("the original stream to continue or stop", || {
+        s.dir.join("continued").exists() || !r.remux.is_active(&s.session_id)
+    })
+    .await;
+    assert!(
+        r.remux.is_active(&s.session_id),
+        "aborted a corrected stream"
+    );
+    assert_eq!(r.fake.argvs().len(), 1);
+    r.remux.stop(&s.session_id, "test");
+}
+
+#[tokio::test]
+async fn a_storm_without_progress_on_a_proven_dial_relaunches_in_place_with_discont_start() {
     let fake = Fake::new(&format!("{OUTPUT}{}{LIVE}", storm_lines(TS_STORM_LINES)));
     fake.again(LIVE);
     let r = remux_with(fake, &[], proven());
@@ -407,8 +442,16 @@ async fn a_storm_on_a_proven_dial_relaunches_in_place_with_discont_start() {
 }
 
 #[tokio::test]
-async fn a_storm_on_a_young_dial_ends_the_session() {
-    let r = r(&format!("{}{LIVE}", storm_lines(TS_STORM_LINES)));
+async fn a_storm_without_progress_on_a_young_dial_ends_the_session() {
+    let fake = Fake::new(&format!("{}{LIVE}", storm_lines(TS_STORM_LINES)));
+    let r = remux_with(
+        fake,
+        &[],
+        Timings {
+            stall: Duration::from_millis(200),
+            ..Timings::default()
+        },
+    );
     let s = r.start("62", "plex:test").unwrap();
     r.gone(&s.session_id).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -417,7 +460,7 @@ async fn a_storm_on_a_young_dial_ends_the_session() {
 }
 
 #[tokio::test]
-async fn one_jump_over_an_hour_relaunches_in_place() {
+async fn one_jump_over_an_hour_without_progress_relaunches_in_place() {
     let fake = Fake::new(&format!(
         "{OUTPUT}echo '[vist#0:0/h264 @ 0x1] timestamp discontinuity (stream id=256): 300000000, new offset= -300000000' >&2\n\
          echo '[vist#0:0/h264 @ 0x1] timestamp discontinuity (stream id=256): -551098765432, new offset= 551098765432' >&2\n{LIVE}"
@@ -447,7 +490,13 @@ async fn a_muxer_that_stops_cutting_segments_is_relaunched_in_place() {
         stall: Duration::from_millis(400),
         ..proven()
     };
-    let r = remux_with(fake, &[], t);
+    // These short fixture values also occur in "Output" and "Opening".
+    // Redaction of logged text must not disable either progress signal.
+    let r = remux_with(
+        fake,
+        &[("XTREAM_USERNAME", "u"), ("XTREAM_PASSWORD", "p")],
+        t,
+    );
     let s = r.start("64", "plex:test").unwrap();
     r.launched(2).await;
     assert_eq!(r.ids(), vec![s.session_id.clone()]);
@@ -471,7 +520,7 @@ fn the_probe_counts_a_storm_inside_its_window_and_one_jump_over_an_hour() {
         assert_eq!(p.line(line, later), Verdict::Log { arm_stall: false });
     }
     assert!(
-        matches!(p.line(line, later), Verdict::Kill(r) if r.starts_with("timestamp-discontinuity storm"))
+        matches!(p.line(line, later), Verdict::WatchClock(r) if r.starts_with("timestamp-discontinuity storm"))
     );
 
     let mut p = Probe::new(false, w);
@@ -481,7 +530,7 @@ fn the_probe_counts_a_storm_inside_its_window_and_one_jump_over_an_hour() {
         Verdict::Log { arm_stall: false }
     );
     assert!(
-        matches!(p.line(&jump("-3600000001"), now), Verdict::Kill(r) if r.contains("over an hour"))
+        matches!(p.line(&jump("-3600000001"), now), Verdict::WatchClock(r) if r.contains("over an hour"))
     );
 }
 
@@ -885,9 +934,9 @@ async fn yield_leaves_a_capture_alone_when_the_cap_has_room() {
 
 #[cfg(feature = "requires-ffmpeg")]
 mod real_ffmpeg {
-    //! One remux through the real ffmpeg on PATH, dialing a loopback fake
-    //! provider through the egress proxy. Gated: `--features requires-ffmpeg`.
+    //! Run the real ffmpeg on PATH through the egress proxy to a local provider.
     use super::*;
+    use futures_util::StreamExt;
 
     #[tokio::test]
     async fn a_real_ffmpeg_remux_writes_a_playable_starting_window() {
@@ -925,26 +974,42 @@ mod real_ffmpeg {
             .expect("ffmpeg on PATH");
         assert!(made.success());
         let bytes = std::fs::read(&src).unwrap();
-        // Paced like a live feed: the whole 12 s file over ~3 s.
+        let (remux, s) = play(dir.path(), bytes).await;
+        until("a four-segment window", || {
+            crate::remux_map::manifest_ready(&s.manifest_path, 4)
+        })
+        .await;
+        let text = std::fs::read_to_string(&s.manifest_path).unwrap();
+        assert!(text.contains("#EXT-X-MEDIA-SEQUENCE:0"), "{text}");
+        assert!(s.dir.join("seg_00000.ts").metadata().unwrap().len() > 0);
+        assert!(
+            !remux.needs_reencode("1"),
+            "h264 input stays on the copy path"
+        );
+        remux.stop(&s.session_id, "test");
+    }
+
+    async fn play(dir: &Path, bytes: Vec<u8>) -> (Remux, Started) {
+        // Pace the file over ~3 s, then hold the connection open. An EOF
+        // would tear down the session and remove its segments mid-inspection.
         let app = axum::Router::new().fallback(move || {
             let bytes = bytes.clone();
             async move {
                 let chunks: Vec<Vec<u8>> = bytes.chunks(64 * 1024).map(<[u8]>::to_vec).collect();
                 let pace = Duration::from_millis(3000 / chunks.len().max(1) as u64);
-                axum::body::Body::from_stream(futures_util::stream::unfold(
-                    chunks.into_iter(),
-                    move |mut it| async move {
+                let feed =
+                    futures_util::stream::unfold(chunks.into_iter(), move |mut it| async move {
                         let c = it.next()?;
                         tokio::time::sleep(pace).await;
                         Some((Ok::<_, std::io::Error>(c), it))
-                    },
-                ))
+                    });
+                axum::body::Body::from_stream(feed.chain(futures_util::stream::pending()))
             }
         });
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let provider = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        let tmp = dir.path().join("tmp");
+        let tmp = dir.join("tmp");
         let config = test_config(&[
             ("XTREAM_HOST", provider.as_str()),
             ("XTREAM_USERNAME", "u"),
@@ -966,16 +1031,140 @@ mod real_ffmpeg {
             )
             .unwrap()
             .unwrap();
-        until("a four-segment window", || {
-            crate::remux_map::manifest_ready(&s.manifest_path, 4)
+        (remux, s)
+    }
+
+    /// Eight seconds of reordered H.264 video with keyframes every two seconds.
+    async fn piece(offset: &str, extra: &[&str]) -> Vec<u8> {
+        let output = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x90:rate=30",
+            ])
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"])
+            .args([
+                "-t",
+                "8",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-threads",
+                "1",
+            ])
+            .args(["-bf", "2", "-g", "60", "-sc_threshold", "0", "-c:a", "aac"])
+            .args([
+                "-output_ts_offset",
+                offset,
+                "-muxdelay",
+                "0",
+                "-mpegts_flags",
+                "+initial_discontinuity",
+            ])
+            .args(extra)
+            .args(["-f", "mpegts", "pipe:1"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    #[tokio::test]
+    async fn clock_resets_keep_the_original_stream_in_sync() {
+        // The first splice reproduces the 90 kHz jump 29052540 -> 8591739362
+        // reported on a live feed. Repeat that source clock, then jump ahead
+        // eight seconds. None of these edits removes a frame of actual content.
+        let first = piece("314.906", &[]).await;
+        let reset = piece("20.119667", &[]).await;
+        let forward = piece("36.119667", &[]).await;
+        check_timeline([first, reset.clone(), reset, forward].concat(), 14).await;
+    }
+
+    #[tokio::test]
+    async fn a_single_damaged_presentation_time_cannot_extend_a_segment() {
+        // Only the four-second keyframe's PTS leaps forward. A correction
+        // based solely on DTS sees no jump and leaves an hours-long segment.
+        let spike = piece(
+            "0",
+            &["-bsf:v", "setts=pts='PTS+eq(N,120)*495000000':dts=DTS"],
+        )
+        .await;
+        let next = piece("8", &[]).await;
+        check_timeline([spike, next].concat(), 6).await;
+    }
+
+    async fn check_timeline(bytes: Vec<u8>, segments: usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let (remux, s) = play(dir.path(), bytes).await;
+        // Read only finished segments. Leave the last GOP to the live writer.
+        until("continuous video after the damaged timestamps", || {
+            let text = std::fs::read_to_string(&s.manifest_path).unwrap_or_default();
+            for duration in text.lines().filter_map(|l| l.strip_prefix("#EXTINF:")) {
+                let seconds: f64 = duration.trim_end_matches(',').parse().unwrap();
+                assert!(
+                    (seconds - 2.0).abs() < 0.05,
+                    "broken segment duration: {seconds}"
+                );
+            }
+            text.lines().filter(|l| l.ends_with(".ts")).count() >= segments
         })
         .await;
-        let text = std::fs::read_to_string(&s.manifest_path).unwrap();
-        assert!(text.contains("#EXT-X-MEDIA-SEQUENCE:0"), "{text}");
-        assert!(s.dir.join("seg_00000.ts").metadata().unwrap().len() > 0);
+        let mut data = Vec::new();
+        for n in 0..segments {
+            data.extend(std::fs::read(s.dir.join(format!("seg_{n:05}.ts"))).unwrap());
+        }
+        remux.stop(&s.session_id, "test");
+        let clip = dir.path().join("out.ts");
+        std::fs::write(&clip, data).unwrap();
+        let out = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "packet=stream_index,pts,dts",
+                "-of",
+                "json",
+            ])
+            .arg(clip)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        let packets: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let mut video = Vec::new();
+        let mut audio = Vec::new();
+        for p in packets["packets"].as_array().unwrap() {
+            let pts = p["pts"].as_i64().unwrap();
+            if p["stream_index"] == 0 {
+                video.push((pts, p["dts"].as_i64().unwrap()));
+            } else {
+                audio.push(pts);
+            }
+        }
+        // 30 fps H.264 and 48 kHz AAC in the 90 kHz transport clock.
+        assert_eq!(video.len(), segments * 2 * 30);
+        assert!(video.windows(2).all(|p| p[1].1 - p[0].1 == 3000));
         assert!(
-            !remux.needs_reencode("1"),
-            "h264 input stays on the copy path"
+            video.windows(2).any(|p| p[1].0 < p[0].0),
+            "lost B-frame presentation order"
         );
+        video.sort_unstable();
+        assert!(video.windows(2).all(|p| p[1].0 - p[0].0 == 3000));
+        assert!(
+            audio
+                .windows(2)
+                .all(|p| (1..=3840).contains(&(p[1] - p[0])))
+        );
+        assert!((audio[0] - video[0].0).abs() < 9000);
+        assert!((audio.last().unwrap() - video.last().unwrap().0).abs() < 9000);
     }
 }
