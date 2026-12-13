@@ -465,7 +465,7 @@ esac
 # dynamix cron every 2 minutes (survives reboot, unlike a bare crontab edit).
 echo "→ Installing cloudflared watchdog (dynamix cron, every 2 min)"
 ssh "${NAS_USER}@${NAS_HOST}" "mkdir -p ${APPDATA}/scripts"
-scp -q "$(dirname "$0")/nas-cloudflared-watchdog.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/nas-cloudflared-watchdog.sh"
+scp -q "$STAGE_DIR/scripts/nas-cloudflared-watchdog.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/nas-cloudflared-watchdog.sh"
 ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-cloudflared-watchdog.sh \
   && printf '*/2 * * * * ${APPDATA}/scripts/nas-cloudflared-watchdog.sh >> /var/log/eex-cf-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-cloudflared-watchdog.cron \
   && update_cron" || echo '[deploy] WARN: could not install cloudflared watchdog cron'
@@ -477,7 +477,8 @@ ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-cloudflared-watch
 # the containers a daemon restart leaves stopped. Odd minutes, so it does not
 # run on the same tick as the cloudflared watchdog.
 echo "→ Installing Docker daemon watchdog (dynamix cron, every 2 min)"
-scp -q "$(dirname "$0")/nas-docker-watchdog.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/nas-docker-watchdog.sh"
+scp -q "$STAGE_DIR/scripts/playback-probe.py" "$STAGE_DIR/scripts/nas-docker-watchdog.sh" \
+  "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/"
 ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-docker-watchdog.sh \
   && printf '1-59/2 * * * * ${APPDATA}/scripts/nas-docker-watchdog.sh >> /var/log/exchange-docker-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-docker-watchdog.cron \
   && update_cron" || echo '[deploy] WARN: could not install Docker watchdog cron'

@@ -20,6 +20,7 @@ on:
       - 'Cargo.lock'
       - 'src/**'
       - 'tests/**'
+      - 'scripts/playback-probe.py'
       - 'playwright.config.ts'
       - 'vite.config.ts'
       - 'package.json'
@@ -33,6 +34,7 @@ on:
       - 'Cargo.lock'
       - 'src/**'
       - 'tests/**'
+      - 'scripts/playback-probe.py'
       - 'playwright.config.ts'
       - 'vite.config.ts'
       - 'package.json'
@@ -80,9 +82,10 @@ jobs:
             ${{ runner.os }}-cargo-e2e-
             ${{ runner.os }}-cargo-
 
-      # tests/e2e/helpers/integrationServer.ts starts target/debug/eex-gateway.
-      - name: Build the gateway
-        run: cargo build -p gateway --bin eex-gateway
+      # The playback check starts both workers with temporary databases and
+      # an isolated movie library. The browser tier starts eex-gateway.
+      - name: Build the gateway and playback services
+        run: cargo build --locked -p gateway -p media-core -p transcoder --bins
 
       - name: Install dependencies
         run: npm ci
@@ -110,6 +113,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends --yes ffmpeg
+
+      - name: Playback monitor (loopback services and real FFmpeg)
+        run: python3 -B tests/playback_probe_test.py -v
+
+      - name: First frame through the real gateway, media-core and transcoder
+        run: cargo test --locked -p gateway --lib playback_probe_decodes -- --ignored
 
       - name: Integration tier (real Rust gateway, zero mocks)
         run: npm run test:e2e:integration

@@ -17,6 +17,10 @@ dist-ssr
 .env.production
 !.env.production.example
 
+# Optional playback test credential and host opt-in are local to the operator.
+playback-probe.json
+playback-probe.enabled
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

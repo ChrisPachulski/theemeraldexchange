@@ -48,8 +48,12 @@
 #      eex-docker-watchdog-netns-parent-<parent> ("<parent start> <first seen
 #      healthy, UTC, or ->").
 #
-# INSTALL ON THE NAS (deploy-nas.sh does this): copy to
-#   /mnt/user/appdata/exchange-backend/scripts/ and run it from Unraid's
+#   5. Check playback dependencies from inside exchange-backend. If configured,
+#      verify a first frame as well. Alert only, never restart a viewer's stream.
+#
+# INSTALL ON THE NAS (deploy-nas.sh does this): copy this script and
+#   playback-probe.py to /mnt/user/appdata/exchange-backend/scripts/ and run
+#   the watchdog from Unraid's
 #   persistent dynamix cron every 2 minutes:
 #
 #   */2 * * * * /mnt/user/appdata/exchange-backend/scripts/nas-docker-watchdog.sh >> /var/log/exchange-docker-watchdog.log 2>&1
@@ -79,6 +83,9 @@
 #                         array is stopped on purpose (default 1)
 #   DAEMON_THRESHOLD      failed passes before the daemon alert     (default 2)
 #   CONTAINER_THRESHOLD   failed passes before the container alert  (default 3)
+#   PLAYBACK_THRESHOLD    failed passes before the playback alert   (default 2)
+#   PLAYBACK_PROBE_MARKER existing file opts into the test clip (default
+#                         playback-probe.enabled beside this script)
 #   REMIND_SECS           seconds between reminders                 (default 3600)
 #   RECOVER_WINDOW_SECS   daemon age under which stopped containers are
 #                         started automatically                     (default 900)
@@ -102,6 +109,7 @@ AUTOSTART_FILE="${AUTOSTART_FILE:-$DOCKER_ROOT/unraid-autostart}"
 REQUIRE_MOUNT="${REQUIRE_MOUNT:-1}"
 DAEMON_THRESHOLD="${DAEMON_THRESHOLD:-2}"
 CONTAINER_THRESHOLD="${CONTAINER_THRESHOLD:-3}"
+PLAYBACK_THRESHOLD="${PLAYBACK_THRESHOLD:-2}"
 REMIND_SECS="${REMIND_SECS:-3600}"
 RECOVER_WINDOW_SECS="${RECOVER_WINDOW_SECS:-900}"
 PROBE_TIMEOUT_SECS="${PROBE_TIMEOUT_SECS:-15}"
@@ -436,6 +444,35 @@ netns_rebind_pass() {
   done
 }
 
+playback_pass() {
+  # No network calls or session starts in dry-run mode. The inner deadline
+  # leaves five seconds for session cleanup before the outer docker timeout.
+  [[ "$DRY_RUN" == "1" ]] && return 0
+  local script result="" problem=probe expected=dependencies
+  script="$(dirname "$0")/playback-probe.py"
+  set --
+  if [[ -f "${PLAYBACK_PROBE_MARKER:-${script%.py}.enabled}" ]]; then
+    expected=frame
+    set -- --frame
+  fi
+  if [[ -r "$script" ]] && result="$(PROBE_TIMEOUT_SECS=60 with_timeout \
+      "$DOCKER_BIN" exec -i exchange-backend python3 -I - "$@" < "$script" 2>/dev/null)"; then
+    if [[ "$result" == "ok: $expected" ]]; then
+      log "Playback check $result"
+      track playback 1 "$PLAYBACK_THRESHOLD" "" "" "" "Emerald playback check recovered"
+      return 0
+    fi
+  fi
+  # Forward only known stage names, even on a docker or interpreter failure.
+  if [[ "$result" =~ ^failed:\ (gateway|limits|media-core|transcoder|iptv|recommender|config|grant|manifest|segment|decode|stop)$ ]]; then
+    problem="${BASH_REMATCH[1]}"
+  fi
+  track playback 0 "$PLAYBACK_THRESHOLD" "Emerald playback check failed ($problem)" \
+    "Check failed inside exchange-backend at $problem." \
+    "See DEPLOY.md for the playback check. Check service DNS and logs before restarting anything." \
+    "Emerald playback check recovered"
+}
+
 do_check() {
   if [[ "$REQUIRE_MOUNT" == "1" ]] && command -v mountpoint >/dev/null 2>&1 \
     && ! mountpoint -q "$DOCKER_ROOT"; then
@@ -466,6 +503,7 @@ do_check() {
   fi
 
   netns_rebind_pass
+  playback_pass
 
   if [[ -z "$stopped" ]]; then
     track containers 1 "$CONTAINER_THRESHOLD" "" "" "" "All expected containers are running again on the NAS"

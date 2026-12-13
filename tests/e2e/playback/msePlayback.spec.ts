@@ -1,6 +1,7 @@
 import { createRequire } from 'module'
 import { readFileSync } from 'fs'
 import { test, expect } from '@playwright/test'
+import type Hls from 'hls.js'
 import { loginAsAdmin } from '../helpers/session'
 
 // Real-codec MSE playback gate (playwright project `playback-chrome`).
@@ -15,12 +16,8 @@ import { loginAsAdmin } from '../helpers/session'
 // proxy (/api/transcode → stub transcoder serving the fixture) in REAL
 // Chrome, and fails on any MSE/media error or a stalled clock.
 //
-// WHY channel:'chrome' (set on the project in playwright.config.ts): the
-// bundled open-source Chromium has no proprietary H.264/AAC decoders, so
-// this spec would false-negative there — exactly the trap that made an
-// earlier "proven" playback fix not actually proven. The project is only
-// registered when a branded Chrome install exists; CI provides one via
-// `npx playwright install chrome`.
+// Use Chrome with H.264/AAC decoders. CI installs the Chrome channel.
+// Local runs can point EEX_CHROME_PATH at Google Chrome for Testing.
 
 const require = createRequire(import.meta.url)
 // Serve the local hls.js build (same dependency the SPA bundles) into the
@@ -30,6 +27,7 @@ const HLS_JS_SOURCE = readFileSync(require.resolve('hls.js/dist/hls.min.js'), 'u
 
 type PlaybackProbe = {
   currentTime: number
+  videoWidth: number
   fatalErrors: string[]
   mediaErrors: string[]
   videoError: string | null
@@ -52,16 +50,16 @@ test('real Chrome plays the H.264+AAC HLS fixture through the backend proxy with
   await page.goto('/')
   await page.addScriptTag({ content: HLS_JS_SOURCE })
 
-  const probe = await page.evaluate(async (): Promise<PlaybackProbe> => {
-    type HlsCtor = new (cfg?: object) => {
-      on(event: string, cb: (event: string, data: Record<string, unknown>) => void): void
-      loadSource(url: string): void
-      attachMedia(el: HTMLVideoElement): void
-    }
-    const w = window as unknown as { Hls: HlsCtor & { isSupported(): boolean; Events: Record<string, string> } }
+  const probe = await page.evaluate(async (playerPath): Promise<PlaybackProbe> => {
+    // Vite serves the same startup policy as the shipping player. Keep the
+    // test's event observer separate so it sees every media error.
+    const { attachHlsSource, buildHlsConfig }: typeof import('../../../src/components/player/IptvPlayer') =
+      await import(playerPath)
+    const w = window as unknown as { Hls: typeof Hls }
     if (!w.Hls.isSupported()) {
       return {
         currentTime: 0,
+        videoWidth: 0,
         fatalErrors: ['Hls.isSupported() === false (no MSE in this browser?)'],
         mediaErrors: [],
         videoError: null,
@@ -76,19 +74,23 @@ test('real Chrome plays the H.264+AAC HLS fixture through the backend proxy with
 
     const fatalErrors: string[] = []
     const mediaErrors: string[] = []
-    const hls = new w.Hls({ enableWorker: false })
-    hls.on(w.Hls.Events.ERROR ?? 'hlsError', (_evt, data) => {
+    const hls = new w.Hls(buildHlsConfig(true))
+    hls.on(w.Hls.Events.ERROR, (_evt, data) => {
       const tag = `${String(data.type)}/${String(data.details)}`
       // Any MEDIA_ERROR (bufferAppendError & friends) is the regression
       // class this gate exists for — record them all, fatal or not,
       // because hls.js "recovers" non-fatally from appends that silently
       // produce the grey box.
-      if (String(data.type) === 'mediaError') mediaErrors.push(tag)
+      if (String(data.type) === 'mediaError') {
+        const ranges = Array.from({ length: video.buffered.length }, (_, i) =>
+          [video.buffered.start(i), video.buffered.end(i)],
+        )
+        mediaErrors.push(`${tag} at ${video.currentTime}s, buffered ${JSON.stringify(ranges)}`)
+      }
       if (data.fatal) fatalErrors.push(tag)
     })
 
-    hls.loadSource('/api/transcode/session/e2e-fixture/index.m3u8')
-    hls.attachMedia(video)
+    attachHlsSource(hls, w.Hls.Events, video, '/api/transcode/session/e2e-fixture/index.m3u8', true)
     try {
       await video.play()
     } catch (e) {
@@ -103,17 +105,19 @@ test('real Chrome plays the H.264+AAC HLS fixture through the backend proxy with
 
     return {
       currentTime: video.currentTime,
+      videoWidth: video.videoWidth,
       fatalErrors,
       mediaErrors,
       videoError: video.error ? `${video.error.code}: ${video.error.message}` : null,
       usedMse: true,
     }
-  })
+  }, '/src/components/player/IptvPlayer.tsx')
 
   expect(probe.usedMse, 'MSE unavailable — wrong browser for this gate').toBe(true)
   expect(probe.videoError, 'HTMLMediaElement error during playback').toBeNull()
   expect(probe.mediaErrors, 'hls.js MEDIA_ERROR events (MSE append failures)').toEqual([])
   expect(probe.fatalErrors, 'fatal hls.js errors').toEqual([])
+  expect(probe.videoWidth, 'the video track never opened').toBeGreaterThan(0)
   // The actual grey-box assertion: the playback clock really advanced.
   expect(probe.currentTime, 'video.currentTime never passed 2s — playback stalled').toBeGreaterThan(2)
 })
