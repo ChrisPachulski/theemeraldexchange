@@ -260,6 +260,108 @@ async fn ignores_under_threshold_and_titles_without_an_identity() {
     }
 }
 
+// A bulk mark is housekeeping, not a run of plays: only `POST /watch` earns the
+// recommender's "watched" signal, so `/watch/bulk` and forgetting one title
+// reach media-core and post no feedback, whatever their bodies carry.
+#[tokio::test]
+async fn only_a_single_watch_write_earns_the_watched_signal() {
+    let fake = Fake::start(SECRET).await;
+    fake.set_routes(vec![
+        Route::json("POST", "/mc/api/media/watch", 200, json!({ "ok": true })),
+        Route::json(
+            "POST",
+            "/mc/api/media/watch/bulk",
+            200,
+            json!({ "ok": true, "updated": 2 }),
+        ),
+        Route::json(
+            "DELETE",
+            "/mc/api/media/watch/episode/100",
+            200,
+            json!({ "ok": true }),
+        ),
+        Route::json("POST", "/rec/events/feedback", 200, json!({ "ok": true })),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("media.db");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}?mode=rwc", media.display()))
+        .await
+        .unwrap();
+    for sql in [
+        "CREATE TABLE movies (id INTEGER PRIMARY KEY, tmdb_id INTEGER, title TEXT)",
+        "CREATE TABLE shows (id INTEGER PRIMARY KEY, tmdb_id INTEGER, title TEXT)",
+        "CREATE TABLE episodes (id INTEGER PRIMARY KEY, show_id INTEGER)",
+        "CREATE TABLE media_watch_state (sub TEXT, media_kind TEXT, media_id INTEGER, position_secs INTEGER, duration_secs INTEGER, completed INTEGER)",
+        "INSERT INTO shows VALUES (10, 1399, 'GoT')",
+        "INSERT INTO episodes VALUES (100, 10), (101, 10)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+    let rec = format!("{}/rec", fake.url);
+    let st = state(
+        &fake,
+        &dir,
+        &[
+            ("USE_LOCAL_RECOMMENDER", "1"),
+            (
+                "RECOMMENDER_EVENT_SECRET",
+                "gateway-test-recommender-secret-0123456789",
+            ),
+            ("RECOMMENDER_URL", &rec),
+        ],
+    )
+    .await;
+    let cookie = member(&st, ALICE, "alice", "user").await;
+    let app = crate::router(st);
+
+    let marks = [
+        json!({ "show_id": 10, "completed": true }),
+        json!({ "show_id": 10, "season": 1, "completed": true, "media_kind": "episode", "media_id": 100 }),
+    ];
+    for body in &marks {
+        let r = send(
+            &app,
+            json_req("POST", "/api/media/watch/bulk", Some(&cookie), Some(body)),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    let r = send(
+        &app,
+        json_req(
+            "DELETE",
+            "/api/media/watch/episode/100",
+            Some(&cookie),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let paths: Vec<String> = fake.settle().await.into_iter().map(|c| c.path).collect();
+    assert_eq!(
+        paths,
+        [
+            "/mc/api/media/watch/bulk",
+            "/mc/api/media/watch/bulk",
+            "/mc/api/media/watch/episode/100"
+        ],
+        "no recommender feedback"
+    );
+
+    // The single write it is modelled on still earns one.
+    let finished =
+        json!({ "media_kind": "episode", "media_id": 100, "position_secs": 0, "completed": true });
+    let r = send(
+        &app,
+        json_req("POST", "/api/media/watch", Some(&cookie), Some(&finished)),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let paths: Vec<String> = fake.settle().await.into_iter().map(|c| c.path).collect();
+    assert_eq!(paths, ["/mc/api/media/watch", "/rec/events/feedback"]);
+}
+
 // --- postures and mounts --------------------------------------------------------------
 
 #[tokio::test]
