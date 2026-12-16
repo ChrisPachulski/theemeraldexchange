@@ -58,7 +58,7 @@ async fn a_freshly_minted_token_verifies_and_its_row_is_written() {
 }
 
 #[tokio::test]
-async fn exp_is_enforced() {
+async fn a_row_that_was_never_renewed_expires_with_the_token() {
     let db = pool().await;
     let (keys, token, c) = minted(&db).await;
     assert!(
@@ -88,7 +88,7 @@ async fn nbf_is_enforced_with_30_s_skew() {
 }
 
 #[tokio::test]
-async fn the_exp_guard_is_independent_of_the_db_row() {
+async fn a_renewed_row_outlives_the_tokens_own_exp() {
     let db = pool().await;
     let (keys, token, c) = minted(&db).await;
     sqlx::query("UPDATE device_tokens SET expires_at = '2099-01-01T00:00:00.000Z' WHERE jti = ?")
@@ -100,37 +100,7 @@ async fn the_exp_guard_is_independent_of_the_db_row() {
         verify(&db, &keys, &token, c.exp + 60)
             .await
             .unwrap()
-            .is_none()
-    );
-}
-
-#[tokio::test]
-async fn a_still_valid_token_is_accepted_near_exp_and_within_the_5_s_skew() {
-    let db = pool().await;
-    let (keys, token, c) = minted(&db).await;
-    // The row expires with the token, so push it out to isolate the skew.
-    sqlx::query("UPDATE device_tokens SET expires_at = '2099-01-01T00:00:00.000Z' WHERE jti = ?")
-        .bind(&c.jti)
-        .execute(&*db)
-        .await
-        .unwrap();
-    assert!(
-        verify(&db, &keys, &token, c.exp - 60)
-            .await
-            .unwrap()
             .is_some()
-    );
-    assert!(
-        verify(&db, &keys, &token, c.exp + 5)
-            .await
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        verify(&db, &keys, &token, c.exp + 6)
-            .await
-            .unwrap()
-            .is_none()
     );
 }
 

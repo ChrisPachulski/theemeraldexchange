@@ -20,7 +20,7 @@ sub-namespace, telemetry-pii-scrub, device-token-kid-rotation, internal-principa
 | `sub` — Apple | `^apple:[0-9]{6}\.[0-9a-f]{32}\.[0-9]{4}$` | `src/sub.rs:21` |
 | `sub` — Google | `^google:[0-9]{1,32}$` | `src/sub.rs:25` |
 | `sub` — WorkOS | `^workos:user_[0-9A-HJKMNP-TV-Z]{26}$` | `src/sub.rs` |
-| Device token — TTL, kid | 180 days, `device-v1` | `src/device_token.rs:24`, `:20` |
+| Device token — TTL (the first deadline; the server renews it while the device is used), kid | 180 days, `device-v1` | `src/device_token.rs:24`, `:20` |
 | Internal principal — TTL, kid | 60 s, `internal-v1` | `src/internal_principal.rs:18`, `:17` |
 | Stream token — verify skew | nbf +30 s, exp −5 s | `src/stream_token.rs:104-105` |
 

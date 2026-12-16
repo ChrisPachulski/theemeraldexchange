@@ -1,12 +1,17 @@
-//! Device tokens: the 180-day bearer JWEs paired Apple devices send. The wire
-//! format is emerald-contracts' (`device_token`); this module owns the
-//! server.db side: every minted jti gets a `device_tokens` row, and a token
-//! verifies only while that row is live and its jti is not in
-//! `device_token_revocations`.
+//! Device tokens: the bearer JWEs paired Apple devices send. The wire format is
+//! emerald-contracts' (`device_token`); this module owns the server.db side:
+//! every minted jti gets a `device_tokens` row, and a token verifies only while
+//! that row is live and its jti is not in `device_token_revocations`.
+//!
+//! The row's `expires_at` is the expiry. It starts 180 days out and slides
+//! forward each time the device is used ([`Renewal`]), so a device is signed
+//! out by 180 days of silence or by a revoke, never in the middle of use. The
+//! JWE's own `exp` is only the first deadline: shipped apps cannot swap the
+//! token they hold, so enforcing it would sign out a TV that is used every day.
 
 use std::collections::HashMap;
 
-use emerald_contracts::device_token::{self, DEFAULT_KID, DEFAULT_TTL_SECS};
+use emerald_contracts::device_token::{self, DEFAULT_KID, DEFAULT_TTL_SECS, DeviceTokenError};
 use emerald_contracts::{DeviceClaims, INFO_DEVICE_TOKEN, derive_key};
 use sqlx::SqlitePool;
 
@@ -44,6 +49,26 @@ pub struct MintInput<'a> {
     /// The identity's display name at pairing, stored in the row.
     pub username: Option<&'a str>,
     pub server_id: &'a str,
+}
+
+/// The sliding expiry written when a device is used: rows due before `due`
+/// move to `until`. The day of slack keeps a busy device from rewriting the
+/// expiry index on every request.
+pub(crate) struct Renewal {
+    pub(crate) due: String,
+    pub(crate) until: String,
+}
+
+impl Renewal {
+    const SLACK_SECS: i64 = 24 * 60 * 60;
+
+    pub(crate) fn at(now: i64) -> Renewal {
+        let until = now + DEFAULT_TTL_SECS;
+        Renewal {
+            due: iso_secs(until - Self::SLACK_SECS),
+            until: iso_secs(until),
+        }
+    }
 }
 
 fn iso_secs(secs: i64) -> String {
@@ -94,8 +119,9 @@ pub async fn mint(pool: &SqlitePool, keys: &Keys, input: &MintInput<'_>) -> Resu
 }
 
 /// Verify `token` at unix time `now`: a known kid decrypts it, aud/iss/role/
-/// auth_mode are valid, nbf/exp hold (30 s / 5 s skew), its row exists and has
-/// not expired, and its jti is not revoked. None on any failure.
+/// auth_mode are valid, nbf holds (30 s skew), its row exists and has not
+/// expired, and its jti is not revoked. None on any failure. An `exp` in the
+/// past is not a failure: the row holds the renewed expiry.
 pub async fn verify(
     pool: &SqlitePool,
     keys: &Keys,
@@ -108,9 +134,12 @@ pub async fn verify(
     if Role::parse(&claims.role).is_none() || AuthMode::parse(&claims.auth_mode).is_none() {
         return Ok(None);
     }
-    if let Err(e) = device_token::enforce_time_window(&claims, now) {
-        tracing::warn!(jti = %claims.jti, "device token outside its time window: {e:?}");
-        return Ok(None);
+    match device_token::enforce_time_window(&claims, now) {
+        Ok(()) | Err(DeviceTokenError::Expired) => {}
+        Err(e) => {
+            tracing::warn!(jti = %claims.jti, "device token outside its time window: {e:?}");
+            return Ok(None);
+        }
     }
     let live: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM device_tokens WHERE jti = ? AND expires_at > ? \

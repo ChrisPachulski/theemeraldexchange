@@ -120,6 +120,10 @@ fn mint_input<'a>(sub: &'a str, auth_mode: AuthMode, name: &'a str) -> MintInput
     }
 }
 
+fn unix_now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
 async fn device(
     st: &AuthState,
     sub: &str,
@@ -130,8 +134,7 @@ async fn device(
     let token = device_tokens::mint(&st.pool, keys, &mint_input(sub, auth_mode, name))
         .await
         .unwrap();
-    let now = chrono::Utc::now().timestamp();
-    let claims = device_tokens::verify(&st.pool, keys, &token, now)
+    let claims = device_tokens::verify(&st.pool, keys, &token, unix_now())
         .await
         .unwrap()
         .unwrap();
@@ -162,7 +165,7 @@ async fn bearer_reconcile_touches_the_row_and_coalesces_the_app_version() {
     let (db, st) = state().await;
     // OWNER is in ADMIN_SUBS: allowed with no members row, admin role.
     let (_, claims) = device(&st, OWNER, AuthMode::Workos, "Chris iPhone").await;
-    let s = reconcile_bearer(&db, subs(&st), &claims, Some("app-1.2.3"))
+    let s = reconcile_bearer(&db, subs(&st), &claims, Some("app-1.2.3"), unix_now())
         .await
         .unwrap()
         .unwrap();
@@ -175,7 +178,7 @@ async fn bearer_reconcile_touches_the_row_and_coalesces_the_app_version() {
     assert_eq!(version.as_deref(), Some("app-1.2.3"));
 
     // A request without X-App-Version keeps the prior version.
-    reconcile_bearer(&db, subs(&st), &claims, None)
+    reconcile_bearer(&db, subs(&st), &claims, None, unix_now())
         .await
         .unwrap()
         .unwrap();
@@ -186,6 +189,71 @@ async fn bearer_reconcile_touches_the_row_and_coalesces_the_app_version() {
     assert!(revocations(&db).await.is_empty());
 }
 
+const DAY: i64 = 24 * 60 * 60;
+
+/// GET /needs-auth with the device's token, `days` after it was paired.
+async fn use_after(st: &AuthState, token: &str, claims: &DeviceClaims, days: i64) -> u16 {
+    let mut st = st.clone();
+    st.fixed_now = Some(claims.iat + days * DAY);
+    let auth = format!("Bearer {token}");
+    send(&app(st), "/needs-auth", &[("authorization", &auth)])
+        .await
+        .0
+}
+
+async fn expires_at(pool: &SqlitePool, jti: &str) -> String {
+    sqlx::query_scalar("SELECT expires_at FROM device_tokens WHERE jti = ?")
+        .bind(jti)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_device_in_use_is_never_signed_out() {
+    let (_db, st) = state().await;
+    let (token, claims) = device(&st, OWNER, AuthMode::Workos, "Living room").await;
+    // Once every 100 days, far past the 180-day exp inside the token itself.
+    for days in [100, 200, 300, 400, 500] {
+        assert_eq!(
+            use_after(&st, &token, &claims, days).await,
+            200,
+            "day {days}"
+        );
+    }
+    // Then unused for more than 180 days.
+    assert_eq!(use_after(&st, &token, &claims, 500 + 181).await, 401);
+}
+
+#[tokio::test]
+async fn an_idle_device_still_expires_after_180_days() {
+    let (_db, st) = state().await;
+    let (token, claims) = device(&st, OWNER, AuthMode::Workos, "Attic").await;
+    assert_eq!(use_after(&st, &token, &claims, 181).await, 401);
+}
+
+#[tokio::test]
+async fn a_revoke_ends_a_renewed_device() {
+    let (db, st) = state().await;
+    let (token, claims) = device(&st, OWNER, AuthMode::Workos, "Sold TV").await;
+    assert_eq!(use_after(&st, &token, &claims, 170).await, 200);
+    device_tokens::revoke(&db, &claims.jti, "user_revoked")
+        .await
+        .unwrap();
+    assert_eq!(use_after(&st, &token, &claims, 171).await, 401);
+}
+
+#[tokio::test]
+async fn the_expiry_is_rewritten_at_most_once_a_day() {
+    let (db, st) = state().await;
+    let (token, claims) = device(&st, OWNER, AuthMode::Workos, "Busy TV").await;
+    let first = expires_at(&db, &claims.jti).await;
+    assert_eq!(use_after(&st, &token, &claims, 0).await, 200);
+    assert_eq!(expires_at(&db, &claims.jti).await, first);
+    assert_eq!(use_after(&st, &token, &claims, 2).await, 200);
+    assert!(expires_at(&db, &claims.jti).await > first);
+}
+
 #[tokio::test]
 async fn bearer_role_follows_the_members_row_not_the_token_claim() {
     let (db, st) = state().await;
@@ -194,7 +262,7 @@ async fn bearer_role_follows_the_members_row_not_the_token_claim() {
     let role = |db: &SqlitePool| {
         let (db, claims, st) = (db.clone(), claims.clone(), st.clone());
         async move {
-            reconcile_bearer(&db, subs(&st), &claims, None)
+            reconcile_bearer(&db, subs(&st), &claims, None, unix_now())
                 .await
                 .unwrap()
                 .unwrap()
@@ -216,7 +284,7 @@ async fn bearer_with_no_row_is_rejected_without_a_revocation() {
     let (_, mut claims) = device(&st, OWNER, AuthMode::Workos, "TV").await;
     claims.jti = "jti-missing".into();
     assert_eq!(
-        reconcile_bearer(&db, subs(&st), &claims, Some("app-9"))
+        reconcile_bearer(&db, subs(&st), &claims, Some("app-9"), unix_now())
             .await
             .unwrap(),
         None
@@ -232,7 +300,9 @@ async fn bearer_of_a_revoked_or_unknown_sub_cascades() {
     let (_, c1) = device(&st, MEMBER, AuthMode::Apple, "TV").await;
     let (_, c2) = device(&st, MEMBER, AuthMode::Apple, "Phone").await;
     assert_eq!(
-        reconcile_bearer(&db, subs(&st), &c1, None).await.unwrap(),
+        reconcile_bearer(&db, subs(&st), &c1, None, unix_now())
+            .await
+            .unwrap(),
         None
     );
     let mut expected = vec![
@@ -244,7 +314,7 @@ async fn bearer_of_a_revoked_or_unknown_sub_cascades() {
 
     let (_, stranger) = device(&st, LOCAL, AuthMode::Local, "TV").await;
     assert_eq!(
-        reconcile_bearer(&db, subs(&st), &stranger, None)
+        reconcile_bearer(&db, subs(&st), &stranger, None, unix_now())
             .await
             .unwrap(),
         None
@@ -343,7 +413,7 @@ async fn cascade_logs_never_carry_the_sub() {
     .unwrap();
     let (_, other) = device(&st, MEMBER, AuthMode::Apple, "TV").await;
     assert_eq!(
-        reconcile_bearer(&db, subs(&st), &other, None)
+        reconcile_bearer(&db, subs(&st), &other, None, unix_now())
             .await
             .unwrap(),
         None

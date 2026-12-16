@@ -22,6 +22,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
+use crate::device_tokens::Renewal;
 use crate::members::MemberStatus;
 use crate::plex::Probe;
 use crate::session::{self, Session};
@@ -93,7 +94,7 @@ fn denial_reason(status: MemberStatus) -> &'static str {
 }
 
 /// Revoke every device token of a denied sub so its paired devices fail on
-/// their next request, not at the 180-day TTL. A bookkeeping failure must not
+/// their next request, not at their expiry. A bookkeeping failure must not
 /// mask the denial, so it is logged (without the sub) and swallowed.
 async fn cascade_on_denial(pool: &SqlitePool, sub: &str, reason: &str, surface: &str) {
     match device_tokens::cascade_revoke_for_sub(pool, sub, reason).await {
@@ -249,24 +250,30 @@ impl PlexGate {
 }
 
 /// Bearer path, after the token verified: allowlist, then touch the row's
-/// last_seen_at / last_seen_version (X-App-Version), then the live role. The
-/// session's username is the device's name. None = reject.
+/// last_seen_at / last_seen_version (X-App-Version) and renews its expiry, then
+/// the live role. The session's username is the device's name. None = reject.
 pub async fn reconcile_bearer(
     pool: &SqlitePool,
     admin_subs: &[String],
     claims: &DeviceClaims,
     app_version: Option<&str>,
+    now: i64,
 ) -> Result<Option<Session>> {
     let status = member_status(pool, admin_subs, &claims.sub).await?;
     if status != MemberStatus::Allowed {
         cascade_on_denial(pool, &claims.sub, denial_reason(status), "bearer").await;
         return Ok(None);
     }
+    let renewal = Renewal::at(now);
     let device_name: Option<String> = sqlx::query_scalar(
         "UPDATE device_tokens SET last_seen_at = datetime('now'), \
-         last_seen_version = COALESCE(?, last_seen_version) WHERE jti = ? RETURNING device_name",
+         last_seen_version = COALESCE(?, last_seen_version), \
+         expires_at = CASE WHEN expires_at < ? THEN ? ELSE expires_at END \
+         WHERE jti = ? RETURNING device_name",
     )
     .bind(app_version)
+    .bind(&renewal.due)
+    .bind(&renewal.until)
     .bind(&claims.jti)
     .fetch_optional(pool)
     .await?;
@@ -324,7 +331,7 @@ pub async fn authenticate(
             return Err(Rejection::InvalidBearer);
         };
         let app_version = headers.get("x-app-version").and_then(|v| v.to_str().ok());
-        return match reconcile_bearer(pool, admin_subs, &claims, app_version)
+        return match reconcile_bearer(pool, admin_subs, &claims, app_version, now)
             .await
             .map_err(internal)?
         {
