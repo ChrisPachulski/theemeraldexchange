@@ -132,6 +132,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0025_spoken_language_checks",
         include_str!("../migrations/0025_spoken_language_checks.sql"),
     ),
+    (
+        26,
+        "0026_household_collections",
+        include_str!("../migrations/0026_household_collections.sql"),
+    ),
 ];
 
 #[derive(Clone)]
@@ -674,5 +679,62 @@ mod tests {
             msg.contains("failed to create parent directory"),
             "error should attribute the failure to directory creation, got: {msg}"
         );
+    }
+
+    #[tokio::test]
+    async fn household_collection_names_keep_old_rows_and_become_unique() {
+        // 0026: collections were per member, so two members may hold one name.
+        // The later row is renamed rather than lost, then names are unique
+        // across the household without case.
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let before: Vec<_> = MIGRATIONS.iter().copied().filter(|m| m.0 < 26).collect();
+        migrate(&pool, &before, false).await.unwrap();
+        for (sub, name) in [
+            ("plex:1", "Christmas"),
+            ("plex:2", "christmas"),
+            ("plex:2", "Ghibli"),
+        ] {
+            sqlx::query(
+                "INSERT INTO collections (sub, name, created_at, updated_at) VALUES (?, ?, 't', 't')",
+            )
+            .bind(sub)
+            .bind(name)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query("INSERT INTO collection_items VALUES (2, 'movie', 7, 't')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        migrate(&pool, MIGRATIONS, false).await.unwrap();
+        let names: Vec<(i64, String)> =
+            sqlx::query_as("SELECT id, name FROM collections ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            names,
+            vec![
+                (1, "Christmas".into()),
+                (2, "christmas (2)".into()),
+                (3, "Ghibli".into())
+            ]
+        );
+        let items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM collection_items")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(items, 1);
+        let dup = sqlx::query(
+            "INSERT INTO collections (sub, name, created_at, updated_at) VALUES ('plex:3', 'GHIBLI', 't', 't')",
+        )
+        .execute(&pool)
+        .await;
+        assert!(dup.is_err(), "a household name is taken whatever the case");
     }
 }

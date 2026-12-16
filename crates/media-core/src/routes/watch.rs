@@ -165,6 +165,206 @@ pub(super) async fn delete_watch(
     ))
 }
 
+/// How far back `GET /watch/next-up` looks: a show last played longer ago
+/// than this has been left, not paused.
+const NEXT_UP_DAYS: i64 = 180;
+/// Most rows `GET /watch/next-up` returns.
+const NEXT_UP_LIMIT: i64 = 40;
+
+/// One query for every show's next episode. `latest` is each show's most
+/// recently watched episode row for the member (ties, as a bulk mark leaves
+/// them, go to the furthest episode). A show qualifies when that row is
+/// completed, it was played inside the window, and no episode of the show is
+/// part-way through (those already sit in Continue Watching). Its next episode
+/// is the first in (season, episode) order after the latest one, the order
+/// `list_episodes` plays, that the member has not completed and that is not
+/// the file just watched (a two-part file holds two slots). Specials (season
+/// 0) are skipped unless the latest episode was one. Every episode row has a
+/// file (`episodes.file_id` is NOT NULL), so a slot with no file on disk has
+/// no row and is passed over; a finished show yields no next episode and no
+/// row.
+const NEXT_UP_SQL: &str = "\
+    WITH mine AS ( \
+      SELECT w.media_id, w.watched_at, w.completed, w.position_secs, \
+             e.show_id, e.season, e.episode, e.file_id \
+      FROM media_watch_state w JOIN episodes e ON e.id = w.media_id \
+      WHERE w.sub = ?1 AND w.media_kind = 'episode' \
+    ), latest AS ( \
+      SELECT show_id, watched_at, completed, season, episode, file_id, \
+             ROW_NUMBER() OVER ( \
+               PARTITION BY show_id ORDER BY watched_at DESC, season DESC, episode DESC \
+             ) AS rn \
+      FROM mine \
+    ), shows_up AS ( \
+      SELECT l.show_id, l.watched_at, \
+        (SELECT e.id FROM episodes e JOIN media_files f ON f.id = e.file_id \
+         WHERE e.show_id = l.show_id \
+           AND (e.season > l.season OR (e.season = l.season AND e.episode > l.episode)) \
+           AND (e.season <> 0 OR l.season = 0) \
+           AND e.file_id <> l.file_id \
+           AND NOT EXISTS (SELECT 1 FROM mine d WHERE d.media_id = e.id AND d.completed = 1) \
+         ORDER BY e.season, e.episode LIMIT 1) AS next_id \
+      FROM latest l \
+      WHERE l.rn = 1 AND l.completed = 1 AND l.watched_at >= ?2 \
+        AND NOT EXISTS (SELECT 1 FROM mine p \
+                        WHERE p.show_id = l.show_id AND p.completed = 0 AND p.position_secs > 0) \
+    ) \
+    SELECT u.next_id, u.watched_at, f.duration_secs \
+    FROM shows_up u JOIN episodes e ON e.id = u.next_id JOIN media_files f ON f.id = e.file_id \
+    ORDER BY u.watched_at DESC LIMIT ?3";
+
+/// The next unwatched episode of every show the member is between episodes
+/// of, newest show first. Rows have the `GET /watch` episode shape with no
+/// progress (`position_secs` 0, `completed` 0) and the show's latest
+/// `watched_at`; nothing is written.
+pub(super) async fn get_next_up(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Query(q): Query<WatchQuery>,
+) -> AppResult<Json<Value>> {
+    let claims = claims.map(|Extension(c)| c);
+    let sub = acting_sub(&claims, q.sub, &state.config.principal_mode)?;
+    let since = (chrono::Utc::now() - chrono::Duration::days(NEXT_UP_DAYS)).to_rfc3339();
+    let rows: Vec<(i64, String, Option<i64>)> = sqlx::query_as(NEXT_UP_SQL)
+        .bind(&sub)
+        .bind(&since)
+        .bind(NEXT_UP_LIMIT)
+        .fetch_all(&state.db.pool)
+        .await?;
+    let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
+    let meta = fetch_episode_meta(&state, &ids).await?;
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|(media_id, watched_at, duration_secs)| {
+            let mut v = json!({
+                "sub": sub,
+                "media_kind": "episode",
+                "media_id": media_id,
+                "position_secs": 0,
+                "duration_secs": duration_secs,
+                "watched_at": watched_at,
+                "completed": 0,
+            });
+            if let Some(e) = meta.get(media_id) {
+                let obj = v.as_object_mut().expect("json object");
+                obj.insert("title".into(), json!(e.episode_title));
+                obj.insert("show_title".into(), json!(e.show_title));
+                obj.insert("show_id".into(), json!(e.show_id));
+                obj.insert("show_tmdb_id".into(), json!(e.show_tmdb_id));
+                obj.insert("poster_path".into(), json!(e.poster_path));
+                obj.insert("poster_blurhash".into(), json!(e.poster_blurhash));
+                obj.insert("season".into(), json!(e.season));
+                obj.insert("episode".into(), json!(e.episode));
+            }
+            v
+        })
+        .collect();
+    Ok(Json(json!({ "items": items })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WatchBulk {
+    pub show_id: i64,
+    #[serde(default)]
+    pub season: Option<i64>,
+    pub completed: bool,
+}
+
+/// The episodes `POST /watch/bulk` covers: one season of show ?2 when ?3 is
+/// set, else every season but the specials.
+const BULK_EPISODES: &str = "e.show_id = ?2 \
+    AND (CASE WHEN ?3 IS NULL THEN e.season <> 0 ELSE e.season = ?3 END)";
+
+/// Mark a whole show (specials aside) or one season of it watched or
+/// unwatched for the acting member, in one transaction. Watched upserts each
+/// episode completed at position 0; an episode already completed keeps its
+/// row and its `watched_at`. Unwatched deletes the rows, so the episodes read
+/// unwatched and leave Continue Watching. `updated` counts the rows changed.
+/// The gateway's recommender "watched" signal fires on `POST /watch` only,
+/// so a whole show marked here is not taken for a run of plays.
+pub(super) async fn post_watch_bulk(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Query(q): Query<WatchQuery>,
+    Json(body): Json<WatchBulk>,
+) -> AppResult<Json<Value>> {
+    let claims = claims.map(|Extension(c)| c);
+    let sub = acting_sub(&claims, q.sub, &state.config.principal_mode)?;
+    let mut tx = state.db.pool.begin().await?;
+    let show: Option<i64> = sqlx::query_scalar("SELECT id FROM shows WHERE id = ?")
+        .bind(body.show_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if show.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let result = if body.completed {
+        let sql = format!(
+            "INSERT INTO media_watch_state \
+             (sub, media_kind, media_id, position_secs, duration_secs, watched_at, completed) \
+             SELECT ?1, 'episode', e.id, 0, f.duration_secs, ?4, 1 \
+             FROM episodes e JOIN media_files f ON f.id = e.file_id \
+             WHERE {BULK_EPISODES} \
+             ON CONFLICT(sub, media_kind, media_id) DO UPDATE SET \
+             position_secs = 0, \
+             duration_secs = COALESCE(media_watch_state.duration_secs, excluded.duration_secs), \
+             watched_at = excluded.watched_at, \
+             completed = 1 \
+             WHERE media_watch_state.completed = 0"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&sub)
+            .bind(body.show_id)
+            .bind(body.season)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&mut *tx)
+            .await?
+    } else {
+        let sql = format!(
+            "DELETE FROM media_watch_state \
+             WHERE sub = ?1 AND media_kind = 'episode' \
+             AND media_id IN (SELECT e.id FROM episodes e WHERE {BULK_EPISODES})"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&sub)
+            .bind(body.show_id)
+            .bind(body.season)
+            .execute(&mut *tx)
+            .await?
+    };
+    tx.commit().await?;
+    Ok(Json(
+        json!({ "ok": true, "updated": result.rows_affected() }),
+    ))
+}
+
+/// Forget ONE title's progress for the acting member: it reads unwatched and
+/// leaves Continue Watching. Idempotent (a missing row is fine); an unknown
+/// kind is 400. Other titles and other members are untouched; erasing a
+/// member's whole history is `DELETE /watch`.
+pub(super) async fn delete_watch_one(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Path((kind, id)): Path<(String, i64)>,
+    Query(q): Query<WatchQuery>,
+) -> AppResult<Json<Value>> {
+    let claims = claims.map(|Extension(c)| c);
+    let sub = acting_sub(&claims, q.sub, &state.config.principal_mode)?;
+    if media_exists(&state, &kind, id).await?.is_none() {
+        return Err(AppError::BadRequest(
+            "media_kind must be one of movie, episode, track, audiobook, podcast_episode, video"
+                .into(),
+        ));
+    }
+    sqlx::query("DELETE FROM media_watch_state WHERE sub = ? AND media_kind = ? AND media_id = ?")
+        .bind(&sub)
+        .bind(&kind)
+        .bind(id)
+        .execute(&state.db.pool)
+        .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,5 +731,376 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(leak, None, "a different account sees no resume state");
+    }
+
+    // --- next-up, bulk marking, forgetting one title ------------------------------
+
+    /// A show with one file per (season, episode); returns the show id and the
+    /// episode ids in the order given.
+    async fn seed_show(state: &AppState, name: &str, slots: &[(i64, i64)]) -> (i64, Vec<i64>) {
+        let show: i64 =
+            sqlx::query("INSERT INTO shows (title, added_at, tmdb_id) VALUES (?, 't', NULL)")
+                .bind(name)
+                .execute(&state.db.pool)
+                .await
+                .unwrap()
+                .last_insert_rowid();
+        let mut ids = Vec::new();
+        for (season, episode) in slots {
+            let file =
+                seed_media_file(state, &format!("/lib/{name}/s{season}e{episode}.mkv")).await;
+            ids.push(seed_episode(state, show, *season, *episode, file).await);
+        }
+        (show, ids)
+    }
+
+    async fn seed_episode(
+        state: &AppState,
+        show: i64,
+        season: i64,
+        episode: i64,
+        file: i64,
+    ) -> i64 {
+        sqlx::query(
+            "INSERT INTO episodes (show_id, season, episode, title, file_id) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(show)
+        .bind(season)
+        .bind(episode)
+        .bind(format!("S{season}E{episode}"))
+        .bind(file)
+        .execute(&state.db.pool)
+        .await
+        .unwrap()
+        .last_insert_rowid()
+    }
+
+    /// Minutes ago, as the handlers stamp `watched_at`.
+    fn ago(minutes: i64) -> String {
+        (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339()
+    }
+
+    async fn seed_watch(
+        state: &AppState,
+        sub: &str,
+        kind: &str,
+        id: i64,
+        pos: i64,
+        done: bool,
+        at: &str,
+    ) {
+        sqlx::query(
+            "INSERT INTO media_watch_state \
+             (sub, media_kind, media_id, position_secs, duration_secs, watched_at, completed) \
+             VALUES (?, ?, ?, ?, 3600, ?, ?)",
+        )
+        .bind(sub)
+        .bind(kind)
+        .bind(id)
+        .bind(pos)
+        .bind(at)
+        .bind(i64::from(done))
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn next_up(state: &AppState, sub: &str) -> Vec<Value> {
+        let resp = crate::build_router(state.clone())
+            .oneshot(req("GET", format!("/api/media/watch/next-up?sub={sub}")))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        body_json(resp).await["items"].as_array().unwrap().clone()
+    }
+
+    async fn next_ids(state: &AppState, sub: &str) -> Vec<i64> {
+        next_up(state, sub)
+            .await
+            .iter()
+            .map(|r| r["media_id"].as_i64().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn next_up_is_the_episode_after_the_last_finished_one() {
+        let state = test_state().await;
+        let (show, eps) = seed_show(&state, "Bebop", &[(1, 1), (1, 2), (1, 3)]).await;
+        let at = ago(5);
+        seed_watch(&state, "plex:1", "episode", eps[0], 0, true, &at).await;
+
+        let items = next_up(&state, "plex:1").await;
+        assert_eq!(items.len(), 1);
+        let row = &items[0];
+        assert_eq!(row["media_kind"], "episode");
+        assert_eq!(row["media_id"], eps[1]);
+        assert_eq!(row["position_secs"], 0);
+        assert_eq!(row["duration_secs"], 3600);
+        assert_eq!(row["completed"], 0);
+        assert_eq!(row["watched_at"], at);
+        assert_eq!(row["show_id"], show);
+        assert_eq!(row["show_title"], "Bebop");
+        assert_eq!(row["title"], "S1E2");
+        assert_eq!(
+            (row["season"].as_i64(), row["episode"].as_i64()),
+            (Some(1), Some(2))
+        );
+        // Nothing was written, and another member has no next-up of their own.
+        assert!(next_up(&state, "plex:2").await.is_empty());
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_watch_state")
+            .fetch_one(&state.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[tokio::test]
+    async fn next_up_skips_a_finished_show_and_one_part_way_through() {
+        let state = test_state().await;
+        // Finished: the last episode is the latest and completed.
+        let (_, done) = seed_show(&state, "Done", &[(1, 1), (1, 2)]).await;
+        seed_watch(&state, "plex:1", "episode", done[0], 0, true, &ago(30)).await;
+        seed_watch(&state, "plex:1", "episode", done[1], 0, true, &ago(20)).await;
+        // Latest play is part-way through: Continue Watching has it.
+        let (_, mid) = seed_show(&state, "Mid", &[(1, 1), (1, 2), (1, 3)]).await;
+        seed_watch(&state, "plex:1", "episode", mid[0], 0, true, &ago(30)).await;
+        seed_watch(&state, "plex:1", "episode", mid[1], 900, false, &ago(10)).await;
+        // An older part-way episode also holds the show back.
+        let (_, old) = seed_show(&state, "Old", &[(1, 1), (1, 2), (1, 3)]).await;
+        seed_watch(&state, "plex:1", "episode", old[0], 900, false, &ago(30)).await;
+        seed_watch(&state, "plex:1", "episode", old[1], 0, true, &ago(10)).await;
+        // Last played seven months ago: left, not paused.
+        let (_, stale) = seed_show(&state, "Stale", &[(1, 1), (1, 2)]).await;
+        let long_ago = (chrono::Utc::now() - chrono::Duration::days(200)).to_rfc3339();
+        seed_watch(&state, "plex:1", "episode", stale[0], 0, true, &long_ago).await;
+
+        assert!(next_up(&state, "plex:1").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn next_up_passes_over_gaps_watched_episodes_and_a_shared_file() {
+        let state = test_state().await;
+        // No S1E3 on disk; S1E4 already completed earlier; S1E5 next.
+        let (show, eps) = seed_show(&state, "Gaps", &[(1, 1), (1, 2), (1, 4), (1, 5)]).await;
+        seed_watch(&state, "plex:1", "episode", eps[2], 0, true, &ago(60)).await;
+        seed_watch(&state, "plex:1", "episode", eps[1], 0, true, &ago(5)).await;
+        assert_eq!(next_ids(&state, "plex:1").await, vec![eps[3]]);
+
+        // A two-part file holds S1E6 and S1E7: finishing S1E6 finished both.
+        let file = seed_media_file(&state, "/lib/Gaps/s1e6-e7.mkv").await;
+        let e6 = seed_episode(&state, show, 1, 6, file).await;
+        let _e7 = seed_episode(&state, show, 1, 7, file).await;
+        let f8 = seed_media_file(&state, "/lib/Gaps/s1e8.mkv").await;
+        let e8 = seed_episode(&state, show, 1, 8, f8).await;
+        seed_watch(&state, "plex:1", "episode", e6, 0, true, &ago(1)).await;
+        assert_eq!(next_ids(&state, "plex:1").await, vec![e8]);
+    }
+
+    #[tokio::test]
+    async fn next_up_rolls_into_the_next_season_and_keeps_specials_apart() {
+        let state = test_state().await;
+        let (_, eps) =
+            seed_show(&state, "Seasons", &[(0, 1), (0, 2), (1, 1), (1, 2), (2, 1)]).await;
+        seed_watch(&state, "plex:1", "episode", eps[3], 0, true, &ago(5)).await;
+        assert_eq!(
+            next_ids(&state, "plex:1").await,
+            vec![eps[4]],
+            "S1E2 -> S2E1"
+        );
+
+        // A special as the latest play leads to the next special.
+        seed_watch(&state, "plex:2", "episode", eps[0], 0, true, &ago(5)).await;
+        assert_eq!(
+            next_ids(&state, "plex:2").await,
+            vec![eps[1]],
+            "S0E1 -> S0E2"
+        );
+        // Past the last special, on into season 1 (S1E1 not watched yet).
+        seed_watch(&state, "plex:2", "episode", eps[1], 0, true, &ago(1)).await;
+        assert_eq!(
+            next_ids(&state, "plex:2").await,
+            vec![eps[2]],
+            "S0E2 -> S1E1"
+        );
+    }
+
+    #[tokio::test]
+    async fn next_up_lists_the_most_recently_watched_show_first() {
+        let state = test_state().await;
+        let (_, a) = seed_show(&state, "A", &[(1, 1), (1, 2)]).await;
+        let (_, b) = seed_show(&state, "B", &[(1, 1), (1, 2)]).await;
+        seed_watch(&state, "plex:1", "episode", a[0], 0, true, &ago(10)).await;
+        seed_watch(&state, "plex:1", "episode", b[0], 0, true, &ago(5)).await;
+        assert_eq!(next_ids(&state, "plex:1").await, vec![b[1], a[1]]);
+    }
+
+    async fn bulk(state: &AppState, sub: &str, body: Value) -> (StatusCode, Value) {
+        let resp = crate::build_router(state.clone())
+            .oneshot(json_req(
+                "POST",
+                format!("/api/media/watch/bulk?sub={sub}"),
+                body.to_string(),
+            ))
+            .await
+            .unwrap();
+        let status = resp.status();
+        (status, body_json(resp).await)
+    }
+
+    /// `(media_id, position_secs, completed, watched_at)` rows of `sub`, by id.
+    async fn watch_rows(state: &AppState, sub: &str) -> Vec<(i64, i64, i64, String)> {
+        sqlx::query_as(
+            "SELECT media_id, position_secs, completed, watched_at FROM media_watch_state \
+             WHERE sub = ? ORDER BY media_id",
+        )
+        .bind(sub)
+        .fetch_all(&state.db.pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bulk_marks_a_show_watched_without_specials_and_keeps_old_watch_times() {
+        let state = test_state().await;
+        let (show, eps) = seed_show(&state, "Bulk", &[(0, 1), (1, 1), (1, 2), (2, 1)]).await;
+        let old = ago(600);
+        seed_watch(&state, "plex:1", "episode", eps[1], 0, true, &old).await;
+        seed_watch(&state, "plex:1", "episode", eps[2], 700, false, &ago(60)).await;
+        seed_watch(&state, "plex:2", "episode", eps[2], 300, false, &old).await;
+
+        let (status, v) = bulk(
+            &state,
+            "plex:1",
+            json!({ "show_id": show, "completed": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["ok"], true);
+        assert_eq!(
+            v["updated"], 2,
+            "S1E2 finished, S2E1 added; S1E1 already was"
+        );
+
+        let rows = watch_rows(&state, "plex:1").await;
+        assert_eq!(rows.len(), 3, "no row for the special: {rows:?}");
+        assert!(rows.iter().all(|r| r.0 != eps[0]));
+        assert!(rows.iter().all(|r| r.1 == 0 && r.2 == 1), "{rows:?}");
+        assert_eq!(rows[0], (eps[1], 0, 1, old.clone()), "watched_at kept");
+        // The other member's progress is theirs.
+        assert_eq!(
+            watch_rows(&state, "plex:2").await,
+            vec![(eps[2], 300, 0, old)]
+        );
+        // Nothing left to watch.
+        assert!(next_up(&state, "plex:1").await.is_empty());
+
+        // Replaying changes nothing.
+        let (_, v) = bulk(
+            &state,
+            "plex:1",
+            json!({ "show_id": show, "completed": true }),
+        )
+        .await;
+        assert_eq!(v["updated"], 0);
+    }
+
+    #[tokio::test]
+    async fn bulk_marks_one_season_and_unmarks_by_deleting() {
+        let state = test_state().await;
+        let (show, eps) = seed_show(&state, "Season", &[(0, 1), (1, 1), (1, 2), (2, 1)]).await;
+        seed_watch(&state, "plex:1", "episode", eps[0], 0, true, &ago(60)).await;
+
+        let (status, v) = bulk(
+            &state,
+            "plex:1",
+            json!({ "show_id": show, "season": 1, "completed": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["updated"], 2);
+        let ids: Vec<i64> = watch_rows(&state, "plex:1")
+            .await
+            .iter()
+            .map(|r| r.0)
+            .collect();
+        assert_eq!(ids, vec![eps[0], eps[1], eps[2]]);
+        // Season 1 done: next up is season 2.
+        assert_eq!(next_ids(&state, "plex:1").await, vec![eps[3]]);
+
+        // Season 0 can be marked by name.
+        let (_, v) = bulk(
+            &state,
+            "plex:1",
+            json!({ "show_id": show, "season": 0, "completed": false }),
+        )
+        .await;
+        assert_eq!(v["updated"], 1);
+
+        seed_watch(&state, "plex:2", "episode", eps[1], 10, false, &ago(1)).await;
+        let (_, v) = bulk(
+            &state,
+            "plex:1",
+            json!({ "show_id": show, "completed": false }),
+        )
+        .await;
+        assert_eq!(v["updated"], 2);
+        assert!(watch_rows(&state, "plex:1").await.is_empty());
+        assert_eq!(
+            watch_rows(&state, "plex:2").await.len(),
+            1,
+            "other member untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn bulk_answers_404_for_an_unknown_show() {
+        let state = test_state().await;
+        let (status, _) = bulk(
+            &state,
+            "plex:1",
+            json!({ "show_id": 4242, "completed": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn forgetting_one_title_leaves_every_other_row_alone() {
+        let state = test_state().await;
+        let file_id = seed_media_file(&state, "/lib/forget.mp4").await;
+        let movie = seed_movie_for_file(&state, file_id).await;
+        let (_, eps) = seed_show(&state, "Forget", &[(1, 1)]).await;
+        let at = ago(5);
+        seed_watch(&state, "plex:1", "movie", movie, 600, false, &at).await;
+        seed_watch(&state, "plex:1", "episode", eps[0], 0, true, &at).await;
+        seed_watch(&state, "plex:2", "movie", movie, 900, false, &at).await;
+        let app = crate::build_router(state.clone());
+
+        for _ in 0..2 {
+            let del = app
+                .clone()
+                .oneshot(req(
+                    "DELETE",
+                    format!("/api/media/watch/movie/{movie}?sub=plex:1"),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(del.status(), StatusCode::OK, "idempotent");
+            assert_eq!(body_json(del).await["ok"], true);
+        }
+        assert_eq!(
+            watch_rows(&state, "plex:1").await,
+            vec![(eps[0], 0, 1, at.clone())]
+        );
+        assert_eq!(
+            watch_rows(&state, "plex:2").await,
+            vec![(movie, 900, 0, at)]
+        );
+
+        let bad = app
+            .oneshot(req("DELETE", "/api/media/watch/playlist/1?sub=plex:1"))
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     }
 }
