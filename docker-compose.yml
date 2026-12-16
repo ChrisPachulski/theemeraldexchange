@@ -352,6 +352,9 @@ services:
       MEDIA_INTERNAL_PRINCIPAL_MODE: "${MEDIA_INTERNAL_PRINCIPAL_MODE:-enforce}"
       SERVER_ID: "${PLEX_SERVER_ID:-}"
       TMDB_API_KEY: "${TMDB_API_KEY:-}"
+      # Find Subtitles in the player (free key from opensubtitles.com/consumers).
+      # Unset = the player does not offer it.
+      OPENSUBTITLES_API_KEY: "${OPENSUBTITLES_API_KEY:-}"
       # M4 handoff (§4.x). When set, media-core proxies the transcode-required
       # path to the transcoder (POST /api/transcode/grant) instead of returning
       # 503 — its config.rs reads MEDIA_TRANSCODER_URL and falls back to the

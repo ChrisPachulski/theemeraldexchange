@@ -136,6 +136,8 @@ services:
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
       MEDIA_INTERNAL_PRINCIPAL_MODE: "enforce"
       TMDB_API_KEY: "${TMDB_API_KEY:-}"
+      # Find Subtitles in the player (free key from opensubtitles.com/consumers).
+      OPENSUBTITLES_API_KEY: "${OPENSUBTITLES_API_KEY:-}"
       MEDIA_TRANSCODER_URL: "http://transcoder:8003"
       # Disk cap for resized posters/covers and fetched TMDB originals, kept
       # in the media-core-db volume under /data/images.

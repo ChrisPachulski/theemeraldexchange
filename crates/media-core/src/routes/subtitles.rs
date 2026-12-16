@@ -90,8 +90,12 @@ pub(super) fn subtitle_url(kind: &str, id: i64, lang: &str, source: &str) -> Str
     format!("/api/media/subtitles/{kind}/{id}/file?language={lang}&source={source}")
 }
 
+/// Stored sidecars, plus whether THIS caller can fetch more (`can_download`: an
+/// OpenSubtitles key is set and they pass the download route's admin gate), so
+/// the player only offers Find Subtitles where it works.
 pub(super) async fn list_subtitles(
     State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
     Path((kind, id)): Path<(String, i64)>,
 ) -> AppResult<Json<Value>> {
     if kind != "movie" && kind != "episode" {
@@ -121,7 +125,24 @@ pub(super) async fn list_subtitles(
             }));
         }
     }
-    Ok(Json(json!({ "items": items })))
+    let claims = claims.map(|Extension(c)| c);
+    let can_download = state.config.opensubtitles_api_key.is_some()
+        && require_admin(&claims, &state.config.principal_mode).is_ok();
+    Ok(Json(
+        json!({ "items": items, "can_download": can_download }),
+    ))
+}
+
+/// OpenSubtitles refused the call (bad key, daily limit): its status, not an
+/// empty result that would read as "no subtitles exist".
+fn opensubtitles_ok(resp: reqwest::Response, what: &str) -> AppResult<reqwest::Response> {
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    Err(AppError::Upstream(format!(
+        "opensubtitles {what} answered {}",
+        resp.status()
+    )))
 }
 
 pub(super) async fn subtitle_file(
@@ -348,7 +369,7 @@ async fn download_subtitle_inner(
         .send()
         .await
         .map_err(|e| AppError::Internal(format!("opensubtitles search failed: {e}")))?;
-    let search = read_capped_json(search_resp, "search").await?;
+    let search = read_capped_json(opensubtitles_ok(search_resp, "search")?, "search").await?;
     let candidates = crate::subtitles::parse_search_results(&search);
     let Some(best) = crate::subtitles::pick_best(&candidates) else {
         return Err(AppError::NotFound);
@@ -362,7 +383,8 @@ async fn download_subtitle_inner(
         .send()
         .await
         .map_err(|e| AppError::Internal(format!("opensubtitles download failed: {e}")))?;
-    let download = read_capped_json(download_resp, "download").await?;
+    let download =
+        read_capped_json(opensubtitles_ok(download_resp, "download")?, "download").await?;
     let Some(link) = download.get("link").and_then(Value::as_str) else {
         return Err(AppError::Internal(
             "opensubtitles download returned no link".into(),
@@ -602,6 +624,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["language"], "en");
         assert_eq!(items[0]["source"], "os");
+        assert_eq!(v["can_download"], false, "no key configured");
 
         let file = app
             .clone()
@@ -1126,6 +1149,55 @@ mod tests {
         assert!(stored.starts_with("WEBVTT"), "{stored}");
         // srt's comma decimal separator becomes WebVTT's dot.
         assert!(stored.contains("00:00:01.000 --> 00:00:02.500"), "{stored}");
+    }
+
+    /// With a key the list offers the download, but only to a caller the
+    /// download route would let through.
+    #[tokio::test]
+    async fn list_offers_download_only_to_callers_who_may() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state, movie_id) = test_state_opensubtitles(tmp.path()).await;
+        let Json(open) =
+            list_subtitles(State(state.clone()), None, Path(("movie".into(), movie_id)))
+                .await
+                .unwrap();
+        assert_eq!(
+            open["can_download"],
+            require_admin(&None, &state.config.principal_mode).is_ok()
+        );
+        let mut config = (*state.config).clone();
+        config.principal_mode = PrincipalMode::Enforce;
+        let enforced = AppState {
+            config: Arc::new(config),
+            ..state
+        };
+        let Json(closed) = list_subtitles(State(enforced), None, Path(("movie".into(), movie_id)))
+            .await
+            .unwrap();
+        assert_eq!(closed["can_download"], false);
+    }
+
+    /// A refused key must not read as "no subtitles found" (404).
+    #[tokio::test]
+    async fn download_subtitle_reports_an_opensubtitles_refusal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (state, movie_id) = test_state_opensubtitles(tmp.path()).await;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+        let err = download_subtitle_bounded(&base, state, movie_id)
+            .await
+            .expect_err("a refused key is an error");
+        assert!(matches!(err, AppError::Upstream(_)), "{err:?}");
     }
 
     /// `transcribe_subtitle` holds the process-wide Whisper job slot, so a
