@@ -6,7 +6,10 @@ use super::*;
 /// row plus polymorphic `(media_kind, media_id)` item rows. Playlists keep a
 /// `position` column (ordered); collections are unordered. Table names come
 /// only from these two consts (never user input), so the `format!`-built SQL
-/// below is injection-safe; all values are still bound parameters.
+/// below is injection-safe; all values are still bound parameters. Every
+/// statement is scoped by owner `sub`: a playlist is its member's alone, and
+/// the collection handlers, which are household-wide, authorize the caller
+/// first and pass the collection's maker.
 pub(super) struct ListStore {
     /// Human noun for error messages ("playlist" / "collection").
     noun: &'static str,
