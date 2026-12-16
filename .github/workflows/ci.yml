@@ -458,3 +458,6 @@ jobs:
       # before this step.
       - name: Script unit tests
         run: python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
+
+      - name: Owner sign-in command test
+        run: scripts/test-let-me-in.sh
