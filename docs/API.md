@@ -443,6 +443,16 @@ for TMDB can also be available without media-core.
 | POST | `/api/media/playback/:kind/:id` | session + rating cap | Orchestrate a media-core playback grant: direct-play token, or start a transcoder HLS session and return a remux token + manifest/heartbeat/stop URLs. |
 | ALL | `/api/media/*` (catch-all) | stream token (`?t=`) on `/stream/:kind/:id`; session elsewhere | Proxy every other media-core JSON/metadata route and the direct `/stream` byte range; mirrors a `watched` signal to the recommender on a successful `POST /watch`. |
 
+Watch state is per member. `GET /watch/next-up` lists the next unwatched
+episode of each show the member is between episodes of. `POST /watch/bulk`
+(`{ show_id, season?, completed }`) marks a show, specials aside, or one
+season. `DELETE /watch/:kind/:id` forgets one title, while `DELETE /watch`
+erases the member's whole history (account deletion). Only `POST /watch`
+earns the recommender signal. Collections (`/collections`) belong to the
+household: every member lists and opens all of them, and only the maker or an
+admin changes one (`can_edit`). Playlists stay private.
+`scripts/import-plex-collections.sh` copies Plex's collections in once.
+
 ## /api/transcode
 
 [`crates/gateway/src/proxy/transcode.rs`](../crates/gateway/src/proxy/transcode.rs)

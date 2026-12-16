@@ -461,3 +461,6 @@ jobs:
 
       - name: Owner sign-in command test
         run: scripts/test-let-me-in.sh
+
+      - name: Plex collections importer test
+        run: scripts/test-import-plex-collections.sh
