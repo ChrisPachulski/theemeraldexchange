@@ -83,7 +83,9 @@ use self::stream::{play_grant, stream_file};
 use self::subtitles::{
     download_subtitle, list_subtitles, subtitle_file, subtitle_job_status, transcribe_subtitle,
 };
-use self::watch::{delete_watch, get_watch, post_watch};
+use self::watch::{
+    delete_watch, delete_watch_one, get_next_up, get_watch, post_watch, post_watch_bulk,
+};
 use self::youtube::{
     list_youtube_channels, list_youtube_videos, youtube_channel_art, youtube_thumb,
 };
@@ -114,6 +116,12 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/watch",
             get(get_watch).post(post_watch).delete(delete_watch),
+        )
+        .route("/watch/next-up", get(get_next_up))
+        .route("/watch/bulk", post(post_watch_bulk))
+        .route(
+            "/watch/{kind}/{id}",
+            axum::routing::delete(delete_watch_one),
         )
         .route("/playlists", get(list_playlists).post(create_playlist))
         .route(
