@@ -11,8 +11,11 @@
 #   - everything else (patch, npm/docker/pip/actions minor) -> auto-merge.
 name: Dependabot auto-merge
 
+# `pull_request`, as in GitHub's own Dependabot example. GitHub has blocked
+# `pull_request_target` by default in public repos since 2026-12-02: every PR got
+# a "failed at startup" run and no Dependabot PR was auto-merged.
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
 
 # One run per PR; new pushes supersede in-flight runs.

@@ -104,8 +104,15 @@ jobs:
       # browser with the proprietary H.264/AAC decoders the fixture needs.
       # Installs to /opt/google/chrome/chrome, which playwright.config.ts
       # probes before registering the project.
+      # Google's download sometimes drops partway, so try up to three times.
       - name: Install real Chrome (proprietary codecs)
-        run: npx playwright install chrome
+        run: |
+          for attempt in 1 2 3; do
+            if npx playwright install chrome; then exit 0; fi
+            echo "::warning::Chrome install attempt $attempt of 3 failed"
+            sleep $((attempt * 5))
+          done
+          exit 1
 
       # The gateway's boot gate refuses an ffprobe below 6.0 (the trailer mux
       # needs it); the runner's apt ships 6.x.
