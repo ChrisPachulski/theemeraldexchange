@@ -63,12 +63,13 @@ class TimelineTest(unittest.TestCase):
         prefix = "2026-12-13T12:01:02.234567890Z iptv::sync: "
         log = [prefix + event for event in (
             "episode lookups paused reason=429",
+            "no video from this feed; preferring a sibling stream_id=private",
             "resuming interrupted guide refresh",
             "interrupted guide refresh completed programmes=42",
             "feed check sweep failed error=database is locked",
         )]
         self.assertEqual([msg for _, msg in live.events(log, True)], [
-            "worker episode lookups paused", "worker guide recovery started",
+            "worker episode lookups paused", "worker trying another feed next", "worker guide recovery started",
             "worker guide recovery finished", "worker idle check failed",
         ])
 

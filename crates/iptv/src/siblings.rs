@@ -42,10 +42,11 @@ struct Row {
 }
 
 /// Ordered candidate feeds for `stream_id`: itself first, then every sibling
-/// sharing its effective guide id or feed key, by channel number then stream
-/// id. A feed a check caught carrying another channel is a sibling of THAT
-/// channel and never a name sibling. `[stream_id]` when unknown or non-numeric.
-/// Only called on a (re)start, so the whole-table scan is fine.
+/// sharing its effective guide id or feed key: the one whose picture a feed
+/// check matched to it, then by channel number then stream id. A feed a check
+/// caught carrying another channel is a sibling of THAT channel and never a
+/// name sibling. `[stream_id]` when unknown or non-numeric. Only called on a
+/// (re)start, so the whole-table scan is fine.
 pub async fn sibling_feeds(pool: &SqlitePool, stream_id: &str) -> Result<Vec<String>, sqlx::Error> {
     let Some(id) = stream_id
         .bytes()
@@ -84,7 +85,14 @@ pub async fn sibling_feeds(pool: &SqlitePool, stream_id: &str) -> Result<Vec<Str
             !key.is_empty() && sibling_feed_key(&r.name) == key
         })
         .collect();
-    siblings.sort_by_key(|r| r.num.unwrap_or(r.stream_id));
+    let twin: Option<i64> = sqlx::query_scalar(
+        "SELECT matched_stream_id FROM channel_feed_checks WHERE stream_id = ? AND verdict = 'match'",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    siblings.sort_by_key(|r| (Some(r.stream_id) != twin, r.num.unwrap_or(r.stream_id)));
     Ok(std::iter::once(stream_id.to_string())
         .chain(siblings.iter().map(|r| r.stream_id.to_string()))
         .collect())
@@ -154,6 +162,24 @@ mod tests {
         let mut rest = s[1..].to_vec();
         rest.sort();
         assert_eq!(rest, ["100", "101"]);
+    }
+
+    #[tokio::test]
+    async fn the_sibling_whose_picture_matched_comes_first() {
+        let (pool, _d) = fixture().await;
+        exec(
+            &pool,
+            "INSERT INTO channel_feed_checks (stream_id, verdict, listed_epg_id, matched_stream_id, checked_at)
+             VALUES (100, 'match', 'foxsoccer.us', 101, '2026-10-01T00:00:00Z'),
+                    (200, 'match', 'cnn.us', 101, '2026-10-01T00:00:00Z');",
+        )
+        .await;
+        assert_eq!(
+            sibling_feeds(&pool, "100").await.unwrap(),
+            ["100", "101", "102"]
+        );
+        // A match only orders siblings; it never adds one.
+        assert_eq!(sibling_feeds(&pool, "200").await.unwrap(), ["200"]);
     }
 
     #[tokio::test]

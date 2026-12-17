@@ -28,6 +28,7 @@ WORKER = (
     ("watching segment progress", "clock warning"),
     ("static picture without corroborated", "static picture"),
     ("clean EOF; tagging", "early EOF"),
+    ("no video from this feed", "trying another feed next"),
     ("remux session stopped", "stopped"),
     ("ffmpeg exited", "exited"),
     ("retrying transient catalog read", "catalog retry"),

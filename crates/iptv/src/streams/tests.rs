@@ -2011,6 +2011,83 @@ async fn recovery_an_early_stall_keeps_the_published_window_for_one_same_feed_re
     assert_eq!(fake.pids().len(), 2);
 }
 
+fn dialed_feeds(fake: &Fake) -> Vec<String> {
+    fake.argvs()
+        .iter()
+        .map(|a| {
+            let i = a.iter().position(|s| s == "-i").unwrap();
+            a[i + 1].rsplit('/').next().unwrap().to_string()
+        })
+        .collect()
+}
+
+/// Let the watchdogs see `secs` go by.
+async fn pass(secs: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(secs)).await;
+    tokio::time::resume();
+}
+
+/// 2026-12-17 21:23Z: "US: MGM+ Drive In" stalled, its in-place retry got no
+/// video, and every later dial went back to it for 70 s. Its twin stood by.
+#[tokio::test]
+async fn a_feed_that_stalls_and_does_not_come_back_hands_over_to_its_sibling() {
+    let (t, fake) = remux_setup(&format!(
+        "{SEGS}case \"$*\" in */10.ts*) echo 'Output #0, hls' >&2\n\
+         echo \"Opening 'seg_00004.ts' for writing\" >&2;; esac\n{LIVE}"
+    ))
+    .await;
+    fake.again(LIVE);
+    channel(&t.state.pool, 11, 2, "CNN HD", None, Some("cnn.us"), 1).await;
+    let seq = |m: &str| -> i64 {
+        m.lines()
+            .find_map(|l| l.strip_prefix("#EXT-X-MEDIA-SEQUENCE:")?.parse().ok())
+            .unwrap()
+    };
+    let first = t.watch("10").await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    pass(13).await;
+    until("the in-place retry", || fake.pids().len() == 2).await;
+    pass(19).await;
+    until("the retry to give up", || t.remux_session("10").is_none()).await;
+
+    let next = t.get(&manifest_uri("10", "plex:42")).await;
+    assert_eq!(next.status, StatusCode::OK, "{}", next.text());
+    assert_eq!(dialed_feeds(&fake), ["10.ts", "10.ts", "11.ts"]);
+    // The player keeps one playlist: same URL, numbering goes on.
+    assert!(
+        seq(&next.text()) > seq(&first.text()) + 3,
+        "{}",
+        next.text()
+    );
+}
+
+/// The player's second poll joins the first one's start. When that start
+/// fails under it, the redial must know the siblings too.
+#[tokio::test]
+async fn a_poll_that_joined_a_failing_start_redials_the_sibling() {
+    let (t, fake) = remux_setup(&format!(
+        "case \"$*\" in */10.ts*) ;; *) {SEGS};; esac\n{LIVE}"
+    ))
+    .await;
+    channel(&t.state.pool, 11, 2, "CNN HD", None, Some("cnn.us"), 1).await;
+    let uri = manifest_uri("10", "plex:42");
+    let clock = async {
+        until("the first dial", || fake.pids().len() == 1).await;
+        pass(16).await;
+    };
+    let (first, ()) = tokio::join!(t.watch("10"), clock);
+    assert_eq!(first.json(), json!({"error": "remux_warming"}));
+    let clock = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        pass(4).await;
+    };
+    let (second, ()) = tokio::join!(t.get(&uri), clock);
+    assert_eq!(second.status, StatusCode::OK, "{}", second.text());
+    assert_eq!(dialed_feeds(&fake), ["10.ts", "11.ts"]);
+}
+
 #[tokio::test]
 async fn a_poll_of_a_running_session_skips_the_sibling_scan() {
     let (t, fake) = remux_setup(&format!("{SEGS}{LIVE}")).await;

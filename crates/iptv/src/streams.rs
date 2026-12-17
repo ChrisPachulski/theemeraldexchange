@@ -51,6 +51,8 @@ const HEARTBEAT_THROTTLE: Duration = Duration::from_secs(5);
 /// feed (live streams run unbounded).
 pub const DEAD_FEED_CLEAN_EOF: Duration = Duration::from_secs(60);
 const DEAD_FEED_MEMORY: Duration = Duration::from_secs(10 * 60);
+/// How long a feed that gave no video is tried after its siblings.
+const FAILING_FEED_MEMORY: Duration = Duration::from_secs(10 * 60);
 /// A placeholder EOFs fast every time; a provider cap kick does it once. So a
 /// feed is only tagged dead on its second fast clean EOF inside the window.
 const DEAD_FEED_STRIKES_TO_TAG: u32 = 2;
@@ -236,14 +238,43 @@ impl LeaseHandle {
 
 type Strikes = HashMap<String, (u32, Instant)>;
 
-/// Feeds remembered as dead-channel placeholders, and first strikes.
+/// Feeds remembered as dead-channel placeholders, and first strikes; and
+/// feeds that lately stopped giving video, which only go to the back of the
+/// queue. A dead feed is never dialed; a failing one is, when no other is left.
 #[derive(Default)]
 pub struct DeadFeeds {
     /// (dead feed -> expiry, feed -> (strikes, expiry)).
     inner: Mutex<(HashMap<String, Instant>, Strikes)>,
+    /// Feed -> when its last launch ended without video.
+    failing: Mutex<HashMap<String, Instant>>,
 }
 
 impl DeadFeeds {
+    /// A launch got no video out of this feed: try the channel's others first
+    /// for a while (2026-12-17: 70 s of redials to one stalled feed while its
+    /// twin was never tried).
+    pub fn fail(&self, stream_id: &str) {
+        tracing::warn!(stream_id, "no video from this feed; preferring a sibling");
+        let now = Instant::now();
+        let mut g = self.failing.lock().unwrap();
+        g.retain(|_, at| now.duration_since(*at) < FAILING_FEED_MEMORY);
+        g.insert(stream_id.into(), now);
+    }
+
+    /// `feeds` in the order to dial them: the given order, with failing feeds
+    /// last, longest-ago failure first.
+    pub fn healthy_first<'a>(&self, feeds: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+        let g = self.failing.lock().unwrap();
+        let mut v: Vec<&str> = feeds.collect();
+        // None sorts before Some, and the sort is stable.
+        v.sort_by_key(|f| {
+            g.get(*f)
+                .filter(|at| at.elapsed() < FAILING_FEED_MEMORY)
+                .copied()
+        });
+        v
+    }
+
     /// True while `stream_id` is remembered dead; self-expiring so a
     /// recovered channel is re-probed.
     pub fn is_dead(&self, stream_id: &str) -> bool {
@@ -1132,7 +1163,13 @@ async fn live_ts(
     // Walk self then siblings, skipping remembered placeholders; a down or
     // refused candidate falls through to the next.
     let mut dialed = None;
-    for feed in candidates {
+    let order: Vec<String> = streams
+        .dead
+        .healthy_first(candidates.iter().map(String::as_str))
+        .into_iter()
+        .map(String::from)
+        .collect();
+    for feed in order {
         if streams.dead.is_dead(&feed) {
             continue;
         }
@@ -1503,7 +1540,7 @@ async fn remux_manifest(
     let dialing = live.get_active(&id, &sub).is_none();
     // Itself first, then siblings; dead placeholders are skipped. Resolved
     // only for a dial: the scan walks every channel, too slow for each poll.
-    let candidates = if dialing {
+    let mut candidates = if dialing {
         match sibling_feeds(&s.pool, &id).await {
             Ok(c) => c,
             Err(e) => return internal(&e.to_string()),
@@ -1511,11 +1548,16 @@ async fn remux_manifest(
     } else {
         Vec::new()
     };
-    let opts = EnsureOpts {
-        stream_id: &id,
-        sub: &sub,
-        feeds: &candidates,
-        url_for: &url_for,
+    let ensure = |feeds: &[String]| {
+        live.ensure(
+            &EnsureOpts {
+                stream_id: &id,
+                sub: &sub,
+                feeds,
+                url_for: &url_for,
+            },
+            Instant::now(),
+        )
     };
     // About to dial for a viewer: a feed check's capture gives up its slot first.
     if dialing {
@@ -1523,7 +1565,7 @@ async fn remux_manifest(
     }
     // The viewer's other channels were freed at grant time, not here: on this
     // hot path two overlapping sessions of one sub would kill each other.
-    let mut entry = match live.ensure(&opts, Instant::now()) {
+    let mut entry = match ensure(&candidates) {
         Ok(Some(e)) => e,
         Ok(None) => return remux_unavailable(live, &candidates),
         Err(e) => return internal(&e),
@@ -1542,7 +1584,15 @@ async fn remux_manifest(
         }
         // A copy session that found non-H.264 input kills itself; re-ensure so
         // it respawns as a re-encode within this request. None = cooldown.
-        match live.ensure(&opts, Instant::now()) {
+        // A poll that joined a running session resolved no siblings: do it now
+        // that the session is gone, or the redial goes back to the same feed.
+        if candidates.is_empty() && live.get_active(&id, &sub).is_none() {
+            candidates = match sibling_feeds(&s.pool, &id).await {
+                Ok(c) => c,
+                Err(e) => return internal(&e.to_string()),
+            };
+        }
+        match ensure(&candidates) {
             Ok(Some(e)) => entry = e,
             Ok(None) => break,
             Err(e) => return internal(&e),

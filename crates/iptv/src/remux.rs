@@ -599,6 +599,11 @@ impl Remux {
         self.0.dead.is_dead(stream_id)
     }
 
+    /// See [`DeadFeeds::healthy_first`].
+    pub fn healthy_first<'a>(&self, feeds: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+        self.0.dead.healthy_first(feeds)
+    }
+
     pub fn list(&self) -> Vec<Listed> {
         let inner = self.0.inner.lock().unwrap();
         let mut v: Vec<Listed> = inner
@@ -1183,6 +1188,14 @@ async fn supervise(
                 }
             } else {
                 if live {
+                    // Before the session goes, so the next poll sees it. A stall
+                    // that ends the session, or a start with no segment, is the
+                    // feed's failure; our own stops and re-encodes are not.
+                    if run.outcome == "stall"
+                        || (run.segments == 0 && matches!(run.outcome, "startup_timeout" | "error"))
+                    {
+                        sh.dead.fail(&plan.stream_id);
+                    }
                     inner.sessions.remove(&plan.session_id);
                 }
                 None

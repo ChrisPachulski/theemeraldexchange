@@ -316,6 +316,35 @@ async fn a_dead_tuned_feed_fails_over_to_its_sibling_at_once() {
 }
 
 #[tokio::test]
+async fn a_feed_without_video_yields_to_its_siblings_and_they_take_turns() {
+    let m = map();
+    let feeds = &["1", "2", "3"];
+    let a = m.ensure_with("1", "u", feeds, 0).unwrap();
+    assert_eq!(a.dialed_stream_id, "1");
+    for (ms, failed, next) in [(60_000, "1", "2"), (120_000, "2", "3"), (180_000, "3", "1")] {
+        let e = m.map.get_active("1", "u").unwrap();
+        m.exit(&e).await;
+        m.r.dead.fail(failed);
+        let e = m.ensure_with("1", "u", feeds, ms).unwrap();
+        assert_eq!(e.dialed_stream_id, next, "after {failed} failed");
+    }
+    assert!(!m.map.is_offline(&["1".into(), "2".into(), "3".into()]));
+}
+
+/// The tuned feed was caught carrying another channel: falling back to it, or
+/// to its siblings, would play the wrong programme.
+#[tokio::test]
+async fn a_failing_redirect_is_still_dialed_before_the_wrong_channel() {
+    let m = map();
+    let a = m.ensure_with("1", "u", &["1", "3"], 1_000).unwrap();
+    m.settle().await;
+    m.map.redirect("1", "u", "2", &a.session_id, m.at(2_000));
+    m.r.dead.fail("2");
+    let b = m.ensure_with("1", "u", &["1", "3"], 2_100).unwrap();
+    assert_eq!(b.dialed_stream_id, "2");
+}
+
+#[tokio::test]
 async fn every_candidate_dead_is_offline_and_nothing_is_redialed() {
     let m = map();
     let a = m.ensure_with("1", "u", &["1", "2"], 1_000).unwrap();
