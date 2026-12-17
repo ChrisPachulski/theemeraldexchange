@@ -21,9 +21,15 @@
 # --sync then sends the other way: what the member finished, or watched at least
 # a minute of, in Emerald in the last day. Plex stamps every report with the
 # time it arrives, so an older play would jump to the top of its Continue
-# Watching and is left alone. Marking a title unwatched is not sent. Only
-# account 1, the Plex server's owner, can be sent to: the server's own token is
-# the only one here. seen.db remembers what was sent, so it does not come back.
+# Watching and is left alone. Only account 1, the Plex server's owner, can be
+# sent to: the server's own token is the only one here. seen.db remembers what
+# was sent, so it does not come back.
+#
+# For the same member --sync also carries "unwatched" both ways: a title both
+# sides knew as played, that one side has since forgotten and the other has not
+# played again, is forgotten there too. It refuses to act on more than half of
+# what the member has watched (past 20 titles): that is a restored or erased
+# database, not a person marking titles.
 #
 # --apply backs the database up first. --sync does not (it runs every few
 # minutes and the nightly backup covers it); it prints only when it copied
@@ -99,15 +105,18 @@ SQL
 
 # unsent_plays <sub>: prints "<plex id>|<kind>|<id>|<finished>|<position ms>|<length ms>".
 # The app keeps reporting a finished title through its credits, so one Plex has
-# as finished is sent again only after time for another viewing.
+# as finished is sent again only after time for another viewing. Nine tenths is
+# finished to Plex, which drops most reports of a stop past that point.
 unsent_plays() {
   sqlite3 -bail "$db" <<SQL
 .timeout 10000
 ATTACH 'file:${plex// /%20}?mode=ro' AS px;
 ATTACH '$state/seen.db' AS led;
-SELECT m.id, w.media_kind, w.media_id, w.completed, w.position_secs * 1000, w.secs * 1000
+SELECT m.id, w.media_kind, w.media_id, w.done, w.position_secs * 1000, w.secs * 1000
 FROM (
-  SELECT s.*, f.path, f.duration_secs AS secs, CAST(strftime('%s', s.watched_at) AS INTEGER) AS at
+  SELECT s.*, f.path, f.duration_secs AS secs,
+    s.completed = 1 OR s.position_secs * 10 >= f.duration_secs * 9 AS done,
+    CAST(strftime('%s', s.watched_at) AS INTEGER) AS at
   FROM main.media_watch_state s
   LEFT JOIN main.episodes e ON s.media_kind = 'episode' AND e.id = s.media_id
   LEFT JOIN main.movies v ON s.media_kind = 'movie' AND v.id = s.media_id
@@ -123,12 +132,83 @@ LEFT JOIN led.seen l ON l.sub = w.sub AND l.kind = w.media_kind AND l.id = w.med
 WHERE w.at > CAST(strftime('%s', 'now', '-1 day') AS INTEGER)
   AND w.at > COALESCE(l.at, 0)
   AND w.at > COALESCE(p.last_viewed_at, 0)
-  AND CASE w.completed
+  AND CASE w.done
     WHEN 1 THEN COALESCE(p.view_count, 0) = 0 OR COALESCE(p.view_offset, 0) > 0
       OR w.at > p.last_viewed_at + w.secs / 2
-    ELSE w.position_secs >= 60 AND w.position_secs < w.secs END
+    ELSE w.position_secs >= 60 AND w.secs > 0 END
 GROUP BY 1, 2, 3 ORDER BY w.at;
 SQL
+}
+
+# forgotten_titles <sub>: forgets in Emerald what was marked unwatched in Plex,
+# and prints "here|<count>", then "there|<plex id>" for each the other way, or
+# only "refused". Plex keeps a row without a play time for a title marked
+# unwatched; no row at all means it never knew the title under this id.
+# A file can hold two episodes, and is forgotten only when all of it is. A
+# title Plex has both finished and part-way is being seen again: taking that
+# off Continue Watching in Emerald must not cost Plex its finished mark.
+forgotten_titles() {
+  sqlite3 -bail "$db" <<SQL
+.timeout 10000
+ATTACH 'file:${plex// /%20}?mode=ro' AS px;
+ATTACH '$state/seen.db' AS led;
+BEGIN IMMEDIATE;
+CREATE TEMP TABLE title AS
+  SELECT l.kind, l.id, l.at AS agreed, f.id AS file, m.id AS item,
+    CAST(strftime('%s', w.watched_at) AS INTEGER) AS at, p.last_viewed_at AS p_at,
+    COALESCE(p.view_count, 0) > 0 AS done, COALESCE(p.view_offset, 0) > 0 AS part,
+    p.guid IS NOT NULL AND p.last_viewed_at IS NULL
+      AND COALESCE(p.view_count, 0) = 0 AND COALESCE(p.view_offset, 0) = 0 AS cleared
+  FROM led.seen l
+  LEFT JOIN main.episodes e ON l.kind = 'episode' AND e.id = l.id
+  LEFT JOIN main.movies v ON l.kind = 'movie' AND v.id = l.id
+  JOIN main.media_files f ON f.id = COALESCE(e.file_id, v.file_id)
+  JOIN px.media_parts mp ON mp.file = '/data' || f.path AND mp.deleted_at IS NULL
+  JOIN px.media_items mi ON mi.id = mp.media_item_id
+  JOIN px.metadata_items m ON m.id = mi.metadata_item_id
+    AND m.metadata_type IN (1, 4) AND m.deleted_at IS NULL
+  LEFT JOIN px.metadata_item_settings p ON p.guid = m.guid AND p.account_id = 1
+  LEFT JOIN main.media_watch_state w
+    ON w.sub = l.sub AND w.media_kind = l.kind AND w.media_id = l.id
+  WHERE l.sub = '$1';
+CREATE TEMP TABLE here AS SELECT DISTINCT kind, id FROM title
+  WHERE at IS NOT NULL AND file IN (SELECT file FROM title GROUP BY file
+    HAVING min(cleared) = 1 AND max(COALESCE(at, 0) > agreed) = 0);
+CREATE TEMP TABLE there AS SELECT DISTINCT item FROM title
+  WHERE done <> part AND p_at <= agreed
+    AND file NOT IN (SELECT file FROM title WHERE at IS NOT NULL);
+CREATE TEMP TABLE refused AS SELECT 1 FROM (
+    SELECT (SELECT count(*) FROM here) AS h, (SELECT count(*) FROM there) AS t,
+      (SELECT count(*) FROM main.media_watch_state WHERE sub = '$1') AS kept)
+  WHERE (h > 20 AND h * 2 > kept) OR (t > 20 AND t > kept);
+DELETE FROM main.media_watch_state
+  WHERE sub = '$1' AND (media_kind, media_id) IN (SELECT kind, id FROM here)
+    AND NOT EXISTS (SELECT 1 FROM refused);
+SELECT 'here', changes() WHERE NOT EXISTS (SELECT 1 FROM refused);
+SELECT 'there', item FROM there WHERE NOT EXISTS (SELECT 1 FROM refused);
+SELECT 'refused' FROM refused;
+COMMIT;
+SQL
+}
+
+# forget_plays <sub>: prints how many titles were marked unwatched, both ways.
+forget_plays() {
+  local titles where what count=0
+  titles=$(forgotten_titles "$1") || return 1
+  while IFS='|' read -r where what; do
+    case "$where" in
+      here) count=$((count + what)) ;;
+      there)
+        plex_call PUT "/:/unscrobble?identifier=com.plexapp.plugins.library&key=$what" || return 1
+        count=$((count + 1))
+        ;;
+      *)
+        echo "$(date -u +%FT%TZ) $1: refused to mark most of the history unwatched" >&2
+        return 1
+        ;;
+    esac
+  done <<< "$titles"
+  echo "$count"
 }
 
 # plex_call <method> <path and query>: the token goes in on stdin, out of `ps`.
@@ -164,15 +244,18 @@ send_plays() {
 }
 
 sync_members() {
-  local sub account out sent
+  local sub account out sent forgot
   while read -r sub account; do
     [[ -z "$sub" || "$sub" == \#* ]] && continue
     check_ids "$sub" "$account" || return 1
+    sent=0 forgot=0
     out=$(copy_plays "$sub" "$account" COMMIT) || return 1
-    sent=0
-    [[ "$account" != 1 ]] || sent=$(send_plays "$sub") || return 1
-    [[ "$out $sent" == $'updated|0\nnew|0 0' ]] ||
-      echo "$(date -u +%FT%TZ) $sub ${out//$'\n'/ } sent|$sent"
+    if [[ "$account" == 1 ]]; then
+      sent=$(send_plays "$sub") || return 1
+      forgot=$(forget_plays "$sub") || return 1
+    fi
+    [[ "$out $sent $forgot" == $'updated|0\nnew|0 0 0' ]] ||
+      echo "$(date -u +%FT%TZ) $sub ${out//$'\n'/ } sent|$sent forgot|$forgot"
   done < "$state/members"
 }
 
