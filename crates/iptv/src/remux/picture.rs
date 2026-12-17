@@ -10,7 +10,7 @@ use tokio::process::Command;
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(6);
 const FRAME: usize = 64 * 36;
 
-fn sequence(name: &str) -> Option<u64> {
+pub(super) fn sequence(name: &str) -> Option<u64> {
     if !crate::remux_map::is_seg_file(name) {
         return None;
     }
@@ -19,7 +19,7 @@ fn sequence(name: &str) -> Option<u64> {
 
 /// Only the trailing ten seconds of complete, newly published files. No
 /// player URLs, open segment or footage from the previous connection.
-fn window(text: &str, after: Option<u64>) -> Option<(u64, Vec<&str>)> {
+pub(super) fn window(text: &str, after: Option<u64>) -> Option<(u64, Vec<&str>)> {
     let mut files = Vec::new();
     let mut seconds = 0.0;
     let mut last = None;
