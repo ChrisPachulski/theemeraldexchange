@@ -73,15 +73,19 @@ def history(database, since):
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remux_runs'").fetchone():
             return  # The first rollout may still have the previous schema.
+        # Migration 0015 added what the provider sent; a rollback lacks it.
+        known = {r[1] for r in conn.execute("PRAGMA table_info(remux_runs)")}
+        sent = "provider_sent,http_status" if "provider_sent" in known else "NULL,NULL"
         for row in conn.execute(
             "SELECT ended_ms,lived_ms,first_segment_ms,segments,clock_warning,static_picture,"
-            "resumed,retry_spawned,outcome FROM remux_runs WHERE ended_ms >= ? ORDER BY id",
+            f"resumed,retry_spawned,outcome,{sent} FROM remux_runs WHERE ended_ms >= ? ORDER BY id",
             (since * 1000,),
         ):
-            end, age, first, segments, clock, still, resumed, retry, outcome = row
+            end, age, first, segments, clock, still, resumed, retry, outcome, sent, http = row
             when = datetime.fromtimestamp(end / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:23] + "Z"
             yield when, (f"saved {outcome} lived_ms={age} first_segment_ms={first if first is not None else '-'} "
-                         f"segments={segments} clock_warning={clock} static={still} resumed={resumed} retry={retry}")
+                         f"segments={segments} clock_warning={clock} static={still} resumed={resumed} retry={retry} "
+                         f"provider_sent={sent or '-'} http={http if http is not None else '-'}")
 
 
 def provider_checks(database, since):

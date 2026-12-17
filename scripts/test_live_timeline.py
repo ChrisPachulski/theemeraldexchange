@@ -37,7 +37,12 @@ class TimelineTest(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertIn("stall", rows[0][1])
             self.assertIn("retry=1", rows[0][1])
+            self.assertIn("provider_sent=- http=-", rows[0][1])
             self.assertEqual(list(live.history(db, 4)), [])
+            with sqlite3.connect(db) as conn:
+                conn.executescript(schema.with_name("0015_remux_run_provider.sql").read_text())
+                conn.execute("INSERT INTO remux_runs (ended_ms,lived_ms,outcome,provider_sent,http_status) VALUES (5000,400,'error','refused',429)")
+            self.assertIn("provider_sent=refused http=429", list(live.history(db, 4))[0][1])
 
     def test_failed_provider_checks_show_what_the_provider_answered(self):
         with tempfile.TemporaryDirectory() as d:

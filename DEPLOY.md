@@ -411,6 +411,10 @@ playlist response alone cannot establish that a picture was moving.
   clock. This recovery reopens the same source at most once per session.
   `IPTV_FEED_CHECK=0` disables picture checks. Segment watchdogs remain active.
 
+- `provider_sent` on a saved launch is what the provider answered: `video`,
+  `unreadable` (bytes that never opened as a picture), `refused` with its
+  `http` status, or `nothing`. Read it with the outcome: a `stall` after
+  `video` means the provider's feed stopped.
 - `provider check failed` is the account check in front of every play button.
   `http` is the provider's own status code. `playback=tried` means its account
   page broke (5xx) or hung, and the channel was dialed anyway.
