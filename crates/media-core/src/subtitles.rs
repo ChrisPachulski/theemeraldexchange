@@ -104,6 +104,79 @@ pub fn srt_to_vtt(srt: &str) -> String {
     out
 }
 
+/// Uploaders' adverts and credits, never dialogue: a cue holding one of these
+/// anywhere in its text goes, wherever it sits in the file.
+const AD_TEXT: &[&str] = &[
+    "opensubtitles",
+    "osdb.link",
+    "addic7ed",
+    "allsubs.org",
+    "http://",
+    "https://",
+];
+/// A cue with a line opening on one of these goes, wherever it sits.
+const AD_OPENERS: &[&str] = &[
+    "subtitles by",
+    "subtitled by",
+    "subs collected",
+    "synced and corrected",
+    "sync and correct",
+    "advertise your product",
+    "support us and become",
+    "please rate this subtitle",
+];
+/// Openers a character could also say: they only count in the first and last
+/// [`AD_EDGE`] cues, where uploaders put them.
+const AD_EDGE_OPENERS: &[&str] = &[
+    "www.",
+    "downloaded from",
+    "shared by",
+    "subs by",
+    "sync by",
+    "synced by",
+    "corrected by",
+    "ripped by",
+    "translated by",
+    "transcript by",
+    "captioned by",
+];
+const AD_EDGE: usize = 3;
+
+fn is_ad(cue: &str, at_edge: bool) -> bool {
+    let cue = cue.to_lowercase();
+    if AD_TEXT.iter().any(|ad| cue.contains(ad)) {
+        return true;
+    }
+    cue.lines().any(|line| {
+        // Past a leading tag, dash or music note.
+        let line = line.trim_start_matches("<i>").trim_start_matches("<b>");
+        let line = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let opens = |list: &[&str]| list.iter().any(|ad| line.starts_with(ad));
+        opens(AD_OPENERS) || (at_edge && opens(AD_EDGE_OPENERS))
+    })
+}
+
+/// An SRT without its advert cues. A block that is not exactly one cue (a file
+/// missing blank lines) is kept whole: losing dialogue is worse than an advert.
+pub fn strip_ads(srt: &str) -> String {
+    let text = srt.replace('\r', "");
+    let blocks: Vec<&str> = text.split("\n\n").collect();
+    let cues = blocks.iter().filter(|b| b.contains("-->")).count();
+    let mut nth = 0;
+    let kept: Vec<&str> = blocks
+        .into_iter()
+        .filter(|block| {
+            if !block.contains("-->") {
+                return true;
+            }
+            nth += 1;
+            let at_edge = nth <= AD_EDGE || nth + AD_EDGE > cues;
+            block.matches("-->").count() != 1 || !is_ad(block, at_edge)
+        })
+        .collect();
+    kept.join("\n\n")
+}
+
 /// One OpenSubtitles search hit, reduced to what ranking needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
@@ -238,6 +311,60 @@ mod tests {
         assert!(vtt.contains("00:00:20.000 --> 00:00:24.400"));
         // Commas in cue TEXT survive; only timestamp lines are rewritten.
         assert!(vtt.contains("General Kenobi,\nyou are bold"));
+    }
+
+    fn srt(cues: &[&str]) -> String {
+        cues.iter()
+            .enumerate()
+            .map(|(i, text)| {
+                format!("{i}\r\n00:00:{i:02},000 --> 00:00:{i:02},900\r\n{text}\r\n\r\n")
+            })
+            .collect()
+    }
+
+    // Every advert here came out of a real OpenSubtitles file (2026-12-16).
+    #[test]
+    fn adverts_go_and_dialogue_stays() {
+        let file = srt(&[
+            "Downloaded From www.AllSubs.org",
+            "Shared by http://DJJ.HOME.SAPO.PT/",
+            "The One Where It All Began (Pilot)",
+            "Hi.",
+            "http://pmag.f2o.org/theofficeus/",
+            "Downloaded from the mainframe, sir.",
+            "Shared by two men.",
+            "Subtitles by Aura",
+            "I'm Liza Minnelli..",
+            "Go to www.example.com",
+            "<i>- Synced and corrected by someone -</i>",
+            "Subs collected, corrected and if necessary adapted by TRONAR for\r\n\"Breaking Bad\"",
+        ]);
+        let out = strip_ads(&file);
+        let left: Vec<&str> = out
+            .lines()
+            .filter(|l| l.contains(|c: char| c.is_alphabetic()))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                "The One Where It All Began (Pilot)",
+                "Hi.",
+                "Downloaded from the mainframe, sir.",
+                "Shared by two men.",
+                "I'm Liza Minnelli..",
+                "Go to www.example.com",
+            ]
+        );
+        assert_eq!(out.matches("-->").count(), 6);
+    }
+
+    #[test]
+    fn a_file_without_adverts_is_unchanged() {
+        let file = srt(&["Are you okay?", "- You are a lifesaver.\r\n- Yeah, man."]);
+        assert_eq!(strip_ads(&file), file.replace('\r', ""));
+        // Two cues run together: kept, advert and all.
+        let joined = "1\n00:00:01,000 --> 00:00:02,000\nSubtitles by X\n2\n00:00:03,000 --> 00:00:04,000\nHello";
+        assert_eq!(strip_ads(joined), joined);
     }
 
     #[test]
