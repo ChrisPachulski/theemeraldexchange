@@ -500,7 +500,7 @@ ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/review-server-monitor
   && update_cron" || echo '[deploy] WARN: could not install review-server monitor cron'
 
 # Install/refresh the Plex watch sync: a member who also plays in Plex gets
-# those plays in Emerald. Who that is lives in plex-sync/members on the NAS,
+# those plays in Emerald, and the Plex server's owner the other way too. Who that is lives in plex-sync/members on the NAS,
 # never in this repo; without that file the script does nothing.
 echo "→ Installing Plex watch sync (dynamix cron, every 5 min)"
 scp -q "$STAGE_DIR/scripts/import-plex-watch.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/import-plex-watch.sh"
