@@ -16,10 +16,13 @@ cat > "$tmp/bin/curl" <<'SH'
 [[ ! -e "$PLEX_DOWN" ]] || exit 7
 url="${*: -1}"; url="${url#http://127.0.0.1:32400}"
 id="${url##*ey=}"; id="${id%%&*}"
-if [[ "$url" == /:/scrobble* ]]; then count=1 offset=0; else offset="${url##*time=}"; offset="${offset%%&*}" count=0; fi
+at="CAST(strftime('%s','now') AS INTEGER)"
+if [[ "$url" == /:/scrobble* ]]; then count=1 offset=0
+elif [[ "$url" == /:/unscrobble* ]]; then count=0 offset=0 at=NULL
+else offset="${url##*time=}"; offset="${offset%%&*}" count=0; fi
 echo "${url%%\?*} $id $offset" >> "$PLEX_CALLS"
 sqlite3 "$PLEX_DB" "DELETE FROM metadata_item_settings WHERE account_id=1 AND guid='g$id';
-  INSERT INTO metadata_item_settings VALUES (1,'g$id',$count,$offset,CAST(strftime('%s','now') AS INTEGER));"
+  INSERT INTO metadata_item_settings VALUES (1,'g$id',$count,$offset,$at);"
 SH
 chmod +x "$tmp/bin/curl"
 export PATH="$tmp/bin:$PATH"
@@ -80,8 +83,9 @@ sent "only the newer Emerald play goes to Plex" "/:/timeline 3 70000;"
 
 [[ -z "$(./import-plex-watch.sh --sync)" ]] || { echo "FAIL quiet when nothing is new" >&2; exit 1; }
 sqlite3 "$MEDIA_DB" "DELETE FROM media_watch_state WHERE media_id IN (11,12)"
-./import-plex-watch.sh --sync
+./import-plex-watch.sh --sync > /dev/null
 expect "removed titles stay removed" "movie13:70:0 movie14:0:1 "
+sent "and are unwatched in Plex too" "/:/unscrobble 1 0;/:/unscrobble 2 0;"
 
 plex_play 2 1 1 1 0 0
 sqlite3 "$MEDIA_DB" "INSERT INTO media_files VALUES (6,'/media/f.mkv',100); INSERT INTO movies VALUES (16,6)"
@@ -112,6 +116,9 @@ expect "a sent play does not change Emerald" "$before"
 emerald_play episode 22 99 1 "+10 seconds"  # still reporting through the credits
 ./import-plex-watch.sh --sync > /dev/null
 sent "the credits are not a second play" ""
+emerald_play movie 16 92 0 "-1 minute"
+./import-plex-watch.sh --sync > /dev/null
+sent "stopped in the credits counts as finished" "/:/scrobble 6 0;"
 sqlite3 "$PLEX_DB" "DELETE FROM metadata_item_settings WHERE guid='g7'"
 ./import-plex-watch.sh --sync > /dev/null
 emerald_play episode 22 80 0 "+20 seconds"
@@ -119,6 +126,36 @@ echo "plex:9 2" > "$PLEX_SYNC_DIR/members"
 ./import-plex-watch.sh --sync > /dev/null
 sent "only the owner's Plex account is sent to" "/:/scrobble 7 0;"
 echo "plex:9 1" > "$PLEX_SYNC_DIR/members"
+./import-plex-watch.sh --sync > /dev/null
+sent "and is, once it is the owner's again" "/:/timeline 7 80000;"
+
+emerald_play episode 22 80 0 "-1 minute"
+./import-plex-watch.sh --sync > /dev/null   # the file's other episode follows
+sqlite3 "$MEDIA_DB" "DELETE FROM media_watch_state WHERE media_id=23"
+./import-plex-watch.sh --sync > /dev/null
+sent "half of a two-episode file is not enough" ""
+sqlite3 "$PLEX_DB" "UPDATE metadata_item_settings SET view_count=0, view_offset=0, last_viewed_at=NULL WHERE guid='g6';
+  UPDATE metadata_item_settings SET view_count=5, view_offset=40000 WHERE guid='g3';
+  DELETE FROM metadata_item_settings WHERE guid='g2'"
+sqlite3 "$MEDIA_DB" "DELETE FROM media_watch_state WHERE media_id=13"
+./import-plex-watch.sh --sync > /dev/null
+expect "unwatched in Plex reaches Emerald, unknown to Plex does not" \
+  "episode21:30:0 episode22:80:0 movie12:0:1 movie14:80:0 "
+sent "a finished title being seen again keeps its mark" ""
+
+sqlite3 "$PLEX_SYNC_DIR/seen.db" "WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i+1 FROM n WHERE i<129)
+  INSERT INTO seen SELECT 'plex:9','movie',i,strftime('%s','now') FROM n"
+for i in $(seq 100 129); do echo "INSERT INTO media_files VALUES ($i,'/media/$i.mkv',100); INSERT INTO movies VALUES ($i,$i);"; done | sqlite3 "$MEDIA_DB"
+for i in $(seq 100 129); do echo "INSERT INTO metadata_items VALUES ($i,'g$i',1,NULL); INSERT INTO media_items VALUES ($i,$i);
+  INSERT INTO media_parts VALUES ($i,$i,'/data/media/$i.mkv',NULL); INSERT INTO metadata_item_settings VALUES (1,'g$i',1,0,1700000000);"; done | sqlite3 "$PLEX_DB"
+if ./import-plex-watch.sh --sync > /dev/null 2>&1; then echo "FAIL a lost history passed" >&2; exit 1; fi
+sent "a lost Emerald history does not empty Plex" ""
+sqlite3 "$MEDIA_DB" "INSERT INTO media_watch_state SELECT 'plex:9','movie',id,0,100,'2023-11-14T22:13:20+00:00',1 FROM movies WHERE id>=100"
+sqlite3 "$PLEX_DB" "UPDATE metadata_item_settings SET view_count=0, last_viewed_at=NULL WHERE guid LIKE 'g1__'"
+if ./import-plex-watch.sh --sync > /dev/null 2>&1; then echo "FAIL a lost Plex history passed" >&2; exit 1; fi
+[[ "$(sqlite3 "$MEDIA_DB" "SELECT count(*) FROM media_watch_state WHERE media_id>=100")" == 30 ]] || { echo "FAIL Emerald was emptied" >&2; exit 1; }
+echo "ok a lost Plex history does not empty Emerald"
+sqlite3 "$PLEX_SYNC_DIR/seen.db" "DELETE FROM seen WHERE id>=100"
 
 mv "$PLEX_DB" "$PLEX_DB.gone"
 if ./import-plex-watch.sh --sync > /dev/null 2>&1; then echo "FAIL a missing Plex database passed" >&2; exit 1; fi

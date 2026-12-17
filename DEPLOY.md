@@ -161,7 +161,8 @@ What the script actually does (`./scripts/deploy-nas.sh --help` prints its own s
    (`scripts/import-plex-watch.sh --sync`, every 5 minutes), which copies Plex
    plays into Emerald for each `<member sub> <plex account id>` line of
    `plex-sync/members` on the NAS, sends the last day's Emerald plays back for
-   the Plex server's owner (account 1), and does nothing without that file.
+   the Plex server's owner (account 1), carries "unwatched" both ways for that
+   account, and does nothing without that file.
 9. **Health-gates the whole stack** (~150s ceiling): backend + recommender +
    media-core + iptv + transcoder must all report docker-healthy. On failure it
    restores the newest `:rollback-<ts>` generation, re-ups, and prints
