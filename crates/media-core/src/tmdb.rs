@@ -944,6 +944,32 @@ impl TmdbClient {
         }
     }
 
+    /// A copy for one title's refresh: the same HTTP pool, credential and
+    /// request counters, but an empty [`ScanCache`] of its own, so every
+    /// TMDB answer it uses is fetched now while the running process's
+    /// cache (and any other title's entries in it) is left as it is.
+    pub(crate) fn uncached(&self) -> Self {
+        Self {
+            scan_cache: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    /// `/{kind}/{id}` (`movie` or `tv`) as a [`TmdbMatch`], enriched like a
+    /// search hit ([`Self::enrich`]). Not cached. `DefinitiveMiss` for a
+    /// 404 or a document with no title; `Transient` for no key, an outage
+    /// or a non-404 error.
+    pub(crate) async fn title_by_id(&self, kind: &str, id: i64) -> TmdbFetch<TmdbMatch> {
+        match self.get_json(&format!("/{kind}/{id}"), &[]).await {
+            TmdbFetch::Found(doc) => match parse_one(&doc, kind == "movie") {
+                Some(found) => TmdbFetch::Found(self.enrich(kind, found).await),
+                None => TmdbFetch::DefinitiveMiss,
+            },
+            TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
     /// [`Self::get_json`] through the per-scan cache. A transient failure is
     /// not cached, so a later file of the same show retries it.
     async fn get_json_cached(
