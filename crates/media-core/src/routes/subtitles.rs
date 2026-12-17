@@ -393,7 +393,7 @@ async fn download_subtitle_inner(
     let body = fetch_subtitle_link(link, reach).await?;
     let srt = String::from_utf8_lossy(&body).into_owned();
 
-    let vtt = crate::subtitles::srt_to_vtt(&srt);
+    let vtt = crate::subtitles::srt_to_vtt(&crate::subtitles::strip_ads(&srt));
     let dir = &state.config.subtitles_dir;
     tokio::fs::create_dir_all(dir)
         .await

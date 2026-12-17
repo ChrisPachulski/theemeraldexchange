@@ -166,8 +166,8 @@ pub(super) async fn delete_watch(
 }
 
 /// How far back `GET /watch/next-up` looks: a show last played longer ago
-/// than this has been left, not paused.
-const NEXT_UP_DAYS: i64 = 180;
+/// than this has been left, not paused. 16 weeks is Plex's default window.
+const NEXT_UP_DAYS: i64 = 112;
 /// Most rows `GET /watch/next-up` returns.
 const NEXT_UP_LIMIT: i64 = 40;
 
