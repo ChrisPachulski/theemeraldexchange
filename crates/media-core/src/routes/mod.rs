@@ -46,6 +46,7 @@ mod stream;
 mod subtitles;
 #[cfg(test)]
 pub(crate) mod testsupport;
+mod themes;
 mod watch;
 mod youtube;
 
@@ -83,6 +84,7 @@ use self::stream::{play_grant, stream_file};
 use self::subtitles::{
     download_subtitle, list_subtitles, subtitle_file, subtitle_job_status, transcribe_subtitle,
 };
+use self::themes::show_theme;
 use self::watch::{
     delete_watch, delete_watch_one, get_next_up, get_watch, post_watch, post_watch_bulk,
 };
@@ -153,6 +155,7 @@ pub fn router(state: AppState) -> Router {
         .route("/photos", get(list_photos))
         .route("/photos/{id}/file", get(photo_file))
         .route("/images/{kind}/{id}", get(get_image))
+        .route("/theme/show/{id}", get(show_theme))
         .route("/audiobooks", get(list_audiobooks))
         .route("/audiobooks/{id}", get(get_audiobook))
         .route("/youtube/channels", get(list_youtube_channels))

@@ -467,3 +467,6 @@ jobs:
 
       - name: Plex watch sync test
         run: scripts/test-import-plex-watch.sh
+
+      - name: Plex theme sync test
+        run: scripts/test-sync-plex-themes.sh
