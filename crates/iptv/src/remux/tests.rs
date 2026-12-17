@@ -501,6 +501,39 @@ async fn recovery_a_busy_input_without_a_first_segment_cannot_hold_the_slot_fore
         !r.dead.is_dead("74"),
         "a timeout is not an off-air placeholder"
     );
+    assert_eq!(
+        r.remux.healthy_first(["74", "75"].into_iter()),
+        ["75", "74"]
+    );
+}
+
+#[tokio::test]
+async fn only_the_feeds_own_failure_moves_it_behind_its_siblings() {
+    let hevc = format!("echo '  Stream #0:0: Video: hevc (Main)' >&2\n{LIVE}");
+    for (script, stop, order) in [
+        ("exit 1\n", false, ["2", "1"]),
+        (LIVE, true, ["1", "2"]),
+        (hevc.as_str(), false, ["1", "2"]),
+        (
+            "echo \"Opening 'seg_00000.ts' for writing\" >&2\nexit 1\n",
+            false,
+            ["1", "2"],
+        ),
+    ] {
+        let r = r(script);
+        let s = r.start("1", "plex:test").unwrap();
+        r.launched(1).await;
+        if stop {
+            r.remux.stop(&s.session_id, "test");
+        }
+        r.gone(&s.session_id).await;
+        until("the child to exit", || r.remux.draining_count() == 0).await;
+        assert_eq!(
+            r.remux.healthy_first(["1", "2"].into_iter()),
+            order,
+            "{script}"
+        );
+    }
 }
 
 #[tokio::test]

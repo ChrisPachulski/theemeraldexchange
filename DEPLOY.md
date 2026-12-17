@@ -415,6 +415,10 @@ playlist response alone cannot establish that a picture was moving.
   `unreadable` (bytes that never opened as a picture), `refused` with its
   `http` status, or `nothing`. Read it with the outcome: a `stall` after
   `video` means the provider's feed stopped.
+- `trying another feed next` means a feed gave no video: it never started, or
+  stalled and its one in-place retry got nothing. For ten minutes the
+  channel's other feeds are dialed before it, the one whose picture a feed
+  check matched first. With no healthy sibling the feeds take turns.
 - `provider check failed` is the account check in front of every play button.
   `http` is the provider's own status code. `playback=tried` means its account
   page broke (5xx) or hung, and the channel was dialed anyway.

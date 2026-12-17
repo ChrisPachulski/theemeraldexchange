@@ -196,7 +196,9 @@ impl LiveMap {
         Ok(Some(entry))
     }
 
-    /// The first candidate not remembered dead, a live redirect first.
+    /// The first candidate not remembered dead: a live redirect (a check proved
+    /// the tuned feed carries another channel), then feeds that have not lately
+    /// failed to give video.
     fn pick_feed(&self, st: &mut State, o: &EnsureOpts, now: Instant) -> Option<String> {
         let k = key(o.stream_id, o.sub);
         if st.redirects.get(&k).is_some_and(|r| now >= r.expires_at) {
@@ -209,14 +211,13 @@ impl LiveMap {
             o.feeds
         };
         let redirect = st.redirects.get(&k).map(|r| r.feed.as_str());
+        let rest = feeds
+            .iter()
+            .map(String::as_str)
+            .filter(|f| Some(*f) != redirect);
         redirect
             .into_iter()
-            .chain(
-                feeds
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|f| Some(*f) != redirect),
-            )
+            .chain(self.remux.healthy_first(rest))
             .find(|f| !self.remux.is_dead(f))
             .map(String::from)
     }
