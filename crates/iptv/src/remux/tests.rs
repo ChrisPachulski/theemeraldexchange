@@ -590,6 +590,67 @@ fn the_probe_reads_only_the_input_codec_of_a_copy_session() {
     );
 }
 
+#[test]
+fn the_probe_tells_a_refusal_from_silence_and_from_unreadable_bytes() {
+    let after = |lines: &[&str]| {
+        let mut p = Probe::new(false, Duration::from_secs(10));
+        for l in lines {
+            p.line(l, Instant::now());
+        }
+        (p.provider_sent(), p.http_status)
+    };
+    let sps = "[h264 @ 0x55e3706a3780] non-existing SPS 0 referenced in buffering period";
+    let opened = "Input #0, mpegts, from 'https://x/1.ts':";
+    assert_eq!(after(&[]), ("nothing", None));
+    assert_eq!(
+        after(&["Error opening input: Connection refused"]),
+        ("nothing", None)
+    );
+    // The 2026-12-17 21:23Z restarts: these lines, then 16 s of nothing.
+    assert_eq!(after(&[sps, sps]), ("unreadable", None));
+    // Joining mid-picture complains first on a healthy feed too.
+    assert_eq!(after(&[sps, opened]), ("video", None));
+    for (text, code) in [("503 Service Unavailable", 503), ("403 Forbidden", 403)] {
+        assert_eq!(
+            after(&[&format!("[https @ 0x810c1c000] HTTP error {text}")]),
+            ("refused", Some(code))
+        );
+    }
+}
+
+/// A launch that never opens the provider's stream still says why.
+#[tokio::test]
+async fn a_refused_launch_keeps_the_providers_status() {
+    let temp = tempfile::tempdir().unwrap();
+    let pool = crate::db::open(temp.path().join("iptv.db").to_str().unwrap())
+        .await
+        .unwrap();
+    let r = remux_with(
+        Fake::new("echo '[https @ 0x1] HTTP error 429 Too Many Requests' >&2\nexit 1\n"),
+        &[],
+        Timings::default(),
+    );
+    r.remux.keep_history(&pool);
+    r.start("10", "plex:test").unwrap();
+    let saved: (String, String, Option<i64>) =
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let row =
+                    sqlx::query_as("SELECT outcome,provider_sent,http_status FROM remux_runs")
+                        .fetch_optional(&pool)
+                        .await
+                        .unwrap();
+                if let Some(row) = row {
+                    return row;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved, ("error".into(), "refused".into(), Some(429)));
+}
+
 #[tokio::test]
 async fn heartbeat_extends_and_stop_removes() {
     let r = r(LIVE);
@@ -962,7 +1023,9 @@ async fn completed_workers_leave_an_anonymous_summary_across_restarts() {
             "static_picture",
             "resumed",
             "retry_spawned",
-            "outcome"
+            "outcome",
+            "provider_sent",
+            "http_status"
         ]
     );
 }

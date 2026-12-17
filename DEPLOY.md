@@ -411,6 +411,20 @@ playlist response alone cannot establish that a picture was moving.
   clock. This recovery reopens the same source at most once per session.
   `IPTV_FEED_CHECK=0` disables picture checks. Segment watchdogs remain active.
 
+- `provider_sent` on a saved launch is what the provider answered: `video`,
+  `unreadable` (bytes that never opened as a picture), `refused` with its
+  `http` status, or `nothing`. Read it with the outcome: a `stall` after
+  `video` means the provider's feed stopped.
+- `provider check failed` is the account check in front of every play button.
+  `http` is the provider's own status code. `playback=tried` means its account
+  page broke (5xx) or hung, and the channel was dialed anyway.
+  `playback=refused` means a 4xx or an unreachable host, where dialing on
+  would feed the provider's abuse block. A 429 with `retry_after_s` is a rate
+  limit. A 401 or 403 points at the subscription or its password.
+
+Migration 0014 keeps the latest 512 failed account checks for 30 days, with no
+channel, viewer, address or message text.
+
 Migration 0012 separates the last positive picture check (`verified_at`)
 from the last check attempt (`checked_at`). A retained correction of unknown
 age has no verification date. Migration 0013 keeps the latest 512 completed

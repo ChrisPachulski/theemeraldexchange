@@ -56,6 +56,12 @@ static SEG_OPEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Opening '[^']*seg_\d+\.ts' for writing").unwrap());
 static JUMP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"timestamp discontinuity \(stream id=\d+\): (-?\d+)").unwrap());
+static HTTP_ERROR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[https? @ [^\]]+\] HTTP error (\d{3})\b").unwrap());
+/// A parser or decoder only speaks once it has been given bytes.
+static MEDIA_COMPLAINT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\[(mpegts|h264|hevc|mpeg2video|aac|ac3|eac3|mp2|mp3)(float)? @ ").unwrap()
+});
 static PATH_CREDS_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(https?://[^/\s]+/[^/\s]+/)([^/\s]+)/([^/\s]+)/").unwrap());
 static USER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([?&])username=[^&\s]*").unwrap());
@@ -159,6 +165,9 @@ pub(crate) struct Probe {
     codec_decided: bool,
     storm_count: u32,
     storm_start: Option<Instant>,
+    input_opened: bool,
+    got_bytes: bool,
+    http_status: Option<u16>,
 }
 
 impl Probe {
@@ -170,10 +179,33 @@ impl Probe {
             codec_decided: false,
             storm_count: 0,
             storm_start: None,
+            input_opened: false,
+            got_bytes: false,
+            http_status: None,
+        }
+    }
+
+    /// What the provider sent this launch: `video` ffmpeg could open,
+    /// `unreadable` bytes it could not, an HTTP error (`refused`), or
+    /// `nothing` (silence or no connection).
+    pub fn provider_sent(&self) -> &'static str {
+        if self.input_opened {
+            "video"
+        } else if self.http_status.is_some() {
+            "refused"
+        } else if self.got_bytes {
+            "unreadable"
+        } else {
+            "nothing"
         }
     }
 
     pub fn line(&mut self, line: &str, now: Instant) -> Verdict {
+        self.input_opened |= line.starts_with("Input #");
+        self.got_bytes |= MEDIA_COMPLAINT_RE.is_match(line);
+        if let Some(c) = HTTP_ERROR_RE.captures(line) {
+            self.http_status = c[1].parse().ok();
+        }
         // The Output dump has a "Video:" line too; only the INPUT codec counts.
         if line.starts_with("Output #") {
             self.saw_output = true;
@@ -1122,6 +1154,8 @@ async fn supervise(
                 code,
                 signal,
                 lived_ms = lived.as_millis() as u64,
+                provider_sent = probe.provider_sent(),
+                http_status = probe.http_status,
                 "ffmpeg exited"
             );
             let live = inner
@@ -1159,6 +1193,8 @@ async fn supervise(
             run.lived_ms = lived.as_millis() as i64;
             run.retry_spawned = next.is_some();
             run.static_picture = static_picture.load(Ordering::Relaxed);
+            run.provider_sent = probe.provider_sent();
+            run.http_status = probe.http_status;
             if tx.try_send(run).is_err() {
                 tracing::warn!("remux summary queue unavailable");
             }

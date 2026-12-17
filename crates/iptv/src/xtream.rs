@@ -397,7 +397,7 @@ pub(crate) enum EpisodeReply {
     Pause { reason: String, until: i64 },
 }
 
-fn retry_at(value: &str, now: i64) -> Option<i64> {
+pub(crate) fn retry_at(value: &str, now: i64) -> Option<i64> {
     if let Ok(seconds) = value.trim().parse::<i64>() {
         return (seconds >= 0).then(|| now.saturating_add(seconds));
     }

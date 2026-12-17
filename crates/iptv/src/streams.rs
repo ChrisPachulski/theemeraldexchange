@@ -34,6 +34,7 @@ use crate::egress::Egress;
 use crate::feed_verify::{LiveIo, LiveSessionRef};
 use crate::hls::{self, Owner, Rewrite, internal, is_word_id, json_error, upstream_status};
 use crate::playlist;
+use crate::provider_check::{self, Check};
 use crate::remux::Remux;
 use crate::remux_map::{self, EnsureOpts, LiveMap};
 use crate::siblings::sibling_feeds;
@@ -55,7 +56,6 @@ const DEAD_FEED_MEMORY: Duration = Duration::from_secs(10 * 60);
 const DEAD_FEED_STRIKES_TO_TAG: u32 = 2;
 /// An UP panel probe is remembered this long (a DOWN one never is).
 const PROBE_OK_TTL: Duration = Duration::from_secs(60);
-const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a raw live request waits for draining provider sockets.
 const DRAIN_WAIT: Duration = Duration::from_secs(6);
 /// How long a viewer's dial waits for preempted feed-check captures to exit.
@@ -74,7 +74,7 @@ pub struct Streams {
     leases: Mutex<HashMap<String, Lease>>,
     lease_ids: AtomicU64,
     probe_ok_until: Mutex<Option<Instant>>,
-    probe_flight: Mutex<Option<Arc<OnceCell<bool>>>>,
+    probe_flight: Mutex<Option<Arc<OnceCell<Check>>>>,
 }
 
 struct Lease {
@@ -165,9 +165,10 @@ impl Streams {
         });
     }
 
-    /// The §9 precedence check: is the panel reachable? UP is cached 60 s and
-    /// concurrent tunes share one in-flight probe; DOWN is never cached.
-    pub async fn panel_up(&self, config: &Config) -> bool {
+    /// The §9 precedence check: is there a reason to refuse playback? UP is
+    /// cached 60 s and concurrent tunes share one in-flight probe; a failed
+    /// check is recorded (provider_checks) and never cached.
+    pub async fn panel_allows(&self, config: &Config, pool: &sqlx::SqlitePool) -> bool {
         let Ok(creds) = Creds::from_config(config) else {
             return false;
         };
@@ -185,28 +186,22 @@ impl Streams {
             .unwrap()
             .get_or_insert_with(|| Arc::new(OnceCell::new()))
             .clone();
-        let ok = *cell.get_or_init(|| self.probe(&creds)).await;
+        let Ok(url) = xtream::build_player_api_url(&creds, None, &[]) else {
+            return false;
+        };
+        let check = *cell
+            .get_or_init(|| provider_check::run(&self.http, url, pool))
+            .await;
         {
             let mut flight = self.probe_flight.lock().unwrap();
             if flight.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cell)) {
                 *flight = None;
-                if ok {
+                if check == Check::Up {
                     *self.probe_ok_until.lock().unwrap() = Some(Instant::now() + PROBE_OK_TTL);
                 }
             }
         }
-        ok
-    }
-
-    /// A 2xx from the bare account endpoint. 4xx (expired line, bad creds),
-    /// 5xx, a timeout or a refused redirect hop are all down.
-    async fn probe(&self, creds: &Creds) -> bool {
-        let Ok(url) = xtream::build_player_api_url(creds, None, &[]) else {
-            return false;
-        };
-        let res =
-            tokio::time::timeout(PROBE_TIMEOUT, fetch_guarded(&self.http, url, None, false)).await;
-        matches!(res, Ok(Ok(r)) if r.status().is_success())
+        check.allows_playback()
     }
 }
 
@@ -774,7 +769,7 @@ async fn live_grant(
     if !is_digits(&id) {
         return json_error(StatusCode::BAD_REQUEST, "invalid_id");
     }
-    if !s.streams.panel_up(&s.config).await {
+    if !s.streams.panel_allows(&s.config, &s.pool).await {
         return source_unavailable();
     }
     let (sub, admin) = match caller(&claims) {
@@ -873,7 +868,7 @@ async fn catchup_grant(
     if start < cutoff {
         return json_error(StatusCode::BAD_REQUEST, "beyond_archive_window");
     }
-    if !s.streams.panel_up(&s.config).await {
+    if !s.streams.panel_allows(&s.config, &s.pool).await {
         return source_unavailable();
     }
     let (sub, admin) = match caller(&claims) {
@@ -976,7 +971,7 @@ async fn vod_grant(
     let Some((name, ext)) = detail else {
         return json_error(StatusCode::NOT_FOUND, "not_found");
     };
-    if !s.streams.panel_up(&s.config).await {
+    if !s.streams.panel_allows(&s.config, &s.pool).await {
         return source_unavailable();
     }
     let session_id = format!("vod:{id}:{sub}:{}", now_ms());
@@ -1022,7 +1017,7 @@ async fn series_grant(
     let Some((ext,)) = row else {
         return json_error(StatusCode::NOT_FOUND, "not_found");
     };
-    if !s.streams.panel_up(&s.config).await {
+    if !s.streams.panel_allows(&s.config, &s.pool).await {
         return source_unavailable();
     }
     let session_id = format!("series:{id}:{sub}:{}", now_ms());

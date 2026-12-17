@@ -68,7 +68,8 @@ struct T {
     panel: String,
     hits: Hits,
     probes: Arc<AtomicUsize>,
-    panel_down: Arc<std::sync::atomic::AtomicBool>,
+    /// The account probe's status; 200 is the normal answer.
+    panel_status: Arc<std::sync::atomic::AtomicU16>,
     _dir: tempfile::TempDir,
 }
 
@@ -92,17 +93,21 @@ impl Res {
 async fn setup_with(files: Router<Hits>, pairs: &[(&str, &str)]) -> T {
     let hits: Hits = Arc::default();
     let probes = Arc::new(AtomicUsize::new(0));
-    let panel_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (p, d) = (probes.clone(), panel_down.clone());
+    let panel_status = Arc::new(std::sync::atomic::AtomicU16::new(200));
+    let (p, d) = (probes.clone(), panel_status.clone());
     let panel_app = files
         .route(
             "/player_api.php",
             get(move || {
                 p.fetch_add(1, Ordering::SeqCst);
-                let down = d.load(Ordering::SeqCst);
+                let status = d.load(Ordering::SeqCst);
                 async move {
-                    if down {
-                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    if status != 200 {
+                        return (
+                            StatusCode::from_u16(status).unwrap(),
+                            [(header::RETRY_AFTER, "7")],
+                        )
+                            .into_response();
                     }
                     axum::Json(json!({"user_info": {"status": "Active", "max_connections": "4", "active_cons": "1"}}))
                         .into_response()
@@ -146,7 +151,7 @@ async fn setup_with(files: Router<Hits>, pairs: &[(&str, &str)]) -> T {
         panel,
         hits,
         probes,
-        panel_down,
+        panel_status,
         _dir: dir,
     }
 }
@@ -231,6 +236,22 @@ impl T {
             headers,
             body,
         }
+    }
+    /// (cause, status, retry-after, tried) once `want` background writes land.
+    async fn provider_checks(&self, want: usize) -> Vec<(String, Option<i64>, Option<i64>, bool)> {
+        for _ in 0..200 {
+            let rows = sqlx::query_as(
+                "SELECT cause, http_status, retry_after_s, tried FROM provider_checks ORDER BY id",
+            )
+            .fetch_all(&self.state.pool)
+            .await
+            .unwrap();
+            if rows.len() >= want {
+                return rows;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{want} provider checks were not recorded");
     }
     /// As the admin plex:42 (iptv.test.ts's default session).
     async fn get(&self, uri: &str) -> Res {
@@ -553,9 +574,9 @@ async fn live_grants_mint_long_live_tokens_for_both_deliveries() {
 }
 
 #[tokio::test]
-async fn every_grant_is_503_source_unavailable_when_the_panel_is_down() {
+async fn every_grant_is_503_source_unavailable_when_the_panel_refuses_the_account() {
     let t = setup().await;
-    t.panel_down.store(true, Ordering::SeqCst);
+    t.panel_status.store(403, Ordering::SeqCst);
     let start =
         encode_uri_component(&(chrono::Utc::now() - chrono::TimeDelta::hours(1)).to_rfc3339());
     for uri in [
@@ -572,6 +593,44 @@ async fn every_grant_is_503_source_unavailable_when_the_panel_is_down() {
         );
     }
     assert!(t.ids().is_empty());
+    let kept = t.provider_checks(4).await;
+    assert_eq!(kept, vec![("http".into(), Some(403), Some(7), false); 4]);
+}
+
+/// 2026-12-17: five tunes in 18 s were refused on a failed account check, and
+/// nothing recorded what the provider had answered.
+#[tokio::test]
+async fn a_broken_account_page_is_recorded_and_does_not_block_playback() {
+    let t = setup().await;
+    t.panel_status.store(503, Ordering::SeqCst);
+    for uri in [
+        "/api/iptv/stream/live/10/grant?client=avplayer",
+        "/api/iptv/stream/vod/20/grant",
+    ] {
+        assert_eq!(t.post(uri).await.status, StatusCode::OK, "{uri}");
+    }
+    assert_eq!(t.probes.load(Ordering::SeqCst), 2, "never cached as up");
+    let kept = t.provider_checks(2).await;
+    assert_eq!(kept, vec![("http".into(), Some(503), Some(7), true); 2]);
+}
+
+#[tokio::test]
+async fn an_unreachable_panel_is_refused_and_recorded() {
+    let t = setup_with(Router::new(), &[("XTREAM_HOST", "http://127.0.0.1:1")]).await;
+    assert_eq!(
+        t.post("/api/iptv/stream/live/10/grant").await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let kept = t.provider_checks(1).await;
+    assert_eq!(kept, vec![("connect".into(), None, None, false)]);
+}
+
+#[tokio::test]
+async fn a_healthy_check_records_nothing() {
+    let t = setup().await;
+    t.post("/api/iptv/stream/live/10/grant").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(t.provider_checks(0).await.is_empty());
 }
 
 #[tokio::test]
@@ -589,7 +648,7 @@ async fn the_panel_probe_is_shared_and_cached_up_but_never_cached_down() {
     );
 
     let t = setup().await;
-    t.panel_down.store(true, Ordering::SeqCst);
+    t.panel_status.store(403, Ordering::SeqCst);
     t.post("/api/iptv/stream/vod/20/grant").await;
     t.post("/api/iptv/stream/vod/20/grant").await;
     assert_eq!(
@@ -597,7 +656,7 @@ async fn the_panel_probe_is_shared_and_cached_up_but_never_cached_down() {
         2,
         "a down panel is re-probed"
     );
-    t.panel_down.store(false, Ordering::SeqCst);
+    t.panel_status.store(200, Ordering::SeqCst);
     assert_eq!(
         t.post("/api/iptv/stream/vod/20/grant").await.status,
         StatusCode::OK

@@ -37,7 +37,27 @@ class TimelineTest(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertIn("stall", rows[0][1])
             self.assertIn("retry=1", rows[0][1])
+            self.assertIn("provider_sent=- http=-", rows[0][1])
             self.assertEqual(list(live.history(db, 4)), [])
+            with sqlite3.connect(db) as conn:
+                conn.executescript(schema.with_name("0015_remux_run_provider.sql").read_text())
+                conn.execute("INSERT INTO remux_runs (ended_ms,lived_ms,outcome,provider_sent,http_status) VALUES (5000,400,'error','refused',429)")
+            self.assertIn("provider_sent=refused http=429", list(live.history(db, 4))[0][1])
+
+    def test_failed_provider_checks_show_what_the_provider_answered(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "iptv.db"
+            with sqlite3.connect(db) as conn:
+                self.assertEqual(list(live.provider_checks(db, 0)), [])
+                schema = Path(__file__).resolve().parents[1] / "crates/iptv/migrations/0014_provider_checks.sql"
+                conn.executescript(schema.read_text())
+                conn.execute("INSERT INTO provider_checks (at_ms,took_ms,cause,http_status,retry_after_s,tried) VALUES (3000,380,'http',429,60,0)")
+                conn.execute("INSERT INTO provider_checks (at_ms,took_ms,cause,tried) VALUES (4000,15000,'timeout',1)")
+            self.assertEqual([msg for _, msg in live.provider_checks(db, 2)], [
+                "provider check failed cause=http http=429 retry_after_s=60 took_ms=380 playback=refused",
+                "provider check failed cause=timeout http=- retry_after_s=- took_ms=15000 playback=tried",
+            ])
+            self.assertEqual(list(live.provider_checks(db, 5)), [])
 
     def test_provider_backoff_and_catalog_recovery_are_distinct(self):
         prefix = "2026-12-13T12:01:02.234567890Z iptv::sync: "

@@ -15,6 +15,9 @@ pub(super) struct Run {
     pub resumed: bool,
     pub retry_spawned: bool,
     pub outcome: &'static str,
+    /// What the provider sent before the launch ended (Probe::provider_sent).
+    pub provider_sent: &'static str,
+    pub http_status: Option<u16>,
 }
 
 impl Remux {
@@ -40,8 +43,8 @@ impl Run {
     async fn write(self, pool: &SqlitePool) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO remux_runs \
-             (ended_ms,lived_ms,first_segment_ms,segments,clock_warning,static_picture,resumed,retry_spawned,outcome) \
-             VALUES (?,?,?,?,?,?,?,?,?)",
+             (ended_ms,lived_ms,first_segment_ms,segments,clock_warning,static_picture,resumed,retry_spawned,outcome,provider_sent,http_status) \
+             VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(self.ended_ms)
         .bind(self.lived_ms)
@@ -52,6 +55,8 @@ impl Run {
         .bind(self.resumed)
         .bind(self.retry_spawned)
         .bind(self.outcome)
+        .bind(self.provider_sent)
+        .bind(self.http_status)
         .execute(pool)
         .await?;
         Ok(())
