@@ -410,6 +410,11 @@ playlist response alone cannot establish that a picture was moving.
   audio first, then two separate still samples with the same stalled media
   clock. This recovery reopens the same source at most once per session.
   `IPTV_FEED_CHECK=0` disables picture checks. Segment watchdogs remain active.
+- `film` means the channel was padding 24 fps film to 30 fps by repeating one
+  frame in five, which makes motion step unevenly. Two samples in a row must
+  agree. The session then restarts in place as a re-encode with `decimate`
+  (back to 24 fps), and the channel starts that way for three hours.
+  `IPTV_FEED_CHECK=0` turns this off with the other picture checks.
 
 - `provider_sent` on a saved launch is what the provider answered: `video`,
   `unreadable` (bytes that never opened as a picture), `refused` with its

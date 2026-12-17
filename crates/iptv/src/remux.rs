@@ -32,12 +32,16 @@ use crate::egress::{Egress, FFMPEG_PROXIED_PROTOCOLS};
 use crate::fingerprint::{FP_FPS, FP_FRAME_BYTES};
 use crate::streams::{DEAD_FEED_CLEAN_EOF, DeadFeeds, UPSTREAM_USER_AGENT, encode_uri_component};
 
+mod cadence;
 mod history;
 pub(crate) mod memory;
 mod picture;
 
 /// A channel seen serving non-H.264 video is re-encoded this long.
 const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
+/// A channel seen padding film to 30 fps is decimated back to 24 this long.
+/// Shorter than a day: a general channel moves on to 30 fps shows.
+const FILM_MEMORY: Duration = Duration::from_secs(3 * 3600);
 /// A provider can send keepalives forever without a single playable frame.
 /// Allow the 15 s playlist wait and one Retry-After interval for a slow start.
 const FIRST_SEGMENT_LIMIT: Duration = Duration::from_secs(18);
@@ -79,6 +83,8 @@ pub(crate) struct Timings {
     /// that already supplied its starting window gets one early retry.
     pub relaunch_floor: Duration,
     pub storm_window: Duration,
+    /// Time between film-cadence samples of published segments.
+    pub cadence_interval: Duration,
     /// A clean EOF sooner than this is a dead-channel placeholder.
     pub dead_lifetime: Duration,
     /// SIGTERM, then SIGKILL after this.
@@ -95,6 +101,7 @@ impl Default for Timings {
             picture_interval: Duration::from_secs(16),
             relaunch_floor: Duration::from_secs(20),
             storm_window: Duration::from_secs(10),
+            cadence_interval: Duration::from_secs(20),
             dead_lifetime: DEAD_FEED_CLEAN_EOF,
             kill_grace: Duration::from_secs(5),
             idle: Duration::from_millis(REMUX_IDLE_MS),
@@ -344,6 +351,7 @@ struct Shared {
     t: Timings,
     inner: Mutex<Inner>,
     reencode: Mutex<HashMap<String, Instant>>,
+    film: Mutex<HashMap<String, Instant>>,
     activity: Mutex<Instant>,
     ids: AtomicU64,
 }
@@ -360,7 +368,21 @@ struct Plan {
     manifest_path: PathBuf,
     upstream: String,
     reencode: bool,
+    /// Re-encode with `decimate`: the channel pads 24 fps film to 30.
+    film: bool,
     proxy: [String; 2],
+}
+
+fn remembered(map: &Mutex<HashMap<String, Instant>>, stream_id: &str) -> bool {
+    let mut m = map.lock().unwrap();
+    match m.get(stream_id) {
+        Some(exp) if *exp > Instant::now() => true,
+        Some(_) => {
+            m.remove(stream_id);
+            false
+        }
+        None => false,
+    }
 }
 
 /// Repair only invalid packet times on the video-copy path. A decoder can
@@ -412,6 +434,7 @@ impl Remux {
             t,
             inner: Mutex::default(),
             reencode: Mutex::default(),
+            film: Mutex::default(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
             ids: AtomicU64::new(0),
@@ -584,15 +607,12 @@ impl Remux {
 
     /// True while this channel was recently seen serving non-H.264 video.
     pub fn needs_reencode(&self, stream_id: &str) -> bool {
-        let mut m = self.0.reencode.lock().unwrap();
-        match m.get(stream_id) {
-            Some(exp) if *exp > Instant::now() => true,
-            Some(_) => {
-                m.remove(stream_id);
-                false
-            }
-            None => false,
-        }
+        remembered(&self.0.reencode, stream_id)
+    }
+
+    /// True while this channel was recently seen padding film to 30 fps.
+    pub fn is_film(&self, stream_id: &str) -> bool {
+        remembered(&self.0.film, stream_id)
     }
 
     pub fn is_dead(&self, stream_id: &str) -> bool {
@@ -745,6 +765,7 @@ impl Remux {
         let Some(proxy) = sh.egress.proxy_args() else {
             return Ok(None);
         };
+        let film = self.0.picture_checks && self.is_film(stream_id);
         let ms = chrono::Utc::now().timestamp_millis();
         let session_id = format!("remux:{stream_id}:{}:{ms}", safe_id_part(sub));
         let dir = sh.tmp_dir.join(session_id.replace([':', '/'], "_"));
@@ -755,7 +776,8 @@ impl Remux {
             manifest_path: dir.join("index.m3u8"),
             dir: dir.clone(),
             upstream: upstream.into(),
-            reencode,
+            reencode: reencode || film,
+            film,
             proxy,
         };
         let started = Started {
@@ -853,7 +875,13 @@ impl Remux {
             a.push(sh.threads.to_string());
             a.push(s("-vf"));
             // Downscale only; the comma is escaped for the filtergraph parser.
-            a.push(format!("scale=-2:min({}\\,ih)", sh.max_height));
+            let scale = format!("scale=-2:min({}\\,ih)", sh.max_height);
+            // Drop the repeated frame in each five: 30 fps back to 24.
+            a.push(if p.film {
+                format!("decimate=cycle=5,{scale}")
+            } else {
+                scale
+            });
         } else {
             // Keep the input timebase. Without -copytb 1, FFmpeg 5 can
             // report TB as 1/fps while packets are still in 90 kHz ticks.
@@ -1001,7 +1029,7 @@ fn remove_dir(dir: &Path) {
 /// signals, and on exit tag a dead feed, relaunch in place or clean up.
 async fn supervise(
     remux: Remux,
-    plan: Plan,
+    mut plan: Plan,
     mut child: Child,
     mut child_id: u64,
     mut rx: UnboundedReceiver<Sig>,
@@ -1027,109 +1055,135 @@ async fn supervise(
             ..Default::default()
         };
         let static_picture = std::sync::atomic::AtomicBool::new(false);
-        let watch = picture::watch(&remux, &plan, !initial_launch, &static_picture);
-        tokio::pin!(watch);
-        let status = loop {
-            tokio::select! {
-                st = child.wait() => break st,
-                _ = &mut watch, if watch_picture && !killed && term_kill.is_none() => {
-                    // One confirmed freeze repair per session. Reuse the
-                    // same source, slot and signed window after the old
-                    // process exits, exactly like a segment stall.
-                    watch_picture = false;
-                    relaunch = true;
-                    run.outcome = "freeze";
-                    kill(&plan, &mut child, "repeated picture and stalled media clock", true, spawned);
-                    killed = true;
-                    stall = None;
-                }
-                seg = lines.next_segment(), if stderr_open => {
-                    let Ok(Some(raw)) = seg else {
-                        stderr_open = false;
-                        continue;
-                    };
-                    if killed {
-                        continue;
+        let mut watch_cadence = sh.picture_checks && !plan.film;
+        let mut film_found = false;
+        // A block, so the watchers' borrows of `plan` end before a relaunch edits it.
+        let status = {
+            let watch = picture::watch(&remux, &plan, !initial_launch, &static_picture);
+            tokio::pin!(watch);
+            let cadence = cadence::watch(&remux, &plan, !initial_launch);
+            tokio::pin!(cadence);
+            loop {
+                tokio::select! {
+                    st = child.wait() => break st,
+                    _ = &mut cadence, if watch_cadence && !killed && term_kill.is_none() => {
+                        // Same source, slot and playlist; the next child re-encodes
+                        // with decimate, and later tunes start that way.
+                        watch_cadence = false;
+                        film_found = true;
+                        relaunch = true;
+                        run.outcome = "film";
+                        sh.film
+                            .lock()
+                            .unwrap()
+                            .insert(plan.stream_id.clone(), Instant::now() + FILM_MEMORY);
+                        kill(&plan, &mut child, "film padded to 30 fps (one frame in five repeated); re-encoding at 24", true, spawned);
+                        killed = true;
+                        stall = None;
                     }
-                    // Parse before redacting: short credentials can also
-                    // occur in "Output", "Opening" and clock values. Only
-                    // scrubbed text may leave this block through tracing.
-                    let text = String::from_utf8_lossy(&raw);
-                    let line = text.trim();
-                    if line.is_empty() {
-                        continue;
+                    _ = &mut watch, if watch_picture && !killed && term_kill.is_none() => {
+                        // One confirmed freeze repair per session. Reuse the
+                        // same source, slot and signed window after the old
+                        // process exits, exactly like a segment stall.
+                        watch_picture = false;
+                        relaunch = true;
+                        run.outcome = "freeze";
+                        kill(&plan, &mut child, "repeated picture and stalled media clock", true, spawned);
+                        killed = true;
+                        stall = None;
                     }
-                    match probe.line(line, Instant::now()) {
-                        Verdict::Reencode(codec) => {
-                            run.outcome = "reencode";
-                            sh.reencode
-                                .lock()
-                                .unwrap()
-                                .insert(plan.stream_id.clone(), Instant::now() + REENCODE_MEMORY);
-                            tracing::warn!(session_id = plan.session_id, codec = remux.scrub(&codec), "input video is not H.264; re-encoding");
-                            killed = true;
-                            stall = None;
-                            let _ = child.start_kill();
+                    seg = lines.next_segment(), if stderr_open => {
+                        let Ok(Some(raw)) = seg else {
+                            stderr_open = false;
+                            continue;
+                        };
+                        if killed {
+                            continue;
                         }
-                        Verdict::WatchClock(reason) => {
-                            run.clock_warning = true;
-                            // Only an actual new segment can extend the deadline.
-                            // Reopening here can replay the very same damaged packet.
-                            stall.get_or_insert_with(|| first_segment_deadline.min(Instant::now() + t.stall));
-                            tracing::warn!(session_id = plan.session_id, "{reason}; watching segment progress");
+                        // Parse before redacting: short credentials can also
+                        // occur in "Output", "Opening" and clock values. Only
+                        // scrubbed text may leave this block through tracing.
+                        let text = String::from_utf8_lossy(&raw);
+                        let line = text.trim();
+                        if line.is_empty() {
+                            continue;
                         }
-                        Verdict::Log { arm_stall } => {
-                            if arm_stall {
-                                run.first_segment_ms.get_or_insert_with(|| spawned.elapsed().as_millis() as i64);
-                                run.segments += 1;
-                                stall = Some(Instant::now() + t.stall);
+                        match probe.line(line, Instant::now()) {
+                            Verdict::Reencode(codec) => {
+                                run.outcome = "reencode";
+                                sh.reencode
+                                    .lock()
+                                    .unwrap()
+                                    .insert(plan.stream_id.clone(), Instant::now() + REENCODE_MEMORY);
+                                tracing::warn!(session_id = plan.session_id, codec = remux.scrub(&codec), "input video is not H.264; re-encoding");
+                                killed = true;
+                                stall = None;
+                                let _ = child.start_kill();
                             }
-                            tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
-                        }
-                    }
-                }
-                _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if !killed && term_kill.is_none() => {
-                    run.outcome = if run.segments == 0 { "startup_timeout" } else { "stall" };
-                    let reason = if stall.is_none() {
-                        format!("no first segment (startupMs={})", FIRST_SEGMENT_LIMIT.as_millis())
-                    } else {
-                        format!("no new segment (stallMs={})", t.stall.as_millis())
-                    };
-                    // A provider can send a whole window in one burst, then
-                    // stall. Preserve the signed segments the player is still
-                    // reading through one same-feed retry. An inherited playlist
-                    // must never qualify the next short-lived child for a retry.
-                    relaunch = stall.is_some() && probe.saw_output
-                        && (spawned.elapsed() >= t.relaunch_floor
-                            || (initial_launch && crate::remux_map::manifest_ready(
-                                &plan.manifest_path, crate::streams::START_SEGMENTS,
-                            )));
-                    kill(&plan, &mut child, &reason, relaunch, spawned);
-                    killed = true;
-                    stall = None;
-                }
-                _ = sleep_until(term_kill.unwrap_or_else(Instant::now)), if term_kill.is_some() => {
-                    term_kill = None;
-                    let _ = child.start_kill();
-                }
-                sig = rx.recv(), if rx_open => match sig {
-                    Some(Sig::Term) => {
-                        #[cfg(unix)]
-                        if let Some(pid) = pid {
-                            // SAFETY: kill(2) on our own child, not yet reaped
-                            // (wait() has not returned); no pointers involved.
-                            unsafe {
-                                libc::kill(pid as i32, libc::SIGTERM);
+                            Verdict::WatchClock(reason) => {
+                                run.clock_warning = true;
+                                // Only an actual new segment can extend the deadline.
+                                // Reopening here can replay the very same damaged packet.
+                                stall.get_or_insert_with(|| first_segment_deadline.min(Instant::now() + t.stall));
+                                tracing::warn!(session_id = plan.session_id, "{reason}; watching segment progress");
+                            }
+                            Verdict::Log { arm_stall } => {
+                                if arm_stall {
+                                    run.first_segment_ms.get_or_insert_with(|| spawned.elapsed().as_millis() as i64);
+                                    run.segments += 1;
+                                    stall = Some(Instant::now() + t.stall);
+                                }
+                                tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
                             }
                         }
-                        #[cfg(not(unix))]
+                    }
+                    _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if !killed && term_kill.is_none() => {
+                        run.outcome = if run.segments == 0 { "startup_timeout" } else { "stall" };
+                        let reason = if stall.is_none() {
+                            format!("no first segment (startupMs={})", FIRST_SEGMENT_LIMIT.as_millis())
+                        } else {
+                            format!("no new segment (stallMs={})", t.stall.as_millis())
+                        };
+                        // A provider can send a whole window in one burst, then
+                        // stall. Preserve the signed segments the player is still
+                        // reading through one same-feed retry. An inherited playlist
+                        // must never qualify the next short-lived child for a retry.
+                        relaunch = stall.is_some() && probe.saw_output
+                            && (spawned.elapsed() >= t.relaunch_floor
+                                || (initial_launch && crate::remux_map::manifest_ready(
+                                    &plan.manifest_path, crate::streams::START_SEGMENTS,
+                                )));
+                        kill(&plan, &mut child, &reason, relaunch, spawned);
+                        killed = true;
+                        stall = None;
+                    }
+                    _ = sleep_until(term_kill.unwrap_or_else(Instant::now)), if term_kill.is_some() => {
+                        term_kill = None;
                         let _ = child.start_kill();
-                        term_kill.get_or_insert(Instant::now() + t.kill_grace);
                     }
-                    None => rx_open = false,
-                },
+                    sig = rx.recv(), if rx_open => match sig {
+                        Some(Sig::Term) => {
+                            #[cfg(unix)]
+                            if let Some(pid) = pid {
+                                // SAFETY: kill(2) on our own child, not yet reaped
+                                // (wait() has not returned); no pointers involved.
+                                unsafe {
+                                    libc::kill(pid as i32, libc::SIGTERM);
+                                }
+                            }
+                            #[cfg(not(unix))]
+                            let _ = child.start_kill();
+                            term_kill.get_or_insert(Instant::now() + t.kill_grace);
+                        }
+                        None => rx_open = false,
+                    },
+                }
             }
         };
+        if film_found {
+            plan.film = true;
+            plan.reencode = true;
+        }
         let lived = spawned.elapsed();
         let (code, signal) = match &status {
             Ok(st) => (st.code(), exit_signal(st)),
