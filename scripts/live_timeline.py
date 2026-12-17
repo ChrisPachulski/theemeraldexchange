@@ -84,6 +84,21 @@ def history(database, since):
                          f"segments={segments} clock_warning={clock} static={still} resumed={resumed} retry={retry}")
 
 
+def provider_checks(database, since):
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_checks'").fetchone():
+            return  # The first rollout may still have the previous schema.
+        for at, took, cause, status, retry, tried in conn.execute(
+            "SELECT at_ms,took_ms,cause,http_status,retry_after_s,tried FROM provider_checks "
+            "WHERE at_ms >= ? ORDER BY id",
+            (since * 1000,),
+        ):
+            when = datetime.fromtimestamp(at / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:23] + "Z"
+            yield when, (f"provider check failed cause={cause} http={status if status is not None else '-'} "
+                         f"retry_after_s={retry if retry is not None else '-'} took_ms={took} "
+                         f"playback={'tried' if tried else 'refused'}")
+
+
 def main(window, gateway, iptv):
     since = cutoff(window, time.time())
     timeline = []
@@ -102,6 +117,7 @@ def main(window, gateway, iptv):
         ["docker", "inspect", "--format", '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}', iptv],
         text=True, stderr=subprocess.DEVNULL).strip()
     timeline.extend(history(Path(mount) / "iptv.db", since))
+    timeline.extend(provider_checks(Path(mount) / "iptv.db", since))
     for stamp, label in sorted(timeline, key=lambda row: row[0]):
         print(stamp, label)
 
