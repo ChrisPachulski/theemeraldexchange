@@ -464,3 +464,6 @@ jobs:
 
       - name: Plex collections importer test
         run: scripts/test-import-plex-collections.sh
+
+      - name: Plex watch sync test
+        run: scripts/test-import-plex-watch.sh

@@ -157,7 +157,10 @@ What the script actually does (`./scripts/deploy-nas.sh --help` prints its own s
    leaves stopped. It also restarts qbittorrent, or any container listed in
    `NETNS_REBIND_CHILDREN`, once if it joined its parent's network namespace
    (gluetun's) before that parent was healthy; the restart waits until the
-   parent is healthy again).
+   parent is healthy again). It also installs the Plex watch sync
+   (`scripts/import-plex-watch.sh --sync`, every 5 minutes), which copies Plex
+   plays into Emerald for each `<member sub> <plex account id>` line of
+   `plex-sync/members` on the NAS and does nothing without that file.
 9. **Health-gates the whole stack** (~150s ceiling): backend + recommender +
    media-core + iptv + transcoder must all report docker-healthy. On failure it
    restores the newest `:rollback-<ts>` generation, re-ups, and prints
