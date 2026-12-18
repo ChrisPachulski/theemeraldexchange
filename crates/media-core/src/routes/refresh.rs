@@ -21,6 +21,14 @@ use super::scan::authorize_scan;
 use super::*;
 use crate::scanner::refresh::{Refresh, refresh_movie, refresh_show};
 
+/// How long the request waits for the refresh before answering 202 and letting
+/// it finish in the background; under the gateway's 15 s first-byte limit.
+const ANSWER_WITHIN: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(1500)
+} else {
+    std::time::Duration::from_secs(10)
+};
+
 /// Releases the `scanning` slot when the refresh ends, a panic included.
 struct SlotGuard(Arc<AtomicBool>);
 
@@ -107,9 +115,19 @@ pub(super) async fn refresh_title(
             out
         })
     };
-    let out = task
-        .await
-        .map_err(|e| AppError::Internal(e.to_string()))??;
+    // The gateway waits 15 s for media-core's first byte. A long show refresh
+    // answers 202 before that and finishes on its own (the slot stays held),
+    // so the client never sees a gateway timeout, retries, and hits 409.
+    let out = match tokio::time::timeout(ANSWER_WITHIN, task).await {
+        Ok(joined) => joined.map_err(|e| AppError::Internal(e.to_string()))??,
+        Err(_) => {
+            return Ok((
+                StatusCode::ACCEPTED,
+                Json(json!({ "status": "running", "kind": kind, "id": id })),
+            )
+                .into_response());
+        }
+    };
     Ok(match out {
         Refresh::TmdbUnavailable => (
             StatusCode::BAD_GATEWAY,
@@ -271,6 +289,46 @@ mod tests {
         // Still cached: the refresh cleared nothing for other titles.
         assert_eq!(state.tmdb.show_name(1399).await, cached);
         assert_eq!(stub.hit_count_containing("/3/tv/1399?"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_slow_refresh_answers_202_and_still_finishes() {
+        let stub = StubServer::start(|path| {
+            if path.starts_with("/3/movie/603?") || path == "/3/movie/603" {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+            }
+            answer(
+                &[(
+                    "/3/movie/603",
+                    r#"{"id":603,"title":"The Matrix","overview":"Slow overview"}"#,
+                )],
+                path,
+            )
+        });
+        let state = state_on(&stub).await;
+        let id = seed_matrix(&state).await;
+
+        let (status, body) = refresh(&state, "admin", "movie", &id.to_string()).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["status"], "running");
+        assert_eq!(body["id"], id);
+        assert!(
+            state.scanning.load(Ordering::SeqCst),
+            "slot held while it runs"
+        );
+
+        for _ in 0..400 {
+            if !state.scanning.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            !state.scanning.load(Ordering::SeqCst),
+            "slot released after"
+        );
+        let (_, overview, _, _) = movie_fields(&state, id).await;
+        assert_eq!(overview.as_deref(), Some("Slow overview"));
     }
 
     #[tokio::test]
