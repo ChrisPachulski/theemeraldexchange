@@ -50,7 +50,7 @@ type EpisodeRow = (i64, i64, Option<String>, Option<String>, String);
 /// Episode lookups in flight at once for one show.
 const EPISODE_LOOKUPS: usize = 8;
 
-type MovieSnapshot = (
+pub(super) type MovieSnapshot = (
     String,
     Option<i64>,
     Option<i64>,
@@ -60,7 +60,7 @@ type MovieSnapshot = (
     Option<String>,
 );
 
-async fn movie_snapshot(db: &Db, id: i64) -> Result<Option<MovieSnapshot>, AppError> {
+pub(super) async fn movie_snapshot(db: &Db, id: i64) -> Result<Option<MovieSnapshot>, AppError> {
     Ok(sqlx::query_as(
         "SELECT title, year, tmdb_id, imdb_id, overview, poster_path, content_rating \
          FROM movies WHERE id = ?",
@@ -78,7 +78,16 @@ pub(crate) async fn refresh_movie(
     tmdb: &TmdbClient,
     id: i64,
 ) -> Result<Refresh, AppError> {
-    let tmdb = tmdb.uncached();
+    refresh_movie_with(db, &tmdb.uncached(), id).await
+}
+
+/// [`refresh_movie`] on a client the caller already made
+/// [`TmdbClient::uncached`] (so a caller's earlier lookups share its cache).
+pub(super) async fn refresh_movie_with(
+    db: &Db,
+    tmdb: &TmdbClient,
+    id: i64,
+) -> Result<Refresh, AppError> {
     let row: Option<(i64, String, String, Option<i64>)> = sqlx::query_as(
         "SELECT m.file_id, f.path, m.added_at, m.tmdb_id FROM movies m \
          JOIN media_files f ON f.id = m.file_id WHERE m.id = ?",
@@ -127,7 +136,7 @@ pub(crate) async fn refresh_movie(
     }))
 }
 
-type ShowSnapshot = (
+pub(super) type ShowSnapshot = (
     String,
     Option<i64>,
     Option<i64>,
@@ -138,7 +147,7 @@ type ShowSnapshot = (
     Option<String>,
 );
 
-async fn show_snapshot(db: &Db, id: i64) -> Result<Option<ShowSnapshot>, AppError> {
+pub(super) async fn show_snapshot(db: &Db, id: i64) -> Result<Option<ShowSnapshot>, AppError> {
     Ok(sqlx::query_as(
         "SELECT title, year, tmdb_id, imdb_id, tvdb_id, overview, poster_path, content_rating \
          FROM shows WHERE id = ?",
@@ -154,11 +163,20 @@ async fn show_snapshot(db: &Db, id: i64) -> Result<Option<ShowSnapshot>, AppErro
 /// split chain, its file's name on TMDB's own season); an unmatched show
 /// runs the scan's matcher and its files the scan's backfill.
 pub(crate) async fn refresh_show(db: &Db, tmdb: &TmdbClient, id: i64) -> Result<Refresh, AppError> {
-    let tmdb = tmdb.uncached();
+    refresh_show_with(db, &tmdb.uncached(), id).await
+}
+
+/// [`refresh_show`] on a client the caller already made
+/// [`TmdbClient::uncached`].
+pub(super) async fn refresh_show_with(
+    db: &Db,
+    tmdb: &TmdbClient,
+    id: i64,
+) -> Result<Refresh, AppError> {
     let before = show_snapshot(db, id).await?.ok_or(AppError::NotFound)?;
     match before.2 {
-        Some(tmdb_id) => refresh_matched_show(db, &tmdb, id, tmdb_id, before).await,
-        None => refresh_unmatched_show(db, &tmdb, id, before).await,
+        Some(tmdb_id) => refresh_matched_show(db, tmdb, id, tmdb_id, before).await,
+        None => refresh_unmatched_show(db, tmdb, id, before).await,
     }
 }
 
@@ -220,7 +238,7 @@ async fn refresh_matched_show(
 /// season at a time: its first slot alone (which fills the client's season
 /// listing and episode-order caches), then the rest [`EPISODE_LOOKUPS`] at
 /// a time. `None` at the first transient failure.
-async fn lookup_all(
+pub(super) async fn lookup_all(
     db: &Db,
     tmdb: &TmdbClient,
     (show_id, tmdb_id): (i64, i64),

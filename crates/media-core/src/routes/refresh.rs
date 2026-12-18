@@ -19,18 +19,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::scan::authorize_scan;
 use super::*;
-use crate::scanner::refresh::{Refresh, refresh_movie, refresh_show};
+use crate::scanner::refresh::{Refresh, RefreshOutcome, refresh_movie, refresh_show};
 
 /// How long the request waits for the refresh before answering 202 and letting
 /// it finish in the background; under the gateway's 15 s first-byte limit.
-const ANSWER_WITHIN: std::time::Duration = if cfg!(test) {
+pub(super) const ANSWER_WITHIN: std::time::Duration = if cfg!(test) {
     std::time::Duration::from_millis(1500)
 } else {
     std::time::Duration::from_secs(10)
 };
 
 /// Releases the `scanning` slot when the refresh ends, a panic included.
-struct SlotGuard(Arc<AtomicBool>);
+pub(super) struct SlotGuard(pub(super) Arc<AtomicBool>);
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
@@ -95,22 +95,8 @@ pub(super) async fn refresh_title(
                 outcome,
                 "title metadata refresh"
             );
-            if let Ok(Refresh::Done(o)) = &out
-                && let Some(poster) = o.new_poster.clone()
-            {
-                let file = poster.trim_start_matches('/').to_string();
-                if crate::artwork::valid_tmdb_name(&file) {
-                    let state = state.clone();
-                    tokio::spawn(async move {
-                        let base = &state.config.tmdb_image_base;
-                        if let Err(e) =
-                            crate::artwork::tmdb_original(&state.db, &state.artwork, base, &file)
-                                .await
-                        {
-                            tracing::debug!(file, "refreshed poster prefetch failed: {e}");
-                        }
-                    });
-                }
+            if let Ok(Refresh::Done(o)) = &out {
+                prefetch_poster(&state, o);
             }
             out
         })
@@ -134,19 +120,42 @@ pub(super) async fn refresh_title(
             Json(json!({ "status": "tmdb_unavailable" })),
         )
             .into_response(),
-        Refresh::Done(o) => {
-            let mut body = json!({
-                "kind": kind,
-                "id": id,
-                "title": o.title,
-                "changed": o.changed,
-            });
-            if let Some(n) = o.episodes_updated {
-                body["episodes_updated"] = json!(n);
-            }
-            Json(body).into_response()
-        }
+        Refresh::Done(o) => Json(outcome_body(&kind, id, &o)).into_response(),
     })
+}
+
+/// Fetch a refreshed title's new poster in the background, so its
+/// placeholder is ready for the next listing.
+pub(super) fn prefetch_poster(state: &AppState, o: &RefreshOutcome) {
+    let Some(poster) = o.new_poster.as_deref() else {
+        return;
+    };
+    let file = poster.trim_start_matches('/').to_string();
+    if crate::artwork::valid_tmdb_name(&file) {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let base = &state.config.tmdb_image_base;
+            if let Err(e) =
+                crate::artwork::tmdb_original(&state.db, &state.artwork, base, &file).await
+            {
+                tracing::debug!(file, "refreshed poster prefetch failed: {e}");
+            }
+        });
+    }
+}
+
+/// The refresh answer: `{"kind","id","title","changed","episodes_updated"?}`.
+pub(super) fn outcome_body(kind: &str, id: i64, o: &RefreshOutcome) -> Value {
+    let mut body = json!({
+        "kind": kind,
+        "id": id,
+        "title": o.title,
+        "changed": o.changed,
+    });
+    if let Some(n) = o.episodes_updated {
+        body["episodes_updated"] = json!(n);
+    }
+    body
 }
 
 #[cfg(test)]

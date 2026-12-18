@@ -31,6 +31,7 @@ mod catalog;
 mod chapters;
 mod collections;
 mod duplicates;
+mod fix_match;
 mod health;
 mod images;
 mod language;
@@ -64,6 +65,7 @@ use self::collections::{
     get_collection, list_collections, rename_collection,
 };
 use self::duplicates::list_duplicates;
+use self::fix_match::{fix_match, match_candidates};
 use self::health::{health, version};
 use self::images::get_image;
 use self::language::list_language_checks;
@@ -184,6 +186,8 @@ pub fn router(state: AppState) -> Router {
         .route("/scan", post(trigger_scan))
         .route("/scan/status", get(scan_status))
         .route("/refresh/{kind}/{id}", post(refresh_title))
+        .route("/match/{kind}/{id}/candidates", get(match_candidates))
+        .route("/match/{kind}/{id}", post(fix_match))
         .route("/duplicates", get(list_duplicates))
         .route("/language-checks", get(list_language_checks))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(

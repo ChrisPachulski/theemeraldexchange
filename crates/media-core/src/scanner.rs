@@ -26,6 +26,7 @@ use crate::probe;
 use crate::tmdb::{TmdbClient, TmdbEpisode, TmdbFetch, TmdbMatch};
 use crate::tmdb_split::SplitChain;
 
+pub(crate) mod fix_match;
 pub(crate) mod refresh;
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
@@ -347,7 +348,7 @@ pub async fn scan_once(
     scan_once_with_probe_bin(db, roots, tmdb, "ffprobe").await
 }
 
-async fn scan_once_with_probe_bin(
+pub(crate) async fn scan_once_with_probe_bin(
     db: &Db,
     roots: &[LibraryRoot],
     tmdb: &TmdbClient,
@@ -1127,8 +1128,10 @@ async fn stored_show_match(
 /// checked under the current [`SHOW_MATCH_RULE`] (that check fetched its
 /// ratings, so an unrated row there is one TMDB has no rating for: "The
 /// Great British Bake Off", 164 files re-searched on every scan until
-/// 2026-11-28). Binds the rule.
-const SETTLED_SHOW: &str = "(content_rating IS NOT NULL OR COALESCE(tmdb_match_rule, 0) >= ?)";
+/// 2026-11-28). A row an admin bound (`match_locked`, Fix Match) is settled
+/// too: its match is never re-searched. Binds the rule.
+const SETTLED_SHOW: &str = "(content_rating IS NOT NULL OR COALESCE(tmdb_match_rule, 0) >= ? \
+     OR match_locked = 1)";
 
 /// `true` when show `show_id` is settled ([`SETTLED_SHOW`]).
 async fn show_settled(db: &Db, show_id: i64) -> Result<bool, AppError> {
@@ -1351,7 +1354,7 @@ pub async fn reconcile_show_matches(
             break 'rematch;
         }
         let rows: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL \
+            "SELECT id, tmdb_id FROM shows WHERE tmdb_id IS NOT NULL AND match_locked = 0 \
          AND (tmdb_match_rule IS NULL OR tmdb_match_rule < ?) ORDER BY id",
         )
         .bind(SHOW_MATCH_RULE)
@@ -1659,6 +1662,10 @@ async fn rebind_show(
     old: i64,
     m: &TmdbMatch,
 ) -> Result<(usize, Option<i64>), AppError> {
+    // A row an admin bound keeps its series (its callers skip it too).
+    if show_locked(db, show_id).await? {
+        return Ok((0, None));
+    }
     let holder: Option<i64> =
         sqlx::query_scalar("SELECT id FROM shows WHERE tmdb_id = ? AND id != ?")
             .bind(m.tmdb_id)
@@ -3990,23 +3997,36 @@ async fn index_file(
         ParsedName::Movie { title, year } => {
             // Best-effort TMDB enrichment: errors/None leave the
             // filename-derived row intact and never fail the scan.
-            let m = tmdb.match_movie(title, *year).await;
+            // A film an admin bound is not searched: its match stands.
+            let locked = locked_movie_for(db, file_id).await?.is_some();
+            let m = match locked {
+                true => None,
+                false => tmdb.match_movie(title, *year).await,
+            };
             upsert_movie(db, title, *year, file_id, &scanned_at, m.as_ref()).await?;
-            m.is_some()
+            locked || m.is_some()
         }
         ParsedName::Episode {
             show,
             season,
             episode,
         } => {
-            // The show folder decides between same-name series; the row's
-            // current match stays unless the folder rules it out.
-            let stored = stored_show_match(db, show).await?.and_then(|(_, t, _)| t);
-            let siblings = new_show_siblings(db, path, stored).await?;
-            let m = tmdb
-                .match_show_at(show, Path::new(path), stored, &siblings)
-                .await;
-            let show_id = upsert_show(db, show, &scanned_at, m.as_ref()).await?;
+            // A file of a show an admin bound is that show's, on its bound
+            // series: nothing is searched. Else the show folder decides
+            // between same-name series; the row's current match stays unless
+            // the folder rules it out.
+            let (show_id, matched) = match locked_show_for(db, file_id, show, path).await? {
+                Some((show_id, tmdb_id)) => (show_id, Some(tmdb_id)),
+                None => {
+                    let stored = stored_show_match(db, show).await?.and_then(|(_, t, _)| t);
+                    let siblings = new_show_siblings(db, path, stored).await?;
+                    let m = tmdb
+                        .match_show_at(show, Path::new(path), stored, &siblings)
+                        .await;
+                    let show_id = upsert_show(db, show, &scanned_at, m.as_ref()).await?;
+                    (show_id, m.map(|m| m.tmdb_id))
+                }
+            };
             // Best-effort per-episode enrichment: only when the show resolved to
             // a TMDB id AND the lookup is DUE. "Due" is the negative-cache-aware
             // short-circuit (title still NULL, not in cooldown, under the
@@ -4014,17 +4034,10 @@ async fn index_file(
             // TMDB call every ~hourly scan for every permanently-404 episode.
             // Errors/None leave title/air_date NULL and never fail the scan.
             let due = episode_lookup_due(db, show_id, *season, *episode, Utc::now()).await?;
-            let ep = match (m.as_ref(), due) {
-                (Some(found), true) => {
-                    lookup_episode(
-                        db,
-                        tmdb,
-                        (show_id, found.tmdb_id),
-                        *season,
-                        *episode,
-                        Some(path),
-                    )
-                    .await?
+            let ep = match (matched, due) {
+                (Some(tmdb_id), true) => {
+                    lookup_episode(db, tmdb, (show_id, tmdb_id), *season, *episode, Some(path))
+                        .await?
                 }
                 // Show unresolved, or already-titled / cached-negative: skip the
                 // per-episode round-trip, just keep the file pointer.
@@ -4042,7 +4055,7 @@ async fn index_file(
             if matches!(ep, TmdbFetch::DefinitiveMiss) {
                 record_episode_lookup_failure(db, show_id, *season, *episode).await?;
             }
-            m.is_some()
+            matched.is_some()
         }
         ParsedName::Unknown => false,
     };
@@ -4068,20 +4081,9 @@ async fn episode_holder(
 /// `true` when show `show_id` has an episode file in the show folder of
 /// `file` ([`crate::show_match::show_folder`]).
 async fn row_holds_folder(db: &Db, show_id: i64, file: &Path) -> Result<bool, AppError> {
-    let Some(mut folder) = crate::show_match::show_folder(file) else {
+    let Some(folder) = holding_folder(file) else {
         return Ok(true);
     };
-    // A season pack unpacked in the show folder is that show's: a row with
-    // files beside the pack holds it ("Brooklyn Nine-Nine/Brooklyn.Nine-Nine.
-    // S06.Bluray.x265-SiQ/"), so its second copies cost no search per scan.
-    if folder
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(filename::is_season_pack_folder)
-        && let Some(parent) = folder.parent()
-    {
-        folder = parent.to_path_buf();
-    }
     let Some(folder) = folder.to_str() else {
         return Ok(true);
     };
@@ -4096,6 +4098,166 @@ async fn row_holds_folder(db: &Db, show_id: i64, file: &Path) -> Result<bool, Ap
     .fetch_optional(&db.pool)
     .await?;
     Ok(held.is_some())
+}
+
+/// The show folder a row holding `file` holds it by
+/// ([`crate::show_match::show_folder`]). A season pack unpacked in the show
+/// folder is that show's: a row with files beside the pack holds it
+/// ("Brooklyn Nine-Nine/Brooklyn.Nine-Nine.S06.Bluray.x265-SiQ/"), so its
+/// second copies cost no search per scan.
+fn holding_folder(file: &Path) -> Option<PathBuf> {
+    let mut folder = crate::show_match::show_folder(file)?;
+    if folder
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(filename::is_season_pack_folder)
+        && let Some(parent) = folder.parent()
+    {
+        folder = parent.to_path_buf();
+    }
+    Some(folder)
+}
+
+/// `true` when an admin bound show `show_id`'s match (`match_locked`,
+/// migration 0027, Fix Match).
+async fn show_locked(db: &Db, show_id: i64) -> Result<bool, AppError> {
+    let locked: Option<bool> =
+        sqlx::query_scalar("SELECT match_locked = 1 FROM shows WHERE id = ?")
+            .bind(show_id)
+            .fetch_optional(&db.pool)
+            .await?;
+    Ok(locked.unwrap_or(false))
+}
+
+/// The show an admin bound (Fix Match) that episode file `file_id` at
+/// `path`, whose name gives show `show`, belongs to: `(show id, bound TMDB
+/// id)`. A locked row holding the file; else, for a file no row holds, the
+/// locked row holding the most files in its show folder ([`holding_folder`])
+/// whose names give the same show (a new episode of the bound show, or one
+/// of a row folded into it when it was bound). Such a file is never
+/// searched: its episode is looked up on the bound series.
+async fn locked_show_for(
+    db: &Db,
+    file_id: i64,
+    show: &str,
+    path: &str,
+) -> Result<Option<(i64, i64)>, AppError> {
+    let holders: Vec<(i64, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT s.id, s.tmdb_id, s.match_locked = 1 FROM episodes e \
+         JOIN shows s ON s.id = e.show_id WHERE e.file_id = ? ORDER BY e.id",
+    )
+    .bind(file_id)
+    .fetch_all(&db.pool)
+    .await?;
+    if let Some((id, Some(tmdb_id), _)) = holders.iter().find(|h| h.2) {
+        return Ok(Some((*id, *tmdb_id)));
+    }
+    if !holders.is_empty() {
+        return Ok(None);
+    }
+    let Some(folder) = holding_folder(Path::new(path)) else {
+        return Ok(None);
+    };
+    let Some(folder) = folder.to_str() else {
+        return Ok(None);
+    };
+    let key = filename::normalize_show_name(show);
+    if key.is_empty() {
+        return Ok(None);
+    }
+    // The same `[folder/, folder0)` range as [`folder_show_ids`].
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT s.id, s.tmdb_id, m.path FROM shows s JOIN episodes e ON e.show_id = s.id \
+         JOIN media_files m ON m.id = e.file_id \
+         WHERE s.match_locked = 1 AND s.tmdb_id IS NOT NULL AND m.path >= ? AND m.path < ? \
+         ORDER BY s.id",
+    )
+    .bind(format!("{folder}/"))
+    .bind(format!("{folder}0"))
+    .fetch_all(&db.pool)
+    .await?;
+    let mut counts: BTreeMap<(i64, i64), usize> = BTreeMap::new();
+    for (id, tmdb_id, held) in rows {
+        let held = Path::new(&held);
+        let Some(name) = held.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if let ParsedName::Episode { show: s, .. } =
+            filename::classify(filename::RootKind::Shows, held, name)
+            && filename::normalize_show_name(&s) == key
+        {
+            *counts.entry((id, tmdb_id)).or_default() += 1;
+        }
+    }
+    // Most files first; a tie keeps the oldest row.
+    let mut best: Option<((i64, i64), usize)> = None;
+    for (row, n) in counts {
+        if best.is_none_or(|(_, b)| n > b) {
+            best = Some((row, n));
+        }
+    }
+    Ok(best.map(|(row, _)| row))
+}
+
+/// The normalized title and year a movie file's name gives.
+fn movie_key(path: &Path) -> Option<(String, Option<i64>)> {
+    let name = path.file_name()?.to_str()?;
+    match filename::classify(filename::RootKind::Movies, path, name) {
+        ParsedName::Movie { title, year } => Some((filename::normalize_show_name(&title), year)),
+        _ => None,
+    }
+}
+
+/// The film an admin bound (Fix Match) that movie file `file_id` is:
+/// `(movie id, bound TMDB id)`. The locked row holding it; else, for a file
+/// no row holds, the one locked row whose file sits in the same folder under
+/// a name giving the same title and year (a second rip or an upgrade of
+/// the bound file, which a search by name would match to the film the
+/// admin moved it off).
+async fn locked_movie_for(db: &Db, file_id: i64) -> Result<Option<(i64, i64)>, AppError> {
+    let held: Option<(i64, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT id, tmdb_id, match_locked = 1 FROM movies WHERE file_id = ? \
+         ORDER BY match_locked DESC, id LIMIT 1",
+    )
+    .bind(file_id)
+    .fetch_optional(&db.pool)
+    .await?;
+    match held {
+        Some((id, Some(tmdb_id), true)) => return Ok(Some((id, tmdb_id))),
+        Some(_) => return Ok(None),
+        None => {}
+    }
+    let path: Option<String> = sqlx::query_scalar("SELECT path FROM media_files WHERE id = ?")
+        .bind(file_id)
+        .fetch_optional(&db.pool)
+        .await?;
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let path = Path::new(&path);
+    let (Some(key), Some(folder)) = (movie_key(path), path.parent()) else {
+        return Ok(None);
+    };
+    let Some(dir) = folder.to_str() else {
+        return Ok(None);
+    };
+    // Every path under `dir/` sorts in `[dir/, dir0)`; see `folder_show_ids`.
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT v.id, v.tmdb_id, f.path FROM movies v JOIN media_files f ON f.id = v.file_id \
+         WHERE v.match_locked = 1 AND v.tmdb_id IS NOT NULL AND f.path >= ? AND f.path < ?",
+    )
+    .bind(format!("{dir}/"))
+    .bind(format!("{dir}0"))
+    .fetch_all(&db.pool)
+    .await?;
+    let mut same = rows.into_iter().filter(|(_, _, p)| {
+        let p = Path::new(p);
+        p.parent() == Some(folder) && movie_key(p).as_ref() == Some(&key)
+    });
+    Ok(match (same.next(), same.next()) {
+        (Some((id, tmdb_id, _)), None) => Some((id, tmdb_id)),
+        _ => None,
+    })
 }
 
 /// Probe-free metadata backfill for an UNCHANGED file. Looks up the already
@@ -4159,6 +4321,11 @@ async fn backfill_metadata(
             .bind(file_id)
             .fetch_optional(&db.pool)
             .await?;
+            // A copy beside a film an admin bound is that film's: never
+            // searched, so it cannot come back as the old match's row.
+            if row.is_none() && locked_movie_for(db, file_id).await?.is_some() {
+                return Ok(false);
+            }
             if let Some((Some(tmdb_id), rating, attempts, failed_at, _, _)) = &row {
                 if rating.is_some() {
                     return Ok(false);
@@ -4290,12 +4457,20 @@ async fn backfill_metadata(
             // resolve the show / backfill its own metadata (the show upsert is
             // idempotent). Shows are far fewer than episode files, so this
             // residual per-file match only applies until the show is enriched.
-            let stored = stored.and_then(|(_, t, _)| t);
-            let siblings = new_show_siblings(db, path, stored).await?;
-            let m = tmdb
-                .match_show_at(show, Path::new(path), stored, &siblings)
-                .await;
-            let show_id = upsert_show(db, show, &scanned_at, m.as_ref()).await?;
+            // A file of a show an admin bound takes that show and its bound
+            // series, unsearched.
+            let (show_id, matched) = match locked_show_for(db, file_id, show, path).await? {
+                Some((show_id, tmdb_id)) => (show_id, Some(tmdb_id)),
+                None => {
+                    let stored = stored.and_then(|(_, t, _)| t);
+                    let siblings = new_show_siblings(db, path, stored).await?;
+                    let m = tmdb
+                        .match_show_at(show, Path::new(path), stored, &siblings)
+                        .await;
+                    let show_id = upsert_show(db, show, &scanned_at, m.as_ref()).await?;
+                    (show_id, m.map(|m| m.tmdb_id))
+                }
+            };
             // The file's episode on an unmatched row moves to the matched one
             // now, whether or not TMDB has the episode: else the new row
             // stays empty and the unmatched one keeps the file ("[Sokudo]
@@ -4303,7 +4478,7 @@ async fn backfill_metadata(
             // It lands on the slot the file parses to now, unless that has no
             // number and the old one had ("Doctor Who 2005 S09" held its file
             // at S0E0; the pack folder now says season 9).
-            if m.is_some() {
+            if matched.is_some() {
                 let holder: Option<(i64, i64, i64)> = sqlx::query_as(
                     "SELECT e.id, e.season, e.episode FROM episodes e \
                      JOIN shows s ON s.id = e.show_id \
@@ -4330,17 +4505,10 @@ async fn backfill_metadata(
             if !episode_lookup_due(db, show_id, *season, *episode, Utc::now()).await? {
                 return Ok(false);
             }
-            let ep = match m.as_ref() {
-                Some(found) => {
-                    lookup_episode(
-                        db,
-                        tmdb,
-                        (show_id, found.tmdb_id),
-                        *season,
-                        *episode,
-                        Some(path),
-                    )
-                    .await?
+            let ep = match matched {
+                Some(tmdb_id) => {
+                    lookup_episode(db, tmdb, (show_id, tmdb_id), *season, *episode, Some(path))
+                        .await?
                 }
                 None => TmdbFetch::Transient,
             };
@@ -4351,7 +4519,7 @@ async fn backfill_metadata(
             // when TMDB has no such episode, as a newly indexed file does
             // (`index_file` binds it either way); else the row this match
             // just made stays empty and is swept with its file unbound.
-            if m.is_some() && *episode > 0 && episode_holder(db, file_id).await?.is_none() {
+            if matched.is_some() && *episode > 0 && episode_holder(db, file_id).await?.is_none() {
                 let taken: Option<i64> = sqlx::query_scalar(
                     "SELECT id FROM episodes WHERE show_id = ? AND season = ? AND episode = ?",
                 )
@@ -4386,6 +4554,14 @@ async fn upsert_movie(
     added_at: &str,
     tmdb: Option<&TmdbMatch>,
 ) -> Result<(), AppError> {
+    // A film an admin bound (Fix Match) keeps its match: a file it holds, or
+    // a copy beside it, updates that row, and another film's match for the
+    // file is dropped rather than written over the admin's choice.
+    let locked = locked_movie_for(db, file_id).await?;
+    let tmdb = match locked {
+        Some((_, bound)) if tmdb.is_some_and(|m| m.tmdb_id != bound) => None,
+        _ => tmdb,
+    };
     let final_title = tmdb.map(|m| m.title.as_str()).unwrap_or(title);
     let final_year = tmdb.and_then(|m| m.year).or(year);
     let tmdb_id = tmdb.map(|m| m.tmdb_id);
@@ -4400,8 +4576,9 @@ async fn upsert_movie(
     // file_id (a re-scan of the same file, or a movie with no TMDB match where
     // tmdb_id is NULL and so cannot dedup by id). Mirrors `upsert_show`'s
     // norm_title dedup.
-    let existing: Option<i64> = match tmdb_id {
-        Some(tid) => {
+    let existing: Option<i64> = match (locked, tmdb_id) {
+        (Some((id, _)), _) => Some(id),
+        (None, Some(tid)) => {
             match sqlx::query_scalar::<_, i64>("SELECT id FROM movies WHERE tmdb_id = ?")
                 .bind(tid)
                 .fetch_optional(&db.pool)
@@ -4416,7 +4593,7 @@ async fn upsert_movie(
                 }
             }
         }
-        None => {
+        (None, None) => {
             sqlx::query_scalar("SELECT id FROM movies WHERE file_id = ?")
                 .bind(file_id)
                 .fetch_optional(&db.pool)
@@ -4623,7 +4800,8 @@ async fn upsert_show(
                  imdb_id = COALESCE(?, imdb_id), tvdb_id = COALESCE(?, tvdb_id), \
                  year = COALESCE(?, year), overview = COALESCE(?, overview), \
                  poster_path = COALESCE(?, poster_path), \
-                 content_rating = COALESCE(?, content_rating) WHERE id = ?",
+                 content_rating = COALESCE(?, content_rating) \
+                 WHERE id = ? AND (match_locked = 0 OR tmdb_id IS ?)",
             )
             .bind(tmdb_id)
             .bind(final_title)
@@ -4634,6 +4812,7 @@ async fn upsert_show(
             .bind(&poster_path)
             .bind(&content_rating)
             .bind(id)
+            .bind(tmdb_id)
             .execute(&db.pool)
             .await?;
         }
