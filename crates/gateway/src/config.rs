@@ -46,6 +46,9 @@ pub struct Config {
     /// MUSIC_LIBRARY_PATHS / YOUTUBE_LIBRARY_PATHS set (media-core's config).
     pub music_roots_configured: bool,
     pub youtube_roots_configured: bool,
+    /// THEME_MUSIC_DISABLED=1: this install has no show theme songs, so the
+    /// apps hide their Theme music setting (the App Review server).
+    pub theme_music_disabled: bool,
     pub media_core_url: String,
     pub transcoder_url: String,
     /// media.db: read only (media-core owns every write).
@@ -214,6 +217,10 @@ impl Config {
             use_media_core: flag("USE_MEDIA_CORE"),
             music_roots_configured: opt("MUSIC_LIBRARY_PATHS").is_some(),
             youtube_roots_configured: opt("YOUTUBE_LIBRARY_PATHS").is_some(),
+            theme_music_disabled: matches!(
+                get("THEME_MUSIC_DISABLED").as_deref(),
+                Some("1" | "true")
+            ),
             media_core_url: by_env(
                 "MEDIA_CORE_URL",
                 "http://media-core:8002",
