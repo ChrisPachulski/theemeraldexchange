@@ -5,7 +5,9 @@
 //!   titles for `q` (default: the stored title) in TMDB's search order,
 //!   `current` marking the one the row is matched to now.
 //! - `POST /match/{kind}/{id}` with `{"tmdb_id": n}` binds the row to that
-//!   title, locks it there so no later scan re-matches it, and refreshes it
+//!   title, locks it there so no later scan re-matches it, binds each of
+//!   its files by path to the title (`match_overrides`, outliving the row),
+//!   and refreshes it
 //!   ([`crate::scanner::fix_match`]). It answers like `POST /refresh`;
 //!   `id` is the row holding the title afterwards, which differs from the
 //!   one asked for when another row already held the TMDB id and the two
@@ -676,6 +678,297 @@ mod tests {
             searches,
             "nothing of the bound film is searched again"
         );
+    }
+
+    /// `(path, tmdb_id)` of every override of `kind`, by path.
+    async fn overrides(state: &AppState, kind: &str) -> Vec<(String, i64)> {
+        sqlx::query_as("SELECT path, tmdb_id FROM match_overrides WHERE kind = ? ORDER BY path")
+            .bind(kind)
+            .fetch_all(&state.db.pool)
+            .await
+            .unwrap()
+    }
+
+    /// The path of the file movie `id` plays.
+    async fn movie_path(state: &AppState, id: i64) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT f.path FROM movies m JOIN media_files f ON f.id = m.file_id WHERE m.id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&state.db.pool)
+        .await
+        .unwrap()
+    }
+
+    /// `(id, tmdb_id, title, match_locked)` of every movie row.
+    async fn movie_rows(state: &AppState) -> Vec<(i64, Option<i64>, String, i64)> {
+        sqlx::query_as("SELECT id, tmdb_id, title, match_locked FROM movies ORDER BY id")
+            .fetch_all(&state.db.pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_merge_keeps_the_better_file_and_binds_the_other_by_its_path() {
+        const ASKED: &str = "/lib/m/The Matrix (1999)/The Matrix (1999).mkv";
+        const HELD: &str = "/lib/m/Reloaded/Reloaded.mkv";
+        // (height, size, seconds) of the asked row's file and the held
+        // row's, and the file the survivor plays.
+        let cases = [
+            ((1080, 1_000_000, 3600), (2160, 1_000_000, 3600), HELD),
+            ((2160, 1_000_000, 3600), (1080, 1_000_000, 3600), ASKED),
+            // One resolution: the higher bitrate, though smaller.
+            ((1080, 1_500_000, 3600), (1080, 1_000_000, 1800), HELD),
+            // One resolution and bitrate: the larger file.
+            ((1080, 2_000_000, 7200), (1080, 1_000_000, 3600), ASKED),
+        ];
+        for (asked_q, held_q, kept) in cases {
+            let stub = tmdb_stub();
+            let state = state_on(&stub).await;
+            let asked = seed_movie(&state, ASKED, 603, "The Matrix").await;
+            let held = seed_movie(&state, HELD, 604, "The Matrix Reloaded").await;
+            for (path, (height, size, secs)) in [(ASKED, asked_q), (HELD, held_q)] {
+                sqlx::query(
+                    "UPDATE media_files SET video_height = ?, size_bytes = ?, duration_secs = ? \
+                     WHERE path = ?",
+                )
+                .bind(height)
+                .bind(size)
+                .bind(secs)
+                .bind(path)
+                .execute(&state.db.pool)
+                .await
+                .unwrap();
+            }
+            let (status, body) = fix(
+                &state,
+                "admin",
+                "movie",
+                &asked.to_string(),
+                r#"{"tmdb_id":604}"#,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["id"], held);
+            assert_eq!(
+                movie_path(&state, held).await.as_deref(),
+                Some(kept),
+                "{asked_q:?} against {held_q:?}"
+            );
+            assert_eq!(movie(&state, asked).await, None);
+            // Both files are the picked film's by their paths; the one the
+            // survivor does not play stays indexed with no row.
+            assert_eq!(
+                overrides(&state, "movie").await,
+                vec![(HELD.to_string(), 604), (ASKED.to_string(), 604)]
+            );
+            let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_files")
+                .fetch_one(&state.db.pool)
+                .await
+                .unwrap();
+            assert_eq!(files, 2);
+        }
+    }
+
+    /// A real scan of `root` (a movies root) with the echoing probe stub.
+    #[cfg(unix)]
+    async fn scan_movies(state: &AppState, root: &std::path::Path, probe: &std::path::Path) {
+        let roots = vec![crate::config::LibraryRoot {
+            path: root.to_path_buf(),
+            kind: crate::filename::RootKind::Movies,
+        }];
+        crate::scanner::scan_once_with_probe_bin(
+            &state.db,
+            &roots,
+            &state.tmdb,
+            probe.to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+
+    // The film merged away is not searched back: its file, left without a
+    // row because the survivor's own copy was better, is bound by its path.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn after_a_merge_a_scan_does_not_recreate_the_wrong_film() {
+        let stub = StubServer::start(|path| {
+            if path.starts_with("/3/search/movie") {
+                let found = if path.contains("Reloaded") {
+                    r#"{"results":[{"id":604,"title":"The Matrix Reloaded","release_date":"2003-05-15"}]}"#
+                } else {
+                    r#"{"results":[{"id":603,"title":"The Matrix","release_date":"1999-03-30"}]}"#
+                };
+                return (200, found.into());
+            }
+            answer(
+                &[("/3/movie/603", MATRIX), ("/3/movie/604", RELOADED)],
+                path,
+            )
+        });
+        let state = state_on(&stub).await;
+        let probe_dir = tempfile::tempdir().unwrap();
+        let probe = crate::probe::write_echoing_stub_path(probe_dir.path());
+        let root = tempfile::tempdir().unwrap();
+        let wrong = root.path().join("The Matrix (1999)/The Matrix (1999).mkv");
+        let right = root
+            .path()
+            .join("The Matrix Reloaded (2003)/The Matrix Reloaded (2003).mkv");
+        for (file, body) in [(&wrong, &b"x"[..]), (&right, &b"a larger, better copy"[..])] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, body).unwrap();
+        }
+        scan_movies(&state, root.path(), &probe).await;
+        let id_of = |tmdb_id: i64| {
+            let pool = state.db.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT id FROM movies WHERE tmdb_id = ?")
+                    .bind(tmdb_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        let (asked, held) = (id_of(603).await, id_of(604).await);
+        let (status, body) = fix(
+            &state,
+            "admin",
+            "movie",
+            &asked.to_string(),
+            r#"{"tmdb_id":604}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["id"], held);
+        let right = right.to_str().unwrap().to_string();
+        assert_eq!(movie_path(&state, held).await, Some(right.clone()));
+        let searches = stub.hit_count_containing("/search/");
+        let bound = vec![(held, Some(604), "The Matrix Reloaded".to_string(), 1)];
+
+        scan_movies(&state, root.path(), &probe).await;
+        assert_eq!(movie_rows(&state).await, bound, "unchanged files");
+        std::fs::write(&wrong, b"changed").unwrap();
+        scan_movies(&state, root.path(), &probe).await;
+        assert_eq!(movie_rows(&state).await, bound, "the row-less file changed");
+        scan_movies(&state, root.path(), &probe).await;
+        assert_eq!(movie_rows(&state).await, bound, "steady");
+        assert_eq!(movie_path(&state, held).await, Some(right));
+        assert_eq!(
+            stub.hit_count_containing("/search/"),
+            searches,
+            "{:?}",
+            stub.hits()
+        );
+    }
+
+    // A lock dies with its row; the override does not.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_pruned_locked_movie_comes_back_on_its_override_unsearched() {
+        let stub = tmdb_stub();
+        let state = state_on(&stub).await;
+        let probe_dir = tempfile::tempdir().unwrap();
+        let probe = crate::probe::write_echoing_stub_path(probe_dir.path());
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("The Matrix (1999)");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("The Matrix (1999).mkv");
+        std::fs::write(&file, b"x").unwrap();
+        scan_movies(&state, root.path(), &probe).await;
+        let id: i64 = sqlx::query_scalar("SELECT id FROM movies WHERE tmdb_id = 603")
+            .fetch_one(&state.db.pool)
+            .await
+            .unwrap();
+        let (status, body) = fix(
+            &state,
+            "admin",
+            "movie",
+            &id.to_string(),
+            r#"{"tmdb_id":604}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let searches = stub.hit_count_containing("/search/");
+
+        // Radarr deletes the file: the prune takes the row and its lock.
+        std::fs::remove_file(&file).unwrap();
+        scan_movies(&state, root.path(), &probe).await;
+        assert_eq!(movie_rows(&state).await, vec![]);
+        let path = file.to_str().unwrap().to_string();
+        assert_eq!(overrides(&state, "movie").await, vec![(path, 604)]);
+        // And downloads it again to the same path.
+        let fetches = stub.hit_count_containing("/3/movie/604");
+        std::fs::write(&file, b"y").unwrap();
+        scan_movies(&state, root.path(), &probe).await;
+        let rows = movie_rows(&state).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(
+            (rows[0].1, rows[0].2.as_str(), rows[0].3),
+            (Some(604), "The Matrix Reloaded", 1)
+        );
+        assert_eq!(
+            stub.hit_count_containing("/search/"),
+            searches,
+            "no search: {:?}",
+            stub.hits()
+        );
+        assert!(stub.hit_count_containing("/3/movie/604") > fetches);
+        scan_movies(&state, root.path(), &probe).await;
+        assert_eq!(movie_rows(&state).await, rows, "steady");
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn fixing_twice_ends_on_the_second_pick_and_the_scan_keeps_it() {
+        let stub = tmdb_stub();
+        let state = state_on(&stub).await;
+        let probe_dir = tempfile::tempdir().unwrap();
+        let probe = crate::probe::write_echoing_stub_path(probe_dir.path());
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("The Matrix (1999)");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("The Matrix (1999).mkv");
+        std::fs::write(&file, b"x").unwrap();
+        scan_movies(&state, root.path(), &probe).await;
+        let id: i64 = sqlx::query_scalar("SELECT id FROM movies WHERE tmdb_id = 603")
+            .fetch_one(&state.db.pool)
+            .await
+            .unwrap();
+        // Reloaded, then back to the film it was.
+        for to in [604, 603] {
+            let (status, body) = fix(
+                &state,
+                "admin",
+                "movie",
+                &id.to_string(),
+                &format!(r#"{{"tmdb_id":{to}}}"#),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let path = file.to_str().unwrap().to_string();
+        assert_eq!(overrides(&state, "movie").await, vec![(path, 603)]);
+        let searches = stub.hit_count_containing("/search/");
+        let back = vec![(id, Some(603), "The Matrix".to_string(), 1)];
+        assert_eq!(movie_rows(&state).await, back);
+
+        std::fs::write(&file, b"changed").unwrap();
+        scan_movies(&state, root.path(), &probe).await;
+        assert_eq!(movie_rows(&state).await, back, "changed file");
+        // Gone and back at its path: the override decides, so a stale one
+        // would bring Reloaded back.
+        std::fs::remove_file(&file).unwrap();
+        scan_movies(&state, root.path(), &probe).await;
+        assert_eq!(movie_rows(&state).await, vec![]);
+        std::fs::write(&file, b"y").unwrap();
+        scan_movies(&state, root.path(), &probe).await;
+        let rows = movie_rows(&state).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(
+            (rows[0].1, rows[0].2.as_str(), rows[0].3),
+            (Some(603), "The Matrix", 1)
+        );
+        assert_eq!(stub.hit_count_containing("/search/"), searches);
     }
 
     #[tokio::test]

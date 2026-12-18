@@ -3995,6 +3995,20 @@ async fn index_file(
 
     let enriched = match parsed {
         ParsedName::Movie { title, year } => {
+            // A file an admin bound by its path (Fix Match) is that film,
+            // whatever row holds it now or none: never searched.
+            if let Some(to) = fix_match::override_for(db, "movie", path).await? {
+                let bound = fix_match::bind_movie_override(
+                    db,
+                    tmdb,
+                    to,
+                    file_id,
+                    (title, *year),
+                    &scanned_at,
+                )
+                .await?;
+                return Ok(bound.is_some());
+            }
             // Best-effort TMDB enrichment: errors/None leave the
             // filename-derived row intact and never fail the scan.
             // A film an admin bound is not searched: its match stands.
@@ -4011,11 +4025,20 @@ async fn index_file(
             season,
             episode,
         } => {
-            // A file of a show an admin bound is that show's, on its bound
-            // series: nothing is searched. Else the show folder decides
-            // between same-name series; the row's current match stays unless
-            // the folder rules it out.
-            let (show_id, matched) = match locked_show_for(db, file_id, show, path).await? {
+            // A file an admin bound by its path (Fix Match), or a file of a
+            // show an admin bound, is that show's, on its bound series:
+            // nothing is searched. Else the show folder decides between
+            // same-name series; the row's current match stays unless the
+            // folder rules it out.
+            let over = fix_match::override_for(db, "show", path).await?;
+            let bound =
+                match bound_show(db, tmdb, over, file_id, (show, *season, *episode), path).await? {
+                    Some(bound) => bound,
+                    // TMDB could not name the bound series: the file waits
+                    // unbound for the next scan rather than being searched.
+                    None => return Ok(false),
+                };
+            let (show_id, matched) = match bound {
                 Some((show_id, tmdb_id)) => (show_id, Some(tmdb_id)),
                 None => {
                     let stored = stored_show_match(db, show).await?.and_then(|(_, t, _)| t);
@@ -4127,6 +4150,30 @@ async fn show_locked(db: &Db, show_id: i64) -> Result<bool, AppError> {
             .fetch_optional(&db.pool)
             .await?;
     Ok(locked.unwrap_or(false))
+}
+
+/// The show an admin bound episode file `file_id` at `path` (slot `season`,
+/// `episode` of show `show` by its name) to, unsearched: the series `over`,
+/// its path's override, names ([`fix_match::bind_show_override`]), else
+/// [`locked_show_for`]. `Some(None)` when neither binds it; `None` when the
+/// override's series could not be named (TMDB down): nothing was written.
+async fn bound_show(
+    db: &Db,
+    tmdb: &TmdbClient,
+    over: Option<i64>,
+    file_id: i64,
+    (show, season, episode): (&str, i64, i64),
+    path: &str,
+) -> Result<Option<Option<(i64, i64)>>, AppError> {
+    let added_at = now_rfc3339();
+    Ok(match over {
+        Some(to) => {
+            fix_match::bind_show_override(db, tmdb, to, file_id, (show, season, episode), &added_at)
+                .await?
+                .map(Some)
+        }
+        None => Some(locked_show_for(db, file_id, show, path).await?),
+    })
 }
 
 /// The show an admin bound (Fix Match) that episode file `file_id` at
@@ -4321,6 +4368,29 @@ async fn backfill_metadata(
             .bind(file_id)
             .fetch_optional(&db.pool)
             .await?;
+            // A file an admin bound by its path (Fix Match) is that film,
+            // whatever row holds it now or none: never searched. Its row on
+            // that film is locked there.
+            if let Some(to) = fix_match::override_for(db, "movie", path).await? {
+                if row.as_ref().is_none_or(|r| r.0 != Some(to)) {
+                    let bound = fix_match::bind_movie_override(
+                        db,
+                        tmdb,
+                        to,
+                        file_id,
+                        (title, *year),
+                        &scanned_at,
+                    )
+                    .await?;
+                    return Ok(bound == Some(true));
+                }
+                sqlx::query(
+                    "UPDATE movies SET match_locked = 1 WHERE file_id = ? AND match_locked = 0",
+                )
+                .bind(file_id)
+                .execute(&db.pool)
+                .await?;
+            }
             // A copy beside a film an admin bound is that film's: never
             // searched, so it cannot come back as the old match's row.
             if row.is_none() && locked_movie_for(db, file_id).await?.is_some() {
@@ -4429,13 +4499,19 @@ async fn backfill_metadata(
             // row has files in its folder: "ONE PIECE (2023)" keys to the
             // anime's "one piece" row, whose slots its files cannot take, so
             // they take the folder-aware match.
+            // A file an admin bound by its path (Fix Match) takes the fast
+            // path only on the series it was bound to.
+            let over = fix_match::override_for(db, "show", path).await?;
+            let agrees = |tmdb_id: i64| over.is_none_or(|to| to == tmdb_id);
             let fast = match episode_holder(db, file_id).await? {
-                Some((_, holder, Some(holder_tmdb))) => show_settled(db, holder)
-                    .await?
-                    .then_some((holder, holder_tmdb)),
-                Some((_, _, None)) => None,
+                Some((_, holder, Some(holder_tmdb))) if agrees(holder_tmdb) => {
+                    show_settled(db, holder)
+                        .await?
+                        .then_some((holder, holder_tmdb))
+                }
+                Some(_) => None,
                 None => match stored {
-                    Some((show_id, Some(tmdb_id), true)) => {
+                    Some((show_id, Some(tmdb_id), true)) if agrees(tmdb_id) => {
                         row_holds_folder(db, show_id, Path::new(path))
                             .await?
                             .then_some((show_id, tmdb_id))
@@ -4444,6 +4520,14 @@ async fn backfill_metadata(
                 },
             };
             if let Some((show_id, tmdb_id)) = fast {
+                if over.is_some() {
+                    sqlx::query(
+                        "UPDATE shows SET match_locked = 1 WHERE id = ? AND match_locked = 0",
+                    )
+                    .bind(show_id)
+                    .execute(&db.pool)
+                    .await?;
+                }
                 if !episode_lookup_due(db, show_id, *season, *episode, Utc::now()).await? {
                     return Ok(false);
                 }
@@ -4457,9 +4541,14 @@ async fn backfill_metadata(
             // resolve the show / backfill its own metadata (the show upsert is
             // idempotent). Shows are far fewer than episode files, so this
             // residual per-file match only applies until the show is enriched.
-            // A file of a show an admin bound takes that show and its bound
-            // series, unsearched.
-            let (show_id, matched) = match locked_show_for(db, file_id, show, path).await? {
+            // A file an admin bound by its path, or a file of a show an admin
+            // bound, takes that show and its bound series, unsearched.
+            let bound =
+                match bound_show(db, tmdb, over, file_id, (show, *season, *episode), path).await? {
+                    Some(bound) => bound,
+                    None => return Ok(false),
+                };
+            let (show_id, matched) = match bound {
                 Some((show_id, tmdb_id)) => (show_id, Some(tmdb_id)),
                 None => {
                     let stored = stored.and_then(|(_, t, _)| t);
