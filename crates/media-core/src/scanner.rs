@@ -26,6 +26,8 @@ use crate::probe;
 use crate::tmdb::{TmdbClient, TmdbEpisode, TmdbFetch, TmdbMatch};
 use crate::tmdb_split::SplitChain;
 
+pub(crate) mod refresh;
+
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct ScanReport {
     /// TMDB HTTP requests made during the scan, and how many were searches.

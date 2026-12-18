@@ -40,6 +40,7 @@ mod music;
 mod photos;
 mod playlists;
 mod podcasts;
+mod refresh;
 mod scan;
 mod stores;
 mod stream;
@@ -79,6 +80,7 @@ use self::playlists::{
 use self::podcasts::{
     add_podcast, delete_podcast, list_podcast_episodes, list_podcasts, refresh_podcast_route,
 };
+use self::refresh::refresh_title;
 use self::scan::{scan_status, trigger_scan};
 use self::stream::{play_grant, stream_file};
 use self::subtitles::{
@@ -181,6 +183,7 @@ pub fn router(state: AppState) -> Router {
         .route("/chapters/{kind}/{id}", get(get_chapters))
         .route("/scan", post(trigger_scan))
         .route("/scan/status", get(scan_status))
+        .route("/refresh/{kind}/{id}", post(refresh_title))
         .route("/duplicates", get(list_duplicates))
         .route("/language-checks", get(list_language_checks))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
