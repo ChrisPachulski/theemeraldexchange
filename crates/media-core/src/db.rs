@@ -137,6 +137,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0026_household_collections",
         include_str!("../migrations/0026_household_collections.sql"),
     ),
+    (
+        27,
+        "0027_match_lock",
+        include_str!("../migrations/0027_match_lock.sql"),
+    ),
 ];
 
 #[derive(Clone)]

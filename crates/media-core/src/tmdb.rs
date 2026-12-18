@@ -970,6 +970,46 @@ impl TmdbClient {
         }
     }
 
+    /// TMDB's `/search/movie` or `/search/tv` (`kind` `movie` or `tv`) for
+    /// `query`, narrowed to `year` when given (the first release or air
+    /// year), as up to `limit` titles in TMDB's order: the candidates an admin
+    /// picks a title's match from (Fix Match). Not cached, not scored, not
+    /// enriched. `Transient` for no key, an outage or a non-2xx answer.
+    pub(crate) async fn search_titles(
+        &self,
+        kind: &str,
+        query: &str,
+        year: Option<i64>,
+        limit: usize,
+    ) -> TmdbFetch<Vec<TmdbMatch>> {
+        let is_movie = kind == "movie";
+        let mut params: Vec<(&'static str, String)> = vec![("query", query.to_string())];
+        if let Some(y) = year {
+            let key = if is_movie {
+                "primary_release_year"
+            } else {
+                "first_air_date_year"
+            };
+            params.push((key, y.to_string()));
+        }
+        match self.get_json(&format!("/search/{kind}"), &params).await {
+            TmdbFetch::Found(doc) => TmdbFetch::Found(
+                doc.get("results")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|results| {
+                        results
+                            .iter()
+                            .filter_map(|r| parse_one(r, is_movie))
+                            .take(limit)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            ),
+            // A search never 404s for want of results: an error all the same.
+            TmdbFetch::DefinitiveMiss | TmdbFetch::Transient => TmdbFetch::Transient,
+        }
+    }
+
     /// [`Self::get_json`] through the per-scan cache. A transient failure is
     /// not cached, so a later file of the same show retries it.
     async fn get_json_cached(
