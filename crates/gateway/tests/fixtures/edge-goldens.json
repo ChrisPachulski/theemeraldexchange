@@ -135,7 +135,7 @@
         "access-control-allow-credentials": "true",
         "access-control-expose-headers": "Retry-After,X-Request-Id"
       },
-      "body": "{\"minFreeGb\":50,\"maxMovieGb\":12.5,\"maxTvGbPerEpisode\":5,\"useLocalRecommender\":false,\"defaultProfileName\":\"choose me\",\"defaultSonarrRootFolderPath\":null,\"defaultRadarrRootFolderPath\":null,\"iptvEnabled\":true,\"mediaEnabled\":true,\"musicEnabled\":true,\"youtubeEnabled\":false,\"sonarrEnabled\":true,\"radarrEnabled\":false,\"sabEnabled\":false,\"accountDeletionEnabled\":true,\"dvrEnabled\":true}",
+      "body": "{\"minFreeGb\":50,\"maxMovieGb\":12.5,\"maxTvGbPerEpisode\":5,\"useLocalRecommender\":false,\"defaultProfileName\":\"choose me\",\"defaultSonarrRootFolderPath\":null,\"defaultRadarrRootFolderPath\":null,\"iptvEnabled\":true,\"mediaEnabled\":true,\"musicEnabled\":true,\"youtubeEnabled\":false,\"sonarrEnabled\":true,\"radarrEnabled\":false,\"sabEnabled\":false,\"accountDeletionEnabled\":true,\"dvrEnabled\":true,\"themeMusicEnabled\":true}",
       "logs": [
         "[app] <-- GET /api/limits [<request-id>] ua=\"-\"",
         "[app] --> GET /api/limits 200 <ms>ms [<request-id>]"
@@ -155,7 +155,7 @@
         "access-control-allow-credentials": "true",
         "access-control-expose-headers": "Retry-After,X-Request-Id"
       },
-      "body": "{\"minFreeGb\":50,\"maxMovieGb\":12.5,\"maxTvGbPerEpisode\":5,\"useLocalRecommender\":false,\"defaultProfileName\":\"choose me\",\"defaultSonarrRootFolderPath\":\"/tv\",\"defaultRadarrRootFolderPath\":\"/media\",\"iptvEnabled\":true,\"mediaEnabled\":true,\"musicEnabled\":true,\"youtubeEnabled\":false,\"sonarrEnabled\":true,\"radarrEnabled\":false,\"sabEnabled\":false,\"accountDeletionEnabled\":true,\"dvrEnabled\":true}",
+      "body": "{\"minFreeGb\":50,\"maxMovieGb\":12.5,\"maxTvGbPerEpisode\":5,\"useLocalRecommender\":false,\"defaultProfileName\":\"choose me\",\"defaultSonarrRootFolderPath\":\"/tv\",\"defaultRadarrRootFolderPath\":\"/media\",\"iptvEnabled\":true,\"mediaEnabled\":true,\"musicEnabled\":true,\"youtubeEnabled\":false,\"sonarrEnabled\":true,\"radarrEnabled\":false,\"sabEnabled\":false,\"accountDeletionEnabled\":true,\"dvrEnabled\":true,\"themeMusicEnabled\":true}",
       "logs": [
         "[app] <-- GET /api/limits [<request-id>] ua=\"-\"",
         "[app] --> GET /api/limits 200 <ms>ms [<request-id>]"

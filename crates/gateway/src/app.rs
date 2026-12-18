@@ -441,6 +441,7 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         sab_enabled: bool,
         account_deletion_enabled: bool,
         dvr_enabled: bool,
+        theme_music_enabled: bool,
     }
     let c = &st.config;
     let signed_in = auth::session::read_cookie(&headers)
@@ -471,6 +472,7 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         sab_enabled: c.sab_enabled(),
         account_deletion_enabled: true,
         dvr_enabled: c.dvr_mounted(),
+        theme_music_enabled: c.use_media_core && !c.theme_music_disabled,
     })
     .into_response()
 }
