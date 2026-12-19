@@ -705,3 +705,293 @@ async fn stills_of_a_season_tmdb_lacks_come_from_a_group_that_extends_its_own() 
         json!({ "1": "https://image.tmdb.org/t/p/w780/yamcha.jpg" })
     );
 }
+
+// --- title art and reviews -------------------------------------------------------------
+
+async fn get_json(app: &Router, cookie: &str, path: &str) -> (u16, serde_json::Value) {
+    let req = Request::get(path)
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .unwrap();
+    let r = send(app, req).await;
+    let v = serde_json::from_str(&r.body).unwrap_or(serde_json::Value::Null);
+    (r.status.as_u16(), v)
+}
+
+#[test]
+fn a_logo_is_english_else_wordless_never_another_language() {
+    let logo =
+        |lang: serde_json::Value, path: &str| json!({ "iso_639_1": lang, "file_path": path });
+    let all = [
+        logo(json!("fr"), "/fr.png"),
+        logo(json!(null), "/none.png"),
+        logo(json!("en"), "/en.png"),
+        logo(json!("en"), "/en2.png"),
+    ];
+    assert_eq!(
+        super::pick_logo(&all).as_deref(),
+        Some("https://image.tmdb.org/t/p/w500/en.png")
+    );
+    assert_eq!(
+        super::pick_logo(&all[..2]).as_deref(),
+        Some("https://image.tmdb.org/t/p/w500/none.png"),
+        "null over another language"
+    );
+    assert_eq!(
+        super::pick_logo(&[json!({ "file_path": "/absent.png" })]).as_deref(),
+        Some("https://image.tmdb.org/t/p/w500/absent.png"),
+        "an absent language reads as null"
+    );
+    assert_eq!(super::pick_logo(&all[..1]), None);
+    assert_eq!(super::pick_logo(&[logo(json!("en"), "")]), None);
+}
+
+#[tokio::test]
+async fn movie_art_is_the_logo_and_no_seasons() {
+    use super::fake::Route;
+    let fake = super::fake::Fake::start(vec![
+        Route::json(
+            "/tmdb/3/movie/603/images",
+            200,
+            &json!({ "logos": [
+                { "iso_639_1": "de", "file_path": "/de.png" },
+                { "iso_639_1": null, "file_path": "/plain.png" },
+                { "iso_639_1": "en", "file_path": "/matrix.png" },
+            ], "posters": [] }),
+        )
+        .query("include_image_language", "en,null"),
+    ])
+    .await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let (status, v) = get_json(&app, &cookie, "/api/tmdb/art?type=movie&tmdbId=603").await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        v,
+        json!({ "logo": "https://image.tmdb.org/t/p/w500/matrix.png", "seasons": {} })
+    );
+}
+
+#[tokio::test]
+async fn tv_art_maps_every_season_with_a_poster() {
+    use super::fake::Route;
+    let fake = super::fake::Fake::start(vec![
+        Route::json(
+            "/tmdb/3/tv/1399",
+            200,
+            &json!({
+                "seasons": [
+                    { "season_number": 0, "poster_path": "/specials.jpg" },
+                    { "season_number": 1, "poster_path": "/s1.jpg" },
+                    { "season_number": 2, "poster_path": null },
+                    { "season_number": 3 },
+                    { "season_number": 4, "poster_path": "/s4.jpg" },
+                ],
+                "images": { "logos": [
+                    { "iso_639_1": "es", "file_path": "/es.png" },
+                    { "iso_639_1": null, "file_path": "/got.png" },
+                ] },
+            }),
+        )
+        .query("append_to_response", "images")
+        .query("include_image_language", "en,null"),
+    ])
+    .await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let (status, v) = get_json(&app, &cookie, "/api/tmdb/art?type=tv&tmdbId=1399").await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        v,
+        json!({
+            "logo": "https://image.tmdb.org/t/p/w500/got.png",
+            "seasons": {
+                "0": "https://image.tmdb.org/t/p/w342/specials.jpg",
+                "1": "https://image.tmdb.org/t/p/w342/s1.jpg",
+                "4": "https://image.tmdb.org/t/p/w342/s4.jpg",
+            },
+        })
+    );
+}
+
+#[tokio::test]
+async fn art_and_reviews_refuse_a_bad_type_or_id_before_any_tmdb_call() {
+    let fake = super::fake::Fake::start(vec![]).await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    for route in ["art", "reviews"] {
+        for (query, error) in [
+            ("type=person&tmdbId=1", "invalid_type"),
+            ("tmdbId=1", "invalid_type"),
+            ("type=movie", "invalid_tmdbId"),
+            ("type=tv&tmdbId=0", "invalid_tmdbId"),
+            ("type=tv&tmdbId=-4", "invalid_tmdbId"),
+            ("type=movie&tmdbId=abc", "invalid_tmdbId"),
+        ] {
+            let path = format!("/api/tmdb/{route}?{query}");
+            let (status, v) = get_json(&app, &cookie, &path).await;
+            assert_eq!((status, v), (400, json!({ "error": error })), "{path}");
+        }
+        let req = Request::get(format!("/api/tmdb/{route}?type=movie&tmdbId=1"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(send(&app, req).await.status, 401, "{route} needs a session");
+    }
+    assert!(fake.take().is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_title_has_empty_art_and_no_reviews_and_both_are_kept() {
+    // The fake answers every unrouted path 404, as TMDB does an unknown id.
+    let fake = super::fake::Fake::start(vec![]).await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    for _ in 0..2 {
+        let (status, v) = get_json(&app, &cookie, "/api/tmdb/art?type=tv&tmdbId=9").await;
+        assert_eq!((status, v), (200, json!({ "logo": null, "seasons": {} })));
+        let (status, v) = get_json(&app, &cookie, "/api/tmdb/reviews?type=tv&tmdbId=9").await;
+        assert_eq!((status, v), (200, json!({ "reviews": [] })));
+    }
+    assert_eq!(fake.count("/tmdb/3/tv/9"), 1);
+    assert_eq!(fake.count("/tmdb/3/tv/9/reviews"), 1);
+}
+
+#[tokio::test]
+async fn a_second_art_call_asks_tmdb_nothing_and_a_failure_is_not_kept() {
+    use super::fake::Route;
+    let fake = super::fake::Fake::start(vec![
+        Route::json(
+            "/tmdb/3/movie/1/images",
+            200,
+            &json!({ "logos": [ { "iso_639_1": "en", "file_path": "/a.png" } ] }),
+        ),
+        Route::json(
+            "/tmdb/3/movie/2/images",
+            500,
+            &json!({ "status_message": "boom" }),
+        ),
+        Route::json("/tmdb/3/movie/2/reviews", 503, &json!({})),
+    ])
+    .await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let first = get_json(&app, &cookie, "/api/tmdb/art?type=movie&tmdbId=1").await;
+    assert_eq!(fake.take().len(), 1);
+    let again = get_json(&app, &cookie, "/api/tmdb/art?type=movie&tmdbId=1").await;
+    assert_eq!(again, first);
+    assert!(fake.take().is_empty(), "a cached title asks TMDB nothing");
+    // The same id as a show is another title.
+    get_json(&app, &cookie, "/api/tmdb/art?type=tv&tmdbId=1").await;
+    assert_eq!(fake.count("/tmdb/3/tv/1"), 1);
+
+    for _ in 0..2 {
+        let (status, v) = get_json(&app, &cookie, "/api/tmdb/art?type=movie&tmdbId=2").await;
+        assert_eq!(
+            (status, v),
+            (502, json!({ "error": "tmdb_art_failed", "status": 500 }))
+        );
+        let (status, v) = get_json(&app, &cookie, "/api/tmdb/reviews?type=movie&tmdbId=2").await;
+        assert_eq!(
+            (status, v),
+            (
+                502,
+                json!({ "error": "tmdb_reviews_failed", "status": 503 })
+            )
+        );
+    }
+    assert_eq!(fake.count("/tmdb/3/movie/2/images"), 2, "retried");
+    assert_eq!(fake.count("/tmdb/3/movie/2/reviews"), 2, "retried");
+}
+
+#[test]
+fn a_review_is_trimmed_and_cut_on_a_char_boundary() {
+    assert_eq!(super::clip_review("  \n Fine. \t"), "Fine.");
+    let exact = "é".repeat(700);
+    assert_eq!(super::clip_review(&exact), exact);
+    let long = format!("  {}ab", "é".repeat(699));
+    let cut = super::clip_review(&long);
+    assert_eq!(cut, format!("{}a…", "é".repeat(699)));
+    assert_eq!(cut.chars().count(), 701);
+}
+
+#[tokio::test]
+async fn reviews_are_the_newest_ten_with_their_avatars_and_ratings() {
+    use super::fake::Route;
+    let review = |n: u32| {
+        json!({
+            "author": format!("user{n}"),
+            "author_details": { "name": "", "rating": n, "avatar_path": null },
+            "content": format!("review {n}"),
+            "created_at": format!("2024-01-{n:02}T00:00:00.000Z"),
+        })
+    };
+    let mut results: Vec<serde_json::Value> = (1..=11).map(review).collect();
+    results.push(json!({
+        "author": "gravatar",
+        "author_details": {
+            "name": "Gravatar Person",
+            "rating": null,
+            "avatar_path": "/https://www.gravatar.com/avatar/abc.jpg",
+        },
+        "content": "  Loved it.\n\n",
+        "created_at": "2024-02-01T00:00:00.000Z",
+    }));
+    results.push(json!({
+        "author": "tmdb",
+        "author_details": { "name": "Tmdb Person", "avatar_path": "/me.jpg" },
+        "content": format!("{}xyz", "a".repeat(700)),
+        "created_at": "2024-03-01T00:00:00.000Z",
+    }));
+    let fake = super::fake::Fake::start(vec![
+        Route::json(
+            "/tmdb/3/movie/550/reviews",
+            200,
+            &json!({ "page": 1, "results": results }),
+        )
+        .query("page", "1"),
+    ])
+    .await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let (status, v) = get_json(&app, &cookie, "/api/tmdb/reviews?type=movie&tmdbId=550").await;
+    assert_eq!(status, 200, "{v}");
+    let reviews = v["reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 10);
+    assert_eq!(
+        reviews[0],
+        json!({
+            "author": "Tmdb Person",
+            "avatar": "https://image.tmdb.org/t/p/w185/me.jpg",
+            "rating": null,
+            "date": "2024-03-01T00:00:00.000Z",
+            "content": format!("{}…", "a".repeat(700)),
+        })
+    );
+    assert_eq!(
+        reviews[1],
+        json!({
+            "author": "Gravatar Person",
+            "avatar": "https://www.gravatar.com/avatar/abc.jpg",
+            "rating": null,
+            "date": "2024-02-01T00:00:00.000Z",
+            "content": "Loved it.",
+        })
+    );
+    assert_eq!(
+        reviews[2],
+        json!({
+            "author": "user11",
+            "avatar": null,
+            "rating": 11,
+            "date": "2024-01-11T00:00:00.000Z",
+            "content": "review 11",
+        }),
+        "an empty name falls back to the author"
+    );
+    let dates: Vec<&str> = reviews
+        .iter()
+        .map(|r| r["date"].as_str().unwrap())
+        .collect();
+    let mut sorted = dates.clone();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    assert_eq!(dates, sorted, "newest first");
+    assert_eq!(reviews[9]["author"], "user4", "the three oldest are cut");
+
+    let again = get_json(&app, &cookie, "/api/tmdb/reviews?type=movie&tmdbId=550").await;
+    assert_eq!(again.1, v);
+    assert_eq!(fake.count("/tmdb/3/movie/550/reviews"), 1, "cached");
+}
