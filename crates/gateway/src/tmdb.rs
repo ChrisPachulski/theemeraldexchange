@@ -1,5 +1,6 @@
 //! /api/tmdb (routes/tmdb.ts): the TMDB proxy that keeps the key server-side
-//! (credits, person and filmography, trending, videos, related), the trailer
+//! (credits, person and filmography, trending, videos, related, title art,
+//! reviews), the trailer
 //! grant and the muxed-trailer stream; and [`crate::ratings`]'s route.
 //!
 //! Every route needs a session except `/trailer/<id>/stream.mp4?t=...`, which
@@ -43,6 +44,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/tmdb/trending/{kind}", get(trending))
         .route("/api/tmdb/videos", get(videos))
         .route("/api/tmdb/related", get(related))
+        .route("/api/tmdb/art", get(art))
+        .route("/api/tmdb/reviews", get(reviews))
         .route("/api/tmdb/trailer", get(trailer))
         .route("/api/tmdb/trailer/{key}/stream.mp4", get(trailer_stream))
         .route("/api/ratings", get(ratings::get))
@@ -417,11 +420,14 @@ impl<V: Clone> TtlMap<V> {
 
 /// /api/tmdb/stills' caches: each answer by "<tvdb id>:<season>", and each
 /// series' TVDB order by TMDB series id (one listing and one group request
-/// per series, whichever season is asked). Failures are never kept.
+/// per series, whichever season is asked); /art's and /reviews' answers by
+/// "<movie|tv>:<tmdb id>". Failures are never kept.
 #[derive(Default)]
 pub struct StillsCache {
     seasons: TtlMap<Value>,
     orders: TtlMap<TvdbOrder>,
+    art: TtlMap<Value>,
+    reviews: TtlMap<Value>,
 }
 
 type TvdbOrder = Option<Arc<Vec<media_core::episode_group::GroupEpisode>>>;
@@ -917,6 +923,195 @@ async fn related(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri)
         })
         .collect();
     Json(json!({ "items": items })).into_response()
+}
+
+// --- title art and reviews -----------------------------------------------------------
+
+/// TMDB's CDN at a title logo's, a season poster's and an avatar's size.
+const LOGO_BASE: &str = "https://image.tmdb.org/t/p/w500";
+const SEASON_POSTER_BASE: &str = "https://image.tmdb.org/t/p/w342";
+const AVATAR_BASE: &str = "https://image.tmdb.org/t/p/w185";
+const REVIEWS_CAP: usize = 10;
+/// A review's text past this many characters is cut, with "…".
+const REVIEW_CHARS: usize = 700;
+
+/// /art's and /reviews' `type` (TMDB's path segment) and `tmdbId`, both
+/// checked before any upstream call; else the 400's error code.
+fn kind_and_id(uri: &Uri) -> Result<(&'static str, u64), &'static str> {
+    let q = query_pairs(uri);
+    let kind = match query_first(&q, "type") {
+        Some("movie") => "movie",
+        Some("tv") => "tv",
+        _ => return Err("invalid_type"),
+    };
+    let id = positive_id(query_first(&q, "tmdbId")).ok_or("invalid_tmdbId")?;
+    Ok((kind, id))
+}
+
+/// A non-empty string field.
+fn text_at<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// The first English logo, else the first with no language (a wordless
+/// mark), as a CDN URL; never another language's.
+fn pick_logo(logos: &[Value]) -> Option<String> {
+    let english = |l: &&Value| l.get("iso_639_1").and_then(Value::as_str) == Some("en");
+    let unmarked = |l: &&Value| matches!(l.get("iso_639_1"), None | Some(Value::Null));
+    fn path(l: &Value) -> Option<&str> {
+        text_at(l, "file_path")
+    }
+    logos
+        .iter()
+        .filter(english)
+        .find_map(path)
+        .or_else(|| logos.iter().filter(unmarked).find_map(path))
+        .map(|p| format!("{LOGO_BASE}{p}"))
+}
+
+/// `{logo, seasons}` from /movie/{id}/images (logos at the top) or /tv/{id}
+/// with images appended (logos under `images`, posters per season).
+fn project_art(kind: &str, body: &Value) -> Value {
+    let at = if kind == "tv" {
+        "/images/logos"
+    } else {
+        "/logos"
+    };
+    let logos = body
+        .pointer(at)
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut seasons = IndexMap::new();
+    if kind == "tv" {
+        let listed = body.get("seasons").and_then(Value::as_array);
+        for s in listed.into_iter().flatten() {
+            let number = s.get("season_number").and_then(Value::as_i64);
+            if let (Some(n), Some(p)) = (number, text_at(s, "poster_path")) {
+                seasons.insert(
+                    n.to_string(),
+                    Value::String(format!("{SEASON_POSTER_BASE}{p}")),
+                );
+            }
+        }
+    }
+    json!({ "logo": pick_logo(logos), "seasons": seasons })
+}
+
+/// GET /api/tmdb/art?type=movie|tv&tmdbId=: `{ logo, seasons: { "<n>": url } }`,
+/// the English (else wordless) title logo and every season's poster. Radarr
+/// has a logo for few movies and Sonarr no season posters, so the apps'
+/// detail pages ask TMDB. An unknown title is empty (and kept).
+async fn art(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) -> Response {
+    if !st.config.tmdb_configured() {
+        return not_configured();
+    }
+    let (kind, id) = match kind_and_id(&uri) {
+        Ok(r) => r,
+        Err(code) => return err(StatusCode::BAD_REQUEST, code),
+    };
+    let key = format!("{kind}:{id}");
+    if let Some(hit) = st.stills_cache.art.get(&key) {
+        return Json(hit).into_response();
+    }
+    let languages = ("include_image_language", "en,null");
+    let reply = if kind == "tv" {
+        let params = [("append_to_response", "images"), languages];
+        tmdb_fetch(&st, &format!("/tv/{id}"), &params).await
+    } else {
+        tmdb_fetch(&st, &format!("/movie/{id}/images"), &[languages]).await
+    };
+    let body = if reply.status == StatusCode::NOT_FOUND {
+        json!({ "logo": null, "seasons": {} })
+    } else if !reply.is_success() {
+        return failed("tmdb_art_failed", &reply);
+    } else {
+        let Some(data) = parse(&reply) else {
+            return internal();
+        };
+        project_art(kind, &data)
+    };
+    st.stills_cache.art.put(&key, body.clone());
+    Json(body).into_response()
+}
+
+/// An avatar path as a URL: TMDB stores a Gravatar as "/https://...".
+fn avatar_url(path: &str) -> String {
+    match path.strip_prefix('/') {
+        Some(url) if url.starts_with("http") => url.to_string(),
+        _ => format!("{AVATAR_BASE}{path}"),
+    }
+}
+
+/// `text` trimmed, and past [`REVIEW_CHARS`] characters cut on a char
+/// boundary with "…".
+fn clip_review(text: &str) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(REVIEW_CHARS) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_string(),
+    }
+}
+
+/// Page 1's reviews, newest first, at most [`REVIEWS_CAP`].
+fn project_reviews(results: &[Value]) -> Vec<Value> {
+    fn created(r: &Value) -> Option<&str> {
+        r.get("created_at").and_then(Value::as_str)
+    }
+    let mut rows: Vec<&Value> = results.iter().collect();
+    rows.sort_by(|a, b| created(b).cmp(&created(a)));
+    rows.into_iter()
+        .take(REVIEWS_CAP)
+        .map(|r| {
+            let details = r.get("author_details").unwrap_or(&Value::Null);
+            let author = text_at(details, "name")
+                .or_else(|| r.get("author").and_then(Value::as_str))
+                .unwrap_or_default();
+            let rating = details
+                .get("rating")
+                .filter(|v| v.is_number())
+                .cloned()
+                .unwrap_or(Value::Null);
+            let content = r.get("content").and_then(Value::as_str).unwrap_or_default();
+            json!({
+                "author": author,
+                "avatar": text_at(details, "avatar_path").map(avatar_url),
+                "rating": rating,
+                "date": created(r),
+                "content": clip_review(content),
+            })
+        })
+        .collect()
+}
+
+/// GET /api/tmdb/reviews?type=movie|tv&tmdbId=: `{ reviews: [{ author,
+/// avatar, rating, date, content }] }`, TMDB's newest reviews with their
+/// text cut for a card. An unknown title has none (and is kept).
+async fn reviews(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) -> Response {
+    if !st.config.tmdb_configured() {
+        return not_configured();
+    }
+    let (kind, id) = match kind_and_id(&uri) {
+        Ok(r) => r,
+        Err(code) => return err(StatusCode::BAD_REQUEST, code),
+    };
+    let key = format!("{kind}:{id}");
+    if let Some(hit) = st.stills_cache.reviews.get(&key) {
+        return Json(hit).into_response();
+    }
+    let reply = tmdb_fetch(&st, &format!("/{kind}/{id}/reviews"), &[("page", "1")]).await;
+    let body = if reply.status == StatusCode::NOT_FOUND {
+        json!({ "reviews": [] })
+    } else if !reply.is_success() {
+        return failed("tmdb_reviews_failed", &reply);
+    } else {
+        let Some(results) = parse(&reply).and_then(|d| list(&d, "results").map(project_reviews))
+        else {
+            return internal();
+        };
+        json!({ "reviews": results })
+    };
+    st.stills_cache.reviews.put(&key, body.clone());
+    Json(body).into_response()
 }
 
 // --- trailers --------------------------------------------------------------------------

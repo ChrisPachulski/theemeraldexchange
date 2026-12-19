@@ -103,13 +103,18 @@ pub fn parse_omdb(body: &Value) -> TitleRatings {
     }
 }
 
-/// Tomatometer and Popcornmeter from an RT title page's embedded JSON.
+/// Tomatometer and Popcornmeter from an RT title page's embedded JSON (the
+/// media-scorecard block). RT writes each meter as `"scorePercent":"91%"`;
+/// older pages wrote `"score":"91"`, which still parses.
 pub fn parse_rt_page(html: &str) -> RtScores {
     static CRITICS: OnceLock<Regex> = OnceLock::new();
     static AUDIENCE: OnceLock<Regex> = OnceLock::new();
     let pick = |cell: &'static OnceLock<Regex>, key: &str| {
         let r = cell.get_or_init(|| {
-            Regex::new(&format!(r#""{key}":\{{[^}}]*?"score":"(\d*)""#)).expect("static regex")
+            Regex::new(&format!(
+                r#""{key}":\{{[^}}]*?"score(?:Percent)?":"(\d*)%?""#
+            ))
+            .expect("static regex")
         });
         r.captures(html).and_then(|c| parse_float(&c[1]))
     };

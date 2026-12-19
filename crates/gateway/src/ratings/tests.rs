@@ -102,6 +102,43 @@ fn parse_rt_page_reads_tomatometer_and_popcornmeter() {
     );
 }
 
+/// Today's markup, trimmed from rottentomatoes.com on 2026-12-19: the meters
+/// are `scorePercent` strings ("91%"), not the older `score` digits.
+#[test]
+fn parse_rt_page_reads_todays_scorecard_for_movies_and_tv() {
+    let cases = [
+        (
+            include_str!("fixtures/rt_movie_star_trek_11.html"),
+            94.0,
+            91.0,
+        ),
+        (
+            include_str!("fixtures/rt_movie_count_of_monte_cristo.html"),
+            74.0,
+            88.0,
+        ),
+        (include_str!("fixtures/rt_tv_futurama.html"), 88.0, 85.0),
+    ];
+    for (html, rt, audience) in cases {
+        assert_eq!(
+            parse_rt_page(html),
+            RtScores {
+                rt: Some(rt),
+                rt_audience: Some(audience)
+            }
+        );
+    }
+    // A meter RT has not scored yet stays empty without borrowing the other's.
+    let unscored = r#"{"audienceScore":{"certified":false,"scorePercent":"","title":"Popcornmeter"},"criticsScore":{"scorePercent":"61%"}}"#;
+    assert_eq!(
+        parse_rt_page(unscored),
+        RtScores {
+            rt: Some(61.0),
+            rt_audience: None
+        }
+    );
+}
+
 #[test]
 fn id_and_slug_shapes() {
     assert!(imdb_id("tt0903747") && imdb_id("tt12345") && imdb_id("tt1234567890"));
