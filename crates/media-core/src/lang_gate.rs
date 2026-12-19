@@ -11,8 +11,11 @@
 //! untagged; and when the title's TMDB original language is English, against
 //! English too, so a dub whose tag tells the truth (heb on an English cartoon)
 //! is caught as well. A mismatch is FLAGGED (a WARN log line, a row in
-//! `media_language_checks`, the admin read endpoint); nothing is moved or
-//! deleted, because the library mount is read-only here and a person decides.
+//! `media_language_checks`, the admin read endpoint); media-core moves
+//! nothing, because the library mount is read-only here. On the NAS,
+//! `scripts/reject-foreign-dubs.sh` acts on the one class of flag that has
+//! proved certain (untagged, three foreign windows, English title, no English
+//! track); a person decides the rest.
 //!
 //! The judgement, measured on 10 Hebrew-dub files tagged eng and 10 English
 //! files with the base model: the label whisper gives a Hebrew window is

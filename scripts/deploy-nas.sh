@@ -517,6 +517,15 @@ ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/sync-plex-themes.sh \
   && printf '41 4 * * * ${APPDATA}/scripts/sync-plex-themes.sh >> /var/log/exchange-plex-themes.log 2>&1\n' > /boot/config/plugins/dynamix/eex-plex-themes.cron \
   && update_cron" || echo '[deploy] WARN: could not install Plex theme sync cron'
 
+# Hourly: a new file whose untagged audio the language gate heard as foreign on
+# an English title is moved to the quarantine, its release blocklisted and
+# searched again (scripts/reject-foreign-dubs.sh says exactly which files).
+echo "→ Installing foreign dub reject (dynamix cron, hourly)"
+scp -q "$STAGE_DIR/scripts/reject-foreign-dubs.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/reject-foreign-dubs.sh"
+ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/reject-foreign-dubs.sh \
+  && printf '23 * * * * ${APPDATA}/scripts/reject-foreign-dubs.sh >> /var/log/exchange-reject-dubs.log 2>&1\n' > /boot/config/plugins/dynamix/eex-reject-dubs.cron \
+  && update_cron" || echo '[deploy] WARN: could not install foreign dub reject cron'
+
 # Post-deploy healthcheck. The 5s log tail this replaces was shorter than the
 # container's 20s health start_period, so a crash-looping or boot-failing
 # backend (bad migration, config-gate crash) shipped with an
