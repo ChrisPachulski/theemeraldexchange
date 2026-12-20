@@ -1,5 +1,5 @@
 // src/components/tabs/LiveTab.tsx
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import EpgGuide, { type GuideChannel } from './EpgGuide'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -17,7 +17,7 @@ import {
 import { useIptvCategories } from '../../lib/hooks/useIptvCategories'
 import { useIptvEpgChannel, useIptvEpgNow } from '../../lib/hooks/useIptvEpg'
 import { useIptvLive } from '../../lib/hooks/useIptvLive'
-import { useIptvFavoriteSet, useToggleIptvFavorite } from '../../lib/hooks/useIptvFavorites'
+import { useIptvFavorites, useToggleIptvFavorite } from '../../lib/hooks/useIptvFavorites'
 import { useReportPosition } from '../../lib/hooks/useIptvHistory'
 import { useDebounced } from '../../lib/hooks/useDebounced'
 import { useModalA11y } from '../../lib/hooks/useModalA11y'
@@ -117,7 +117,7 @@ export default function LiveTab() {
   const cats = useIptvCategories('live')
   const limit = 100
   const list = useIptvLive({ q: debounced, categoryId, limit, offset })
-  const favs = useIptvFavoriteSet()
+  const favorites = useIptvFavorites()
   const toggleFavorite = useToggleIptvFavorite()
   const queryClient = useQueryClient()
   // One grant per tap (Apple's in-flight tune guard): a double click must not
@@ -177,13 +177,11 @@ export default function LiveTab() {
     setGuideNames(stored)
     writeGuideCategoryNames(stored)
   }
-  const favStreamIds = useMemo(
-    () => new Set([...favs].filter((k) => k.startsWith('live:')).map((k) => Number(k.slice('live:'.length)))),
-    [favs],
-  )
-  // A favorite row is just an id and the server has no lookup by id, so names and
-  // logos come from any channel page or guide grid already loaded this session
-  // (Apple's FavoritesList resolves from one channel page), else "Channel N".
+  const favoriteTitles = useMemo(() => new Map((favorites.data ?? [])
+    .filter((f) => f.kind === 'live' && /^\d+$/.test(f.item_id))
+    .map((f) => [Number(f.item_id), f.title])), [favorites.data])
+  const favStreamIds = useMemo(() => new Set(favoriteTitles.keys()), [favoriteTitles])
+  // Keep rich cached channels, then use the server title even off the current page.
   const favoriteChannels = (): ChannelDto[] => {
     const known = new Map<number, ChannelDto>()
     for (const [, page] of queryClient.getQueriesData<PagedDto<ChannelDto>>({ queryKey: ['iptv', 'live'] })) {
@@ -197,7 +195,7 @@ export default function LiveTab() {
         known.get(id) ?? {
           stream_id: id,
           num: 0,
-          name: `Channel ${id}`,
+          name: favoriteTitles.get(id)?.trim() || `Channel ${id}`,
           stream_icon: null,
           epg_channel_id: null,
           category_id: null,
@@ -246,12 +244,16 @@ export default function LiveTab() {
     }
   })
 
-  // A programme hit carries no archive metadata; resolve its real channel so the
-  // guide's catch-up rows are right (Apple SearchScreen.openProgram), then open
-  // the guide scrolled to the hit.
+  // Prefer the exact channel. Only legacy results require a second, fuzzy search.
+  const guideRequest = useRef(0)
   const showHitInGuide = async (hit: EpgSearchHit) => {
-    const page = await iptvApi.listLive({ q: hit.channelName, limit: 100 }).catch(() => null)
-    const c = page?.items.find((ch) => ch.stream_id === hit.streamId)
+    const request = ++guideRequest.current
+    let c = hit.channel
+    if (c?.stream_id !== hit.streamId) {
+      const page = await iptvApi.listLive({ q: hit.channelName, limit: 100 }).catch(() => null)
+      if (request !== guideRequest.current) return
+      c = page?.items.find((ch) => ch.stream_id === hit.streamId)
+    }
     setGuideFor({
       id: hit.streamId,
       name: hit.channelName,
@@ -266,7 +268,7 @@ export default function LiveTab() {
   // rows they rendered (epg/now, channel pages, programme hits) are still cached
   // and carry the channel name, which titles the player as Apple's does. Search's
   // upcoming programme hits arrive as `guide:<streamId>:<startUnixSecs>` and open
-  // in their channel's guide (a hit no longer cached just tunes the channel).
+  // in their channel's guide even after a reload. Opening a guide must never acquire a playback slot.
   useIntent('live', true, (ref) => {
     const [streamId, startMs] = ref.startsWith('guide:')
       ? ref.slice(6).split(':').map((n, i) => Number(n) * (i ? 1000 : 1))
@@ -277,14 +279,30 @@ export default function LiveTab() {
       .filter((h) => h.streamId === streamId)
     const guideHit = searched.find((h) => Date.parse(h.programme.start_utc) === startMs)
     if (guideHit) return void showHitInGuide(guideHit)
-    let name = searched[0]?.channelName ?? 'Live TV'
+    let name = searched[0]?.channelName ?? favoriteTitles.get(streamId) ?? `Channel ${streamId}`
+    let channel: ChannelDto | undefined
     for (const [, page] of queryClient.getQueriesData<PagedDto<ChannelDto>>({ queryKey: ['iptv', 'live'] })) {
-      const hit = page?.items.find((c) => c.stream_id === streamId)?.name
-      if (hit) name = hit
+      channel = page?.items.find((c) => c.stream_id === streamId)
+      if (channel) {
+        name = channel.name
+        break
+      }
     }
     for (const [, rows] of queryClient.getQueriesData<EpgNowRow[]>({ queryKey: ['iptv', 'epg', 'now'] })) {
       const hit = rows?.find((r) => r.channel_stream_id === streamId)?.name
       if (hit) name = hit
+    }
+    if (startMs != null) {
+      if (!Number.isFinite(new Date(startMs).getTime())) return
+      guideRequest.current++
+      setGuideFor({
+        id: streamId, name,
+        archiveDays: channel ? Math.max(0, channel.tv_archive_duration ?? 7) : 0,
+        canCatchup: channel?.tv_archive === 1,
+        selectedStart: new Date(startMs).toISOString(),
+        untilIso: new Date(startMs + 60_000).toISOString(),
+      })
+      return
     }
     void playChannel({ stream_id: streamId, name })
   })
@@ -311,15 +329,14 @@ export default function LiveTab() {
     }
   })
 
-  const handleCardKeyDown = (event: KeyboardEvent, stream: ChannelDto) => {
-    if (event.target !== event.currentTarget) return
-    if (event.key !== 'Enter' && event.key !== ' ') return
-    event.preventDefault()
-    void playChannel(stream)
-  }
-
   return (
     <section className="iptv-tab" aria-busy={tuning || undefined}>
+      {toggleFavorite.isError && (
+        <div role="alert" className="iptv-tab__status iptv-tab__status--error">
+          Couldn’t update favorites. Try again.
+          <button type="button" onClick={() => toggleFavorite.reset()}>Dismiss</button>
+        </div>
+      )}
       {playError && (
         <div className="iptv-tab__status iptv-tab__status--error" role="alert">
           <p>{playError.message}</p>
@@ -362,31 +379,36 @@ export default function LiveTab() {
       ) : (
       <>
       {view === 'cards' && list.isLoading && <p className="iptv-tab__status">Loading…</p>}
-      {view === 'cards' && list.error && <p className="iptv-tab__status iptv-tab__status--error">Failed to load channels.</p>}
-      {view === 'favorites' && visibleChannels.length === 0 && (
+      {view === 'favorites' && favorites.isLoading && <p className="iptv-tab__status" role="status">Loading favorites…</p>}
+      {(view === 'cards' ? list.error : favorites.error) && (
+        <div className="iptv-tab__status iptv-tab__status--error" role="alert">
+          Couldn’t load {view === 'cards' ? 'channels' : 'favorites'}.
+          <button type="button" className="iptv-tab__retry"
+            onClick={() => void (view === 'cards' ? list : favorites).refetch()}>Retry</button>
+        </div>
+      )}
+      {view === 'favorites' && favorites.isSuccess && visibleChannels.length === 0 && (
         <p className="iptv-tab__status">No favorite channels yet. Star a channel in Channels or the Guide.</p>
       )}
 
       <ul className="iptv-channel-grid">
         {visibleChannels.map((c) => {
           const itemId = c.stream_id.toString()
-          const favKey = `live:${itemId}`
-          const isFav = favs.has(favKey)
+          const isFav = favStreamIds.has(c.stream_id)
           const epg = epgIndex.get(c.stream_id)
 
           return (
             <li
               key={c.stream_id}
               className="iptv-channel-card"
-              role="button"
-              tabIndex={0}
-              onClick={() => void playChannel(c)}
-              onKeyDown={(event) => handleCardKeyDown(event, c)}
             >
+              <button type="button" className="iptv-channel-card__play" aria-label={`Watch ${c.name} live`}
+                aria-describedby={`channel-epg-${itemId}`} onClick={() => void playChannel(c)} />
               <button
                 className={`iptv-fav-toggle ${isFav ? 'iptv-fav-toggle--on' : ''}`}
                 type="button"
-                aria-label={isFav ? 'Unfavorite' : 'Favorite'}
+                aria-label={`${isFav ? 'Unfavorite' : 'Favorite'} ${c.name}`}
+                aria-pressed={isFav}
                 onClick={(event) => {
                   event.stopPropagation()
                   toggleFavorite.mutate({ kind: 'live', itemId, currentlyFav: isFav })
@@ -402,7 +424,7 @@ export default function LiveTab() {
                   <span className="iptv-channel-card__num">{c.num || ''}</span>
                   <span className="iptv-channel-card__name">{c.name}</span>
                 </div>
-                <div className="iptv-channel-card__epg">
+                <div className="iptv-channel-card__epg" id={`channel-epg-${itemId}`}>
                   <span><strong>Now:</strong> {epg?.current ?? '—'}</span>
                   <span><strong>Next:</strong> {epg?.next ?? '—'}</span>
                 </div>
@@ -414,6 +436,7 @@ export default function LiveTab() {
                 aria-label={`Open guide for ${c.name}`}
                 onClick={(event) => {
                   event.stopPropagation()
+                  guideRequest.current++
                   setGuideFor({
                     id: c.stream_id,
                     name: c.name,

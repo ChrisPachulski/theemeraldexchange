@@ -133,7 +133,7 @@ test('genre filter narrows the grid, and a detail genre pill opens the filtered 
 
   // A genre no visible title carries names itself in the empty state.
   await page.getByRole('combobox', { name: 'Filter by status' }).selectOption('announced')
-  await expect(page.getByText('No Adventure movies in your library.')).toBeVisible()
+  await expect(page.getByText('No Adventure movies match these filters.')).toBeVisible()
 })
 
 test('library posters show watch state and Missing, and a resumable movie reads Resume', async ({ page }) => {
@@ -182,7 +182,7 @@ test('a show detail resumes in one tap and plays from its season browser', async
 
   await page.getByRole('button', { name: 'Test Show' }).click()
   await detail.getByText('Season 2', { exact: true }).click()
-  await expect(detail.getByText('1 of 2 downloaded · 2 unwatched')).toBeVisible()
+  await expect(detail.getByText('1 of 2 downloaded · 1 unwatched')).toBeVisible()
   // Not downloaded locally: an info row, not a play button.
   await expect(detail.getByText('Later', { exact: true })).toBeVisible()
   await expect(detail.getByRole('button', { name: /Later/ })).toHaveCount(0)
@@ -283,3 +283,251 @@ for (const { kind, tab, search, lookup, title } of [
     await expect(notice).toHaveCount(0)
   })
 }
+
+test('sparse seasons keep Specials last and opening a bonus episode sends its own ID', async ({ page }) => {
+  const grants = await setup(page)
+  const season = (seasonNumber: number) => ({
+    seasonNumber, monitored: false, statistics: { episodeCount: 1, totalEpisodeCount: 1, episodeFileCount: 1 },
+  })
+  const show = { ...SHOW, seasons: [season(0), season(3), season(1)] }
+  const rows = [[0, 'Behind the harbor'], [1, 'The first winter'], [3, 'The third winter']] as const
+  await page.route('**/api/sonarr/api/v3/series', r => r.fulfill(json([show])))
+  await page.route(/\/api\/sonarr\/api\/v3\/episode\?/, r => r.fulfill(json(rows.map(([n, title]) =>
+    ({ ...SONARR_EPISODES[0], id: 20 + n, seasonNumber: n, episodeNumber: 1, title })))))
+  await page.route('**/api/media/shows/5/episodes**', r => r.fulfill(json({ items: rows.map(([n, title]) =>
+    ({ ...MEDIA_EPISODES[0], id: 901 + n, season: n, episode: 1, title })) })))
+  await openLibrary(page, 'tv')
+  await page.getByRole('button', { name: 'Test Show' }).click()
+  const detail = page.getByRole('dialog', { name: 'Test Show' })
+  await expect(detail.getByRole('button', { name: 'Play S1E1' })).toBeVisible()
+  const tabs = detail.getByRole('tablist', { name: 'Seasons' })
+  await expect(tabs.getByRole('tab')).toHaveCount(3)
+  await expect(tabs.locator('.detail__season-num')).toHaveText(['Season 1', 'Season 3', 'Specials'])
+  await tabs.getByRole('tab', { name: /Season 1/ }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(detail.getByRole('tabpanel', { name: 'Season 3' })).toContainText('The third winter')
+  await page.keyboard.press('End')
+  await expect(tabs.getByRole('tab', { name: /Specials/ })).toBeFocused()
+  const special = detail.getByRole('tabpanel', { name: 'Specials' })
+  await expect(special).toContainText('Behind the harbor')
+  expect(grants).toEqual([])
+  await special.getByRole('button', { name: /Behind the harbor/ }).click()
+  await expect.poll(() => grants[0]?.id).toBe(901)
+})
+
+test('a narrow screen keeps an unbroken translated movie title inside the detail', async ({ page }) => {
+  const title = 'NördlicheInselnUndDieGeschichteDerLetztenLeuchtturmwärterin'
+  await page.setViewportSize({ width: 375, height: 812 })
+  await setup(page, { movies: [{ ...DUNE, title }] })
+  await openLibrary(page, 'movies')
+  await page.getByRole('button', { name: title }).click()
+  const detail = page.getByRole('dialog', { name: title })
+  const heading = detail.locator('.detail__title')
+  await expect(heading).toBeVisible()
+  expect(await heading.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth)).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(detail).toBeHidden()
+})
+
+test('episode detail shows the actual file and never grants playback while browsing missing media', async ({ page }, testInfo) => {
+  const grants = await setup(page, { watch: [watchRow('episode', 101, 1400, 1400, true), watchRow('episode', 102, 300, 1500)] })
+  await page.route('**/api/media/shows/5/episodes**', r => r.fulfill(json({ items: MEDIA_EPISODES.map(ep => ({
+    ...ep, file_info: ep.id === 102 ? {
+      duration_secs: 2491, video_height: 1080, video_codec: 'h264', hdr_format: null,
+      audio: [{ language: 'spa', codec: 'ac3', channels: 6 }, { language: 'eng', codec: 'aac', channels: 2 }],
+      subtitles: [{ language: 'spa', codec: 'srt', forced: true }],
+    } : undefined,
+  })) })))
+  await openLibrary(page, 'tv')
+  await page.getByRole('button', { name: 'Test Show' }).click()
+  const detail = page.getByRole('dialog', { name: 'Test Show' })
+  const episode = detail.getByRole('button', { name: /Second/ })
+  await episode.scrollIntoViewIfNeeded()
+  await detail.getByRole('button', { name: /Pilot/ }).focus()
+  await page.keyboard.press('Tab')
+  await expect(episode).toBeFocused()
+  await expect(episode).toHaveCSS('outline-style', 'solid')
+  await page.screenshot({ path: testInfo.outputPath('episode.png') })
+  await expect(episode).toContainText('Jan 2, 2020')
+  await expect(episode).toContainText('42 min')
+  await expect(episode).toContainText('1080p')
+  await expect(episode).toContainText('English (AAC Stereo)')
+  await expect(episode).toContainText('Spanish')
+  await expect(episode).toContainText('37 min left')
+  await expect(episode.locator('.detail__episode-progress > span')).toHaveAttribute('style', /width: 12%/)
+  await expect(detail.getByRole('button', { name: /Pilot/ })).toContainText('23 min')
+  await expect(detail.getByRole('button', { name: /Pilot/ })).not.toContainText('1080p')
+  await detail.getByText('Season 2', { exact: true }).click()
+  const unavailable = detail.getByRole('listitem').filter({ hasText: 'Later' })
+  await expect(unavailable).toContainText('Not downloaded')
+  await expect(unavailable.getByRole('button', { name: /Play/ })).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('unavailable.png') })
+  expect(grants).toHaveLength(0)
+  await page.setViewportSize({ width: 375, height: 812 })
+  await detail.getByRole('tab', { name: /Season 1/ }).click()
+  await episode.scrollIntoViewIfNeeded()
+  await expect(episode).toBeVisible()
+  expect(await episode.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('episode-narrow.png') })
+  await episode.click()
+  await expect.poll(() => grants[0]?.id).toBe(102)
+})
+
+test('one completed pilot goes to episode two on the series play action', async ({ page }) => {
+  const grants = await setup(page, { watch: [watchRow('episode', 101, 1400, 1400, true)] })
+  await openLibrary(page, 'tv')
+  await page.getByRole('button', { name: 'Test Show' }).click()
+  await page.getByRole('button', { name: 'Play S1E2', exact: true }).click({ timeout: 5500 })
+  await expect.poll(() => grants[0]?.id).toBe(102)
+})
+
+test('a broken poster keeps the card and detail identifiable and playable', async ({ page }, testInfo) => {
+  const movie = { ...DUNE, images: [{ coverType: 'poster', remoteUrl: 'https://image.tmdb.org/t/p/original/absent.jpg' }] }
+  await setup(page, { movies: [movie] })
+  await page.route('**/api/media/images/**', r => r.fulfill({ status: 404, body: '' }))
+  await openLibrary(page, 'movies')
+  const card = page.getByRole('button', { name: /Dune/ }).first()
+  await expect(card).toBeVisible()
+  await expect(card.locator('.media-card__poster-fallback')).toHaveText('Dune')
+  await card.click()
+  const detail = page.getByRole('dialog', { name: 'Dune' })
+  await expect(detail.locator('.detail__poster--fallback')).toHaveText('Dune')
+  await expect(detail.getByRole('button', { name: /Play direct|Play here|Play locally|^Play$/i }).first()).toBeEnabled()
+  await page.screenshot({ path: testInfo.outputPath('missing-poster.png') })
+})
+
+test('undecodable episode art keeps the number and progress until keyboard Play', async ({ page }, testInfo) => {
+  const grants = await setup(page, { watch: [watchRow('episode', 102, 300, 1500)] })
+  const rows = SONARR_EPISODES.map(ep => ep.id === 51
+    ? { ...ep, images: [{ coverType: 'screenshot', remoteUrl: 'https://image.tmdb.org/t/p/original/corrupt.jpg' }] }
+    : ep)
+  await page.route(/\/api\/sonarr\/api\/v3\/episode\?/, r => r.fulfill(json(rows)))
+  let requested = false
+  await page.route('**/api/media/images/**', r => {
+    requested = true
+    return r.fulfill({ status: 200, contentType: 'image/jpeg', body: 'invalid fixture' })
+  })
+  await openLibrary(page, 'tv')
+  await page.getByRole('button', { name: 'Test Show' }).click()
+  const episode = page.getByRole('dialog').getByRole('button', { name: /Second/ })
+  await episode.scrollIntoViewIfNeeded()
+  await expect.poll(() => requested).toBeTruthy()
+  await expect(episode.locator('.detail__episode-thumb-num')).toHaveText('2', { timeout: 3000 })
+  await expect(episode.locator('.detail__episode-progress > span')).toHaveAttribute('style', /width: 20%/)
+  expect(grants).toHaveLength(0)
+  await page.mouse.move(1, 1)
+  await expect(episode.locator('.detail__episode-thumb-num')).toHaveCSS('opacity', '1')
+  await page.screenshot({ path: testInfo.outputPath('corrupt-episode.png') })
+  await episode.press('Enter')
+  await expect.poll(() => grants[0]?.id).toBe(102)
+})
+
+for (const tab of ['movies', 'tv'] as const) {
+  test(`${tab} narrows genre choices with search and recovers from a zero-result combination`, async ({ page }, testInfo) => {
+    await setup(page)
+    await openLibrary(page, tab)
+    const search = page.getByLabel(tab === 'movies' ? 'Search movies' : 'Search TV shows', { exact: true })
+    const genre = page.getByRole('combobox', { name: 'Filter by genre' })
+    const selected = tab === 'movies' ? 'Horror' : 'Mystery'
+    await genre.selectOption(selected)
+    await search.fill(tab === 'movies' ? 'Dune' : 'Other')
+    await expect.poll(() => cardTitles(page)).toEqual([])
+    await expect(page.getByText(`No ${selected} ${tab === 'movies' ? 'movies' : 'shows'} match your search.`)).toBeVisible()
+    await expect(genre).toHaveValue(selected)
+    const reset = page.getByRole('button', { name: 'Clear library filters' })
+    await expect(reset).toBeVisible({ timeout: 3000 })
+    await page.setViewportSize({ width: 375, height: 724 })
+    await expect(reset).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: testInfo.outputPath(tab + '-empty.png'), animations: 'disabled' })
+    await reset.press('Enter')
+    await expect(page.getByRole('combobox', { name: 'Filter by status' })).toBeFocused()
+    await expect.poll(() => cardTitles(page)).toEqual(tab === 'movies' ? ['Dune'] : ['Other Show'])
+    await expect(genre.locator('option')).toHaveText(tab === 'movies'
+      ? ['All genres', 'Adventure', 'Science Fiction'] : ['All genres', 'Comedy'])
+    await page.screenshot({ path: testInfo.outputPath(tab + '-recovered.png'), animations: 'disabled' })
+    await search.clear()
+    await expect.poll(async () => (await cardTitles(page)).length).toBe(tab === 'movies' ? 3 : 2)
+  })
+}
+
+test('vertical library alphabet follows keyboard focus, skips gaps and wraps', async ({ page }, testInfo) => {
+  await setup(page)
+  await openLibrary(page, 'movies')
+  const rail = page.getByRole('tablist', { name: 'Filter by letter' })
+  const choice = (name: string) => rail.getByRole('tab', { name, exact: true })
+  const all = choice('All')
+  await all.focus()
+  for (const [key, label, titles] of [
+    ['ArrowDown', 'A', ['Alien']],
+    ['ArrowDown', 'D', ['Dune']],
+    ['End', 'W', ['Wanted']],
+    ['ArrowDown', 'All', ['Alien', 'Dune', 'Wanted']],
+    ['ArrowUp', 'W', ['Wanted']],
+    ['Home', 'All', ['Alien', 'Dune', 'Wanted']],
+  ] as const) {
+    await page.keyboard.press(key)
+    await expect(choice(label)).toBeFocused({ timeout: 2500 })
+    await expect(choice(label)).toHaveAttribute('aria-selected', 'true')
+    await expect(choice(label)).toBeInViewport()
+    await expect.poll(() => cardTitles(page)).toEqual(titles)
+    if (key === 'End') await page.screenshot({ path: testInfo.outputPath('letter-w.png'), animations: 'disabled' })
+  }
+  await expect(rail.locator('[tabindex="0"]')).toHaveCount(1)
+})
+
+test('a selected alphabet filter is still removable after narrowing the window', async ({ page }) => {
+  await setup(page)
+  await openLibrary(page, 'movies')
+  const rail = page.getByRole('tablist', { name: 'Filter by letter' })
+  await rail.getByRole('tab', { name: 'A', exact: true }).click()
+  await expect.poll(() => cardTitles(page)).toEqual(['Alien'])
+  await page.setViewportSize({ width: 375, height: 724 })
+  await expect(rail).toBeHidden()
+  const reset = page.getByRole('button', { name: 'Clear library filters' })
+  await expect(reset).toBeVisible({ timeout: 2500 })
+  await reset.click()
+  await expect.poll(() => cardTitles(page)).toEqual(['Alien', 'Dune', 'Wanted'])
+})
+
+test('library rating normalizes a percent fallback and keeps critics separate', async ({ page }, testInfo) => {
+  await setup(page, { movies: [
+    { ...DUNE, ratings: { imdb: { value: 8.4 }, rottenTomatoes: { value: 66 } } },
+    { ...ALIEN, ratings: { rottenTomatoes: { value: 75 } } },
+    { ...WANTED, ratings: { tmdb: { value: 7.8 } } },
+  ] })
+  await openLibrary(page, 'movies')
+  const sort = page.getByRole('combobox', { name: 'Sort library' })
+  await sort.selectOption('Rating')
+  await expect.poll(() => cardTitles(page), { timeout: 3000 }).toEqual(['Dune', 'Wanted', 'Alien'])
+  await sort.selectOption('Critic Rating')
+  await expect.poll(() => cardTitles(page)).toEqual(['Alien', 'Dune', 'Wanted'])
+  await page.screenshot({ path: testInfo.outputPath('critics.png'), animations: 'disabled' })
+})
+
+test('TV browse joins a remake by ID and never guesses a legacy ambiguous show', async ({ page }) => {
+  await setup(page, { watch: [
+    { ...watchRow('episode', 102, 300, 1500), show_tmdb_id: 900, show_id: 5 },
+    { ...watchRow('episode', 903, 100, 1500), show_title: 'Twins', season: 1, episode: 3 },
+  ] })
+  await page.route('**/api/sonarr/api/v3/series', r => r.fulfill(json([
+    SHOW, { ...SHOW, id: 22, tmdbId: 950, tvdbId: 555, year: 1982 },
+    { ...SHOW, title: 'Twins', id: 23, tmdbId: 951 }, { ...SHOW, title: 'Twins', id: 24, tmdbId: 952 },
+  ])))
+  await page.goto('/#/tv')
+  await page.getByRole('tab', { name: 'Browse' }).click()
+  const region = page.getByRole('region', { name: 'Continue watching' })
+  await expect(region.locator('.trending__title')).toHaveText(['Test Show'], { timeout: 3500 })
+  await region.getByText('Test Show', { exact: true }).last().click()
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Resume S1E2' })).toBeVisible()
+})
+
+test('TVDB fallback resolves a local show without linking contradictory TMDB IDs', async ({ page }) => {
+  const grants = await setup(page)
+  await page.route('**/api/media/shows?*', r => r.fulfill(json({ items: [
+    { id: 5, tmdb_id: null, tvdb_id: 500, title: 'Test Show', added_at: '2020-01-01' },
+  ] })))
+  await openLibrary(page, 'tv')
+  await page.getByRole('button', { name: 'Test Show' }).click()
+  await page.getByRole('button', { name: 'Play S1E1', exact: true }).click({ timeout: 5000 })
+  await expect.poll(() => grants[0]?.id).toBe(101)
+})

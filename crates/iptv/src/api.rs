@@ -542,6 +542,8 @@ struct Favorite {
     kind: String,
     item_id: String,
     added_ts: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -563,7 +565,11 @@ fn body_json(body: &Bytes) -> Value {
 async fn favorites(State(s): State<AppState>, claims: Claims) -> ApiResult {
     let sub = sub_of(&claims)?;
     let rows: Vec<Favorite> = sqlx::query_as(
-        "SELECT sub, kind, item_id, added_ts FROM iptv_favorites WHERE sub = ? ORDER BY added_ts DESC",
+        "SELECT f.sub, f.kind, f.item_id, f.added_ts, c.name AS title
+         FROM iptv_favorites f
+         LEFT JOIN channels c ON f.kind = 'live' AND c.stream_id = CAST(f.item_id AS INTEGER)
+             AND CAST(c.stream_id AS TEXT) = f.item_id
+         WHERE f.sub = ? ORDER BY f.added_ts DESC",
     )
     .bind(sub)
     .fetch_all(&s.pool)

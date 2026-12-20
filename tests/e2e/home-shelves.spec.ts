@@ -29,9 +29,13 @@ test('Continue watching lists in-progress titles and resumes one in place', asyn
       return route.fulfill(json({
         items: [
           {
-            media_kind: 'episode', media_id: 9, position_secs: 300, duration_secs: 1500,
+            media_kind: 'episode', media_id: 9, show_id: 77, position_secs: 300, duration_secs: 1500,
             watched_at: '2026-10-09T20:00:00Z', completed: 0,
             title: 'Good News About Hell', show_title: 'Severance', poster_path: null, season: 1, episode: 2,
+          },
+          {
+            media_kind: 'episode', media_id: 10, show_id: 77, position_secs: 350, duration_secs: 1500,
+            watched_at: '2026-10-07T20:00:00Z', completed: 0, show_title: 'Severance', season: 1, episode: 3,
           },
           {
             media_kind: 'movie', media_id: 3, position_secs: 7000, duration_secs: 7100,
@@ -49,7 +53,8 @@ test('Continue watching lists in-progress titles and resumes one in place', asyn
   await page.goto('/#/home')
   const shelf = page.getByRole('region', { name: 'Continue watching' })
   const card = shelf.getByRole('button', { name: /Severance/ })
-  await expect(card).toContainText('S1 · E2')
+  await expect(card).toHaveCount(1)
+  await expect(card).toContainText('S1 · E2 · 20 min left')
   await expect(shelf.getByText('Finished Film')).toHaveCount(0)
 
   const grant = page.waitForRequest((r) => r.url().includes('/api/media/playback/episode/9'))
@@ -57,6 +62,20 @@ test('Continue watching lists in-progress titles and resumes one in place', asyn
   // One tap resumes at the saved offset: no resume-or-start-over prompt.
   expect((await grant).postDataJSON().start_secs).toBe(300)
   await expect(page.getByRole('group', { name: 'Resume playback' })).toHaveCount(0)
+})
+
+test('a failed watch request can be retried without claiming an empty history', async ({ page }) => {
+  await setup(page, { mediaEnabled: true })
+  let offline = true
+  await page.route('**/api/media/watch', (route) => route.fulfill(offline
+    ? { status: 500, body: '{}' } : json({ items: [] })))
+  await page.goto('/#/home')
+  const error = page.getByRole('alert').filter({ hasText: 'Couldn’t refresh Continue watching' })
+  await expect(error).toBeVisible({ timeout: 20000 })
+  await expect(page.getByText('Nothing to jump back into yet')).toHaveCount(0)
+  offline = false
+  await error.getByRole('button', { name: 'Retry' }).click()
+  await expect(page.getByText('Nothing to jump back into yet')).toBeVisible()
 })
 
 test('Continue watching shows the empty state when nothing is in progress', async ({ page }) => {
@@ -224,4 +243,27 @@ test('posters load from the server image route, never from TMDB', async ({ page 
   await page.getByRole('region', { name: 'Recently added movies' }).getByRole('button', { name: /Dune/ }).click()
   await expect(page.getByRole('dialog', { name: 'Dune' }).locator('img.detail__poster')).toHaveAttribute('src', /\/api\/media\/images\/tmdb\/dune\.jpg\?w=342$/)
   expect(tmdbHits).toEqual([])
+})
+
+test('same-title remakes use their own posters, including a legacy row with no external ID', async ({ page }) => {
+  await setup(page, { mediaEnabled: true })
+  const edition = (id: number, year: number) => ({
+    ...DUNE, id, tmdbId: id, year,
+    images: [{ coverType: 'poster', remoteUrl: `https://image.tmdb.org/t/p/original/poster${year}.jpg` }],
+  })
+  await page.route('**/api/radarr/api/v3/movie', r => r.fulfill(json([edition(77, 2021), edition(88, 1984)])))
+  await page.route('**/api/media/images/**', r => r.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="342" height="513"/>',
+  }))
+  const items = [77, 88, undefined].map((movie_tmdb_id, i) => ({
+    media_kind: 'movie', media_id: 70 + i, title: 'Dune', movie_tmdb_id, poster_path: '/original.jpg',
+    duration_secs: 7200, position_secs: 600 + 60 * i, watched_at: `2026-10-0${7 - i}T12:30:00Z`, completed: 0,
+  }))
+  await page.route('**/api/media/watch', r => r.fulfill(json({ items })))
+  await page.goto('/#/home')
+  const cards = page.getByRole('region', { name: 'Continue watching' }).getByRole('button', { name: /Dune/ })
+  await expect(cards).toHaveCount(3)
+  for (const [i, poster] of ['poster2021', 'poster1984', 'original'].entries()) {
+    await expect(cards.nth(i).locator('img')).toHaveAttribute('src', new RegExp(`/api/media/images/.*/${poster}\\.jpg`))
+  }
 })

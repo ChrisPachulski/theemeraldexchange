@@ -37,7 +37,7 @@ import type { WatchEntry } from '../../lib/api/media'
 import { resumeLabel, watchBadge, watchFraction } from '../../lib/watchState'
 import type { RelatedItem } from '../../lib/api/tmdb'
 import {
-  filterAndSortLibrary,
+  libraryGrid,
   byTitleAsc,
   byTitleDesc,
   byYearAsc,
@@ -47,6 +47,7 @@ import {
   browseShelves,
   distinctGenres,
   movieRating,
+  criticRating,
   releaseDay,
 } from '../../lib/librarySort'
 import { withViewTransition } from '../../lib/viewTransition'
@@ -105,7 +106,8 @@ function movieRatingPieces(item: MovieSearchResult, ratings: RatingsMap): Rating
   const out: RatingPiece[] = []
   if (r?.imdb?.value) out.push({ kind: 'imdb', value: r.imdb.value.toFixed(1), score: r.imdb.value, label: `IMDb ${r.imdb.value.toFixed(1)}` })
   if (r?.tmdb?.value) out.push({ kind: 'tmdb', value: r.tmdb.value.toFixed(1), score: r.tmdb.value, label: `TMDB ${r.tmdb.value.toFixed(1)}` })
-  if (r?.rottenTomatoes?.value) out.push({ kind: 'rt', value: `${r.rottenTomatoes.value}%`, score: r.rottenTomatoes.value, label: `Rotten Tomatoes Tomatometer ${r.rottenTomatoes.value}%` })
+  const critic = criticRating(item)
+  if (critic != null) out.push({ kind: 'rt', value: `${critic}%`, score: critic, label: `Rotten Tomatoes Tomatometer ${critic}%` })
   return out
 }
 
@@ -114,6 +116,7 @@ type MovieSort =
   | 'title-desc'
   | 'added-desc'
   | 'rating-desc'
+  | 'critic-desc'
   | 'year-desc'
   | 'year-asc'
   | 'runtime-desc'
@@ -126,6 +129,7 @@ const MOVIE_COMPARATORS: Record<MovieSort, (a: Movie, b: Movie) => number> = {
   'title-desc': byTitleDesc,
   'added-desc': byAddedDesc,
   'rating-desc': byRatingDesc<Movie>(movieRating),
+  'critic-desc': byRatingDesc<Movie>(m => criticRating(m) ?? -1),
   'year-desc': byYearDesc,
   'year-asc': byYearAsc,
   'runtime-desc': (a, b) => (b.runtime ?? 0) - (a.runtime ?? 0) || byTitleAsc(a, b),
@@ -139,6 +143,7 @@ const MOVIE_SORT_OPTIONS: ReadonlyArray<FilterOption<MovieSort>> = [
   { value: 'title-desc',   label: 'Title (Z–A)' },
   { value: 'added-desc',   label: 'Recently added' },
   { value: 'rating-desc',  label: 'Rating' },
+  { value: 'critic-desc', label: 'Critic Rating' },
   { value: 'year-desc',    label: 'Year (newest)' },
   { value: 'year-asc',     label: 'Year (oldest)' },
   { value: 'runtime-desc', label: 'Runtime (longest)' },
@@ -352,8 +357,8 @@ export function MoviesTab() {
     ]
   }, [mode, visibleLibrary, localMovieIdx.data, mediaWatch.data])
 
-  const textFilteredLibrary = useMemo(
-    () => filterAndSortLibrary(visibleLibrary, { query, status, genre, comparator: MOVIE_COMPARATORS[sort] }),
+  const { items: textFilteredLibrary, genres: filterGenres } = useMemo(
+    () => libraryGrid(visibleLibrary, { query, status, genre, comparator: MOVIE_COMPARATORS[sort] }),
     [visibleLibrary, query, status, genre, sort],
   )
 
@@ -508,7 +513,8 @@ export function MoviesTab() {
           {!library.isPending && !library.error && (visibleLibrary?.length ?? 0) > 0 && (
             <>
               <LibraryFilters
-                sortOptions={MOVIE_SORT_OPTIONS}
+                sortOptions={MOVIE_SORT_OPTIONS.filter(o => o.value !== 'critic-desc' || sort === o.value ||
+                  visibleLibrary?.some(m => criticRating(m) != null))}
                 sortValue={sort}
                 onSortChange={setSort}
                 statusLabel="Status"
@@ -518,7 +524,13 @@ export function MoviesTab() {
                   setStatus(next)
                   setLetter('all')
                 }}
-                genreOptions={libraryGenres}
+                genreOptions={filterGenres}
+                letterActive={letter !== 'all'}
+                onClear={() => {
+                  setGenre('all')
+                  setStatus('all')
+                  setLetter('all')
+                }}
                 genreValue={genre}
                 onGenreChange={(next) => {
                   setGenre(next)
@@ -539,6 +551,7 @@ export function MoviesTab() {
             query={query}
             letter={letter}
             genre={genre}
+            status={status}
             loading={library.isPending}
             error={library.error}
             items={filteredLibrary}
@@ -757,6 +770,7 @@ type LibraryProps = {
   query: string
   letter: LibraryLetter
   genre: string
+  status: string
   loading: boolean
   error: unknown
   items: Movie[]
@@ -764,7 +778,7 @@ type LibraryProps = {
   onCardClick: (m: Movie) => void
 }
 
-function LibraryResults({ query, letter, genre, loading, error, items, watchOf, onCardClick }: LibraryProps) {
+function LibraryResults({ query, letter, genre, status, loading, error, items, watchOf, onCardClick }: LibraryProps) {
   const ratings = useRatings(items.map((i) => i.imdbId))
   if (loading) return <LoadingPulse>Loading library</LoadingPulse>
   if (error) {
@@ -776,13 +790,15 @@ function LibraryResults({ query, letter, genre, loading, error, items, watchOf, 
     )
   }
   if (items.length === 0) {
-    const emptyMsg = genre !== 'all'
-      ? `No ${genre} movies ${query.trim() ? 'match your search' : 'in your library'}.`
-      : query.trim()
-        ? 'Nothing in your library matches.'
-        : letter !== 'all'
-          ? `Nothing under ${letter}.`
-          : 'Your library is empty. Add something from Discover.'
+    const emptyMsg = status !== 'all'
+      ? (genre !== 'all' ? `No ${genre} movies match these filters.` : 'No movies match these filters.')
+      : genre !== 'all'
+        ? `No ${genre} movies ${query.trim() ? 'match your search' : 'in your library'}.`
+        : query.trim()
+          ? 'Nothing in your library matches.'
+          : letter !== 'all'
+            ? `Nothing under ${letter}.`
+            : 'Your library is empty. Add something from Discover.'
     return (
       <div className="tv-tab__empty">
         <EmeraldMark width={56} variant="single" />

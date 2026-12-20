@@ -7,10 +7,22 @@ import type { IntentRoute } from '../../lib/router'
 
 /** In-progress titles, newest first, capped (Apple's resume shelf). */
 export function continueWatching(rows: Iterable<WatchEntry>, cap = 20): WatchEntry[] {
+  // One slot per identified show. Never merge unidentifiable legacy rows
+  // on a shared title (remakes and spin-offs can have identical names).
+  const seen = new Set<number>()
   return [...rows]
     // Movies and episodes only (Apple's shelf): YouTube and music rows share the watch map.
     .filter((r) => (r.mediaKind === 'movie' || r.mediaKind === 'episode') && !r.completed && r.positionSecs > 0)
-    .sort((a, b) => b.watchedAt.localeCompare(a.watchedAt))
+    .sort((a, b) => b.watchedAt.localeCompare(a.watchedAt)
+      || (b.season ?? 0) - (a.season ?? 0)
+      || (b.episode ?? 0) - (a.episode ?? 0)
+      || b.mediaId - a.mediaId)
+    .filter((r) => {
+      if (r.mediaKind !== 'episode' || !r.showId) return true
+      if (seen.has(r.showId)) return false
+      seen.add(r.showId)
+      return true
+    })
     .slice(0, cap)
 }
 

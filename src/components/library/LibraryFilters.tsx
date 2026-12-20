@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { withViewTransition } from '../../lib/viewTransition'
 import './LibraryFilters.css'
 
@@ -20,6 +21,8 @@ type Props<S extends string, T extends string> = {
   statusOptions: ReadonlyArray<FilterOption<T>>
   statusValue: T
   onStatusChange: (next: T) => void
+  letterActive: boolean
+  onClear: () => void
 
   /** Distinct genres in the visible library; 'all' clears the filter. */
   genreOptions?: ReadonlyArray<string>
@@ -35,10 +38,13 @@ export function LibraryFilters<S extends string, T extends string>({
   statusOptions,
   statusValue,
   onStatusChange,
+  letterActive,
+  onClear,
   genreOptions,
   genreValue,
   onGenreChange,
 }: Props<S, T>) {
+  const statusRef = useRef<HTMLSelectElement>(null)
   return (
     <div className="lib-filters">
       <label className="lib-filters__chip">
@@ -63,6 +69,7 @@ export function LibraryFilters<S extends string, T extends string>({
         <span className="lib-filters__label">{statusLabel}</span>
         <select
           className="lib-filters__select"
+          ref={statusRef}
           value={statusValue}
           onChange={(e) => {
             const next = e.target.value as T
@@ -96,6 +103,15 @@ export function LibraryFilters<S extends string, T extends string>({
           </select>
           <span className="lib-filters__chevron" aria-hidden="true">{'▾'}</span>
         </label>
+      )}
+      {(letterActive || statusValue !== 'all' || (genreValue && genreValue !== 'all')) && (
+        <button type="button" className="lib-filters__chip lib-filters__clear" aria-label="Clear library filters"
+          onClick={() => {
+            statusRef.current?.focus()
+            onClear()
+          }}>
+          <span aria-hidden="true">×</span> Clear filters
+        </button>
       )}
     </div>
   )

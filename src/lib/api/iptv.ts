@@ -209,6 +209,7 @@ export type EpgGridDto = {
 // One `GET /epg/search` hit: a programme whose title or description matched,
 // plus the channel it airs on (crates/iptv/src/catalog.rs, the search route).
 export type EpgSearchHit = {
+  channel?: ChannelDto
   streamId: number
   channelName: string
   categoryId: number | null
@@ -269,6 +270,7 @@ export type PagedDto<T> = {
 }
 
 export type FavoriteRow = {
+  title?: string
   sub: string
   kind: IptvKind
   item_id: string

@@ -171,6 +171,8 @@ pub struct GridOpts {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
+    /// Same wire format as /live. Names are neither unique nor stable.
+    pub channel: LiveItem,
     pub stream_id: i64,
     pub channel_name: String,
     pub category_id: Option<i64>,
@@ -585,12 +587,8 @@ pub async fn epg_grid(
 
 #[derive(sqlx::FromRow)]
 struct SearchRow {
-    #[sqlx(rename = "streamId")]
-    stream_id: i64,
-    #[sqlx(rename = "channelName")]
-    channel_name: String,
-    #[sqlx(rename = "categoryId")]
-    category_id: Option<i64>,
+    #[sqlx(flatten)]
+    channel: LiveItem,
     #[sqlx(flatten)]
     programme: Programme,
     program_index: i64,
@@ -636,15 +634,19 @@ pub async fn epg_search(
            FROM epg_programs
            WHERE channel_id IN (SELECT epg_id FROM channel_scope)
              AND start_utc < ? AND stop_utc > ?
+         ), matches AS (
+           SELECT *, COUNT(*) OVER () AS total FROM (
+             SELECT c.stream_id, c.name, c.num, p.*,
+               {title_hit} AS title_hit, {description_hit} AS description_hit
+             FROM channel_scope c JOIN programmes p ON p.channel_id = c.epg_id
+           )
+           WHERE title_hit OR description_hit
+           ORDER BY title_hit DESC, num, name, stream_id, start_utc
+           LIMIT ?
          )
-         SELECT *, COUNT(*) OVER () AS total FROM (
-           SELECT c.stream_id AS streamId, c.name AS channelName, c.category_id AS categoryId,
-             c.num, p.*, {title_hit} AS title_hit, {description_hit} AS description_hit
-           FROM channel_scope c JOIN programmes p ON p.channel_id = c.epg_id
-         )
-         WHERE title_hit OR description_hit
-         ORDER BY title_hit DESC, num, channelName, streamId, start_utc
-         LIMIT ?"
+         SELECT m.*, c.stream_icon, c.epg_channel_id, c.category_id, c.tv_archive, c.tv_archive_duration
+         FROM matches m JOIN channels c ON c.stream_id = m.stream_id
+         ORDER BY m.title_hit DESC, m.num, m.name, m.stream_id, m.start_utc"
     );
     let mut query = sqlx::query_as::<_, SearchRow>(sqlx::AssertSqlSafe(sql));
     if !category_ids.is_empty() {
@@ -659,9 +661,10 @@ pub async fn epg_search(
         hits: rows
             .into_iter()
             .map(|r| SearchHit {
-                stream_id: r.stream_id,
-                channel_name: r.channel_name,
-                category_id: r.category_id,
+                stream_id: r.channel.stream_id,
+                channel_name: r.channel.name.clone(),
+                category_id: r.channel.category_id,
+                channel: r.channel,
                 programme: r.programme,
                 program_index: r.program_index,
             })
@@ -1407,11 +1410,19 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(
-                serde_json::to_value(r).unwrap(),
-                case["result"],
-                "search {o}"
-            );
+            // Preserve every field in the legacy TS golden. Verify the additive
+            // channel against the independently loaded catalog, including nulls.
+            let mut expected = case["result"].clone();
+            for hit in expected["hits"].as_array_mut().unwrap() {
+                let channel =
+                    sqlx::query_as::<_, LiveItem>("SELECT * FROM channels WHERE stream_id = ?")
+                        .bind(hit["streamId"].as_i64().unwrap())
+                        .fetch_one(pool)
+                        .await
+                        .unwrap();
+                hit["channel"] = serde_json::to_value(channel).unwrap();
+            }
+            assert_eq!(serde_json::to_value(r).unwrap(), expected, "search {o}");
         }
         let now = epg_now(
             pool,

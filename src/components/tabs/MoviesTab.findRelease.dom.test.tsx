@@ -149,7 +149,7 @@ async function openDetail() {
   fireEvent.change(screen.getByRole('searchbox', { name: 'Search movies' }), {
     target: { value: 'dune' },
   })
-  const card = await screen.findByText('Dune')
+  const card = await screen.findByRole('button', { name: /Dune/ })
   fireEvent.click(card)
 }
 

@@ -30,6 +30,20 @@ const row = (over: Partial<WatchEntry>): WatchEntry => ({
 })
 
 describe('continueWatching', () => {
+  it('agrees with series Play when partials share a timestamp and IDs are out of order', () => {
+    const early = row({ mediaKind: 'episode', showId: 7, season: 1, episode: 2, mediaId: 88 })
+    const late = row({ mediaKind: 'episode', showId: 7, season: 2, episode: 1, mediaId: 3 })
+    expect(continueWatching([early, late])).toEqual([late])
+    expect(continueWatching([late, early])).toEqual([late])
+  })
+  it('groups episodes by stable show ID before capping, never by remake title', () => {
+    const ep = (mediaId: number, showId?: number) => row({ mediaKind: 'episode', mediaId, showId,
+      showTitle: 'Same Title', watchedAt: `2026-10-0${mediaId}` })
+    const rows = [ep(1), ep(2), ep(4, 11), ep(5, 11), ep(3, 12)]
+    expect(continueWatching(rows).map(r => r.mediaId)).toEqual([5, 3, 2, 1])
+    expect(continueWatching(rows, 2).map(r => r.mediaId)).toEqual([5, 3])
+  })
+
   it('skips YouTube and music rows that share the watch map', () => {
     const rows = [row({ mediaId: 1 }), row({ mediaId: 2, mediaKind: 'video' }), row({ mediaId: 3, mediaKind: 'track' })]
     expect(continueWatching(rows).map((r) => r.mediaId)).toEqual([1])

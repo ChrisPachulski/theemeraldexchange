@@ -35,7 +35,7 @@ describe('resumeLabel', () => {
   it('captions time left when the duration is known, else the position', () => {
     expect(resumeLabel(row({ positionSecs: 600, durationSecs: 3200 }))).toBe('Resume · 43 min left')
     expect(resumeLabel(row({ positionSecs: 754 }))).toBe('Resume 12:34')
-    expect(resumeLabel(row({ positionSecs: 3190, durationSecs: 3200 }))).toBe('Resume 53:10')
+    expect(resumeLabel(row({ positionSecs: 3190, durationSecs: 3200 }))).toBe('Resume · 1 min left')
   })
 
   it('is undefined with nothing to resume', () => {
@@ -53,20 +53,26 @@ describe('seriesPlayback', () => {
     expect(seriesPlayback([], undefined)).toEqual({ target: null, isResume: false, defaultSeason: null })
   })
 
-  it('resumes the latest unfinished episode in (season, episode) order', () => {
+  it('resumes the most recently played unfinished episode, including a rewatch', () => {
     const watch = new Map([
       ['episode:2', row({ positionSecs: 30, watchedAt: '2026-05-01' })],
       ['episode:3', row({ positionSecs: 30, watchedAt: '2026-04-01' })],
       ['episode:4', row({ completed: true, positionSecs: 99, watchedAt: '2026-06-01' })],
     ])
-    expect(seriesPlayback(eps, watch)).toEqual({ target: eps[2], isResume: true, defaultSeason: 1 })
+    expect(seriesPlayback(eps, watch)).toEqual({ target: eps[3], isResume: true, defaultSeason: 1 })
   })
 
-  it('opens on the last-watched season when nothing is unfinished', () => {
+  it('restarts a finished series at its first regular episode, even with a partial special', () => {
+    const watch = new Map(eps.map(e => [`episode:${e.id}`, row({ completed: e.season > 0, positionSecs: 60 })]))
+    expect(seriesPlayback(eps, watch).target).toEqual(eps[1])
+    expect(seriesPlayback(eps, watch).isResume).toBe(false)
+  })
+
+  it('keeps the last viewed season open but skips the completed pilot on Play', () => {
     const watch = new Map([
       ['episode:1', row({ completed: true, watchedAt: '2026-01-01' })],
       ['episode:4', row({ completed: true, watchedAt: '2026-03-01' })],
     ])
-    expect(seriesPlayback(eps, watch)).toEqual({ target: eps[1], isResume: false, defaultSeason: 2 })
+    expect(seriesPlayback(eps, watch)).toEqual({ target: eps[3], isResume: false, defaultSeason: 2 })
   })
 })

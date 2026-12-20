@@ -185,6 +185,8 @@ describe('browser session lifecycle reconciliation', () => {
     const { queryClient } = renderAuth()
     await flush()
 
+    const personalRows = [['media', 'watch'], ['iptv', 'favorites'], ['media', 'episodes', 7]]
+    for (const key of personalRows) queryClient.setQueryData(key, ['old member'])
     queryClient.setQueryData(['private'], 'old cache')
     const channel = FakeBroadcastChannel.instances.at(-1)!
     channel.emitInvalidation(1)
@@ -192,6 +194,7 @@ describe('browser session lifecycle reconciliation', () => {
 
     expect(screen.getByLabelText('session user')).toHaveTextContent('New member')
     expect(queryClient.getQueryData(['private'])).toBeUndefined()
+    for (const key of personalRows) expect(queryClient.getQueryData(key)).toBeUndefined()
 
     queryClient.setQueryData(['private'], 'new cache')
     channel.emitInvalidation(2)

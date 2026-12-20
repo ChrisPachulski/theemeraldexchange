@@ -23,9 +23,8 @@ pub(super) struct EpisodeMeta {
     pub(super) episode: i64,
 }
 
-/// Batch-resolve `id → T` for an `id IN (...)` lookup, sharing the empty-guard,
-/// placeholder build, and per-id bind. `sql_for` receives the comma-joined `?`
-/// placeholders; `map` turns each decoded row into its `(id, value)` entry.
+/// Bind the entire ID set once. Long histories can exceed SQLite's variable
+/// limit, and a fixed statement also avoids a cache entry for every list length.
 pub(super) async fn fetch_by_ids<R, T>(
     state: &AppState,
     ids: &[i64],
@@ -38,12 +37,9 @@ where
     if ids.is_empty() {
         return Ok(std::collections::HashMap::new());
     }
-    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let mut query = sqlx::query_as::<_, R>(sqlx::AssertSqlSafe(sql_for(&placeholders)));
-    for id in ids {
-        query = query.bind(id);
-    }
-    Ok(query
+    let sql = sql_for("SELECT value FROM json_each(?)");
+    Ok(sqlx::query_as::<_, R>(sqlx::AssertSqlSafe(sql))
+        .bind(serde_json::to_string(ids).expect("i64 array is valid JSON"))
         .fetch_all(&state.db.pool)
         .await?
         .into_iter()
@@ -51,8 +47,16 @@ where
         .collect())
 }
 
-/// `(title, poster_path, poster_blurhash)` of a movie or show.
-pub(super) type TitleMeta = (String, Option<String>, Option<String>);
+/// Catalog identity travels with art so remakes can be distinguished before
+/// a client has loaded its entire local library.
+pub(super) struct TitleMeta {
+    pub title: String,
+    pub poster_path: Option<String>,
+    pub blurhash: Option<String>,
+    pub tmdb_id: Option<i64>,
+}
+
+type TitleMetaRow = (i64, String, Option<String>, Option<String>, Option<i64>);
 
 /// Batch-resolve `{table}.id → TitleMeta` for movies or shows, the poster's
 /// blurhash joined from `images` (NULL until the backfill describes it).
@@ -66,12 +70,20 @@ pub(super) async fn fetch_title_meta(
         ids,
         |ph| {
             format!(
-                "SELECT t.id, t.title, t.poster_path, i.blurhash FROM {table} t \
+                "SELECT t.id, t.title, t.poster_path, i.blurhash, t.tmdb_id FROM {table} t \
                  LEFT JOIN images i ON i.key = 'tmdb' || t.poster_path WHERE t.id IN ({ph})"
             )
         },
-        |(id, title, poster, blurhash): (i64, String, Option<String>, Option<String>)| {
-            (id, (title, poster, blurhash))
+        |(id, title, poster_path, blurhash, tmdb_id): TitleMetaRow| {
+            (
+                id,
+                TitleMeta {
+                    title,
+                    poster_path,
+                    blurhash,
+                    tmdb_id,
+                },
+            )
         },
     )
     .await

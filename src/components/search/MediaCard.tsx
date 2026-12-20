@@ -1,3 +1,4 @@
+import { PosterArtwork } from '../PosterArtwork'
 import type { RatingPiece } from '../../lib/api/ratings'
 import { RatingChips } from './RatingChips'
 import { posterImg } from '../../lib/api/images'
@@ -31,19 +32,7 @@ export function MediaCard({ poster, title, year, meta, overview, rating, inLibra
   return (
     <button type="button" className="media-card" onClick={onClick}>
       <div className="media-card__poster">
-        {img ? (
-          <img
-            {...img}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-          />
-        ) : (
-          <div className="media-card__poster-fallback" aria-hidden="true">
-            {title.charAt(0)}
-          </div>
-        )}
+        <PosterArtwork image={img} title={title} fallbackClass="media-card__poster-fallback" />
         {inLibrary && (
           <span className="media-card__badge">
             <span className="media-card__badge-dot" aria-hidden="true" />

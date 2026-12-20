@@ -56,7 +56,7 @@ vi.mock('../../lib/hooks/useIptvLive', () => ({
   useIptvLive: () => ({ data: { items: [CHANNEL], total: 1 }, isLoading: false, error: null, isFetching: false }),
 }))
 vi.mock('../../lib/hooks/useIptvFavorites', () => ({
-  useIptvFavoriteSet: () => new Set<string>(),
+  useIptvFavorites: () => ({ data: [] }),
   useToggleIptvFavorite: () => ({ mutate: () => {} }),
 }))
 vi.mock('../../lib/hooks/useIptvHistory', () => ({ useReportPosition: () => () => {} }))
@@ -74,13 +74,10 @@ function mount() {
 }
 
 // The tab defaults to the guide view; switch to Channels so the card grid renders,
-// then click the ESPN card (the <li role="button">).
+// then activate its independent Play action.
 async function clickChannelCard() {
   fireEvent.click(screen.getByRole('button', { name: 'Channels' }))
-  const nameEl = await screen.findByText('ESPN')
-  const card = nameEl.closest('li.iptv-channel-card')
-  expect(card).not.toBeNull()
-  fireEvent.click(card as HTMLElement)
+  fireEvent.click(await screen.findByRole('button', { name: 'Watch ESPN live' }))
 }
 
 beforeEach(() => {

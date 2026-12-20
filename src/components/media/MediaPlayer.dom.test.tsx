@@ -31,6 +31,7 @@ const { playbackMock, heartbeatMock, stopMock, flushWatchMock, markersMock, chap
     current: null as null | {
       grant: { url: string; delivery: string }
       onPositionUpdate?: (positionSecs: number, durationSecs: number | null) => void
+      onEnded?: () => void
       onDeliveryStruggling?: () => void
     },
   },
@@ -348,15 +349,38 @@ describe('MediaPlayer (mounted) — stop lifecycle', () => {
     })
   })
 
-  it('pagehide marks the flush completed inside the completion tail', async () => {
+  it('closing the resume prompt cannot overwrite a newer watch row', async () => {
+    const { unmount } = render(<MediaPlayer kind="movie" id={9} title="300" startPositionSecs={300} onClose={() => {}} />)
+    await flush()
+    fireEvent(window, new Event('pagehide'))
+    unmount()
+    expect(flushWatchMock).not.toHaveBeenCalled()
+    expect(reportMock).not.toHaveBeenCalled()
+  })
+
+  it('an explicit end survives a stale last sample, pagehide and unmount', async () => {
+    playbackMock.mockResolvedValue(progressiveGrant())
+    const { unmount } = render(<MediaPlayer kind="movie" id={9} title="300" onClose={() => {}} />)
+    await flush()
+    act(() => engineProps.current?.onPositionUpdate?.(4000, 7200))
+    act(() => engineProps.current?.onEnded?.())
+    fireEvent(window, new Event('pagehide'))
+    unmount()
+    expect(flushWatchMock).toHaveBeenCalledWith(expect.objectContaining({ completed: true }))
+    expect(reportMock).toHaveBeenLastCalledWith(4000, 7200, true, true)
+  })
+
+  it('pagehide and unmount preserve a 95% crossing before the 30-second tail', async () => {
     playbackMock.mockResolvedValue(progressiveGrant())
 
-    render(<MediaPlayer kind="movie" id={9} title="300" onClose={() => {}} />)
+    const { unmount } = render(<MediaPlayer kind="movie" id={9} title="300" onClose={() => {}} />)
     await flush()
 
-    act(() => engineProps.current?.onPositionUpdate?.(7195, 7200))
+    act(() => engineProps.current?.onPositionUpdate?.(6900, 7200))
     fireEvent(window, new Event('pagehide'))
 
+    unmount()
+    expect(reportMock).toHaveBeenLastCalledWith(6900, 7200, true, true)
     expect(flushWatchMock).toHaveBeenCalledWith(
       expect.objectContaining({ completed: true }),
     )

@@ -1,8 +1,12 @@
+import { DecorativeArtwork, PosterArtwork } from '../PosterArtwork'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { RatingPiece } from '../../lib/api/ratings'
 import { RatingChips } from '../search/RatingChips'
 import { castCharacter, type CastMember, type RelatedItem, type TmdbVideo } from '../../lib/api/tmdb'
 import { artSrc, posterImg } from '../../lib/api/images'
+import { episodeFileLabels } from '../../lib/watchState'
+import type { EpisodeFileInfo } from '../../lib/api/media'
+import { prefersReducedMotion } from '../../lib/viewTransition'
 import { useDialogDismiss } from '../../lib/useDialogDismiss'
 import { ExtrasRows, TitleActions, TrailerDialog, type DetailExtrasRef } from './DetailExtras'
 import { PersonDialog } from './PersonDialog'
@@ -17,9 +21,15 @@ export type DetailMeta = {
   value: string
 }
 
+// Sonarr airDate is a calendar day. Parsing it at UTC midnight moved
+// January 1 to December 31 for viewers west of Greenwich.
+function airingTime(raw: string): Date {
+  return new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw + 'T00:00:00' : raw)
+}
+
 function fmtAirDate(raw?: string): string | undefined {
   if (!raw) return undefined
-  const d = new Date(raw)
+  const d = airingTime(raw)
   if (isNaN(d.getTime())) return undefined
   return d.toLocaleDateString(undefined, {
     year: 'numeric',
@@ -30,6 +40,9 @@ function fmtAirDate(raw?: string): string | undefined {
 
 export type SeasonEpisode = {
   episodeNumber: number
+  duration?: number | null
+  fileInfo?: EpisodeFileInfo
+  remaining?: number | null
   title: string
   airDate?: string
   hasFile?: boolean
@@ -249,7 +262,7 @@ export function DetailModal({
 
   // The Advanced panel opens at the foot of the page: bring it into view.
   useEffect(() => {
-    if (showAdvanced) advancedRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
+    if (showAdvanced) advancedRef.current?.scrollIntoView?.({ block: 'start', behavior: prefersReducedMotion() ? 'instant' : 'smooth' })
   }, [showAdvanced])
 
   if (!rendered) return null
@@ -257,8 +270,9 @@ export function DetailModal({
   const titleId = 'detail-title'
   const overviewId = 'detail-overview'
   const shownSeasons = (seasons ?? [])
-    .filter((s) => s.seasonNumber > 0)
-    .sort((a, b) => a.seasonNumber - b.seasonNumber)
+    .filter((s) => s.seasonNumber > 0 || (s.seasonNumber === 0 &&
+      (s.episodeFileCount > 0 || s.episodeCount > 0 || s.totalEpisodeCount > 0 || s.episodes?.length)))
+    .sort((a, b) => Number(a.seasonNumber === 0) - Number(b.seasonNumber === 0) || a.seasonNumber - b.seasonNumber)
   const manage = advanced || (inLibrary && onUpgrade) || (inLibrary && canRemove && onRemove)
 
   return (
@@ -294,14 +308,8 @@ export function DetailModal({
           )}
 
           <header className="detail__hero">
-            {posterProps ? (
-              <img className="detail__poster" {...posterProps} alt="" loading="eager" />
-            ) : (
-              <div className="detail__poster detail__poster--fallback" aria-hidden="true">
-                {title.charAt(0)}
-              </div>
-            )}
-
+            <PosterArtwork image={posterProps} title={title} className="detail__poster"
+              fallbackClass="detail__poster detail__poster--fallback" eager />
             <div className="detail__head">
               <p className="detail__eyebrow">
                 {kind}
@@ -541,13 +549,15 @@ function SeasonBrowser({
   addingSeason?: number | null
 }) {
   const [picked, setPicked] = useState<number | null>(null)
+  const label = (n: number) => n === 0 ? 'Specials' : `Season ${n}`
+  const numbered = seasons.filter(s => s.seasonNumber > 0).length
   const [now] = useState(Date.now)
   const current =
     seasons.find((s) => s.seasonNumber === (picked ?? defaultSeason)) ??
     seasons.find((s) => s.episodeFileCount > 0) ??
     seasons[0]
   const total = (s: SeasonRow) => Math.max(s.totalEpisodeCount || s.episodeCount, s.episodeFileCount)
-  const unwatched = (s: SeasonRow) => (s.watchedCount == null ? null : Math.max(0, total(s) - s.watchedCount))
+  const unwatched = (s: SeasonRow) => (s.watchedCount == null || !s.episodeFileCount ? null : Math.max(0, s.episodeFileCount - s.watchedCount))
 
   const aired = current.episodeCount > 0
   const complete = aired && current.episodeFileCount >= current.episodeCount
@@ -562,7 +572,7 @@ function SeasonBrowser({
   const status = !aired
     ? 'Upcoming'
     : `${current.episodeFileCount} of ${total(current)} downloaded${
-        left == null ? '' : left ? ` · ${left} unwatched` : ' · All watched'
+        left == null ? '' : left ? ` · ${left} unwatched` : complete ? ' · All watched' : ' · All downloaded episodes watched'
       }`
   const airDate = fmtAirDate(current.airDate)
   // The linked episode, while its season is the one shown. Scrolled to once
@@ -592,10 +602,10 @@ function SeasonBrowser({
   return (
     <section className="detail__section" aria-labelledby="detail-seasons">
       <h3 id="detail-seasons" className="detail__section-title">
-        {seasons.length} {seasons.length === 1 ? 'Season' : 'Seasons'}
+        {numbered ? `${numbered} ${numbered === 1 ? 'Season' : 'Seasons'}` : 'Specials'}
       </h3>
       <div className="detail__season-tabs" role="tablist" aria-label="Seasons">
-        {seasons.map((s) => {
+        {seasons.map((s, index) => {
           const n = unwatched(s)
           return (
             <button
@@ -604,10 +614,21 @@ function SeasonBrowser({
               type="button"
               role="tab"
               aria-selected={s === current}
+              tabIndex={s === current ? 0 : -1}
+              aria-controls="detail-season-panel"
+              onKeyDown={(event) => {
+                const count = seasons.length
+                const next = { ArrowRight: (index + 1) % count, ArrowLeft: (index + count - 1) % count,
+                  Home: 0, End: count - 1 }[event.key]
+                if (next == null || typeof next !== 'number') return
+                event.preventDefault()
+                setPicked(seasons[next].seasonNumber)
+                event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+              }}
               className="detail__season-tab"
               onClick={() => setPicked(s.seasonNumber)}
             >
-              <span className="detail__season-num">Season {s.seasonNumber}</span>
+              <span className="detail__season-num">{label(s.seasonNumber)}</span>
               <span className="detail__season-air">
                 {s.episodeCount > 0 ? `${total(s)} episodes` : 'Upcoming'}
               </span>
@@ -619,7 +640,7 @@ function SeasonBrowser({
         })}
       </div>
 
-      <div role="tabpanel" className="detail__season-panel" aria-label={`Season ${current.seasonNumber}`}>
+      <div id="detail-season-panel" role="tabpanel" className="detail__season-panel" aria-label={label(current.seasonNumber)}>
         <p className="detail__season-status">
           {airDate && <span>{airDate}</span>}
           <span>{status}</span>
@@ -641,7 +662,10 @@ function SeasonBrowser({
               .slice()
               .sort((a, b) => a.episodeNumber - b.episodeNumber)
               .map((ep) => {
-                const future = ep.airDate ? new Date(ep.airDate).getTime() > now : false
+                const future = ep.airDate ? airingTime(ep.airDate).getTime() > now : false
+                const duration = ep.duration ?? ep.fileInfo?.duration_secs
+                const labels = episodeFileLabels(ep.fileInfo)
+                const availability = ep.onPlay ? null : ep.hasFile ? 'Awaiting scan' : future ? 'Upcoming' : 'Not downloaded'
                 const still = artSrc(ep.still, 342)
                 const isFocus = ep.episodeNumber === focused
                 const className = `detail__episode${future ? ' detail__episode--future' : ''}${ep.hasFile ? ' detail__episode--ready' : ''}${isFocus ? ' detail__episode--focus' : ''}`
@@ -649,11 +673,9 @@ function SeasonBrowser({
                 const row = (
                   <>
                     <span className="detail__episode-thumb">
-                      {still ? (
-                        <img src={still} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
-                      ) : (
+                      <DecorativeArtwork image={still ? { src: still } : null}>
                         <span className="detail__episode-thumb-num" aria-hidden="true">{ep.episodeNumber}</span>
-                      )}
+                      </DecorativeArtwork>
                       {ep.progress != null && (
                         <span className="detail__episode-progress" aria-hidden="true">
                           <span style={{ width: `${Math.round(ep.progress * 100)}%` }} />
@@ -664,10 +686,18 @@ function SeasonBrowser({
                       <span className="detail__episode-line">
                         <span className="detail__episode-num">E{ep.episodeNumber}</span>
                         <span className="detail__episode-air">{fmtAirDate(ep.airDate) ?? '—'}</span>
+                        {duration != null && duration > 0 && <span className="detail__episode-air">{Math.max(1, Math.round(duration / 60))} min</span>}
                         {ep.watched && <span className="detail__episode-tag">Watched</span>}
+                        {ep.remaining != null && <span className="detail__episode-tag">{ep.remaining} min left</span>}
+                        {availability && <span className="detail__availability">{availability}</span>}
                       </span>
                       <span className="detail__episode-title">{ep.title}</span>
                       {ep.overview && <span className="detail__episode-overview">{ep.overview}</span>}
+                      {labels.length > 0 && (
+                        <span className="detail__episode-formats">
+                          {labels.map((label, index) => <span key={index}>{label}</span>)}
+                        </span>
+                      )}
                     </span>
                   </>
                 )

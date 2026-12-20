@@ -20,7 +20,7 @@ import type { RelatedItem, TmdbRef } from '../../lib/api/tmdb'
 import { useRelated } from '../../lib/hooks/useTmdbExtras'
 import {
   absoluteProgress,
-  COMPLETE_TAIL_SECS,
+  isPlaybackComplete,
   createFrozenPlayheadWatchdog,
   episodeQueue,
   hlsPinnedDurationSecs,
@@ -340,7 +340,9 @@ export function MediaPlayer({
   const initialStartSecs = !hasResumePoint ? 0 : autoResume ? Math.floor(startPositionSecs ?? 0) : null
   const [effectiveStartSecs, setEffectiveStartSecs] = useState<number | null>(initialStartSecs)
   // Latest (position, duration) so unmount/close can flush an exact resume point.
-  const latest = useRef<{ pos: number; dur: number | null }>({
+  // An offered resume point is not a playback sample. Closing the prompt
+  // must not touch history, even in StrictMode's cleanup cycle.
+  const latest = useRef<{ pos: number; dur: number | null; sampled?: boolean; ended?: boolean }>({
     pos: startPositionSecs ?? 0,
     dur: null,
   })
@@ -581,8 +583,8 @@ export function MediaPlayer({
   useEffect(() => {
     return () => {
       const { pos, dur } = latest.current
-      if (pos > 0) {
-        const completed = dur != null && pos >= Math.max(0, dur - COMPLETE_TAIL_SECS)
+      if (latest.current.sampled && pos > 0) {
+        const completed = latest.current.ended || isPlaybackComplete(pos, dur)
         report(pos, dur, completed, true)
       }
     }
@@ -599,8 +601,8 @@ export function MediaPlayer({
   useEffect(() => {
     const flushProgress = () => {
       const { pos, dur } = latest.current
-      if (pos <= 0) return
-      const completed = dur != null && pos >= Math.max(0, dur - COMPLETE_TAIL_SECS)
+      if (!latest.current.sampled || pos <= 0) return
+      const completed = latest.current.ended || isPlaybackComplete(pos, dur)
       mediaApi.flushWatch({ kind, id, positionSecs: pos, durationSecs: dur, completed })
     }
     const onPageHide = () => {
@@ -646,7 +648,7 @@ export function MediaPlayer({
 
   const onPositionUpdate = useCallback(
     (positionSecs: number, durationSecs: number | null) => {
-      if (activeIdRef.current !== id) return
+      if (activeIdRef.current !== id || latest.current.ended) return
       const { pos, dur, completed } = absoluteProgress({
         delivery: grant?.delivery ?? 'progressive',
         grantDurationSecs: grant?.durationSecs ?? null,
@@ -656,7 +658,7 @@ export function MediaPlayer({
         positionSecs,
         durationSecs,
       })
-      latest.current = { pos, dur }
+      latest.current = { pos, dur, sampled: true }
       report(pos, dur, completed)
       // Binge gates (Apple's tickOverlays): nothing new arms while Still
       // watching? is up.
@@ -681,12 +683,14 @@ export function MediaPlayer({
   )
 
   const onEnded = useCallback(() => {
+    if (activeIdRef.current !== id || latest.current.ended) return
+    latest.current.ended = true
     const dur = latest.current.dur ?? grant?.durationSecs ?? null
     report(latest.current.pos, dur, true, true)
     // Free the transcoder slot immediately (also stops the heartbeat).
     sessionRef.current?.stop()
     setEnded(true)
-  }, [report, grant?.durationSecs])
+  }, [id, report, grant?.durationSecs])
 
   // End-card Replay: the session stopped at the end, so re-grant from 0.
   const replay = useCallback(() => {

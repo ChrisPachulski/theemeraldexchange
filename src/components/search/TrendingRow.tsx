@@ -1,3 +1,4 @@
+import { PosterArtwork } from '../PosterArtwork'
 import type { ReactNode } from 'react'
 import type { TrendingItem } from '../../lib/hooks/useTrending'
 import type { SuggestionDiag } from '../../lib/hooks/useSuggested'
@@ -399,20 +400,8 @@ export function TrendingRow({
                     title={item.provenance === 'personalized' ? 'Personalized for you' : 'From your genre picks'}
                   />
                 )}
-                {poster ? (
-                  <img
-                    className="trending__poster"
-                    {...poster}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <div className="trending__poster trending__poster--fallback" aria-hidden="true">
-                    {item.title.charAt(0)}
-                  </div>
-                )}
+                <PosterArtwork image={poster} title={item.title} className="trending__poster"
+                  fallbackClass="trending__poster trending__poster--fallback" />
                 <div className="trending__caption">
                   <span className="trending__title">{item.title}</span>
                   {item.available_on?.includes('iptv') && (

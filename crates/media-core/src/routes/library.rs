@@ -140,14 +140,60 @@ pub(super) async fn get_show(
     Ok(Json(json!(row)))
 }
 
+/// Only the show detail needs per-file facts. Project them from the existing
+/// scan in one join. Never expose filesystem paths, track titles or raw JSON.
+#[derive(sqlx::FromRow, serde::Serialize)]
+struct EpisodeDetail {
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    episode: EpisodeRow,
+    #[sqlx(flatten)]
+    file_info: EpisodeFileInfo,
+}
+
+#[derive(sqlx::FromRow, serde::Serialize)]
+struct EpisodeFileInfo {
+    duration_secs: Option<i64>,
+    video_height: Option<i64>,
+    video_codec: Option<String>,
+    hdr_format: Option<String>,
+    #[serde(rename = "audio", serialize_with = "serialize_audio")]
+    audio_tracks_json: String,
+    #[serde(rename = "subtitles", serialize_with = "serialize_subtitles")]
+    subtitle_tracks_json: String,
+}
+
+fn serialize_audio<S: serde::Serializer>(raw: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::Serialize;
+    let tracks = serde_json::from_str::<Vec<crate::models::AudioTrack>>(raw).unwrap_or_default();
+    tracks
+        .iter()
+        .map(|t| json!({"language": t.language, "codec": t.codec, "channels": t.channels}))
+        .collect::<Vec<_>>()
+        .serialize(serializer)
+}
+
+fn serialize_subtitles<S: serde::Serializer>(raw: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::Serialize;
+    let tracks = serde_json::from_str::<Vec<crate::models::SubtitleTrack>>(raw).unwrap_or_default();
+    tracks
+        .iter()
+        .map(|t| json!({"language": t.language, "codec": t.codec, "forced": t.forced}))
+        .collect::<Vec<_>>()
+        .serialize(serializer)
+}
+
 pub(super) async fn list_episodes(
     State(state): State<AppState>,
     claims: Option<Extension<InternalClaims>>,
     Path(show_id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    let rows = sqlx::query_as::<_, EpisodeRow>(
-        "SELECT id, show_id, season, episode, title, air_date, file_id \
-         FROM episodes WHERE show_id = ? ORDER BY season, episode",
+    let rows = sqlx::query_as::<_, EpisodeDetail>(
+        "SELECT e.id, e.show_id, e.season, e.episode, e.title, e.air_date, e.file_id,
+                m.duration_secs, m.video_height, m.video_codec, m.hdr_format,
+                m.audio_tracks_json, m.subtitle_tracks_json
+         FROM episodes e JOIN media_files m ON m.id = e.file_id
+         WHERE e.show_id = ? ORDER BY e.season, e.episode, e.id",
     )
     .bind(show_id)
     .fetch_all(&state.db.pool)
@@ -163,22 +209,32 @@ pub(super) async fn list_episodes(
     Ok(Json(json!({ "items": rows })))
 }
 
-/// Index of the "continue" episode in a play-ordered episode list: the first the
-/// user hasn't completed (a mid-episode resume AND the fresh next episode after
-/// finishing one). Falls back to 0 (the first) when all are completed or there is
-/// no watch history. `eps` tuples are `(id, season, episode, path)`.
-pub(super) fn continue_episode_index(eps: &[(i64, i64, i64, String)], completed: &[i64]) -> usize {
-    eps.iter()
-        .position(|(id, ..)| !completed.contains(id))
-        .unwrap_or(0)
+/// Prefer the viewer's latest partial rewatch over an earlier unwatched
+/// episode. With no partial, prefer the first unfinished episode. A completed
+/// series starts over. Specials never displace the regular series Play target.
+async fn continue_file(
+    state: &AppState,
+    show_id: i64,
+    viewer: Option<&str>,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT m.path FROM episodes e JOIN media_files m ON m.id = e.file_id
+         LEFT JOIN media_watch_state w ON w.sub = ? AND w.media_kind = 'episode' AND w.media_id = e.id
+         WHERE e.show_id = ? AND e.season > 0
+         ORDER BY CASE WHEN w.completed = 0 AND w.position_secs > 0 THEN w.watched_at END DESC,
+                  CASE WHEN w.completed = 0 AND w.position_secs > 0 THEN e.season END DESC,
+                  CASE WHEN w.completed = 0 AND w.position_secs > 0 THEN e.episode END DESC,
+                  CASE WHEN w.completed = 0 AND w.position_secs > 0 THEN e.id END DESC,
+                  COALESCE(w.completed, 0), e.season, e.episode, e.id
+         LIMIT 1"
+    ).bind(viewer).bind(show_id).fetch_optional(&state.db.pool).await
 }
 
 /// Browse-time keyframe prewarm (best-effort, fire-and-forget). The client calls
 /// `list_episodes` when a show's detail page opens; we use that as the signal to
 /// warm the keyframe cache for the episode the user is most likely to play — the
-/// "continue" episode: the first episode in play order they haven't completed
-/// (covers both a mid-episode resume AND the fresh next episode after finishing
-/// one — the common binge case), else the first downloaded (fresh start). This
+/// newest partial, breaking ties by later episode, then first unfinished
+/// regular episode, else the first regular episode on a rewatch. This
 /// mirrors the client's hero "continue episode". The ~17s probe runs while the
 /// user reads the page, so by the time Play is pressed the copy-remux manifest is
 /// a finite VOD (real scrubber) instead of AVPlayer's LIVE chrome — with NO added
@@ -190,38 +246,10 @@ pub(super) async fn prewarm_continue_episode(
     claims: Option<InternalClaims>,
     show_id: i64,
 ) {
-    // Downloaded episodes for this show, in play order, with their backing path.
-    let eps = sqlx::query_as::<_, (i64, i64, i64, String)>(
-        "SELECT e.id, e.season, e.episode, m.path \
-         FROM episodes e JOIN media_files m ON m.id = e.file_id \
-         WHERE e.show_id = ? AND e.file_id IS NOT NULL \
-         ORDER BY e.season, e.episode",
-    )
-    .bind(show_id)
-    .fetch_all(&state.db.pool)
-    .await
-    .unwrap_or_default();
-    if eps.is_empty() {
-        return;
+    let viewer = claims.as_ref().map(|c| c.sub.as_str());
+    if let Ok(Some(path)) = continue_file(&state, show_id, viewer).await {
+        warm_path(&state, &claims, &path).await;
     }
-
-    // The continue episode = the first in play order the user hasn't completed.
-    // (`position_secs > 0` alone missed the just-finished-an-episode → next-fresh
-    // case, the most common binge flow.) No claims → the first downloaded.
-    let completed: Vec<i64> = if let Some(c) = claims.as_ref() {
-        sqlx::query_scalar(
-            "SELECT media_id FROM media_watch_state \
-             WHERE sub = ? AND media_kind = 'episode' AND completed = 1",
-        )
-        .bind(&c.sub)
-        .fetch_all(&state.db.pool)
-        .await
-        .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let chosen = &eps[continue_episode_index(&eps, &completed)];
-    warm_path(&state, &claims, &chosen.3).await;
 }
 
 /// On an episode play grant, warm the NEXT downloaded episode's keyframes so
@@ -356,22 +384,45 @@ mod tests {
 
     use tower::ServiceExt;
 
-    fn ep(id: i64, season: i64, episode: i64) -> (i64, i64, i64, String) {
-        (id, season, episode, format!("/lib/s{season}e{episode}.mkv"))
-    }
-
-    #[test]
-    fn continue_episode_is_first_uncompleted_not_just_in_progress() {
-        let eps = [ep(101, 1, 1), ep(102, 1, 2), ep(103, 1, 3)];
-        // Regression: just finished E1 & E2 (completed), E3 fresh (no watch row).
-        // The old `position_secs > 0` logic warmed E1; the continue episode is E3.
-        assert_eq!(continue_episode_index(&eps, &[101, 102]), 2);
-        // Mid-episode resume: E2 in progress (not completed) → E2.
-        assert_eq!(continue_episode_index(&eps, &[101]), 1);
-        // No history → the first downloaded.
-        assert_eq!(continue_episode_index(&eps, &[]), 0);
-        // Whole show completed → fall back to the first (rewatch from the top).
-        assert_eq!(continue_episode_index(&eps, &[101, 102, 103]), 0);
+    #[tokio::test]
+    async fn continue_file_tracks_viewer_rewatch_and_ignores_specials() {
+        let state = test_state().await;
+        seed_show_with_episodes(&state, 4).await;
+        let pool = &state.db.pool;
+        let show: i64 = sqlx::query_scalar("SELECT id FROM shows WHERE title='Bar'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE episodes SET season=0 WHERE show_id=? AND episode=4")
+            .bind(show)
+            .execute(pool)
+            .await
+            .unwrap();
+        let target = |episode| Some(format!("/lib/bar_s1e{episode}.mp4"));
+        assert_eq!(continue_file(&state, show, None).await.unwrap(), target(1));
+        let viewer = Some("fixture");
+        for (episode, done, at, expected) in [
+            (1, 1, 1, 2),
+            (2, 1, 2, 3),
+            (3, 1, 3, 1),
+            (3, 0, 4, 3),
+            (2, 0, 5, 2),
+            (4, 0, 6, 2),
+            (3, 0, 5, 3), // same timestamp as E2, keep the later episode
+        ] {
+            sqlx::query("INSERT OR REPLACE INTO media_watch_state
+                (sub, media_kind, media_id, position_secs, duration_secs, watched_at, completed)
+                SELECT 'fixture','episode', id, 75, 3600, ?, ? FROM episodes WHERE show_id=? AND episode=?")
+                .bind(format!("2026-01-0{at}")).bind(done).bind(show).bind(episode).execute(pool).await.unwrap();
+            assert_eq!(
+                continue_file(&state, show, viewer).await.unwrap(),
+                target(expected)
+            );
+        }
+        assert_eq!(
+            continue_file(&state, show, Some("another")).await.unwrap(),
+            target(1)
+        );
     }
 
     #[tokio::test]
@@ -512,6 +563,15 @@ mod tests {
             .last_insert_rowid();
         let f1 = seed_media_file(&state, "/lib/s1e2.mp4").await;
         let f2 = seed_media_file(&state, "/lib/s1e1.mp4").await;
+        sqlx::query("UPDATE media_files SET duration_secs=2491,video_height=1080,video_codec='h264',audio_tracks_json=?,subtitle_tracks_json=? WHERE id=?")
+            .bind(r#"[{"index":3,"codec":"aac","channels":2,"language":"eng","title":"private track description"}]"#)
+            .bind(r#"[{"index":4,"language":"spa","codec":"srt","forced":true}]"#)
+            .bind(f2).execute(&state.db.pool).await.unwrap();
+        sqlx::query("UPDATE media_files SET audio_tracks_json='invalid' WHERE id=?")
+            .bind(f1)
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
         // Insert out of order; query must return season,episode order.
         sqlx::query(
             "INSERT INTO episodes (show_id, season, episode, title, file_id) VALUES (?, ?, ?, ?, ?)",
@@ -547,6 +607,14 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0]["episode"], 1);
         assert_eq!(items[1]["episode"], 2);
+        let info = &items[0]["file_info"];
+        assert_eq!(info["duration_secs"], 2491);
+        assert_eq!(info["video_height"], 1080);
+        assert_eq!(info["audio"][0]["language"], "eng");
+        assert_eq!(info["subtitles"][0]["forced"], true);
+        assert_eq!(items[1]["file_info"]["audio"], json!([]));
+        assert!(!v.to_string().contains("/lib/"));
+        assert!(!v.to_string().contains("private track description"));
     }
 
     #[tokio::test]

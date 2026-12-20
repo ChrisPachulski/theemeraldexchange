@@ -68,10 +68,11 @@ pub(super) async fn get_watch(
             let obj = v.as_object_mut().expect("json object");
             match r.media_kind.as_str() {
                 "movie" => {
-                    if let Some((title, poster, blurhash)) = movie_meta.get(&r.media_id) {
-                        obj.insert("title".into(), json!(title));
-                        obj.insert("poster_path".into(), json!(poster));
-                        obj.insert("poster_blurhash".into(), json!(blurhash));
+                    if let Some(title_meta) = movie_meta.get(&r.media_id) {
+                        obj.insert("movie_tmdb_id".into(), json!(title_meta.tmdb_id));
+                        obj.insert("title".into(), json!(title_meta.title));
+                        obj.insert("poster_path".into(), json!(title_meta.poster_path));
+                        obj.insert("poster_blurhash".into(), json!(title_meta.blurhash));
                     }
                 }
                 "episode" => {
@@ -373,11 +374,28 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
+    async fn long_history_resolves_metadata_beyond_the_sqlite_bind_limit() {
+        let state = test_state().await;
+        let file = seed_media_file(&state, "/lib/last.mp4").await;
+        let movie = seed_movie_for_file(&state, file).await;
+        let mut ids: Vec<i64> = (1..=40_000).map(|id| -id).collect();
+        ids.push(movie);
+        let found = fetch_movie_meta(&state, &ids).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[&movie].title, "Sample");
+    }
+
+    #[tokio::test]
     async fn watch_state_round_trips() {
         let state = test_state().await;
         // §7-8: watch-state now requires the title to exist, so seed a movie.
         let file_id = seed_media_file(&state, "/lib/watch.mp4").await;
         let movie_id = seed_movie_for_file(&state, file_id).await;
+        sqlx::query("UPDATE movies SET tmdb_id = 411 WHERE id = ?")
+            .bind(movie_id)
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
         let app = crate::build_router(state);
 
         let post = app
@@ -408,6 +426,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["sub"], "plex:1");
         assert_eq!(items[0]["media_id"], movie_id);
+        assert_eq!(items[0]["movie_tmdb_id"], 411);
         assert_eq!(items[0]["position_secs"], 120);
     }
 

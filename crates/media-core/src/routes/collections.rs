@@ -177,10 +177,10 @@ pub(super) async fn get_collection(
                 "show" => show_meta.get(media_id),
                 _ => None,
             };
-            if let Some((title, poster, blurhash)) = meta {
-                obj.insert("title".into(), json!(title));
-                obj.insert("poster_path".into(), json!(poster));
-                obj.insert("poster_blurhash".into(), json!(blurhash));
+            if let Some(title_meta) = meta {
+                obj.insert("title".into(), json!(title_meta.title));
+                obj.insert("poster_path".into(), json!(title_meta.poster_path));
+                obj.insert("poster_blurhash".into(), json!(title_meta.blurhash));
             }
             v
         })

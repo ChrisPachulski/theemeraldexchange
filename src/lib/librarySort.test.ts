@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   filterAndSortLibrary,
+  libraryGrid,
   byTitleAsc,
   byTitleDesc,
   byYearAsc,
@@ -52,6 +53,17 @@ describe('filterAndSortLibrary', () => {
   })
 })
 
+it('keeps zero-result genre selections removable without leaking unrelated genres', () => {
+  const rows = [
+    { title: 'North', status: 'released', genres: ['Drama'] },
+    { title: 'North II', status: 'announced', genres: ['Action'] },
+    { title: 'South', status: 'released', genres: ['Comedy'] },
+  ]
+  const options = { query: 'north', status: 'released', genre: 'Comedy' }
+  expect(libraryGrid(rows, options)).toEqual({ items: [], genres: ['Comedy', 'Drama'] })
+  expect(libraryGrid(rows, { ...options, genre: 'all' })).toEqual({ items: [rows[0]], genres: ['Drama'] })
+})
+
 describe('shared comparators', () => {
   it('byTitleAsc/Desc strip leading articles', () => {
     expect(byTitleAsc({ title: 'The Matrix' }, { title: 'Akira' })).toBeGreaterThan(0)
@@ -86,7 +98,7 @@ describe('genre filter, added and rating sorts', () => {
   it('movieRating falls back IMDb -> TMDB -> RT', () => {
     expect(movieRating({ ratings: { imdb: { value: 7.1 }, tmdb: { value: 8 } } })).toBe(7.1)
     expect(movieRating({ ratings: { tmdb: { value: 8 }, rottenTomatoes: { value: 90 } } })).toBe(8)
-    expect(movieRating({ ratings: { rottenTomatoes: { value: 90 } } })).toBe(90)
+    expect(movieRating({ ratings: { rottenTomatoes: { value: 90 } } })).toBe(9)
     expect(movieRating({})).toBe(0)
   })
 

@@ -274,3 +274,27 @@ test('a progressive file the browser cannot decode re-grants with forced HLS', a
   await page.getByRole('button', { name: 'Play S1E1' }).click()
   await expect.poll(() => grants.filter((g) => g.id === 101 && g.body.force_hls === true).length).toBe(1)
 })
+
+for (const preference of ['system', 'app']) {
+  test(`reduced motion (${preference}) keeps transport order and keyboard seeking`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: preference === 'system' ? 'reduce' : 'no-preference' })
+    if (preference === 'app') await page.addInitScript(() => localStorage.setItem('eex.reduceMotion', '1'))
+    await mockLibrary(page)
+    await openEpisode(page)
+    const bar = page.getByRole('group', { name: 'Playback controls' })
+    const back = bar.getByRole('button', { name: 'Back 10 seconds' })
+    await back.focus()
+    await page.keyboard.press('Tab')
+    const pause = bar.getByRole('button', { name: 'Pause' })
+    await expect(pause).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(bar.getByRole('button', { name: 'Play', exact: true })).toBeFocused()
+    await page.keyboard.press('Tab')
+    const forward = bar.getByRole('button', { name: 'Forward 30 seconds' })
+    await expect(forward).toBeFocused()
+    const durations = await forward.evaluate(el => getComputedStyle(el).transitionDuration.split(',').map(Number.parseFloat))
+    expect(Math.max(...durations)).toBeLessThanOrEqual(0.001)
+    await page.keyboard.press('Enter')
+    await expect.poll(() => video(page).evaluate((el: HTMLVideoElement) => el.currentTime)).toBeGreaterThanOrEqual(30)
+  })
+}

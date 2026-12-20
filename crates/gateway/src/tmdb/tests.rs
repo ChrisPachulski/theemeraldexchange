@@ -901,12 +901,15 @@ async fn a_second_art_call_asks_tmdb_nothing_and_a_failure_is_not_kept() {
 #[test]
 fn a_review_is_trimmed_and_cut_on_a_char_boundary() {
     assert_eq!(super::clip_review("  \n Fine. \t"), "Fine.");
-    let exact = "é".repeat(700);
+    let exact = "é".repeat(super::REVIEW_CHARS);
     assert_eq!(super::clip_review(&exact), exact);
-    let long = format!("  {}ab", "é".repeat(699));
+    let long = format!("  {}ab", "é".repeat(super::REVIEW_CHARS - 1));
     let cut = super::clip_review(&long);
-    assert_eq!(cut, format!("{}a…", "é".repeat(699)));
-    assert_eq!(cut.chars().count(), 701);
+    assert_eq!(cut, format!("{}a…", "é".repeat(super::REVIEW_CHARS - 1)));
+    assert_eq!(cut.chars().count(), super::REVIEW_CHARS + 1);
+    let rows = super::project_reviews(&[json!({"content": long}), json!({"content": "  "})]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["truncated"], true);
 }
 
 #[tokio::test]
@@ -958,7 +961,7 @@ async fn reviews_are_the_newest_ten_with_their_avatars_and_ratings() {
             "avatar": "https://image.tmdb.org/t/p/w185/me.jpg",
             "rating": null,
             "date": "2024-03-01T00:00:00.000Z",
-            "content": format!("{}…", "a".repeat(700)),
+            "content": format!("{}xyz", "a".repeat(700)),
         })
     );
     assert_eq!(

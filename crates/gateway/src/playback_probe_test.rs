@@ -181,6 +181,40 @@ async fn playback_probe_decodes_and_releases_a_real_session() {
         .unwrap();
     let server =
         tokio::spawn(async move { axum::serve(gateway, crate::router(st)).await.unwrap() });
+    // Reuse the indexed synthetic clip as a single episode so the same
+    // isolated stack exercises the real scan → gateway → client projection.
+    let show = sqlx::query("INSERT INTO shows(title,added_at) VALUES ('Fixture','2026-01-01')")
+        .execute(&db.pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+    sqlx::query("INSERT INTO episodes(show_id,season,episode,title,file_id) SELECT ?,1,1,'Pilot',file_id FROM movies WHERE id=?")
+        .bind(show).bind(movie).execute(&db.pool).await.unwrap();
+    let listing: Value = reqwest::Client::new()
+        .get(format!(
+            "http://127.0.0.1:{backend_port}/api/media/shows/{show}/episodes"
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let facts = &listing["items"][0]["file_info"];
+    assert_eq!(facts["video_height"], 90);
+    assert_eq!(facts["video_codec"], "h264");
+    assert_eq!(facts["duration_secs"], 5);
+    assert_eq!(facts["audio"][0]["codec"], "aac");
+    assert!(!listing.to_string().contains("Monitor (2026).mp4"));
+    let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_watch_state")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(history, 0, "browsing an episode wrote progress");
+
     let probe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/playback-probe.py");
     let response = isolated(Path::new("python3"), &dir)
         .arg("-I")
