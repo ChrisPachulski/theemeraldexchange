@@ -35,13 +35,21 @@ export const byRatingDesc =
   (a: T, b: T): number =>
     rating(b) - rating(a) || byTitleAsc(a, b)
 
-/** Radarr sort score: IMDb, else TMDB, else Rotten Tomatoes (Apple Arr.swift). */
+/** A missing score sorts behind an explicit zero. */
+function score(value: number | undefined, maximum = 10) {
+  return value != null && value >= 0 && value <= maximum ? value : undefined
+}
+
+export const criticRating = (m: { ratings?: { rottenTomatoes?: { value?: number } } }) =>
+  score(m.ratings?.rottenTomatoes?.value, 100)
+
+/** One scale for mixed sources. A percentage must never outrank a better score out of ten. */
 export const movieRating = (m: {
   ratings?: { imdb?: { value?: number }; tmdb?: { value?: number }; rottenTomatoes?: { value?: number } }
-}): number => m.ratings?.imdb?.value || m.ratings?.tmdb?.value || m.ratings?.rottenTomatoes?.value || 0
+}): number => score(m.ratings?.imdb?.value) ?? score(m.ratings?.tmdb?.value) ?? (criticRating(m) ?? 0) / 10
 
 /** Sonarr carries a single (TVDB) score. */
-export const seriesRating = (s: { ratings?: { value?: number } }): number => s.ratings?.value ?? 0
+export const seriesRating = (s: { ratings?: { value?: number } }): number => score(s.ratings?.value) ?? 0
 
 export function filterAndSortLibrary<T extends LibraryItem>(
   data: T[] | undefined,
@@ -55,11 +63,30 @@ export function filterAndSortLibrary<T extends LibraryItem>(
     opts.status === 'all'
       ? items
       : items.filter((it) => (it.status ?? '').toLowerCase() === opts.status.toLowerCase())
+  return applyGenreAndOrder(byStatus, opts)
+}
+
+function applyGenreAndOrder<T extends LibraryItem>(
+  byStatus: T[],
+  opts: { genre?: string; comparator?: (a: T, b: T) => number },
+): T[] {
   const genre = opts.genre && opts.genre !== 'all' ? opts.genre.toLowerCase() : null
   const filtered = genre
     ? byStatus.filter((it) => it.genres?.some((g) => g.toLowerCase() === genre))
     : byStatus
   return opts.comparator ? filtered.sort(opts.comparator) : filtered
+}
+
+/** Scope choices to the same text and status as the grid. A previously
+ * selected genre stays removable even if it has no remaining matches. */
+export function libraryGrid<T extends LibraryItem>(
+  data: T[] | undefined,
+  opts: { query: string; status: string; genre: string; comparator?: (a: T, b: T) => number },
+) {
+  const scope = filterAndSortLibrary(data, { query: opts.query, status: opts.status })
+  const genres = distinctGenres(scope)
+  if (opts.genre !== 'all' && !genres.includes(opts.genre)) genres.unshift(opts.genre)
+  return { genres, items: applyGenreAndOrder(scope, opts) }
 }
 
 /** Every genre the (already rating-capped) library carries, A-Z. */

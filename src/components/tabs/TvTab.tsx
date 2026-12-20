@@ -36,14 +36,15 @@ import { useConfirm } from '../confirm/useConfirm'
 import { seriesAvailability, sonarr, type Series, type SeriesSearchResult } from '../../lib/api/sonarr'
 import { postClickEvent } from '../../lib/api/recommenderEvents'
 import type { MediaEpisode } from '../../lib/api/media'
-import { seriesPlayback, watchBadge, watchFraction } from '../../lib/watchState'
+import { remainingMinutes, seriesPlayback, watchBadge, watchFraction } from '../../lib/watchState'
+import { uniqueRows } from '../../lib/libraryIdentity'
 import { mediaApi } from '../../lib/api/media'
 import type { RelatedItem } from '../../lib/api/tmdb'
 import { episodeQueue } from '../media/playbackSession'
 import { withViewTransition } from '../../lib/viewTransition'
 import { splitEpisodeRef, useIntent } from '../../lib/router'
 import {
-  filterAndSortLibrary,
+  libraryGrid,
   byTitleAsc,
   byTitleDesc,
   byYearAsc,
@@ -203,10 +204,7 @@ export function TvTab() {
   const mediaEnabled = limits.data?.mediaEnabled !== false
   const localShowIdx = useLocalShowIndex(mediaEnabled)
   const mediaWatch = useMediaWatch(mediaEnabled)
-  const localShowId =
-    viewing && typeof viewing.tmdbId === 'number'
-      ? localShowIdx.data?.get(viewing.tmdbId)
-      : undefined
+  const localShowId = viewing ? localShowIdx.data?.get(viewing.tmdbId, viewing.tvdbId) : undefined
   // The viewed show's local episodes: the one-tap Resume/Play target, and the
   // season browser's play buttons and watch state (joined by season:episode).
   const viewingEpisodes = useMediaEpisodes(localShowId ?? null)
@@ -390,7 +388,7 @@ export function TvTab() {
     })
 
   // Browse mode (Apple's Recommended): shelves over the rating-capped shows
-  // with an episode on disk. Resume rows join by show title, as Home does.
+  // with an episode on disk. Legacy titles are usable only when unique.
   const browseRows = useMemo((): BrowseRow[] => {
     if (mode !== 'browse') return []
     const available = (visibleLibrary ?? []).filter((s) => seriesAvailability(s) === 'playable')
@@ -402,10 +400,15 @@ export function TvTab() {
       progress,
       onOpen: () => setViewing(s),
     })
-    const byTitle = new Map(available.map((s) => [titleKey(s.title), s]))
+    const byTitle = uniqueRows(available, s => titleKey(s.title))
+    const byProvider = uniqueRows(available, s => s.tmdbId)
+    const byLocal = uniqueRows(available, s => localShowIdx.data?.get(s.tmdbId, s.tvdbId))
     const seen = new Set<number>()
     const resume = continueWatching(mediaWatch.data?.values() ?? []).flatMap((r) => {
-      const s = r.mediaKind === 'episode' && r.showTitle ? byTitle.get(titleKey(r.showTitle)) : undefined
+      if (r.mediaKind !== 'episode') return []
+      const s = r.showTmdbId ? byProvider.get(r.showTmdbId)
+        : r.showId ? byLocal.get(r.showId)
+          : r.showTitle ? byTitle.get(titleKey(r.showTitle)) : undefined
       if (!s || seen.has(s.id)) return []
       seen.add(s.id)
       return [card(s, resumeEpisodeLabel(r), watchFraction(r) || undefined)]
@@ -415,13 +418,13 @@ export function TvTab() {
       ...(resume.length ? [{ key: 'resume', label: 'Continue watching', cards: resume }] : []),
       ...shelves.map((sh) => ({ key: sh.key, label: sh.label, cards: sh.items.map((s) => card(s)) })),
     ]
-  }, [mode, visibleLibrary, mediaWatch.data])
+  }, [mode, visibleLibrary, mediaWatch.data, localShowIdx.data])
 
   // Text + status filter, then sort. Article-stripped sort key is used
   // for title sorts (Plex behavior — "The Mandalorian" sorts under M).
   // Alphabet bucket runs against the same key so the bar matches the sort.
-  const textFilteredLibrary = useMemo(
-    () => filterAndSortLibrary(visibleLibrary, { query, status, genre, comparator: TV_COMPARATORS[sort] }),
+  const { items: textFilteredLibrary, genres: filterGenres } = useMemo(
+    () => libraryGrid(visibleLibrary, { query, status, genre, comparator: TV_COMPARATORS[sort] }),
     [visibleLibrary, query, status, genre, sort],
   )
 
@@ -588,7 +591,13 @@ export function TvTab() {
                   setStatus(next)
                   setLetter('all')
                 }}
-                genreOptions={libraryGenres}
+                genreOptions={filterGenres}
+                letterActive={letter !== 'all'}
+                onClear={() => {
+                  setGenre('all')
+                  setStatus('all')
+                  setLetter('all')
+                }}
                 genreValue={genre}
                 onGenreChange={(next) => {
                   setGenre(next)
@@ -609,6 +618,7 @@ export function TvTab() {
             query={query}
             letter={letter}
             genre={genre}
+            status={status}
             loading={library.isPending}
             error={library.error}
             items={filteredLibrary}
@@ -728,7 +738,13 @@ export function TvTab() {
             episodes: eps?.map((e) => {
               const local = localByCode.get(`${s.seasonNumber}:${e.episodeNumber}`)
               if (!local) return e
-              return { ...e, ...watchBadge(mediaWatch.data?.get(`episode:${local.id}`)), onPlay: () => playEpisode(local) }
+              const saved = mediaWatch.data?.get(`episode:${local.id}`)
+              // A replacement file may be longer than the last playback snapshot.
+              const scanned = local.fileInfo?.duration_secs
+              const duration = scanned && scanned > 0 ? scanned : saved?.durationSecs
+              const watch = saved && duration ? { ...saved, durationSecs: duration } : saved
+              return { ...e, ...watchBadge(watch), fileInfo: local.fileInfo, duration, remaining: remainingMinutes(watch),
+                onPlay: () => playEpisode(local) }
             }),
             watchedCount: viewingEpisodes.data?.items.filter(
               (e) => e.season === s.seasonNumber && mediaWatch.data?.get(`episode:${e.id}`)?.completed,
@@ -861,13 +877,14 @@ type LibraryProps = {
   query: string
   letter: LibraryLetter
   genre: string
+  status: string
   loading: boolean
   error: unknown
   items: Series[]
   onCardClick: (s: Series) => void
 }
 
-function LibraryResults({ query, letter, genre, loading, error, items, onCardClick }: LibraryProps) {
+function LibraryResults({ query, letter, genre, status, loading, error, items, onCardClick }: LibraryProps) {
   const ratings = useRatings(items.map((i) => i.imdbId))
   if (loading) return <LoadingPulse>Loading library</LoadingPulse>
   if (error) {
@@ -879,13 +896,15 @@ function LibraryResults({ query, letter, genre, loading, error, items, onCardCli
     )
   }
   if (items.length === 0) {
-    const emptyMsg = genre !== 'all'
-      ? `No ${genre} shows ${query.trim() ? 'match your search' : 'in your library'}.`
-      : query.trim()
-        ? 'Nothing in your library matches.'
-        : letter !== 'all'
-          ? `Nothing under ${letter}.`
-          : 'Your library is empty. Add something from Discover.'
+    const emptyMsg = status !== 'all'
+      ? (genre !== 'all' ? `No ${genre} shows match these filters.` : 'No shows match these filters.')
+      : genre !== 'all'
+        ? `No ${genre} shows ${query.trim() ? 'match your search' : 'in your library'}.`
+        : query.trim()
+          ? 'Nothing in your library matches.'
+          : letter !== 'all'
+            ? `Nothing under ${letter}.`
+            : 'Your library is empty. Add something from Discover.'
     return (
       <div className="tv-tab__empty">
         <EmeraldMark width={56} variant="single" />

@@ -175,44 +175,85 @@ test('the Favorites view lists starred channels and plays one', async ({ page })
   await expect.poll(() => grants).toContain(`/api/iptv/stream/live/${CBS.stream_id}/grant`)
 })
 
-test('a programme hit opens the real channel’s schedule on the matched programme', async ({ page }) => {
-  const NBC = channel(300, 'US NBC', { tv_archive: 1 })
-  const upcoming = programme('US NBC', 'Sunday Night Football', 120, 300, 'Chiefs at Bills')
-  const resolveQueries: string[] = []
+for (const enriched of [true, false]) {
+  test(`a programme opens the selected schedule with catch-up (embedded channel: ${enriched})`, async ({ page }) => {
+    const NBC = channel(300, 'US NBC', { tv_archive: 1 })
+    const upcoming = programme('US NBC', 'Sunday Night Football', 120, 300, 'Chiefs at Bills')
+    const resolveQueries: string[] = []
+    const { grants } = await setup(page, (url, route) => {
+      const p = url.pathname
+      if (p.endsWith('/epg/search')) {
+        return route.fulfill(json({ total: 1, hits: [{ streamId: 300, channelName: 'US NBC', categoryId: 21, programIndex: 2, programme: upcoming, channel: enriched ? NBC : undefined }] }))
+      }
+      if (p.endsWith('/live') && url.searchParams.get('q') === 'US NBC') {
+        resolveQueries.push('US NBC')
+        return route.fulfill(json({ items: [NBC], total: 1, limit: 100, offset: 0 }))
+      }
+      if (p.endsWith('/epg/channel/300')) {
+        return route.fulfill(json([
+          programme('US NBC', 'Morning Show', -180, -60),
+          programme('US NBC', 'Afternoon Live', -20, 60, 'Talk and interviews'),
+          upcoming,
+        ]))
+      }
+      return false
+    })
+    await page.goto('/#/live')
+    await page.getByPlaceholder('Search channels and programs…').fill('football')
+    await expect(page.getByRole('region', { name: 'Matching programs' })).toContainText('Sunday Night Football')
+    await page.getByRole('button', { name: 'Show US NBC in the guide' }).click()
+
+    const dialog = page.getByRole('dialog', { name: 'US NBC guide' })
+    await expect(dialog).toBeVisible()
+    expect(resolveQueries).toEqual(enriched ? [] : ['US NBC'])
+    await expect(dialog.locator('.iptv-guide-list__item--selected')).toContainText('Sunday Night Football')
+    await expect(dialog.locator('.iptv-guide-list__item--selected')).toContainText('Chiefs at Bills')
+    // The resolved channel carries an archive, so the past programme offers catch-up.
+    await expect(dialog.getByRole('button', { name: 'Catchup' })).toBeVisible()
+    await expect(dialog).toContainText('Talk and interviews')
+
+    await dialog.getByRole('button', { name: 'Watch live' }).click()
+    await expect.poll(() => grants).toContain('/api/iptv/stream/live/300/grant')
+  })
+}
+
+test('an uncached guide link never tunes or consumes a live slot', async ({ page }) => {
+  const start = Math.floor(Date.now() / 1000) + 6 * 3600
   const { grants } = await setup(page, (url, route) => {
-    const p = url.pathname
-    if (p.endsWith('/epg/search')) {
-      return route.fulfill(json({ total: 1, hits: [{ streamId: 300, channelName: 'US NBC', categoryId: 21, programIndex: 2, programme: upcoming }] }))
-    }
-    if (p.endsWith('/live') && url.searchParams.get('q') === 'US NBC') {
-      resolveQueries.push('US NBC')
-      return route.fulfill(json({ items: [NBC], total: 1, limit: 100, offset: 0 }))
-    }
-    if (p.endsWith('/epg/channel/300')) {
-      return route.fulfill(json([
-        programme('US NBC', 'Morning Show', -180, -60),
-        programme('US NBC', 'Afternoon Live', -20, 60, 'Talk and interviews'),
-        upcoming,
-      ]))
-    }
-    return false
+    if (!url.pathname.endsWith('/epg/channel/555')) return false
+    return route.fulfill(json([{ ...programme('555', 'Late Show', 360, 420),
+      start_utc: new Date(start * 1000).toISOString() }]))
+  })
+  await page.goto(`/#/live/guide:555:${start}`)
+  const dialog = page.getByRole('dialog', { name: 'Channel 555 guide' })
+  await expect(dialog.locator('.iptv-guide-list__item--selected')).toContainText('Late Show')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  expect(grants).toEqual([])
+})
+
+test('off-page favorite has its name and independent keyboard actions after a failed read', async ({ page }) => {
+  let offline = true
+  const { grants } = await setup(page, (url, route) => {
+    if (!url.pathname.endsWith('/favorites') && !url.pathname.endsWith('/favorites/live/955')) return false
+    if (offline || route.request().method() === 'DELETE') return route.fulfill({ status: 500, body: '{}' })
+    return route.fulfill(json([{ kind: 'live', item_id: '955', title: 'Deep Channel' }]))
   })
   await page.goto('/#/live')
-  await page.getByPlaceholder('Search channels and programs…').fill('football')
-  await expect(page.getByRole('region', { name: 'Matching programs' })).toContainText('Sunday Night Football')
-  await page.getByRole('button', { name: 'Show US NBC in the guide' }).click()
-
-  const dialog = page.getByRole('dialog', { name: 'US NBC guide' })
-  await expect(dialog).toBeVisible()
-  expect(resolveQueries).toEqual(['US NBC'])
-  await expect(dialog.locator('.iptv-guide-list__item--selected')).toContainText('Sunday Night Football')
-  await expect(dialog.locator('.iptv-guide-list__item--selected')).toContainText('Chiefs at Bills')
-  // The resolved channel carries an archive, so the past programme offers catch-up.
-  await expect(dialog.getByRole('button', { name: 'Catchup' })).toBeVisible()
-  await expect(dialog).toContainText('Talk and interviews')
-
-  await dialog.getByRole('button', { name: 'Watch live' }).click()
-  await expect.poll(() => grants).toContain('/api/iptv/stream/live/300/grant')
+  await page.getByRole('button', { name: 'Favorites' }).click()
+  await expect(page.getByRole('alert')).toContainText('Couldn’t load favorites', { timeout: 20000 })
+  await expect(page.getByText('No favorite channels yet.', { exact: false })).toHaveCount(0)
+  offline = false
+  await page.getByRole('button', { name: 'Retry' }).click()
+  const play = page.getByRole('button', { name: 'Watch Deep Channel live' })
+  const star = page.getByRole('button', { name: 'Unfavorite Deep Channel' })
+  await expect(play).toBeVisible()
+  await star.press('Space')
+  await expect(page.getByRole('alert')).toContainText('Couldn’t update favorites')
+  await expect(star).toHaveAttribute('aria-pressed', 'true')
+  expect(grants).toEqual([])
+  await play.press('Enter')
+  await expect.poll(() => grants).toEqual(['/api/iptv/stream/live/955/grant'])
 })
 
 test('a swept live session reconnects with a fresh grant behind a Reconnecting cover', async ({ page }) => {

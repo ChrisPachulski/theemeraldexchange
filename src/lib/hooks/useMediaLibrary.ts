@@ -1,3 +1,4 @@
+import { showIndex, uniqueRows } from '../libraryIdentity'
 import { useCallback, useEffect, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { mediaApi, type PlayableKind, type WatchEntry } from '../api/media'
@@ -16,7 +17,7 @@ export function useLocalMovieIndex(enabled: boolean) {
     enabled,
     select: (data): Map<number, number> => {
       const m = new Map<number, number>()
-      for (const mv of data) if (mv.tmdbId) m.set(mv.tmdbId, mv.id)
+      for (const [key, movie] of uniqueRows(data, mv => mv.tmdbId)) if (movie) m.set(key, movie.id)
       return m
     },
   })
@@ -31,11 +32,7 @@ export function useLocalShowIndex(enabled: boolean) {
     queryFn: ({ signal }) => mediaApi.allShows({ signal }),
     staleTime: 60_000,
     enabled,
-    select: (data): Map<number, number> => {
-      const m = new Map<number, number>()
-      for (const s of data) if (s.tmdbId) m.set(s.tmdbId, s.id)
-      return m
-    },
+    select: showIndex,
   })
 }
 

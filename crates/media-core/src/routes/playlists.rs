@@ -65,10 +65,10 @@ pub(super) async fn get_playlist(
             let obj = v.as_object_mut().expect("json object");
             match media_kind.as_str() {
                 "movie" => {
-                    if let Some((title, poster, blurhash)) = movie_meta.get(media_id) {
-                        obj.insert("title".into(), json!(title));
-                        obj.insert("poster_path".into(), json!(poster));
-                        obj.insert("poster_blurhash".into(), json!(blurhash));
+                    if let Some(title_meta) = movie_meta.get(media_id) {
+                        obj.insert("title".into(), json!(title_meta.title));
+                        obj.insert("poster_path".into(), json!(title_meta.poster_path));
+                        obj.insert("poster_blurhash".into(), json!(title_meta.blurhash));
                     }
                 }
                 "episode" => {

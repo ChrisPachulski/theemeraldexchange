@@ -289,6 +289,19 @@ describe('playerStartPosition', () => {
 })
 
 describe('absoluteProgress', () => {
+  it.each([
+    [6839, 7200, false], [6840, 7200, true], [6900, 7200, true],
+    [269, 300, false], [270, 300, true], [0, 20, false], [17, 20, false],
+    [18, 20, true], [0, 0, false], [30, null, false], [Infinity, 7200, false],
+  ] as const)('classifies %s of %s like Apple', (positionSecs, durationSecs, expected) => {
+    expect(absoluteProgress({ delivery: 'progressive', positionSecs, durationSecs, grantDurationSecs: null }).completed).toBe(expected)
+  })
+
+  it('counts the HLS resume offset toward the 95% crossing', () => {
+    expect(absoluteProgress({ delivery: 'hls', startPositionSecs: 6800, positionSecs: 40,
+      grantDurationSecs: 7200, durationSecs: 60 }).completed).toBe(true)
+  })
+
   it('treats direct-play currentTime as absolute and trusts the element duration', () => {
     const r = absoluteProgress({
       delivery: 'progressive',

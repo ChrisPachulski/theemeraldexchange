@@ -88,6 +88,13 @@ describe('nextHash', () => {
 })
 
 describe('open-title intents', () => {
+  it.each(['live/tmdb:99', 'live/tvdb:99', 'movies/guide:1:2', 'tv/guide:1:2', 'movies/tvdb:42'])(
+    'rejects a foreign intent before playback or lookup: %s', (ref) => {
+      stubHash('#/' + ref)
+      expect(parseHash()).toBe('home')
+    },
+  )
+
   const stubIntentHash = (h: string) => {
     const replaceState = vi.fn()
     vi.stubGlobal('window', { location: { hash: h }, history: { state: null, replaceState } })

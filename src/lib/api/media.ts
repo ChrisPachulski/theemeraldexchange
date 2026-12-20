@@ -83,7 +83,18 @@ type RawShowRow = {
   content_rating?: string | null
 }
 
+/** Scanned file facts, independent of the negotiated playback stream. */
+export type EpisodeFileInfo = {
+  duration_secs: number | null
+  video_height: number | null
+  video_codec: string | null
+  hdr_format: string | null
+  audio: Array<{ language: string | null; codec: string | null; channels: number | null }>
+  subtitles: Array<{ language: string | null; codec: string | null; forced: boolean }>
+}
+
 type RawEpisodeRow = {
+  file_info?: EpisodeFileInfo
   id: number
   show_id: number
   season: number
@@ -161,6 +172,7 @@ export type MediaShow = {
 }
 
 export type MediaEpisode = {
+  fileInfo?: EpisodeFileInfo
   id: number
   showId: number
   season: number
@@ -293,6 +305,9 @@ type RawChapterRow = { title: string | null; start_secs: number; end_secs: numbe
 
 /** A persisted watch-progress row (camelCase-normalised from media-core). */
 export type WatchEntry = {
+  showId?: number | null
+  showTmdbId?: number | null
+  movieTmdbId?: number | null
   mediaKind: PlayableKind
   mediaId: number
   positionSecs: number
@@ -312,6 +327,9 @@ export type WatchEntry = {
 }
 
 type RawWatchRow = {
+  show_id?: number | null
+  show_tmdb_id?: number | null
+  movie_tmdb_id?: number | null
   media_kind: PlayableKind
   media_id: number
   position_secs: number
@@ -562,6 +580,7 @@ function normShow(r: RawShowRow): MediaShow {
 
 function normEpisode(r: RawEpisodeRow): MediaEpisode {
   return {
+    ...(r.file_info ? { fileInfo: r.file_info } : {}),
     id: r.id,
     showId: r.show_id,
     season: r.season,
@@ -675,6 +694,9 @@ function absolutizeGrant(g: RawPlaybackGrant): PlaybackGrant {
 
 function normWatch(r: RawWatchRow): WatchEntry {
   return {
+    showId: r.show_id,
+    showTmdbId: r.show_tmdb_id,
+    movieTmdbId: r.movie_tmdb_id,
     mediaKind: r.media_kind,
     mediaId: r.media_id,
     positionSecs: r.position_secs,

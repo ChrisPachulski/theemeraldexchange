@@ -1,3 +1,4 @@
+import { PosterArtwork } from '../PosterArtwork'
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { TrendingRow } from '../search/TrendingRow'
 import { openIntent } from '../../lib/router'
@@ -64,20 +65,8 @@ export function PosterShelf({ label, cards, empty }: { label: string; cards: Car
             return (
               <div key={c.key} className="trending__card-wrap">
                 <button type="button" className="trending__card" onClick={c.onOpen}>
-                  {img ? (
-                    <img
-                      className="trending__poster"
-                      {...img}
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : (
-                    <div className="trending__poster trending__poster--fallback" aria-hidden="true">
-                      {c.title.charAt(0)}
-                    </div>
-                  )}
+                  <PosterArtwork image={img} title={c.title} className="trending__poster"
+                    fallbackClass="trending__poster trending__poster--fallback" />
                   {c.progress != null && (
                     <span className="home-shelf__progress" aria-hidden="true">
                       <span style={{ width: `${Math.round(c.progress * 100)}%` }} />
@@ -98,16 +87,20 @@ export function PosterShelf({ label, cards, empty }: { label: string; cards: Car
 }
 
 type Library = {
+  tmdbId?: number | null
   title: string
   certification?: string | null
   images?: Array<{ coverType: string; remoteUrl?: string; url?: string }>
 }
 
-function posterIndex(items: Library[] | undefined): Map<string, string> {
-  const map = new Map<string, string>()
+function posterIndex(items: Library[] | undefined): Map<string, string | undefined> {
+  const map = new Map<string, string | undefined>()
   for (const item of items ?? []) {
-    const poster = pickPoster(item.images)
-    if (poster) map.set(titleKey(item.title), poster)
+    const poster = pickPoster(item.images) ?? undefined
+    if (item.tmdbId) map.set(`id:${item.tmdbId}`, poster)
+    const key = titleKey(item.title)
+    // An ambiguous legacy row should keep its own poster, never a remake's.
+    map.set(key, map.has(key) ? undefined : poster)
   }
   return map
 }
@@ -123,22 +116,31 @@ function ContinueWatchingShelf({ movies, shows }: { movies?: Library[]; shows?: 
   const showCerts = useMemo(() => certsByTitle(shows ?? []), [shows])
   const rows = useMemo(
     () =>
-      continueWatching(watch.data?.values() ?? []).filter(
+      continueWatching([...(watch.data?.values() ?? [])].filter(
         (r) =>
           !ratingGate.capped ||
           titleAllowed(r.mediaKind === 'movie' ? movieCerts : showCerts, resumeTitle(r), ratingGate.allows),
-      ),
+      )),
     [watch.data, ratingGate, movieCerts, showCerts],
   )
-  if (watch.isPending || watch.error) return null
+  if (watch.isPending) return <p role="status">Loading Continue watching…</p>
+  const retry = watch.isError && (
+    <div role="alert">
+      Couldn’t refresh Continue watching.{' '}
+      <button type="button" onClick={() => void watch.refetch()}>Retry</button>
+    </div>
+  )
 
   const cards: Card[] = rows.map((r) => {
     const title = resumeTitle(r)
-    const arr = (r.mediaKind === 'movie' ? moviePosters : showPosters).get(titleKey(title))
+    const tmdb = r.mediaKind === 'movie' ? r.movieTmdbId : r.showTmdbId
+    const arr = (r.mediaKind === 'movie' ? moviePosters : showPosters).get(tmdb ? `id:${tmdb}` : titleKey(title))
+    const left = r.durationSecs && r.durationSecs > r.positionSecs
+      ? `${Math.max(1, Math.round((r.durationSecs - r.positionSecs) / 60))} min left` : null
     return {
       key: `${r.mediaKind}:${r.mediaId}`,
       title,
-      meta: episodeLabel(r),
+      meta: [episodeLabel(r), left].filter(Boolean).join(' · ') || null,
       poster: arr ?? r.posterPath,
       blurhash: arr ? null : r.posterBlurhash,
       progress: r.durationSecs ? Math.min(1, r.positionSecs / r.durationSecs) : null,
@@ -148,7 +150,9 @@ function ContinueWatchingShelf({ movies, shows }: { movies?: Library[]; shows?: 
 
   return (
     <>
-      <PosterShelf label="Continue watching" cards={cards} empty="Nothing to jump back into yet" />
+      {retry}
+      {(!watch.isError || cards.length > 0) &&
+        <PosterShelf label="Continue watching" cards={cards} empty="Nothing to jump back into yet" />}
       {playing && (
         <Suspense fallback={null}>
           <MediaPlayer

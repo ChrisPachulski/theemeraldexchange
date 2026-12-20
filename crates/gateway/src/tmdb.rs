@@ -933,7 +933,9 @@ const SEASON_POSTER_BASE: &str = "https://image.tmdb.org/t/p/w342";
 const AVATAR_BASE: &str = "https://image.tmdb.org/t/p/w185";
 const REVIEWS_CAP: usize = 10;
 /// A review's text past this many characters is cut, with "…".
-const REVIEW_CHARS: usize = 700;
+// A card opens a reader on Apple. Keep the response bounded even when
+// the upstream sends an essay, and signal the excerpt to the reader.
+const REVIEW_CHARS: usize = 4096;
 
 /// /art's and /reviews' `type` (TMDB's path segment) and `tmdbId`, both
 /// checked before any upstream call; else the 400's error code.
@@ -1057,7 +1059,10 @@ fn project_reviews(results: &[Value]) -> Vec<Value> {
     fn created(r: &Value) -> Option<&str> {
         r.get("created_at").and_then(Value::as_str)
     }
-    let mut rows: Vec<&Value> = results.iter().collect();
+    let mut rows: Vec<&Value> = results
+        .iter()
+        .filter(|r| text_at(r, "content").is_some_and(|text| !text.trim().is_empty()))
+        .collect();
     rows.sort_by(|a, b| created(b).cmp(&created(a)));
     rows.into_iter()
         .take(REVIEWS_CAP)
@@ -1072,20 +1077,24 @@ fn project_reviews(results: &[Value]) -> Vec<Value> {
                 .cloned()
                 .unwrap_or(Value::Null);
             let content = r.get("content").and_then(Value::as_str).unwrap_or_default();
-            json!({
+            let mut review = json!({
                 "author": author,
                 "avatar": text_at(details, "avatar_path").map(avatar_url),
                 "rating": rating,
                 "date": created(r),
                 "content": clip_review(content),
-            })
+            });
+            if content.trim().chars().nth(REVIEW_CHARS).is_some() {
+                review["truncated"] = json!(true);
+            }
+            review
         })
         .collect()
 }
 
 /// GET /api/tmdb/reviews?type=movie|tv&tmdbId=: `{ reviews: [{ author,
 /// avatar, rating, date, content }] }`, TMDB's newest reviews with their
-/// text cut for a card. An unknown title has none (and is kept).
+/// bounded reader text and optional truncated flag. An unknown title has none (and is kept).
 async fn reviews(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) -> Response {
     if !st.config.tmdb_configured() {
         return not_configured();

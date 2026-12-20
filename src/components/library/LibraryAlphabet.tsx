@@ -1,7 +1,6 @@
 import './LibraryAlphabet.css'
 
-// Plex-style A–Z bucket filter. Renders a horizontal pill row (ALL · A · B
-// · … · Z · #) above the library result grid. Letters that have no entries
+// Vertical A–Z bucket filter (All · A · B · … · Z · #). Letters that have no entries
 // in the current library set render dimmed and disabled. The "#" bucket
 // catches titles that start with anything that isn't a Latin letter
 // (numbers, brackets, accented characters that don't normalize cleanly).
@@ -36,11 +35,31 @@ type Props = {
 
 export function LibraryAlphabet({ available, value, onChange, totalCount }: Props) {
   return (
-    <nav className="alpha" role="tablist" aria-label="Filter by letter">
+    <nav className="alpha" role="tablist" aria-label="Filter by letter" aria-orientation="vertical"
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled')]
+        const current = tabs.findIndex(tab => tab === event.target)
+        if (current < 0) return
+        let next: number
+        switch (event.key) {
+          case 'ArrowDown': next = (current + 1) % tabs.length; break
+          case 'ArrowUp': next = (current + tabs.length - 1) % tabs.length; break
+          case 'Home': next = 0; break
+          case 'End': next = tabs.length - 1; break
+          default: return
+        }
+        event.preventDefault()
+        const target = tabs[next]
+        target.focus()
+        if (target.getAttribute('aria-selected') !== 'true') target.click()
+      }}
+    >
       <button
         type="button"
         role="tab"
         aria-selected={value === 'all'}
+        tabIndex={value === 'all' || !available.has(value) ? 0 : -1}
         className={`alpha__chip alpha__chip--all${value === 'all' ? ' alpha__chip--active' : ''}`}
         onClick={() => onChange('all')}
       >
@@ -57,6 +76,7 @@ export function LibraryAlphabet({ available, value, onChange, totalCount }: Prop
             type="button"
             role="tab"
             aria-selected={active}
+            tabIndex={active ? 0 : -1}
             disabled={!enabled}
             className={`alpha__chip${active ? ' alpha__chip--active' : ''}${enabled ? '' : ' alpha__chip--empty'}`}
             onClick={() => onChange(active ? 'all' : letter)}

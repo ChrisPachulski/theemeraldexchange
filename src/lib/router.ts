@@ -23,7 +23,11 @@ function rawHash(): string {
 /** The intent for this hash, or null; an episode suffix is tv-only. */
 function matchIntent(): RegExpExecArray | null {
   const m = INTENT.exec(rawHash())
-  return m && (m[1] === 'tv' || !m[2].includes('/')) ? m : null
+  if (!m) return null
+  const [, route, ref] = m
+  if (route === 'live') return /^(?:guide:\d+:)?\d+$/.test(ref) ? m : null
+  if (ref.startsWith('guide:')) return null
+  return route === 'tv' || /^(?:tmdb:)?\d+$/.test(ref) ? m : null
 }
 
 /** Split a tv ref into the show ref and the episode it asks for, if any. */

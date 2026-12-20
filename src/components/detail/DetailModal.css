@@ -193,6 +193,7 @@
 }
 
 .detail__title {
+  overflow-wrap: anywhere;
   font-family: var(--font-display);
   font-size: var(--t-2xl);
   font-weight: var(--w-display);
@@ -905,6 +906,30 @@ a.detail__btn {
 .detail__episode--play:hover .detail__episode-thumb::after,
 .detail__episode--play:focus-visible .detail__episode-thumb::after {
   opacity: 1;
+}
+
+/* Keep the play affordance readable over both real stills and fallback numbers. */
+.detail__episode--play:is(:hover, :focus-visible) .detail__episode-thumb-num { opacity: 0; }
+.detail__episode--play:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
+.detail__episode-formats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+  margin-top: var(--s-1);
+  font-size: var(--t-xs);
+  color: var(--text);
+}
+.detail__episode-formats > span {
+  background: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px var(--s-2);
+  overflow-wrap: anywhere;
+}
+.detail__availability {
+  font-size: var(--t-xs);
+  font-weight: var(--w-title);
+  color: var(--text-muted);
 }
 
 /* Resume bar along the bottom of the still. */

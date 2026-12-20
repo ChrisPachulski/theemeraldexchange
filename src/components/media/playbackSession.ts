@@ -11,6 +11,13 @@ export const HEARTBEAT_INTERVAL_MS = 10_000
 // trailing credits don't leave it stuck at "99% — resume".
 export const COMPLETE_TAIL_SECS = 30
 
+/** Same rule as PositionReporter on Apple, including final and keepalive saves.
+ * Cap the credits allowance at 10% so opening a short clip cannot finish it. */
+export function isPlaybackComplete(pos: number, dur: number | null): boolean {
+  if (!Number.isFinite(pos) || dur == null || !Number.isFinite(dur) || dur <= 0) return false
+  return pos >= dur - Math.min(COMPLETE_TAIL_SECS, dur * 0.1) || pos / dur >= 0.95
+}
+
 /** The slice of mediaApi the session drives (the mock boundary in tests). */
 export type PlaybackSessionApi = {
   playback: (
@@ -170,7 +177,7 @@ export function absoluteProgress(args: {
   const dur = isHls
     ? args.grantDurationSecs
     : (args.durationSecs ?? args.grantDurationSecs ?? null)
-  const completed = dur != null && pos >= Math.max(0, dur - COMPLETE_TAIL_SECS)
+  const completed = isPlaybackComplete(pos, dur)
   return { pos, dur, completed }
 }
 

@@ -126,3 +126,8 @@
     padding-right: var(--s-3);
   }
 }
+
+.lib-filters__clear {
+  padding-inline: var(--s-3);
+  color: var(--emerald);
+}

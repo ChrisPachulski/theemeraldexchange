@@ -320,6 +320,7 @@ async fn catalog_read_routes() {
 #[tokio::test]
 async fn favorites_add_list_remove_and_validate() {
     let t = app().await;
+    channel(&t.pool, 10, 1123, "Deep Channel", None, None, 2).await;
     let add = |kind: &str, item: &str| json!({"kind": kind, "itemId": item}).to_string();
     let r = t
         .send(Method::POST, "/api/iptv/favorites", &add("live", "10"))
@@ -332,6 +333,7 @@ async fn favorites_add_list_remove_and_validate() {
         (&json!("plex:42"), &json!("live"), &json!("10"))
     );
     assert!(list[0]["added_ts"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(list[0]["title"], "Deep Channel");
     // Another member sees none of it.
     let other = t
         .call(
@@ -794,6 +796,8 @@ async fn epg_search_route() {
     assert_eq!(
         body["hits"][1],
         json!({"streamId": 700, "channelName": "YES Network", "categoryId": 5, "programIndex": 0,
+            "channel": {"stream_id": 700, "num": 500, "name": "YES Network", "category_id": 5,
+                "stream_icon": null, "epg_channel_id": "yes.us", "tv_archive": 0, "tv_archive_duration": null},
             "programme": {"channel_id": "yes.us", "start_utc": "2026-07-06T01:00:00Z", "stop_utc": "2026-07-06T02:00:00Z",
                 "title": "Pregame", "description": "Yankees preview"}})
     );
