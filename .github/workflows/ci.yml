@@ -473,3 +473,6 @@ jobs:
 
       - name: Foreign dub reject test
         run: scripts/test-reject-foreign-dubs.sh
+
+      - name: Exposure monitor test
+        run: scripts/test-exposure-monitor.sh

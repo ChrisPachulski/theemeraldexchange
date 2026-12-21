@@ -15,7 +15,9 @@
 #   1. Public DNS — every known hostname must resolve to Cloudflare or Netlify
 #      ranges. Anything else (a residential/ISP IP) = origin leak.
 #   2. NAS container port bindings — flags NEW services bound to 0.0.0.0
-#      (reachable on the LAN IP, bypassing Cloudflare).
+#      (reachable on the LAN IP, bypassing Cloudflare). A run that cannot read
+#      Docker leaves the baseline alone, and a stopped container keeps its known
+#      ports, so an outage or a restart is not reported as new ports.
 #   3. Plex Remote Access — PublishServerOnPlexOnlineKey must stay 0
 #      (1 = Plex is publishing the home WAN IP to plex.tv again).
 #   4. Internet reachability — TCP WAN_PORT (Plex, 32400) must not answer from
@@ -32,8 +34,8 @@
 # in review-server.mailto (mode 600, one line, shared with
 # review-server-monitor.sh) beside the installed copy. The same set of alerts
 # is mailed once, then again after REMAIL_SECS while it lasts, and one
-# "cleared" email follows when a mailed drift is gone. The macOS notification
-# alone went unseen for six months of Plex alerts (2026).
+# "cleared" email follows when a mailed drift is gone and every check answered.
+# The macOS notification alone went unseen for six months of Plex alerts (2026).
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -77,9 +79,11 @@ add_alert() { ALERTS="${ALERTS}- $1\n"; }
 
 # --- 1. DNS ----------------------------------------------------------------
 DNS_STATE=""
+UNCHECKED=""                          # checks that got no answer this run
 for h in $HOSTS; do
   ips="$(dig +short A "$h" 2>/dev/null | grep -E '^[0-9.]+$' | sort | tr '\n' ',')"
   DNS_STATE="${DNS_STATE}${h}=${ips};"
+  [ -n "$ips" ] || UNCHECKED="${UNCHECKED} DNS:$h"
   for ip in $(echo "$ips" | tr ',' ' '); do
     [ -z "$ip" ] && continue
     if ! is_safe_ip "$ip"; then
@@ -89,15 +93,32 @@ for h in $HOSTS; do
 done
 
 # --- 2 & 3. NAS (ports + Plex) --------------------------------------------
+# "docker=ok" is printed only when docker ps worked, so "no answer" and "no
+# published ports" stay different. Only running containers are listed: one that
+# is restarting shows no ports.
 NAS_OUT="$($SSH "$NAS" '
-  docker ps --format "{{.Names}} {{.Ports}}" 2>/dev/null | grep -oE "[a-z0-9_-]+ .*0\.0\.0\.0:[0-9-]+" | grep -oE "^[a-z0-9_-]+:?[0-9-]*|0\.0\.0\.0:[0-9-]+" | paste -sd, - ;
-  echo "@@@";
+  if CTS="$(timeout 30 docker ps --filter status=running --format "{{.Names}}|{{.Ports}}" 2>/dev/null)"; then
+    echo "docker=ok"; printf "%s\n" "$CTS" | sed "s/^/ct=/";
+  fi;
   PREF="/mnt/user/appdata/Plex-Media-Server/Library/Application Support/Plex Media Server/Preferences.xml";
-  grep -oE "PublishServerOnPlexOnlineKey=\"[^\"]*\"" "$PREF" 2>/dev/null | grep -oE "[0-9]+\"" | tr -d "\"" ;
+  grep -oE "PublishServerOnPlexOnlineKey=\"[^\"]*\"" "$PREF" 2>/dev/null | grep -oE "[0-9]+\"" | tr -d "\"" | sed "s/^/plex=/" ;
 ' 2>/dev/null)"
 
-NAS_PORTS="$(echo "$NAS_OUT" | sed -n '1p')"
-PLEX_PUBLISH="$(echo "$NAS_OUT" | awk '/@@@/{getline; print; exit}')"
+NAS_READ=0
+case "$NAS_OUT" in *docker=ok*) NAS_READ=1 ;; *) UNCHECKED="$UNCHECKED NAS-ports" ;; esac
+CONTAINERS="$(echo "$NAS_OUT" | sed -n 's/^ct=//p')"
+RUNNING=" $(echo "$CONTAINERS" | cut -d'|' -f1 | tr '\n' ' ') "
+# One container=port/proto entry per port published on 0.0.0.0.
+BINDS="$(echo "$CONTAINERS" | awk -F'|' '{
+  n = split($2, a, ", ")
+  for (i = 1; i <= n; i++) if (a[i] ~ /^0\.0\.0\.0:[0-9-]+->/) {
+    port = a[i]; sub(/^0\.0\.0\.0:/, "", port); sub(/->.*/, "", port)
+    proto = a[i]; sub(/.*\//, "", proto)
+    print $1 "=" port "/" proto
+  }
+}' | sort -u | paste -sd, -)"
+PLEX_PUBLISH="$(echo "$NAS_OUT" | sed -n 's/^plex=//p')"
+[ -n "$PLEX_PUBLISH" ] || UNCHECKED="$UNCHECKED Plex-setting"
 
 if [ -n "$PLEX_PUBLISH" ] && [ "$PLEX_PUBLISH" != "0" ]; then
   add_alert "PLEX REMOTE ACCESS RE-ENABLED: PublishServerOnPlexOnlineKey=$PLEX_PUBLISH (publishing home WAN IP to plex.tv). Re-disable in Plex → Settings → Remote Access."
@@ -112,16 +133,21 @@ case "$WAN_OUT" in
     WAN_STATE="open"
     add_alert "PORT $WAN_PORT ANSWERS FROM THE INTERNET: a router forward or UPnP mapping exposes Plex on the home address. Remove the forward in the router, and check Plex → Settings → Remote Access is off." ;;
   *'"reachable":false'*) WAN_STATE="closed" ;;
-  *) WAN_STATE="not checked (the outside checker gave no answer)" ;;
+  *) WAN_STATE="not checked (the outside checker gave no answer)"; UNCHECKED="$UNCHECKED port-$WAN_PORT" ;;
 esac
 
-CUR="{\"dns\":\"$DNS_STATE\",\"nas_ports\":\"$NAS_PORTS\",\"plex_publish\":\"$PLEX_PUBLISH\"}"
-
 # --- baseline diff for NEW 0.0.0.0 binds -----------------------------------
-if [ -f "$BASELINE" ]; then
-  OLD_PORTS="$(grep -oE '"nas_ports":"[^"]*"' "$BASELINE" | sed 's/"nas_ports":"//;s/"$//')"
-  for p in $(echo "$NAS_PORTS" | tr ',' ' '); do
-    case ",$OLD_PORTS," in *",$p,"*) : ;; *) [ -n "$p" ] && add_alert "NEW PUBLIC BIND: $p now on 0.0.0.0 (LAN-reachable, bypasses Cloudflare). Rebind to 127.0.0.1 if it should only be reached via the tunnel." ;; esac
+# A known bind leaves the baseline only when its container runs without it, so
+# a port that was closed and later reopened still alerts. A baseline from
+# before "binds" existed counts as a first run.
+KNOWN="$BINDS"
+if [ "$NAS_READ" = 1 ] && grep -q '"binds":"' "$BASELINE" 2>/dev/null; then
+  OLD_BINDS="$(sed -n 's/.*"binds":"\([^"]*\)".*/\1/p' "$BASELINE")"
+  for b in $(echo "$BINDS" | tr ',' ' '); do
+    case ",$OLD_BINDS," in *",$b,"*) : ;; *) add_alert "NEW PUBLIC BIND: ${b%%=*} now publishes ${b#*=} on 0.0.0.0 (LAN-reachable, bypasses Cloudflare). Rebind to 127.0.0.1 if it should only be reached via the tunnel." ;; esac
+  done
+  for b in $(echo "$OLD_BINDS" | tr ',' ' '); do
+    case "$RUNNING" in *" ${b%%=*} "*) : ;; *) KNOWN="${KNOWN:+$KNOWN,}$b" ;; esac
   done
 fi
 
@@ -143,11 +169,18 @@ if [ -n "$ALERTS" ]; then
   fi
   echo "DRIFT DETECTED — see $LOG"
 else
-  if [ -f "$MAILED" ]; then
+  if [ -f "$MAILED" ] && [ -z "$UNCHECKED" ]; then
     email "EEX exposure drift cleared" "The latest run found nothing new: DNS, Plex Remote Access and port $WAN_PORT are fine, and no port binding was added since the run before." normal && rm -f "$MAILED"
   fi
-  echo "[$TS] OK — DNS/ports/Plex all within baseline; port $WAN_PORT from the internet: $WAN_STATE."
+  if [ -n "$UNCHECKED" ]; then
+    echo "[$TS] INCOMPLETE — no drift in what answered; not checked:$UNCHECKED."
+  else
+    echo "[$TS] OK — DNS/ports/Plex all within baseline; port $WAN_PORT from the internet: $WAN_STATE."
+  fi
 fi
 
-# refresh baseline (always, so a single drift doesn't re-alert forever)
-echo "$CUR" > "$BASELINE"
+# Refresh the baseline after every run that read Docker, drift or not, so a
+# single new bind doesn't re-alert forever.
+if [ "$NAS_READ" = 1 ]; then
+  echo "{\"dns\":\"$DNS_STATE\",\"binds\":\"$KNOWN\",\"plex_publish\":\"$PLEX_PUBLISH\"}" > "$BASELINE"
+fi
