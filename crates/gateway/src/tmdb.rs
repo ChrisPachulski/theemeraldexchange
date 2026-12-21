@@ -209,8 +209,11 @@ async fn credits(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri)
 /// TMDB's still CDN at a TV card's size.
 const STILL_BASE: &str = "https://image.tmdb.org/t/p/w780";
 
-/// GET /api/tmdb/stills?tvdbId=&season=: `{ stills: { "<episode>": url } }`,
-/// TMDB's per-episode stills for one season. Sonarr has no screenshot for many
+/// GET /api/tmdb/stills?tvdbId=&season=: `{ stills: { "<episode>": url },
+/// episodes?: { "<episode>": { vote_average?, vote_count?, directors? } } }`,
+/// TMDB's per-episode stills for one season, and from the same season
+/// payload each episode's TMDB score and directors ([`project_episode_facts`];
+/// `episodes` is left out when no episode has either). Sonarr has no screenshot for many
 /// older shows, so the apps' episode cards all showed the same series art
 /// (24 on the Apple TV, 2026-11-18). An unknown show or season is empty.
 async fn stills(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) -> Response {
@@ -225,21 +228,21 @@ async fn stills(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) 
         return err(StatusCode::BAD_REQUEST, "invalid_season");
     };
     let key = format!("{tvdb_id}:{season}");
-    if let Some(stills) = st.stills_cache.seasons.get(&key) {
-        return Json(json!({ "stills": stills })).into_response();
+    if let Some(body) = st.stills_cache.seasons.get(&key) {
+        return Json(body).into_response();
     }
     match season_stills(&st, tvdb_id, season).await {
-        Ok((stills, cacheable)) => {
+        Ok((body, cacheable)) => {
             if cacheable {
-                st.stills_cache.seasons.put(&key, stills.clone());
+                st.stills_cache.seasons.put(&key, body.clone());
             }
-            Json(json!({ "stills": stills })).into_response()
+            Json(body).into_response()
         }
         Err(failure) => failure,
     }
 }
 
-/// TVDB `season`'s stills as the route answers them and whether the answer
+/// TVDB `season`'s stills body as the route answers it and whether the answer
 /// may be cached, or the failure response (never cached). An answer that
 /// rests on a TMDB failure further in (the TVDB order, or the split lookup
 /// past the found entry) is given but not cached, so the next call retries.
@@ -261,12 +264,12 @@ async fn season_stills(
         return Err(internal());
     };
     let Some(id) = data.pointer("/tv_results/0/id").filter(|v| truthy(v)) else {
-        return Ok((json!({}), true));
+        return Ok((stills_body(IndexMap::new(), IndexMap::new()), true));
     };
     // A TVDB-ordered show (One Piece): TVDB season N is not TMDB's own.
     let (order, order_known) = tvdb_order_stills(st, id, season).await;
     if let Some(stills) = order {
-        return Ok((json!(stills), true));
+        return Ok((stills_body(stills, IndexMap::new()), true));
     }
     let mut reply = tmdb_fetch(st, &format!("/tv/{}/season/{season}", js_string(id)), &[]).await;
     let own = reply.status != StatusCode::NOT_FOUND;
@@ -277,13 +280,13 @@ async fn season_stills(
             // Not split: a season TMDB's own seasons lack may sit in a group
             // that extends them (Dragon Ball's TVDB seasons 2-6).
             return Ok(match other_order_stills(st, id, season).await {
-                Some(stills) => (json!(stills), true),
-                None => (json!({}), false),
+                Some(stills) => (stills_body(stills, IndexMap::new()), true),
+                None => (stills_body(IndexMap::new(), IndexMap::new()), false),
             });
         };
         reply = tmdb_fetch(st, &format!("/tv/{next_id}/season/{next_season}"), &[]).await;
         if reply.status == StatusCode::NOT_FOUND {
-            return Ok((json!({}), true));
+            return Ok((stills_body(IndexMap::new(), IndexMap::new()), true));
         }
     }
     if !reply.is_success() {
@@ -293,8 +296,9 @@ async fn season_stills(
         return Err(internal());
     };
     let stills = project_stills(&body);
+    let facts = project_episode_facts(&body);
     if !own {
-        return Ok((json!(stills), order_known));
+        return Ok((stills_body(stills, facts), order_known));
     }
     // A library row titled by another episode of its season than its slot's
     // (media-core's season_titles) shows that episode's still.
@@ -309,7 +313,23 @@ async fn season_stills(
         }
         _ => Vec::new(),
     };
-    Ok((json!(remap_stills(stills, &matched)), order_known))
+    Ok((
+        stills_body(
+            remap_stills(stills, &matched),
+            remap_stills(facts, &matched),
+        ),
+        order_known,
+    ))
+}
+
+/// The /stills answer: `{ stills }`, plus `episodes` when any episode has a
+/// score or a director (older apps read only `stills`).
+fn stills_body(stills: IndexMap<String, Value>, episodes: IndexMap<String, Value>) -> Value {
+    let mut body = json!({ "stills": stills });
+    if !episodes.is_empty() {
+        body["episodes"] = json!(episodes);
+    }
+    body
 }
 
 /// `(slot, TMDB episode)` for every library row of `season` of TVDB series
@@ -342,7 +362,8 @@ async fn season_pins(
     rows
 }
 
-/// `stills` (TMDB episode number -> URL) with each `(slot, TMDB episode)`
+/// `stills` (TMDB episode number -> URL, or -> facts: the same rule moves
+/// both) with each `(slot, TMDB episode)`
 /// of `rows` ([`season_pins`]) showing that episode's still at the slot,
 /// or none when that episode has none. Read from the unmapped answer, so two
 /// rows that trade places both get the other's. A row with no episode of its
@@ -610,6 +631,51 @@ async fn split_season(
     }
 }
 
+/// Episode number -> `{ vote_average, vote_count, directors }` from the
+/// season payload the stills come from (no extra TMDB call): the score only
+/// when TMDB has votes for it (an unrated episode reads 0.0), the names of its
+/// crew whose job is "Director" (deduplicated, TMDB's order), each key left
+/// out when absent, and an episode with neither left out.
+fn project_episode_facts(season: &Value) -> IndexMap<String, Value> {
+    season
+        .get("episodes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.get("episode_number").and_then(Value::as_u64)?;
+            let mut facts = serde_json::Map::new();
+            let votes = e.get("vote_count").and_then(Value::as_u64).unwrap_or(0);
+            let score = e
+                .get("vote_average")
+                .and_then(Value::as_f64)
+                .filter(|s| *s > 0.0 && s.is_finite());
+            if let (Some(score), true) = (score, votes > 0) {
+                facts.insert("vote_average".into(), json!(score));
+                facts.insert("vote_count".into(), json!(votes));
+            }
+            let mut directors: Vec<&str> = Vec::new();
+            for c in e
+                .get("crew")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if c.get("job").and_then(Value::as_str) == Some("Director")
+                    && let Some(name) = text_at(c, "name").map(str::trim).filter(|s| !s.is_empty())
+                    && !directors.contains(&name)
+                {
+                    directors.push(name);
+                }
+            }
+            if !directors.is_empty() {
+                facts.insert("directors".into(), json!(directors));
+            }
+            (!facts.is_empty()).then(|| (n.to_string(), Value::Object(facts)))
+        })
+        .collect()
+}
+
 /// Episode number -> still URL, for the episodes TMDB has a still for.
 fn project_stills(season: &Value) -> IndexMap<String, Value> {
     season
@@ -684,18 +750,84 @@ fn project_person_cast(cast: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
         .collect()
 }
 
-/// The projected combined_credits, or the response to send instead.
-async fn person_cast(
-    st: &AppState,
-    person_id: u64,
-) -> Result<Vec<IndexMap<&'static str, Value>>, Response> {
+/// Movie and TV crew rows with a title or name, each with its `job`:
+/// directing first, then popularity and rating, capped, projected onto the
+/// cast row's fields with `job` for `character` (the apps' PersonCredit;
+/// "More by {director}" reads the Director rows). One row per (title, job).
+fn project_person_crew(crew: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
+    let titled = |r: &&Value| {
+        matches!(
+            r.get("media_type").and_then(Value::as_str),
+            Some("movie" | "tv")
+        ) && (r.get("title").is_some_and(truthy) || r.get("name").is_some_and(truthy))
+            && r.get("job")
+                .and_then(Value::as_str)
+                .is_some_and(|j| !j.is_empty())
+    };
+    let directing = |r: &Value| r.get("job").and_then(Value::as_str) == Some("Director");
+    let mut rows: Vec<&Value> = crew.iter().filter(titled).collect();
+    rows.sort_by(|a, b| {
+        directing(b).cmp(&directing(a)).then_with(|| {
+            let pop = sort_key(b, "popularity") - sort_key(a, "popularity");
+            let d = if pop != 0.0 && !pop.is_nan() {
+                pop
+            } else {
+                sort_key(b, "vote_average") - sort_key(a, "vote_average")
+            };
+            d.partial_cmp(&0.0).unwrap_or(Ordering::Equal)
+        })
+    });
+    let mut seen: Vec<(String, String, String)> = Vec::new();
+    rows.into_iter()
+        .filter(|r| {
+            let key = (
+                js_string(r.get("media_type").unwrap_or(&Value::Null)),
+                js_string(r.get("id").unwrap_or(&Value::Null)),
+                js_string(r.get("job").unwrap_or(&Value::Null)),
+            );
+            let fresh = !seen.contains(&key);
+            if fresh {
+                seen.push(key);
+            }
+            fresh
+        })
+        .take(PERSON_CAST_CAP)
+        .map(|r| {
+            let mut m = IndexMap::new();
+            if let Some(id) = r.get("id") {
+                m.insert("id", id.clone());
+            }
+            for k in [
+                "media_type",
+                "title",
+                "name",
+                "poster_path",
+                "release_date",
+                "first_air_date",
+                "job",
+                "vote_average",
+            ] {
+                m.insert(k, or_null(r, k));
+            }
+            m
+        })
+        .collect()
+}
+
+type Credits = Vec<IndexMap<&'static str, Value>>;
+
+/// The projected combined_credits (cast, crew), or the response to send
+/// instead.
+async fn person_credits_of(st: &AppState, person_id: u64) -> Result<(Credits, Credits), Response> {
     let reply = tmdb_fetch(st, &format!("/person/{person_id}/combined_credits"), &[]).await;
     if !reply.is_success() {
         return Err(err(StatusCode::BAD_GATEWAY, "tmdb_credits_failed"));
     }
     let data = parse(&reply).ok_or_else(internal)?;
     let cast = list(&data, "cast").ok_or_else(internal)?;
-    Ok(project_person_cast(cast))
+    // A malformed crew costs only the crew: cast was all the route ever sent.
+    let crew = list(&data, "crew").unwrap_or_default();
+    Ok((project_person_cast(cast), project_person_crew(crew)))
 }
 
 async fn person(
@@ -716,8 +848,8 @@ async fn person(
     let Some(p) = parse(&reply) else {
         return internal();
     };
-    let cast = match person_cast(&st, person_id).await {
-        Ok(cast) => cast,
+    let cast = match person_credits_of(&st, person_id).await {
+        Ok((cast, _)) => cast,
         Err(res) => return res,
     };
     let mut body: IndexMap<&str, Value> = IndexMap::new();
@@ -733,7 +865,8 @@ async fn person(
     Json(body).into_response()
 }
 
-/// The filmography without the bio fetch.
+/// The filmography without the bio fetch: `{ cast, crew? }`, `crew` (rows
+/// with their `job`) only when the person has any.
 async fn person_credits(
     State(st): State<AppState>,
     _auth: auth::RequireAuth,
@@ -745,8 +878,9 @@ async fn person_credits(
     let Some(person_id) = positive_id(Some(&person_id)) else {
         return err(StatusCode::BAD_REQUEST, "invalid_personId");
     };
-    match person_cast(&st, person_id).await {
-        Ok(cast) => Json(json!({ "cast": cast })).into_response(),
+    match person_credits_of(&st, person_id).await {
+        Ok((cast, crew)) if crew.is_empty() => Json(json!({ "cast": cast })).into_response(),
+        Ok((cast, crew)) => Json(json!({ "cast": cast, "crew": crew })).into_response(),
         Err(res) => res,
     }
 }
@@ -996,11 +1130,27 @@ fn project_art(kind: &str, body: &Value) -> Value {
             }
         }
     }
-    json!({ "logo": pick_logo(logos), "seasons": seasons })
+    let mut art = json!({ "logo": pick_logo(logos), "seasons": seasons });
+    // A show's TMDB score rides on the /tv/{id} payload already fetched
+    // (movies' come from Radarr); only when TMDB has votes for it.
+    let votes = body.get("vote_count").and_then(Value::as_u64).unwrap_or(0);
+    let score = body
+        .get("vote_average")
+        .and_then(Value::as_f64)
+        .filter(|s| *s > 0.0 && s.is_finite());
+    if kind == "tv"
+        && votes > 0
+        && let Some(score) = score
+    {
+        art["vote_average"] = json!(score);
+        art["vote_count"] = json!(votes);
+    }
+    art
 }
 
-/// GET /api/tmdb/art?type=movie|tv&tmdbId=: `{ logo, seasons: { "<n>": url } }`,
-/// the English (else wordless) title logo and every season's poster. Radarr
+/// GET /api/tmdb/art?type=movie|tv&tmdbId=: `{ logo, seasons: { "<n>": url },
+/// vote_average?, vote_count? }`, the English (else wordless) title logo,
+/// every season's poster and, for a show TMDB has votes for, its TMDB score. Radarr
 /// has a logo for few movies and Sonarr no season posters, so the apps'
 /// detail pages ask TMDB. An unknown title is empty (and kept).
 async fn art(State(st): State<AppState>, _auth: auth::RequireAuth, uri: Uri) -> Response {

@@ -358,7 +358,8 @@ async fn stills_follow_the_episode_a_library_row_is_titled_by() {
                 { "episode_number": 1, "still_path": "/3x1.jpg" },
                 { "episode_number": 2 },
                 { "episode_number": 3, "still_path": "/3x3.jpg" },
-                { "episode_number": 4, "still_path": "/3x4.jpg" },
+                { "episode_number": 4, "still_path": "/3x4.jpg", "vote_average": 8.0,
+                  "vote_count": 10 },
                 { "episode_number": 5, "still_path": "/3x5.jpg" },
             ] }),
         ),
@@ -412,6 +413,11 @@ async fn stills_follow_the_episode_a_library_row_is_titled_by() {
         }),
         "3 and 4 trade; slot 1's episode has no still; slot 6 shows 3x5, so slot 5, matching \
          nothing, shows none; another TMDB entry's row is not read"
+    );
+    assert_eq!(
+        v["episodes"],
+        json!({ "3": { "vote_average": 8.0, "vote_count": 10 } }),
+        "an episode's score moves with its still"
     );
 }
 
@@ -997,4 +1003,182 @@ async fn reviews_are_the_newest_ten_with_their_avatars_and_ratings() {
     let again = get_json(&app, &cookie, "/api/tmdb/reviews?type=movie&tmdbId=550").await;
     assert_eq!(again.1, v);
     assert_eq!(fake.count("/tmdb/3/movie/550/reviews"), 1, "cached");
+}
+
+// --- episode facts, crew, show score (Plex's detail-page TMDB data) --------------------
+
+#[test]
+fn episode_facts_keep_rated_scores_and_directors_and_drop_empty_episodes() {
+    let season = json!({ "episodes": [
+        { "episode_number": 1, "vote_average": 7.6, "vote_count": 120,
+          "crew": [
+              { "job": "Director", "name": "Toby Haynes" },
+              { "job": "Writer", "name": "Tony Gilroy" },
+              { "job": "Director", "name": "Toby Haynes" },
+              { "job": "Director", "name": "  " },
+          ] },
+        { "episode_number": 2, "vote_average": 0.0, "vote_count": 0, "crew": [] },
+        { "episode_number": 3, "vote_average": 8.1, "vote_count": 0,
+          "crew": [ { "job": "Director", "name": "Susanna White" },
+                    { "job": "Director", "name": "Benjamin Caron" } ] },
+        { "vote_average": 9.0, "vote_count": 5 },
+    ] });
+    let facts = super::project_episode_facts(&season);
+    assert_eq!(
+        serde_json::to_value(&facts).unwrap(),
+        json!({
+            "1": { "vote_average": 7.6, "vote_count": 120, "directors": ["Toby Haynes"] },
+            "3": { "directors": ["Susanna White", "Benjamin Caron"] },
+        }),
+        "an unrated score (no votes) is left out; an episode with nothing is left out"
+    );
+    assert!(super::project_episode_facts(&json!({})).is_empty());
+}
+
+#[tokio::test]
+async fn stills_carry_episode_scores_and_directors_from_the_same_season_call() {
+    use super::fake::Route;
+    let fake = super::fake::Fake::start(vec![
+        Route::json(
+            "/tmdb/3/find/393189",
+            200,
+            &json!({ "tv_results": [ { "id": 83867 } ] }),
+        ),
+        Route::json(
+            "/tmdb/3/tv/83867/season/1",
+            200,
+            &json!({ "episodes": [
+                { "episode_number": 1, "still_path": "/kassa.jpg", "vote_average": 7.6,
+                  "vote_count": 85, "crew": [ { "job": "Director", "name": "Toby Haynes" } ] },
+                { "episode_number": 2, "still_path": "/two.jpg", "vote_count": 0 },
+            ] }),
+        ),
+    ])
+    .await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let path = "/api/tmdb/stills?tvdbId=393189&season=1";
+    let (status, v) = get_json(&app, &cookie, path).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        v,
+        json!({
+            "stills": {
+                "1": "https://image.tmdb.org/t/p/w780/kassa.jpg",
+                "2": "https://image.tmdb.org/t/p/w780/two.jpg",
+            },
+            "episodes": {
+                "1": { "vote_average": 7.6, "vote_count": 85, "directors": ["Toby Haynes"] },
+            },
+        })
+    );
+    assert_eq!(fake.count("/tmdb/3/tv/83867/season/1"), 1);
+    fake.take();
+    let (_, again) = get_json(&app, &cookie, path).await;
+    assert_eq!(again, v, "the cached answer keeps the facts");
+    assert!(fake.take().is_empty(), "and asks TMDB nothing");
+}
+
+#[test]
+fn person_crew_puts_directing_first_once_per_title_and_job_with_the_job() {
+    let crew = [
+        json!({ "id": 1, "media_type": "movie", "title": "Produced", "job": "Producer", "popularity": 90 }),
+        json!({ "id": 2, "media_type": "movie", "title": "Free Guy", "job": "Director",
+                "popularity": 10, "release_date": "2021-08-11", "poster_path": "/fg.jpg",
+                "vote_average": 7.5, "department": "Directing" }),
+        json!({ "id": 2, "media_type": "movie", "title": "Free Guy", "job": "Director", "popularity": 10 }),
+        json!({ "id": 3, "media_type": "tv", "name": "Stranger Things", "job": "Director", "popularity": 50 }),
+        json!({ "id": 4, "media_type": "movie", "title": "No job" }),
+        json!({ "id": 5, "media_type": "person", "name": "Not a title", "job": "Director" }),
+        json!({ "id": 6, "media_type": "movie", "title": "", "job": "Director" }),
+    ];
+    let rows = super::project_person_crew(&crew);
+    let ids: Vec<_> = rows
+        .iter()
+        .map(|r| (r["id"].clone(), r["job"].clone()))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            (json!(3), json!("Director")),
+            (json!(2), json!("Director")),
+            (json!(1), json!("Producer")),
+        ]
+    );
+    assert_eq!(
+        serde_json::to_value(&rows[1]).unwrap(),
+        json!({ "id": 2, "media_type": "movie", "title": "Free Guy", "name": null,
+                "poster_path": "/fg.jpg", "release_date": "2021-08-11",
+                "first_air_date": null, "job": "Director", "vote_average": 7.5 })
+    );
+}
+
+#[tokio::test]
+async fn person_credits_forward_crew_and_the_bio_route_does_not() {
+    use super::fake::Route;
+    let fake = super::fake::Fake::start(vec![
+        Route::json(
+            "/tmdb/3/person/138/combined_credits",
+            200,
+            &json!({
+                "cast": [ { "id": 9, "media_type": "movie", "title": "Cameo", "popularity": 1 } ],
+                "crew": [ { "id": 2, "media_type": "movie", "title": "Free Guy", "job": "Director" } ],
+            }),
+        ),
+        Route::json("/tmdb/3/person/138", 200, &json!({ "id": 138, "name": "Shawn Levy" })),
+        Route::json(
+            "/tmdb/3/person/139/combined_credits",
+            200,
+            &json!({ "cast": [], "crew": "garbage" }),
+        ),
+    ])
+    .await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let (status, v) = get_json(&app, &cookie, "/api/tmdb/person/138/credits").await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["cast"][0]["title"], "Cameo");
+    assert_eq!(v["crew"][0]["title"], "Free Guy");
+    assert_eq!(v["crew"][0]["job"], "Director");
+    let (status, v) = get_json(&app, &cookie, "/api/tmdb/person/138").await;
+    assert_eq!(status, 200, "{v}");
+    assert!(
+        v.get("crew").is_none(),
+        "the bio route keeps its shape: {v}"
+    );
+    let (status, v) = get_json(&app, &cookie, "/api/tmdb/person/139/credits").await;
+    assert_eq!(
+        (status, v),
+        (200, json!({ "cast": [] })),
+        "a bad crew costs only the crew"
+    );
+}
+
+#[tokio::test]
+async fn tv_art_carries_the_shows_tmdb_score_only_when_rated() {
+    use super::fake::Route;
+    let tv = |id: &str, body: serde_json::Value| {
+        Route::json(&format!("/tmdb/3/tv/{id}"), 200, &body)
+            .query("append_to_response", "images")
+            .query("include_image_language", "en,null")
+    };
+    let fake = super::fake::Fake::start(vec![
+        tv(
+            "83867",
+            json!({ "vote_average": 8.2, "vote_count": 1600, "seasons": [] }),
+        ),
+        tv("2", json!({ "vote_average": 0.0, "vote_count": 0 })),
+    ])
+    .await;
+    let (_dir, app, cookie) = split_app(&fake).await;
+    let (status, v) = get_json(&app, &cookie, "/api/tmdb/art?type=tv&tmdbId=83867").await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        v,
+        json!({ "logo": null, "seasons": {}, "vote_average": 8.2, "vote_count": 1600 })
+    );
+    let (_, v) = get_json(&app, &cookie, "/api/tmdb/art?type=tv&tmdbId=2").await;
+    assert_eq!(
+        v,
+        json!({ "logo": null, "seasons": {} }),
+        "an unrated show has no score"
+    );
 }
