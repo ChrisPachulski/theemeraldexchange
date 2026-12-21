@@ -763,6 +763,8 @@ fn project_person_crew(crew: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
             && r.get("job")
                 .and_then(Value::as_str)
                 .is_some_and(|j| !j.is_empty())
+            // The apps key a credit by its id: a row without one is unusable.
+            && r.get("id").is_some_and(Value::is_number)
     };
     let directing = |r: &Value| r.get("job").and_then(Value::as_str) == Some("Director");
     let mut rows: Vec<&Value> = crew.iter().filter(titled).collect();

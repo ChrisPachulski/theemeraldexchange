@@ -1090,6 +1090,7 @@ fn person_crew_puts_directing_first_once_per_title_and_job_with_the_job() {
         json!({ "id": 4, "media_type": "movie", "title": "No job" }),
         json!({ "id": 5, "media_type": "person", "name": "Not a title", "job": "Director" }),
         json!({ "id": 6, "media_type": "movie", "title": "", "job": "Director" }),
+        json!({ "media_type": "movie", "title": "No id", "job": "Director", "popularity": 99 }),
     ];
     let rows = super::project_person_crew(&crew);
     let ids: Vec<_> = rows
