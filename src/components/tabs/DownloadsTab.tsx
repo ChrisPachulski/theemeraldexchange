@@ -1,7 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { sab } from '../../lib/api/sab'
-import { sonarr } from '../../lib/api/sonarr'
-import { radarr } from '../../lib/api/radarr'
 import {
   useDownloadQueue,
   useRadarrQueue,
@@ -84,17 +82,6 @@ export function DownloadsTab() {
     mutationFn: (nzoId: string) => sab.deleteItem(nzoId),
     onSettled: () => qc.invalidateQueries({ queryKey: ['sab', 'queue'] }),
   })
-  // Remove + blocklist + re-search every import-jammed Sonarr record.
-  const clearStuck = useMutation({
-    mutationFn: () => sonarr.clearStuck(),
-    onSettled: () => qc.invalidateQueries({ queryKey: ['sonarr', 'queue'] }),
-  })
-  // Same for Radarr — movies jam in import exactly like episodes do.
-  const clearStuckRadarr = useMutation({
-    mutationFn: () => radarr.clearStuck(),
-    onSettled: () => qc.invalidateQueries({ queryKey: ['radarr', 'queue'] }),
-  })
-
   if (queue.error) {
     return (
       <section className="downloads-tab">
@@ -134,15 +121,6 @@ export function DownloadsTab() {
   )
   const pendingCount = sonarrPending.length + radarrPending.length
   const indexerWorking = idle && pendingCount > 0
-  // Finished downloads jammed in the Sonarr/Radarr import stage: downloaded
-  // but never added to the library. The SAB-only queue view above can't see
-  // these, so they pile up invisibly. Surface the count + an admin
-  // clear-and-retry across BOTH apps — movies jam exactly like episodes do.
-  const isImportJammed = (r: { trackedDownloadState?: string }) =>
-    r.trackedDownloadState === 'importPending' || r.trackedDownloadState === 'importBlocked'
-  const sonarrStuckCount = (sonarrQueue.data?.records ?? []).filter(isImportJammed).length
-  const radarrStuckCount = (radarrQueue.data?.records ?? []).filter(isImportJammed).length
-  const stuckCount = sonarrStuckCount + radarrStuckCount
   // The "present" item: whatever SAB is actively downloading right now.
   // Falls back to the first slot when the queue is paused / nothing has
   // started yet so the heading still surfaces the next-up filename
@@ -385,47 +363,6 @@ export function DownloadsTab() {
           </ul>
         </header>
 
-        {stuckCount > 0 && (
-          <div className="downloads-tab__stuck" role="status">
-            <p className="downloads-tab__stuck-text">
-              <strong>{stuckCount}</strong> finished{' '}
-              {stuckCount === 1 ? 'download is' : 'downloads are'} stuck in import
-              (downloaded, but couldn't be added to the library).
-            </p>
-            {isAdmin && (
-              <button
-                type="button"
-                className="downloads-tab__stuck-btn"
-                disabled={clearStuck.isPending || clearStuckRadarr.isPending}
-                onClick={() =>
-                  confirm({
-                    title: `Clear ${stuckCount} stuck ${stuckCount === 1 ? 'download' : 'downloads'}?`,
-                    body: 'Removes them from the queue, blocklists the bad releases, and re-searches for replacements. This re-spends bandwidth; releases with no parseable version may jam again.',
-                    confirmLabel: 'Clear and retry',
-                    onConfirm: async () => {
-                      // Only call the apps that actually have jammed records:
-                      // Radarr is optional (Downloads is gated on SAB alone),
-                      // so an unconditional call 503s on a Radarr-less install
-                      // and masks a successful Sonarr clear behind an error.
-                      // Both fire before either is awaited, so one app being
-                      // down can't leave the other's jammed records behind;
-                      // a rejection still surfaces in the confirm modal.
-                      await Promise.all([
-                        ...(sonarrStuckCount > 0 ? [clearStuck.mutateAsync()] : []),
-                        ...(radarrStuckCount > 0 ? [clearStuckRadarr.mutateAsync()] : []),
-                      ])
-                    },
-                  })
-                }
-              >
-                {clearStuck.isPending || clearStuckRadarr.isPending
-                  ? 'Clearing…'
-                  : 'Clear blocked'}
-              </button>
-            )}
-          </div>
-        )}
-
         {queuedSlots.length > 0 && (
           <div className="downloads-tab__queue">
             {queuedSlots.map((slot) => {
@@ -471,6 +408,13 @@ export function DownloadsTab() {
         )}
       </div>
 
+      {isAdmin && (
+        <ImportReview
+          shows={sonarrRecords}
+          movies={radarrQueue.data?.records ?? []}
+          checkedAt={Math.max(sonarrQueue.dataUpdatedAt || 0, radarrQueue.dataUpdatedAt || 0)}
+        />
+      )}
       {isAdmin && <GrabActivityPanel />}
       {isAdmin && <UsageDashboard />}
 
@@ -515,5 +459,51 @@ export function DownloadsTab() {
         </section>
       )}
     </section>
+  )
+}
+
+type ImportRow = {
+  added?: string
+  id: number
+  title?: string
+  trackedDownloadState?: string
+  statusMessages?: { messages?: string[] }[]
+}
+
+function ImportReview({ shows, movies, checkedAt }: {
+  shows: ImportRow[]
+  movies: ImportRow[]
+  checkedAt: number
+}) {
+  const groups = new Map<string, string[]>()
+  for (const [service, rows] of [['Sonarr', shows], ['Radarr', movies]] as const) {
+    for (const row of rows) {
+      const overdue = row.trackedDownloadState === 'importPending' && row.added &&
+        Date.parse(row.added) < checkedAt - 3 * 60 * 60 * 1000
+      if (row.trackedDownloadState !== 'importBlocked' && !overdue) continue
+      const messages = row.statusMessages?.flatMap(group => group.messages ?? []) ?? []
+      const reason = overdue ? 'Check delayed import' : messages.some(m => m.includes('matched to series by ID'))
+        ? 'Check episode numbering'
+        : messages.some(m => /space|permission|access denied/i.test(m))
+          ? 'Check storage and permissions'
+          : 'Check the file and title match'
+      const key = service + ' · ' + reason
+      const titles = groups.get(key) ?? []
+      titles.push(row.title || 'Queue item ' + row.id)
+      groups.set(key, titles)
+    }
+  }
+  if (!groups.size) return null
+  return (
+    <details className="downloads-tab__imports">
+      <summary>Import review ({Array.from(groups.values()).flat().length})</summary>
+      <p>Recovery checks run every five minutes. Review unresolved files in the listed service.</p>
+      {Array.from(groups, ([label, titles]) => (
+        <details key={label}>
+          <summary>{label} ({titles.length})</summary>
+          <ul>{titles.map((title, i) => <li key={i}>{title}</li>)}</ul>
+        </details>
+      ))}
+    </details>
   )
 }

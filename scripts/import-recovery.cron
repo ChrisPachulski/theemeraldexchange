@@ -1,0 +1,1 @@
+*/5 * * * * umask 077; cd /mnt/user/appdata/exchange-backend && PATH=/usr/local/bin:/usr/bin:/bin /usr/bin/timeout 270 /usr/local/bin/python3 scripts/import_recovery.py --state import-recovery --apply >import-recovery/latest.log 2>&1 || /usr/bin/logger -t eex-import-recovery "Check import-recovery/latest.log"
