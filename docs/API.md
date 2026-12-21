@@ -207,10 +207,10 @@ A session is required except on the trailer stream, which accepts a token bound 
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/tmdb/stills` | session | Episode images for a TVDB series and season. |
+| GET | `/api/tmdb/stills` | session | Episode images for a TVDB series and season; `episodes` (optional) adds each episode's TMDB `vote_average`/`vote_count` (rated only) and `directors` from the same season payload. |
 | GET | `/api/tmdb/credits` | session | Cast/crew for a Sonarr (TVDB id) or Radarr (TMDB id) title. |
 | GET | `/api/tmdb/person/:personId` | session | Person bio + filmography (capped to 40 credits). |
-| GET | `/api/tmdb/person/:personId/credits` | session | Filmography only, no bio fetch. |
+| GET | `/api/tmdb/person/:personId/credits` | session | Filmography only, no bio fetch; `crew` (when the person has any) holds crew rows with their `job`, directing first, capped to 40. |
 | GET | `/api/tmdb/trending/:type` | session | TMDB week-window trending feed for `movie`/`tv`. |
 | GET | `/api/tmdb/videos` | session | Trailers/extras (YouTube keys) for a title. |
 | GET | `/api/tmdb/related` | session | "More like this" (TMDB recommendations, falling back to similar). |
