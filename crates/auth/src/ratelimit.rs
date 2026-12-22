@@ -34,6 +34,8 @@ pub enum Kind {
     Apple,
     Google,
     Workos,
+    /// Password sign-in and invite sign-up ([`crate::local`]).
+    Local,
 }
 
 impl Kind {
@@ -44,6 +46,7 @@ impl Kind {
             Kind::Apple => "apple",
             Kind::Google => "google",
             Kind::Workos => "workos",
+            Kind::Local => "local",
         }
     }
 
@@ -54,6 +57,8 @@ impl Kind {
             Kind::Pin => 10,
             Kind::Check => 300,
             Kind::Apple | Kind::Google | Kind::Workos => 20,
+            // A password is guessable where an identity token is not.
+            Kind::Local => 5,
         }
     }
 
@@ -62,6 +67,7 @@ impl Kind {
             Kind::Pin => 120,
             Kind::Check => 600,
             Kind::Apple | Kind::Google | Kind::Workos => 200,
+            Kind::Local => 60,
         }
     }
 }

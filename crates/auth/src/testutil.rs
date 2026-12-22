@@ -443,3 +443,122 @@ pub async fn iptv_stub() -> IptvStub {
         status: s.status,
     }
 }
+
+// ── The owner claim and local accounts ──
+
+/// A server.db in its own directory (the claim code file lands beside it)
+/// and an AuthState over it. `extra` wins; `("ADMIN_SUBS", "")` clears the
+/// goldens' owners, which is what makes a server unclaimed.
+pub struct Install {
+    _dir: tempfile::TempDir,
+    pub st: crate::AuthState,
+}
+
+impl Install {
+    pub fn app(&self) -> axum::Router {
+        crate::router(self.st.clone())
+    }
+
+    /// The code as the operator reads it from the 0600 file.
+    pub fn code(&self) -> String {
+        std::fs::read_to_string(crate::claim::code_path(&self.st.config))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    /// A fresh AuthState over the same server.db: a restart.
+    pub async fn restart(&self) -> crate::AuthState {
+        let config = (*self.st.config).clone();
+        let pool = crate::db::open(&config.server_db_path).await.unwrap();
+        crate::AuthState::new(pool, config)
+    }
+}
+
+pub async fn install(extra: &[(&str, &str)]) -> Install {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.db").to_str().unwrap().to_string();
+    let mut env = vec![("SERVER_DB_PATH", path.as_str())];
+    env.extend_from_slice(extra);
+    let config = config(&env);
+    let pool = crate::db::open(&config.server_db_path).await.unwrap();
+    Install {
+        _dir: dir,
+        st: crate::AuthState::new(pool, config),
+    }
+}
+
+/// An unclaimed install after its boot hook: the code is on disk.
+pub async fn unclaimed() -> Install {
+    let i = install(&[("ADMIN_SUBS", "")]).await;
+    assert!(!crate::claim::boot(&i.st.pool, &i.st.config).await.unwrap());
+    i
+}
+
+pub struct JsonReply {
+    pub status: u16,
+    pub body: Value,
+    pub cookie: Option<String>,
+    pub retry_after: Option<String>,
+}
+
+pub async fn request_json(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> JsonReply {
+    use tower::ServiceExt;
+    let req = axum::http::Request::builder().method(method).uri(path);
+    let req = match body {
+        Some(b) => req
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(b.to_string())),
+        None => req.body(axum::body::Body::empty()),
+    }
+    .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let (parts, body) = res.into_parts();
+    let header = |h: &str| {
+        parts
+            .headers
+            .get(h)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from)
+    };
+    let (status, cookie, retry_after) = (
+        parts.status.as_u16(),
+        header("set-cookie"),
+        header("retry-after"),
+    );
+    let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    JsonReply {
+        status,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        cookie,
+        retry_after,
+    }
+}
+
+pub const OWNER_PASSWORD: &str = "correct horse battery";
+
+/// POST /api/setup/claim.
+pub async fn post_claim(app: &axum::Router, code: &str, username: &str) -> JsonReply {
+    request_json(
+        app,
+        "POST",
+        "/api/setup/claim",
+        Some(json!({ "code": code, "username": username, "password": OWNER_PASSWORD })),
+    )
+    .await
+}
+
+/// The session a Set-Cookie carries, as the server would read it back.
+pub fn session_of(st: &crate::AuthState, reply: &JsonReply) -> crate::session::Session {
+    let cookie = reply.cookie.as_deref().expect("a session cookie");
+    let token = cookie
+        .strip_prefix("eex.session=")
+        .and_then(|c| c.split(';').next())
+        .unwrap();
+    crate::session::verify(&st.session_key, token, st.now()).expect("a valid session")
+}

@@ -153,19 +153,37 @@ pub async fn redeem(
     display_name: Option<&str>,
     auth_mode: AuthMode,
 ) -> Result<Redeem> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let outcome = redeem_in(&mut tx, code, sub, display_name, auth_mode).await?;
+    if outcome == Redeem::Created {
+        tx.commit().await?;
+    }
+    Ok(outcome)
+}
+
+/// [`redeem`] inside the caller's BEGIN IMMEDIATE transaction, so a local
+/// sign-up can write its credential row with the membership or not at all.
+/// Anything but `Created` has written rows the caller must roll back (drop
+/// the transaction).
+pub(crate) async fn redeem_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    code: &str,
+    sub: &str,
+    display_name: Option<&str>,
+    auth_mode: AuthMode,
+) -> Result<Redeem> {
     if !valid_sub(sub) {
         return Ok(Redeem::Invalid);
     }
     let hash = hash_code(code);
     let now = now_iso();
 
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let invite: Option<InviteRow> = sqlx::query_as(
         "SELECT issued_by, role, expires_at, max_uses, used_count, revoked_at \
          FROM invites WHERE code_hash = ?",
     )
     .bind(&hash)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let Some(invite) = invite else {
         return Ok(Redeem::Invalid);
@@ -179,7 +197,7 @@ pub async fn redeem(
     };
     // A revoked member's invites die with them (an env-only admin has no row).
     if let Some(Some(_)) = member_revoked(&invite.issued_by)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
     {
         return Ok(Redeem::Revoked);
@@ -191,7 +209,7 @@ pub async fn redeem(
     {
         return Ok(Redeem::Expired);
     }
-    let member = member_revoked(sub).fetch_optional(&mut *tx).await?;
+    let member = member_revoked(sub).fetch_optional(&mut **tx).await?;
     if let Some(None) = member {
         return Ok(Redeem::AlreadyMember);
     }
@@ -214,20 +232,19 @@ pub async fn redeem(
         .bind(auth_mode.as_str())
         .bind(&invite.issued_by)
         .bind(sub)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     let spent = sqlx::query(
         "UPDATE invites SET used_count = used_count + 1 WHERE code_hash = ? AND used_count < max_uses",
     )
     .bind(&hash)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?
     .rows_affected();
     if spent == 0 {
         // Lost the last use: dropping tx rolls the member write back.
         return Ok(Redeem::Exhausted);
     }
-    tx.commit().await?;
     Ok(Redeem::Created)
 }
 
