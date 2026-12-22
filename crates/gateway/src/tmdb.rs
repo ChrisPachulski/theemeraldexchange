@@ -120,7 +120,7 @@ fn list<'a>(v: &'a Value, k: &str) -> Option<&'a [Value]> {
 
 async fn tmdb_fetch(st: &AppState, path: &str, params: &[(&str, &str)]) -> Reply {
     let c = &st.config;
-    let req = match reqwest::Url::parse(&format!("{}{path}", c.ext.tmdb_base)) {
+    let req = match emerald_fetch::Url::parse(&format!("{}{path}", c.ext.tmdb_base)) {
         Ok(mut url) => {
             {
                 let mut q = url.query_pairs_mut();
@@ -135,7 +135,7 @@ async fn tmdb_fetch(st: &AppState, path: &str, params: &[(&str, &str)]) -> Reply
             }
             let mut req = st
                 .upstream
-                .client()
+                .service(&c.ext.tmdb_base)
                 .get(url)
                 .header(header::ACCEPT, "application/json");
             if let Some(token) = &c.tmdb_read_access_token {
@@ -144,7 +144,7 @@ async fn tmdb_fetch(st: &AppState, path: &str, params: &[(&str, &str)]) -> Reply
             req
         }
         // An unusable base: the client's own error becomes the synthesized 504.
-        Err(_) => st.upstream.client().get("http://invalid.invalid/"),
+        Err(_) => st.upstream.service("").get("http://invalid.invalid/"),
     };
     st.upstream
         .fetch(req, WAN_TIMEOUT, &format!("tmdb{path}"))
@@ -1306,7 +1306,7 @@ async fn trailer(
             && r.audio.is_some()
             && st
                 .trailers
-                .ensure_muxed(st.upstream.client(), ext, key, &r)
+                .ensure_muxed(st.upstream.public(), ext, key, &r)
                 .await
                 .is_ok()
         {
@@ -1406,7 +1406,7 @@ fn allowed_host(host: &str, allowed: &[String]) -> bool {
         _ => lower.as_str(),
     };
     allowed.iter().any(|origin| {
-        reqwest::Url::parse(origin)
+        emerald_fetch::Url::parse(origin)
             .ok()
             .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
             .is_some_and(|o| hostname == o || hostname.ends_with(&format!(".{o}")))
@@ -1448,7 +1448,7 @@ pub fn public_base_url(headers: &HeaderMap, allowed: &[String]) -> String {
     }
     allowed
         .iter()
-        .find_map(|o| reqwest::Url::parse(o).ok())
+        .find_map(|o| emerald_fetch::Url::parse(o).ok())
         .map(|u| u.origin().ascii_serialization())
         .unwrap_or_else(|| format!("{proto}://{request_host}"))
 }

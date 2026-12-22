@@ -353,7 +353,7 @@ pub fn auth_posture(c: &auth::config::Config) -> AuthPosture {
 }
 
 fn safe_origin(value: &str) -> String {
-    match reqwest::Url::parse(value) {
+    match emerald_fetch::Url::parse(value) {
         Ok(url)
             if matches!(url.scheme(), "http" | "https")
                 && url.origin().ascii_serialization() == value =>

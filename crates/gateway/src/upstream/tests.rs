@@ -84,7 +84,7 @@ async fn fetch_forwards_the_upstream_response_in_time() {
     let up = Upstream::default();
     let r = up
         .fetch(
-            up.client.get(format!("{base}/status/201")),
+            up.service(&base).get(format!("{base}/status/201")),
             LAN_TIMEOUT,
             "x",
         )
@@ -100,7 +100,7 @@ async fn fetch_synthesizes_a_504_on_timeout() {
     let up = Upstream::default();
     let r = up
         .fetch(
-            up.client.get(format!("{base}/slow")),
+            up.service(&base).get(format!("{base}/slow")),
             Duration::from_millis(100),
             "sonarr",
         )
@@ -119,7 +119,8 @@ async fn fetch_synthesizes_a_504_when_unreachable_without_the_url() {
     let up = Upstream::default();
     let r = up
         .fetch(
-            up.client.get(format!("{base}/api?apikey=leaky-key")),
+            up.service(&base)
+                .get(format!("{base}/api?apikey=leaky-key")),
             LAN_TIMEOUT,
             "sab",
         )

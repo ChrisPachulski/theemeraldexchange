@@ -147,7 +147,7 @@ impl Trailers {
     /// hang-up never leaves part files behind.
     pub async fn ensure_muxed(
         &self,
-        client: &reqwest::Client,
+        client: &emerald_fetch::PublicFetcher,
         ext: &External,
         id: &str,
         r: &Resolved,
@@ -210,7 +210,7 @@ async fn fresh(path: &Path) -> bool {
 }
 
 async fn mux(
-    client: &reqwest::Client,
+    client: &emerald_fetch::PublicFetcher,
     ext: &External,
     id: &str,
     video: &str,
@@ -263,7 +263,7 @@ async fn mux(
 /// A googlevideo URL in `&range=a-b` windows, concatenated: stops at an
 /// empty or short window, fails on any status but 200/206 or past `cap`.
 pub async fn fetch_ranged(
-    client: &reqwest::Client,
+    client: &emerald_fetch::PublicFetcher,
     url: &str,
     cap: usize,
 ) -> Result<Vec<u8>, String> {
