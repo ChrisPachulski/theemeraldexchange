@@ -565,7 +565,7 @@ async fn sidecar(
     let bytes = axum::body::to_bytes(body, 8 << 20)
         .await
         .unwrap_or_default();
-    let req = Request::from_parts(parts, sidecars::body(bytes));
+    let req = Request::from_parts(parts, Body::from(bytes));
     let (answered, ran) = match side.serve(surface, req).await {
         Verdict::Refused(status) => return status.into_response(),
         Verdict::Empty(status) => match &hit {

@@ -319,7 +319,16 @@ fn row_query(at: &str) -> &str {
     at.split_once('?').map_or("", |(_, q)| q)
 }
 
+/// Whether the refusal this cell expects is the sidecar's to give. With stubs
+/// in the sidecars' place such a cell says nothing.
+fn sidecar_decides(row: &Row, caller: Caller) -> bool {
+    row.surface != Surface::Edge && row.access == Access::Admin && caller != Caller::Admin
+}
+
 async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
+    if !sidecars::REAL && sidecar_decides(&row, caller) {
+        return vec![];
+    }
     let mut cells: Vec<Cell> = SPELLINGS
         .iter()
         .map(|s| Cell {
@@ -337,6 +346,13 @@ async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
         Some(fx.world(!row.no_media_core).await)
     };
     for shape in shapes(&row, caller) {
+        // The iptv service checks what its tokens are bound to.
+        if !sidecars::REAL
+            && matches!(shape.cred, Cred::OtherToken(_))
+            && row.at.starts_with("/api/dvr")
+        {
+            continue;
+        }
         for cell in &mut cells {
             // Placeholders name things without slashes, so the spelled paths
             // can be made first and filled per request.
@@ -551,9 +567,7 @@ async fn every_cell_matches_the_policy() {
         no_row.iter().for_each(|k| println!("NO POLICY {k}"));
         absent.iter().for_each(|k| println!("ABSENT HERE {k}"));
         if !sidecars::REAL {
-            println!(
-                "NOTE the sidecars are stubs here: checks that live in them were not measured"
-            );
+            println!("NOTE the sidecars are stubs here: cells they decide were left out");
         }
         return;
     }

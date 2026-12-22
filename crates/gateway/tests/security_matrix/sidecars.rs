@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use tower::ServiceExt;
@@ -112,7 +111,6 @@ async fn media_core(dir: &Path, media_db: &str, principal: &str) -> Router {
         subtitles_dir: dir.join("subtitles"),
         artwork_dir: dir.join("artwork"),
         images_dir: dir.join("images"),
-        themes_dir: dir.join("themes"),
         tmdb_image_base: DEAD.into(),
         ..Config::from_env().expect("media-core config")
     };
@@ -197,9 +195,4 @@ pub async fn file_playlist_token(dir: &Path, jti: &str, sub: &str) {
     .await
     .expect("playlist token trigger");
     pool.close().await;
-}
-
-/// A request body for the in-process routers.
-pub fn body(bytes: axum::body::Bytes) -> Body {
-    Body::from(bytes)
 }

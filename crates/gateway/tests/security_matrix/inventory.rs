@@ -4,7 +4,8 @@
 //! route added to any router shows up in the matrix and fails it until the
 //! policy table has a row for it.
 //!
-//! Shared by path with the sidecar guard tests; std only.
+//! A reader of source text, not of axum: a router written in a shape it does
+//! not understand is an error, never a silent gap.
 
 use std::path::{Path, PathBuf};
 

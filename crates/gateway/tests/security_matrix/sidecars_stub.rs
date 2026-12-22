@@ -31,7 +31,3 @@ impl Sidecars {
 }
 
 pub async fn file_playlist_token(_: &Path, _: &str, _: &str) {}
-
-pub fn body(bytes: axum::body::Bytes) -> axum::body::Body {
-    axum::body::Body::from(bytes)
-}
