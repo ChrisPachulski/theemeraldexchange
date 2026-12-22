@@ -27,11 +27,7 @@ pub enum Step {
         clock_offset: f64,
     },
     /// Send nothing between `from` and `until` (ticks since connect).
-    Silence {
-        from: u64,
-        until: u64,
-        fault: Kind,
-    },
+    Silence { from: u64, until: u64, fault: Kind },
 }
 
 /// A plan entry on this connection's own clock.
@@ -88,7 +84,8 @@ impl Replay {
             };
             match f.kind {
                 Kind::SlowLock => {
-                    if f.clock == Clock::Stream || (a.tuner_secs >= f.at && a.tuner_secs < f.end()) {
+                    if f.clock == Clock::Stream || (a.tuner_secs >= f.at && a.tuner_secs < f.end())
+                    {
                         let ms = f.delay_ms.unwrap_or(0);
                         if lock.is_none_or(|(d, _)| ms > d) {
                             lock = Some((ms, f.headers_first.unwrap_or(false)));
@@ -185,7 +182,8 @@ impl Replay {
             .map(|f| f.seconds)
             .sum();
         let jump_90k = ((clock_offset * 90e3).round() as i64).rem_euclid(WRAP_90K as i64) as u64;
-        let loop_90k = ((u128::from(self.k) * u128::from(self.media.d90)) % u128::from(WRAP_90K)) as u64;
+        let loop_90k =
+            ((u128::from(self.k) * u128::from(self.media.d90)) % u128::from(WRAP_90K)) as u64;
         let offset = (self.base_90k + loop_90k + jump_90k) % WRAP_90K;
         let losses: Vec<usize> = self
             .faults
@@ -201,7 +199,10 @@ impl Replay {
         for n in 0..count {
             let i = self.i + n;
             let seq = self.k * self.media.len() as u64 + i as u64;
-            if losses.iter().any(|f| self.plan.loses(*f, self.channel, seq)) {
+            if losses
+                .iter()
+                .any(|f| self.plan.loses(*f, self.channel, seq))
+            {
                 continue;
             }
             data.copy_within(n * PACKET..(n + 1) * PACKET, kept * PACKET);
@@ -210,7 +211,7 @@ impl Replay {
                 let cc = self.media.cc(self.k, i, ts::has_payload(p));
                 ts::set_cc(p, cc);
             }
-            ts::shift_timestamps(p, offset);
+            ts::shift_timestamps(p, offset, self.media.pcr(i));
             kept += 1;
         }
         data.truncate(kept * PACKET);

@@ -32,7 +32,9 @@ FLAGS (each overrides the config file):
 fn parse_channel(spec: &str) -> Result<Channel, String> {
     let parts: Vec<&str> = spec.split('=').collect();
     if parts.len() < 3 || parts.len() > 7 {
-        return Err(format!("--channel {spec:?}: want NUMBER=NAME=FILE[=VIDEO[=AUDIO[=hd|sd[=drm]]]]"));
+        return Err(format!(
+            "--channel {spec:?}: want NUMBER=NAME=FILE[=VIDEO[=AUDIO[=hd|sd[=drm]]]]"
+        ));
     }
     let mut c = Channel::new(parts[0], parts[1], parts[2]);
     if let Some(v) = parts.get(3) {
@@ -72,7 +74,10 @@ fn config(args: &[String]) -> Result<Option<Config>, String> {
         }
         None => Config::default(),
     };
-    let num = |flag: &str, v: &str| v.parse::<u16>().map_err(|_| format!("{flag} {v:?} is not a port"));
+    let num = |flag: &str, v: &str| {
+        v.parse::<u16>()
+            .map_err(|_| format!("{flag} {v:?} is not a port"))
+    };
     for (flag, value) in pairs {
         match flag {
             "--config" => {}
@@ -92,7 +97,9 @@ fn config(args: &[String]) -> Result<Option<Config>, String> {
                 }
             }
             "--tuners" => {
-                cfg.tuner_count = value.parse().map_err(|_| format!("--tuners {value:?} is not a number"))?
+                cfg.tuner_count = value
+                    .parse()
+                    .map_err(|_| format!("--tuners {value:?} is not a number"))?
             }
             "--device-id" => cfg.device_id = value.to_string(),
             "--scan-seconds" => {
@@ -112,7 +119,9 @@ fn config(args: &[String]) -> Result<Option<Config>, String> {
     }
     cfg.exit_on_die = true;
     if cfg.channels.is_empty() {
-        return Err(format!("no channels: give --config or --channel\n\n{USAGE}"));
+        return Err(format!(
+            "no channels: give --config or --channel\n\n{USAGE}"
+        ));
     }
     Ok(Some(cfg))
 }
@@ -161,16 +170,19 @@ async fn main() {
     for (c, info) in handle.config().channels.iter().zip(handle.media_info()) {
         match info {
             Some(i) => println!(
-                "  {:<6} {:<12} {}  ({:.3} s loop from {}, {:.2} Mb/s, {} tail packets cut)",
+                "  {:<6} {:<12} {}  ({:.3} s loop from {}, {:.2} Mb/s, mux squeezed {:.1} ms)",
                 c.guide_number,
                 c.guide_name,
                 handle.stream_url(&c.guide_number),
                 i.duration_secs,
                 i.duration_from,
                 i.bitrate as f64 / 1e6,
-                i.dropped_tail_packets
+                i.retimed_ms
             ),
-            None => println!("  {:<6} {:<12} (DRM entry: never tunes)", c.guide_number, c.guide_name),
+            None => println!(
+                "  {:<6} {:<12} (DRM entry: never tunes)",
+                c.guide_number, c.guide_name
+            ),
         }
     }
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
@@ -206,7 +218,10 @@ mod tests {
         ]))
         .unwrap()
         .unwrap();
-        assert_eq!((cfg.tuner_count, cfg.http_port, cfg.discovery_port), (3, 8080, None));
+        assert_eq!(
+            (cfg.tuner_count, cfg.http_port, cfg.discovery_port),
+            (3, 8080, None)
+        );
         assert_eq!(cfg.channels.len(), 2);
         assert!(cfg.channels[0].hd && !cfg.channels[1].hd);
         assert!(cfg.exit_on_die);

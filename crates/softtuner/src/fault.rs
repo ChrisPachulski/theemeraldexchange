@@ -164,7 +164,9 @@ impl Fault {
                     return bad("needs `delay_ms`");
                 }
                 if self.clock == Clock::Stream && (self.at != 0.0 || self.duration.is_some()) {
-                    return bad("on the stream clock it applies to every connect; drop `at` and `duration`");
+                    return bad(
+                        "on the stream clock it applies to every connect; drop `at` and `duration`",
+                    );
                 }
             }
             Kind::ClockJump => {
@@ -253,7 +255,11 @@ mod tests {
     #[test]
     fn loss_follows_the_seed_and_the_asked_share() {
         let plan = loss(0.05, 1);
-        let picks = |p: &FaultPlan| (0..20_000).filter(|s| p.loses(0, 0, *s)).collect::<Vec<_>>();
+        let picks = |p: &FaultPlan| {
+            (0..20_000)
+                .filter(|s| p.loses(0, 0, *s))
+                .collect::<Vec<_>>()
+        };
         let a = picks(&plan);
         assert_eq!(a, picks(&plan));
         assert!((800..1200).contains(&a.len()), "about 5%: {}", a.len());
@@ -278,11 +284,17 @@ mod tests {
     #[test]
     fn plans_reject_typos_and_missing_fields() {
         assert!(FaultPlan::from_json(r#"{"faults":[{"type":"stall","at":1}]}"#).is_err());
-        assert!(FaultPlan::from_json(r#"{"faults":[{"type":"stall","at":1,"duraton":2}]}"#).is_err());
-        assert!(FaultPlan::from_json(r#"{"faults":[{"type":"die","at":3,"channel":"5.1"}]}"#).is_err());
         assert!(
-            FaultPlan::from_json(r#"{"faults":[{"type":"network_pull","at":3,"duration":1,"clock":"stream"}]}"#)
-                .is_err()
+            FaultPlan::from_json(r#"{"faults":[{"type":"stall","at":1,"duraton":2}]}"#).is_err()
+        );
+        assert!(
+            FaultPlan::from_json(r#"{"faults":[{"type":"die","at":3,"channel":"5.1"}]}"#).is_err()
+        );
+        assert!(
+            FaultPlan::from_json(
+                r#"{"faults":[{"type":"network_pull","at":3,"duration":1,"clock":"stream"}]}"#
+            )
+            .is_err()
         );
         let ok = FaultPlan::from_json(
             r#"{"seed":3,"faults":[{"type":"packet_loss","at":2,"duration":4,"fraction":0.01,"channel":"5.1"}]}"#,

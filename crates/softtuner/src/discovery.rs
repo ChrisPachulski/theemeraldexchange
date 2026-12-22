@@ -48,9 +48,12 @@ pub fn frame(kind: u16, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A tag and its value.
+pub type Tlv = (u8, Vec<u8>);
+
 /// Split a framed packet into its type and tag/value pairs. None when the
 /// length or checksum is wrong.
-pub fn parse(packet: &[u8]) -> Option<(u16, Vec<(u8, Vec<u8>)>)> {
+pub fn parse(packet: &[u8]) -> Option<(u16, Vec<Tlv>)> {
     if packet.len() < 8 {
         return None;
     }
@@ -82,7 +85,11 @@ pub fn parse(packet: &[u8]) -> Option<(u16, Vec<(u8, Vec<u8>)>)> {
 /// A discover request for any tuner (what a client broadcasts).
 pub fn request(device_id: Option<u32>) -> Vec<u8> {
     let mut payload = Vec::new();
-    tlv(&mut payload, TAG_DEVICE_TYPE, &DEVICE_TYPE_TUNER.to_be_bytes());
+    tlv(
+        &mut payload,
+        TAG_DEVICE_TYPE,
+        &DEVICE_TYPE_TUNER.to_be_bytes(),
+    );
     tlv(
         &mut payload,
         TAG_DEVICE_ID,
@@ -114,7 +121,11 @@ pub fn reply(
         return None;
     }
     let mut payload = Vec::new();
-    tlv(&mut payload, TAG_DEVICE_TYPE, &DEVICE_TYPE_TUNER.to_be_bytes());
+    tlv(
+        &mut payload,
+        TAG_DEVICE_TYPE,
+        &DEVICE_TYPE_TUNER.to_be_bytes(),
+    );
     tlv(&mut payload, TAG_DEVICE_ID, &device_id.to_be_bytes());
     tlv(&mut payload, TAG_TUNER_COUNT, &[tuner_count]);
     tlv(&mut payload, TAG_BASE_URL, base_url.as_bytes());

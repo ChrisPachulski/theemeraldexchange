@@ -76,8 +76,10 @@ struct Open {
 
 async fn open(port: u16, method: &str, path: &str) -> std::io::Result<Open> {
     let mut sock = TcpStream::connect(("127.0.0.1", port)).await?;
-    sock.write_all(format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
-        .await?;
+    sock.write_all(
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes(),
+    )
+    .await?;
     let mut buf = Vec::new();
     let end = loop {
         if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -91,7 +93,14 @@ async fn open(port: u16, method: &str, path: &str) -> std::io::Result<Open> {
     };
     let head = String::from_utf8_lossy(&buf[..end]).into_owned();
     let mut lines = head.split("\r\n");
-    let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
+    let status = lines
+        .next()
+        .unwrap()
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
     let headers = lines
         .filter_map(|l| l.split_once(": "))
         .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
@@ -174,7 +183,10 @@ async fn capture(o: &mut Open, secs: f64) -> Capture {
 async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
     let began = Instant::now();
     while !check().await {
-        assert!(began.elapsed() < Duration::from_secs(5), "never happened: {what}");
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "never happened: {what}"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -216,13 +228,34 @@ async fn the_device_endpoints_have_the_hdhomerun_shapes() {
              "URL": format!("http://127.0.0.1:{stream}/auto/v9.9")},
         ])
     );
-    assert_eq!(rig.handle.stream_url("5.1"), format!("http://127.0.0.1:{stream}/auto/v5.1"));
+    assert_eq!(
+        rig.handle.stream_url("5.1"),
+        format!("http://127.0.0.1:{stream}/auto/v5.1")
+    );
 
     let idle = json!({"ScanInProgress": 0, "ScanPossible": 1, "Source": "Antenna", "SourceList": ["Antenna", "Cable"]});
     assert_eq!(get(http, "/lineup_status.json").await.json(), idle);
-    assert_eq!(send(http, "GET", "/lineup.post?scan=start").await.unwrap().status, 405);
-    assert_eq!(send(http, "POST", "/lineup.post?scan=bogus").await.unwrap().status, 400);
-    assert_eq!(send(http, "POST", "/lineup.post?scan=start&source=Antenna").await.unwrap().status, 200);
+    assert_eq!(
+        send(http, "GET", "/lineup.post?scan=start")
+            .await
+            .unwrap()
+            .status,
+        405
+    );
+    assert_eq!(
+        send(http, "POST", "/lineup.post?scan=bogus")
+            .await
+            .unwrap()
+            .status,
+        400
+    );
+    assert_eq!(
+        send(http, "POST", "/lineup.post?scan=start&source=Antenna")
+            .await
+            .unwrap()
+            .status,
+        200
+    );
     tokio::time::sleep(Duration::from_millis(420)).await;
     let scanning = get(http, "/lineup_status.json").await.json();
     assert_eq!(scanning["ScanInProgress"], 1);
@@ -230,9 +263,15 @@ async fn the_device_endpoints_have_the_hdhomerun_shapes() {
     assert!((40..100).contains(&progress), "{scanning}");
     assert_eq!(scanning["Found"], 3 * progress / 100);
     assert_eq!(scanning.as_object().unwrap().len(), 3);
-    eventually("the scan finishes", async || get(http, "/lineup_status.json").await.json() == idle).await;
+    eventually("the scan finishes", async || {
+        get(http, "/lineup_status.json").await.json() == idle
+    })
+    .await;
     send(http, "POST", "/lineup.post?scan=start").await.unwrap();
-    assert_eq!(get(http, "/lineup_status.json").await.json()["ScanInProgress"], 1);
+    assert_eq!(
+        get(http, "/lineup_status.json").await.json()["ScanInProgress"],
+        1
+    );
     send(http, "POST", "/lineup.post?scan=abort").await.unwrap();
     assert_eq!(get(http, "/lineup_status.json").await.json(), idle);
 
@@ -250,8 +289,15 @@ async fn the_device_endpoints_have_the_hdhomerun_shapes() {
 
     let r = get(stream, "/auto/v9.9").await;
     assert_eq!(r.status, 403);
-    assert_eq!(r.headers["x-hdhomerun-error"], "811 Content Protection Required");
-    assert_eq!(rig.handle.tuners(), [None, None], "a protected channel never takes a tuner");
+    assert_eq!(
+        r.headers["x-hdhomerun-error"],
+        "811 Content Protection Required"
+    );
+    assert_eq!(
+        rig.handle.tuners(),
+        [None, None],
+        "a protected channel never takes a tuner"
+    );
     rig.handle.shutdown().await;
 }
 
@@ -283,8 +329,14 @@ async fn every_tuner_busy_is_805_until_a_client_leaves() {
     assert!(capture(&mut a, 0.3).await.data.len() > 20_000);
 
     drop(b);
-    eventually("tuner1 frees when its client disconnects", async || rig.handle.tuners()[1].is_none()).await;
-    assert_eq!(get(http, "/status.json").await.json()[1], json!({"Resource": "tuner1"}));
+    eventually("tuner1 frees when its client disconnects", async || {
+        rig.handle.tuners()[1].is_none()
+    })
+    .await;
+    assert_eq!(
+        get(http, "/status.json").await.json()[1],
+        json!({"Resource": "tuner1"})
+    );
     // The named tuner is the one handed out.
     let c = open(stream, "GET", "/tuner1/v5.1").await.unwrap();
     assert_eq!(c.status, 200);
@@ -311,26 +363,39 @@ async fn the_stream_arrives_in_real_time_from_where_the_broadcast_is() {
     let epoch = truth::unix_ms() - (20.5 * spec.duration_secs() * 1000.0) as u64;
     let rig = rig(|c| c.epoch_unix_ms = epoch).await;
     let began = Instant::now();
-    let mut o = open(rig.handle.stream_port(), "GET", "/auto/v5.1").await.unwrap();
+    let mut o = open(rig.handle.stream_port(), "GET", "/auto/v5.1")
+        .await
+        .unwrap();
     let c = capture(&mut o, 2.5).await;
     let wall = began.elapsed().as_secs_f64();
     assert!(c.ended.is_none());
 
     let first = synth::frame_indices(c.packets())[0];
-    assert!((14..=19).contains(&first), "joined at now, got frame {first}");
+    assert!(
+        (14..=19).contains(&first),
+        "joined at now, got frame {first}"
+    );
     // 1 Mb/s for 2.5 s, give or take scheduling.
     let rate = c.data.len() as f64 * 8.0 / wall;
     assert!((0.9e6..1.1e6).contains(&rate), "{rate} b/s over {wall} s");
     // The stream's own clock advanced as much as the wall clock did.
     let r = ts::analyze(c.packets());
-    assert!((r.pcr_span - wall).abs() < 0.15, "PCR {} s vs wall {wall} s", r.pcr_span);
+    assert!(
+        (r.pcr_span - wall).abs() < 0.15,
+        "PCR {} s vs wall {wall} s",
+        r.pcr_span
+    );
     // No bursts: it trickles, with no pause worth the name.
     assert!(c.longest_gap() < 0.25, "{}", c.longest_gap());
     assert!(c.arrivals.len() > 200, "{} reads", c.arrivals.len());
     // And across two loop seams it is one continuous stream.
     assert_eq!((r.sync_errors, r.cc_errors), (0, 0));
     assert!(r.min_pcr_step() > 0.0 && r.max_pcr_step() < 0.06);
-    assert!(r.pts_steps[&VIDEO_PID].iter().all(|d| (d - 3003.0 / 90e3).abs() < 1e-9));
+    assert!(
+        r.pts_steps[&VIDEO_PID]
+            .iter()
+            .all(|d| (d - 3003.0 / 90e3).abs() < 1e-9)
+    );
     let frames = synth::frame_indices(c.packets());
     assert!(frames.len() >= 70 && frames.windows(2).all(|w| w[1] == (w[0] + 1) % 30));
     rig.handle.shutdown().await;
@@ -339,14 +404,20 @@ async fn the_stream_arrives_in_real_time_from_where_the_broadcast_is() {
 #[tokio::test(flavor = "multi_thread")]
 async fn duration_ends_the_stream_and_frees_the_tuner() {
     let rig = rig(|_| {}).await;
-    let mut o = open(rig.handle.stream_port(), "GET", "/auto/v5.1?duration=1").await.unwrap();
+    let mut o = open(rig.handle.stream_port(), "GET", "/auto/v5.1?duration=1")
+        .await
+        .unwrap();
     let began = Instant::now();
     let c = capture(&mut o, 4.0).await;
     assert_eq!(c.ended, Some(Ok(())));
     assert!((0.8..1.6).contains(&began.elapsed().as_secs_f64()));
     eventually("freed", async || rig.handle.tuners() == [None, None]).await;
     let events = rig.handle.ground_truth().events();
-    assert!(events.iter().any(|e| matches!(e, Event::Disconnect { reason, .. } if reason == "duration_reached")));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Disconnect { reason, .. } if reason == "duration_reached"))
+    );
     rig.handle.shutdown().await;
 }
 
@@ -362,14 +433,21 @@ async fn slow_lock_holds_back_the_first_byte() {
     };
     let rig1 = rig(|c| c.faults = plan(vec![lock(None)])).await;
     let began = Instant::now();
-    let mut o = open(rig1.handle.stream_port(), "GET", "/auto/v5.1").await.unwrap();
+    let mut o = open(rig1.handle.stream_port(), "GET", "/auto/v5.1")
+        .await
+        .unwrap();
     let head = began.elapsed().as_secs_f64();
-    assert!((0.58..1.2).contains(&head), "not even the status line came early: {head}");
+    assert!(
+        (0.58..1.2).contains(&head),
+        "not even the status line came early: {head}"
+    );
     assert!(rig1.handle.tuners()[0].is_some());
     assert!(capture(&mut o, 0.3).await.data.len() > 10_000);
     // The other channel locks at once.
     let began = Instant::now();
-    open(rig1.handle.stream_port(), "GET", "/auto/v7.1").await.unwrap();
+    open(rig1.handle.stream_port(), "GET", "/auto/v7.1")
+        .await
+        .unwrap();
     assert!(began.elapsed().as_secs_f64() < 0.3);
     let silent = rig1.handle.ground_truth().intervals();
     let lock_ms = silent
@@ -382,10 +460,19 @@ async fn slow_lock_holds_back_the_first_byte() {
 
     let rig2 = rig(|c| c.faults = plan(vec![lock(Some(true))])).await;
     let began = Instant::now();
-    let mut o = open(rig2.handle.stream_port(), "GET", "/auto/v5.1").await.unwrap();
-    assert!(began.elapsed().as_secs_f64() < 0.3, "the head comes at once");
+    let mut o = open(rig2.handle.stream_port(), "GET", "/auto/v5.1")
+        .await
+        .unwrap();
+    assert!(
+        began.elapsed().as_secs_f64() < 0.3,
+        "the head comes at once"
+    );
     let c = capture(&mut o, 1.0).await;
-    assert!(c.arrivals[0].0 > 0.45, "the stream does not: {:?}", c.arrivals[0]);
+    assert!(
+        c.arrivals[0].0 > 0.45,
+        "the stream does not: {:?}",
+        c.arrivals[0]
+    );
     rig2.handle.shutdown().await;
 }
 
@@ -396,21 +483,35 @@ async fn a_stall_keeps_the_socket_open_and_sends_nothing() {
         f.duration = Some(1.0);
     });
     let rig = rig(|c| c.faults = plan(vec![stall])).await;
-    let mut o = open(rig.handle.stream_port(), "GET", "/auto/v5.1").await.unwrap();
+    let mut o = open(rig.handle.stream_port(), "GET", "/auto/v5.1")
+        .await
+        .unwrap();
     let c = capture(&mut o, 2.2).await;
     assert!(c.ended.is_none(), "still connected");
     assert!((0.9..1.3).contains(&c.longest_gap()), "{}", c.longest_gap());
-    let quiet = c.arrivals.iter().filter(|(t, _)| (0.7..1.4).contains(t)).count();
+    let quiet = c
+        .arrivals
+        .iter()
+        .filter(|(t, _)| (0.7..1.4).contains(t))
+        .count();
     assert_eq!(quiet, 0);
     // What aired during the stall is gone: the stream's clock leapt over it.
     let r = ts::analyze(c.packets());
     assert!((r.max_pcr_step() - 1.0).abs() < 0.1, "{}", r.max_pcr_step());
-    assert!(rig.handle.tuners()[0].is_some(), "the tuner stays taken through a stall");
+    assert!(
+        rig.handle.tuners()[0].is_some(),
+        "the tuner stays taken through a stall"
+    );
     // A client that leaves mid-stall is noticed though nothing is being written.
-    let mut o = open(rig.handle.stream_port(), "GET", "/auto/v7.1").await.unwrap();
+    let mut o = open(rig.handle.stream_port(), "GET", "/auto/v7.1")
+        .await
+        .unwrap();
     capture(&mut o, 0.7).await;
     drop(o);
-    eventually("tuner1 freed mid-stall", async || rig.handle.tuners()[1].is_none()).await;
+    eventually("tuner1 freed mid-stall", async || {
+        rig.handle.tuners()[1].is_none()
+    })
+    .await;
     rig.handle.shutdown().await;
 }
 
@@ -436,7 +537,10 @@ async fn packet_loss_and_clock_jump_show_up_on_the_wire() {
     let (lossy, jumpy) = tokio::join!(capture(&mut lossy, 1.6), capture(&mut jumpy, 1.2));
 
     let r = ts::analyze(lossy.packets());
-    assert_eq!(r.sync_errors, 0, "whole packets are dropped; the rest stay aligned");
+    assert_eq!(
+        r.sync_errors, 0,
+        "whole packets are dropped; the rest stay aligned"
+    );
     assert!(r.cc_errors > 10, "{}", r.cc_errors);
     let truth = rig.handle.ground_truth();
     let degraded: Vec<_> = truth
@@ -446,7 +550,11 @@ async fn packet_loss_and_clock_jump_show_up_on_the_wire() {
         .collect();
     assert_eq!(degraded.len(), 1);
     assert_eq!(degraded[0].fault.as_deref(), Some("packet_loss"));
-    assert!((700..950).contains(&degraded[0].millis()), "{}", degraded[0].millis());
+    assert!(
+        (700..950).contains(&degraded[0].millis()),
+        "{}",
+        degraded[0].millis()
+    );
     let window = degraded[0].packets_sent + degraded[0].packets_dropped;
     let share = degraded[0].packets_dropped as f64 / window as f64;
     assert!((0.14..0.26).contains(&share), "{share} of {window}");
@@ -474,10 +582,17 @@ async fn http_error_is_a_plain_503_for_its_window() {
     });
     let rig = rig(|c| c.faults = plan(vec![all, one])).await;
     let (http, stream) = (rig.handle.http_port(), rig.handle.stream_port());
-    for (port, path) in [(http, "/discover.json"), (http, "/lineup.json"), (stream, "/auto/v5.1")] {
+    for (port, path) in [
+        (http, "/discover.json"),
+        (http, "/lineup.json"),
+        (stream, "/auto/v5.1"),
+    ] {
         let r = get(port, path).await;
         assert_eq!(r.status, 503, "{path}");
-        assert!(!r.headers.contains_key("x-hdhomerun-error"), "not a tuner error");
+        assert!(
+            !r.headers.contains_key("x-hdhomerun-error"),
+            "not a tuner error"
+        );
     }
     assert_eq!(rig.handle.tuners(), [None, None]);
     tokio::time::sleep(Duration::from_millis(800)).await;
@@ -503,15 +618,26 @@ async fn network_pull_resets_streams_and_swallows_new_connections() {
         let mut o = open(stream, "GET", "/auto/v5.1").await.unwrap();
         let c = capture(&mut o, 3.0).await;
         let cut = began.elapsed().as_secs_f64();
-        assert_eq!(c.ended, Some(Err(std::io::ErrorKind::ConnectionReset)), "{mode:?}");
+        assert_eq!(
+            c.ended,
+            Some(Err(std::io::ErrorKind::ConnectionReset)),
+            "{mode:?}"
+        );
         assert!((0.5..0.9).contains(&cut), "{cut}");
         assert!(c.data.len() > 30_000);
-        eventually("the tuner frees", async || rig.handle.tuners() == [None, None]).await;
+        eventually("the tuner frees", async || {
+            rig.handle.tuners() == [None, None]
+        })
+        .await;
 
         // During the pull nothing answers, on either port.
         for port in [http, stream] {
             let began = Instant::now();
-            let tried = tokio::time::timeout(Duration::from_millis(300), send(port, "GET", "/discover.json")).await;
+            let tried = tokio::time::timeout(
+                Duration::from_millis(300),
+                send(port, "GET", "/discover.json"),
+            )
+            .await;
             match mode {
                 PullMode::Timeout => assert!(tried.is_err(), "it just hangs"),
                 PullMode::Reset => {
@@ -525,20 +651,27 @@ async fn network_pull_resets_streams_and_swallows_new_connections() {
         if let (PullMode::Timeout, Ok(r)) = (mode, &parked) {
             panic!("a parked connection got an answer: {}", r.status);
         }
-        eventually("back after the pull", async || {
-            matches!(send(http, "GET", "/discover.json").await, Ok(r) if r.status == 200)
-        })
+        eventually(
+            "back after the pull",
+            async || matches!(send(http, "GET", "/discover.json").await, Ok(r) if r.status == 200),
+        )
         .await;
         let back = began.elapsed().as_secs_f64();
         assert!((1.5..2.3).contains(&back), "{mode:?}: back at {back}");
         assert_eq!(open(stream, "GET", "/auto/v5.1").await.unwrap().status, 200);
 
         let events = rig.handle.ground_truth().events();
-        assert!(events.iter().any(|e| matches!(e, Event::Disconnect { reason, .. } if reason == "network_pull")));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Disconnect { reason, .. } if reason == "network_pull"))
+        );
         let phases: Vec<&str> = events
             .iter()
             .filter_map(|e| match e {
-                Event::Fault { fault, phase, .. } if fault == "network_pull" => Some(phase.as_str()),
+                Event::Fault { fault, phase, .. } if fault == "network_pull" => {
+                    Some(phase.as_str())
+                }
                 _ => None,
             })
             .collect();
@@ -567,11 +700,17 @@ async fn die_stops_the_tuner_dead_and_restart_brings_it_back_on_the_same_ports()
     rig.handle.wait_up().await;
     assert_eq!(get(http, "/discover.json").await.status, 200);
     let mut o = open(stream, "GET", "/auto/v5.1").await.unwrap();
-    assert!(capture(&mut o, 0.3).await.data.len() > 10_000, "same ports, streaming again");
+    assert!(
+        capture(&mut o, 0.3).await.data.len() > 10_000,
+        "same ports, streaming again"
+    );
 
     // The hook itself: kill and restart by hand, as often as a test likes.
     rig.handle.kill().await;
-    assert_eq!(capture(&mut o, 1.0).await.ended, Some(Err(std::io::ErrorKind::ConnectionReset)));
+    assert_eq!(
+        capture(&mut o, 1.0).await.ended,
+        Some(Err(std::io::ErrorKind::ConnectionReset))
+    );
     assert!(TcpStream::connect(("127.0.0.1", http)).await.is_err());
     rig.handle.restart().await.unwrap();
     assert_eq!(get(http, "/lineup.json").await.status, 200);
@@ -606,22 +745,38 @@ async fn ground_truth_says_what_was_on_the_wire_and_when() {
     })
     .await;
     let before = truth::unix_ms();
-    let mut o = open(rig.handle.stream_port(), "GET", "/auto/v5.1").await.unwrap();
+    let mut o = open(rig.handle.stream_port(), "GET", "/auto/v5.1")
+        .await
+        .unwrap();
     let c = capture(&mut o, 2.0).await;
     drop(o);
-    eventually("disconnect logged", async || rig.handle.tuners()[0].is_none()).await;
+    eventually("disconnect logged", async || {
+        rig.handle.tuners()[0].is_none()
+    })
+    .await;
     let after = truth::unix_ms();
     let truth = rig.handle.ground_truth();
 
     let mine = truth.intervals();
-    let shape: Vec<(State, Option<&str>)> = mine.iter().map(|i| (i.state, i.fault.as_deref())).collect();
+    let shape: Vec<(State, Option<&str>)> =
+        mine.iter().map(|i| (i.state, i.fault.as_deref())).collect();
     assert_eq!(
         shape,
-        [(State::Carried, None), (State::Silent, Some("stall")), (State::Carried, None)]
+        [
+            (State::Carried, None),
+            (State::Silent, Some("stall")),
+            (State::Carried, None)
+        ]
     );
-    assert!(mine.iter().all(|i| i.channel == "5.1" && i.via == "hdhr" && i.tuner == Some(0)));
+    assert!(
+        mine.iter()
+            .all(|i| i.channel == "5.1" && i.via == "hdhr" && i.tuner == Some(0))
+    );
     // The intervals tile the connection: no hole, no overlap, inside the test's own clock.
-    assert!(mine.windows(2).all(|w| w[0].end_unix_ms == w[1].start_unix_ms));
+    assert!(
+        mine.windows(2)
+            .all(|w| w[0].end_unix_ms == w[1].start_unix_ms)
+    );
     assert!(mine[0].start_unix_ms >= before && mine[2].end_unix_ms <= after);
     let ms: Vec<u64> = mine.iter().map(|i| i.millis()).collect();
     assert!((550..680).contains(&ms[0]), "{ms:?}");
@@ -631,7 +786,10 @@ async fn ground_truth_says_what_was_on_the_wire_and_when() {
     let sent: u64 = mine.iter().map(|i| i.packets_sent).sum();
     assert_eq!(mine[1].packets_sent, 0);
     assert!(sent as usize >= c.data.len() / ts::PACKET);
-    assert!(sent as usize <= c.data.len() / ts::PACKET + 600, "only what was in flight at the hang-up");
+    assert!(
+        sent as usize <= c.data.len() / ts::PACKET + 600,
+        "only what was in flight at the hang-up"
+    );
     assert_eq!(truth.millis("5.1", State::Carried), ms[0] + ms[2]);
     assert_eq!(truth.millis("7.1", State::Carried), 0);
 
@@ -653,7 +811,9 @@ async fn ground_truth_says_what_was_on_the_wire_and_when() {
     rig.handle.shutdown().await;
     let logged = truth::read_log(&std::fs::read_to_string(&log).unwrap()).unwrap();
     assert_eq!(logged, truth.events());
-    assert!(matches!(&logged[0], Event::TunerStart { tuner_count: 2, channels, .. } if channels.len() == 3));
+    assert!(
+        matches!(&logged[0], Event::TunerStart { tuner_count: 2, channels, .. } if channels.len() == 3)
+    );
     let kinds: Vec<&str> = logged
         .iter()
         .take(7)
@@ -667,9 +827,21 @@ async fn ground_truth_says_what_was_on_the_wire_and_when() {
         .collect();
     assert_eq!(
         kinds,
-        ["tuner_start", "connect", "interval", "interval", "interval", "disconnect", "connect"]
+        [
+            "tuner_start",
+            "connect",
+            "interval",
+            "interval",
+            "interval",
+            "disconnect",
+            "connect"
+        ]
     );
-    assert!(std::fs::read_to_string(&log).unwrap().contains(r#""event":"interval","conn":1,"channel":"5.1""#));
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains(r#""event":"interval","conn":1,"channel":"5.1""#)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -694,14 +866,24 @@ async fn a_seeded_plan_replays_byte_for_byte_from_the_file_start() {
             c.faults = FaultPlan { seed, ..faults() };
         })
         .await;
-        let mut o = open(rig.handle.stream_port(), "GET", "/auto/v5.1").await.unwrap();
+        let mut o = open(rig.handle.stream_port(), "GET", "/auto/v5.1")
+            .await
+            .unwrap();
         let mut data = capture(&mut o, 0.9).await.data;
         data.truncate(60_000 - 60_000 % ts::PACKET);
-        assert_eq!(data.len(), 60_000 - 60_000 % ts::PACKET, "0.9 s at 1 Mb/s is over 60 kB");
+        assert_eq!(
+            data.len(),
+            60_000 - 60_000 % ts::PACKET,
+            "0.9 s at 1 Mb/s is over 60 kB"
+        );
         runs.push(data);
         rig.handle.shutdown().await;
     }
-    assert_eq!(synth::frame_indices(&runs[0])[0], 0, "file_start joins at the first packet");
+    assert_eq!(
+        synth::frame_indices(&runs[0])[0],
+        0,
+        "file_start joins at the first packet"
+    );
     assert_eq!(runs[0], runs[1]);
     assert_ne!(runs[0], runs[2]);
 }
@@ -720,7 +902,9 @@ async fn the_xtream_paths_feed_the_same_streams_without_taking_a_tuner() {
     assert_eq!(info["server_info"]["port"], http.to_string());
     assert_eq!(info["server_info"]["server_protocol"], "http");
     assert_eq!(
-        get(http, "/player_api.php?username=softtuner&password=wrong").await.json(),
+        get(http, "/player_api.php?username=softtuner&password=wrong")
+            .await
+            .json(),
         json!({"user_info": {"auth": 0}})
     );
     assert_eq!(
@@ -732,31 +916,60 @@ async fn the_xtream_paths_feed_the_same_streams_without_taking_a_tuner() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|s| (s["stream_id"].as_i64().unwrap(), s["name"].as_str().unwrap()))
+        .map(|s| {
+            (
+                s["stream_id"].as_i64().unwrap(),
+                s["name"].as_str().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(ids, [(1, "5.1 TEST-HD"), (2, "7.1 TEST-SD")], "the DRM entry is not offered");
+    assert_eq!(
+        ids,
+        [(1, "5.1 TEST-HD"), (2, "7.1 TEST-SD")],
+        "the DRM entry is not offered"
+    );
     assert_eq!(streams[0]["category_id"], "1");
     assert_eq!(streams[0]["stream_type"], "live");
     assert_eq!(streams[0]["epg_channel_id"], "softtuner.5.1");
-    assert_eq!(get(http, &api("&action=get_vod_streams")).await.json(), json!([]));
+    assert_eq!(
+        get(http, &api("&action=get_vod_streams")).await.json(),
+        json!([])
+    );
 
     assert_eq!(
         rig.handle.xtream_url("7.1").unwrap(),
         format!("http://127.0.0.1:{http}/live/softtuner/softtuner/2.ts")
     );
     assert_eq!(get(http, "/live/softtuner/wrong/1.ts").await.status, 401);
-    assert_eq!(get(http, "/live/softtuner/softtuner/3.ts").await.status, 403);
-    assert_eq!(get(http, "/live/softtuner/softtuner/4.ts").await.status, 404);
-    assert_eq!(get(http, "/live/softtuner/softtuner/0.ts").await.status, 404);
+    assert_eq!(
+        get(http, "/live/softtuner/softtuner/3.ts").await.status,
+        403
+    );
+    assert_eq!(
+        get(http, "/live/softtuner/softtuner/4.ts").await.status,
+        404
+    );
+    assert_eq!(
+        get(http, "/live/softtuner/softtuner/0.ts").await.status,
+        404
+    );
 
     // The one tuner is taken; Xtream viewers still get in, as many as come.
     let mut tuned = open(stream, "GET", "/auto/v5.1").await.unwrap();
-    let mut x1 = open(http, "GET", "/live/softtuner/softtuner/1.ts").await.unwrap();
-    let mut x2 = open(http, "GET", "/live/softtuner/softtuner/1.ts").await.unwrap();
+    let mut x1 = open(http, "GET", "/live/softtuner/softtuner/1.ts")
+        .await
+        .unwrap();
+    let mut x2 = open(http, "GET", "/live/softtuner/softtuner/1.ts")
+        .await
+        .unwrap();
     assert_eq!((tuned.status, x1.status, x2.status), (200, 200, 200));
     assert_eq!(x1.headers["content-type"], "video/mpeg");
     assert_eq!(get(stream, "/auto/v7.1").await.status, 503);
-    let (a, b, c) = tokio::join!(capture(&mut tuned, 0.8), capture(&mut x1, 0.8), capture(&mut x2, 0.8));
+    let (a, b, c) = tokio::join!(
+        capture(&mut tuned, 0.8),
+        capture(&mut x1, 0.8),
+        capture(&mut x2, 0.8)
+    );
     // Same broadcast both ways: the same frames carry the same timestamps.
     let stamps = |c: &Capture| -> HashMap<u32, u64> {
         c.packets()
@@ -765,7 +978,10 @@ async fn the_xtream_paths_feed_the_same_streams_without_taking_a_tuner() {
             .collect()
     };
     let (sa, sb, sc) = (stamps(&a), stamps(&b), stamps(&c));
-    let shared: Vec<&u32> = sa.keys().filter(|k| sb.contains_key(k) && sc.contains_key(k)).collect();
+    let shared: Vec<&u32> = sa
+        .keys()
+        .filter(|k| sb.contains_key(k) && sc.contains_key(k))
+        .collect();
     assert!(shared.len() >= 15, "{}", shared.len());
     assert!(shared.iter().all(|k| sa[k] == sb[k] && sb[k] == sc[k]));
     assert_eq!(ts::analyze(b.packets()).cc_errors, 0);
@@ -778,7 +994,11 @@ async fn the_xtream_paths_feed_the_same_streams_without_taking_a_tuner() {
         .collect();
     assert_eq!(
         via,
-        [("hdhr".to_string(), Some(0)), ("xtream".to_string(), None), ("xtream".to_string(), None)]
+        [
+            ("hdhr".to_string(), Some(0)),
+            ("xtream".to_string(), None),
+            ("xtream".to_string(), None)
+        ]
     );
     rig.handle.shutdown().await;
     drop(rig.dir);
@@ -787,7 +1007,10 @@ async fn the_xtream_paths_feed_the_same_streams_without_taking_a_tuner() {
 #[tokio::test(flavor = "multi_thread")]
 async fn udp_discovery_answers_with_the_device_and_its_urls() {
     let first = rig(|c| c.tuner_count = 3).await;
-    let port = first.handle.discovery_port().expect("an ephemeral UDP port binds");
+    let port = first
+        .handle
+        .discovery_port()
+        .expect("an ephemeral UDP port binds");
     let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let mut buf = [0u8; 1024];
     let mut ask = async |packet: Vec<u8>| {
@@ -797,7 +1020,9 @@ async fn udp_discovery_answers_with_the_device_and_its_urls() {
             .ok()
             .map(|r| discovery::parse_reply(&buf[..r.unwrap().0]).unwrap())
     };
-    let found = ask(discovery::request(None)).await.expect("a wildcard request is answered");
+    let found = ask(discovery::request(None))
+        .await
+        .expect("a wildcard request is answered");
     let base = first.handle.http_base();
     assert_eq!(
         found,
@@ -809,13 +1034,24 @@ async fn udp_discovery_answers_with_the_device_and_its_urls() {
         }
     );
     assert!(ask(discovery::request(Some(0x50F7_C0DE))).await.is_some());
-    assert!(ask(discovery::request(Some(0x1111_1111))).await.is_none(), "another device's id");
-    assert!(ask(vec![0, 2, 0, 0, 1, 2, 3, 4]).await.is_none(), "bad checksum");
+    assert!(
+        ask(discovery::request(Some(0x1111_1111))).await.is_none(),
+        "another device's id"
+    );
+    assert!(
+        ask(vec![0, 2, 0, 0, 1, 2, 3, 4]).await.is_none(),
+        "bad checksum"
+    );
 
     // A taken discovery port is not fatal: the tuner runs without discovery.
     let second = rig(|c| c.discovery_port = Some(port)).await;
     assert_eq!(second.handle.discovery_port(), None);
-    assert_eq!(get(second.handle.http_port(), "/discover.json").await.status, 200);
+    assert_eq!(
+        get(second.handle.http_port(), "/discover.json")
+            .await
+            .status,
+        200
+    );
     second.handle.shutdown().await;
     first.handle.shutdown().await;
 }
@@ -833,10 +1069,22 @@ async fn a_bad_config_is_refused_with_a_reason() {
         Tuner::start(cfg).await.err().unwrap()
     };
     assert!(start(|_| {}).await.contains("missing.ts"));
-    assert!(start(|c| c.device_id = "xyz".into()).await.contains("eight hex digits"));
+    assert!(
+        start(|c| c.device_id = "xyz".into())
+            .await
+            .contains("eight hex digits")
+    );
     assert!(start(|c| c.tuner_count = 0).await.contains("tuner_count"));
-    assert!(start(|c| c.channels.push(c.channels[0].clone())).await.contains("listed twice"));
-    assert!(start(|c| c.channels[0].file = None).await.contains("needs a `file`"));
+    assert!(
+        start(|c| c.channels.push(c.channels[0].clone()))
+            .await
+            .contains("listed twice")
+    );
+    assert!(
+        start(|c| c.channels[0].file = None)
+            .await
+            .contains("needs a `file`")
+    );
     assert!(
         start(|c| {
             let mut f = Fault::new(Kind::Stall, 1.0);
@@ -856,7 +1104,44 @@ async fn a_bad_config_is_refused_with_a_reason() {
         dir.path(),
     )
     .unwrap();
-    assert_eq!(cfg.channels[0].file.as_deref(), Some(dir.path().join("a.ts").as_path()));
-    assert_eq!((cfg.tuner_count, cfg.stream_port, cfg.faults.seed), (4, 5004, 7));
+    assert_eq!(
+        cfg.channels[0].file.as_deref(),
+        Some(dir.path().join("a.ts").as_path())
+    );
+    assert_eq!(
+        (cfg.tuner_count, cfg.stream_port, cfg.faults.seed),
+        (4, 5004, 7)
+    );
     assert_eq!(cfg.channels[0].video_codec, "MPEG2");
+}
+
+#[test]
+fn the_readme_examples_are_valid() {
+    let readme = include_str!("../README.md");
+    let blocks: Vec<&str> = readme
+        .split("```json\n")
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap())
+        .collect();
+    assert_eq!(blocks.len(), 3, "config, fault plan, log sample");
+    let cfg = Config::from_json(blocks[0], std::path::Path::new("/tmp/x")).unwrap();
+    cfg.validate().unwrap();
+    assert_eq!(cfg.channels.len(), 3);
+    assert!(cfg.channels[2].drm && cfg.channels[2].file.is_none());
+    let plan = FaultPlan::from_json(blocks[1]).unwrap();
+    let kinds: Vec<&str> = plan.faults.iter().map(|f| f.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "slow_lock",
+            "packet_loss",
+            "stall",
+            "clock_jump",
+            "http_error",
+            "network_pull",
+            "die"
+        ],
+        "the example shows every fault type"
+    );
+    assert_eq!(truth::read_log(blocks[2]).unwrap().len(), 5);
 }

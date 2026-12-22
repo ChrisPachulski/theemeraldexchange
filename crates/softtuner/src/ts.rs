@@ -85,7 +85,8 @@ pub fn pes_timestamps(p: &[u8]) -> (Option<usize>, Option<usize>) {
     }
     let sid = p[o + 3];
     // Stream ids that carry no optional PES header.
-    if matches!(sid, 0xBC | 0xBE | 0xBF | 0xF0 | 0xF1 | 0xF2 | 0xF8 | 0xFF) || p[o + 6] & 0xC0 != 0x80
+    if matches!(sid, 0xBC | 0xBE | 0xBF | 0xF0 | 0xF1 | 0xF2 | 0xF8 | 0xFF)
+        || p[o + 6] & 0xC0 != 0x80
     {
         return (None, None);
     }
@@ -116,10 +117,15 @@ pub fn pts(p: &[u8]) -> Option<u64> {
     pes_timestamps(p).0.map(|o| read_ts(&p[o..o + 5]))
 }
 
-/// Shift every timestamp in the packet by `offset_90k` (already reduced mod 2^33).
-pub fn shift_timestamps(p: &mut [u8], offset_90k: u64) {
+/// Shift every timestamp in the packet by `offset_90k` (already reduced mod
+/// 2^33). With `clock`, the packet's PCR is set to that value plus the offset
+/// instead of being shifted.
+pub fn shift_timestamps(p: &mut [u8], offset_90k: u64, clock: Option<u64>) {
     if let Some(v) = pcr(p) {
-        set_pcr(p, (v + offset_90k * 300) % (WRAP_90K * 300));
+        set_pcr(
+            p,
+            (clock.unwrap_or(v) + offset_90k * 300) % (WRAP_90K * 300),
+        );
     }
     let (pts, dts) = pes_timestamps(p);
     for o in [pts, dts].into_iter().flatten() {
@@ -198,13 +204,13 @@ pub fn analyze(data: &[u8]) -> Report {
             }
             last_pcr = Some(v);
         }
-        if let Some(v) = pts(p) {
-            if let Some(prev) = last_pts.insert(id, v) {
-                r.pts_steps
-                    .entry(id)
-                    .or_default()
-                    .push(wrap_diff(prev, v, WRAP_90K) as f64 / 90e3);
-            }
+        if let Some(v) = pts(p)
+            && let Some(prev) = last_pts.insert(id, v)
+        {
+            r.pts_steps
+                .entry(id)
+                .or_default()
+                .push(wrap_diff(prev, v, WRAP_90K) as f64 / 90e3);
         }
     }
     r.pids = last_cc.keys().copied().collect();
@@ -249,7 +255,7 @@ mod tests {
         write_ts(&mut p[21..26], WRAP_90K - 10);
         write_ts(&mut p[26..31], 77);
         assert_eq!(p[21] >> 4, 3, "the marker nibble survives");
-        shift_timestamps(&mut p, 25);
+        shift_timestamps(&mut p, 25, None);
         assert_eq!(pts(&p), Some(15), "PTS wraps at 2^33");
         assert_eq!(read_ts(&p[26..31]), 102);
         assert_eq!(pcr(&p), Some(123_456_789_012 + 25 * 300));

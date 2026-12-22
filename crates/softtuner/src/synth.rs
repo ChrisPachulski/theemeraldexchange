@@ -118,7 +118,8 @@ pub fn build(spec: &Spec) -> Vec<u8> {
     let first_pts = spec.first_pcr / 300 + DELAY_90K;
 
     let (mut cc_pat, mut cc_pmt, mut cc_v, mut cc_a, mut cc_null) = (0u8, 0u8, 0u8, 0u8, 0u8);
-    let (mut next_psi, mut vframe, mut vleft, mut aframe, mut aleft) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut next_psi, mut vframe, mut vleft, mut aframe, mut aleft) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut pending_pmt = false;
     let mut out = Vec::with_capacity(slots as usize * PACKET);
     for i in 0..slots {
@@ -184,7 +185,11 @@ mod tests {
         assert_eq!((r.sync_errors, r.cc_errors), (0, 0));
         assert_eq!(r.pids, [0, VIDEO_PID, AUDIO_PID, PMT_PID]);
         assert_eq!(frame_indices(&data), (0..30).collect::<Vec<_>>());
-        assert!(r.pts_steps[&VIDEO_PID].iter().all(|d| (d - 3003.0 / 90e3).abs() < 1e-9));
+        assert!(
+            r.pts_steps[&VIDEO_PID]
+                .iter()
+                .all(|d| (d - 3003.0 / 90e3).abs() < 1e-9)
+        );
         assert!((r.pcr_span - spec.duration_secs()).abs() < 0.05);
         let bits = data.len() as f64 * 8.0;
         assert!((bits / spec.duration_secs() - 1e6).abs() < 2e4);

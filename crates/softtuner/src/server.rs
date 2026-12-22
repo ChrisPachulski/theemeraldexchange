@@ -140,7 +140,10 @@ impl Tuner {
         let ports = Ports {
             http: port_of(&http)?,
             stream: port_of(&stream)?,
-            discovery: udp.as_ref().and_then(|s| s.local_addr().ok()).map(|a| a.port()),
+            discovery: udp
+                .as_ref()
+                .and_then(|s| s.local_addr().ok())
+                .map(|a| a.port()),
         };
         let shared = Arc::new(Shared {
             plan: Arc::new(cfg.faults.clone()),
@@ -190,14 +193,12 @@ impl Handle {
         self.shared.ports.discovery
     }
     fn host(&self) -> String {
-        self.shared
-            .cfg
-            .advertise_host
-            .clone()
-            .unwrap_or_else(|| match self.shared.cfg.bind.as_str() {
+        self.shared.cfg.advertise_host.clone().unwrap_or_else(|| {
+            match self.shared.cfg.bind.as_str() {
                 "0.0.0.0" | "::" => "127.0.0.1".to_string(),
                 other => other.to_string(),
-            })
+            }
+        })
     }
     /// `http://host:port` of discover.json, lineup.json and the Xtream paths.
     pub fn http_base(&self) -> String {
@@ -359,7 +360,13 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-async fn respond(sock: &mut TcpStream, status: u16, headers: &[(&str, &str)], kind: &str, body: &[u8]) {
+async fn respond(
+    sock: &mut TcpStream,
+    status: u16,
+    headers: &[(&str, &str)],
+    kind: &str,
+    body: &[u8],
+) {
     let mut head = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n",
         reason(status),
@@ -376,7 +383,14 @@ async fn respond(sock: &mut TcpStream, status: u16, headers: &[(&str, &str)], ki
 }
 
 async fn respond_json(sock: &mut TcpStream, value: &Value) {
-    respond(sock, 200, &[], "application/json", value.to_string().as_bytes()).await;
+    respond(
+        sock,
+        200,
+        &[],
+        "application/json",
+        value.to_string().as_bytes(),
+    )
+    .await;
 }
 
 async fn respond_text(sock: &mut TcpStream, status: u16, headers: &[(&str, &str)], text: &str) {
@@ -450,7 +464,8 @@ impl Shared {
             Some(port) => UdpSocket::bind((self.cfg.bind.as_str(), port)).await.ok(),
             None => None,
         };
-        self.truth.record(Event::TunerRestart { unix_ms: unix_ms() });
+        self.truth
+            .record(Event::TunerRestart { unix_ms: unix_ms() });
         self.listen(http, stream, udp);
         Ok(())
     }
@@ -520,7 +535,10 @@ impl Shared {
     }
 
     fn pulled(&self) -> Option<(Instant, PullMode)> {
-        self.pull.lock().unwrap().filter(|(until, _)| Instant::now() < *until)
+        self.pull
+            .lock()
+            .unwrap()
+            .filter(|(until, _)| Instant::now() < *until)
     }
 
     async fn accept(self: Arc<Self>, listener: TcpListener, role: Role) {
@@ -771,7 +789,8 @@ impl Shared {
     }
 
     fn xtream_auth(&self, user: Option<&str>, pass: Option<&str>) -> bool {
-        user == Some(self.cfg.xtream.username.as_str()) && pass == Some(self.cfg.xtream.password.as_str())
+        user == Some(self.cfg.xtream.username.as_str())
+            && pass == Some(self.cfg.xtream.password.as_str())
     }
 
     fn player_api(&self, req: &Request, sock: &TcpStream) -> Value {
@@ -857,8 +876,15 @@ impl Shared {
         if !self.xtream_auth(Some(user), Some(pass)) {
             return respond_text(&mut sock, 401, &[], "Unauthorized\n").await;
         }
-        let id = file.strip_suffix(".ts").unwrap_or(file).parse::<usize>().ok();
-        let Some(index) = id.filter(|n| (1..=self.cfg.channels.len()).contains(n)).map(|n| n - 1) else {
+        let id = file
+            .strip_suffix(".ts")
+            .unwrap_or(file)
+            .parse::<usize>()
+            .ok();
+        let Some(index) = id
+            .filter(|n| (1..=self.cfg.channels.len()).contains(n))
+            .map(|n| n - 1)
+        else {
             return respond_text(&mut sock, 404, &[], "Not Found\n").await;
         };
         let channel = &self.cfg.channels[index];
@@ -881,7 +907,12 @@ impl Shared {
         number: &str,
         wanted: Option<usize>,
     ) {
-        let Some(index) = self.cfg.channels.iter().position(|c| c.guide_number == number) else {
+        let Some(index) = self
+            .cfg
+            .channels
+            .iter()
+            .position(|c| c.guide_number == number)
+        else {
             return respond_text(&mut sock, 404, &[], "Not Found\n").await;
         };
         if wanted.is_some_and(|t| t >= self.cfg.tuner_count) {
@@ -989,7 +1020,8 @@ impl Shared {
             peer: peer.to_string(),
         });
         let deadline = duration.map(|d| start + Duration::from_secs_f64(d));
-        let after = |ticks: u64| start + Duration::from_nanos((u128::from(ticks) * 1000 / 27) as u64);
+        let after =
+            |ticks: u64| start + Duration::from_nanos((u128::from(ticks) * 1000 / 27) as u64);
         let mut clock_offset = 0.0;
         let (mut rd, mut wr) = sock.split();
         let mut head_sent = false;
@@ -1013,8 +1045,12 @@ impl Shared {
                 };
                 match step {
                     Step::Silence { until, fault, .. } => {
-                        self.truth
-                            .transition(&template, State::Silent, Some(fault.as_str()), unix_ms());
+                        self.truth.transition(
+                            &template,
+                            State::Silent,
+                            Some(fault.as_str()),
+                            unix_ms(),
+                        );
                         let until = deadline.map_or(after(until), |d| d.min(after(until)));
                         if let Some(why) = wait(&mut rd, &mut cut_rx, until).await {
                             break why;
@@ -1064,7 +1100,11 @@ impl Shared {
                         }
                         self.truth.transition(
                             &template,
-                            if degraded { State::Degraded } else { State::Carried },
+                            if degraded {
+                                State::Degraded
+                            } else {
+                                State::Carried
+                            },
                             degraded.then_some(Kind::PacketLoss.as_str()),
                             unix_ms(),
                         );

@@ -165,10 +165,19 @@ impl Config {
                     .chars()
                     .all(|ch| ch.is_ascii_digit() || ch == '.')
             {
-                return Err(format!("channel {i}: guide_number {:?} is not like \"5.1\"", c.guide_number));
+                return Err(format!(
+                    "channel {i}: guide_number {:?} is not like \"5.1\"",
+                    c.guide_number
+                ));
             }
-            if self.channels[..i].iter().any(|o| o.guide_number == c.guide_number) {
-                return Err(format!("channel {i}: guide_number {} is listed twice", c.guide_number));
+            if self.channels[..i]
+                .iter()
+                .any(|o| o.guide_number == c.guide_number)
+            {
+                return Err(format!(
+                    "channel {i}: guide_number {} is listed twice",
+                    c.guide_number
+                ));
             }
             if c.file.is_none() && !c.drm {
                 return Err(format!("channel {}: needs a `file`", c.guide_number));

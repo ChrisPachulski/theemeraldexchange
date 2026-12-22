@@ -20,8 +20,11 @@ struct PidInfo {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MediaInfo {
     pub packets: usize,
-    /// Packets past the loop duration, left out so the PCR never steps back at the seam.
-    pub dropped_tail_packets: usize,
+    /// How much the mux clock was squeezed to fit the loop, milliseconds: a file
+    /// whose last packets are muxed after its last frame's worth of time has
+    /// its packet schedule (and PCR) compressed by this much, so that every
+    /// packet is kept and the PCR still never steps back at the seam.
+    pub retimed_ms: f64,
     pub duration_secs: f64,
     /// Mux time from the first packet to the end of the last, seconds.
     pub mux_secs: f64,
@@ -40,6 +43,9 @@ pub struct Media {
     base: u64,
     /// Due time of each packet, 27 MHz ticks from the loop start; ascending, all below the loop duration.
     times: Vec<u64>,
+    /// The PCR the first packet would carry, 27 MHz ticks.
+    pcr_base: u64,
+    pcr_pid: u16,
     pids: Vec<u16>,
     /// Payload packets of the same PID before this one.
     ords: Vec<u32>,
@@ -57,9 +63,51 @@ fn section(p: &[u8]) -> Option<&[u8]> {
     p.get(start..)
 }
 
+fn pid13(hi: u8, lo: u8) -> u16 {
+    u16::from(hi & 0x1F) << 8 | u16::from(lo)
+}
+
+/// The section's entries: from `from` to just before its CRC.
+fn entries(s: &[u8], from: usize) -> &[u8] {
+    let end = (3 + (usize::from(s[1] & 0xF) << 8 | usize::from(s[2])))
+        .saturating_sub(4)
+        .min(s.len());
+    s.get(from..end).unwrap_or(&[])
+}
+
+/// The PMT PID of the first program a PAT section lists.
+fn pat_program(s: &[u8]) -> Option<u16> {
+    if s.len() < 12 || s[0] != 0 {
+        return None;
+    }
+    entries(s, 8)
+        .chunks_exact(4)
+        .find(|e| e[0] != 0 || e[1] != 0)
+        .map(|e| pid13(e[2], e[3]))
+}
+
+/// The PCR PID and the first video PID a PMT section names.
+fn pmt_streams(s: &[u8]) -> Option<(u16, Option<u16>)> {
+    if s.len() < 12 || s[0] != 2 {
+        return None;
+    }
+    let mut rest = entries(s, 12 + (usize::from(s[10] & 0xF) << 8 | usize::from(s[11])));
+    let mut video = None;
+    while rest.len() >= 5 {
+        if video.is_none() && VIDEO_TYPES.contains(&rest[0]) {
+            video = Some(pid13(rest[1], rest[2]));
+        }
+        let skip = 5 + (usize::from(rest[3] & 0xF) << 8 | usize::from(rest[4]));
+        rest = rest.get(skip..).unwrap_or(&[]);
+    }
+    Some((pid13(s[8], s[9]), video))
+}
+
 fn find_sync(head: &[u8]) -> Option<usize> {
     (0..PACKET.min(head.len())).find(|&o| {
-        let hits = (0..5).filter(|n| head.get(o + n * PACKET) == Some(&SYNC)).count();
+        let hits = (0..5)
+            .filter(|n| head.get(o + n * PACKET) == Some(&SYNC))
+            .count();
         hits == 5 || (hits > 0 && hits == (head.len() - o).div_ceil(PACKET))
     })
 }
@@ -106,38 +154,14 @@ impl Media {
                     ptss.entry(id).or_default().push(v);
                 }
                 if id == 0 && pmt_pid.is_none() && ts::pusi(p) {
-                    if let Some(s) = section(p)
-                        && s.len() >= 12
-                        && s[0] == 0
-                    {
-                        let end = (3 + (usize::from(s[1] & 0xF) << 8 | usize::from(s[2])))
-                            .saturating_sub(4)
-                            .min(s.len());
-                        pmt_pid = s
-                            .get(8..end)
-                            .unwrap_or(&[])
-                            .chunks_exact(4)
-                            .find(|e| e[0] != 0 || e[1] != 0)
-                            .map(|e| u16::from(e[2] & 0x1F) << 8 | u16::from(e[3]));
-                    }
-                } else if Some(id) == pmt_pid && pcr_pid.is_none() && ts::pusi(p) {
-                    if let Some(s) = section(p)
-                        && s.len() >= 12
-                        && s[0] == 2
-                    {
-                        pcr_pid = Some(u16::from(s[8] & 0x1F) << 8 | u16::from(s[9]));
-                        let end = (3 + (usize::from(s[1] & 0xF) << 8 | usize::from(s[2])))
-                            .saturating_sub(4)
-                            .min(s.len());
-                        let mut o = 12 + (usize::from(s[10] & 0xF) << 8 | usize::from(s[11]));
-                        while o + 5 <= end {
-                            let es = u16::from(s[o + 1] & 0x1F) << 8 | u16::from(s[o + 2]);
-                            if video_pid.is_none() && VIDEO_TYPES.contains(&s[o]) {
-                                video_pid = Some(es);
-                            }
-                            o += 5 + (usize::from(s[o + 3] & 0xF) << 8 | usize::from(s[o + 4]));
-                        }
-                    }
+                    pmt_pid = section(p).and_then(pat_program);
+                } else if Some(id) == pmt_pid
+                    && pcr_pid.is_none()
+                    && ts::pusi(p)
+                    && let Some((clock, video)) = section(p).and_then(pmt_streams)
+                {
+                    pcr_pid = Some(clock);
+                    video_pid = video;
                 }
             }
             offset += (n - n % PACKET) as u64;
@@ -180,7 +204,10 @@ impl Media {
             }
         }
         if acc.len() < 2 {
-            return Err(format!("{}: fewer than two PCRs, cannot pace it", path.display()));
+            return Err(format!(
+                "{}: fewer than two PCRs, cannot pace it",
+                path.display()
+            ));
         }
         let at = |i: usize, seg: usize| -> i128 {
             let (ia, ta) = acc[seg];
@@ -200,9 +227,9 @@ impl Media {
 
         // One loop is a whole number of video frames when the file shows them,
         // so pictures stay evenly spaced across the seam.
-        let pts_pid = video_pid.filter(|p| ptss.contains_key(p)).or_else(|| {
-            ptss.contains_key(&pcr_pid).then_some(pcr_pid)
-        });
+        let pts_pid = video_pid
+            .filter(|p| ptss.contains_key(p))
+            .or_else(|| ptss.contains_key(&pcr_pid).then_some(pcr_pid));
         let from_frames = pts_pid.and_then(|p| {
             let first = ptss[&p][0];
             let mut rel: Vec<i64> = ptss[&p]
@@ -217,7 +244,7 @@ impl Media {
             }
             let frame = steps.into_iter().max_by_key(|(d, n)| (*n, -*d))?.0;
             let d = (rel.last()? - rel.first()? + frame) as u64;
-            (d.abs_diff(mux_27m / 300) < 90_000 && discontinuities == 0).then_some(d)
+            (d.abs_diff(mux_27m / 300) < 9_000 && discontinuities == 0).then_some(d)
         });
         let (d90, duration_from) = match from_frames {
             Some(d) => (d, "video_pts"),
@@ -225,16 +252,28 @@ impl Media {
         };
         let d27 = d90 * 300;
 
-        let mut times: Vec<u64> = raw[..total].iter().map(|t| (*t - t0) as u64).collect();
+        // A mux that runs past the loop is squeezed into it, never cut.
+        let squeeze = mux_27m > d27;
+        let mut times: Vec<u64> = raw[..total]
+            .iter()
+            .map(|t| {
+                let t = (*t - t0) as u128;
+                (if squeeze {
+                    t * u128::from(d27) / u128::from(mux_27m)
+                } else {
+                    t
+                }) as u64
+            })
+            .collect();
         for i in 1..times.len() {
             times[i] = times[i].max(times[i - 1]);
         }
-        let kept = times.partition_point(|t| *t < d27);
-        times.truncate(kept);
-        pids.truncate(kept);
+        let kept = total;
         if kept == 0 {
-            return Err(format!("{}: no packets inside one loop", path.display()));
+            return Err(format!("{}: no packets", path.display()));
         }
+        let wrap = i128::from(WRAP_90K * 300);
+        let pcr_base = (i128::from(points[0].1) + t0).rem_euclid(wrap) as u64;
 
         let mut pid_info: HashMap<u16, PidInfo> = HashMap::new();
         let mut ords = Vec::with_capacity(kept);
@@ -250,7 +289,11 @@ impl Media {
         }
         let info = MediaInfo {
             packets: kept,
-            dropped_tail_packets: total - kept,
+            retimed_ms: if squeeze {
+                (mux_27m - d27) as f64 / 27e3
+            } else {
+                0.0
+            },
             duration_secs: d90 as f64 / 90e3,
             mux_secs: mux_27m as f64 / 27e6,
             bitrate: (kept as u128 * PACKET as u128 * 8 * 90_000 / u128::from(d90)) as u64,
@@ -264,6 +307,8 @@ impl Media {
             file,
             base,
             times,
+            pcr_base,
+            pcr_pid,
             pids,
             ords,
             pid_info,
@@ -311,6 +356,11 @@ impl Media {
             + u64::from(self.ords[i])
             + if has_payload { 0 } else { 15 };
         (n % 16) as u8
+    }
+
+    /// The PCR packet `i` carries in the first loop, if it is a packet of the clock PID.
+    pub fn pcr(&self, i: usize) -> Option<u64> {
+        (self.pids[i] == self.pcr_pid).then(|| self.pcr_base + self.times[i])
     }
 
     pub fn pid(&self, i: usize) -> u16 {
