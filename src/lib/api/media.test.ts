@@ -337,6 +337,171 @@ describe('mediaApi playback + watch', () => {
     expect(grant.subtitle).toBeNull()
   })
 
+  it('absolutizes every subtitle track and the list url, keeping the token', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({
+        delivery: 'hls',
+        url: '/api/transcode/session/sid/index.m3u8?t=TOK',
+        sessionId: 'sid',
+        durationSecs: null,
+        subtitle: { url: '/api/transcode/session/sid/subtitles.vtt?t=TOK', language: 'spa', forced: true },
+        subtitles: [
+          {
+            key: 'emb-2',
+            url: '/api/transcode/session/sid/subs/emb-2.vtt?t=TOK',
+            language: 'eng',
+            title: null,
+            forced: false,
+            sdh: false,
+            source: 'embedded',
+            shifted: false,
+          },
+          {
+            key: 'ext-0',
+            url: '/api/transcode/session/sid/subs/ext-0.vtt?t=TOK',
+            language: 'spa',
+            title: 'Español SDH',
+            forced: false,
+            sdh: true,
+            source: 'external',
+            shifted: true,
+          },
+        ],
+        subtitlesUrl: '/api/transcode/session/sid/subtitles?t=TOK',
+      }),
+    )
+    const grant = await mediaApi.playback('movie', 7)
+    expect(grant.subtitles).toEqual([
+      {
+        key: 'emb-2',
+        url: 'http://localhost/api/transcode/session/sid/subs/emb-2.vtt?t=TOK',
+        language: 'eng',
+        title: null,
+        forced: false,
+        sdh: false,
+        source: 'embedded',
+        shifted: false,
+      },
+      {
+        key: 'ext-0',
+        url: 'http://localhost/api/transcode/session/sid/subs/ext-0.vtt?t=TOK',
+        language: 'spa',
+        title: 'Español SDH',
+        forced: false,
+        sdh: true,
+        source: 'external',
+        shifted: true,
+      },
+    ])
+    expect(grant.subtitlesUrl).toBe('http://localhost/api/transcode/session/sid/subtitles?t=TOK')
+    // The single-track field older players read is untouched.
+    expect(grant.subtitle).toEqual({
+      url: 'http://localhost/api/transcode/session/sid/subtitles.vtt?t=TOK',
+      language: 'spa',
+      forced: true,
+    })
+  })
+
+  it('a direct-play grant carries its subtitle tracks beside the stream', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({
+        delivery: 'progressive',
+        url: '/api/media/stream/movie/7?t=TOK',
+        durationSecs: 600,
+        subtitles: [{ key: 'emb-2', url: '/api/media/stream/movie/7/subs/emb-2.vtt?t=TOK', language: 'eng' }],
+        subtitlesUrl: '/api/media/stream/movie/7/subtitles?t=TOK',
+      }),
+    )
+    const grant = await mediaApi.playback('movie', 7)
+    expect(grant.subtitles).toEqual([
+      {
+        key: 'emb-2',
+        url: 'http://localhost/api/media/stream/movie/7/subs/emb-2.vtt?t=TOK',
+        language: 'eng',
+        title: null,
+        forced: false,
+        sdh: false,
+        source: 'embedded',
+        shifted: false,
+      },
+    ])
+    expect(grant.subtitlesUrl).toBe('http://localhost/api/media/stream/movie/7/subtitles?t=TOK')
+    expect(grant.subtitle).toBeNull()
+  })
+
+  it('a grant from a server without the track list reports no tracks', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({ delivery: 'progressive', url: '/api/media/stream/movie/7?t=TOK', durationSecs: 600 }),
+    )
+    const grant = await mediaApi.playback('movie', 7)
+    expect(grant.subtitles).toEqual([])
+    expect(grant.subtitlesUrl).toBeNull()
+  })
+
+  it('drops malformed track entries and normalizes an unknown source', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({
+        delivery: 'hls',
+        url: '/api/transcode/session/sid/index.m3u8?t=TOK',
+        durationSecs: null,
+        subtitles: [
+          null,
+          { key: 'emb-2' },
+          { url: '/x.vtt' },
+          { key: '', url: '/x.vtt' },
+          { key: 'gen-1', url: 'https://cdn.example/gen-1.vtt', source: 'whisper', forced: 'yes', sdh: 1 },
+        ],
+      }),
+    )
+    const grant = await mediaApi.playback('movie', 7)
+    expect(grant.subtitles).toEqual([
+      {
+        key: 'gen-1',
+        url: 'https://cdn.example/gen-1.vtt',
+        language: null,
+        title: null,
+        forced: false,
+        sdh: false,
+        source: 'embedded',
+        shifted: false,
+      },
+    ])
+  })
+
+  it('subtitleTracks() reads the current list and whether more are coming', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({
+        subtitles: [{ key: 'emb-3', url: '/api/transcode/session/sid/subs/emb-3.vtt?t=TOK', forced: true }],
+        pending: true,
+      }),
+    )
+    const list = await mediaApi.subtitleTracks('http://localhost/api/transcode/session/sid/subtitles?t=TOK')
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost/api/transcode/session/sid/subtitles?t=TOK',
+      expect.objectContaining({ credentials: 'include' }),
+    )
+    expect(list.pending).toBe(true)
+    expect(list.tracks).toEqual([
+      {
+        key: 'emb-3',
+        url: 'http://localhost/api/transcode/session/sid/subs/emb-3.vtt?t=TOK',
+        language: null,
+        title: null,
+        forced: true,
+        sdh: false,
+        source: 'embedded',
+        shifted: false,
+      },
+    ])
+  })
+
+  it('subtitleTracks() is an empty, settled list when the lookup fails', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 404 }))
+    expect(await mediaApi.subtitleTracks('http://localhost/x?t=TOK')).toEqual({ tracks: [], pending: false })
+    fetchMock.mockRejectedValueOnce(new Error('offline'))
+    expect(await mediaApi.subtitleTracks('http://localhost/x?t=TOK')).toEqual({ tracks: [], pending: false })
+  })
+
   it('stop() POSTs the tokenised stop url with keepalive', async () => {
     fetchMock.mockResolvedValueOnce(new Response('', { status: 200 }))
     await mediaApi.stop('http://localhost/api/transcode/session/sid/stop?t=TOK')

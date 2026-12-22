@@ -257,7 +257,7 @@ fn video_profile_copy_safe(codec: &str, profile: Option<&str>) -> bool {
     }
 }
 
-fn is_text_subtitle(codec: &str) -> bool {
+pub(crate) fn is_text_subtitle(codec: &str) -> bool {
     TEXT_SUBTITLE_CODECS
         .iter()
         .any(|c| codec.eq_ignore_ascii_case(c))

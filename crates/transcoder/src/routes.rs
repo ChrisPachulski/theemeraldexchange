@@ -39,6 +39,7 @@ use crate::plan::{
     plan_transcode_forced, reencode_late_packet_configured_audio,
 };
 use crate::session::{SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index};
+use crate::subs::prepare::{PrepareEnv, PrepareError, PrepareRequest};
 
 /// Transcoder app state — the session manager + principal posture.
 #[derive(Clone)]
@@ -131,6 +132,11 @@ pub fn router(state: AppState) -> Router {
         .route("/grant", post(grant))
         .route("/warm", post(warm))
         .route("/langid", post(langid))
+        .route("/subtitles/prepare", post(subtitles_prepare))
+        .route("/subtitles/tracks", post(subtitles_tracks))
+        .route("/subtitles/track", post(subtitles_track))
+        .route("/session/{id}/subtitles", get(session_subtitles))
+        .route("/session/{id}/subs/{file}", get(session_subtitle_track))
         .route("/session/{id}/index.m3u8", get(session_manifest))
         .route("/session/{id}/{segment}", get(session_segment))
         .route("/session/{id}/heartbeat", post(session_heartbeat))
@@ -613,10 +619,29 @@ async fn grant(
     }
 
     if let TranscodePlan::DirectPlay { reason } = &plan {
+        // A direct-play file is streamed by media-core, not by a session
+        // here, so its subtitles are the cached manifest's tracks, served
+        // beside the media bytes (`…/stream/{kind}/{id}/subs/<key>.vtt`, see
+        // `subtitles_tracks`). Listed here when already prepared.
+        let subtitles: Vec<Value> = state
+            .sessions
+            .cached_subtitles(&input_path)
+            .await
+            .map(|m| crate::subs::offer::offers(&m))
+            .unwrap_or_default()
+            .iter()
+            .map(|o| {
+                o.descriptor(format!(
+                    "/api/media/stream/{media_kind}/{media_id}/subs/{}.vtt",
+                    o.key
+                ))
+            })
+            .collect();
         return Json(json!({
             "directPlay": true,
             "transcode": false,
             "reason": reason,
+            "subtitles": subtitles,
         }))
         .into_response();
     }
@@ -627,6 +652,9 @@ async fn grant(
     // path — a direct-play file streams the original, whose embedded subs the
     // native player renders itself.
     let sidecar = plan_sidecar_subtitle(&row);
+    // Every text stream is offered, not only that one: `sidecar` stays the
+    // single track older clients read from the grant's `subtitle` field.
+    let subtitle_tracks = crate::subs::embedded::text_streams(&row.subtitle_tracks());
 
     let opts = StartOpts {
         media_kind,
@@ -642,6 +670,7 @@ async fn grant(
         duration_secs: row.duration_secs,
         owner,
         subtitle: sidecar.clone(),
+        subtitle_tracks,
         // Source audio tracks (probe order) — the plan's `extra_audio` carries
         // only indices; the native master reads language/title from here to NAME
         // each alternate-audio rendition (Spec S4).
@@ -660,6 +689,12 @@ async fn grant(
                     "forced": s.forced,
                 })
             });
+            // Every track that is ready NOW (all of them when the file was
+            // prepared before). One still being extracted is not listed: the
+            // client finds it later at `subtitlesUrl`.
+            let subtitles = session_subtitle_list(&state, &session_id)
+                .await
+                .map_or_else(Vec::new, |(list, _)| list);
             // An alt_audio session with extra tracks plays from its audio
             // master (a reused session always shares this grant's plan).
             let master_url = state.sessions.web_master(&session_id).await.map(|_| {
@@ -677,6 +712,8 @@ async fn grant(
                 "masterUrl": master_url,
                 "heartbeatUrl": format!("/api/transcode/session/{session_id}/heartbeat"),
                 "subtitle": subtitle,
+                "subtitles": subtitles,
+                "subtitlesUrl": format!("/api/transcode/session/{session_id}/subtitles"),
             }))
             .into_response()
         }
@@ -884,6 +921,14 @@ async fn session_segment(
             None => session_not_found(),
         };
     }
+    // One prepared track's media playlist, referenced by the masters' subs
+    // group. Resolves only for a track this session has ready.
+    if let Some(key) = crate::subs_manifest::track_playlist_key(&segment) {
+        return match state.sessions.subtitle_track_playlist(&id, key).await {
+            Some(body) => m3u8_response(body),
+            None => session_not_found(),
+        };
+    }
     if crate::trickplay::enabled() && segment == crate::trickplay::IFRAME_PLAYLIST_NAME {
         return match state.sessions.trickplay_iframe(&id).await {
             Some(body) => m3u8_response(body),
@@ -1041,6 +1086,231 @@ async fn session_segment(
             Json(json!({ "error": "segment not available" })),
         )
             .into_response(),
+    }
+}
+
+/// The session's ready subtitle tracks as grant entries, and whether more are
+/// still being extracted. `None` for an unknown session.
+async fn session_subtitle_list(state: &AppState, id: &str) -> Option<(Vec<Value>, bool)> {
+    let (offers, pending) = state.sessions.subtitles(id).await?;
+    let list = offers
+        .iter()
+        .map(|o| o.descriptor(format!("/api/transcode/session/{id}/subs/{}.vtt", o.key)))
+        .collect();
+    Some((list, pending))
+}
+
+/// `GET …/session/{id}/subtitles` — the tracks the session can serve NOW, in
+/// the grant's `subtitles` shape. A track extracted after the grant was issued
+/// appears here; `pending` says whether to look again. Owner-bound like the
+/// manifest: the list names the title's languages and track titles.
+async fn session_subtitles(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Path(id): Path<String>,
+) -> Response {
+    let claims = claims.map(|Extension(c)| c);
+    let Some(owner) = state.sessions.session_owner(&id).await else {
+        return session_not_found();
+    };
+    if !session_authorized(&claims, owner.as_deref()) {
+        return forbidden();
+    }
+    let Some((subtitles, pending)) = session_subtitle_list(&state, &id).await else {
+        return session_not_found();
+    };
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "subtitles": subtitles, "pending": pending })),
+    )
+        .into_response()
+}
+
+fn vtt_response(body: Vec<u8>, cache_control: &'static str) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (axum::http::header::CONTENT_TYPE, "text/vtt"),
+            (axum::http::header::CACHE_CONTROL, cache_control),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+fn subtitle_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "no such subtitle track" })),
+    )
+        .into_response()
+}
+
+/// `GET …/session/{id}/subs/{key}.vtt` — one prepared track. Same auth and
+/// ownership as the sidecar `subtitles.vtt` (dialogue is the title's content).
+/// The key is validated (`[a-z0-9-]+`) and must name a track this session has
+/// published; nothing else under the session dir is reachable from here.
+async fn session_subtitle_track(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Path((id, file)): Path<(String, String)>,
+) -> Response {
+    let claims = claims.map(|Extension(c)| c);
+    let Some(owner) = state.sessions.session_owner(&id).await else {
+        return session_not_found();
+    };
+    if !session_authorized(&claims, owner.as_deref()) {
+        return forbidden();
+    }
+    let Some(key) = file.strip_suffix(".vtt") else {
+        return subtitle_not_found();
+    };
+    let Some(path) = state.sessions.subtitle_track_path(&id, key).await else {
+        return subtitle_not_found();
+    };
+    // A client reading subtitles is alive (see `session_segment`).
+    state.sessions.heartbeat(&id).await;
+    match tokio::fs::read(&path).await {
+        // Published complete by one rename and never rewritten, and the URL is
+        // per session: as cacheable as a segment.
+        Ok(body) => vtt_response(body, "public, max-age=31536000, immutable"),
+        Err(_) => subtitle_not_found(),
+    }
+}
+
+/// Nightly preparation of one file's subtitles (see `crate::subs::prepare`),
+/// called by media-core. Answers when the file is done; one request at a
+/// time, 503 `subprep_busy` for a second. The summary carries no cue text.
+async fn subtitles_prepare(
+    State(state): State<AppState>,
+    Json(req): Json<PrepareRequest>,
+) -> Response {
+    if req.path.trim().is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "empty_path" })),
+        )
+            .into_response();
+    }
+    if !state.sessions.is_source_path_allowed(&req.path) {
+        return source_path_forbidden();
+    }
+    let Some(_slot) = state.sessions.try_subprep_slot() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "subprep_busy" })),
+        )
+            .into_response();
+    };
+    let cache_root = state.sessions.subtitle_cache_root();
+    let work_dir = state.sessions.subtitle_work_dir();
+    let env = PrepareEnv {
+        ffmpeg_bin: state.sessions.ffmpeg_bin(),
+        cache_root: &cache_root,
+        work_dir: &work_dir,
+    };
+    match crate::subs::prepare::prepare(env, &req).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(PrepareError::SourceMissing) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "source_missing" })),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "subtitle preparation failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "subprep_failed" })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// `POST /api/transcode/subtitles/tracks` body: which prepared tracks does a
+/// source file have? Asked by media-core for a title that direct-plays (no
+/// session here to ask).
+#[derive(Debug, Deserialize)]
+pub struct SubtitleTracksRequest {
+    pub path: String,
+    /// The file's probed subtitle streams. With `extract`, a file that has
+    /// never been prepared gets its quick extraction started from these.
+    #[serde(default)]
+    pub subtitle_tracks: Vec<media_core::models::SubtitleTrack>,
+    #[serde(default)]
+    pub extract: bool,
+}
+
+/// The cached tracks of a source file, without URLs (the caller knows where it
+/// serves them) or cue text. Never waits for ffmpeg: on a miss with `extract`
+/// the detached quick pass is started and `pending` is true.
+async fn subtitles_tracks(
+    State(state): State<AppState>,
+    Json(req): Json<SubtitleTracksRequest>,
+) -> Response {
+    if req.path.trim().is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "empty_path" })),
+        )
+            .into_response();
+    }
+    if !state.sessions.is_source_path_allowed(&req.path) {
+        return source_path_forbidden();
+    }
+    let manifest = state.sessions.cached_subtitles(&req.path).await;
+    let streams = crate::subs::embedded::text_streams(&req.subtitle_tracks);
+    let covered = manifest.as_ref().is_some_and(|m| {
+        m.complete
+            || streams
+                .iter()
+                .all(|s| m.tracks.iter().any(|t| t.key == s.key()))
+    });
+    let pending = if covered {
+        false
+    } else if req.extract {
+        state.sessions.spawn_quick_subtitles(&req.path, streams)
+    } else {
+        state.sessions.quick_subtitles_running(&req.path)
+    };
+    let manifest = manifest.unwrap_or_default();
+    Json(json!({
+        "tracks": crate::subs::offer::offers(&manifest),
+        "complete": manifest.complete,
+        "pending": pending,
+    }))
+    .into_response()
+}
+
+/// `POST /api/transcode/subtitles/track` body.
+#[derive(Debug, Deserialize)]
+pub struct SubtitleTrackRequest {
+    pub path: String,
+    pub key: String,
+}
+
+/// One cached track's WebVTT, for media-core to serve beside a direct-play
+/// title. Only a track the manifest offers is returned.
+async fn subtitles_track(
+    State(state): State<AppState>,
+    Json(req): Json<SubtitleTrackRequest>,
+) -> Response {
+    if !state.sessions.is_source_path_allowed(&req.path) {
+        return source_path_forbidden();
+    }
+    if !crate::subs::offer::is_valid_key(&req.key) {
+        return subtitle_not_found();
+    }
+    let track = state
+        .sessions
+        .cached_subtitles(&req.path)
+        .await
+        .and_then(|m| m.offered().find(|t| t.key == req.key).cloned());
+    match track {
+        // The cues can change when the file is prepared again.
+        Some(track) => vtt_response(track.vtt.into_bytes(), "private, max-age=300"),
+        None => subtitle_not_found(),
     }
 }
 
@@ -2874,5 +3144,652 @@ mod tests {
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["active"], 1);
         assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
+    }
+
+    // ── every subtitle track of a title ─────────────────────────────────────
+
+    /// A stub for the multi-track tests. A pass whose outputs are WebVTT
+    /// files is the subtitle extraction: after `extract_delay_secs` every
+    /// output gets one cue naming the stream mapped before it, and the call is
+    /// counted in `<dir>/sub_calls`. Anything else is the live pipeline.
+    fn write_multi_subtitle_stub(dir: &std::path::Path, extract_delay_secs: u32) -> String {
+        let path = dir.join("ffmpeg_multi_stub.sh");
+        let script = format!(
+            "#!/bin/sh\n\
+             for a in \"$@\"; do last=\"$a\"; done\n\
+             case \"$last\" in *.vtt|*.vtt.partial)\n\
+               echo \"$@\" >> '{calls}'\n\
+               sleep {extract_delay_secs}\n\
+               map=''; prev=''\n\
+               for a in \"$@\"; do\n\
+                 if [ \"$prev\" = '-map' ]; then map=\"$a\"; fi\n\
+                 case \"$a\" in *.vtt|*.vtt.partial)\n\
+                   printf 'WEBVTT\\n\\n00:00:01.000 --> 00:00:02.000\\nstream %s\\n' \"$map\" > \"$a\";;\n\
+                 esac\n\
+                 prev=\"$a\"\n\
+               done\n\
+               exit 0;;\n\
+             esac\n\
+             d=$(dirname \"$last\")\n\
+             mkdir -p \"$d\"\n\
+             printf '#EXTM3U\\n' > \"$last\"\n\
+             printf 'seg' > \"$d/seg_00000.ts\"\n\
+             sleep 30\n",
+            calls = dir.join("sub_calls").display(),
+        );
+        std::fs::write(&path, script).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn subtitle_passes(dir: &std::path::Path) -> usize {
+        std::fs::read_to_string(dir.join("sub_calls"))
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+    }
+
+    /// State over [`write_multi_subtitle_stub`], and a real (tiny) source file
+    /// so the subtitle cache can key on it.
+    fn multi_subtitle_state(tmp: &tempfile::TempDir, extract_delay_secs: u32) -> AppState {
+        std::fs::write(tmp.path().join("movie.mkv"), b"source bytes").unwrap();
+        AppState {
+            sessions: SessionManager::new(
+                Limiter::new(Caps {
+                    max_total: 4,
+                    max_cpu: 4,
+                }),
+                write_multi_subtitle_stub(tmp.path(), extract_delay_secs),
+                tmp.path().join("sessions"),
+                HwEncoder::VideoToolbox,
+            ),
+            principal_mode: PrincipalMode::Off,
+            internal_principal_secret: None,
+            langid: LangId::default(),
+        }
+    }
+
+    /// Three text streams (one forced, one SDH) and an image stream.
+    const MULTI_TRACKS: &str = r#"[
+        {"index":2,"codec":"subrip","language":"eng","forced":false},
+        {"index":3,"codec":"subrip","language":"spa","forced":true},
+        {"index":4,"codec":"hdmv_pgs_subtitle","language":"eng","forced":false},
+        {"index":5,"codec":"ass","language":"eng","title":"English SDH","forced":false}
+    ]"#;
+
+    fn multi_subtitle_file(tmp: &tempfile::TempDir) -> MediaFileRow {
+        let mut file = h264_file();
+        file.path = tmp.path().join("movie.mkv").to_string_lossy().into_owned();
+        file.subtitle_tracks_json = MULTI_TRACKS.into();
+        file
+    }
+
+    async fn native_get(app: &Router, uri: String) -> (StatusCode, String) {
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri(uri)
+                    .header("user-agent", "AppleCoreMedia/1.0.0 (Apple TV)")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    async fn post_json(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 256 * 1024)
+            .await
+            .unwrap();
+        let value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+        (status, value)
+    }
+
+    /// Poll the session's track list until its extraction has finished.
+    async fn settled_subtitles(app: &Router, sid: &str) -> Value {
+        for _ in 0..1000 {
+            let (status, _, body) =
+                get(app, format!("/api/transcode/session/{sid}/subtitles")).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let list: Value = serde_json::from_str(&body).unwrap();
+            if list["pending"] == false {
+                return list;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the subtitle extraction never finished");
+    }
+
+    // The history this guards: subtitles muxed into the live output held the
+    // first video segment open (13 s against 4.5 s), and a native player will
+    // not start while a rendition it selected is missing (1264e248).
+    #[tokio::test]
+    async fn first_play_does_not_wait_for_extraction_and_advertises_no_missing_track() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The extraction takes far longer than the test: nothing below may
+        // depend on it.
+        let state = multi_subtitle_state(&tmp, 30);
+        let app = router(state.clone());
+
+        let asked = std::time::Instant::now();
+        let v = grant_json(
+            &app,
+            serde_json::from_str(&grant_body(&multi_subtitle_file(&tmp))).unwrap(),
+        )
+        .await;
+        let grant_took = asked.elapsed();
+        let sid = v["sessionId"].as_str().unwrap().to_string();
+
+        assert!(
+            grant_took < std::time::Duration::from_secs(5),
+            "the grant waited on the 30 s extraction: {grant_took:?}"
+        );
+        assert_eq!(v["subtitles"], json!([]), "nothing is ready yet");
+        assert_eq!(
+            v["subtitlesUrl"],
+            format!("/api/transcode/session/{sid}/subtitles")
+        );
+        // Older clients still get their one track, exactly as before.
+        assert_eq!(
+            v["subtitle"],
+            json!({
+                "url": format!("/api/transcode/session/{sid}/subtitles.vtt"),
+                "language": "spa",
+                "forced": true,
+            })
+        );
+
+        // The live pipeline is up while the extraction is still running.
+        let seg = state
+            .sessions
+            .asset_path(&sid, "seg_00000.ts")
+            .await
+            .unwrap();
+        for _ in 0..1000 {
+            if seg.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(seg.exists(), "the first segment did not wait for subtitles");
+
+        let (status, _, body) = get(&app, format!("/api/transcode/session/{sid}/subtitles")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({ "subtitles": [], "pending": true })
+        );
+        for missing in ["subs/emb-2.vtt", "subs/emb-3.vtt", "subs_emb-2.m3u8"] {
+            let (status, _, _) = get(&app, format!("/api/transcode/session/{sid}/{missing}")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+        }
+
+        let (status, master) =
+            native_get(&app, format!("/api/transcode/session/{sid}/index.m3u8")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            !master.contains("TYPE=SUBTITLES") && !master.contains("SUBTITLES=\"subs\""),
+            "a rendition that is not written yet blocks AVPlayer at 0:00: {master}"
+        );
+        assert!(master.contains("media.m3u8"), "{master}");
+
+        state.sessions.stop(&sid).await;
+    }
+
+    #[tokio::test]
+    async fn tracks_extracted_after_the_grant_are_listed_served_and_advertised() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = multi_subtitle_state(&tmp, 0);
+        let app = router(state.clone());
+        let v = grant_json(
+            &app,
+            serde_json::from_str(&grant_body(&multi_subtitle_file(&tmp))).unwrap(),
+        )
+        .await;
+        let sid = v["sessionId"].as_str().unwrap().to_string();
+
+        let list = settled_subtitles(&app, &sid).await;
+
+        assert_eq!(subtitle_passes(tmp.path()), 1, "one pass for all streams");
+        let url = |key: &str| format!("/api/transcode/session/{sid}/subs/{key}.vtt");
+        assert_eq!(
+            list["subtitles"],
+            json!([
+                { "key": "emb-2", "url": url("emb-2"), "language": "eng", "title": null,
+                  "forced": false, "sdh": false, "source": "embedded", "shifted": false },
+                { "key": "emb-3", "url": url("emb-3"), "language": "spa", "title": null,
+                  "forced": true, "sdh": false, "source": "embedded", "shifted": false },
+                { "key": "emb-5", "url": url("emb-5"), "language": "eng", "title": "English SDH",
+                  "forced": false, "sdh": true, "source": "embedded", "shifted": false },
+            ]),
+            "the image stream (index 4) is not a text track"
+        );
+
+        for index in [2, 3, 5] {
+            let (status, ctype, body) = get(&app, url(&format!("emb-{index}"))).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(ctype, "text/vtt");
+            assert!(body.contains(&format!("stream 0:{index}")), "{body}");
+        }
+        // The single-track file is the forced stream, as the grant said.
+        let (status, _, body) =
+            get(&app, format!("/api/transcode/session/{sid}/subtitles.vtt")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("stream 0:3"), "{body}");
+
+        let (status, master) =
+            native_get(&app, format!("/api/transcode/session/{sid}/index.m3u8")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            master.matches("#EXT-X-MEDIA:TYPE=SUBTITLES").count(),
+            3,
+            "{master}"
+        );
+        assert_eq!(master.matches("DEFAULT=NO").count(), 3, "{master}");
+        for line in [
+            "NAME=\"English\",LANGUAGE=\"eng\",AUTOSELECT=YES,DEFAULT=NO,FORCED=NO,URI=\"subs_emb-2.m3u8\"",
+            "NAME=\"Spanish (Forced)\",LANGUAGE=\"spa\",AUTOSELECT=YES,DEFAULT=NO,FORCED=YES,URI=\"subs_emb-3.m3u8\"",
+            "NAME=\"English SDH\",LANGUAGE=\"eng\",AUTOSELECT=YES,DEFAULT=NO,FORCED=NO,CHARACTERISTICS=\"public.accessibility.describes-music-and-sound\",URI=\"subs_emb-5.m3u8\"",
+        ] {
+            assert!(master.contains(line), "{line}\n{master}");
+        }
+        assert!(master.contains("SUBTITLES=\"subs\""), "{master}");
+        for key in ["emb-2", "emb-3", "emb-5"] {
+            let (status, playlist) = native_get(
+                &app,
+                format!("/api/transcode/session/{sid}/subs_{key}.m3u8"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                playlist.contains(&format!("\nsubs/{key}.vtt\n")),
+                "{playlist}"
+            );
+            assert!(playlist.ends_with("#EXT-X-ENDLIST\n"), "{playlist}");
+        }
+
+        state.sessions.stop(&sid).await;
+    }
+
+    #[tokio::test]
+    async fn a_prepared_file_has_every_track_in_place_when_the_grant_returns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = multi_subtitle_state(&tmp, 0);
+        let app = router(state.clone());
+        let file = multi_subtitle_file(&tmp);
+
+        // The nightly pass.
+        let (status, summary) = post_json(
+            &app,
+            "/api/transcode/subtitles/prepare",
+            json!({
+                "path": file.path,
+                "subtitle_tracks": serde_json::from_str::<Value>(MULTI_TRACKS).unwrap(),
+                "generate": false,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{summary}");
+        let keys: Vec<&str> = summary["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, ["emb-2", "emb-3", "emb-5"]);
+        assert_eq!(summary["tracks"][1]["source"], "embedded");
+        assert_eq!(summary["tracks"][1]["language"], "spa");
+        assert_eq!(summary["tracks"][1]["cues"], 1);
+        assert_eq!(summary["tracks"][1]["sync"]["status"], "unchecked");
+        assert!(summary["seconds"].is_number());
+        assert!(!summary.to_string().contains("WEBVTT"), "no cue bodies");
+        assert_eq!(subtitle_passes(tmp.path()), 1);
+
+        // Playback: everything is there the moment the grant answers.
+        let v = grant_json(&app, serde_json::from_str(&grant_body(&file)).unwrap()).await;
+        let sid = v["sessionId"].as_str().unwrap().to_string();
+        let listed: Vec<&str> = v["subtitles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, ["emb-2", "emb-3", "emb-5"]);
+        for track in v["subtitles"].as_array().unwrap() {
+            let (status, _, body) = get(&app, track["url"].as_str().unwrap().to_string()).await;
+            assert_eq!(status, StatusCode::OK, "{track}");
+            assert!(body.starts_with("WEBVTT"), "{body}");
+        }
+        let (status, _, legacy) =
+            get(&app, format!("/api/transcode/session/{sid}/subtitles.vtt")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(legacy.contains("stream 0:3"), "{legacy}");
+        let (_, _, list) = get(&app, format!("/api/transcode/session/{sid}/subtitles")).await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&list).unwrap()["pending"],
+            false
+        );
+
+        let asked = std::time::Instant::now();
+        let (_, master) =
+            native_get(&app, format!("/api/transcode/session/{sid}/index.m3u8")).await;
+        assert_eq!(master.matches("TYPE=SUBTITLES").count(), 3, "{master}");
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(2),
+            "a master with ready tracks does not wait"
+        );
+        assert_eq!(
+            subtitle_passes(tmp.path()),
+            1,
+            "a prepared file is not extracted again"
+        );
+
+        state.sessions.stop(&sid).await;
+    }
+
+    #[tokio::test]
+    async fn the_track_route_serves_only_keys_the_session_published() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = multi_subtitle_state(&tmp, 0);
+        let app = router(state.clone());
+        let v = grant_json(
+            &app,
+            serde_json::from_str(&grant_body(&multi_subtitle_file(&tmp))).unwrap(),
+        )
+        .await;
+        let sid = v["sessionId"].as_str().unwrap().to_string();
+        settled_subtitles(&app, &sid).await;
+        // Files that exist in the session dir but are not tracks.
+        let seg = state
+            .sessions
+            .asset_path(&sid, "seg_00000.ts")
+            .await
+            .unwrap();
+        for _ in 0..1000 {
+            if seg.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        std::fs::write(seg.with_file_name("sub_emb-9.vtt"), "WEBVTT\n").unwrap();
+
+        for bad in [
+            "emb-2",
+            "emb-2.srt",
+            "EMB-2.vtt",
+            "emb_2.vtt",
+            "emb-9.vtt",
+            "emb-4.vtt",
+            "-.vtt",
+            ".vtt",
+            "..%2Findex.m3u8",
+            "..%2Fsubtitles.vtt",
+            "%2E%2E%2Fseg_00000.ts.vtt",
+            "seg_00000.ts",
+            "emb-2.vtt%00",
+            "emb-2%2F..%2Femb-3.vtt",
+        ] {
+            let (status, _, body) =
+                get(&app, format!("/api/transcode/session/{sid}/subs/{bad}")).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{bad}: {body}");
+        }
+        let (status, _, _) =
+            get(&app, "/api/transcode/session/tx:nope/subs/emb-2.vtt".into()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, _) = get(&app, "/api/transcode/session/tx:nope/subtitles".into()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        state.sessions.stop(&sid).await;
+    }
+
+    #[tokio::test]
+    async fn subtitle_list_and_tracks_enforce_owner_or_admin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = multi_subtitle_state(&tmp, 0);
+        state.principal_mode = PrincipalMode::Enforce;
+        state.internal_principal_secret = Some(Arc::new(TEST_SECRET.into()));
+        let app = router(state.clone());
+        let owner = mint(TEST_SECRET, "plex:42", "user");
+        let intruder = mint(TEST_SECRET, "plex:99", "user");
+        let admin = mint(TEST_SECRET, "plex:1", "admin");
+        let call =
+            |method: &'static str, uri: String, bearer: Option<String>, body: Option<String>| {
+                let app = app.clone();
+                async move {
+                    let mut req = HttpRequest::builder().method(method).uri(uri);
+                    if let Some(bearer) = bearer {
+                        req = req.header("authorization", format!("Bearer {bearer}"));
+                    }
+                    let req = match body {
+                        Some(body) => req
+                            .header("content-type", "application/json")
+                            .body(Body::from(body))
+                            .unwrap(),
+                        None => req.body(Body::empty()).unwrap(),
+                    };
+                    let resp = app.oneshot(req).await.unwrap();
+                    let status = resp.status();
+                    let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                        .await
+                        .unwrap();
+                    (status, String::from_utf8_lossy(&bytes).into_owned())
+                }
+            };
+
+        let (status, body) = call(
+            "POST",
+            "/api/transcode/grant".into(),
+            Some(owner.clone()),
+            Some(grant_body(&multi_subtitle_file(&tmp))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sid = serde_json::from_str::<Value>(&body).unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let list_uri = format!("/api/transcode/session/{sid}/subtitles");
+        for _ in 0..1000 {
+            let (_, body) = call("GET", list_uri.clone(), Some(owner.clone()), None).await;
+            if serde_json::from_str::<Value>(&body).unwrap()["pending"] == false {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let uris = [
+            list_uri,
+            format!("/api/transcode/session/{sid}/subs/emb-2.vtt"),
+            format!("/api/transcode/session/{sid}/subs_emb-2.m3u8"),
+        ];
+
+        for uri in &uris {
+            let (status, _) = call("GET", uri.clone(), None, None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+            let (status, _) = call("GET", uri.clone(), Some(intruder.clone()), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+            let (status, _) = call("GET", uri.clone(), Some(owner.clone()), None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            let (status, _) = call("GET", uri.clone(), Some(admin.clone()), None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+        }
+        // The internal routes sit behind the same principal gate.
+        for uri in ["prepare", "tracks", "track"] {
+            let (status, _) = call(
+                "POST",
+                format!("/api/transcode/subtitles/{uri}"),
+                None,
+                Some(json!({ "path": "/x", "key": "emb-2" }).to_string()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        }
+
+        state.sessions.stop(&sid).await;
+    }
+
+    #[tokio::test]
+    async fn prepare_runs_one_file_at_a_time_and_only_inside_the_media_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let mut state = multi_subtitle_state(&tmp, 0);
+        state.sessions = state.sessions.with_media_roots(vec![lib.clone()]);
+        let app = router(state.clone());
+        std::fs::write(lib.join("in.mkv"), b"x").unwrap();
+        let body = |path: &std::path::Path| {
+            json!({
+                "path": path,
+                "subtitle_tracks": [{ "index": 2, "codec": "subrip", "language": "eng" }],
+                "audio_index": 1,
+                "generate": true,
+                "language": "eng",
+            })
+        };
+        let uri = "/api/transcode/subtitles/prepare";
+
+        let (status, v) = post_json(&app, uri, body(&tmp.path().join("movie.mkv"))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(v["error"], "source_path_forbidden");
+        let (status, v) = post_json(&app, uri, json!({ "path": " " })).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(v["error"], "empty_path");
+        let (status, v) = post_json(&app, uri, body(&lib.join("gone.mkv"))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(v["error"], "source_missing");
+        assert_eq!(subtitle_passes(tmp.path()), 0, "none of those ran ffmpeg");
+
+        let held = state.sessions.try_subprep_slot().expect("free slot");
+        let (status, v) = post_json(&app, uri, body(&lib.join("in.mkv"))).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(v["error"], "subprep_busy");
+        drop(held);
+
+        let (status, v) = post_json(&app, uri, body(&lib.join("in.mkv"))).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["tracks"][0]["key"], "emb-2");
+        let (status, _) = post_json(&app, uri, body(&lib.join("in.mkv"))).await;
+        assert_eq!(status, StatusCode::OK, "the slot is released after a run");
+    }
+
+    #[tokio::test]
+    async fn a_direct_play_title_gets_its_cached_tracks_and_a_quick_pass_on_a_miss() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = multi_subtitle_state(&tmp, 0);
+        let app = router(state.clone());
+        let mut file = multi_subtitle_file(&tmp);
+        file.container = Some("mp4".into());
+        file.video_codec = Some("h264".into());
+        let tracks: Value = serde_json::from_str(MULTI_TRACKS).unwrap();
+        let ask = |extract: bool| json!({ "path": file.path, "subtitle_tracks": tracks, "extract": extract });
+        let uri = "/api/transcode/subtitles/tracks";
+
+        // Never prepared: an empty list, and nothing is started unasked.
+        let (status, v) = post_json(&app, uri, ask(false)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            v,
+            json!({ "tracks": [], "complete": false, "pending": false })
+        );
+        let v = grant_json(&app, serde_json::from_str(&grant_body(&file)).unwrap()).await;
+        assert_eq!(v["directPlay"], true);
+        assert_eq!(v["subtitles"], json!([]));
+        assert_eq!(subtitle_passes(tmp.path()), 0);
+
+        // Asked to extract: answers at once, the pass runs detached.
+        let (_, v) = post_json(&app, uri, ask(true)).await;
+        assert_eq!(v["pending"], true);
+        let mut listed = Value::Null;
+        for _ in 0..1000 {
+            (_, listed) = post_json(&app, uri, ask(true)).await;
+            if listed["pending"] == false {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(subtitle_passes(tmp.path()), 1, "one pass, never repeated");
+        assert_eq!(listed["complete"], false);
+        let keys: Vec<&str> = listed["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, ["emb-2", "emb-3", "emb-5"]);
+        assert_eq!(listed["tracks"][2]["sdh"], true);
+        assert!(listed["tracks"][0].get("vtt").is_none());
+
+        // The cue text, by key.
+        let track = "/api/transcode/subtitles/track";
+        let (status, v) =
+            post_json(&app, track, json!({ "path": file.path, "key": "emb-3" })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(v.as_str().unwrap().contains("stream 0:3"), "{v}");
+        for bad in ["emb-9", "../x", "EMB-3", ""] {
+            let (status, _) =
+                post_json(&app, track, json!({ "path": file.path, "key": bad })).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{bad}");
+        }
+
+        // And the direct-play grant now lists them, beside the media bytes.
+        let v = grant_json(&app, serde_json::from_str(&grant_body(&file)).unwrap()).await;
+        assert_eq!(v["directPlay"], true);
+        assert_eq!(v["subtitles"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            v["subtitles"][1],
+            json!({
+                "key": "emb-3", "url": "/api/media/stream/movie/7/subs/emb-3.vtt",
+                "language": "spa", "title": null, "forced": true, "sdh": false,
+                "source": "embedded", "shifted": false,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_play_subtitle_lookups_stay_inside_the_media_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let mut state = multi_subtitle_state(&tmp, 0);
+        state.sessions = state.sessions.with_media_roots(vec![lib]);
+        let app = router(state);
+        let outside = tmp.path().join("movie.mkv");
+
+        for (uri, body) in [
+            (
+                "/api/transcode/subtitles/tracks",
+                json!({ "path": outside, "extract": true,
+                        "subtitle_tracks": [{ "index": 2, "codec": "subrip" }] }),
+            ),
+            (
+                "/api/transcode/subtitles/track",
+                json!({ "path": outside, "key": "emb-2" }),
+            ),
+        ] {
+            let (status, v) = post_json(&app, uri, body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+            assert_eq!(v["error"], "source_path_forbidden");
+        }
+        assert_eq!(subtitle_passes(tmp.path()), 0);
     }
 }

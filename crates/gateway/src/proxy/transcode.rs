@@ -8,7 +8,13 @@
 //! trusts the principal and validates neither (`/grant` streams any file
 //! path back, `/warm` demuxes one), and media-core calls them directly, so a
 //! browser never reaches them through here (404, compared decoded, before any
-//! principal is minted).
+//! principal is minted). The same holds for `/langid` and `/subtitles/*`,
+//! which take a file path too (`/subtitles/track` returns that file's
+//! dialogue, whatever the caller's rating cap).
+//!
+//! A session's own subtitle routes (`/session/<sid>/subtitles`,
+//! `/session/<sid>/subs/<key>.vtt`) are ordinary session paths: the token
+//! bound to `<sid>` covers them like the segments.
 
 use axum::Router;
 use axum::body::Body;
@@ -37,7 +43,14 @@ const FORWARD_REQUEST: &[&str] = &[
     "user-agent",
 ];
 
-const BLOCKED_CONTROL_PATHS: &[&str] = &["/grant", "/warm"];
+const BLOCKED_CONTROL_PATHS: &[&str] = &[
+    "/grant",
+    "/warm",
+    "/langid",
+    "/subtitles/prepare",
+    "/subtitles/tracks",
+    "/subtitles/track",
+];
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -87,7 +100,7 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
     };
 
     match super::decode_uri_component(subpath) {
-        Some(decoded) if !BLOCKED_CONTROL_PATHS.contains(&decoded.as_str()) => {}
+        Some(decoded) if !BLOCKED_CONTROL_PATHS.contains(&decoded.trim_end_matches('/')) => {}
         _ => return err(StatusCode::NOT_FOUND, "not_found"),
     }
 
@@ -166,6 +179,19 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
         *r.status_mut() = status;
         *r.headers_mut() = out;
         return r;
+    }
+    // The session's subtitle list, asked for with the session token: every
+    // track URL gets that token back, as the grant's entries did.
+    if let (Some(token), Some(sid)) = (token, session_id)
+        && res.status().is_success()
+        && subpath == format!("/session/{sid}/subtitles")
+    {
+        let status = res.status();
+        let bytes = res.bytes().await.unwrap_or_default();
+        return match super::media::tokened_subtitle_list(&bytes, token) {
+            Some(body) => super::media::subtitle_list_response(status, body),
+            None => err(StatusCode::BAD_GATEWAY, "bad_subtitle_list"),
+        };
     }
     super::respond(res, Some(FORWARD_RESPONSE))
 }

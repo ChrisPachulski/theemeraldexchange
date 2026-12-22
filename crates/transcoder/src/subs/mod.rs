@@ -11,6 +11,9 @@
 //! play) and never on the live stream's ffmpeg, so it cannot hold a video
 //! segment open.
 
+pub mod embedded;
+pub mod offer;
+pub mod prepare;
 pub mod vtt;
 
 use serde::{Deserialize, Serialize};

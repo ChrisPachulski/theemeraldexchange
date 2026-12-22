@@ -84,7 +84,7 @@ use self::podcasts::{
 };
 use self::refresh::refresh_title;
 use self::scan::{scan_status, trigger_scan};
-use self::stream::{play_grant, stream_file};
+use self::stream::{play_grant, stream_file, stream_subtitle_track, stream_subtitles};
 use self::subtitles::{
     download_subtitle, list_subtitles, subtitle_file, subtitle_job_status, transcribe_subtitle,
 };
@@ -170,6 +170,11 @@ pub fn router(state: AppState) -> Router {
         .route("/podcasts/{id}", axum::routing::delete(delete_podcast))
         .route("/podcasts/{id}/refresh", post(refresh_podcast_route))
         .route("/podcasts/{id}/episodes", get(list_podcast_episodes))
+        .route("/stream/{kind}/{id}/subtitles", get(stream_subtitles))
+        .route(
+            "/stream/{kind}/{id}/subs/{file}",
+            get(stream_subtitle_track),
+        )
         .route("/subtitles/status", get(subtitle_job_status))
         .route("/subtitles/{kind}/{id}", get(list_subtitles))
         .route("/subtitles/{kind}/{id}/file", get(subtitle_file))

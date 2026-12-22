@@ -20,31 +20,111 @@
 //!
 //! Web (hls.js) never sees any of this — it keeps the proven EVENT playlist and
 //! `<track>` sidecar byte-for-byte.
+//!
+//! A session with prepared tracks advertises EACH of them the same way: one
+//! `#EXT-X-MEDIA` per track, each with its own single-entry playlist
+//! (`subs_<key>.m3u8` → `subs/<key>.vtt`). Only tracks whose file exists when
+//! the master is built are listed (see `SessionManager::advertisable_subtitles`).
 
 use crate::plan::SidecarSubtitle;
+use crate::subs::offer::Offer;
 
 /// Filename the master gives the subtitle media playlist (synthesized by
 /// [`subs_playlist`], served by `routes::session_segment`).
 pub(crate) const SUBS_PLAYLIST_NAME: &str = "subs.m3u8";
 
-/// The `#EXT-X-MEDIA` line advertising the sidecar as a subtitle rendition.
+/// Marks a track for the hearing impaired, so a player with that preference
+/// set picks it (and others do not).
+const SDH_CHARACTERISTICS: &str = "public.accessibility.describes-music-and-sound";
+
+/// One subtitle rendition of a native master.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SubtitleRendition {
+    /// Shown by the player's picker; unique within the master.
+    pub name: String,
+    pub language: Option<String>,
+    pub forced: bool,
+    pub sdh: bool,
+    /// The rendition's media playlist, relative to the master.
+    pub uri: String,
+}
+
+/// The media playlist name of the prepared track `key`.
+pub(crate) fn track_playlist_name(key: &str) -> String {
+    format!("subs_{key}.m3u8")
+}
+
+/// The track key a `subs_<key>.m3u8` request names, when it is one.
+pub(crate) fn track_playlist_key(name: &str) -> Option<&str> {
+    name.strip_prefix("subs_")?
+        .strip_suffix(".m3u8")
+        .filter(|key| crate::subs::offer::is_valid_key(key))
+}
+
+/// The renditions for a session's prepared tracks, in the order given.
+pub(crate) fn renditions(offers: &[Offer]) -> Vec<SubtitleRendition> {
+    crate::subs::offer::display_names(offers)
+        .into_iter()
+        .zip(offers)
+        .map(|(name, offer)| SubtitleRendition {
+            name,
+            language: offer.language.clone(),
+            forced: offer.forced,
+            sdh: offer.sdh,
+            uri: track_playlist_name(&offer.key),
+        })
+        .collect()
+}
+
+/// The single rendition of a session that has only the one sidecar file
+/// (`subtitles.vtt`), named by its language tag as before.
+pub(crate) fn sidecar_rendition(subs: &SidecarSubtitle) -> SubtitleRendition {
+    let lang = attr_value(subs.language.as_deref().unwrap_or(""));
+    SubtitleRendition {
+        name: if lang.is_empty() {
+            "Subtitles".to_string()
+        } else {
+            lang.clone()
+        },
+        language: (!lang.is_empty()).then_some(lang),
+        forced: subs.forced,
+        sdh: false,
+        uri: SUBS_PLAYLIST_NAME.to_string(),
+    }
+}
+
+/// A value safe inside a quoted attribute: no quote, no line break.
+fn attr_value(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// The `#EXT-X-MEDIA` line advertising one subtitle rendition.
 ///
-/// `NAME` is required; the probe's language tag doubles as the display name
-/// when present (AVPlayer localizes from `LANGUAGE` anyway). `DEFAULT=NO` —
-/// the app's own track-startup rules decide whether subtitles come on, not the
-/// manifest. `FORCED` mirrors the chosen track so AVPlayer can auto-apply
-/// forced narrative subs.
-pub(crate) fn media_tag(subs: &SidecarSubtitle) -> String {
-    let lang = subs.language.as_deref().unwrap_or("").trim();
-    let name = if lang.is_empty() { "Subtitles" } else { lang };
-    let language_attr = if lang.is_empty() {
-        String::new()
-    } else {
-        format!("LANGUAGE=\"{lang}\",")
+/// `NAME` is required. `DEFAULT=NO` always — the app's own track-startup rules
+/// decide whether subtitles come on, not the manifest. `FORCED` mirrors the
+/// track so AVPlayer can auto-apply forced narrative subs. An SDH track
+/// carries the accessibility characteristic.
+pub(crate) fn media_tag(rendition: &SubtitleRendition) -> String {
+    let name = attr_value(&rendition.name);
+    let name = if name.is_empty() { "Subtitles" } else { &name };
+    let language_attr = match rendition.language.as_deref().map(attr_value) {
+        Some(lang) if !lang.is_empty() => format!("LANGUAGE=\"{lang}\","),
+        _ => String::new(),
     };
-    let forced = if subs.forced { "YES" } else { "NO" };
+    let forced = if rendition.forced { "YES" } else { "NO" };
+    let characteristics = if rendition.sdh {
+        format!(",CHARACTERISTICS=\"{SDH_CHARACTERISTICS}\"")
+    } else {
+        String::new()
+    };
     format!(
-        "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"{name}\",{language_attr}AUTOSELECT=YES,DEFAULT=NO,FORCED={forced},URI=\"{SUBS_PLAYLIST_NAME}\"\n"
+        "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"{name}\",{language_attr}AUTOSELECT=YES,DEFAULT=NO,FORCED={forced}{characteristics},URI=\"{uri}\"\n",
+        uri = rendition.uri,
     )
 }
 
@@ -52,6 +132,15 @@ pub(crate) fn media_tag(subs: &SidecarSubtitle) -> String {
 /// the full title. AVPlayer fetches the file once and windows cues itself.
 /// `None` mirrors `vod_manifest::synthesize` on an unusable duration.
 pub(crate) fn subs_playlist(total_duration_secs: f64) -> Option<String> {
+    playlist_for(total_duration_secs, crate::session::SIDECAR_SUBTITLE_NAME)
+}
+
+/// The media playlist of the prepared track `key`: the whole `subs/<key>.vtt`.
+pub(crate) fn track_playlist(total_duration_secs: f64, key: &str) -> Option<String> {
+    playlist_for(total_duration_secs, &format!("subs/{key}.vtt"))
+}
+
+fn playlist_for(total_duration_secs: f64, vtt_uri: &str) -> Option<String> {
     if !total_duration_secs.is_finite() || total_duration_secs <= 0.0 {
         return None;
     }
@@ -63,9 +152,8 @@ pub(crate) fn subs_playlist(total_duration_secs: f64) -> Option<String> {
          #EXT-X-MEDIA-SEQUENCE:0\n\
          #EXT-X-PLAYLIST-TYPE:VOD\n\
          #EXTINF:{total_duration_secs:.6},\n\
-         {sidecar}\n\
+         {vtt_uri}\n\
          #EXT-X-ENDLIST\n",
-        sidecar = crate::session::SIDECAR_SUBTITLE_NAME,
     ))
 }
 
@@ -73,11 +161,23 @@ pub(crate) fn subs_playlist(total_duration_secs: f64) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn subs(lang: Option<&str>, forced: bool) -> SidecarSubtitle {
-        SidecarSubtitle {
+    fn subs(lang: Option<&str>, forced: bool) -> SubtitleRendition {
+        sidecar_rendition(&SidecarSubtitle {
             source_index: 2,
             language: lang.map(str::to_string),
             forced,
+        })
+    }
+
+    fn offer(key: &str, language: &str, title: Option<&str>, forced: bool, sdh: bool) -> Offer {
+        Offer {
+            key: key.into(),
+            language: Some(language.into()),
+            title: title.map(str::to_string),
+            forced,
+            sdh,
+            source: "embedded",
+            shifted: false,
         }
     }
 
@@ -90,6 +190,7 @@ mod tests {
         assert!(tag.contains("LANGUAGE=\"eng\""));
         assert!(tag.contains("FORCED=NO"));
         assert!(tag.contains(&format!("URI=\"{SUBS_PLAYLIST_NAME}\"")));
+        assert!(!tag.contains("CHARACTERISTICS"));
     }
 
     #[test]
@@ -98,6 +199,58 @@ mod tests {
         assert!(tag.contains("NAME=\"Subtitles\""));
         assert!(!tag.contains("LANGUAGE="));
         assert!(tag.contains("FORCED=YES"));
+    }
+
+    #[test]
+    fn each_prepared_track_gets_its_own_tag_and_playlist() {
+        let tags: Vec<String> = renditions(&[
+            offer("emb-2", "eng", None, false, false),
+            offer("emb-3", "spa", None, true, false),
+            offer("emb-4", "eng", Some("English SDH"), false, true),
+        ])
+        .iter()
+        .map(media_tag)
+        .collect();
+
+        assert_eq!(
+            tags[0],
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",LANGUAGE=\"eng\",AUTOSELECT=YES,DEFAULT=NO,FORCED=NO,URI=\"subs_emb-2.m3u8\"\n"
+        );
+        assert_eq!(
+            tags[1],
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"Spanish (Forced)\",LANGUAGE=\"spa\",AUTOSELECT=YES,DEFAULT=NO,FORCED=YES,URI=\"subs_emb-3.m3u8\"\n"
+        );
+        assert_eq!(
+            tags[2],
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English SDH\",LANGUAGE=\"eng\",AUTOSELECT=YES,DEFAULT=NO,FORCED=NO,CHARACTERISTICS=\"public.accessibility.describes-music-and-sound\",URI=\"subs_emb-4.m3u8\"\n"
+        );
+    }
+
+    #[test]
+    fn a_quote_or_line_break_in_a_title_cannot_break_out_of_the_attribute() {
+        let tag = media_tag(
+            &renditions(&[offer(
+                "emb-2",
+                "eng",
+                Some("Evil\",URI=\"http://x/\n#EXT-X-ENDLIST"),
+                false,
+                false,
+            )])[0],
+        );
+
+        assert_eq!(tag.matches('\n').count(), 1, "{tag}");
+        assert_eq!(tag.matches("URI=\"").count(), 1, "{tag}");
+        assert!(tag.ends_with("URI=\"subs_emb-2.m3u8\"\n"), "{tag}");
+    }
+
+    #[test]
+    fn track_playlist_names_round_trip_and_reject_unsafe_keys() {
+        assert_eq!(track_playlist_name("emb-2"), "subs_emb-2.m3u8");
+        assert_eq!(track_playlist_key("subs_emb-2.m3u8"), Some("emb-2"));
+        assert_eq!(track_playlist_key("subs.m3u8"), None);
+        assert_eq!(track_playlist_key("subs_.m3u8"), None);
+        assert_eq!(track_playlist_key("subs_a.b.m3u8"), None);
+        assert_eq!(track_playlist_key("subs_EMB.m3u8"), None);
     }
 
     #[test]
@@ -110,9 +263,16 @@ mod tests {
     }
 
     #[test]
+    fn a_track_playlist_points_at_the_track_route() {
+        let p = track_playlist(60.0, "emb-3").expect("finite duration");
+        assert!(p.contains("#EXTINF:60.000000,\nsubs/emb-3.vtt\n"), "{p}");
+    }
+
+    #[test]
     fn subs_playlist_rejects_unusable_durations() {
         assert!(subs_playlist(0.0).is_none());
         assert!(subs_playlist(-3.0).is_none());
         assert!(subs_playlist(f64::NAN).is_none());
+        assert!(track_playlist(0.0, "emb-2").is_none());
     }
 }

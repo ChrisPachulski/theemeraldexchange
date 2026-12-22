@@ -104,6 +104,21 @@ export type StreamGrant = {
   /** Optional sidecar subtitle (local-media transcode path only) rendered as a
    *  `<track>`. Live/IPTV grants leave it unset. `url` is absolute + token-bearing. */
   subtitle?: { url: string; language: string | null; forced: boolean } | null
+  /** Every subtitle track of a local-media title that is ready (see
+   *  `PlaybackSubtitleTrack` in `./media`). Live/IPTV grants leave it unset. */
+  subtitles?: StreamSubtitleTrack[]
+}
+
+/** One WebVTT subtitle track of a stream; `url` is absolute + token-bearing. */
+export type StreamSubtitleTrack = {
+  key: string
+  url: string
+  language: string | null
+  title: string | null
+  forced: boolean
+  sdh: boolean
+  source: 'embedded' | 'external' | 'ocr' | 'generated'
+  shifted: boolean
 }
 
 export type SessionKind = 'live' | 'vod' | 'series' | 'catchup' | 'remux'
