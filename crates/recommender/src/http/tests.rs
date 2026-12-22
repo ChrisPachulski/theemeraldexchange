@@ -937,7 +937,8 @@ async fn impressions_store_the_id_and_arm_and_old_bodies_still_work() {
     let a = events_app().await;
     a.serve(SUB, None, "v0", None).await;
     a.serve(SUB, Some(IMP), "v1", Some("b")).await;
-    let rows: Vec<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    type Logged = (String, Option<String>, Option<String>, Option<String>);
+    let rows: Vec<Logged> = sqlx::query_as(
         "SELECT model_version, impression_id, arm, seen_at FROM rec_log ORDER BY id",
     )
     .fetch_all(&a.pool)
