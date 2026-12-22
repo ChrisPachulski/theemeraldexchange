@@ -10,10 +10,12 @@
 // TV build (`npm run build:tv`, VITE_TV_BUILD=1): the bundle is loaded from a
 //       packaged app or file://, so it is never same-origin with the API and
 //       the address cannot be baked in. It is read at runtime, first match:
-//       `?api=<url>` (remembered), the address saved on the pairing screen,
-//       then `window.__EEX_CONFIG__.apiBase` from dist-tv/config.js.
-//       Only the TV build honours these: on the hosted site a link must not
-//       be able to point the app at another server.
+//       `window.__EMERALD_CONFIG__.apiBaseUrl` (set by a TV package's shim,
+//       clients/README.md "Join contract"), `?api=<url>` (remembered), the
+//       address saved on the pairing screen, then
+//       `window.__EEX_CONFIG__.apiBase` from dist-tv/config.js.
+//       Only the TV build honours the URL and storage sources: on the hosted
+//       site a link must not be able to point the app at another server.
 
 const RUNTIME_KEY = 'eex.apiBase'
 const TV_BUILD = import.meta.env.VITE_TV_BUILD === '1'
@@ -25,8 +27,21 @@ export function normalizeApiBase(raw: string | null | undefined): string | null 
   return value
 }
 
+type PackageConfig = { apiBaseUrl?: string | null; tvMode?: boolean }
+
+/** What a TV package (clients/shared/emerald-platform.js) injects before any
+ *  bundle code: the join contract in clients/README.md. A page cannot set
+ *  this from a link, so it is honoured by every build. */
+export function packageConfig(): PackageConfig {
+  if (typeof window === 'undefined') return {}
+  return (window as unknown as { __EMERALD_CONFIG__?: PackageConfig }).__EMERALD_CONFIG__ ?? {}
+}
+
 function runtimeApiBase(): string {
-  if (!TV_BUILD || typeof window === 'undefined') return ''
+  if (typeof window === 'undefined') return ''
+  const packaged = normalizeApiBase(packageConfig().apiBaseUrl)
+  if (packaged) return packaged
+  if (!TV_BUILD) return ''
   try {
     const fromUrl = normalizeApiBase(new URLSearchParams(window.location.search).get('api'))
     if (fromUrl) window.localStorage.setItem(RUNTIME_KEY, fromUrl)
@@ -51,6 +66,9 @@ export function apiBaseConfigured(): boolean {
 export function setRuntimeApiBase(raw: string): boolean {
   const value = normalizeApiBase(raw)
   if (!value) return false
+  // Inside a TV package the shim owns the address (its own storage key).
+  const shim = (window as unknown as { EmeraldTV?: { setServerUrl?: (url: string) => string | null } }).EmeraldTV
+  if (shim?.setServerUrl) return shim.setServerUrl(value) !== null
   try {
     window.localStorage.setItem(RUNTIME_KEY, value)
   } catch {

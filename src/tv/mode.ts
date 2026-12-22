@@ -3,9 +3,12 @@
 // TV mode is opt-in and never changes the phone-first default:
 //   - `?tv=1` turns it on and remembers the choice; `?tv=0` turns it off;
 //   - a Tizen / webOS / Android TV / Fire TV user agent turns it on;
-//   - the packaged TV build (VITE_TV_BUILD=1, `npm run build:tv`) is always on.
+//   - the packaged TV build (VITE_TV_BUILD=1, `npm run build:tv`) is always on,
+//     and so is any build a TV package loads (`__EMERALD_CONFIG__.tvMode`).
 // When on, <html> carries the `tv` class: every TV style is scoped to it and
 // the remote controller (./remote.ts) is installed.
+
+import { packageConfig } from '../lib/api/base'
 
 const STORAGE_KEY = 'eex.tv'
 
@@ -74,7 +77,7 @@ export function initTvMode(): boolean {
   active = resolveTvMode(
     window.location.search,
     navigator.userAgent,
-    import.meta.env.VITE_TV_BUILD === '1',
+    import.meta.env.VITE_TV_BUILD === '1' || packageConfig().tvMode === true,
   )
   document.documentElement.classList.toggle('tv', active)
   return active

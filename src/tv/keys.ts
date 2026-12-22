@@ -39,10 +39,12 @@ const BY_CODE: Record<number, RemoteKey> = {
   8: 'back', // Backspace (when not typing — the caller checks)
   461: 'back', // webOS
   10009: 'back', // Tizen
+  4: 'back', // Android TV package: KEYCODE_BACK, synthesized by the host shim
   // Tizen + webOS + HbbTV media keys
   415: 'play', 19: 'pause', 413: 'stop', 417: 'forward', 412: 'rewind',
   10252: 'playpause', // Tizen MediaPlayPause
   179: 'playpause', 178: 'stop', 176: 'next', 177: 'previous',
+  227: 'rewind', 228: 'forward', // Android TV package
   10233: 'next', 10232: 'previous', // Tizen MediaTrackNext / Previous
   427: 'channelup', 428: 'channeldown', // Tizen
   33: 'channelup', 34: 'channeldown', // webOS (PageUp / PageDown)

@@ -236,13 +236,14 @@ function closeOverlay(el: HTMLElement) {
 }
 
 type Host = {
+  EmeraldTV?: { exit?: () => void }
   tizen?: { application?: { getCurrentApplication?: () => { exit?: () => void } } }
   webOS?: { platformBack?: () => void }
   PalmSystem?: { platformBack?: () => void }
 }
 
-/** Back at the root: hand the key to the platform (leave the app). A plain
- *  browser has nothing to exit to, so there it does nothing. */
+/** Back at the root when no TV package is listening: hand the key to the
+ *  platform (leave the app). A plain browser has nothing to exit to. */
 function exitHost() {
   const host = window as unknown as Host
   try {
@@ -255,28 +256,32 @@ function exitHost() {
   }
 }
 
-function back(): void {
+/** True when Back was handled here. False at the root: the event is then
+ *  left untouched (not default-prevented), which is how a TV package
+ *  (clients/shared/emerald-platform.js) knows to leave the app. */
+function back(): boolean {
   const overlay = topOverlay()
   if (overlay) {
     closeOverlay(overlay)
-    return
+    return true
   }
   const up = document.querySelector<HTMLElement>('[data-tv-back]')
   if (up && shown(up)) {
     up.click()
-    return
+    return true
   }
   if ((state().tvIdx ?? idx) > 0) {
     window.history.back()
-    return
+    return true
   }
   if (routeKey() !== 'home') {
     // A deep link with nothing behind it: Back lands on Home, in place.
     replacing = true
     window.location.replace('#/home')
-    return
+    return true
   }
-  exitHost()
+  if (!(window as unknown as Host).EmeraldTV) exitHost()
+  return false
 }
 
 /** Each screen gets an index in history.state and each open overlay its own
@@ -413,8 +418,7 @@ function onKeyDown(e: KeyboardEvent) {
 
   if (k === 'back') {
     if (typing && isBackspace(e)) return // editing with a real keyboard
-    swallow(e)
-    back()
+    if (back()) swallow(e)
     return
   }
 
@@ -568,7 +572,11 @@ export function installRemote() {
     scheduleEnsure()
   })
 
-  window.addEventListener('keydown', onKeyDown, true)
+  // Capture on document, not window: a TV package's shim and its checks
+  // listen on document/window too and must still see every key
+  // (clients/README.md, "Join contract"); stopping propagation here only
+  // keeps a handled key from the app's own handlers further down.
+  document.addEventListener('keydown', onKeyDown, true)
   // A parked field becomes editable again the moment it loses focus, so a
   // pointer or a real keyboard is never locked out.
   document.addEventListener(

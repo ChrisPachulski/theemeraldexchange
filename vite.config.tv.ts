@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'fs'
+import { readFileSync, rmSync, writeFileSync } from 'fs'
 import path from 'path'
 import browserslist from 'browserslist'
 import { browserslistToTargets, transform } from 'lightningcss'
@@ -180,6 +180,11 @@ function tvRuntimeConfig(): Plugin {
       // opaque origin, so that attribute alone makes Chromium refuse them.
       const index = path.resolve(import.meta.dirname, 'dist-tv/index.html')
       writeFileSync(index, readFileSync(index, 'utf-8').replace(/(<script\b[^>]*?)\s+crossorigin(?:="[^"]*")?/g, '$1'))
+      // TV mode shows the still frame and skips the intro clip (Kraken.tsx,
+      // navTransition.tsx), so the ~18 MB of background video never plays.
+      for (const name of ['kraken.mp4', 'kraken.webm', 'resting.mp4', 'resting.webm', 'nav-transition.mp4']) {
+        rmSync(path.resolve(import.meta.dirname, 'dist-tv', name), { force: true })
+      }
     },
     generateBundle() {
       this.emitFile({
