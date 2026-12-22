@@ -568,6 +568,7 @@ fn summarize(runs: &[Value]) -> Value {
         "failed": runs.len() - ok.len(),
         "manifest_ms": of(&num("manifest_ms")),
         "picture_ms": of(&num("picture_ms")),
+        "input_ms": of(&num("input_ms")),
         "engine_first_segment_ms": of(&num("engine_first_segment_ms")),
         "keyframe_wait_ms": of(&num("keyframe_wait_ms")),
         "parts_ms": {

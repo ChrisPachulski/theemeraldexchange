@@ -328,6 +328,20 @@ python3 -B tests/playback_probe_test.py -v
 cargo test --locked -p gateway --lib playback_probe_decodes -- --ignored
 ```
 
+To time a live channel start (first playlist request to a complete first
+segment, cold and warm, plus stalls in a player model), run the start
+benchmark. It drives the real live-TV routes and FFmpeg against a paced
+synthetic source on loopback and takes about 25 minutes. The definitions and
+every setting are in `crates/iptv/src/livestart_bench.rs`.
+
+```bash
+LIVESTART_BENCH=1 LIVESTART_OUT=/tmp/livestart.json \
+  cargo test -p iptv --lib livestart_bench::bench -- --ignored --exact --nocapture
+```
+
+`python3 scripts/live_timeline.py --remux-runs export.csv` scores an export of
+the production launch summaries (`remux_runs`) the same way off the NAS.
+
 See [Playback check](DEPLOY.md#playback-check) for the NAS watchdog.
 
 Run `npm run test:e2e:playback` with the gateway built to check H.264 and
