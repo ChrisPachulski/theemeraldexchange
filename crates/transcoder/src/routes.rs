@@ -3373,10 +3373,8 @@ mod tests {
 
         assert_eq!(subtitle_passes(tmp.path()), 1, "one pass for all streams");
         let url = |key: &str| format!("/api/transcode/session/{sid}/subs/{key}.vtt");
-        let mut listed = list["subtitles"].as_array().unwrap().clone();
-        listed.sort_by_key(|t| t["key"].as_str().unwrap().to_string());
         assert_eq!(
-            Value::Array(listed),
+            list["subtitles"],
             json!([
                 { "key": "emb-2", "url": url("emb-2"), "language": "eng", "title": null,
                   "forced": false, "sdh": false, "source": "embedded", "shifted": false },

@@ -1270,6 +1270,7 @@ impl SessionManager {
             let done =
                 crate::subs::embedded::extract_outputs(&ffmpeg_bin, &input, &outputs, &dir).await;
             let mut tracks = Vec::with_capacity(streams.len());
+            let mut offers = Vec::with_capacity(streams.len());
             for ((stream, (_, partial)), ok) in streams.iter().zip(&outputs).zip(done) {
                 let document = match ok {
                     true => tokio::fs::read_to_string(partial).await.ok(),
@@ -1277,7 +1278,7 @@ impl SessionManager {
                 };
                 let Some(document) = document else {
                     let _ = tokio::fs::remove_file(partial).await;
-                    tracks.push(crate::subs::embedded::failed_track(stream));
+                    tracks.push((stream.index, crate::subs::embedded::failed_track(stream)));
                     continue;
                 };
                 let track = crate::subs::embedded::track_from_vtt(stream, document);
@@ -1306,13 +1307,21 @@ impl SessionManager {
                     false
                 };
                 if published && track.offered() {
-                    shared.add(Offer::of(&track));
+                    offers.push((stream.index, Offer::of(&track)));
                 }
                 if !published && (is_legacy || track.offered()) {
                     tracing::warn!(session = %id, key = %track.key, "subtitle track extracted but could not be published");
                 }
-                tracks.push(track);
+                tracks.push((stream.index, track));
             }
+            // Listed and cached in the container's stream order, whatever
+            // order ffmpeg was given the outputs in.
+            offers.sort_by_key(|(index, _)| *index);
+            tracks.sort_by_key(|(index, _)| *index);
+            for (_, offer) in offers {
+                shared.add(offer);
+            }
+            let tracks = tracks.into_iter().map(|(_, track)| track).collect();
             tracing::debug!(session = %id, tracks = shared.ready().len(), "subtitle tracks extracted");
             // Keep the cues so the next play of this file has them before the
             // player reads the master. Never replaces a completed manifest.
