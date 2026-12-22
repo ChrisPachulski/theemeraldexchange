@@ -52,6 +52,13 @@ set -euo pipefail
 NAS_HOST="${NAS_HOST:-theemeraldexchange.local}"
 NAS_USER="${NAS_USER:-root}"
 APPDATA="${APPDATA:-/mnt/user/appdata/exchange-backend}"
+# What to do with the watchdog crons (see the install step below). Checked
+# here so a typo stops the run before anything is touched.
+EEX_WATCHDOGS="${EEX_WATCHDOGS:-on}"
+case "$EEX_WATCHDOGS" in
+  on|alert|off) ;;
+  *) echo "ERROR: EEX_WATCHDOGS must be on, alert or off (got '${EEX_WATCHDOGS}')" >&2; exit 1 ;;
+esac
 LOCAL_ENV="${LOCAL_ENV:-.env.production}"
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 
@@ -249,6 +256,21 @@ ssh "${NAS_USER}@${NAS_HOST}" "mkdir -p ${APPDATA} ${APPDATA}/bin"
 if ssh "${NAS_USER}@${NAS_HOST}" "test -f ${APPDATA}/data/iptv.db && ! test -f ${APPDATA}/iptv/iptv.db"; then
   echo "ERROR: ${APPDATA}/data/iptv.db is not yet moved to ${APPDATA}/iptv/." >&2
   echo "       Do the one-time move in DEPLOY.md, then deploy again." >&2
+  exit 1
+fi
+
+# The compose file moved off shared network namespaces and Docker's DNS
+# (docs/operations/self-healing.md). The first deploy of it onto a NAS that
+# still runs the old topology changes the project network and the tunnel's
+# origin: the public API stays down until the tunnel's dashboard origin is
+# changed too. That is a planned evening, not a side effect of a routine
+# deploy, so refuse until the operator says this is it.
+if [ "${EEX_CUTOVER:-0}" != "1" ] \
+  && grep -q '^      - tunnel-sock:/run/eex-tunnel' "${STAGE_DIR}/docker-compose.yml" \
+  && ssh "${NAS_USER}@${NAS_HOST}" "grep -q 'network_mode: \"service:backend\"' ${APPDATA}/docker-compose.yml 2>/dev/null"; then
+  echo "ERROR: this commit carries the self-healing topology and ${NAS_HOST} still runs the old one." >&2
+  echo "       Deploying it IS the cutover. Follow docs/operations/self-healing-cutover.md," >&2
+  echo "       which runs this script with EEX_CUTOVER=1 at the right step." >&2
   exit 1
 fi
 
@@ -456,32 +478,60 @@ case "$cf_out" in
   *) echo "[deploy] WARN: unexpected cloudflared recreate result: ${cf_out:-<none>}" ;;
 esac
 
-# Install/refresh the cloudflared stale-netns watchdog (§S0-2). The
-# force-recreate above only protects THIS deploy path — a backend recreation
-# outside deploy-nas.sh (manual docker restart, OOM + restart policy) still
-# stales cloudflared's netns and 530s the public API until a human notices
-# (a real outage). scripts/nas-cloudflared-watchdog.sh detects the drift and
-# force-recreates cloudflared automatically; run it from Unraid's persistent
-# dynamix cron every 2 minutes (survives reboot, unlike a bare crontab edit).
-echo "→ Installing cloudflared watchdog (dynamix cron, every 2 min)"
-ssh "${NAS_USER}@${NAS_HOST}" "mkdir -p ${APPDATA}/scripts"
-scp -q "$STAGE_DIR/scripts/nas-cloudflared-watchdog.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/nas-cloudflared-watchdog.sh"
-ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-cloudflared-watchdog.sh \
-  && printf '*/2 * * * * ${APPDATA}/scripts/nas-cloudflared-watchdog.sh >> /var/log/eex-cf-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-cloudflared-watchdog.cron \
-  && update_cron" || echo '[deploy] WARN: could not install cloudflared watchdog cron'
+# EEX_WATCHDOGS says what to do with the two watchdog crons below. Since the
+# self-healing topology nothing they repair can still break the way they
+# repair it (tests/outage-replay), but they stay the default until the NAS has
+# been cut over (docs/operations/self-healing-cutover.md):
+#   on     (default) install both, as before.
+#   alert  remove the cloudflared watchdog; keep the Docker watchdog's mails
+#          (daemon down, containers stopped, playback probe) but let it start
+#          and restart nothing.
+#   off    remove both crons. The scripts stay on the NAS.
+# (EEX_WATCHDOGS is read and validated at the top of this script.)
+if [ "$EEX_WATCHDOGS" = "on" ]; then
+  # Install/refresh the cloudflared stale-netns watchdog (§S0-2). The
+  # force-recreate above only protects THIS deploy path — a backend recreation
+  # outside deploy-nas.sh (manual docker restart, OOM + restart policy) still
+  # stales cloudflared's netns and 530s the public API until a human notices
+  # (a real outage). scripts/nas-cloudflared-watchdog.sh detects the drift and
+  # force-recreates cloudflared automatically; run it from Unraid's persistent
+  # dynamix cron every 2 minutes (survives reboot, unlike a bare crontab edit).
+  echo "→ Installing cloudflared watchdog (dynamix cron, every 2 min)"
+  ssh "${NAS_USER}@${NAS_HOST}" "mkdir -p ${APPDATA}/scripts"
+  scp -q "$STAGE_DIR/scripts/nas-cloudflared-watchdog.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/nas-cloudflared-watchdog.sh"
+  ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-cloudflared-watchdog.sh \
+    && printf '*/2 * * * * ${APPDATA}/scripts/nas-cloudflared-watchdog.sh >> /var/log/eex-cf-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-cloudflared-watchdog.cron \
+    && update_cron" || echo '[deploy] WARN: could not install cloudflared watchdog cron'
 
-# Install/refresh the Docker daemon watchdog. On 2026-12-05 dockerd died while
-# the containers ran on without Docker's DNS: /api/health stayed 200, Live TV
-# and search answered 504 for six hours, and nothing told the operator.
-# scripts/nas-docker-watchdog.sh alerts through Unraid's notifier and starts
-# the containers a daemon restart leaves stopped. Odd minutes, so it does not
-# run on the same tick as the cloudflared watchdog.
-echo "→ Installing Docker daemon watchdog (dynamix cron, every 2 min)"
-scp -q "$STAGE_DIR/scripts/playback-probe.py" "$STAGE_DIR/scripts/nas-docker-watchdog.sh" \
-  "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/"
-ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-docker-watchdog.sh \
-  && printf '1-59/2 * * * * ${APPDATA}/scripts/nas-docker-watchdog.sh >> /var/log/exchange-docker-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-docker-watchdog.cron \
-  && update_cron" || echo '[deploy] WARN: could not install Docker watchdog cron'
+  # Install/refresh the Docker daemon watchdog. On 2026-12-05 dockerd died while
+  # the containers ran on without Docker's DNS: /api/health stayed 200, Live TV
+  # and search answered 504 for six hours, and nothing told the operator.
+  # scripts/nas-docker-watchdog.sh alerts through Unraid's notifier and starts
+  # the containers a daemon restart leaves stopped. Odd minutes, so it does not
+  # run on the same tick as the cloudflared watchdog.
+  echo "→ Installing Docker daemon watchdog (dynamix cron, every 2 min)"
+  scp -q "$STAGE_DIR/scripts/playback-probe.py" "$STAGE_DIR/scripts/nas-docker-watchdog.sh" \
+    "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/"
+  ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-docker-watchdog.sh \
+    && printf '1-59/2 * * * * ${APPDATA}/scripts/nas-docker-watchdog.sh >> /var/log/exchange-docker-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-docker-watchdog.cron \
+    && update_cron" || echo '[deploy] WARN: could not install Docker watchdog cron'
+else
+  echo "→ Watchdog crons: EEX_WATCHDOGS=${EEX_WATCHDOGS}"
+  ssh "${NAS_USER}@${NAS_HOST}" "mkdir -p ${APPDATA}/scripts"
+  scp -q "$STAGE_DIR/scripts/playback-probe.py" "$STAGE_DIR/scripts/nas-docker-watchdog.sh" \
+    "$STAGE_DIR/scripts/nas-cloudflared-watchdog.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/"
+  ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/nas-docker-watchdog.sh ${APPDATA}/scripts/nas-cloudflared-watchdog.sh \
+    && rm -f /boot/config/plugins/dynamix/eex-cloudflared-watchdog.cron /boot/config/plugins/dynamix/eex-docker-watchdog.cron" \
+    || echo '[deploy] WARN: could not remove the watchdog crons'
+  if [ "$EEX_WATCHDOGS" = "alert" ]; then
+    # RECOVER_WINDOW_SECS=0: never start a stopped container, only alert.
+    # NETNS_REBIND_CHILDREN=none: no container of that name, so the rebind
+    # rule restarts nothing (an empty value would mean the default list).
+    ssh "${NAS_USER}@${NAS_HOST}" "printf '1-59/2 * * * * RECOVER_WINDOW_SECS=0 NETNS_REBIND_CHILDREN=none ${APPDATA}/scripts/nas-docker-watchdog.sh >> /var/log/exchange-docker-watchdog.log 2>&1\n' > /boot/config/plugins/dynamix/eex-docker-watchdog.cron" \
+      || echo '[deploy] WARN: could not install the alert-only Docker watchdog cron'
+  fi
+  ssh "${NAS_USER}@${NAS_HOST}" "update_cron" || echo '[deploy] WARN: update_cron failed'
+fi
 
 # Install/refresh the NAS copy of the review-server monitor. Apple's reviewers
 # sign in to the review server (the exchange-review compose project, public
