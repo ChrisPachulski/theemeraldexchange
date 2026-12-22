@@ -30,6 +30,7 @@ mod audiobooks;
 mod catalog;
 mod chapters;
 mod collections;
+mod content_marks;
 mod duplicates;
 mod fix_match;
 mod health;
@@ -63,6 +64,10 @@ use self::chapters::get_chapters;
 use self::collections::{
     add_collection_item, create_collection, delete_collection, delete_collection_item,
     get_collection, list_collections, rename_collection,
+};
+use self::content_marks::{
+    delete_content_mark, get_content_marks, get_content_reports, post_content_report,
+    post_manual_mark, put_content_marks,
 };
 use self::duplicates::list_duplicates;
 use self::fix_match::{fix_match, match_candidates};
@@ -181,6 +186,21 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/markers",
             get(get_markers).put(put_marker).delete(delete_marker),
+        )
+        .route(
+            "/content-marks",
+            get(get_content_marks).put(put_content_marks).layer(
+                axum::extract::DefaultBodyLimit::max(content_marks::MAX_MARKS_BODY_BYTES),
+            ),
+        )
+        .route("/content-marks/manual", post(post_manual_mark))
+        .route(
+            "/content-marks/{id}",
+            axum::routing::delete(delete_content_mark),
+        )
+        .route(
+            "/content-reports",
+            get(get_content_reports).post(post_content_report),
         )
         .route("/chapters/{kind}/{id}", get(get_chapters))
         .route("/scan", post(trigger_scan))
