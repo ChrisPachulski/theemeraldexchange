@@ -98,10 +98,12 @@
     var s = raw.replace(/^\s+|\s+$/g, '')
     if (!s) return null
     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'https://' + s
-    var m = /^(https?):\/\/([^\/?#\s@]+)(\/[^?#\s]*)?$/i.exec(s)
+    // scheme://host[:port][/prefix]: a DNS name, IPv4 or [IPv6]; no userinfo,
+    // query or fragment.
+    var m = /^(https?):\/\/((?:[a-z0-9-]+\.)*[a-z0-9-]+|\[[0-9a-f:]+\])(:\d{1,5})?(\/[^?#\s]*)?$/i.exec(s)
     if (!m) return null
-    var path = (m[3] || '').replace(/\/+$/, '')
-    return m[1].toLowerCase() + '://' + m[2].toLowerCase() + path
+    var path = (m[4] || '').replace(/\/+$/, '')
+    return m[1].toLowerCase() + '://' + m[2].toLowerCase() + (m[3] || '') + path
   }
 
   function stored() {
