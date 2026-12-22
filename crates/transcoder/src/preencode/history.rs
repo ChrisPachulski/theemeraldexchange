@@ -21,6 +21,7 @@
 //! `transcode` lines are the pre-encode store's own session log, an optional
 //! second input: the only record of which client caps a play really used.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -145,34 +146,16 @@ pub struct Dataset {
 /// The member recorded for a transcode-log line no recorded play explains.
 pub const UNKNOWN_MEMBER: &str = "unknown";
 
-fn play_event(
-    member: String,
-    file_id: FileId,
-    at: Ts,
-    position_secs: i64,
-    duration_secs: Option<i64>,
-    completed: bool,
-    source: PlaySource,
-    profile: Option<String>,
-) -> PlayEvent {
-    // The databases keep when a play was last reported, not when it began. A
-    // finished title is taken to have run its length, a part-watched one to
-    // its position (an upper bound when it was resumed).
+/// The databases keep when a play was last reported (`at`), not when it
+/// began. A finished title is taken to have run its length, a part-watched one
+/// to its position (an upper bound when it was resumed).
+fn play_span(at: Ts, position_secs: i64, duration_secs: Option<i64>, completed: bool) -> (Ts, Ts) {
     let played = if completed {
         duration_secs.unwrap_or(position_secs)
     } else {
         position_secs
     };
-    PlayEvent {
-        member,
-        file_id,
-        start: at - played.clamp(0, MAX_PLAY_SECS),
-        end: at,
-        position_secs: position_secs.max(0),
-        completed,
-        profile,
-        source,
-    }
+    (at - played.clamp(0, MAX_PLAY_SECS), at)
 }
 
 impl Dataset {
@@ -203,16 +186,20 @@ impl Dataset {
                     completed,
                     source,
                     profile,
-                } => ds.plays.push(play_event(
-                    member.clone(),
-                    *file_id,
-                    *at,
-                    *position_secs,
-                    duration_secs.or(durations.get(file_id).copied().flatten()),
-                    *completed,
-                    *source,
-                    profile.clone(),
-                )),
+                } => {
+                    let length = duration_secs.or(durations.get(file_id).copied().flatten());
+                    let (start, end) = play_span(*at, *position_secs, length, *completed);
+                    ds.plays.push(PlayEvent {
+                        member: member.clone(),
+                        file_id: *file_id,
+                        start,
+                        end,
+                        position_secs: (*position_secs).max(0),
+                        completed: *completed,
+                        profile: profile.clone(),
+                        source: *source,
+                    });
+                }
                 Record::Transcode {
                     file_id,
                     profile,
@@ -305,25 +292,32 @@ impl Dataset {
         self.plays.first().map(|p| p.start)
     }
 
-    /// What was knowable at `t`: plays that had begun (one still running is
-    /// cut off at `t` and not yet finished) and files that had been added.
-    /// Nothing in the result is at or after `t`.
-    pub fn view_before(&self, t: Ts) -> Dataset {
+    /// The plays knowable at `t`: those that had begun, one still running cut
+    /// off just before `t` and not yet finished. Borrowed unless a play
+    /// straddles `t`, so a night-by-night replay does not copy the history.
+    pub fn plays_before(&self, t: Ts) -> Cow<'_, [PlayEvent]> {
         let n = self.plays.partition_point(|p| p.start < t);
-        let plays = self.plays[..n]
-            .iter()
-            .map(|p| {
-                if p.end < t {
-                    return p.clone();
-                }
-                PlayEvent {
-                    end: t - 1,
-                    position_secs: p.position_secs.min(t - 1 - p.start),
-                    completed: false,
-                    ..p.clone()
-                }
-            })
-            .collect();
+        let begun = &self.plays[..n];
+        if begun.iter().all(|p| p.end < t) {
+            return Cow::Borrowed(begun);
+        }
+        let cut = |p: &PlayEvent| {
+            if p.end < t {
+                return p.clone();
+            }
+            PlayEvent {
+                end: t - 1,
+                position_secs: p.position_secs.min(t - 1 - p.start),
+                completed: false,
+                ..p.clone()
+            }
+        };
+        Cow::Owned(begun.iter().map(cut).collect())
+    }
+
+    /// What was knowable at `t`: [`Self::plays_before`] and the files that
+    /// had been added. Nothing in the result is at or after `t`.
+    pub fn view_before(&self, t: Ts) -> Dataset {
         Dataset {
             files: self
                 .files
@@ -331,7 +325,7 @@ impl Dataset {
                 .filter(|f| f.added_at < t)
                 .cloned()
                 .collect(),
-            plays,
+            plays: self.plays_before(t).into_owned(),
             member_profiles: self.member_profiles.clone(),
             tz_offset_secs: self.tz_offset_secs,
         }

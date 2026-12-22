@@ -146,7 +146,7 @@ pub enum PlaySource {
 }
 
 /// One play, as far as the data records it. `start` is derived (the databases
-/// keep only the time of the last report), see `history::play_event`.
+/// keep only the time of the last report), see `history::play_span`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayEvent {
     pub member: String,

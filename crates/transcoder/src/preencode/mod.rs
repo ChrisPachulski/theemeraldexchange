@@ -2,3 +2,5 @@
 
 pub mod history;
 pub mod predict;
+pub mod replay;
+pub mod synth;
