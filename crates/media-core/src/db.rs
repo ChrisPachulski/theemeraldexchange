@@ -182,6 +182,9 @@ impl Db {
             .foreign_keys(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
+            // No ping per acquire: a local file has no peer that can hang up, and the
+            // pool still pings each connection when it is handed back.
+            .test_before_acquire(false)
             .connect_with(opts)
             .await?;
         let db = Db { pool };

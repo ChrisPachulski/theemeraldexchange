@@ -106,6 +106,9 @@ pub async fn open(path: &std::path::Path) -> Result<SqlitePool> {
         .pragma("temp_store", "MEMORY");
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
+        // No ping per acquire: a local file has no peer that can hang up, and the
+        // pool still pings each connection when it is handed back.
+        .test_before_acquire(false)
         .connect_with(opts)
         .await?;
     migrate(
@@ -142,6 +145,7 @@ pub async fn open_snapshot(path: &std::path::Path) -> Result<SqlitePool> {
         .immutable(true);
     Ok(SqlitePoolOptions::new()
         .max_connections(2)
+        .test_before_acquire(false)
         .connect_with(opts)
         .await?)
 }
