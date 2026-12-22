@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "product": "emerald",
+  "version": "0.10.0",
+  "released_at": 1797982680,
+  "git_sha": "2c15579dbfd1abdd098a033b97a11b320ac6c1f3",
+  "artifacts": [
+    {
+      "name": "emerald-selfhost-v0.10.0.tar.gz",
+      "kind": "bundle",
+      "sha256": "170dc1e65dc1ca011f2299ae888c4d4319d9a3e05496bd4f5e5931118affadef",
+      "size": 6893
+    },
+    {
+      "name": "docker-compose.yml",
+      "kind": "compose",
+      "sha256": "a7f7b53367774fdd8e273c20ebaeb3cd0abbde636eec8a9533559a2ee50fd4e7",
+      "size": 11938
+    },
+    {
+      "name": "tailscale-serve.json",
+      "kind": "config",
+      "sha256": "b1543324b24f3b308a3dbbd3e43fca389638c349b7841071d747fae76423158f",
+      "size": 515
+    },
+    {
+      "name": "env.example",
+      "kind": "config",
+      "sha256": "33865783bf93d7bccca48ef51446ab070f7022cfb44e1c820ecbbbda25c37a7f",
+      "size": 2545
+    },
+    {
+      "name": "install.sh",
+      "kind": "installer",
+      "sha256": "805768e014c139b0fac457382bd7b40783413fc1618796c3086b81c09b2c2f44",
+      "size": 3587
+    }
+  ],
+  "images": [
+    {
+      "name": "backend",
+      "ref": "ghcr.io/chrispachulski/theemeraldexchange-backend@sha256:2a4627a83817cf101a283ce54ebff4b6c6830a1be83d5db0a9d41077ec63e33d",
+      "platforms": [
+        "unknown (single-platform image)"
+      ]
+    },
+    {
+      "name": "iptv",
+      "ref": "ghcr.io/chrispachulski/theemeraldexchange-iptv@sha256:ed243e2eb37f97f24ab356a6ec1efaba73a2c37cf75450e2ee99184edd29d189",
+      "platforms": [
+        "linux/amd64"
+      ]
+    },
+    {
+      "name": "media-core",
+      "ref": "ghcr.io/chrispachulski/theemeraldexchange-media-core@sha256:c05c2487e932b9b9db4ab17a2bb2cd1912fd5c86ee7269a05248d95c832ab38c",
+      "platforms": [
+        "linux/amd64"
+      ]
+    },
+    {
+      "name": "recommender",
+      "ref": "ghcr.io/chrispachulski/theemeraldexchange-recommender@sha256:2ac6eeac82d186df0fb3c57e8007f709fd920956547a1d568ffbd713e24a13bf",
+      "platforms": [
+        "unknown (single-platform image)"
+      ]
+    },
+    {
+      "name": "transcoder",
+      "ref": "ghcr.io/chrispachulski/theemeraldexchange-transcoder@sha256:add0ca150828f187e88786fbb09fbecb04d7c4be481f602b5d012221b50f737d",
+      "platforms": [
+        "linux/amd64"
+      ]
+    }
+  ]
+}

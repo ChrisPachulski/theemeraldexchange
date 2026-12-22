@@ -19,6 +19,9 @@
 #        CI_GATE_ALLOW_RED  comma list of check names that may be red, e.g.
 #                           "audit" while a new advisory waits on a fix; every
 #                           other check must still pass
+#        CI_GATE_IGNORE_RUN_ID  an Actions run id whose own jobs are left out
+#                           (default: $GITHUB_RUN_ID). A workflow asking about
+#                           its own commit would otherwise wait for itself.
 #        SKIP_CI_GATE=1     bypass the verdict, loudly
 #
 # Prefer CI_GATE_ALLOW_RED to SKIP_CI_GATE. From 2026-11-05 to 11-23 a red
@@ -34,6 +37,7 @@ wait_secs="${CI_GATE_WAIT_SECS:-1500}"
 poll_secs="${CI_GATE_POLL_SECS:-60}"
 short="${sha:0:7}"
 export CI_GATE_ALLOW_RED="${CI_GATE_ALLOW_RED:-}"
+export CI_GATE_IGNORE_RUN_ID="${CI_GATE_IGNORE_RUN_ID:-${GITHUB_RUN_ID:-}}"
 
 if [[ "${SKIP_CI_GATE:-0}" == "1" ]]; then
   echo "[ci-gate] WARN: SKIP_CI_GATE=1 — shipping $short without a CI verdict." >&2
@@ -49,6 +53,9 @@ verdict() {
   | python3 -c '
 import json, os, sys
 runs = json.load(sys.stdin)["check_runs"]
+own = os.environ.get("CI_GATE_IGNORE_RUN_ID", "").strip()
+if own:
+    runs = [r for r in runs if "/actions/runs/%s/" % own not in (r.get("details_url") or "")]
 allowed = {n.strip() for n in os.environ.get("CI_GATE_ALLOW_RED", "").split(",") if n.strip()}
 bad = [r for r in runs
        if r["status"] == "completed" and r["conclusion"] not in ("success", "skipped", "neutral")]

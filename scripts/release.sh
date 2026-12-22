@@ -274,12 +274,12 @@ stage_sign() {
 stage_smoke() {
   local tarball="$OUT/$BUNDLE_NAME.tar.gz"
   [[ -f "$tarball" ]] || { err "no bundle to smoke-test — run the bundle stage first"; return 1; }
-  local args=(--bundle "$tarball" --version "$VERSION")
+  local mark; mark="$OUT/.smoke-$(uname -m)"
+  local args=(--bundle "$tarball" --version "$VERSION" --mark "$mark")
   [[ -n "$SMOKE_HELPER" ]] && args+=(--helper "$SMOKE_HELPER")
-  rm -f "$OUT/.smoke"
-  if [[ -n "$SMOKE_STANDINS" ]]; then args+=(--standins "$SMOKE_STANDINS"); fi
-  "$REL/smoke.sh" "${args[@]}" || return 1
-  if [[ -n "$SMOKE_STANDINS" ]]; then echo standins > "$OUT/.smoke"; else echo real > "$OUT/.smoke"; fi
+  [[ -n "$SMOKE_STANDINS" ]] && args+=(--standins "$SMOKE_STANDINS")
+  rm -f "$mark"
+  "$REL/smoke.sh" "${args[@]}"
 }
 
 stage_verify() {
@@ -306,7 +306,16 @@ stage_publish() {
     return 0
   fi
   # A release that was not proven is not published. No override.
-  [[ "$(cat "$OUT/.smoke" 2>/dev/null)" == real ]] || { err "the bundle was not smoke-tested against its real images"; return 1; }
+  # Smoke marks are written by smoke.sh (one per architecture it ran on) and
+  # name the exact bundle they tested.
+  local bundle_sum m proven=0
+  bundle_sum=$(sha256sum "$OUT/$BUNDLE_NAME.tar.gz" | cut -d' ' -f1)
+  for m in "$OUT"/.smoke-*; do
+    [[ -e "$m" ]] || continue
+    if [[ "$(cat "$m")" == "real $bundle_sum" ]]; then proven=$((proven + 1))
+    else err "smoke mark $(basename "$m") is not a real-image pass of this bundle: $(cat "$m")"; return 1; fi
+  done
+  [[ "$proven" -ge 1 ]] || { err "the bundle was not smoke-tested against its real images"; return 1; }
   [[ "$(cat "$OUT/.verified" 2>/dev/null)" == "$SHA" ]] || { err "the bundle's images were not verified publicly pullable for this commit"; return 1; }
   [[ -f "$OUT/release-manifest.json.sig" && ! -f "$OUT/DRY-RUN-SIGNATURE" ]] || { err "release-manifest.json is not signed with the release key"; return 1; }
   ( cd "$OUT" && sha256sum -c --quiet SHA256SUMS ) || { err "artifacts changed after SHA256SUMS was written"; return 1; }

@@ -1,26 +1,43 @@
-# Publish multi-arch self-host images to GHCR (plan 006 Phase 5).
+# Release pipeline: a `v*` tag goes in, a TESTED self-host bundle comes out.
 #
-# Strategy (open-question #4 resolved): build each arch NATIVELY — amd64 on
-# ubuntu-latest, arm64 on the free ubuntu-24.04-arm runners — and merge the
-# per-arch digests into one manifest list. Never qemu-emulate the Rust
-# workspace builds (media-core/transcoder compile the whole workspace; under
-# qemu that is hours, natively it is minutes) and NEVER build on the NAS.
+#   preflight   scripts/release/preflight.sh — refuses a bad tree before
+#               anything is built (static checks, deploy simulation, CI verdict)
+#   build       every image the bundle references, each architecture built
+#               NATIVELY (amd64 on ubuntu-latest, arm64 on ubuntu-24.04-arm —
+#               never qemu, never the NAS) and pushed BY DIGEST: no tag moves
+#   binaries    the single `emerald` program per target, when crates/emerald
+#               exists in the tree (skipped otherwise)
+#   assemble    multi-arch index per image under the version tag, then the
+#               self-host bundle pinned to those digests, SHA256SUMS, the
+#               signed release manifest and the release notes
+#   smoke       on BOTH architectures: install the bundle into a clean
+#               directory, boot it, health, scan a sample title, read its
+#               stream bytes back, tear down
+#   publish     verify every image the bundle names is anonymously pullable
+#               for both architectures, THEN move latest/vX.Y/vX and create
+#               the GitHub release (what selfhost/install.sh resolves)
 #
-# Images:
-#   ghcr.io/<owner>/theemeraldexchange-backend      (Dockerfile: the Rust gateway,
-#                                                    BUNDLE_SPA=on → serves the
-#                                                    SPA same-origin)
-#   ghcr.io/<owner>/theemeraldexchange-media-core   (crates/media-core/Dockerfile)
-#   ghcr.io/<owner>/theemeraldexchange-transcoder   (crates/transcoder/Dockerfile)
-#   ghcr.io/<owner>/theemeraldexchange-iptv         (crates/iptv/Dockerfile)
-#   ghcr.io/<owner>/theemeraldexchange-recommender  (crates/recommender/Dockerfile)
+# The job list is the same as `scripts/release.sh vX.Y.Z` run on one machine;
+# every job calls that script's stages (docs/RELEASING.md).
 #
-# Tags (Seerr model): latest + vX.Y.Z + vX.Y + vX on version tags;
-# `develop` on workflow_dispatch from a branch.
+# Why `latest` moves last: until 2026-12 `latest` and the version aliases were
+# applied by the image build itself, and the bundle on main named `:latest`.
+# iptv joined the build matrix on 2026-10-17, no tag was cut after v0.9.0
+# (2026-08-04), so `theemeraldexchange-iptv:latest` never existed and the
+# documented install failed at `docker compose pull`. Now the bundle is
+# generated per release with digests, and nothing users resolve is written
+# until the bundle built from those digests has booted and every image in it
+# has been fetched anonymously for both architectures.
 #
-# eex-ytresolve: prebuilt x86_64 release asset (its own repo's CI). The
-# arm64 image ships an exec-fail stub instead — the gateway's trailer path
-# falls back to yt-dlp on any resolver failure, so trailers still work.
+# Manual run (workflow_dispatch) is a REHEARSAL of a version: images land
+# under a throwaway `rehearsal-<sha>` tag, nothing else is tagged or released.
+#
+# eex-ytresolve: prebuilt x86_64 release asset (its own repo's CI). The arm64
+# image ships an exec-fail stub — the gateway's trailer path falls back to
+# yt-dlp on any resolver failure, so trailers still work.
+#
+# Secret: RELEASE_SIGNING_KEY — Ed25519 private key (PEM). Its public half is
+# committed as selfhost/release-signing.pub (scripts/release/keygen.sh).
 
 name: publish-images
 
@@ -28,6 +45,10 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to rehearse (vX.Y.Z). Nothing is tagged or released."
+        required: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -35,22 +56,42 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   REGISTRY: ghcr.io
+  VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+  REHEARSAL: ${{ github.event_name != 'push' && '--rehearsal' || '' }}
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tags: the version must be newer than every release
+      - name: Release gate
+        run: scripts/release.sh "$VERSION" $REHEARSAL --stages preflight
+
   build:
+    needs: preflight
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
+        # Keep in step with selfhost/docker-compose.yml: the gate's
+        # `bundle-images` check refuses a tree whose bundle names a
+        # first-party image that is missing here.
         service:
           - name: backend
             dockerfile: ./Dockerfile
+            # EEX_RELEASE is what /api/version reports; the smoke test
+            # requires it to equal the version being released.
             build-args: |
               BUNDLE_SPA=on
-              EEX_RELEASE=${{ github.ref_name }}
+              EEX_RELEASE=${{ github.event_name == 'push' && github.ref_name || inputs.version }}
           - name: media-core
             dockerfile: ./crates/media-core/Dockerfile
             build-args: ""
@@ -105,12 +146,9 @@ jobs:
         id: image
         run: echo "name=${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/theemeraldexchange-${{ matrix.service.name }}" >> "$GITHUB_OUTPUT"
 
-      # Labels only — tags are applied to the manifest list in the merge job.
-      # These must be generated HERE: OCI labels live in the per-arch image
-      # config blob, which is sealed at build time. metadata-action in the
-      # merge job comes too late to affect it, which is why images published
-      # before this step carried no org.opencontainers.image.revision and had
-      # no machine-checkable link back to the commit they were built from.
+      # Labels only — tags are applied to the manifest list by the release
+      # script. OCI labels live in the per-arch image config blob, which is
+      # sealed at build time, so they must be generated HERE.
       - name: Docker meta (labels for the image config)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -144,19 +182,66 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  merge:
-    needs: build
-    runs-on: ubuntu-latest
+  binaries:
+    # The single-program build. crates/emerald may not exist in a given tree;
+    # the job then uploads nothing and the release simply has no binaries.
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
-        service: [backend, media-core, transcoder, iptv, recommender]
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     steps:
-      - name: Download digests
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Is the single binary in this tree?
+        id: has
+        run: |
+          if [ -f crates/emerald/Cargo.toml ]; then echo "emerald=yes" >> "$GITHUB_OUTPUT"; else echo "emerald=no" >> "$GITHUB_OUTPUT"; fi
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch, 2026-03-27; explicit `toolchain` input pins the actual compiler
+        if: steps.has.outputs.emerald == 'yes'
+        with:
+          toolchain: '1.96'
+      - name: Build emerald (${{ matrix.target }})
+        if: steps.has.outputs.emerald == 'yes'
+        run: |
+          cargo build --release --locked -p emerald
+          mkdir -p /tmp/emerald && cp target/release/emerald "/tmp/emerald/emerald-${{ matrix.target }}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.has.outputs.emerald == 'yes'
+        with:
+          name: emerald-${{ matrix.target }}
+          path: /tmp/emerald/*
+          if-no-files-found: error
+          retention-days: 1
+
+  assemble:
+    needs: [build, binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # release notes: commits since the previous tag
+
+      - name: Download per-arch digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: digests-${{ matrix.service }}-*
+          pattern: digests-*
           path: /tmp/digests
+
+      - name: Download emerald binaries (if any)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: emerald-*
+          path: /tmp/emerald
           merge-multiple: true
 
       - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
@@ -168,39 +253,100 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Docker meta (latest + semver aliases)
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository_owner }}/theemeraldexchange-${{ matrix.service }}
-          tags: |
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-            type=semver,pattern=v{{version}}
-            type=semver,pattern=v{{major}}.{{minor}}
-            type=semver,pattern=v{{major}}
-            type=raw,value=develop,enable=${{ github.event_name == 'workflow_dispatch' }}
-
-      - name: Create manifest list and push
-        working-directory: /tmp/digests
+      - name: Index, bundle, sign, notes
         env:
-          ANNOTATIONS: ${{ steps.meta.outputs.annotations }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          IMAGE_BASE: ghcr.io/${{ github.repository_owner }}/theemeraldexchange
         run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/theemeraldexchange-${{ matrix.service }}"
-          # Annotate the manifest LIST as well as the per-arch configs. `latest`
-          # resolves to this index, so without these `imagetools inspect` on the
-          # published tag shows no revision. metadata-action emits `manifest:`-
-          # prefixed keys; imagetools wants `index:` for the list itself.
-          ANNOT_ARGS=()
-          while IFS= read -r a; do
-            [ -n "$a" ] && ANNOT_ARGS+=(--annotation "index:${a#manifest:}")
-          done <<< "$ANNOTATIONS"
-          docker buildx imagetools create \
-            "${ANNOT_ARGS[@]}" \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf "${IMAGE}@sha256:%s " *)
+          IMAGE_BASE="${IMAGE_BASE,,}"; export IMAGE_BASE
+          bins=()
+          for f in /tmp/emerald/emerald-*; do
+            [ -e "$f" ] || continue
+            chmod +x "$f"
+            bins+=(--emerald-bin "${f##*/emerald-}=$f")
+          done
+          scripts/release.sh "$VERSION" $REHEARSAL --out "$RUNNER_TEMP/release" \
+            --stages build,binaries,bundle,sign,notes \
+            --digests-dir /tmp/digests "${bins[@]}"
 
-      - name: Inspect
+      - name: Upload the release directory
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-out
+          path: ${{ runner.temp }}/release
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    # The bundle exactly as a user gets it, on each architecture it claims.
+    needs: assemble
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch, 2026-03-27; explicit `toolchain` input pins the actual compiler
+        with:
+          toolchain: '1.96'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-out
+          path: ${{ runner.temp }}/release
+      - name: Install, boot, scan, stream, tear down
         run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/theemeraldexchange-${{ matrix.service }}"
-          TAG=$(jq -r '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
-          docker buildx imagetools inspect "$TAG"
+          mkdir -p "$RUNNER_TEMP/marks"
+          scripts/release/smoke.sh \
+            --bundle "$RUNNER_TEMP/release/emerald-selfhost-$VERSION.tar.gz" \
+            --version "$VERSION" --mark "$RUNNER_TEMP/marks/.smoke-${{ matrix.platform.arch }}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: smoke-${{ matrix.platform.arch }}
+          path: ${{ runner.temp }}/marks/.smoke-${{ matrix.platform.arch }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [assemble, smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # the GitHub release
+      packages: write # move latest / vX.Y / vX
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-out
+          path: ${{ runner.temp }}/release
+      - name: Download smoke marks
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: smoke-*
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify every image is publicly pullable, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # `verify` talks to the registry over plain HTTP with an anonymous
+          # token — it never sees this job's registry login.
+          test "$(ls "$RUNNER_TEMP"/release/.smoke-* | wc -l)" -ge 2 || { echo "expected a smoke mark per architecture" >&2; exit 1; }
+          scripts/release.sh "$VERSION" $REHEARSAL --out "$RUNNER_TEMP/release" --stages verify,publish

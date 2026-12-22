@@ -18,7 +18,10 @@
 # publishes media-core on loopback so step 5 can ask it directly.
 #
 # Usage: scripts/release/smoke.sh --bundle FILE.tar.gz|DIR --version vX.Y.Z
-#          [--helper PATH] [--standins FILE] [--workdir DIR] [--timeout SECS] [--keep]
+#          [--helper PATH] [--standins FILE] [--workdir DIR] [--timeout SECS]
+#          [--mark FILE] [--keep]
+#   --mark      on success write "real|standins <sha256 of the bundle>" to FILE
+#               (scripts/release.sh publishes only a bundle with a "real" mark)
 #   --helper    prebuilt eex-release-smoke (default: cargo build -p release-smoke)
 #   --standins  REHEARSAL ONLY: an extra compose override that swaps images for
 #               local stand-ins on a machine that cannot pull the real ones.
@@ -28,7 +31,7 @@ set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd -- "$HERE/../.." && pwd)
-BUNDLE=""; VERSION=""; HELPER=""; STANDINS=""; WORKDIR=""; TIMEOUT=300; KEEP=0
+BUNDLE=""; VERSION=""; HELPER=""; STANDINS=""; WORKDIR=""; TIMEOUT=300; KEEP=0; MARK=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bundle) BUNDLE="$2"; shift 2 ;;
@@ -38,6 +41,7 @@ while [[ $# -gt 0 ]]; do
     --workdir) WORKDIR="$2"; shift 2 ;;
     --timeout) TIMEOUT="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
+    --mark) MARK="$2"; shift 2 ;;
     -h|--help) awk 'NR>1 && !/^#/ {exit} NR>1 {sub(/^# ?/,""); print}' "$0"; exit 0 ;;
     *) echo "smoke: unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -151,3 +155,9 @@ say "docker compose up -d --wait (timeout ${TIMEOUT}s)"
   --env-file "$INST/.env" --sample "$SAMPLE" --title "$TITLE" \
   --expect-release "$VERSION" --timeout "$TIMEOUT" \
   || die "the installed bundle does not work"
+
+if [[ -n "$MARK" ]]; then
+  kind=real; [[ -z "$STANDINS" ]] || kind=standins
+  if [[ -f "$BUNDLE" ]]; then sum=$(sha256sum "$BUNDLE" | cut -d' ' -f1); else sum=directory; fi
+  echo "$kind $sum" > "$MARK"
+fi
