@@ -26,6 +26,7 @@ pub mod podcasts;
 pub mod probe;
 pub mod rate_limit;
 pub mod routes;
+pub mod runtime_evidence;
 pub mod scanner;
 pub mod show_match;
 pub mod ssrf_guard;

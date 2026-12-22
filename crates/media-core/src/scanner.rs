@@ -4015,7 +4015,7 @@ async fn index_file(
             let locked = locked_movie_for(db, file_id).await?.is_some();
             let m = match locked {
                 true => None,
-                false => tmdb.match_movie(title, *year).await,
+                false => tmdb.match_movie(title, *year, probe.duration_secs).await,
             };
             upsert_movie(db, title, *year, file_id, &scanned_at, m.as_ref()).await?;
             locked || m.is_some()
@@ -4451,7 +4451,13 @@ async fn backfill_metadata(
             ) {
                 return Ok(false);
             }
-            match tmdb.match_movie_outcome(title, *year).await {
+            let duration: Option<i64> =
+                sqlx::query_scalar("SELECT duration_secs FROM media_files WHERE id = ?")
+                    .bind(file_id)
+                    .fetch_optional(&db.pool)
+                    .await?
+                    .flatten();
+            match tmdb.match_movie_outcome(title, *year, duration).await {
                 TmdbFetch::Found(m) => {
                     upsert_movie(db, title, *year, file_id, &scanned_at, Some(&m)).await?;
                     Ok(true)
