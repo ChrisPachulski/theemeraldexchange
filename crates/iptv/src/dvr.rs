@@ -10,6 +10,8 @@
 //! this service checks the admin principal on schedule/delete and the
 //! recording token's kind and id on play.
 
+pub mod plan;
+
 use std::collections::{HashMap, HashSet};
 use std::io::SeekFrom;
 use std::path::PathBuf;
