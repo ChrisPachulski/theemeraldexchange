@@ -553,6 +553,20 @@ services:
       # unavailable, so "vaapi" is a safe default. Override to "cpu" via the env
       # to force libx264 (e.g. to sidestep a driver issue).
       TRANSCODER_HW_ENCODER: "${TRANSCODER_HW_ENCODER:-vaapi}"
+      # Codecs a video RE-ENCODE may target, in preference order:
+      # h264 (default = today's behavior) | hevc | hevc,av1 | av1,hevc.
+      # With hevc, a client that advertises fMP4 HEVC decode (hls_fmp4_hevc)
+      # gets HEVC in fMP4 at ~70% of the H.264 bitrate instead of H.264 in
+      # MPEG-TS; everyone else, copies, direct play and Dolby Vision are
+      # unchanged. Each codec is smoke-tested on the resolved encoder at boot
+      # and dropped (one warning, H.264 fallback) if it fails; AV1 is expected
+      # to be dropped on this Alder Lake iGPU. OFF until verified on the real
+      # chip and real clients (web Chrome/Safari, iOS, tvOS): see DEPLOY.md
+      # "HEVC / AV1 re-encode". The two ratios are UNMEASURED placeholders
+      # (fraction of the H.264 ladder) for the quality sweep to replace.
+      TRANSCODER_REENCODE_CODECS: "${TRANSCODER_REENCODE_CODECS:-h264}"
+      TRANSCODER_HEVC_BITRATE_RATIO: "${TRANSCODER_HEVC_BITRATE_RATIO:-0.70}"
+      TRANSCODER_AV1_BITRATE_RATIO: "${TRANSCODER_AV1_BITRATE_RATIO:-0.60}"
       # Concurrency caps (§4.4/§4.5). Defaults match concurrency.rs (4 / 1).
       MAX_CONCURRENT_TRANSCODES: "${MAX_CONCURRENT_TRANSCODES:-4}"
       MAX_CONCURRENT_CPU_TRANSCODES: "${MAX_CONCURRENT_CPU_TRANSCODES:-1}"
