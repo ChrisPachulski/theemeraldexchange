@@ -399,13 +399,14 @@ pub async fn set_enabled(
         return Err(TunerError::UnknownDevice);
     };
     let mut tx = db.begin().await?;
-    let hit = sqlx::query("UPDATE tuner_lineup SET enabled = ? WHERE stream_id = ? AND device_id = ?")
-        .bind(enabled)
-        .bind(stream_id)
-        .bind(device_id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+    let hit =
+        sqlx::query("UPDATE tuner_lineup SET enabled = ? WHERE stream_id = ? AND device_id = ?")
+            .bind(enabled)
+            .bind(stream_id)
+            .bind(device_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
     if hit == 0 {
         return Ok(false);
     }

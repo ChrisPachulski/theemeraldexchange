@@ -207,8 +207,9 @@ impl TunerPool {
         let Some(tracker) = &self.0.tracker else {
             return;
         };
-        st.leases
-            .retain(|h| !h.detached || h.info.purpose == Purpose::Record || tracker.has(&h.info.holder));
+        st.leases.retain(|h| {
+            !h.detached || h.info.purpose == Purpose::Record || tracker.has(&h.info.holder)
+        });
     }
 
     fn snapshot(h: &Held) -> LeaseInfo {

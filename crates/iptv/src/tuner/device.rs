@@ -14,10 +14,7 @@ use super::TunerError;
 use crate::egress::authority_of;
 
 /// The discovery broadcast address and port.
-pub const BROADCAST: SocketAddr = SocketAddr::new(
-    std::net::IpAddr::V4(Ipv4Addr::BROADCAST),
-    65001,
-);
+pub const BROADCAST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::BROADCAST), 65001);
 /// How long replies to one broadcast are collected.
 pub const UDP_WAIT: Duration = Duration::from_millis(700);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -295,10 +292,16 @@ impl DeviceClient {
             .clone()
             .filter(|id| valid_device_id(id))
             .ok_or_else(|| TunerError::NotATuner("no DeviceID".into()))?;
-        let base_url = match d.base_url.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        let base_url = match d
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+        {
             None => dialed.clone(),
-            Some(raw) => bare_base(raw)
-                .ok_or_else(|| TunerError::NotATuner("BaseURL is not a plain http origin".into()))?,
+            Some(raw) => bare_base(raw).ok_or_else(|| {
+                TunerError::NotATuner("BaseURL is not a plain http origin".into())
+            })?,
         };
         if base_url != dialed {
             let again = self.discover_at(&base_url).await?;

@@ -31,7 +31,7 @@ pub struct Category {
     pub parent_id: Option<i64>,
 }
 
-fn is_xtream(source: &String) -> bool {
+fn is_xtream(source: &str) -> bool {
     source == "xtream"
 }
 

@@ -35,10 +35,7 @@ pub struct DeviceTrust(Arc<RwLock<HashSet<String>>>);
 impl DeviceTrust {
     /// Replace the whole set (the registry reloads it from `tuner_devices`).
     pub fn replace(&self, authorities: impl IntoIterator<Item = String>) {
-        *self.0.write().unwrap() = authorities
-            .into_iter()
-            .filter(|a| !a.is_empty())
-            .collect();
+        *self.0.write().unwrap() = authorities.into_iter().filter(|a| !a.is_empty()).collect();
     }
 
     /// True for a plain-http URL whose authority is a known device's.
@@ -141,7 +138,8 @@ async fn handle(mut client: TcpStream, trusted: Option<String>, devices: DeviceT
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         return;
     };
-    if (!connect && url.scheme() != "http") || !allowed(&url, trusted.as_deref(), &devices, connect).await
+    if (!connect && url.scheme() != "http")
+        || !allowed(&url, trusted.as_deref(), &devices, connect).await
     {
         tracing::warn!(host = authority(&url), "blocked ffmpeg egress");
         let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;

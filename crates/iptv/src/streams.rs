@@ -1034,8 +1034,7 @@ async fn tuner_admit(s: &AppState, headers: &HeaderMap, a: TunerAdmit<'_>) -> Re
         .into_iter()
         .filter(|x| {
             x.sub == a.sub
-                && ((x.kind == a.kind && x.resource_id == a.id)
-                    || (!a.preview && x.kind.is_live()))
+                && ((x.kind == a.kind && x.resource_id == a.id) || (!a.preview && x.kind.is_live()))
         })
         .map(|x| x.session_id)
         .collect();
@@ -1916,11 +1915,7 @@ async fn remux_manifest(
         },
         None => id.clone(),
     };
-    let upstream = match s
-        .streams
-        .upstream_for(&s.pool, &s.config, &dial_id)
-        .await
-    {
+    let upstream = match s.streams.upstream_for(&s.pool, &s.config, &dial_id).await {
         Ok(u) => u,
         Err(e) => return e.response(),
     };

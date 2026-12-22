@@ -16,7 +16,10 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/iptv/tuners", get(list).post(add))
         .route("/api/iptv/tuners/discover", post(discover))
-        .route("/api/iptv/tuners/{device}/scan", get(scan_status).post(scan))
+        .route(
+            "/api/iptv/tuners/{device}/scan",
+            get(scan_status).post(scan),
+        )
         .route(
             "/api/iptv/tuners/{device}/lineup",
             get(lineup).post(refresh_lineup),
@@ -165,7 +168,11 @@ async fn lineup_body(s: &AppState, device: &str) -> Result<Response, ApiError> {
 }
 
 /// The stored (unprotected) lineup and how many protected entries were left out.
-async fn lineup(State(s): State<AppState>, claims: Claims, Path(device): Path<String>) -> ApiResult {
+async fn lineup(
+    State(s): State<AppState>,
+    claims: Claims,
+    Path(device): Path<String>,
+) -> ApiResult {
     require_admin(&s, &claims)?;
     lineup_body(&s, &device).await
 }

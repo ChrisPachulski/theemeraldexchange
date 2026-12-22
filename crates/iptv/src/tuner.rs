@@ -154,7 +154,9 @@ pub fn is_tuner_stream(stream_id: &str) -> bool {
 
 /// The numeric id when `stream_id` names a tuner channel.
 pub fn tuner_id(stream_id: &str) -> Option<i64> {
-    if stream_id.is_empty() || stream_id.len() > 15 || !stream_id.bytes().all(|b| b.is_ascii_digit())
+    if stream_id.is_empty()
+        || stream_id.len() > 15
+        || !stream_id.bytes().all(|b| b.is_ascii_digit())
     {
         return None;
     }
@@ -304,6 +306,12 @@ impl Tuners {
         self.enabled && self.discover
     }
 
+    /// The `host[:port]` authorities ffmpeg and the raw proxy may reach
+    /// because a known device lives there, sorted.
+    pub fn trusted(&self) -> Vec<String> {
+        self.trust.list()
+    }
+
     #[cfg(test)]
     pub(crate) fn aim_broadcast_at(&self, addr: std::net::SocketAddr) {
         *self.broadcast.lock().unwrap() = addr;
@@ -374,8 +382,11 @@ impl Tuners {
         let _one = self.refreshing.lock().await;
         let mut out = Refresh::default();
         // (host, origin); a known device is re-dialed at its last address.
-        let mut targets: Vec<(String, &str)> =
-            self.hosts.iter().map(|h| (h.clone(), "configured")).collect();
+        let mut targets: Vec<(String, &str)> = self
+            .hosts
+            .iter()
+            .map(|h| (h.clone(), "configured"))
+            .collect();
         if self.discover {
             let to = *self.broadcast.lock().unwrap();
             for base in device::udp_discover(to, device::UDP_WAIT).await {
@@ -400,7 +411,11 @@ impl Tuners {
                 continue;
             }
             // "known" keeps whatever origin the row already has.
-            let origin = if origin == "known" { "discovered" } else { origin };
+            let origin = if origin == "known" {
+                "discovered"
+            } else {
+                origin
+            };
             match self.add_host(db, &host, origin).await {
                 Ok(d) => {
                     if !out.devices.contains(&d.device_id) {

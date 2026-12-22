@@ -155,12 +155,11 @@ async fn status(State(i): State<Arc<Inner>>) -> Response {
 async fn stream(State(i): State<Arc<Inner>>, Path(ch): Path<String>) -> Response {
     i.stream_hits.lock().unwrap().push(ch.clone());
     let number = ch.strip_prefix('v').unwrap_or(&ch).to_string();
-    let found = i
-        .lineup
-        .lock()
-        .unwrap()
-        .as_array()
-        .and_then(|a| a.iter().find(|e| e["GuideNumber"] == json!(number)).cloned());
+    let found = i.lineup.lock().unwrap().as_array().and_then(|a| {
+        a.iter()
+            .find(|e| e["GuideNumber"] == json!(number))
+            .cloned()
+    });
     let Some(e) = found else {
         return StatusCode::NOT_FOUND.into_response();
     };
