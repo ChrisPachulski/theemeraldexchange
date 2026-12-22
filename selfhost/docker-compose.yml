@@ -14,8 +14,9 @@
 #   remote     — private remote access via Tailscale Serve (TS_AUTHKEY)
 #
 # First run:  ./install.sh   (or: sh scripts/self-host-env.sh && docker compose up -d)
-# Then set ADMIN_SUBS to your provider sub (workos:/plex:/apple:/google:/local:) and
-# restart: that identity is the owner.
+# Then open the server and enter the one-time claim code it printed at startup
+# (docker compose logs backend, or /app/data/claim-code): you become the owner.
+# Setting ADMIN_SUBS to a provider sub instead still works and skips the claim.
 
 services:
   backend:
