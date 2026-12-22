@@ -75,15 +75,16 @@ class ShotDetector:
         k = max(2, int(round(self.fps * 0.5)))  # neighbourhood half-width
         min_gap = max(1, int(round(self.min_shot_ms * self.fps / 1000.0)))
         csum = np.concatenate([[0.0], np.cumsum(d, dtype=np.float64)])
-        cuts: list[int] = []
-        last = -10 ** 9
+        found: list[tuple[int, float]] = []          # (frame, how much it stands out)
         for i in np.flatnonzero(d >= self.threshold):
             i = int(i)
             lo, hi = max(1, i - k), min(n, i + k + 1)
-            others = (csum[hi] - csum[lo] - d[i]) / max(hi - lo - 1, 1)
-            if d[i] < self.ratio * others:
-                continue
-            if d[i] < d[lo:hi].max():
+            # Stand out against the calmer side: a cut out of (or into) a busy
+            # stretch is still a cut; a change with busy stretches both sides is not.
+            before = (csum[i] - csum[lo]) / max(i - lo, 1)
+            after = (csum[hi] - csum[i + 1]) / max(hi - i - 1, 1)
+            calm = min(before, after)
+            if d[i] < self.ratio * calm:
                 continue
             # Persistence: the frames g after the change must differ from the
             # frames g before it, for g = 1..3. A flash of one or two frames
@@ -93,10 +94,14 @@ class ShotDetector:
             if any(float(self._dist(H[i + g], H[i - 1 - g])) < 0.6 * self.threshold
                    for g in (1, 2, 3) if i + g < n and i - 1 - g >= 0):
                 continue
-            if i - last < min_gap:
-                continue
-            cuts.append(i)
-            last = i
+            found.append((i, float(d[i]) / (calm + 1e-3)))
+        # Candidates closer than the minimum shot length compete; the one that
+        # stands out most wins.
+        cuts: list[int] = []
+        for i, strength in sorted(found, key=lambda c: -c[1]):
+            if all(abs(i - j) >= min_gap for j in cuts):
+                cuts.append(i)
+        cuts.sort()
         return [int(round(i * 1000.0 / self.fps)) for i in cuts]
 
 
