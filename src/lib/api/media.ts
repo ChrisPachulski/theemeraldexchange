@@ -241,6 +241,9 @@ export type PlaybackCaps = {
   /** This client's HLS player can play HEVC carried in fMP4 segments, so the
    *  transcoder may copy-remux HEVC instead of re-encoding it. */
   hls_fmp4_hevc?: boolean
+  /** This client hardware-decodes AV1 carried in fMP4 HLS segments. Only read
+   *  by the transcoder's opt-in AV1 re-encode; sent only when true. */
+  hls_fmp4_av1?: boolean
   /** The HLS path is hls.js, which switches alternate-audio renditions: the
    *  transcoder segments a title's extra audio tracks and the grant points at
    *  a master listing them, filling the player's Audio menu. */
@@ -419,6 +422,45 @@ function probeVideo(
   }
 }
 
+/** decodingInfo for a 1080p media-source video config, keeping the
+ *  `powerEfficient` answer: `supported` alone says a decoder exists, not that
+ *  it is a hardware one. */
+function probeVideoDecoder(contentType: string): Promise<{ supported: boolean; powerEfficient?: boolean }> {
+  const none = { supported: false }
+  try {
+    return navigator.mediaCapabilities
+      .decodingInfo({
+        type: 'media-source',
+        video: { contentType, width: 1920, height: 1080, bitrate: 8_000_000, framerate: 30 },
+      })
+      .then((r) => ({ supported: r.supported, powerEfficient: r.powerEfficient }))
+      .catch(() => none)
+  } catch {
+    return Promise.resolve(none)
+  }
+}
+
+/** `MediaSource.isTypeSupported` (or iOS Safari's ManagedMediaSource): the
+ *  very check hls.js runs on a variant's CODECS before it will load it.
+ *  `null` when the page has no MSE or the method is missing, i.e. the native
+ *  HLS player will be used and this check does not apply. */
+function mseTypeSupported(contentType: string): boolean | null {
+  if (typeof window === 'undefined') return null
+  const w = window as unknown as Record<string, { isTypeSupported?: (t: string) => boolean } | undefined>
+  const mse = w.MediaSource ?? w.ManagedMediaSource
+  if (typeof mse?.isTypeSupported !== 'function') return null
+  try {
+    return mse.isTypeSupported(contentType)
+  } catch {
+    return false
+  }
+}
+
+/** The sample-entry forms the transcoder actually delivers in fMP4 HLS:
+ *  `hvc1` for HEVC (copy and re-encode alike) and `av01` for AV1. */
+const HLS_HEVC_TYPE = 'video/mp4; codecs="hvc1.1.6.L120.90"'
+const HLS_AV1_TYPE = 'video/mp4; codecs="av01.0.08M.08"'
+
 /** decodingInfo for an audio config; false on rejection/absence. */
 function probeAudio(
   contentType: string,
@@ -454,7 +496,8 @@ async function buildProbedCaps(): Promise<PlaybackCaps> {
   // — the backend treats "hevc" as implying Main 10 (it is the normal HEVC
   // profile wherever HEVC is hardware-decoded at all).
   const [
-    hevcMseMain,
+    hevcMseDecoder,
+    av1MseDecoder,
     hevcMse10,
     hevcFile10,
     av1File,
@@ -465,7 +508,8 @@ async function buildProbedCaps(): Promise<PlaybackCaps> {
     ac3Mse,
     ac3File,
   ] = await Promise.all([
-    probeVideo('video/mp4; codecs="hev1.1.6.L120.90"', { type: 'media-source' }),
+    probeVideoDecoder('video/mp4; codecs="hev1.1.6.L120.90"'),
+    probeVideoDecoder(HLS_AV1_TYPE),
     probeVideo('video/mp4; codecs="hev1.2.4.L153.B0"', {
       type: 'media-source',
       width: 3840,
@@ -499,7 +543,27 @@ async function buildProbedCaps(): Promise<PlaybackCaps> {
     probeAudio('audio/mp4; codecs="ac-3"', 6, 'file'),
   ])
 
+  const hevcMseMain = hevcMseDecoder.supported
   const hevc = hevcMseMain && hevcMse10 && hevcFile10
+  // HEVC in fMP4 HLS (a copy-remux, or the transcoder's opt-in HEVC
+  // re-encode) needs the MSE-side decode, since hls.js appends the segments
+  // raw. Two refinements keep the bit truthful:
+  //  * a decoder the browser itself reports as NOT power efficient is a
+  //    software one: H.264 plays better there, so do not ask for HEVC;
+  //  * where hls.js will play the grant, the `hvc1` form the server sends
+  //    must pass the same isTypeSupported check hls.js applies to a variant.
+  const hlsFmp4Hevc =
+    hevcMseMain &&
+    hevcMse10 &&
+    hevcMseDecoder.powerEfficient !== false &&
+    mseTypeSupported(HLS_HEVC_TYPE) !== false
+  // AV1 has a software decoder in nearly every browser, so "supported" means
+  // little: advertise it only for a decoder positively reported as power
+  // efficient (hardware), and only where hls.js/MSE accepts the type.
+  const hlsFmp4Av1 =
+    av1MseDecoder.supported &&
+    av1MseDecoder.powerEfficient === true &&
+    mseTypeSupported(HLS_AV1_TYPE) === true
   // audio_codecs drives BOTH direct play (progressive file) AND the
   // transcoder's copy-into-HLS decision, so a codec is advertised only when
   // both delivery paths can decode it (Safari/Edge yes; Chrome/Firefox no).
@@ -514,8 +578,9 @@ async function buildProbedCaps(): Promise<PlaybackCaps> {
     hdr: hdr10,
     audio_codecs: ['aac', ...(eac3 ? ['eac3'] : []), ...(ac3 ? ['ac3'] : [])],
     aac_max_channels: aac6 ? 6 : 2,
-    // HEVC fMP4 segments need the MSE-side decode (hls.js appends them raw).
-    hls_fmp4_hevc: hevcMseMain && hevcMse10,
+    hls_fmp4_hevc: hlsFmp4Hevc,
+    // Sent only when true, so the grant of every other browser is unchanged.
+    ...(hlsFmp4Av1 ? { hls_fmp4_av1: true } : {}),
     alt_audio: hlsJsPlayback(),
   }
 }

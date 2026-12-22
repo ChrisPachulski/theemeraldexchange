@@ -546,6 +546,96 @@ describe('probedCaps', () => {
     expect((await probedCaps()).alt_audio).toBe(true)
   })
 
+  /** A mediaCapabilities stub answering { supported, powerEfficient } per config. */
+  function stubDecoders(
+    answer: (cfg: { type: string; video?: { contentType: string } }) => {
+      supported: boolean
+      powerEfficient?: boolean
+    },
+  ) {
+    vi.stubGlobal('navigator', {
+      mediaCapabilities: {
+        decodingInfo: (cfg: never) => Promise.resolve({ smooth: true, ...answer(cfg) }),
+      },
+    })
+  }
+
+  /** A window whose MediaSource.isTypeSupported answers per type. */
+  function stubMse(isTypeSupported: (type: string) => boolean) {
+    vi.stubGlobal('window', { MediaSource: { isTypeSupported } })
+  }
+
+  it('does not advertise fMP4 HEVC for a software (not power-efficient) decoder', async () => {
+    stubDecoders((cfg) => ({
+      supported: true,
+      powerEfficient: !cfg.video?.contentType.includes('hev1.1.6'),
+    }))
+    stubMse(() => true)
+    const caps = await probedCaps()
+    expect(caps.hls_fmp4_hevc).toBe(false)
+    // Direct play of an HEVC file is a separate decision and is untouched.
+    expect(caps.video_codecs).toContain('hevc')
+  })
+
+  it('keeps fMP4 HEVC when the browser does not report power efficiency', async () => {
+    stubDecoders(() => ({ supported: true }))
+    stubMse(() => true)
+    expect((await probedCaps()).hls_fmp4_hevc).toBe(true)
+  })
+
+  it('requires hls.js to accept the hvc1 form the transcoder sends', async () => {
+    stubDecoders(() => ({ supported: true, powerEfficient: true }))
+    const asked: string[] = []
+    stubMse((type) => {
+      asked.push(type)
+      return !type.includes('hvc1')
+    })
+    expect((await probedCaps()).hls_fmp4_hevc).toBe(false)
+    expect(asked).toContain('video/mp4; codecs="hvc1.1.6.L120.90"')
+  })
+
+  it('advertises fMP4 HEVC without MSE when the native HLS player decodes it', async () => {
+    // iPhone Safari before ManagedMediaSource: no MSE, native HLS plays the
+    // grant, so the isTypeSupported check does not apply.
+    stubDecoders(() => ({ supported: true, powerEfficient: true }))
+    const caps = await probedCaps()
+    expect(caps.hls_fmp4_hevc).toBe(true)
+    expect(caps.hls_fmp4_av1).toBeUndefined()
+  })
+
+  it('advertises fMP4 AV1 only for a hardware decoder that MSE accepts', async () => {
+    stubDecoders(() => ({ supported: true, powerEfficient: true }))
+    stubMse(() => true)
+    expect((await probedCaps()).hls_fmp4_av1).toBe(true)
+
+    // Software AV1 (dav1d): supported, not power efficient.
+    resetProbedCapsForTest()
+    stubDecoders((cfg) => ({
+      supported: true,
+      powerEfficient: !cfg.video?.contentType.includes('av01'),
+    }))
+    let caps = await probedCaps()
+    expect(caps.hls_fmp4_av1).toBeUndefined()
+    expect(caps.hls_fmp4_hevc).toBe(true)
+
+    // Power efficiency unknown: not good enough for AV1.
+    resetProbedCapsForTest()
+    stubDecoders(() => ({ supported: true }))
+    expect((await probedCaps()).hls_fmp4_av1).toBeUndefined()
+
+    // MSE rejects the type hls.js would append.
+    resetProbedCapsForTest()
+    stubDecoders(() => ({ supported: true, powerEfficient: true }))
+    stubMse((type) => !type.includes('av01'))
+    caps = await probedCaps()
+    expect(caps.hls_fmp4_av1).toBeUndefined()
+    expect(caps.hls_fmp4_hevc).toBe(true)
+  })
+
+  it('never advertises fMP4 AV1 from the fallback baseline', () => {
+    expect(browserCaps().hls_fmp4_av1).toBeUndefined()
+  })
+
   it('is cached: a second call does not re-probe', async () => {
     const spy = vi.fn(() =>
       Promise.resolve({ supported: true, smooth: true, powerEfficient: true }),
