@@ -1,0 +1,148 @@
+import { Suspense, lazy, useMemo, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { PosterArtwork } from '../PosterArtwork'
+import { posterImg } from '../../lib/api/images'
+import { postTonightPlay, type TonightItem } from '../../lib/api/tonight'
+import { useAuth } from '../../lib/auth'
+import { pickPoster } from '../../lib/hooks/useRecentlyAdded'
+import { useTonight } from '../../lib/hooks/useTonight'
+import { TONIGHT_LEAD, loadRoom, roomFor, saveRoom, toggleMember, tonightPlayerTitle, tonightProgress } from './tonight'
+import './TonightShelf.css'
+
+// The player only loads once something is played.
+const MediaPlayer = lazy(() =>
+  import('../media/MediaPlayer').then((m) => ({ default: m.MediaPlayer })),
+)
+
+type Library = {
+  tmdbId?: number | null
+  images?: Array<{ coverType: string; remoteUrl?: string; url?: string }>
+}
+
+function posters(items: Library[] | undefined): Map<number, string> {
+  const map = new Map<number, string>()
+  for (const item of items ?? []) {
+    const poster = pickPoster(item.images)
+    if (item.tmdbId && poster) map.set(item.tmdbId, poster)
+  }
+  return map
+}
+
+// Owned titles nobody in the room has finished, best pick first. A click
+// plays straight away (the movie, or the room's next episode) and tells the
+// gateway the evening started here, with the room the picker showed.
+export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Library[] }) {
+  const me = useAuth().user?.sub ?? ''
+  const qc = useQueryClient()
+  const [picked, setPicked] = useState<string[] | null>(null)
+  const asked = useMemo(() => roomFor(picked ?? loadRoom(me), me), [picked, me])
+  const row = useTonight(asked, !!me)
+  const [playing, setPlaying] = useState<TonightItem | null>(null)
+  const moviePosters = useMemo(() => posters(movies), [movies])
+  const showPosters = useMemo(() => posters(shows), [shows])
+
+  if (!me) return null
+  if (row.isPending) return <p role="status">Loading Tonight…</p>
+  if (row.isError) {
+    return (
+      <div role="alert">
+        Couldn’t load Tonight.{' '}
+        <button type="button" onClick={() => void row.refetch()}>Retry</button>
+      </div>
+    )
+  }
+  const { items, source, household } = row.data
+  // The server's room wins: it drops anyone who has left the household.
+  const room = row.data.room.length > 0 ? row.data.room : asked
+  if (source === 'none' && items.length === 0) return null
+
+  const toggle = (sub: string) => {
+    const next = toggleMember(room, me, sub)
+    saveRoom(me, next)
+    setPicked(next)
+  }
+  const open = (item: TonightItem, rank: number) => {
+    postTonightPlay({ item, room, rank, source })
+    setPlaying(item)
+  }
+
+  return (
+    <>
+      <section className="trending" aria-label="Tonight">
+        <div className="trending__header tonight__header">
+          <h3 className="trending__label">Tonight</h3>
+          {household.length > 1 && (
+            <div className="tonight__who" role="group" aria-label="Who’s watching?">
+              <span className="tonight__who-label" aria-hidden="true">Who’s watching?</span>
+              <div className="tonight__who-list">
+                {household.map((p) => (
+                  <button
+                    key={p.sub}
+                    type="button"
+                    className="tonight__person"
+                    aria-pressed={room.includes(p.sub)}
+                    disabled={p.sub === me}
+                    onClick={() => toggle(p.sub)}
+                  >
+                    {p.sub === me ? 'You' : p.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+        {items.length === 0 ? (
+          <p className="trending__empty-hint">
+            {room.length > 1 ? 'Nothing left that this room hasn’t seen' : 'Nothing unwatched in the library yet'}
+          </p>
+        ) : (
+          <div className="trending__row">
+            {items.map((item, i) => {
+              const lead = i < TONIGHT_LEAD
+              const arr = (item.kind === 'movie' ? moviePosters : showPosters).get(item.tmdbId)
+              const progress = tonightProgress(item)
+              return (
+                <div
+                  key={`${item.kind}:${item.tmdbId}`}
+                  className={lead ? 'trending__card-wrap tonight__lead' : 'trending__card-wrap'}
+                >
+                  <button type="button" className="trending__card" onClick={() => open(item, i)}>
+                    <PosterArtwork image={posterImg(arr ?? item.posterPath)} title={item.title}
+                      className="trending__poster" fallbackClass="trending__poster trending__poster--fallback" />
+                    {progress != null && (
+                      <span className="home-shelf__progress" aria-hidden="true">
+                        <span style={{ width: `${Math.round(progress * 100)}%` }} />
+                      </span>
+                    )}
+                    <div className="trending__caption">
+                      {lead && <span className="tonight__rank" aria-hidden="true">{String(i + 1).padStart(2, '0')}</span>}
+                      <span className="trending__title">{item.title}</span>
+                      <span className="tonight__reason">{item.reason}</span>
+                    </div>
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </section>
+      {playing && (
+        <Suspense fallback={null}>
+          <MediaPlayer
+            key={`${playing.play.mediaKind}:${playing.play.mediaId}`}
+            kind={playing.play.mediaKind}
+            id={playing.play.mediaId}
+            title={tonightPlayerTitle(playing)}
+            startPositionSecs={playing.play.positionSecs > 0 ? playing.play.positionSecs : undefined}
+            autoResume
+            onClose={() => {
+              setPlaying(null)
+              // What was just watched should leave, or move to "resume".
+              void qc.invalidateQueries({ queryKey: ['tonight'] })
+            }}
+          />
+        </Suspense>
+      )}
+    </>
+  )
+}

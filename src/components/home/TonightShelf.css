@@ -1,0 +1,112 @@
+/* The Tonight row: the first five picks are larger and always show why they
+   are there; the rest are ordinary shelf cards. */
+.tonight__header {
+  flex-wrap: wrap;
+  row-gap: var(--s-2);
+}
+
+/* "Who's watching?": one toggle pill per household member. */
+.tonight__who {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.tonight__who-label {
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  font-weight: var(--w-ui);
+  letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase;
+  color: var(--text-subtle);
+  white-space: nowrap;
+}
+
+.tonight__who-list {
+  display: inline-flex;
+  gap: 2px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 4px;
+  background: color-mix(in oklch, var(--surface) 80%, transparent);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pod);
+  box-shadow: inset 0 1px 0 var(--frost);
+}
+
+.tonight__person {
+  flex: 0 0 auto;
+  min-height: 36px;
+  max-width: 14ch;
+  padding: 6px var(--s-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  font-weight: var(--w-ui);
+  letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-pod);
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+@media (pointer: coarse) {
+  .tonight__person {
+    min-height: 44px;
+  }
+}
+
+.tonight__person:hover:not([aria-pressed='true']) {
+  color: var(--text);
+}
+
+.tonight__person[aria-pressed='true'] {
+  background: var(--emerald-bg);
+  color: var(--text);
+}
+
+/* The signed-in member is always in the room. */
+.tonight__person:disabled {
+  cursor: default;
+}
+
+.home__shelves .tonight__lead {
+  --tonight-card: calc(var(--shelf-card) * 1.3);
+  width: var(--tonight-card);
+  contain-intrinsic-size: var(--tonight-card) calc(var(--tonight-card) * 1.5 + 72px);
+}
+
+.tonight__rank {
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  color: var(--text-subtle);
+  font-feature-settings: 'tnum' 1;
+}
+
+.tonight__lead .trending__title {
+  font-size: var(--t-sm);
+  font-weight: var(--w-title);
+}
+
+.tonight__reason {
+  font-size: 0.6875rem;
+  line-height: 1.3;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.tonight__lead .tonight__reason {
+  color: var(--emerald);
+}
