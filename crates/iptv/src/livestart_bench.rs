@@ -218,12 +218,13 @@ impl Engine {
     /// (playlist path, slot id). An origin with no account page (a replay
     /// rig) gets the same slot and token minted directly.
     async fn grant(&self, id: &str) -> (String, String, &'static str) {
+        let start = env("LIVESTART_START").map_or(String::new(), |v| format!("&start={v}"));
         let path = format!("/api/iptv/stream/live/{id}/grant?client=avplayer");
         let (status, body) = self.send(reqwest::Method::POST, &path).await;
         if status == StatusCode::OK {
             let v: Value = serde_json::from_slice(&body).unwrap();
             let (url, slot) = (v["url"].as_str().unwrap(), v["sessionId"].as_str().unwrap());
-            return (url.to_string(), slot.to_string(), "route");
+            return (format!("{url}{start}"), slot.to_string(), "route");
         }
         let slot = format!("live:{id}:{SUB}:bench-{}", uuid::Uuid::new_v4());
         let seeded = self.state.streams.tracker.try_acquire(Acquire {
@@ -239,7 +240,6 @@ impl Engine {
         assert!(seeded.is_ok(), "no slot for the bench viewer");
         let secret = &self.state.config.stream_token_secret;
         let t = crate::playlist::sign(secret, StreamKind::Remux, id, SUB, 3600, None);
-        let start = env("LIVESTART_START").map_or(String::new(), |v| format!("&start={v}"));
         let url = format!("/api/iptv/stream/live/{id}/remux/index.m3u8?t={t}{start}");
         (url, slot, "seeded")
     }
