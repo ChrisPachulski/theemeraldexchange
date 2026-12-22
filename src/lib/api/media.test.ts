@@ -451,6 +451,64 @@ describe('mediaApi playback + watch', () => {
   })
 })
 
+describe('mediaApi family filters', () => {
+  it('contentMarks() reads one title\'s marks and keeps the wire shape', async () => {
+    const body = {
+      analysis: { analyzer_version: '0.1.0', analyzed_at: '2026-01-01T00:00:00Z', duration_ms: 5400000, analysis_secs: 812.4 },
+      items: [
+        { id: 3, category: 'violence', level: 3, start_ms: 61200, end_ms: 75840, action: 'skip', source: 'detected', confidence: 0.91 },
+      ],
+    }
+    fetchMock.mockResolvedValueOnce(jsonRes(body))
+
+    await expect(mediaApi.contentMarks('movie', 12)).resolves.toEqual(body)
+
+    const url = String(fetchMock.mock.calls[0][0])
+    expect(url).toContain('/api/media/content-marks?')
+    expect(url).toContain('media_kind=movie')
+    expect(url).toContain('media_id=12')
+    expect(fetchMock.mock.calls[0][1]).toEqual(expect.objectContaining({ credentials: 'include' }))
+  })
+
+  it('contentMarks() reads a film that has not been checked as analysis: null', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ analysis: null, items: [] }))
+    await expect(mediaApi.contentMarks('episode', 7)).resolves.toEqual({ analysis: null, items: [] })
+    // A sparse body is the same thing.
+    fetchMock.mockResolvedValueOnce(jsonRes({}))
+    await expect(mediaApi.contentMarks('episode', 7)).resolves.toEqual({ analysis: null, items: [] })
+  })
+
+  it('contentMarks() rejects on an error status (an older media-core has no route)', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ error: 'not_found' }, { status: 404 }))
+    await expect(mediaApi.contentMarks('movie', 12)).rejects.toBeInstanceOf(ApiError)
+  })
+
+  it('reportContent() POSTs the report with a whole-millisecond position', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ ok: true }))
+
+    await mediaApi.reportContent({ kind: 'movie', id: 12, report: 'missed', positionMs: 300500.4 })
+
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toContain('/api/media/content-reports')
+    expect(init).toEqual(expect.objectContaining({ method: 'POST', credentials: 'include' }))
+    expect(JSON.parse(init.body)).toEqual({ media_kind: 'movie', media_id: 12, kind: 'missed', position_ms: 300500 })
+  })
+
+  it('reportContent() sends the category when known and never a negative position', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ ok: true }))
+
+    await mediaApi.reportContent({ kind: 'episode', id: 7, report: 'wrong_cut', positionMs: -4, category: 'language' })
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      media_kind: 'episode',
+      media_id: 7,
+      kind: 'wrong_cut',
+      position_ms: 0,
+      category: 'language',
+    })
+  })
+})
+
 describe('browserCaps', () => {
   it('advertises the conservative mp4/h264 web-safe profile', () => {
     const caps = browserCaps()

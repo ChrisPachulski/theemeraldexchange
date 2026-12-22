@@ -15,6 +15,14 @@ import {
 import { ApiError } from '../../lib/api/errors'
 import { useLimits } from '../../lib/hooks/useLimits'
 import { OPEN_POLICY, type Policy } from '../../lib/parentalGate'
+import {
+  FILTER_CATEGORIES,
+  filterAction,
+  type FamilyFilters,
+  type FilterAction,
+  type FilterCategory,
+  type FilterLevel,
+} from '../../lib/familyFilters'
 import { useConfirm } from '../confirm/useConfirm'
 import './InvitesPanel.css'
 
@@ -32,6 +40,41 @@ const POLICIES_KEY = ['admin', 'policies'] as const
 // Movie ladder only: the gate maps TV ratings onto the same scale, so a
 // PG-13 cap also caps TV at TV-14.
 const CAP_OPTIONS = [null, 'G', 'PG', 'PG-13', 'R'] as const
+
+// Family filters. Only language can be muted; everything else is skipped.
+const FILTER_LABELS: Record<FilterCategory, string> = {
+  violence: 'Violence',
+  sex: 'Sex and nudity',
+  language: 'Language',
+  flashing: 'Flashing lights',
+}
+// The level a category starts at when it is first switched on.
+const FILTER_DEFAULT_LEVEL: Record<FilterCategory, FilterLevel> = {
+  violence: 2,
+  sex: 1,
+  language: 2,
+  flashing: 3,
+}
+const FILTER_LEVELS: { value: FilterLevel; label: string }[] = [
+  { value: 1, label: 'Mild and above' },
+  { value: 2, label: 'Moderate and above' },
+  { value: 3, label: 'Strong only' },
+]
+const ACTION_LABELS: Record<FilterAction, string> = { off: 'Off', mute: 'Mute', skip: 'Skip' }
+const filterActions = (c: FilterCategory): FilterAction[] =>
+  c === 'language' ? ['off', 'mute', 'skip'] : ['off', 'skip']
+
+/** The filters as stored: only categories that are on, or undefined when
+ *  none is (an absent `filters` key is every category off). */
+function storedFilters(filters: FamilyFilters): FamilyFilters | undefined {
+  const out: FamilyFilters = {}
+  for (const c of FILTER_CATEGORIES) {
+    const f = filters[c]
+    const action = filterAction(c, f)
+    if (f && action) out[c] = { action, minLevel: f.minLevel }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
 
 function fmtDate(iso: string | null): string {
   if (!iso) return 'never'
@@ -329,8 +372,9 @@ export function InvitesPanel() {
           {/* Always shown: Restrictions sits only on non-owner rows, so an
               owner-only household would otherwise never learn it exists. */}
           <p className="invites-panel__hint">
-            Restrictions sets a rating cap, limits sections, or marks a kid
-            profile. Owners are never restricted.
+            Restrictions sets a rating cap, limits sections, marks a kid
+            profile, or sets family filters. Owners are never restricted, but
+            can use family filters.
           </p>
           {membersQ.isLoading && <p className="invites-panel__loading">Loading…</p>}
           {!membersQ.isLoading && members.length === 0 && (
@@ -352,6 +396,18 @@ export function InvitesPanel() {
                       {m.revoked_at && ' · revoked'}
                     </span>
                   </div>
+                  {!m.revoked_at && m.is_admin && (
+                    <div className="invites-panel__item-actions">
+                      <button
+                        type="button"
+                        className="invites-panel__btn"
+                        aria-expanded={policyTarget?.sub === m.sub}
+                        onClick={() => setPolicyTarget(policyTarget?.sub === m.sub ? null : m)}
+                      >
+                        Family filters
+                      </button>
+                    </div>
+                  )}
                   {!m.revoked_at && !m.is_admin && (
                     <div className="invites-panel__item-actions">
                       <button
@@ -413,13 +469,22 @@ function MemberRestrictions({ member, onClose }: { member: MemberView; onClose: 
   // older than another admin's edit.
   const q = useQuery({ queryKey: POLICIES_KEY, queryFn: listPolicies, staleTime: 0 })
   const name = member.display_name || member.sub
+  // An owner is never capped or section-limited; only the filters apply.
+  const title = member.is_admin ? 'Family filters' : 'Restrictions'
   return (
-    <div className="invites-panel__restrictions" role="group" aria-label={`Restrictions for ${name}`}>
-      <p className="invites-panel__section-title">Restrictions: {name}</p>
+    <div className="invites-panel__restrictions" role="group" aria-label={`${title} for ${name}`}>
+      <p className="invites-panel__section-title">
+        {title}: {name}
+      </p>
       {q.isFetching ? (
         <p className="invites-panel__loading">Loading…</p>
       ) : q.isSuccess ? (
-        <RestrictionsForm sub={member.sub} initial={q.data[member.sub] ?? OPEN_POLICY} onClose={onClose} />
+        <RestrictionsForm
+          sub={member.sub}
+          initial={q.data[member.sub] ?? OPEN_POLICY}
+          filtersOnly={member.is_admin}
+          onClose={onClose}
+        />
       ) : (
         <>
           <p className="invites-panel__error" role="alert">
@@ -437,10 +502,13 @@ function MemberRestrictions({ member, onClose }: { member: MemberView; onClose: 
 function RestrictionsForm({
   sub,
   initial,
+  filtersOnly = false,
   onClose,
 }: {
   sub: string
   initial: Policy
+  /** Owner rows: show only the family filters; the rest saves as loaded. */
+  filtersOnly?: boolean
   onClose: () => void
 }) {
   const qc = useQueryClient()
@@ -450,14 +518,25 @@ function RestrictionsForm({
   const [downloads, setDownloads] = useState(initial.allowedSections?.downloads ?? true)
   const [arr, setArr] = useState(initial.allowedSections?.arr ?? true)
   const [kid, setKid] = useState(initial.kid)
+  const [filters, setFilters] = useState<FamilyFilters>(initial.filters ?? {})
+  const setFilter = (c: FilterCategory, patch: Partial<{ action: FilterAction; minLevel: FilterLevel }>) =>
+    setFilters((prev) => ({
+      ...prev,
+      [c]: { action: 'off', minLevel: FILTER_DEFAULT_LEVEL[c], ...prev[c], ...patch },
+    }))
 
   const save = useMutation({
-    mutationFn: () =>
-      setPolicy(sub, {
+    mutationFn: () => {
+      const stored = storedFilters(filters)
+      // The whole document, as ever. `filters` is left out when every
+      // category is off, which is also how the server stores "none".
+      return setPolicy(sub, {
         maxContentRating: cap,
         allowedSections: live && downloads && arr ? null : { live, downloads, arr },
         kid,
-      }),
+        ...(stored ? { filters: stored } : {}),
+      })
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: POLICIES_KEY })
       onClose()
@@ -480,31 +559,76 @@ function RestrictionsForm({
 
   return (
     <>
+      {!filtersOnly && (
+        <>
+          <p className="invites-panel__hint">
+            Titles above the cap are hidden and unplayable for this member. Unrated
+            titles are blocked whenever a cap is set.
+          </p>
+          <div className="invites-panel__item-actions" role="group" aria-label="Content rating cap">
+            {CAP_OPTIONS.map((opt) => (
+              <button
+                key={opt ?? 'none'}
+                type="button"
+                className={`invites-panel__btn${cap === opt ? ' invites-panel__btn--primary' : ''}`}
+                aria-pressed={cap === opt}
+                onClick={() => setCap(opt)}
+              >
+                {opt ?? 'None'}
+              </button>
+            ))}
+          </div>
+          {toggles
+            .filter((t) => t.show)
+            .map((t) => (
+              <label key={t.label} className="invites-panel__toggle">
+                <input type="checkbox" checked={t.on} onChange={(e) => t.set(e.target.checked)} />
+                {t.label}
+              </label>
+            ))}
+        </>
+      )}
+      <p className="invites-panel__section-title">Family filters</p>
       <p className="invites-panel__hint">
-        Titles above the cap are hidden and unplayable for this member. Unrated
-        titles are blocked whenever a cap is set.
+        Skips or mutes marked moments while this person watches. The film
+        itself is never changed. A help, not a guarantee: films that have not
+        been checked play in full.
       </p>
-      <div className="invites-panel__item-actions" role="group" aria-label="Content rating cap">
-        {CAP_OPTIONS.map((opt) => (
-          <button
-            key={opt ?? 'none'}
-            type="button"
-            className={`invites-panel__btn${cap === opt ? ' invites-panel__btn--primary' : ''}`}
-            aria-pressed={cap === opt}
-            onClick={() => setCap(opt)}
-          >
-            {opt ?? 'None'}
-          </button>
-        ))}
-      </div>
-      {toggles
-        .filter((t) => t.show)
-        .map((t) => (
-          <label key={t.label} className="invites-panel__toggle">
-            <input type="checkbox" checked={t.on} onChange={(e) => t.set(e.target.checked)} />
-            {t.label}
-          </label>
-        ))}
+      {FILTER_CATEGORIES.map((c) => {
+        const action = filters[c]?.action ?? 'off'
+        const on = filterAction(c, filters[c]) !== null
+        return (
+          <div key={c} className="invites-panel__filter" role="group" aria-label={`${FILTER_LABELS[c]} filter`}>
+            <span className="invites-panel__filter-name">{FILTER_LABELS[c]}</span>
+            <div className="invites-panel__item-actions">
+              {filterActions(c).map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  className={`invites-panel__btn${action === a ? ' invites-panel__btn--primary' : ''}`}
+                  aria-pressed={action === a}
+                  onClick={() => setFilter(c, { action: a })}
+                >
+                  {ACTION_LABELS[a]}
+                </button>
+              ))}
+            </div>
+            <select
+              className="invites-panel__select"
+              aria-label={`${FILTER_LABELS[c]} level`}
+              value={String(filters[c]?.minLevel ?? FILTER_DEFAULT_LEVEL[c])}
+              disabled={!on}
+              onChange={(e) => setFilter(c, { minLevel: Number(e.target.value) as FilterLevel })}
+            >
+              {FILTER_LEVELS.map((l) => (
+                <option key={l.value} value={String(l.value)}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )
+      })}
       {save.error && (
         <p className="invites-panel__error" role="alert">
           {errMessage(save.error, 'Could not save restrictions. Try again.')}

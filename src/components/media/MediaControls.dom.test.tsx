@@ -12,6 +12,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MediaControls } from './MediaControls'
 import type { MediaEpisode } from '../../lib/api/media'
+import type { Cut } from '../../lib/familyFilters'
 import { setPlaybackPrefs, showTrackMemory } from '../../lib/playbackPrefs'
 
 afterEach(cleanup)
@@ -405,6 +406,95 @@ describe('MediaControls parity controls', () => {
       <MediaControls video={makeVideo()} offsetSecs={0} totalDurationSecs={100} onSeekBelowOffset={() => undefined} chapters={[]} />,
     )
     expect(screen.queryByRole('region', { name: 'Chapters', hidden: true })).toBeNull()
+  })
+})
+
+describe('MediaControls family filters', () => {
+  const familyFilter = (cuts: Cut[]) => ({
+    cuts,
+    notice: 'Will mute language once. A help, not a guarantee.',
+    onReport: vi.fn(() => Promise.resolve()),
+    onCutReachesEnd: vi.fn(),
+  })
+  const bar = (video: HTMLVideoElement, filter: ReturnType<typeof familyFilter> | null, offsetSecs = 0) =>
+    render(
+      <MediaControls
+        video={video}
+        offsetSecs={offsetSecs}
+        totalDurationSecs={5400}
+        onSeekBelowOffset={() => undefined}
+        familyFilter={filter}
+      />,
+    )
+
+  it('offers no family-filter control when the person has no filter on', () => {
+    bar(makeVideo(), null)
+    expect(screen.queryByRole('button', { name: 'Family filters' })).not.toBeInTheDocument()
+  })
+
+  it('offers the control, with the notice and both reports, while filters are on', () => {
+    bar(makeVideo(), familyFilter([]))
+    expect(screen.getByRole('button', { name: 'Family filters' })).toBeInTheDocument()
+    const menu = document.querySelector<HTMLElement>('[popover][aria-label="Family filters"]')!
+    expect(menu).toHaveTextContent('Will mute language once. A help, not a guarantee.')
+    expect(within(menu).getByRole('button', { name: 'Missed one', hidden: true })).toBeInTheDocument()
+    expect(within(menu).getByRole('button', { name: 'Should not have cut', hidden: true })).toBeInTheDocument()
+  })
+
+  it('reports in absolute title time on an offset session', () => {
+    const video = makeVideo()
+    const filter = familyFilter([])
+    bar(video, filter, 600)
+    video.currentTime = 42.25
+    fireEvent.click(screen.getByRole('button', { name: 'Family filters' }))
+    const menu = document.querySelector<HTMLElement>('[popover][aria-label="Family filters"]')!
+    fireEvent.click(within(menu).getByRole('button', { name: 'Missed one', hidden: true }))
+    expect(filter.onReport).toHaveBeenCalledExactlyOnceWith('missed', 642_250, undefined)
+  })
+
+  it('shows the muted state on the mute button and gives the sound back after the span', () => {
+    const video = makeVideo()
+    bar(video, familyFilter([{ startMs: 60_000, endMs: 62_000, action: 'mute', categories: ['language'] }]))
+
+    video.currentTime = 60.5
+    fireEvent(video, new Event('timeupdate'))
+    fireEvent(video, new Event('volumechange'))
+    expect(video.muted).toBe(true)
+    expect(screen.getByRole('button', { name: 'Unmute' })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('[ Muted by filter ]')
+
+    video.currentTime = 62
+    fireEvent(video, new Event('timeupdate'))
+    fireEvent(video, new Event('volumechange'))
+    expect(video.muted).toBe(false)
+    expect(screen.getByRole('button', { name: 'Mute' })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('')
+  })
+
+  it('lets the viewer unmute a filtered span with the mute button, and stays out of the way', () => {
+    const video = makeVideo()
+    bar(video, familyFilter([{ startMs: 60_000, endMs: 62_000, action: 'mute', categories: ['language'] }]))
+    video.currentTime = 60.5
+    fireEvent(video, new Event('timeupdate'))
+    fireEvent(video, new Event('volumechange'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unmute' }))
+    fireEvent(video, new Event('volumechange'))
+    video.currentTime = 61
+    fireEvent(video, new Event('timeupdate'))
+
+    expect(video.muted).toBe(false)
+    expect(screen.getByRole('status')).toHaveTextContent('')
+  })
+
+  it('restores the sound when the bar unmounts mid-span (session swap)', () => {
+    const video = makeVideo()
+    const utils = bar(video, familyFilter([{ startMs: 60_000, endMs: 62_000, action: 'mute', categories: ['language'] }]))
+    video.currentTime = 60.5
+    fireEvent(video, new Event('timeupdate'))
+    expect(video.muted).toBe(true)
+    utils.unmount()
+    expect(video.muted).toBe(false)
   })
 })
 

@@ -10,6 +10,7 @@ import { mediaImage } from './images'
 import { withTimeout, type RequestOpts } from './timeout'
 import { notifySessionExpiredResponse } from '../sessionExpiry'
 import { getPlaybackPrefs } from '../playbackPrefs'
+import type { ContentMarks, FilterCategory } from '../familyFilters'
 
 const BASE = '/api/media'
 
@@ -297,6 +298,25 @@ export type PlaybackGrant = {
 export type MediaMarker = { type: 'intro' | 'credits'; startSecs: number; endSecs: number }
 
 type RawMarkerRow = { marker_type: 'intro' | 'credits'; start_secs: number; end_secs: number }
+
+/** A viewer's report on the family filters at one point of a title:
+ *  `missed` = something should have been cut here, `wrong_cut` = this cut
+ *  should not have happened. */
+export type ContentReport = {
+  kind: PlayableKind
+  id: number
+  report: 'missed' | 'wrong_cut'
+  positionMs: number
+  category?: FilterCategory
+}
+
+type ContentReportBody = {
+  media_kind: PlayableKind
+  media_id: number
+  kind: 'missed' | 'wrong_cut'
+  position_ms: number
+  category?: FilterCategory
+}
 
 /** A chapter embedded in the title's file (media-core reads it with ffprobe). */
 export type MediaChapter = { title: string | null; startSecs: number; endSecs: number }
@@ -852,6 +872,29 @@ export const mediaApi = {
   markers: (kind: PlayableKind, id: number, req?: RequestOpts): Promise<MediaMarker[]> =>
     get<{ items?: RawMarkerRow[] }>('/markers', { media_kind: kind, media_id: id }, req).then((r) =>
       (r.items ?? []).map((m) => ({ type: m.marker_type, startSecs: m.start_secs, endSecs: m.end_secs })),
+    ),
+
+  /** Family-filter marks for one title, ordered by start. `analysis: null`
+   *  means the film has not been checked. Marks stay in the wire shape
+   *  (snake_case ms): they feed buildCutPlan, shared with the other clients. */
+  contentMarks: (kind: PlayableKind, id: number, req?: RequestOpts): Promise<ContentMarks> =>
+    get<Partial<ContentMarks>>('/content-marks', { media_kind: kind, media_id: id }, req).then((r) => ({
+      analysis: r.analysis ?? null,
+      items: r.items ?? [],
+    })),
+
+  /** "Missed one" / "Should not have cut" at the current position. */
+  reportContent: (report: ContentReport, req?: RequestOpts) =>
+    post<{ ok: boolean }, ContentReportBody>(
+      '/content-reports',
+      {
+        media_kind: report.kind,
+        media_id: report.id,
+        kind: report.report,
+        position_ms: Math.max(0, Math.round(report.positionMs)),
+        ...(report.category ? { category: report.category } : {}),
+      },
+      req,
     ),
 
   /** The file's embedded chapters (empty when it carries none). */

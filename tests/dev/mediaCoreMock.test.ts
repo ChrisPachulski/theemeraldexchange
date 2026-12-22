@@ -105,6 +105,40 @@ describe('media-core mock', () => {
     }
   })
 
+  it('serves content marks for the checked movie and "not checked" for the rest', async () => {
+    const checked = await app.request('/api/media/content-marks?media_kind=movie&media_id=1')
+    expect(checked.status).toBe(200)
+    const body = (await checked.json()) as {
+      analysis: { duration_ms: number } | null
+      items: { category: string; start_ms: number; end_ms: number; action: string }[]
+    }
+    expect(body.analysis?.duration_ms).toBe(10_000)
+    expect(body.items.map((i) => `${i.category}:${i.action}`)).toEqual(['violence:skip', 'language:mute'])
+    // Ordered by start, as media-core answers.
+    expect(body.items[0].start_ms).toBeLessThan(body.items[1].start_ms)
+
+    const unchecked = await app.request('/api/media/content-marks?media_kind=movie&media_id=2')
+    expect(await unchecked.json()).toEqual({ analysis: null, items: [] })
+  })
+
+  it('stores a content report and counts it per kind', async () => {
+    const post = (body: unknown) =>
+      app.request('/api/media/content-reports', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const ok = await post({ media_kind: 'movie', media_id: 3, kind: 'missed', position_ms: 4200 })
+    expect(await ok.json()).toEqual({ ok: true })
+    expect((await post({ media_kind: 'movie', media_id: 3, kind: 'nope', position_ms: 1 })).status).toBe(400)
+
+    const res = await app.request('/api/media/content-reports?media_kind=movie&media_id=3')
+    const body = (await res.json()) as { missed: number; wrong_cut: number; items: { position_ms: number }[] }
+    expect(body.missed).toBe(1)
+    expect(body.wrong_cut).toBe(0)
+    expect(body.items[0].position_ms).toBe(4200)
+  })
+
   it('404s an unknown stream id and an unimplemented route loudly', async () => {
     const missing = await app.request('/api/media/stream/movie/424242')
     expect(missing.status).toBe(404)

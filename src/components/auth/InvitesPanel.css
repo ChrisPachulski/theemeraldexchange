@@ -244,6 +244,27 @@
   color: var(--text);
 }
 
+/* One family-filter category: name, action buttons, level. Wraps on a
+   narrow menu. */
+.invites-panel__filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.invites-panel__filter-name {
+  flex: 1 1 7rem;
+  font-family: var(--font-body);
+  font-size: var(--t-xs);
+  color: var(--text);
+}
+
+.invites-panel__filter .invites-panel__select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* ── Buttons (mirror DevicesPanel) ──────────────────────────────── */
 
 .invites-panel__btn {

@@ -377,3 +377,61 @@
     flex-basis: 100%;
   }
 }
+
+/* ── Family filters ──────────────────────────────────────────────────────
+ * A quiet status note above the bar's left edge (mirrors Skip Intro on the
+ * right) while the filter is muting or has just skipped, plus the popover
+ * with the notice and the two report actions. */
+.media-controls__filter-status {
+  position: absolute;
+  left: var(--s-3);
+  bottom: calc(100% + var(--s-3));
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  letter-spacing: var(--tr-hud);
+  text-transform: uppercase;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.media-controls__heading--first {
+  margin-top: 0;
+}
+.media-controls__filter-notice {
+  margin: 0 0 var(--s-2);
+  font-size: var(--t-sm);
+  color: var(--text);
+}
+.media-controls__filter-hint {
+  margin: 0;
+  min-height: 1.2em;
+  font-size: var(--t-xs);
+  color: var(--text-muted);
+}
+.media-controls__filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin: var(--s-2) 0;
+}
+.media-controls__filter-report {
+  min-height: 2.75rem;
+  padding: var(--s-2) var(--s-4);
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  font-weight: var(--w-ui);
+  letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase;
+  color: var(--text);
+  cursor: pointer;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pod);
+  transition: background-color var(--dur-fast) var(--ease);
+}
+.media-controls__filter-report:hover:not(:disabled) {
+  background: var(--border);
+}
+.media-controls__filter-report:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

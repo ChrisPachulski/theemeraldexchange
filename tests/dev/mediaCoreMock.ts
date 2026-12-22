@@ -83,6 +83,27 @@ type WatchUpsertBody = {
 
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 
+// ── Family filters (content marks + reports) ───────────────────────────
+//
+// Movie 1 is the one "checked" title: two marks timed to fit the 10 s sample
+// (a violent stretch to skip, a word to mute), so the player's cut plan can be
+// watched end to end. Every other title answers `analysis: null` (not
+// checked). Reports are kept in memory.
+const CHECKED_MOVIE_ID = 1
+const MOCK_MARKS = [
+  { id: 1, category: 'violence', level: 3, start_ms: 2000, end_ms: 4000, action: 'skip', source: 'detected', confidence: 0.91 },
+  { id: 2, category: 'language', level: 2, start_ms: 6000, end_ms: 6600, action: 'mute', source: 'detected', confidence: 0.84 },
+]
+type MockContentReport = {
+  media_kind: string
+  media_id: number
+  kind: 'missed' | 'wrong_cut'
+  position_ms: number
+  category: string | null
+  created_at: string
+}
+const contentReports: MockContentReport[] = []
+
 /** Paged list body for one of the fixture tables. */
 function list<T extends { title: string }>(rows: T[], q: URLSearchParams): Response {
   const filtered = filterByQuery(rows, q.get('q'))
@@ -135,6 +156,60 @@ export async function handle(req: Request): Promise<Response> {
       completed: body.completed ? 1 : 0,
     })
     return json({ ok: true })
+  }
+
+  // ── Family filters ──────────────────────────────────────────────────
+  if (method === 'GET' && path === '/api/media/content-marks') {
+    const kind = url.searchParams.get('media_kind')
+    const id = Number(url.searchParams.get('media_id'))
+    if ((kind !== 'movie' && kind !== 'episode') || !Number.isFinite(id)) {
+      return json({ error: 'invalid_media' }, 400)
+    }
+    if (kind === 'movie' && id === CHECKED_MOVIE_ID) {
+      return json({
+        analysis: {
+          analyzer_version: '0.1.0',
+          analyzed_at: '2026-01-01T00:00:00Z',
+          duration_ms: 10_000,
+          analysis_secs: 1.5,
+        },
+        items: MOCK_MARKS,
+      })
+    }
+    return json({ analysis: null, items: [] })
+  }
+  if (method === 'POST' && path === '/api/media/content-reports') {
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+    const id = Number(body.media_id)
+    const position = Number(body.position_ms)
+    if (
+      (body.media_kind !== 'movie' && body.media_kind !== 'episode') ||
+      !Number.isFinite(id) ||
+      (body.kind !== 'missed' && body.kind !== 'wrong_cut') ||
+      !Number.isFinite(position) ||
+      position < 0
+    ) {
+      return json({ error: 'invalid_report' }, 400)
+    }
+    contentReports.push({
+      media_kind: body.media_kind,
+      media_id: id,
+      kind: body.kind,
+      position_ms: Math.floor(position),
+      category: typeof body.category === 'string' ? body.category : null,
+      created_at: new Date().toISOString(),
+    })
+    return json({ ok: true })
+  }
+  if (method === 'GET' && path === '/api/media/content-reports') {
+    const kind = url.searchParams.get('media_kind')
+    const id = Number(url.searchParams.get('media_id'))
+    const items = contentReports.filter((r) => r.media_kind === kind && r.media_id === id)
+    return json({
+      missed: items.filter((r) => r.kind === 'missed').length,
+      wrong_cut: items.filter((r) => r.kind === 'wrong_cut').length,
+      items,
+    })
   }
 
   // ── Playback grant ──────────────────────────────────────────────────
