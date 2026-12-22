@@ -3274,6 +3274,76 @@ mod tests {
         second.stop(&id).await;
     }
 
+    // A title cached by a release that stored one stream per entry keeps its
+    // subtitle on the next play: the old entry is published at once, and the
+    // one pass then adds the other streams.
+    #[tokio::test]
+    async fn a_single_stream_cache_entry_is_served_before_start_returns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("movie.mkv");
+        std::fs::write(&source, b"source bytes").unwrap();
+        let cache = tmp
+            .path()
+            .join("sessions")
+            .join(crate::subcache::SUBCACHE_DIRNAME);
+        let old = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nfrom the old cache\n";
+        crate::subcache::store(&cache, &source, 2, old.into()).await;
+        // The extraction never finishes here: only the cache can serve.
+        let stub = write_stub(tmp.path(), "run");
+        let script = std::fs::read_to_string(&stub).unwrap();
+        std::fs::write(
+            &stub,
+            script.replace(
+                "printf 'WEBVTT\\n' > \"$last\"; exit 0;;",
+                "sleep 30; exit 0;;",
+            ),
+        )
+        .unwrap();
+        let mgr = manager_with_stub(&tmp, stub);
+        let mut o = opts(&source.to_string_lossy());
+        o.subtitle = Some(SidecarSubtitle {
+            source_index: 2,
+            language: Some("eng".into()),
+            forced: false,
+        });
+        o.subtitle_tracks = vec![
+            TextStream {
+                index: 2,
+                language: Some("eng".into()),
+                title: None,
+                forced: false,
+                sdh: false,
+            },
+            TextStream {
+                index: 3,
+                language: Some("spa".into()),
+                title: None,
+                forced: false,
+                sdh: false,
+            },
+        ];
+
+        let id = mgr.start(o).await.unwrap();
+
+        let vtt = mgr.asset_path(&id, SIDECAR_SUBTITLE_NAME).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&vtt).unwrap(), old);
+        let (ready, pending) = mgr.subtitles(&id).await.unwrap();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].key, "emb-2");
+        assert!(pending, "the other stream is still being extracted");
+        let track = mgr.subtitle_track_path(&id, "emb-2").await.unwrap();
+        assert_eq!(std::fs::read_to_string(track).unwrap(), old);
+        assert!(mgr.subtitle_track_path(&id, "emb-3").await.is_none());
+        assert!(
+            mgr.subtitle_track_path(&id, "../index.m3u8")
+                .await
+                .is_none()
+        );
+
+        mgr.stop(&id).await;
+        assert!(mgr.subtitles(&id).await.is_none());
+    }
+
     #[tokio::test]
     async fn start_without_subtitle_index_writes_no_sidecar() {
         // No selected subtitle → no extraction is spawned, so subtitles.vtt is
@@ -3419,6 +3489,8 @@ mod tests {
         // The sidecar assets the one-shot passes would have written, plus a
         // stale main-pipeline segment that the clear MUST remove.
         let vtt = dir.join("subtitles.vtt");
+        let track = dir.join(track_file_name("emb-2"));
+        std::fs::write(&track, "WEBVTT\n").unwrap();
         let partial = dir.join("subtitles.vtt.partial");
         let thumb = dir.join("thumb_00003.ts");
         let audio_pl = dir.join("audio_1.m3u8");
@@ -3435,6 +3507,7 @@ mod tests {
         wait_for(|| manifest.exists()).await;
 
         assert!(vtt.exists(), "subtitles.vtt must survive the respawn");
+        assert!(track.exists(), "a prepared track must survive the respawn");
         assert!(
             partial.exists(),
             "an in-progress subtitles.vtt.partial must survive the respawn"
