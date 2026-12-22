@@ -149,6 +149,12 @@ jobs:
       # tests/vectors/*.json pin (stream-token-canonical.json,
       # hkdf-parity.json, ...). If this fails, a wire-level format drifted
       # and the Apple port will silently break.
+      # crates/emerald/tests/smoke.rs boots the single program end to end
+      # (health, a scanned title, stream bytes, clean stop). It needs a real
+      # ffmpeg/ffprobe, and skips without one unless told it is required.
+      - name: Install ffmpeg (emerald boot smoke test)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: cargo test
         # The scanner's 100-file wall-clock guard asserts only when
         # EEX_PERF_ASSERT names a budget in seconds; the runner is a shared
@@ -158,6 +164,7 @@ jobs:
         shell: bash
         env:
           EEX_PERF_ASSERT: '15'
+          EMERALD_SMOKE_REQUIRE_FFMPEG: '1'
         run: |
           set -o pipefail
           cargo test --workspace --all-targets 2>&1 | tee cargo-test.log

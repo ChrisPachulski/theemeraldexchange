@@ -46,6 +46,9 @@ OPTIONS:
     --bind <ADDRESS>   Address to listen on (default 0.0.0.0: the whole home
                        network; 127.0.0.1 keeps it to this computer).
     --verbose          Log every service at info level.
+    --healthcheck      Ask the server already running on --port/PORT whether
+                       it is healthy; exit 0 if so (a container HEALTHCHECK
+                       that needs no curl in the image).
     -h, --help         This text.
     -V, --version      The version.
 
@@ -63,6 +66,8 @@ struct Args {
 enum Parsed {
     Run(Args),
     Print(String),
+    /// `--healthcheck`: probe the running server on this port.
+    Healthcheck(Option<u16>),
 }
 
 fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
@@ -73,6 +78,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
         bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         verbose: false,
     };
+    let mut healthcheck = false;
     let mut argv = argv.peekable();
     while let Some(arg) = argv.next() {
         // --flag=value and --flag value are both accepted.
@@ -112,10 +118,58 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
                     .map_err(|_| format!("--bind: {raw:?} is not an IP address"))?;
             }
             "--verbose" => args.verbose = true,
+            "--healthcheck" => healthcheck = true,
             other => return Err(format!("unknown argument {other:?} (see --help)")),
         }
     }
+    if healthcheck {
+        return Ok(Parsed::Healthcheck(args.port));
+    }
     Ok(Parsed::Run(args))
+}
+
+/// The port to use when `--port` was not given: PORT, else the default.
+fn port_from_env() -> Result<u16, String> {
+    match std::env::var("PORT").ok().filter(|v| !v.trim().is_empty()) {
+        Some(raw) => raw
+            .trim()
+            .parse()
+            .map_err(|_| format!("PORT: {raw:?} is not a TCP port")),
+        None => Ok(DEFAULT_PORT),
+    }
+}
+
+/// `emerald --healthcheck`: one blocking `GET /api/health` on loopback.
+fn healthcheck(port: Option<u16>) -> Result<(), String> {
+    use std::io::Read;
+    let port = match port {
+        Some(p) => p,
+        None => port_from_env()?,
+    };
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let timeout = Duration::from_secs(3);
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|e| format!("not healthy: cannot connect to {addr}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    stream
+        .write_all(b"GET /api/health HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        .map_err(|e| format!("not healthy: {e}"))?;
+    let mut head = [0u8; 32];
+    let n = stream
+        .read(&mut head)
+        .map_err(|e| format!("not healthy: {e}"))?;
+    if head[..n].starts_with(b"HTTP/1.0 200") || head[..n].starts_with(b"HTTP/1.1 200") {
+        Ok(())
+    } else {
+        Err(format!(
+            "not healthy: {}",
+            String::from_utf8_lossy(&head[..n])
+                .lines()
+                .next()
+                .unwrap_or("no answer")
+        ))
+    }
 }
 
 fn main() -> ExitCode {
@@ -124,6 +178,15 @@ fn main() -> ExitCode {
         Ok(Parsed::Print(text)) => {
             print!("{text}");
             return ExitCode::SUCCESS;
+        }
+        Ok(Parsed::Healthcheck(port)) => {
+            return match healthcheck(port) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(msg) => {
+                    eprintln!("emerald: {msg}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Err(msg) => {
             eprintln!("emerald: {msg}");
@@ -148,13 +211,7 @@ fn run(args: Args) -> Result<(), String> {
 
     let port = match args.port {
         Some(p) => p,
-        None => match std::env::var("PORT").ok().filter(|v| !v.trim().is_empty()) {
-            Some(raw) => raw
-                .trim()
-                .parse()
-                .map_err(|_| format!("PORT: {raw:?} is not a TCP port"))?,
-            None => DEFAULT_PORT,
-        },
+        None => port_from_env()?,
     };
 
     // The public listener first, so a taken port is reported before anything
