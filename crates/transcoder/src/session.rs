@@ -28,6 +28,12 @@ use crate::plan::{SegmentFormat, SidecarSubtitle, TranscodePlan};
 use crate::trickplay::AudioRendition;
 use media_core::models::AudioTrack;
 
+/// Serving a pre-encoded title as a session (see the module's own docs). A
+/// child module so it can build a [`Session`]; the logic lives with the rest
+/// of the feature under `preencode/`.
+#[path = "preencode/session_hook.rs"]
+mod preencode_hook;
+
 /// 30s with no heartbeat → reap (mirrors `IDLE_MS` in iptvRemux.ts).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Idle sweep cadence.
@@ -177,6 +183,8 @@ pub struct SessionInfo {
     pub manifest_path: String,
     /// Verified-principal owner; `None` for sessions created without one.
     pub owner: Option<String>,
+    /// Served from the pre-encode store: no ffmpeg, no concurrency slot.
+    pub preencoded: bool,
 }
 
 /// Live session state. Not `Clone` — the manager holds it behind the map mutex.
@@ -216,7 +224,10 @@ struct Session {
     /// Command channel to the supervisor (kill/respawn the real ffmpeg).
     ctl: mpsc::UnboundedSender<SessionCmd>,
     /// Held for the session's lifetime; dropping it frees the concurrency slot.
-    _permit: Permit,
+    /// `None` only for a pre-encoded session, which runs no encoder.
+    _permit: Option<Permit>,
+    /// The leased store entry this session is served from, if any.
+    preencoded: Option<preencode_hook::Preencoded>,
     plan: TranscodePlan,
     input_path: String,
     /// Source video codec, carried for the supervisor respawn so the full-HW
@@ -359,7 +370,7 @@ async fn clear_pipeline_outputs(dir: &PathBuf, id: &str) {
 
 impl Session {
     fn manifest_path(&self) -> PathBuf {
-        self.dir.join("index.m3u8")
+        self.asset_dir("index.m3u8").join("index.m3u8")
     }
 
     fn info(&self, id: &str) -> SessionInfo {
@@ -370,10 +381,11 @@ impl Session {
             sub: self.sub.clone(),
             started_at: self.started_at,
             last_seen: self.last_seen,
-            start_secs: self.start_secs,
+            start_secs: self.position_secs(),
             restarts: self.restarts,
             manifest_path: self.manifest_path().to_string_lossy().into_owned(),
             owner: self.owner.clone(),
+            preencoded: self.is_preencoded(),
         }
     }
 
@@ -752,6 +764,11 @@ pub struct SessionManager {
     /// Sessions with a backfill seek in flight: AVPlayer asks for several
     /// segments at once, and each must not start its own respawn.
     backfilling: Arc<Mutex<std::collections::HashSet<SessionId>>>,
+    /// The pre-encode store, when `TRANSCODER_PREENCODE_DIR` is set. `None`
+    /// leaves every code path exactly as it was.
+    preencode: Option<Arc<crate::preencode::Handle>>,
+    /// Play counters (live vs pre-encoded, time to first segment, busy).
+    play_metrics: Arc<crate::preencode::PlayMetrics>,
 }
 
 impl SessionManager {
@@ -778,6 +795,8 @@ impl SessionManager {
             hot_dirs: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             sidecar_tasks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             backfilling: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            preencode: None,
+            play_metrics: Arc::new(crate::preencode::PlayMetrics::default()),
         }
     }
 
@@ -898,6 +917,7 @@ impl SessionManager {
             // are DURABLE — they are not session dirs and must survive a restart.
             if entry.file_name() == crate::keyframes::KFCACHE_DIRNAME
                 || entry.file_name() == crate::subcache::SUBCACHE_DIRNAME
+                || self.is_preencode_dir(&entry.path())
             {
                 continue;
             }
@@ -1299,6 +1319,14 @@ impl SessionManager {
             None => {}
         }
 
+        // Pre-encoded hit: the title is already on disk under the exact argv
+        // this session would run, so serve it — no ffmpeg, and no permit, so a
+        // full house can never refuse it. `None` (feature off, or any miss)
+        // falls through to the live path below unchanged.
+        if let Some(session_id) = self.try_start_preencoded(&opts).await {
+            return Ok(session_id);
+        }
+
         // Charge the stricter CPU cap for every session that does REAL work on
         // the CPU. Two rules, both load-based (not encoder-family-based):
         //
@@ -1447,7 +1475,8 @@ impl SessionManager {
             start_number: eff_start_number,
             restarts: 0,
             ctl: ctl_tx,
-            _permit: permit,
+            _permit: Some(permit),
+            preencoded: None,
             plan: opts.plan,
             input_path: opts.input_path,
             source_codec: opts.source_codec,
@@ -1603,6 +1632,9 @@ impl SessionManager {
     }
 
     pub async fn seek(&self, id: &str, to_secs: u64) -> bool {
+        if let Some(done) = self.preencoded_seek(id, to_secs).await {
+            return done;
+        }
         let ctl = {
             let mut guard = self.sessions.lock().await;
             let Some(s) = guard.get_mut(id) else {
@@ -1702,6 +1734,10 @@ impl SessionManager {
     /// the segments and gains `#EXT-X-ENDLIST` (LIVE badge → finite scrubber)
     /// once the faster-than-realtime remux completes.
     pub async fn vod_manifest(&self, id: &str) -> Option<String> {
+        // A pre-encoded session serves its entry's real, finished playlist.
+        if let Some(playlist) = self.preencoded_manifest(id, true).await {
+            return Some(playlist);
+        }
         // Snapshot what synthesis needs, then drop the map lock — the copy path
         // touches the keyframe cache (disk IO) and must not hold it across that.
         let (reencodes, fmp4, duration_opt, start_secs, input_path, junctions, on_grid) = {
@@ -1784,7 +1820,9 @@ impl SessionManager {
                 .unwrap_or(6_000_000);
             (
                 bandwidth_bps,
-                s.subtitle.clone().map(|sub| (sub, s.dir.clone())),
+                s.subtitle
+                    .clone()
+                    .map(|sub| (sub, s.asset_dir(SIDECAR_SUBTITLE_NAME))),
                 s.alt_audio_renditions(),
             )
         };
@@ -1812,7 +1850,10 @@ impl SessionManager {
         let (subtitle, audio, bandwidth_bps) = {
             let guard = self.sessions.lock().await;
             let s = guard.get(id)?;
-            let subtitle = s.subtitle.clone().map(|sub| (sub, s.dir.clone()));
+            let subtitle = s
+                .subtitle
+                .clone()
+                .map(|sub| (sub, s.asset_dir(SIDECAR_SUBTITLE_NAME)));
             let audio = s.alt_audio_renditions();
             // No rendition group to advertise ⇒ no master; fall through to the
             // plain media playlist (unchanged serving path).
@@ -2072,7 +2113,11 @@ impl SessionManager {
         if tokio::fs::try_exists(&jpg).await.unwrap_or(false) {
             return true;
         }
-        let ts = jpg.with_file_name(format!("{stem}.ts"));
+        // Resolved like any asset: beside the JPEG for a live session, in the
+        // store entry for a pre-encoded one.
+        let Some(ts) = self.asset_path(id, &format!("{stem}.ts")).await else {
+            return false;
+        };
         if !tokio::fs::try_exists(&ts).await.unwrap_or(false) {
             return false;
         }
@@ -2253,7 +2298,12 @@ impl SessionManager {
         if !is_safe_segment_name(name) {
             return None;
         }
-        let dir = self.sessions.lock().await.get(id).map(|s| s.dir.clone())?;
+        let dir = self
+            .sessions
+            .lock()
+            .await
+            .get(id)
+            .map(|s| s.asset_dir(name))?;
         Some(dir.join(name))
     }
 

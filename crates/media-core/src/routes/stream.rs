@@ -263,6 +263,8 @@ impl TranscodeHandoff<'_> {
             .unwrap_or_default();
         json!({
             "file": {
+                // The transcoder's pre-encode play log keys titles on it.
+                "id": self.file.id,
                 "path": self.file.path,
                 "container": self.file.container,
                 // size powers the transcoder's source-relative bitrate cap

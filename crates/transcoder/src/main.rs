@@ -97,6 +97,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Pre-encode store (TRANSCODER_PREENCODE_DIR; unset = feature fully off).
+    // Opened BEFORE the scratch boot-sweep so a store placed inside the scratch
+    // root is recognized and kept. A store that cannot be opened disables the
+    // feature for this boot; playback is unaffected.
+    let preencode = match transcoder::preencode::Config::from_env() {
+        Some(cfg) => match transcoder::preencode::Store::open(cfg.dir.clone(), cfg.max_bytes).await
+        {
+            Ok(store) => {
+                state
+                    .sessions
+                    .set_preencode(transcoder::preencode::Handle::new(store.clone()));
+                Some((store, cfg.worker))
+            }
+            Err(e) => {
+                tracing::error!(dir = %cfg.dir.display(), error = %e, "pre-encode store unavailable; feature disabled");
+                None
+            }
+        },
+        None => None,
+    };
+
     // Durable scratch (not RAM tmpfs anymore): clear any session dirs orphaned
     // by a prior crash/restart before serving, so disk stays bounded by ACTIVE
     // sessions and a finished VOD title's segments never linger across restarts.
@@ -115,6 +136,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!("keyframe warmer disabled via TRANSCODER_KEYFRAME_WARM=0");
         None
     };
+
+    // Overnight pre-encode worker: encodes queued titles into the store inside
+    // TRANSCODER_PREENCODE_WINDOW (no window = serve-only, the task exits).
+    let _preencode_worker = preencode.map(|(store, worker_cfg)| {
+        transcoder::preencode::Worker::new(state.sessions.clone(), store, worker_cfg).spawn()
+    });
 
     let host = std::env::var("TRANSCODER_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let port: u16 = std::env::var("TRANSCODER_PORT")
