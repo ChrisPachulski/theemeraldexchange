@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="emerald_background">#0E1612</color>
+    <color name="emerald_text">#E8F1EC</color>
+    <color name="emerald_muted">#A9BDB2</color>
+    <color name="emerald_warning">#F1C77A</color>
+
+    <style name="Theme.Emerald" parent="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@color/emerald_background</item>
+        <item name="android:colorBackground">@color/emerald_background</item>
+    </style>
+</resources>
