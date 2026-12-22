@@ -474,5 +474,8 @@ jobs:
       - name: Foreign dub reject test
         run: scripts/test-reject-foreign-dubs.sh
 
+      - name: Watch-history export test
+        run: scripts/test-export-watch-history.sh
+
       - name: Exposure monitor test
         run: scripts/test-exposure-monitor.sh
