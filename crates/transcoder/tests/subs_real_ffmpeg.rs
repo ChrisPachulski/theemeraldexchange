@@ -175,7 +175,7 @@ async fn every_text_stream_is_offered_with_its_cues_on_first_play() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let fixture = subs_fixture::build(tmp.path(), "fixture.mkv", 30, false);
+    let fixture = subs_fixture::build(tmp.path(), "fixture.mkv", 30, subs_fixture::Video::Pattern);
     let tracks = subs_fixture::probe_subtitle_tracks(&fixture);
     assert_eq!(tracks.as_array().unwrap().len(), 4, "{tracks}");
     let app = build_router(state(&tmp.path().join("scratch")));
@@ -256,7 +256,7 @@ async fn a_prepared_fixture_plays_with_every_track_from_the_first_frame() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let fixture = subs_fixture::build(tmp.path(), "fixture.mkv", 30, false);
+    let fixture = subs_fixture::build(tmp.path(), "fixture.mkv", 30, subs_fixture::Video::Pattern);
     let tracks = subs_fixture::probe_subtitle_tracks(&fixture);
     let app = build_router(state(&tmp.path().join("scratch")));
 
@@ -332,25 +332,44 @@ fn median(mut runs: Vec<Duration>) -> f64 {
 }
 
 /// Wall time of the one-pass extraction against one pass per stream, on a
-/// large synthetic file (`SUBS_MEASURE_SECS` of looped noise, default 60 s ≈
-/// 1.6 GB), three runs each after one warm-up read. Results are printed and
-/// written as JSON to `SUBS_MEASURE_OUT` when set.
+/// large synthetic file, three runs each after one warm-up read.
+/// `SUBS_MEASURE_PROFILE=film` (default) is 256x144 noise for
+/// `SUBS_MEASURE_SECS` (default 1500 s ≈ 1.6 GB, a film's packet count);
+/// `bulk` is 1280x720 noise (60 s ≈ 1.6 GB in few, huge packets). Results are
+/// printed and written as JSON to `SUBS_MEASURE_OUT` when set.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "builds a multi-gigabyte file; run explicitly"]
 async fn measure_one_pass_against_a_pass_per_stream() {
     if !subs_fixture::tools_present() {
         return;
     }
+    let profile = std::env::var("SUBS_MEASURE_PROFILE").unwrap_or_else(|_| "film".into());
+    let (video, default_secs) = match profile.as_str() {
+        "bulk" => (
+            subs_fixture::Video::Noise {
+                width: 1280,
+                height: 720,
+            },
+            60,
+        ),
+        _ => (
+            subs_fixture::Video::Noise {
+                width: 256,
+                height: 144,
+            },
+            1500,
+        ),
+    };
     let secs: u64 = std::env::var("SUBS_MEASURE_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(60);
+        .unwrap_or(default_secs);
     let root = std::env::var("SUBS_MEASURE_DIR").map(std::path::PathBuf::from);
     let tmp = match &root {
         Ok(dir) => tempfile::tempdir_in(dir).unwrap(),
         Err(_) => tempfile::tempdir().unwrap(),
     };
-    let fixture = subs_fixture::build(tmp.path(), "large.mkv", secs, true);
+    let fixture = subs_fixture::build(tmp.path(), "large.mkv", secs, video);
     let bytes = std::fs::metadata(&fixture).unwrap().len();
     let input = fixture.to_string_lossy().into_owned();
     let out = |n: usize| {
@@ -381,6 +400,7 @@ async fn measure_one_pass_against_a_pass_per_stream() {
 
     let result = json!({
         "data": "synthetic: looped MPEG-2 noise + AAC, 3 SubRip + 1 ASS streams, Matroska",
+        "profile": profile,
         "file_bytes": bytes,
         "duration_secs": secs,
         "text_streams": 4,
@@ -407,9 +427,23 @@ async fn measure_session_start_to_all_subtitles_present() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
-    let fixture = subs_fixture::build(tmp.path(), "fixture.mkv", 30, false);
+    let fixture = subs_fixture::build(tmp.path(), "fixture.mkv", 30, subs_fixture::Video::Pattern);
     let tracks = subs_fixture::probe_subtitle_tracks(&fixture);
     let mut rows = Vec::new();
+    // Reference: the same file granted as if it had no subtitle streams.
+    let mut bare_ms = Vec::new();
+    for run in 0..10 {
+        let st = state(&tmp.path().join(format!("scratch-bare-{run}")));
+        let app = build_router(st.clone());
+        let started = Instant::now();
+        let v = grant(&app, grant_body(&fixture, 30, &json!([]))).await;
+        bare_ms.push(started.elapsed());
+        st.sessions.stop(v["sessionId"].as_str().unwrap()).await;
+    }
+    rows.push(json!({
+        "cache": "no subtitle streams (reference)",
+        "grant_ms_median_of_10": median(bare_ms) * 1000.0,
+    }));
     for hit in [false, true] {
         let mut grant_ms = Vec::new();
         let mut all_present_ms = Vec::new();
@@ -435,9 +469,8 @@ async fn measure_session_start_to_all_subtitles_present() {
             let sid = v["sessionId"].as_str().unwrap().to_string();
             listed_in_grant.push(v["subtitles"].as_array().unwrap().len());
             // "Present" = the session can serve all four tracks.
-            let mut paths = Vec::new();
-            while paths.len() < 4 {
-                paths.clear();
+            loop {
+                let mut present = 0;
                 for n in 2..6 {
                     if let Some(p) = st
                         .sessions
@@ -445,12 +478,13 @@ async fn measure_session_start_to_all_subtitles_present() {
                         .await
                         && p.exists()
                     {
-                        paths.push(p);
+                        present += 1;
                     }
                 }
-                if paths.len() < 4 {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
+                if present == 4 {
+                    break;
                 }
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
             all_present_ms.push(started.elapsed());
             st.sessions.stop(&sid).await;

@@ -154,9 +154,20 @@ fn write_track(dir: &Path, n: usize, track: &FixtureTrack) -> PathBuf {
 /// Seconds of incompressible video in the clip a large fixture loops.
 const NOISE_CLIP_SECS: u64 = 5;
 
-/// A 5 s clip of random frames (~135 MB as MPEG-2 at `-q:v 2`): looped with
-/// `-c copy` it makes a multi-gigabyte container in seconds.
-fn noise_clip(dir: &Path) -> PathBuf {
+/// The picture of a fixture.
+#[derive(Clone, Copy)]
+pub enum Video {
+    /// A small H.264 test pattern: a few hundred kilobytes.
+    Pattern,
+    /// Looped random frames as MPEG-2 at `-q:v 2`, which do not compress:
+    /// about 27 MB per second at 1280x720 (few, huge packets) and about
+    /// 1 MB per second at 256x144 (a film's bitrate and packet count).
+    Noise { width: u32, height: u32 },
+}
+
+/// A 5 s clip of random frames: looped with `-c copy` it makes a
+/// multi-gigabyte container in seconds.
+fn noise_clip(dir: &Path, width: u32, height: u32) -> PathBuf {
     let clip = dir.join("noise.ts");
     let status = Command::new(ffmpeg_bin())
         .args([
@@ -169,7 +180,7 @@ fn noise_clip(dir: &Path) -> PathBuf {
             "-i",
         ])
         .arg(format!(
-            "nullsrc=size=1280x720:rate=24:duration={NOISE_CLIP_SECS},\
+            "nullsrc=size={width}x{height}:rate=24:duration={NOISE_CLIP_SECS},\
              geq=lum='random(1)*255':cb=128:cr=128"
         ))
         .args(["-c:v", "mpeg2video", "-q:v", "2", "-threads", "2"])
@@ -181,19 +192,18 @@ fn noise_clip(dir: &Path) -> PathBuf {
 }
 
 /// Build `<dir>/<name>` and return its path: `duration_secs` of video and
-/// audio with the four subtitle streams of [`tracks`]. With `large`, the
-/// video is looped noise (about 27 MB per second) instead of a test pattern,
-/// which is how the timing fixture reaches gigabytes; `duration_secs` should
-/// then be a multiple of 5.
-pub fn build(dir: &Path, name: &str, duration_secs: u64, large: bool) -> PathBuf {
+/// audio with the four subtitle streams of [`tracks`]. For [`Video::Noise`]
+/// `duration_secs` should be a multiple of 5.
+pub fn build(dir: &Path, name: &str, duration_secs: u64, video: Video) -> PathBuf {
     let out = dir.join(name);
     let tracks = tracks(duration_secs);
     let mut cmd = Command::new(ffmpeg_bin());
     cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
-    if large {
+    let large = matches!(video, Video::Noise { .. });
+    if let Video::Noise { width, height } = video {
         let loops = (duration_secs / NOISE_CLIP_SECS).max(1) - 1;
         cmd.args(["-stream_loop", &loops.to_string(), "-i"])
-            .arg(noise_clip(dir));
+            .arg(noise_clip(dir, width, height));
     } else {
         cmd.args(["-f", "lavfi", "-i"]).arg(format!(
             "testsrc=size=320x240:rate=24:duration={duration_secs}"

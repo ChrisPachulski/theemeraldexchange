@@ -363,6 +363,14 @@ pub(super) async fn handoff_to_transcoder(
         // asset path; the Node grant layer stream-token-wraps it like the
         // manifest before the player loads it as a <track>.
         let subtitle = payload.get("subtitle").cloned().unwrap_or(Value::Null);
+        // Every track the session has ready, and where the rest can be found
+        // once extracted; forwarded verbatim. Absent from an older transcoder.
+        let subtitles = payload
+            .get("subtitles")
+            .filter(|v| v.is_array())
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let subtitles_url = payload.get("subtitlesUrl").cloned().unwrap_or(Value::Null);
         // The alternate-audio master (alt_audio clients with a multi-audio
         // title), forwarded verbatim; null otherwise.
         let master_url = payload.get("masterUrl").cloned().unwrap_or(Value::Null);
@@ -375,6 +383,8 @@ pub(super) async fn handoff_to_transcoder(
             "masterUrl": master_url,
             "heartbeatUrl": heartbeat_url,
             "subtitle": subtitle,
+            "subtitles": subtitles,
+            "subtitlesUrl": subtitles_url,
             "reason": reason,
         }))
         .into_response());
@@ -393,6 +403,146 @@ pub(super) async fn handoff_to_transcoder(
 
     tracing::warn!(status = %status, ?payload, "transcoder grant failed; treating as offline");
     Err(AppError::TranscoderRequired)
+}
+
+/// The file behind a `/stream/{kind}/{id}/…` subtitle request, under exactly
+/// the checks [`stream_file`] applies to the bytes: a known title, a kind that
+/// has subtitles, and a path inside the library roots.
+async fn subtitle_source(state: &AppState, kind: &str, id: i64) -> AppResult<MediaFileRow> {
+    if !matches!(kind, "movie" | "episode" | "video") {
+        return Err(AppError::NotFound);
+    }
+    let file = resolve_media_file(state, kind, id).await?;
+    let allowed_roots = match kind {
+        "video" => state.config.youtube_roots.clone(),
+        _ => state.config.library_paths(),
+    };
+    if !path_within_roots(std::path::Path::new(&file.path), &allowed_roots).await {
+        return Err(AppError::NotFound);
+    }
+    Ok(file)
+}
+
+/// A subtitle track key as the transcoder mints them: `[a-z0-9-]+`.
+fn is_subtitle_key(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// `GET /stream/{kind}/{id}/subtitles` — the prepared subtitle tracks of a
+/// title that DIRECT-PLAYS. Such a title has no transcoder session to list its
+/// tracks, so they come from the transcoder's subtitle cache, and are served
+/// beside the media bytes (`…/subs/{key}.vtt`): the same route prefix, so the
+/// gateway applies the same token, membership and rating checks as for the
+/// stream itself.
+///
+/// A title that was never prepared gets its quick extraction started here
+/// (detached, in the transcoder) and answers `pending: true` with what exists
+/// so far. A transcoder that is absent, slow or failing is an empty list,
+/// never an error: subtitles must not stand between a viewer and playback.
+pub(super) async fn stream_subtitles(
+    State(state): State<AppState>,
+    Path((kind, id)): Path<(String, i64)>,
+    claims: Option<Extension<InternalClaims>>,
+) -> AppResult<Json<Value>> {
+    let file = subtitle_source(&state, &kind, id).await?;
+    let none = || Json(json!({ "subtitles": [], "pending": false }));
+    let Some(transcoder_url) = state.config.transcoder_url.as_deref() else {
+        return Ok(none());
+    };
+    let claims = claims.map(|Extension(c)| c);
+    let mut request = transcoder_http()
+        .post(format!(
+            "{}/api/transcode/subtitles/tracks",
+            transcoder_url.trim_end_matches('/')
+        ))
+        .json(&json!({
+            "path": file.path,
+            "subtitle_tracks": file.subtitle_tracks(),
+            "extract": true,
+        }));
+    if let Some(bearer) = mint_transcoder_principal(&state, &claims) {
+        request = request.bearer_auth(bearer);
+    }
+    let listed: Value = match request.send().await {
+        Ok(resp) if resp.status().is_success() => resp.json().await.unwrap_or(Value::Null),
+        Ok(resp) => {
+            tracing::warn!(status = %resp.status(), "transcoder subtitle lookup failed");
+            return Ok(none());
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "transcoder unreachable for subtitle lookup");
+            return Ok(none());
+        }
+    };
+    let subtitles: Vec<Value> = listed
+        .get("tracks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|track| {
+            let key = track.get("key")?.as_str().filter(|k| is_subtitle_key(k))?;
+            let mut entry = track.as_object()?.clone();
+            entry.insert(
+                "url".into(),
+                json!(format!("/api/media/stream/{kind}/{id}/subs/{key}.vtt")),
+            );
+            Some(Value::Object(entry))
+        })
+        .collect();
+    Ok(Json(json!({
+        "subtitles": subtitles,
+        "pending": listed.get("pending").and_then(Value::as_bool).unwrap_or(false),
+    })))
+}
+
+/// `GET /stream/{kind}/{id}/subs/{key}.vtt` — one prepared track of a
+/// direct-play title, fetched from the transcoder's cache by the file's path
+/// (which never leaves the two services).
+pub(super) async fn stream_subtitle_track(
+    State(state): State<AppState>,
+    Path((kind, id, file_name)): Path<(String, i64, String)>,
+    claims: Option<Extension<InternalClaims>>,
+) -> AppResult<axum::response::Response> {
+    let key = file_name
+        .strip_suffix(".vtt")
+        .filter(|k| is_subtitle_key(k))
+        .ok_or(AppError::NotFound)?;
+    let file = subtitle_source(&state, &kind, id).await?;
+    let transcoder_url = state
+        .config
+        .transcoder_url
+        .as_deref()
+        .ok_or(AppError::NotFound)?;
+    let claims = claims.map(|Extension(c)| c);
+    let mut request = transcoder_http()
+        .post(format!(
+            "{}/api/transcode/subtitles/track",
+            transcoder_url.trim_end_matches('/')
+        ))
+        .json(&json!({ "path": file.path, "key": key }));
+    if let Some(bearer) = mint_transcoder_principal(&state, &claims) {
+        request = request.bearer_auth(bearer);
+    }
+    let resp = request.send().await.map_err(|e| {
+        tracing::warn!(error = %e, "transcoder unreachable for a subtitle track");
+        AppError::NotFound
+    })?;
+    if !resp.status().is_success() {
+        return Err(AppError::NotFound);
+    }
+    let body = resp.bytes().await.map_err(|_| AppError::NotFound)?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "text/vtt"),
+            // The cues can change when the file is prepared again.
+            (axum::http::header::CACHE_CONTROL, "private, max-age=300"),
+        ],
+        body,
+    )
+        .into_response())
 }
 
 pub(super) async fn stream_file(
@@ -860,6 +1010,9 @@ mod tests {
         );
         assert_eq!(v["subtitle"]["language"], "eng");
         assert_eq!(v["subtitle"]["forced"], false);
+        // An older transcoder sends no track list: an empty one, not null.
+        assert_eq!(v["subtitles"], json!([]));
+        assert_eq!(v["subtitlesUrl"], Value::Null);
         assert!(
             v["reason"].as_str().is_some(),
             "handoff must carry the decision reason"
@@ -1169,5 +1322,194 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn handoff_forwards_every_subtitle_track_and_the_list_url() {
+        let tracks = json!([
+            { "key": "emb-2", "url": "/api/transcode/session/s/subs/emb-2.vtt", "language": "eng",
+              "title": null, "forced": false, "sdh": false, "source": "embedded", "shifted": false },
+            { "key": "ext-0", "url": "/api/transcode/session/s/subs/ext-0.vtt", "language": "spa",
+              "title": "Español", "forced": false, "sdh": true, "source": "external", "shifted": true },
+        ]);
+        let grant = json!({
+            "directPlay": false,
+            "transcode": true,
+            "sessionId": "s",
+            "subtitle": null,
+            "subtitles": tracks,
+            "subtitlesUrl": "/api/transcode/session/s/subtitles",
+        });
+        let (base, handle) = spawn_mock_transcoder(grant, StatusCode::OK).await;
+        let state = test_state_with_transcoder(&base).await;
+        let file_id = seed_media_file(&state, "/lib/needs-transcode.mkv").await;
+        let movie_id = seed_movie_for_file(&state, file_id).await;
+
+        let resp = crate::build_router(state)
+            .oneshot(req(
+                "GET",
+                format!("/api/media/stream/movie/{movie_id}?containers=mp4&video_codecs=av1"),
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::OK);
+        let v = body_json(resp).await;
+        assert_eq!(v["subtitles"], tracks);
+        assert_eq!(v["subtitlesUrl"], "/api/transcode/session/s/subtitles");
+        handle.abort();
+    }
+
+    /// A stand-in for the transcoder's two cache lookups, recording what
+    /// media-core asked.
+    async fn spawn_mock_subtitle_cache(
+        seen: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let seen_track = seen.clone();
+        let app = Router::new()
+            .route(
+                "/api/transcode/subtitles/tracks",
+                post(move |Json(body): Json<Value>| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.lock().await.push(body);
+                        Json(json!({
+                            "tracks": [
+                                { "key": "emb-2", "language": "eng", "title": null, "forced": false,
+                                  "sdh": false, "source": "embedded", "shifted": false },
+                                { "key": "../evil", "language": "eng" },
+                            ],
+                            "complete": false,
+                            "pending": true,
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/transcode/subtitles/track",
+                post(move |Json(body): Json<Value>| {
+                    let seen = seen_track.clone();
+                    async move {
+                        let found = body["key"] == "emb-2";
+                        seen.lock().await.push(body);
+                        if found {
+                            (StatusCode::OK, "WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n")
+                        } else {
+                            (StatusCode::NOT_FOUND, "")
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn a_direct_play_title_lists_and_serves_its_cached_subtitle_tracks() {
+        let seen = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let (base, handle) = spawn_mock_subtitle_cache(seen.clone()).await;
+        let state = test_state_with_transcoder(&base).await;
+        let file_id = seed_media_file(&state, "/lib/plays-directly.mp4").await;
+        let movie_id = seed_movie_for_file(&state, file_id).await;
+        let app = crate::build_router(state);
+
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "GET",
+                format!("/api/media/stream/movie/{movie_id}/subtitles"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let v = body_json(resp).await;
+        assert_eq!(
+            v,
+            json!({
+                "subtitles": [{
+                    "key": "emb-2",
+                    "url": format!("/api/media/stream/movie/{movie_id}/subs/emb-2.vtt"),
+                    "language": "eng", "title": null, "forced": false, "sdh": false,
+                    "source": "embedded", "shifted": false,
+                }],
+                "pending": true,
+            }),
+            "a key that is not a track key is dropped"
+        );
+        {
+            let asked = seen.lock().await;
+            assert_eq!(asked[0]["path"], "/lib/plays-directly.mp4");
+            assert_eq!(asked[0]["extract"], true);
+            assert!(asked[0]["subtitle_tracks"].is_array());
+        }
+
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "GET",
+                format!("/api/media/stream/movie/{movie_id}/subs/emb-2.vtt"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()["content-type"], "text/vtt");
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert!(body.starts_with(b"WEBVTT"));
+
+        let before = seen.lock().await.len();
+        for bad in [
+            format!("/api/media/stream/movie/{movie_id}/subs/emb-9.vtt"),
+            format!("/api/media/stream/movie/{movie_id}/subs/emb-2"),
+            format!("/api/media/stream/movie/{movie_id}/subs/EMB-2.vtt"),
+            format!("/api/media/stream/movie/{movie_id}/subs/..%2Fx.vtt"),
+            "/api/media/stream/movie/999999/subs/emb-2.vtt".to_string(),
+            "/api/media/stream/track/1/subs/emb-2.vtt".to_string(),
+            "/api/media/stream/movie/999999/subtitles".to_string(),
+        ] {
+            let resp = app.clone().oneshot(req("GET", &bad)).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{bad}");
+        }
+        assert_eq!(
+            seen.lock().await.len(),
+            before + 1,
+            "only the well-formed unknown key reached the transcoder"
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn direct_play_subtitles_are_empty_not_an_error_without_a_transcoder() {
+        let state = test_state_with_transcoder("http://127.0.0.1:1").await;
+        let file_id = seed_media_file(&state, "/lib/plays-directly.mp4").await;
+        let movie_id = seed_movie_for_file(&state, file_id).await;
+        let app = crate::build_router(state);
+
+        let resp = app
+            .clone()
+            .oneshot(req(
+                "GET",
+                format!("/api/media/stream/movie/{movie_id}/subtitles"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(resp).await,
+            json!({ "subtitles": [], "pending": false })
+        );
+        let resp = app
+            .oneshot(req(
+                "GET",
+                format!("/api/media/stream/movie/{movie_id}/subs/emb-2.vtt"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 }
