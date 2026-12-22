@@ -491,7 +491,9 @@ pub fn xmltv_time_to_iso(s: &str) -> Option<String> {
     if b.len() < 19 || !b[..14].iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let off = &s[s.len() - 5..];
+    // `get`, not an index: a multi-byte character across this byte is a bad
+    // stamp, and indexing into the middle of one panics.
+    let off = s.get(s.len() - 5..)?;
     let ob = off.as_bytes();
     if !matches!(ob[0], b'+' | b'-')
         || !ob[1..].iter().all(u8::is_ascii_digit)
@@ -788,6 +790,30 @@ mod tests {
             let broken = feed.replacen("Show 30001 &amp;", bad, 1);
             assert!(filtered(&broken).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_stamp_with_text_in_its_offset_is_no_time() {
+        // Each puts a multi-byte character across the byte where "+hhmm" should
+        // start, or inside it. The first used to panic the parse.
+        for bad in [
+            "20261222180000 +\u{1F600}00",
+            "20261222180000 \u{e9}0000",
+            "20261222180000\u{20ac}+00",
+            "20261222180000 +00\u{e9}0",
+        ] {
+            assert_eq!(xmltv_time_to_iso(bad), None, "{bad:?}");
+        }
+        // In a feed, the programme with the bad stamp is dropped and the rest kept.
+        let feed = "<tv>\
+            <programme channel=\"a\" start=\"20261222180000 +\u{1F600}00\" stop=\"20261222190000 +0000\"><title>Bad</title></programme>\
+            <programme channel=\"a\" start=\"20261222190000 +0000\" stop=\"20261222200000 +0000\"><title>Good</title></programme>\
+            </tv>";
+        let mut p = Parser::new(false);
+        let mut got = p.push(feed.as_bytes()).unwrap().programmes;
+        got.extend(p.finish().unwrap().programmes);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].title.as_deref(), Some("Good"));
     }
 
     #[test]
