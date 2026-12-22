@@ -274,7 +274,11 @@ impl DeviceClient {
             }
             body.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&body).map_err(|e| TunerError::NotATuner(format!("bad JSON: {e}")))
+        // The parser's message can quote the body: it stays in the log.
+        serde_json::from_slice(&body).map_err(|e| {
+            tracing::debug!("tuner answered something that is not its JSON: {e}");
+            TunerError::NotATuner("the answer is not tuner JSON".into())
+        })
     }
 
     async fn discover_at(&self, base: &str) -> Result<DiscoverJson, TunerError> {

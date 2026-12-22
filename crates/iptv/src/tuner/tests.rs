@@ -1372,6 +1372,11 @@ async fn the_devices_805_is_the_same_tuner_busy() {
 
 /// An ffmpeg stand-in: records its argv, writes a ready playlist, stays up.
 fn fake_ffmpeg(dir: &std::path::Path) -> (String, String) {
+    fake_ffmpeg_that(dir, "exec sleep 30")
+}
+
+/// The same, ending in `then` once the playlist is written.
+fn fake_ffmpeg_that(dir: &std::path::Path, then: &str) -> (String, String) {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("ffmpeg");
     let tmp = dir.join("remux");
@@ -1384,7 +1389,7 @@ fn fake_ffmpeg(dir: &std::path::Path) -> (String, String) {
              for a in \"$@\"; do out=\"$a\"; done\n\
              {{ echo '#EXTM3U'; echo '#EXT-X-MEDIA-SEQUENCE:0'; \
              for n in 0 1 2 3; do echo '#EXTINF:2.0,'; echo \"seg_0000$n.ts\"; done; }} > \"$out\"\n\
-             exec sleep 30\n",
+             {then}\n",
             dir.display()
         ),
     )
@@ -1462,6 +1467,38 @@ async fn a_tuner_remux_dials_the_lineup_url_and_reencodes_mpeg2_from_the_start()
         .remux
         .drain(Duration::from_secs(2))
         .await;
+}
+
+#[tokio::test]
+async fn a_remux_the_device_refuses_reports_tuner_busy_not_an_endless_warm_up() {
+    // ffmpeg gets the device's 805 as a failed open: it exits with no playlist.
+    let scratch = tempfile::tempdir().unwrap();
+    let (bin, tmp) = fake_ffmpeg_that(scratch.path(), "rm -f \"$out\"; exit 1");
+    let (t, dev) = with_device(
+        2,
+        &[
+            ("IPTV_FFMPEG_BIN", bin.as_str()),
+            ("IPTV_REMUX_TMP_DIR", tmp.as_str()),
+        ],
+    )
+    .await;
+    let g = t
+        .grant(id_of(1, "8.1"), "plex:7", "?client=avplayer")
+        .await
+        .json();
+    let url = g["url"].as_str().unwrap();
+    // The device still has a free tuner: an ordinary warming retry.
+    let warming = t.send("GET", url, ("plex:7", "member"), None).await;
+    assert_eq!(warming.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(warming.json()["error"], "remux_warming");
+    // Another app holds every tuner: say so.
+    dev.occupy(2);
+    let busy = t.send("GET", url, ("plex:7", "member"), None).await;
+    assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        (&busy.json()["error"], &busy.json()["external"]),
+        (&json!("tuner_busy"), &json!(true))
+    );
 }
 
 // ---- scan, enable/disable -----------------------------------------------------------

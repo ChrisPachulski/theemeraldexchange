@@ -856,6 +856,7 @@ async fn live_grant(
                 tid,
                 id: &id,
                 sub: &sub,
+                admin,
                 kind,
                 preview,
                 session_id: session_id.as_deref(),
@@ -1012,6 +1013,7 @@ struct TunerAdmit<'a> {
     tid: i64,
     id: &'a str,
     sub: &'a str,
+    admin: bool,
     kind: Kind,
     preview: bool,
     /// None when a preview borrows the viewer's running session (and tuner).
@@ -1044,7 +1046,6 @@ async fn tuner_admit(s: &AppState, headers: &HeaderMap, a: TunerAdmit<'_>) -> Re
     {
         return Err(tuner_busy(s, &device_ids(&candidates), false).await);
     }
-    let admin = false;
     let acquired = tracker.try_acquire(Acquire {
         sub: a.sub.into(),
         session_id: sid.into(),
@@ -1056,7 +1057,7 @@ async fn tuner_admit(s: &AppState, headers: &HeaderMap, a: TunerAdmit<'_>) -> Re
         replace_live: !a.preview,
     });
     if let Err(l) = acquired {
-        return Err(limit_429(s, l, a.sub, admin).await);
+        return Err(limit_429(s, l, a.sub, a.admin).await);
     }
     let purpose = if a.preview {
         Purpose::Preview
