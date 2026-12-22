@@ -41,7 +41,7 @@ use crate::concurrency::{Acquire, Kind, Tracker};
 use crate::config::Config;
 use crate::egress::FFMPEG_PROXIED_PROTOCOLS;
 use crate::remux::Remux;
-use crate::streams::{check_token, encode_uri_component};
+use crate::streams::check_token;
 use crate::xtream::{Creds, iso};
 
 /// How often the scheduler runs (inside the tracker's 30 s idle sweep, so
@@ -362,12 +362,7 @@ pub fn build_record_args(
 
 /// The Xtream live .ts URL (the raw live proxy's shape).
 pub fn live_url(c: &Creds, stream_id: i64) -> String {
-    format!(
-        "{}/live/{}/{}/{stream_id}.ts",
-        c.host,
-        encode_uri_component(&c.username),
-        encode_uri_component(&c.password)
-    )
+    crate::upstream::xtream_live_url(c, &stream_id.to_string())
 }
 
 /// The tracker session a recording holds while it dials the provider.

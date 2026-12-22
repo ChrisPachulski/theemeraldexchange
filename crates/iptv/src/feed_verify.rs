@@ -47,7 +47,7 @@ use crate::fingerprint::{
     MIN_OVERLAP_FRAMES, Match, compare, is_still, live_capture_args, segment_capture_args,
 };
 use crate::remux::{Capture, CaptureTask, Remux};
-use crate::streams::{DeadFeeds, UPSTREAM_USER_AGENT, encode_uri_component};
+use crate::streams::{DeadFeeds, UPSTREAM_USER_AGENT};
 use crate::xtream::Creds;
 
 /// Fingerprint correlation at or above this: the same picture.
@@ -755,22 +755,15 @@ impl Scheduler {
 pub struct LiveIo {
     remux: Remux,
     dead: Arc<DeadFeeds>,
-    /// `<host>/live/<user>/<pass>`, percent-encoded.
-    live_base: String,
+    creds: Creds,
 }
 
 impl LiveIo {
     pub fn new(remux: Remux, dead: Arc<DeadFeeds>, creds: &Creds) -> LiveIo {
-        let live_base = format!(
-            "{}/live/{}/{}",
-            creds.host,
-            encode_uri_component(&creds.username),
-            encode_uri_component(&creds.password)
-        );
         LiveIo {
             remux,
             dead,
-            live_base,
+            creds: creds.clone(),
         }
     }
 }
@@ -778,8 +771,12 @@ impl LiveIo {
 impl FeedIo for LiveIo {
     fn capture_upstream(&self, stream_id: i64, seconds: u32) -> Option<CaptureTask> {
         // No egress proxy reads like a busy upstream.
+        // Feed checks are for provider feeds: a tuner is never captured.
+        if crate::tuner::is_tuner_id(stream_id) {
+            return None;
+        }
         let proxy = self.remux.proxy_args()?;
-        let url = format!("{}/{stream_id}.ts", self.live_base);
+        let url = crate::upstream::xtream_live_url(&self.creds, &stream_id.to_string());
         self.remux.capture_aux(live_capture_args(
             &url,
             seconds,

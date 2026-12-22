@@ -56,6 +56,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(pool: SqlitePool, config: Arc<Config>) -> Self {
         let streams = Arc::new(crate::streams::Streams::new(&config));
+        streams.wire_tuner_evictions();
         streams.live.remux.keep_history(&pool);
         let dvr = (config.dvr_enabled && !config.iptv_disabled).then(|| {
             crate::dvr::FfmpegRecorder::new(
@@ -117,6 +118,7 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/members/{sub}", delete(internal_erase_member))
         .route("/internal/availability", post(internal_availability))
         .merge(crate::streams::routes())
+        .merge(crate::tuner::api::routes())
         .merge(if state.dvr.is_some() {
             crate::dvr::routes()
         } else {
@@ -148,6 +150,11 @@ impl IntoResponse for ApiError {
 
 pub(crate) fn error(status: StatusCode, code: &str) -> ApiError {
     ApiError(status, json!({ "error": code }))
+}
+
+/// An error status with a body that says more than `{"error": code}`.
+pub(crate) fn error_body(status: StatusCode, body: Value) -> ApiError {
+    ApiError(status, body)
 }
 
 pub(crate) fn bad(code: &str) -> ApiError {

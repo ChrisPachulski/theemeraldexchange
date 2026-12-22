@@ -579,7 +579,7 @@ pub async fn feed_check_candidates(
     let overrides = feed_overrides(pool).await?;
     let sql = format!(
         "SELECT stream_id, num, name, epg_channel_id AS tvg, {LISTED_EPG} AS epg FROM channels \
-         WHERE COALESCE({LISTED_EPG}, '') != ''"
+         WHERE source = 'xtream' AND COALESCE({LISTED_EPG}, '') != ''"
     );
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
@@ -700,7 +700,7 @@ pub async fn feed_check_candidates(
     {
         let sql = format!(
             "SELECT stream_id, num, name, epg_channel_id AS tvg, NULL AS epg FROM channels \
-             WHERE COALESCE({LISTED_EPG}, '') = '' AND (name LIKE '%west%' OR name LIKE '%pacific%')"
+             WHERE source = 'xtream' AND COALESCE({LISTED_EPG}, '') = '' AND (name LIKE '%west%' OR name LIKE '%pacific%')"
         );
         let unlisted: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .fetch_all(pool)

@@ -2,12 +2,16 @@
 //! follows any redirect the provider answers with and its protocol whitelist
 //! cannot say "public addresses only", so it dials through this loopback
 //! proxy (`-http_proxy`): each hop, redirects included, is a new proxy request,
-//! allowed only for the operator's provider host (trusted) or a host that is
-//! public and resolves public. Plain http arrives as absolute-URI requests,
+//! allowed only for the operator's provider host (trusted), a network tuner
+//! this service discovered or was configured with ([`DeviceTrust`]; plain http
+//! to that device's exact host:port, nothing else on its network), or a host
+//! that is public and resolves public. Plain http arrives as absolute-URI requests,
 //! https as CONNECT tunnels. When either socket closes the other does too, so
 //! no provider socket outlives the ffmpeg that opened it.
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::sync::{Arc, RwLock};
 
 use reqwest::Url;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -20,9 +24,39 @@ pub const FFMPEG_PROXIED_PROTOCOLS: &str = "http,https,tcp,tls,crypto,httpproxy"
 /// A request head larger than this is refused.
 const MAX_HEAD: usize = 16 * 1024;
 
+/// The `host[:port]` authorities of known tuner devices: each device's HTTP
+/// API and its stream port, as its own discover.json and lineup report them.
+/// The tuner registry owns the contents; the proxy and the raw live dial only
+/// read. An authority is an exact match (`authority_of`), so trusting
+/// `10.0.0.5:5004` says nothing about `10.0.0.5:22` or `10.0.0.6`.
+#[derive(Clone, Default)]
+pub struct DeviceTrust(Arc<RwLock<HashSet<String>>>);
+
+impl DeviceTrust {
+    /// Replace the whole set (the registry reloads it from `tuner_devices`).
+    pub fn replace(&self, authorities: impl IntoIterator<Item = String>) {
+        *self.0.write().unwrap() = authorities
+            .into_iter()
+            .filter(|a| !a.is_empty())
+            .collect();
+    }
+
+    /// True for a plain-http URL whose authority is a known device's.
+    pub fn allows(&self, url: &Url) -> bool {
+        url.scheme() == "http" && self.0.read().unwrap().contains(&authority_of(url))
+    }
+
+    pub fn list(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.0.read().unwrap().iter().cloned().collect();
+        v.sort();
+        v
+    }
+}
+
 #[derive(Clone)]
 pub struct Egress {
     addr: Option<SocketAddr>,
+    devices: DeviceTrust,
 }
 
 impl Egress {
@@ -30,28 +64,38 @@ impl Egress {
     /// XTREAM_HOST. A failed bind is logged and leaves the proxy absent.
     pub fn start(trusted: &str) -> Egress {
         let trusted = Url::parse(trusted).ok().map(|u| authority(&u));
+        let devices = DeviceTrust::default();
         let bound = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.set_nonblocking(true).map(|_| l))
             .and_then(TcpListener::from_std);
         match bound {
             Ok(listener) => {
                 let addr = listener.local_addr().ok();
+                let trust = devices.clone();
                 tokio::spawn(async move {
                     while let Ok((sock, _)) = listener.accept().await {
-                        tokio::spawn(handle(sock, trusted.clone()));
+                        tokio::spawn(handle(sock, trusted.clone(), trust.clone()));
                     }
                 });
-                Egress { addr }
+                Egress { addr, devices }
             }
             Err(e) => {
                 tracing::error!("ffmpeg egress proxy failed to listen: {e}");
-                Egress { addr: None }
+                Egress {
+                    addr: None,
+                    devices,
+                }
             }
         }
     }
 
     /// `-http_proxy` args routing an ffmpeg input through the proxy, or None
     /// when it is not listening (callers treat that like a busy upstream).
+    /// The tuner authorities this proxy lets ffmpeg reach.
+    pub fn devices(&self) -> DeviceTrust {
+        self.devices.clone()
+    }
+
     pub fn proxy_args(&self) -> Option<[String; 2]> {
         self.addr
             .map(|a| ["-http_proxy".to_string(), format!("http://{a}")])
@@ -59,6 +103,10 @@ impl Egress {
 }
 
 /// `URL.host`: hostname plus a non-default port.
+pub fn authority_of(u: &Url) -> String {
+    authority(u)
+}
+
 fn authority(u: &Url) -> String {
     match (u.host_str(), u.port()) {
         (Some(h), Some(p)) => format!("{h}:{p}"),
@@ -67,11 +115,15 @@ fn authority(u: &Url) -> String {
     }
 }
 
-async fn allowed(url: &Url, trusted: Option<&str>) -> bool {
-    trusted.is_some_and(|t| authority(url) == t) || guard(url).await.is_ok()
+/// `connect` is a CONNECT tunnel: a tuner speaks plain http only, so device
+/// trust never opens one.
+async fn allowed(url: &Url, trusted: Option<&str>, devices: &DeviceTrust, connect: bool) -> bool {
+    trusted.is_some_and(|t| authority(url) == t)
+        || (!connect && devices.allows(url))
+        || guard(url).await.is_ok()
 }
 
-async fn handle(mut client: TcpStream, trusted: Option<String>) {
+async fn handle(mut client: TcpStream, trusted: Option<String>, devices: DeviceTrust) {
     let Some((head, rest)) = read_head(&mut client).await else {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         return;
@@ -89,7 +141,8 @@ async fn handle(mut client: TcpStream, trusted: Option<String>) {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         return;
     };
-    if (!connect && url.scheme() != "http") || !allowed(&url, trusted.as_deref()).await {
+    if (!connect && url.scheme() != "http") || !allowed(&url, trusted.as_deref(), &devices, connect).await
+    {
         tracing::warn!(host = authority(&url), "blocked ffmpeg egress");
         let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
         return;
@@ -218,6 +271,45 @@ mod tests {
             assert_eq!(r.split("\r\n").next(), Some("HTTP/1.1 403 Forbidden"));
         }
         assert_eq!(internal_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_tuner_is_reachable_only_on_its_own_authorities_and_only_over_plain_http() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let device = serve("lineup", hits.clone()).await;
+        let stream = serve("mpegts", hits.clone()).await;
+        let neighbour = serve("secret", hits.clone()).await;
+        let egress = Egress::start("");
+        let proxy = egress.proxy_args().unwrap()[1]
+            .trim_start_matches("http://")
+            .to_string();
+        let get = |host: String| {
+            let proxy = proxy.clone();
+            async move {
+                raw(
+                    &proxy,
+                    format!("GET http://{host}/auto/v5.1 HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+                )
+                .await
+            }
+        };
+        // Unknown until the registry says so.
+        assert!(get(stream.clone()).await.starts_with("HTTP/1.1 403"));
+        egress.devices().replace([device.clone(), stream.clone()]);
+        assert!(get(device.clone()).await.ends_with("lineup"));
+        assert!(get(stream.clone()).await.ends_with("mpegts"));
+        // Another port on the same host stays behind the guard.
+        assert!(get(neighbour.clone()).await.starts_with("HTTP/1.1 403"));
+        let tunnel = raw(
+            &proxy,
+            format!("CONNECT {stream} HTTP/1.1\r\nHost: {stream}\r\n\r\n"),
+        )
+        .await;
+        assert_eq!(tunnel.split("\r\n").next(), Some("HTTP/1.1 403 Forbidden"));
+        // Forgetting the device closes the door again.
+        egress.devices().replace([]);
+        assert!(get(stream).await.starts_with("HTTP/1.1 403"));
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

@@ -91,7 +91,8 @@ async fn sweep_order(pool: &SqlitePool, now: i64) -> Result<Vec<i64>, sqlx::Erro
             String::new()
         };
         let sql = format!(
-            "SELECT stream_id FROM channels WHERE category_id IN (SELECT value FROM json_each(?)) {epg_clause} \
+            "SELECT stream_id FROM channels WHERE source = 'xtream' \
+             AND category_id IN (SELECT value FROM json_each(?)) {epg_clause} \
              ORDER BY num, name, stream_id LIMIT ?"
         );
         let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
@@ -111,7 +112,8 @@ async fn sweep_order(pool: &SqlitePool, now: i64) -> Result<Vec<i64>, sqlx::Erro
 /// sweep order on a tie. None when every one is fresh.
 pub async fn next_sweep_channel(pool: &SqlitePool, now: i64) -> Result<Option<i64>, sqlx::Error> {
     let sql = format!(
-        "SELECT stream_id, {LISTED_EPG} FROM channels WHERE COALESCE({LISTED_EPG}, '') != ''"
+        "SELECT stream_id, {LISTED_EPG} FROM channels \
+         WHERE source = 'xtream' AND COALESCE({LISTED_EPG}, '') != ''"
     );
     let listed: HashMap<i64, String> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)

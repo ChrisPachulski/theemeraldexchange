@@ -279,6 +279,9 @@ struct Inner {
     /// Children we signalled that have not exited: each still holds its
     /// provider socket, so the cap counts it until its exit.
     draining: HashSet<u64>,
+    /// The draining children that hold a tuner, not a provider socket: they
+    /// are in `draining` too, and left out of the provider count.
+    draining_tuner: HashSet<u64>,
     /// Feed-check captures holding a provider connection, by child id.
     aux: HashMap<u64, CancellationToken>,
 }
@@ -465,14 +468,29 @@ impl Remux {
         self.count(&inner)
     }
 
+    /// Tuner sessions are not provider connections: their budget is the
+    /// device's own (`tuner::TunerPool`).
     fn count(&self, inner: &Inner) -> usize {
-        inner.sessions.len() + inner.draining.len() + inner.aux.len() + self.0.tracker.live_count()
+        let sessions = inner
+            .sessions
+            .values()
+            .filter(|s| !crate::tuner::is_tuner_stream(&s.stream_id))
+            .count();
+        sessions + inner.draining.len() - inner.draining_tuner.len()
+            + inner.aux.len()
+            + self.0.tracker.live_count()
     }
 
     /// Provider connections viewers hold (remux sessions and raw .ts streams),
     /// leaving out captures and children still draining.
     pub fn viewer_upstream_count(&self) -> usize {
-        self.0.inner.lock().unwrap().sessions.len() + self.0.tracker.live_count()
+        let inner = self.0.inner.lock().unwrap();
+        inner
+            .sessions
+            .values()
+            .filter(|s| !crate::tuner::is_tuner_stream(&s.stream_id))
+            .count()
+            + self.0.tracker.live_count()
     }
 
     /// `-http_proxy <egress>`; None while the egress proxy is down.
@@ -610,6 +628,17 @@ impl Remux {
         remembered(&self.0.reencode, stream_id)
     }
 
+    /// The caller already knows this channel's video is not H.264 (a tuner
+    /// lineup says MPEG-2): the next launch re-encodes from the start instead
+    /// of copying, probing, killing and relaunching.
+    pub fn expect_reencode(&self, stream_id: &str) {
+        self.0
+            .reencode
+            .lock()
+            .unwrap()
+            .insert(stream_id.into(), Instant::now() + REENCODE_MEMORY);
+    }
+
     /// True while this channel was recently seen padding film to 30 fps.
     pub fn is_film(&self, stream_id: &str) -> bool {
         remembered(&self.0.film, stream_id)
@@ -673,6 +702,9 @@ impl Remux {
             return;
         };
         inner.draining.insert(s.child);
+        if crate::tuner::is_tuner_stream(&s.stream_id) {
+            inner.draining_tuner.insert(s.child);
+        }
         let now = Instant::now();
         tracing::info!(
             session_id,
@@ -731,7 +763,10 @@ impl Remux {
         self.note_activity();
         let sh = &self.0;
         let mut inner = sh.inner.lock().unwrap();
-        if sh.cap > 0 && self.count(&inner) >= sh.cap {
+        // The cap is the provider's connection budget; a tuner channel was
+        // admitted against its device's tuners at grant time.
+        let capped = !crate::tuner::is_tuner_stream(stream_id);
+        if capped && sh.cap > 0 && self.count(&inner) >= sh.cap {
             // A capture never outranks a viewer: kill it and let the next poll
             // dial once its socket has closed (same deferral as an eviction).
             if Self::preempt_locked(&mut inner, "remux") > 0 {
@@ -1194,6 +1229,7 @@ async fn supervise(
             // ffmpeg traps SIGTERM and exits (0, none), the same shape as a
             // provider EOF; draining holds exactly the children we signalled.
             let torn_down = inner.draining.remove(&child_id);
+            inner.draining_tuner.remove(&child_id);
             if torn_down {
                 run.outcome = "stop";
             } else if run.outcome.is_empty() {

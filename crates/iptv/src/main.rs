@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use iptv::{api, backup, config::Config, db, dvr, feed_sweep, scheduler, sync::CatalogSync};
+use iptv::{
+    api, backup, config::Config, db, dvr, feed_sweep, scheduler, sync::CatalogSync, tuner,
+};
 use tracing::Level;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::{LevelFilter, filter_fn};
@@ -42,6 +44,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .map(|r| dvr::spawn_scheduler(pool.clone(), r, dvr::TICK_EVERY));
     let _backup = backup::spawn(pool.clone(), config.clone());
+    // Network tuners: trust the devices already known before the first
+    // request, then look for devices now and every ten minutes. Needs no
+    // Xtream credentials, and finding no tuner changes nothing.
+    if let Err(e) = state.streams.tuners.load(&pool).await {
+        tracing::warn!("tuner registry load failed: {e}");
+    }
+    let _tuners = tuner::spawn(state.streams.tuners.clone(), pool.clone());
 
     let _jobs = if config.sync_enabled() {
         scheduler::spawn(sync, &config.iptv_sync_cron)

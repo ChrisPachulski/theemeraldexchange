@@ -31,6 +31,10 @@ pub struct Category {
     pub parent_id: Option<i64>,
 }
 
+fn is_xtream(source: &String) -> bool {
+    source == "xtream"
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 pub struct LiveItem {
     pub stream_id: i64,
@@ -41,6 +45,19 @@ pub struct LiveItem {
     pub category_id: Option<i64>,
     pub tv_archive: i64,
     pub tv_archive_duration: Option<i64>,
+    /// 'tuner' for an antenna channel from a network tuner. Left out for an
+    /// Xtream channel, so those rows are byte-for-byte what they always were.
+    #[serde(skip_serializing_if = "is_xtream")]
+    pub source: String,
+    /// A tuner channel's broadcast number ("5.1"); absent for Xtream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide_number: Option<String>,
+    /// A tuner channel's codecs as its lineup reports them (MPEG2/H264/HEVC,
+    /// AC3/AAC/AC4), so a player can tell what it is about to be handed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_codec: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_codec: Option<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -154,6 +171,12 @@ pub struct GridRow {
     pub epg_channel_id: Option<String>,
     pub tv_archive: i64,
     pub tv_archive_duration: Option<i64>,
+    /// 'tuner' for an antenna channel; left out for an Xtream channel.
+    #[serde(skip_serializing_if = "is_xtream")]
+    pub source: String,
+    /// A tuner channel's broadcast number ("5.1"); absent for Xtream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide_number: Option<String>,
     #[sqlx(skip)]
     pub programmes: Vec<Programme>,
 }
@@ -358,7 +381,8 @@ pub async fn list_live(pool: &SqlitePool, o: &ListOpts) -> Result<Page<LiveItem>
     list(
         pool,
         "channels",
-        "stream_id, num, name, stream_icon, epg_channel_id, category_id, tv_archive, tv_archive_duration",
+        "stream_id, num, name, stream_icon, epg_channel_id, category_id, tv_archive, tv_archive_duration, \
+         source, guide_number, video_codec, audio_codec",
         "num, name",
         o,
     )
@@ -533,9 +557,13 @@ pub async fn epg_grid(
         args.extend(words);
     }
     if o.has_epg_only {
+        // The schedule filter exists to cut tens of thousands of provider
+        // channels down to the ones worth a row. An antenna channel is one
+        // the household can certainly receive: it keeps its row (empty until
+        // a guide source maps it) instead of vanishing from the guide.
         wh.push(format!(
-            "EXISTS (SELECT 1 FROM epg_programs p WHERE p.channel_id = {EFFECTIVE_EPG} \
-             AND p.start_utc < ? AND p.stop_utc > ?)"
+            "(source = 'tuner' OR EXISTS (SELECT 1 FROM epg_programs p WHERE p.channel_id = {EFFECTIVE_EPG} \
+             AND p.start_utc < ? AND p.stop_utc > ?))"
         ));
         args.push(Arg::Text(to.into()));
         args.push(Arg::Text(from.into()));
@@ -547,7 +575,8 @@ pub async fn epg_grid(
     };
     let channel_sql = format!(
         "SELECT stream_id, COALESCE(num, 0) AS num, name, stream_icon, {EFFECTIVE_EPG} AS epg_channel_id, \
-         tv_archive, tv_archive_duration FROM channels {where_sql} ORDER BY num, name, stream_id LIMIT ?"
+         tv_archive, tv_archive_duration, source, guide_number \
+         FROM channels {where_sql} ORDER BY num, name, stream_id LIMIT ?"
     );
     let mut channels = bind_all(
         sqlx::query_as::<_, GridRow>(sqlx::AssertSqlSafe(channel_sql.clone())),
@@ -644,7 +673,8 @@ pub async fn epg_search(
            ORDER BY title_hit DESC, num, name, stream_id, start_utc
            LIMIT ?
          )
-         SELECT m.*, c.stream_icon, c.epg_channel_id, c.category_id, c.tv_archive, c.tv_archive_duration
+         SELECT m.*, c.stream_icon, c.epg_channel_id, c.category_id, c.tv_archive, c.tv_archive_duration,
+           c.source, c.guide_number, c.video_codec, c.audio_codec
          FROM matches m JOIN channels c ON c.stream_id = m.stream_id
          ORDER BY m.title_hit DESC, m.num, m.name, m.stream_id, m.start_utc"
     );

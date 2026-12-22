@@ -35,6 +35,11 @@ pub struct Config {
     pub xtream_host: String,
     pub xtream_username: String,
     pub xtream_password: String,
+    /// HDHomeRun-class tuners to use: `host[:port]` each (HDHOMERUN_HOSTS).
+    pub hdhomerun_hosts: Vec<String>,
+    /// Also look for tuners by UDP broadcast, at boot and periodically
+    /// (HDHOMERUN_DISCOVER, on unless 0/false/off/no).
+    pub hdhomerun_discover: bool,
     pub iptv_db_path: String,
     pub iptv_epg_path: String,
     /// Third-party XMLTV feeds layered under the provider's (iptv-org via
@@ -140,6 +145,21 @@ impl Config {
             xtream_host: raw("XTREAM_HOST", ""),
             xtream_username: raw("XTREAM_USERNAME", ""),
             xtream_password: raw("XTREAM_PASSWORD", ""),
+            hdhomerun_hosts: opt("HDHOMERUN_HOSTS")
+                .map(|v| {
+                    v.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            hdhomerun_discover: !matches!(
+                opt("HDHOMERUN_DISCOVER")
+                    .map(|v| v.to_ascii_lowercase())
+                    .as_deref(),
+                Some("0" | "false" | "off" | "no")
+            ),
             iptv_db_path: raw("IPTV_DB_PATH", "./data/iptv.db"),
             iptv_epg_path: opt("IPTV_EPG_PATH").unwrap_or_else(|| "/xmltv.php".into()),
             iptv_external_epg_urls: match opt("IPTV_EXTERNAL_EPG_URLS") {
@@ -200,6 +220,13 @@ impl Config {
         })
     }
 
+    /// The tuner source runs (configured hosts are dialed, discovery
+    /// broadcasts) unless the deployment gate is closed. Finding no device is
+    /// the normal case on an Xtream-only install and changes nothing.
+    pub fn tuners_enabled(&self) -> bool {
+        !self.iptv_disabled && (self.hdhomerun_discover || !self.hdhomerun_hosts.is_empty())
+    }
+
     /// The catalog sync and its scheduler only run with provider creds set and
     /// the deployment gate open (server/index.ts registers the cron the same way).
     pub fn sync_enabled(&self) -> bool {
@@ -230,6 +257,8 @@ pub(crate) fn test_config(pairs: &[(&str, &str)]) -> Config {
         [
             ("STREAM_TOKEN_SECRET", "s".repeat(40)),
             ("IPTV_EXTERNAL_EPG_URLS", ",".to_string()),
+            // No test broadcasts on the host's network.
+            ("HDHOMERUN_DISCOVER", "0".to_string()),
         ]
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
@@ -253,6 +282,12 @@ mod tests {
         assert_eq!(c.iptv_max_upstream_connections, 2);
         assert!(c.iptv_feed_check && !c.iptv_disabled && !c.dvr_enabled);
         assert!(!c.sync_enabled(), "no creds, no sync");
+        assert!(c.hdhomerun_hosts.is_empty() && !c.tuners_enabled());
+        let t = test_config(&[("HDHOMERUN_HOSTS", " 127.0.0.1:8080 ,, tuner.lan ")]);
+        assert_eq!(t.hdhomerun_hosts, ["127.0.0.1:8080", "tuner.lan"]);
+        assert!(t.tuners_enabled() && !t.sync_enabled());
+        let unset = Config::from_lookup(|k| (k == "STREAM_TOKEN_SECRET").then(|| "s".repeat(40)));
+        assert!(unset.unwrap().hdhomerun_discover, "discovery defaults on");
         let c = test_config(&[
             ("XTREAM_HOST", "http://p"),
             ("XTREAM_USERNAME", "u"),
