@@ -376,10 +376,12 @@ fn record_session_id(id: &str) -> String {
 }
 
 fn signal_name(sig: i32) -> String {
+    // POSIX numbers spelled out: libc has no SIGKILL on Windows, where a
+    // child never reports a signal anyway.
     match sig {
-        libc::SIGTERM => "SIGTERM".into(),
-        libc::SIGKILL => "SIGKILL".into(),
-        libc::SIGINT => "SIGINT".into(),
+        15 => "SIGTERM".into(),
+        9 => "SIGKILL".into(),
+        2 => "SIGINT".into(),
         n => n.to_string(),
     }
 }
