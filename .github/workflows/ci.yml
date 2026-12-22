@@ -468,6 +468,9 @@ jobs:
       - name: Plex watch sync test
         run: scripts/test-import-plex-watch.sh
 
+      - name: Recommender snapshot export test
+        run: scripts/test-export-recommender-snapshot.sh
+
       - name: Plex theme sync test
         run: scripts/test-sync-plex-themes.sh
 
