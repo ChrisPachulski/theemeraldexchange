@@ -559,6 +559,15 @@ pub fn run(sc: &Scenario, opts: RunOptions) -> RunOutput {
         }
     }
     engine.advance_to(&mut sim, sc.end);
+    // Whatever the provider emits up to the very end still arrives.
+    sim.advance(sc.end);
+    for ev in sim.drain_events() {
+        match engine.ingest_webhook(ev) {
+            IngestResult::Applied => stats.webhooks_delivered += 1,
+            IngestResult::Duplicate => stats.webhooks_duplicate += 1,
+            IngestResult::Parked => stats.webhooks_parked += 1,
+        }
+    }
 
     // Collect.
     let mut accounts = Vec::with_capacity(sc.accounts.len());
