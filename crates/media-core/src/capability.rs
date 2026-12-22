@@ -47,6 +47,14 @@ pub struct ClientCaps {
     /// H.264-only, so HEVC must NEVER be copied into MPEG-TS segments.
     #[serde(default)]
     pub hls_fmp4_hevc: bool,
+    /// True when the client's HLS player can play AV1 carried in fMP4
+    /// segments with a HARDWARE decoder (software AV1 decode exists almost
+    /// everywhere and is not good enough to advertise). Only ever consulted
+    /// by the transcoder's opt-in AV1 re-encode (`TRANSCODER_REENCODE_CODECS`);
+    /// it never affects direct play or copy. Defaults false, so every client
+    /// that predates the field keeps H.264/HEVC delivery.
+    #[serde(default)]
+    pub hls_fmp4_av1: bool,
     /// True for a NATIVE HLS player (AVPlayer on the Apple apps) that exposes
     /// multiple in-band audio tracks as switchable renditions. Only such clients
     /// get ALL audio tracks muxed in (for language switching, English defaulted);
@@ -94,6 +102,7 @@ impl Default for ClientCaps {
             audio_codecs: default_audio_codecs(),
             aac_max_channels: default_aac_max_channels(),
             hls_fmp4_hevc: false,
+            hls_fmp4_av1: false,
             native_hls: false,
             alt_audio: false,
             dolby_vision: false,
@@ -620,6 +629,7 @@ mod tests {
         assert_eq!(caps.audio_codecs, vec!["aac".to_string()]);
         assert_eq!(caps.aac_max_channels, 2);
         assert!(!caps.hls_fmp4_hevc);
+        assert!(!caps.hls_fmp4_av1, "AV1 in fMP4 HLS is opt-in per client");
         let f = with_audio(file(Some("mp4"), Some("h264"), Some(1080), None), "eac3");
         assert!(!decide(&f, &caps).direct_play, "eac3 must deny by default");
     }

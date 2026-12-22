@@ -375,6 +375,7 @@ struct Caps {
     audio_codecs: Vec<Value>,
     aac_max_channels: f64,
     hls_fmp4_hevc: bool,
+    hls_fmp4_av1: bool,
     native_hls: bool,
     alt_audio: bool,
     dolby_vision: bool,
@@ -402,6 +403,7 @@ impl Caps {
                 .filter(|n| *n >= 2.0)
                 .map_or(2.0, f64::floor),
             hls_fmp4_hevc: flag("hls_fmp4_hevc"),
+            hls_fmp4_av1: flag("hls_fmp4_av1"),
             native_hls: flag("native_hls"),
             alt_audio: flag("alt_audio"),
             dolby_vision: flag("dolby_vision"),
@@ -424,6 +426,9 @@ impl Caps {
         });
         if let Some(m) = self.max_bitrate {
             b["max_bitrate"] = num(m);
+        }
+        if self.hls_fmp4_av1 {
+            b["hls_fmp4_av1"] = Value::Bool(true);
         }
         b
     }
@@ -459,6 +464,11 @@ impl Caps {
             }
             if self.dolby_vision {
                 q.append_pair("dolby_vision", "true");
+            }
+            // Appended only when set, so every existing client's handoff
+            // query is byte-for-byte what it was.
+            if self.hls_fmp4_av1 {
+                q.append_pair("hls_fmp4_av1", "true");
             }
             if let Some(m) = self.max_bitrate {
                 q.append_pair("max_bitrate", &num(m).to_string());
@@ -732,4 +742,28 @@ pub async fn erase_watch_state(st: &AppState, sub: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod caps_tests {
+    use super::*;
+
+    fn caps(body: Value) -> Caps {
+        Caps::from_request(body.as_object().expect("object"))
+    }
+
+    #[test]
+    fn hls_fmp4_av1_is_forwarded_only_when_advertised() {
+        // Absent (every client today): neither the grant body nor the handoff
+        // query mentions it, so both stay byte-for-byte what they were.
+        let plain = caps(json!({ "hls_fmp4_hevc": true }));
+        assert!(plain.grant_body().get("hls_fmp4_av1").is_none());
+        assert!(!plain.query(None, false).contains("hls_fmp4_av1"));
+
+        let av1 = caps(json!({ "hls_fmp4_hevc": true, "hls_fmp4_av1": true }));
+        assert_eq!(av1.grant_body()["hls_fmp4_av1"], json!(true));
+        let query = av1.query(None, false);
+        assert!(query.contains("hls_fmp4_hevc=true"), "{query}");
+        assert!(query.contains("hls_fmp4_av1=true"), "{query}");
+    }
 }

@@ -132,6 +132,10 @@ pub(super) struct StreamCapsQuery {
     aac_max_channels: Option<i64>,
     #[serde(default)]
     hls_fmp4_hevc: bool,
+    /// Hardware AV1 decode in fMP4 HLS (see [`ClientCaps::hls_fmp4_av1`]);
+    /// forwarded to the transcoder grant, never part of the direct-play gate.
+    #[serde(default)]
+    hls_fmp4_av1: bool,
     /// Native HLS player (AVPlayer) — opt into multi-audio muxing for in-band
     /// language switching. Browser/MSE clients omit it (single English track).
     #[serde(default)]
@@ -193,6 +197,7 @@ impl StreamCapsQuery {
             },
             aac_max_channels: self.aac_max_channels.unwrap_or(defaults.aac_max_channels),
             hls_fmp4_hevc: self.hls_fmp4_hevc,
+            hls_fmp4_av1: self.hls_fmp4_av1,
             native_hls: self.native_hls,
             alt_audio: self.alt_audio,
             dolby_vision: self.dolby_vision,
@@ -289,6 +294,7 @@ impl TranscodeHandoff<'_> {
                 "audio_codecs": self.caps.audio_codecs,
                 "aac_max_channels": self.caps.aac_max_channels,
                 "hls_fmp4_hevc": self.caps.hls_fmp4_hevc,
+                "hls_fmp4_av1": self.caps.hls_fmp4_av1,
                 "alt_audio": self.caps.alt_audio,
                 "native_hls": self.caps.native_hls,
                 "dolby_vision": self.caps.dolby_vision,
@@ -937,6 +943,40 @@ mod tests {
         assert_eq!(body["file"]["video_codec_tag"], "hev1");
         assert_eq!(body["caps"]["hls_fmp4_hevc"], true);
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn stream_handoff_forwards_hls_fmp4_av1_only_when_advertised() {
+        // The transcoder's opt-in AV1 re-encode keys on this bit, so the GET
+        // stream path must carry it through; a client that does not send it
+        // must keep the `false` default.
+        for (suffix, expected) in [("&hls_fmp4_av1=true", true), ("", false)] {
+            let grant = json!({
+                "directPlay": false,
+                "transcode": true,
+                "sessionId": "sess-av1",
+                "manifestUrl": "/api/transcode/session/sess-av1/index.m3u8",
+            });
+            let seen = Arc::new(tokio::sync::Mutex::new(None));
+            let (base, handle) =
+                spawn_mock_transcoder_capture(grant, StatusCode::OK, seen.clone()).await;
+            let state = test_state_with_transcoder(&base).await;
+            let movie_id = seed_hevc_mov(&state, Some("hev1")).await;
+            let resp = crate::build_router(state)
+                .oneshot(req(
+                    "GET",
+                    format!(
+                        "/api/media/stream/movie/{movie_id}?containers=mp4&video_codecs=h264,hevc&hls_fmp4_hevc=true{suffix}"
+                    ),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = seen.lock().await.clone().expect("transcoder grant body");
+            assert_eq!(body["caps"]["hls_fmp4_av1"], expected, "{suffix:?}");
+            assert_eq!(body["caps"]["hls_fmp4_hevc"], true);
+            handle.abort();
+        }
     }
 
     #[tokio::test]
