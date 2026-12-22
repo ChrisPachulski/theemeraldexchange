@@ -158,11 +158,13 @@ echo "ok a lost Plex history does not empty Emerald"
 sqlite3 "$PLEX_SYNC_DIR/seen.db" "DELETE FROM seen WHERE id>=100"
 
 mv "$PLEX_DB" "$PLEX_DB.gone"
-# Stands in for a Plex container the appdata backup has stopped.
-printf '#!/bin/sh\n[ "$*" = "inspect -f {{.State.Running}} Plex-Media-Server" ] && echo false\n' > "$tmp/bin/docker"
-chmod +x "$tmp/bin/docker"
-./import-plex-watch.sh --sync > /dev/null 2>&1 || { echo "FAIL a stopped Plex was not left alone" >&2; exit 1; }
-echo "ok a stopped Plex is left alone"
+# Stands in for a container the appdata backup has stopped.
+for stopped in Plex-Media-Server exchange-media-core; do
+  printf '#!/bin/sh\n[ "$*" = "inspect -f {{.State.Running}} %s" ] && echo false\n' "$stopped" > "$tmp/bin/docker"
+  chmod +x "$tmp/bin/docker"
+  ./import-plex-watch.sh --sync > /dev/null 2>&1 || { echo "FAIL a stopped $stopped was not left alone" >&2; exit 1; }
+  echo "ok a stopped $stopped is left alone"
+done
 rm "$tmp/bin/docker"
 if ./import-plex-watch.sh --sync > /dev/null 2>&1; then echo "FAIL a missing Plex database passed" >&2; exit 1; fi
 [[ ! -e "$tmp/alerts" ]] || { echo "FAIL alerted on the first failure" >&2; exit 1; }

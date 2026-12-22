@@ -50,6 +50,10 @@
 #
 #   5. Check playback dependencies from inside exchange-backend. If configured,
 #      verify a first frame as well. Alert only, never restart a viewer's stream.
+#   6. Steps 2 to 5 are skipped while the Appdata Backup plugin runs: it stops
+#      and restarts every container in turn (about 40 minutes), and on
+#      2026-12-22 that sent false alerts. A backup older than
+#      BACKUP_MAX_MINS no longer counts, so a hung one cannot hide an outage.
 #
 # INSTALL ON THE NAS (deploy-nas.sh does this): copy this script and
 #   playback-probe.py to /mnt/user/appdata/exchange-backend/scripts/ and run
@@ -96,6 +100,9 @@
 #                         no proof the parent was healthy, is restarted once
 #                                                                    (default 300)
 #   DAEMON_AGE_SECS       override the measured daemon age (tests)
+#   BACKUP_PIDFILE        the Appdata Backup plugin's pid file, there only while
+#                         it runs         (default /tmp/appdata.backup/running)
+#   BACKUP_MAX_MINS       age after which that file is ignored      (default 180)
 
 set -euo pipefail
 export LC_ALL=C
@@ -115,6 +122,8 @@ RECOVER_WINDOW_SECS="${RECOVER_WINDOW_SECS:-900}"
 PROBE_TIMEOUT_SECS="${PROBE_TIMEOUT_SECS:-15}"
 NETNS_REBIND_CHILDREN="${NETNS_REBIND_CHILDREN:-qbittorrent}"
 NETNS_SETTLE_SECS="${NETNS_SETTLE_SECS:-300}"
+BACKUP_PIDFILE="${BACKUP_PIDFILE:-/tmp/appdata.backup/running}"
+BACKUP_MAX_MINS="${BACKUP_MAX_MINS:-180}"
 EVENT="EEX Docker watchdog"
 UNKNOWN_AGE=999999999
 
@@ -231,6 +240,13 @@ with_timeout() {
 
 daemon_up() {
   with_timeout "$DOCKER_BIN" info >/dev/null 2>&1
+}
+
+backup_running() {
+  local pid
+  [[ -n "$(find "$BACKUP_PIDFILE" -mmin "-$BACKUP_MAX_MINS" 2>/dev/null)" ]] || return 1
+  pid="$(tr -dc '0-9' < "$BACKUP_PIDFILE" 2>/dev/null || true)"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
 }
 
 daemon_age() {
@@ -490,6 +506,11 @@ do_check() {
     return 0
   fi
   track daemon 1 "$DAEMON_THRESHOLD" "" "" "" "Docker daemon is back up on the NAS"
+
+  if backup_running; then
+    log "SKIP: Appdata Backup is running and stops containers on purpose"
+    return 0
+  fi
 
   local stopped age count list
   stopped="$(stopped_expected)"

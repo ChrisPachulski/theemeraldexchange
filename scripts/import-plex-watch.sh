@@ -261,10 +261,13 @@ sync_members() {
 
 if [[ "${1:-}" == "--sync" ]]; then
   [[ -s "$state/members" ]] || exit 0
-  # The weekly appdata backup stops Plex while it archives Plex's folder.
-  # Opening Plex's database then creates -shm/-wal files mid-archive and
-  # fails that backup, so a stopped Plex is left alone until it is back.
-  [[ "$(docker inspect -f '{{.State.Running}}' "${PLEX_CONTAINER:-Plex-Media-Server}" 2>/dev/null)" != false ]] || exit 0
+  # The weekly appdata backup stops Plex, and later media-core, while it
+  # archives that container's folder. Opening its database then creates or
+  # removes -shm/-wal files mid-archive and fails that backup, so nothing is
+  # copied while either is stopped.
+  for container in "${PLEX_CONTAINER:-Plex-Media-Server}" "${MEDIA_CORE_CONTAINER:-exchange-media-core}"; do
+    [[ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != false ]] || exit 0
+  done
   [[ -e "$state/ok" ]] || touch "$state/ok"
   if sync_members; then
     touch "$state/ok"

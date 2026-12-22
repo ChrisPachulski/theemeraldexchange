@@ -11,7 +11,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve, join } from 'node:path'
-import { existsSync, mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -115,6 +115,7 @@ function rig(extraEnv: Record<string, string> = {}): Rig {
       AUTOSTART_FILE: join(dir, 'autostart'),
       REQUIRE_MOUNT: '0',
       DAEMON_AGE_SECS: '999999',
+      BACKUP_PIDFILE: join(dir, 'backup-running'),
       ...extraEnv,
     },
     set: (name, content) => writeFileSync(join(dir, name), content),
@@ -288,6 +289,23 @@ describe('nas-docker-watchdog.sh', () => {
     r.set('stopped', 'one-shot-job\n')
     run([], r.env)
     expect(r.read('notify.log')).toMatch(/All expected containers are running again/)
+  })
+
+  it('stays quiet and starts nothing while the appdata backup runs, and alerts once it is over', () => {
+    const r = rig({ DAEMON_AGE_SECS: '60', CONTAINER_THRESHOLD: '1', PLAYBACK_THRESHOLD: '1' })
+    r.set('stopped', 'exchange-iptv\n')
+    r.set('policy-exchange-iptv', 'unless-stopped')
+    r.set('probe-error', 'failed: transcoder')
+    r.set('backup-running', String(process.pid))
+    expect(run([], r.env).stdout).toMatch(/SKIP: Appdata Backup is running/)
+    expect(r.read('notify.log')).toBe('')
+    expect(r.read('calls.log')).not.toMatch(/^start /m)
+
+    const hung = new Date(Date.now() - 4 * 3600 * 1000)
+    utimesSync(join(r.dir, 'backup-running'), hung, hung)
+    run([], r.env)
+    expect(r.read('notify.log'), 'a hung backup must not hide an outage').toMatch(/playback check failed/)
+    expect(r.read('calls.log')).toMatch(/^start exchange-iptv/m)
   })
 
   it('--dry-run logs what it would start and notifies nothing', () => {
