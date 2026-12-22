@@ -1226,6 +1226,25 @@
             "content-type": "audio/mpeg"
           },
           "body": "audio"
+        },
+        {
+          "method": "GET",
+          "path": "/mc/api/media/stream/movie/7/subtitles",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/media/stream/movie/7/subs/emb-2.vtt\",\"language\":\"eng\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"ext-0\",\"url\":\"/api/media/stream/movie/7/subs/ext-0.vtt\",\"language\":\"spa\",\"title\":\"Espa\u00f1ol SDH\",\"forced\":false,\"sdh\":true,\"source\":\"external\",\"shifted\":true,\"path\":\"/lib/Fight Club (1999)/fc.es.srt\",\"vtt\":\"WEBVTT\"},{\"key\":\"../x\",\"url\":\"/api/media/stream/movie/7/subs/x.vtt\"},{\"key\":\"emb-9\",\"url\":\"https://elsewhere.example/emb-9.vtt\"},{\"key\":\"emb-8\"}],\"pending\":true}"
+        },
+        {
+          "method": "GET",
+          "path": "/mc/api/media/stream/movie/7/subs/emb-2.vtt",
+          "status": 200,
+          "headers": {
+            "content-type": "text/vtt",
+            "cache-control": "private, max-age=300"
+          },
+          "body": "WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n"
         }
       ],
       "seed_sql": [],
@@ -1244,9 +1263,7 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"delivery\":\"progressive\",\"url\":\"/api/media/stream/movie/7?t=<token>\",\"durationSecs\":7200}",
-          "body_len": 373,
-          "body_sum": 32555,
+          "body": "{\"delivery\":\"progressive\",\"url\":\"/api/media/stream/movie/7?t=<token>\",\"durationSecs\":7200,\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/media/stream/movie/7/subs/emb-2.vtt?t=<token>\",\"language\":\"eng\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"ext-0\",\"url\":\"/api/media/stream/movie/7/subs/ext-0.vtt?t=<token>\",\"language\":\"spa\",\"title\":\"Espa\u00f1ol SDH\",\"forced\":false,\"sdh\":true,\"source\":\"external\",\"shifted\":true}],\"subtitlesUrl\":\"/api/media/stream/movie/7/subtitles?t=<token>\"}",
           "calls": [
             {
               "method": "POST",
@@ -1261,6 +1278,18 @@
                 "content-type": "application/json"
               },
               "body": "{\"containers\":[\"mp4\",\"mkv\"],\"video_codecs\":[\"h264\",\"hevc\"],\"max_height\":1080,\"hdr\":true,\"audio_codecs\":[\"aac\",\"eac3\"],\"aac_max_channels\":6,\"hls_fmp4_hevc\":true,\"dolby_vision\":true,\"max_bitrate\":8000000}"
+            },
+            {
+              "method": "GET",
+              "path": "/mc/api/media/stream/movie/7/subtitles",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {},
+              "body": ""
             }
           ]
         },
@@ -1294,6 +1323,104 @@
               "body": ""
             }
           ]
+        },
+        {
+          "name": "tokened subtitle list gets the token on every track",
+          "path": "/api/media/stream/movie/7/subtitles?t={token}",
+          "token": {
+            "kind": "vod",
+            "rid": "media:movie:7",
+            "who": "alice"
+          },
+          "status": 200,
+          "headers": {
+            "content-type": "application/json",
+            "cache-control": "no-store"
+          },
+          "body": "{\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/media/stream/movie/7/subs/emb-2.vtt?t=<token>\",\"language\":\"eng\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"ext-0\",\"url\":\"/api/media/stream/movie/7/subs/ext-0.vtt?t=<token>\",\"language\":\"spa\",\"title\":\"Espa\u00f1ol SDH\",\"forced\":false,\"sdh\":true,\"source\":\"external\",\"shifted\":true}],\"pending\":true}",
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/mc/api/media/stream/movie/7/subtitles",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "tokened subtitle track",
+          "path": "/api/media/stream/movie/7/subs/emb-2.vtt?t={token}",
+          "token": {
+            "kind": "vod",
+            "rid": "media:movie:7",
+            "who": "alice"
+          },
+          "status": 200,
+          "headers": {
+            "content-type": "text/vtt",
+            "cache-control": "private, max-age=300"
+          },
+          "body": "WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n",
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/mc/api/media/stream/movie/7/subs/emb-2.vtt",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "subtitle track with another title's token",
+          "path": "/api/media/stream/movie/8/subs/emb-2.vtt?t={token}",
+          "token": {
+            "kind": "vod",
+            "rid": "media:movie:7",
+            "who": "alice"
+          },
+          "status": 401,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"token_mismatch\"}",
+          "calls": []
+        },
+        {
+          "name": "subtitle track with a session token",
+          "path": "/api/media/stream/movie/7/subs/emb-2.vtt?t={token}",
+          "token": {
+            "kind": "remux",
+            "rid": "media:movie:7",
+            "who": "alice"
+          },
+          "status": 401,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"token_kind\"}",
+          "calls": []
+        },
+        {
+          "name": "anon subtitle track",
+          "path": "/api/media/stream/movie/7/subs/emb-2.vtt",
+          "status": 401,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"unauthenticated\"}",
+          "calls": []
         },
         {
           "name": "tokened stream for another title",
@@ -1446,7 +1573,7 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"sessionId\":\"s1\",\"manifestUrl\":\"/api/transcode/session/s1/index.m3u8\",\"masterUrl\":null,\"heartbeatUrl\":\"/api/transcode/session/s1/heartbeat\",\"subtitle\":{\"url\":\"/api/transcode/session/s1/subtitles.vtt\",\"language\":\"en\"}}"
+          "body": "{\"sessionId\":\"s1\",\"manifestUrl\":\"/api/transcode/session/s1/index.m3u8\",\"masterUrl\":null,\"heartbeatUrl\":\"/api/transcode/session/s1/heartbeat\",\"subtitle\":{\"url\":\"/api/transcode/session/s1/subtitles.vtt\",\"language\":\"en\"},\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/transcode/session/s1/subs/emb-2.vtt\",\"language\":\"en\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"ocr-4\",\"url\":\"/api/transcode/session/s1/subs/ocr-4.vtt?v=2\",\"language\":\"de\",\"title\":\"Deutsch\",\"forced\":true,\"sdh\":true,\"source\":\"ocr\",\"shifted\":true,\"vtt\":\"WEBVTT\",\"cues\":12},{\"key\":\"gen-1\",\"url\":\"/api/transcode/session/s1/subs/gen-1.vtt\",\"source\":\"whisper\",\"forced\":\"yes\"},{\"key\":\"EMB-3\",\"url\":\"/api/transcode/session/s1/subs/EMB-3.vtt\"},{\"key\":\"emb-5\",\"url\":\"\"},\"junk\"],\"subtitlesUrl\":\"/api/transcode/session/s1/subtitles\"}"
         },
         {
           "method": "GET",
@@ -1483,9 +1610,7 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"delivery\":\"hls\",\"url\":\"/api/transcode/session/s1/index.m3u8?t=<token>\",\"heartbeatUrl\":\"/api/transcode/session/s1/heartbeat?t=<token>\",\"stopUrl\":\"/api/transcode/session/s1/stop?t=<token>\",\"sessionId\":\"s1\",\"durationSecs\":3000,\"subtitle\":{\"url\":\"/api/transcode/session/s1/subtitles.vtt?t=<token>\",\"language\":\"en\",\"forced\":false},\"trickplayUrl\":\"/api/transcode/session/s1/iframe.m3u8?t=<token>\"}",
-          "body_len": 1718,
-          "body_sum": 149295,
+          "body": "{\"delivery\":\"hls\",\"url\":\"/api/transcode/session/s1/index.m3u8?t=<token>\",\"heartbeatUrl\":\"/api/transcode/session/s1/heartbeat?t=<token>\",\"stopUrl\":\"/api/transcode/session/s1/stop?t=<token>\",\"sessionId\":\"s1\",\"durationSecs\":3000,\"subtitle\":{\"url\":\"/api/transcode/session/s1/subtitles.vtt?t=<token>\",\"language\":\"en\",\"forced\":false},\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/transcode/session/s1/subs/emb-2.vtt?t=<token>\",\"language\":\"en\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"ocr-4\",\"url\":\"/api/transcode/session/s1/subs/ocr-4.vtt?v=2&t=<token>\",\"language\":\"de\",\"title\":\"Deutsch\",\"forced\":true,\"sdh\":true,\"source\":\"ocr\",\"shifted\":true},{\"key\":\"gen-1\",\"url\":\"/api/transcode/session/s1/subs/gen-1.vtt?t=<token>\",\"language\":null,\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false}],\"subtitlesUrl\":\"/api/transcode/session/s1/subtitles?t=<token>\",\"trickplayUrl\":\"/api/transcode/session/s1/iframe.m3u8?t=<token>\"}",
           "calls": [
             {
               "method": "POST",
@@ -1599,9 +1724,7 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"delivery\":\"hls\",\"url\":\"/api/transcode/session/s1/master.m3u8?v=2&t=<token>\",\"heartbeatUrl\":null,\"stopUrl\":\"/api/transcode/session/s1/stop?t=<token>\",\"sessionId\":\"s1\",\"durationSecs\":null,\"subtitle\":null,\"trickplayUrl\":null}",
-          "body_len": 754,
-          "body_sum": 65631,
+          "body": "{\"delivery\":\"hls\",\"url\":\"/api/transcode/session/s1/master.m3u8?v=2&t=<token>\",\"heartbeatUrl\":null,\"stopUrl\":\"/api/transcode/session/s1/stop?t=<token>\",\"sessionId\":\"s1\",\"durationSecs\":null,\"subtitle\":null,\"subtitles\":[],\"subtitlesUrl\":null,\"trickplayUrl\":null}",
           "calls": [
             {
               "method": "POST",
@@ -2623,6 +2746,45 @@
           "status": 404,
           "headers": {},
           "body": "gone"
+        },
+        {
+          "method": "GET",
+          "path": "/tc/api/transcode/session/abc/subtitles",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json",
+            "cache-control": "no-store"
+          },
+          "body": "{\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/transcode/session/abc/subs/emb-2.vtt\",\"language\":\"eng\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"emb-3\",\"url\":\"/api/transcode/session/abc/subs/emb-3.vtt\",\"language\":\"spa\",\"title\":null,\"forced\":true,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false,\"extra\":1}],\"pending\":false}"
+        },
+        {
+          "method": "GET",
+          "path": "/tc/api/transcode/session/abc/subs/emb-2.vtt",
+          "status": 200,
+          "headers": {
+            "content-type": "text/vtt",
+            "cache-control": "public, max-age=31536000, immutable"
+          },
+          "body": "WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n"
+        },
+        {
+          "method": "GET",
+          "path": "/tc/api/transcode/session/abc/subs_emb-2.m3u8",
+          "status": 200,
+          "headers": {
+            "content-type": "application/vnd.apple.mpegurl",
+            "cache-control": "no-store"
+          },
+          "body": "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:60.000000,\nsubs/emb-2.vtt\n#EXT-X-ENDLIST\n"
+        },
+        {
+          "method": "GET",
+          "path": "/tc/api/transcode/session/abc/subs/emb-9.vtt",
+          "status": 404,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"no such subtitle track\"}"
         }
       ],
       "seed_sql": [],
@@ -2833,6 +2995,183 @@
           "calls": []
         },
         {
+          "name": "tokened subtitle list gets the token on every track",
+          "path": "/api/transcode/session/abc/subtitles?t={token}",
+          "token": {
+            "kind": "remux",
+            "rid": "media:session:abc",
+            "who": "alice"
+          },
+          "status": 200,
+          "headers": {
+            "content-type": "application/json",
+            "cache-control": "no-store"
+          },
+          "body": "{\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/transcode/session/abc/subs/emb-2.vtt?t=<token>\",\"language\":\"eng\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"emb-3\",\"url\":\"/api/transcode/session/abc/subs/emb-3.vtt?t=<token>\",\"language\":\"spa\",\"title\":null,\"forced\":true,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false}],\"pending\":false}",
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/tc/api/transcode/session/abc/subtitles",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "cookie subtitle list is not rewritten",
+          "as": "alice",
+          "path": "/api/transcode/session/abc/subtitles",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json",
+            "cache-control": "no-store"
+          },
+          "body": "{\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/transcode/session/abc/subs/emb-2.vtt\",\"language\":\"eng\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"emb-3\",\"url\":\"/api/transcode/session/abc/subs/emb-3.vtt\",\"language\":\"spa\",\"title\":null,\"forced\":true,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false,\"extra\":1}],\"pending\":false}",
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/tc/api/transcode/session/abc/subtitles",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "tokened subtitle track",
+          "path": "/api/transcode/session/abc/subs/emb-2.vtt?t={token}",
+          "token": {
+            "kind": "remux",
+            "rid": "media:session:abc",
+            "who": "alice"
+          },
+          "status": 200,
+          "headers": {
+            "content-type": "text/vtt",
+            "cache-control": "public, max-age=31536000, immutable"
+          },
+          "body": "WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n",
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/tc/api/transcode/session/abc/subs/emb-2.vtt",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "tokened subtitle track playlist",
+          "path": "/api/transcode/session/abc/subs_emb-2.m3u8?t={token}",
+          "token": {
+            "kind": "remux",
+            "rid": "media:session:abc",
+            "who": "alice"
+          },
+          "headers_in": {
+            "user-agent": "AppleCoreMedia/1.0"
+          },
+          "status": 200,
+          "headers": {
+            "content-type": "application/vnd.apple.mpegurl",
+            "content-length": "383",
+            "cache-control": "no-store",
+            "x-accel-buffering": "no"
+          },
+          "body": "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:60.000000,\nsubs/emb-2.vtt?t=<token>\n#EXT-X-ENDLIST\n",
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/tc/api/transcode/session/abc/subs_emb-2.m3u8",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {
+                "user-agent": "AppleCoreMedia/1.0"
+              },
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "tokened missing subtitle track passes through",
+          "path": "/api/transcode/session/abc/subs/emb-9.vtt?t={token}",
+          "token": {
+            "kind": "remux",
+            "rid": "media:session:abc",
+            "who": "alice"
+          },
+          "status": 404,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"no such subtitle track\"}",
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/tc/api/transcode/session/abc/subs/emb-9.vtt",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "subtitle track with another session's token",
+          "path": "/api/transcode/session/xyz/subs/emb-2.vtt?t={token}",
+          "token": {
+            "kind": "remux",
+            "rid": "media:session:abc",
+            "who": "alice"
+          },
+          "status": 401,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"token_mismatch\"}",
+          "calls": []
+        },
+        {
+          "name": "subtitle list with a vod token",
+          "path": "/api/transcode/session/abc/subtitles?t={token}",
+          "token": {
+            "kind": "vod",
+            "rid": "media:session:abc",
+            "who": "alice"
+          },
+          "status": 401,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"token_kind\"}",
+          "calls": []
+        },
+        {
           "name": "revoked holder",
           "path": "/api/transcode/session/abc/index.m3u8?t={token}",
           "token": {
@@ -2910,6 +3249,42 @@
         {
           "method": "GET",
           "path": "/tc/api/transcode/grant",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"leaked\":true}"
+        },
+        {
+          "method": "POST",
+          "path": "/tc/api/transcode/langid",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"leaked\":true}"
+        },
+        {
+          "method": "POST",
+          "path": "/tc/api/transcode/subtitles/prepare",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"leaked\":true}"
+        },
+        {
+          "method": "POST",
+          "path": "/tc/api/transcode/subtitles/tracks",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"leaked\":true}"
+        },
+        {
+          "method": "POST",
+          "path": "/tc/api/transcode/subtitles/track",
           "status": 200,
           "headers": {
             "content-type": "application/json"
@@ -3198,6 +3573,168 @@
           "as": "alice",
           "method": "POST",
           "path": "/api/transcode/session/abc/%2e%2e/%2E%2E/grant",
+          "body_in": "{}",
+          "status": 404,
+          "headers": {
+            "content-type": "text/plain; charset=UTF-8"
+          },
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
+        },
+        {
+          "name": "alice POST /api/transcode/langid",
+          "as": "alice",
+          "method": "POST",
+          "path": "/api/transcode/langid",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"path\":\"/media/x.mkv\"}",
+          "status": 404,
+          "headers": {
+            "content-type": "text/plain; charset=UTF-8"
+          },
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
+        },
+        {
+          "name": "alice POST /api/transcode/subtitles/prepare",
+          "as": "alice",
+          "method": "POST",
+          "path": "/api/transcode/subtitles/prepare",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"path\":\"/media/x.mkv\",\"generate\":true}",
+          "status": 404,
+          "headers": {
+            "content-type": "text/plain; charset=UTF-8"
+          },
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
+        },
+        {
+          "name": "alice POST /api/transcode/subtitles/tracks",
+          "as": "alice",
+          "method": "POST",
+          "path": "/api/transcode/subtitles/tracks",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"path\":\"/media/x.mkv\",\"extract\":true}",
+          "status": 404,
+          "headers": {
+            "content-type": "text/plain; charset=UTF-8"
+          },
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
+        },
+        {
+          "name": "alice POST /api/transcode/subtitles/track",
+          "as": "alice",
+          "method": "POST",
+          "path": "/api/transcode/subtitles/track",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"path\":\"/media/x.mkv\",\"key\":\"emb-2\"}",
+          "status": 404,
+          "headers": {
+            "content-type": "text/plain; charset=UTF-8"
+          },
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
+        },
+        {
+          "name": "admin POST /api/transcode/subtitles/track",
+          "as": "admin",
+          "method": "POST",
+          "path": "/api/transcode/subtitles/track",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"path\":\"/media/x.mkv\",\"key\":\"emb-2\"}",
+          "status": 404,
+          "headers": {
+            "content-type": "text/plain; charset=UTF-8"
+          },
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
+        },
+        {
+          "name": "alice POST /api/transcode/subtitles/%74rack",
+          "as": "alice",
+          "method": "POST",
+          "path": "/api/transcode/subtitles/%74rack",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{}",
+          "status": 404,
+          "headers": {
+            "content-type": "text/plain; charset=UTF-8"
+          },
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
+        },
+        {
+          "name": "alice POST /api/transcode/subtitles/track/",
+          "as": "alice",
+          "method": "POST",
+          "path": "/api/transcode/subtitles/track/",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{}",
+          "status": 404,
+          "headers": {
+            "content-type": "text/plain; charset=UTF-8"
+          },
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
+        },
+        {
+          "name": "alice POST /api/transcode/session/abc/../../subtitles/track",
+          "as": "alice",
+          "method": "POST",
+          "path": "/api/transcode/session/abc/../../subtitles/track",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{}",
+          "status": 404,
+          "headers": {
+            "content-type": "text/plain; charset=UTF-8"
+          },
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
+        },
+        {
+          "name": "alice POST /api/transcode/session/abc\\..\\..\\subtitles\\prepare",
+          "as": "alice",
+          "method": "POST",
+          "path": "/api/transcode/session/abc\\..\\..\\subtitles\\prepare",
+          "headers_in": {
+            "content-type": "application/json"
+          },
           "body_in": "{}",
           "status": 404,
           "headers": {

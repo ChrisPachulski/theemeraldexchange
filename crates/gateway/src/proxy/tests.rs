@@ -554,6 +554,108 @@ async fn playback_with_slow_probe(slow_path: Option<&str>) -> Vec<super::fake::C
     fake.settle().await
 }
 
+// Subtitles never stand between a viewer and a direct-play grant: a
+// media-core that hangs on the track list, or fails it, costs at most the
+// lookup's own budget and leaves an empty list the client can ask for again.
+async fn direct_play_with_subtitle_list(list: Option<Route>) -> (Value, Duration) {
+    let fake = Fake::start(SECRET).await;
+    let mut routes = vec![Route::json(
+        "POST",
+        "/mc/api/media/play/movie/7/grant",
+        200,
+        json!({ "directPlay": true, "file": { "duration_secs": 60 } }),
+    )];
+    routes.extend(list);
+    fake.set_routes(routes);
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(&fake, &dir, &[]).await;
+    let cookie = member(&st, ADMIN, "admin", "admin").await;
+    let app = crate::router(st);
+    let started = Instant::now();
+    let req = json_req(
+        "POST",
+        "/api/media/playback/movie/7",
+        Some(&cookie),
+        Some(&json!({})),
+    );
+    let r = tokio::time::timeout(Duration::from_secs(5), send(&app, req))
+        .await
+        .expect("the subtitle lookup held the direct-play grant");
+    let took = started.elapsed();
+    assert_eq!(r.status, 200, "{}", r.body);
+    (serde_json::from_str(&r.body).unwrap(), took)
+}
+
+#[tokio::test]
+async fn a_hanging_subtitle_list_does_not_hold_a_direct_play_grant() {
+    let slow = Route {
+        slow: true,
+        ..Route::json(
+            "GET",
+            "/mc/api/media/stream/movie/7/subtitles",
+            200,
+            Value::Null,
+        )
+    };
+    let (grant, took) = direct_play_with_subtitle_list(Some(slow)).await;
+
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert_eq!(grant["delivery"], "progressive");
+    assert_eq!(grant["subtitles"], json!([]));
+    assert!(
+        grant["subtitlesUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("/api/media/stream/movie/7/subtitles?t=")
+    );
+}
+
+#[tokio::test]
+async fn a_failed_or_malformed_subtitle_list_is_an_empty_one() {
+    for body in [None, Some(json!("nope")), Some(json!({ "subtitles": 7 }))] {
+        let route =
+            body.map(|b| Route::json("GET", "/mc/api/media/stream/movie/7/subtitles", 200, b));
+        let (grant, _) = direct_play_with_subtitle_list(route).await;
+        assert_eq!(grant["subtitles"], json!([]));
+        assert!(grant["url"].as_str().unwrap().contains("?t="));
+    }
+}
+
+#[test]
+fn a_subtitle_list_is_rebuilt_and_tokened() {
+    use super::media::tokened_subtitle_list;
+    let listed = json!({
+        "subtitles": [
+            { "key": "emb-2", "url": "/a/emb-2.vtt", "language": "eng", "forced": true,
+              "source": "embedded", "path": "/lib/secret.mkv" },
+            { "key": "gen-1", "url": "/a/gen-1.vtt?v=1", "source": "generated", "shifted": true },
+            { "key": "emb 3", "url": "/a/x.vtt" },
+            { "key": "emb-4", "url": "//evil.example/x.vtt" },
+            { "key": "emb-5", "url": "relative.vtt" },
+        ],
+        "pending": true,
+    });
+
+    let out: Value =
+        serde_json::from_str(&tokened_subtitle_list(listed.to_string().as_bytes(), "TOK").unwrap())
+            .unwrap();
+
+    assert_eq!(
+        out,
+        json!({
+            "subtitles": [
+                { "key": "emb-2", "url": "/a/emb-2.vtt?t=TOK", "language": "eng", "title": null,
+                  "forced": true, "sdh": false, "source": "embedded", "shifted": false },
+                { "key": "gen-1", "url": "/a/gen-1.vtt?v=1&t=TOK", "language": null, "title": null,
+                  "forced": false, "sdh": false, "source": "generated", "shifted": true },
+            ],
+            "pending": true,
+        })
+    );
+    assert!(tokened_subtitle_list(b"[]", "TOK").is_none());
+    assert!(tokened_subtitle_list(b"{\"subtitles\":null}", "TOK").is_none());
+}
+
 #[tokio::test]
 async fn the_readiness_poll_is_bounded_by_wall_clock() {
     let calls = playback_with_slow_probe(None).await;
