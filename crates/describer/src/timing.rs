@@ -25,7 +25,8 @@ impl Span {
 pub struct SpeechSpan {
     pub start_ms: u64,
     pub end_ms: u64,
-    /// `vad` (voice-activity model) or `word` (recogniser word timing).
+    /// `vad` (voice-activity model) or `word` (recogniser word timing), with
+    /// `_center` added when heard on the centre channel alone.
     #[serde(default)]
     pub source: String,
 }
@@ -46,10 +47,6 @@ pub struct Speech {
     #[serde(default)]
     pub cues: Vec<Cue>,
 }
-
-/// A recogniser "word" longer than this with no voice-activity support is the
-/// recogniser stretching or inventing text over music, not speech.
-pub const MAX_UNSUPPORTED_WORD_MS: u64 = 2_000;
 
 /// How the gaps are cut.
 #[derive(Debug, Clone, Copy)]
@@ -82,30 +79,21 @@ pub struct Gap {
     pub word_budget: u32,
 }
 
-/// The speech that counts: every voice-activity span, plus every recogniser
-/// word that is short or overlaps voice activity. Sorted and merged.
+/// The speech that counts: every span either detector reported, on any
+/// channel, sorted and merged. Nothing is second-guessed here: a recogniser
+/// "word" that may be noise still blocks a line, because a line dropped costs
+/// less than a line spoken over someone.
 pub fn speech_spans(speech: &Speech) -> Vec<Span> {
-    let vad: Vec<Span> = speech
-        .spans
-        .iter()
-        .filter(|s| s.source != "word")
-        .map(|s| Span {
-            start_ms: s.start_ms,
-            end_ms: s.end_ms,
-        })
-        .collect();
-    let mut all = vad.clone();
-    for s in speech.spans.iter().filter(|s| s.source == "word") {
-        let w = Span {
-            start_ms: s.start_ms,
-            end_ms: s.end_ms,
-        };
-        let supported = vad.iter().any(|v| v.overlap_ms(&w) > 0);
-        if supported || w.len_ms() <= MAX_UNSUPPORTED_WORD_MS {
-            all.push(w);
-        }
-    }
-    merge(all)
+    merge(
+        speech
+            .spans
+            .iter()
+            .map(|s| Span {
+                start_ms: s.start_ms,
+                end_ms: s.end_ms,
+            })
+            .collect(),
+    )
 }
 
 /// Sort and join touching or overlapping spans; drops empty ones.
@@ -242,20 +230,20 @@ mod tests {
     }
 
     #[test]
-    fn stretched_recogniser_words_need_voice_support() {
+    fn every_reported_span_counts_as_speech() {
         let speech = Speech {
             duration_ms: 100_000,
             cues: vec![],
             spans: vec![
                 ss(10_000, 12_000, "vad"),
-                ss(11_000, 16_000, "word"), // long, but voice activity backs it
-                ss(30_000, 30_400, "word"), // short, kept on its own
-                ss(50_000, 64_000, "word"), // 14 s "word" over music: dropped
+                ss(11_000, 16_000, "word"),
+                ss(30_000, 30_400, "word_center"),
+                ss(50_000, 64_000, "word"), // a 14 s "word" over music still blocks
             ],
         };
         assert_eq!(
             speech_spans(&speech),
-            vec![sp(10_000, 16_000), sp(30_000, 30_400)]
+            vec![sp(10_000, 16_000), sp(30_000, 30_400), sp(50_000, 64_000)]
         );
     }
 }

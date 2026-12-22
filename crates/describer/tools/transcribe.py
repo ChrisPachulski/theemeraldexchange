@@ -10,7 +10,11 @@ voices the recogniser drops) and the recogniser's own word timings (hears
 quiet words under music that the activity model drops). `describer gaps`
 takes the union.
 
-Usage: transcribe.py FILM OUT.json [--model small.en]
+With `--center` the film's centre channel alone is heard (5.1 films carry
+dialogue there, clear of music). `--merge OTHER.json` adds another pass's
+spans to this one, so a film can be heard both ways and the union kept.
+
+Usage: transcribe.py FILM OUT.json [--model small.en] [--center] [--merge OTHER.json]
 Needs: ffmpeg on PATH, `pip install faster-whisper`.
 """
 import argparse
@@ -26,6 +30,8 @@ def main() -> int:
     ap.add_argument("out")
     ap.add_argument("--model", default="small.en")
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--center", action="store_true")
+    ap.add_argument("--merge")
     a = ap.parse_args()
 
     from faster_whisper import WhisperModel
@@ -35,8 +41,9 @@ def main() -> int:
 
     with tempfile.NamedTemporaryFile(suffix=".wav") as wav:
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-i", a.film, "-vn", "-ac", "1",
-             "-ar", "16000", "-f", "wav", wav.name],
+            ["ffmpeg", "-v", "error", "-y", "-i", a.film, "-vn"]
+            + (["-af", "pan=mono|c0=FC"] if a.center else ["-ac", "1"])
+            + ["-ar", "16000", "-f", "wav", wav.name],
             check=True,
         )
         with wave.open(wav.name, "rb") as w:
@@ -65,6 +72,15 @@ def main() -> int:
                           "text": w.word.strip()})
             spans.append({"start_ms": int(w.start * 1000), "end_ms": int(w.end * 1000),
                           "source": "word"})
+    if a.center:
+        for s in spans:
+            s["source"] += "_center"
+    if a.merge:
+        other = json.load(open(a.merge))
+        spans += other["spans"]
+        words += other["words"]
+        cues += other["cues"]
+        cues.sort(key=lambda c: c["start_ms"])
     spans.sort(key=lambda s: (s["start_ms"], s["end_ms"]))
     with open(a.out, "w") as f:
         json.dump({"duration_ms": duration_ms, "spans": spans, "words": words, "cues": cues}, f)
