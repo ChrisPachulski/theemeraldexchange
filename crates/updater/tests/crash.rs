@@ -91,6 +91,10 @@ fn crash_everywhere_binary(healthy_new: bool) {
         points.len() >= 12,
         "expected many crash points, got {points:?}"
     );
+    eprintln!(
+        "binary driver, healthy_new={healthy_new}: {} crash points, each crashed again at every point of its recovery",
+        points.len()
+    );
     let old = binary_bytes("1.0.0", true);
     let new = binary_bytes("1.1.0", healthy_new);
 
@@ -251,6 +255,10 @@ fn crash_everywhere_compose(healthy_new: bool) {
     assert!(
         points.iter().any(|p| p == "compose:pulled")
             && points.iter().any(|p| p == "compose:switched")
+    );
+    eprintln!(
+        "compose driver, healthy_new={healthy_new}: {} crash points, each crashed again at every point of its recovery",
+        points.len()
     );
     let old = compose_bytes("1.0.0", true);
     let new = compose_bytes("1.1.0", healthy_new);
