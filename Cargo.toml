@@ -9,6 +9,7 @@ members = [
   "crates/gateway",
   "crates/recommender",
   "crates/pin-staleness",
+  "crates/softtuner",
 ]
 # ytresolve (our native Rust YouTube extractor) now lives in its own repo:
 #   https://github.com/ChrisPachulski/rust-yt-extractor
