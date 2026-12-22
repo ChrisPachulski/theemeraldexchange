@@ -13,6 +13,13 @@ runs the stages below across jobs, building each architecture on a native
 runner. `scripts/release.sh v1.2.3` without `--dry-run` does the same on one
 machine (the multi-arch build then runs under emulation and is slow).
 
+## Cutting a release
+
+1. Set `"version"` in `package.json` to `X.Y.Z` (the gate refuses a tag that disagrees).
+2. Optionally rename the changelog's `[Unreleased]` section to `[X.Y.Z]`; notes are taken from either.
+3. Commit, push to `main`, let CI finish.
+4. `scripts/release.sh vX.Y.Z --dry-run`, then `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
 ## Before the first release (once)
 
 ```sh

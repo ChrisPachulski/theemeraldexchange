@@ -30,7 +30,7 @@ beforeAll(async () => {
 })
 afterAll(() => server.close())
 
-function checkRuns(runs: Array<{ name: string; status: string; conclusion: string | null }>) {
+function checkRuns(runs: Array<{ name: string; status: string; conclusion: string | null; details_url?: string }>) {
   body = JSON.stringify({ total_count: runs.length, check_runs: runs })
 }
 
@@ -121,6 +121,22 @@ describe('scripts/ci-gate.sh', () => {
     expect(r.status).toBe(1)
     expect(r.stderr).toContain('test (failure)')
     expect(r.stderr).not.toContain('audit (failure)')
+  })
+
+  it('leaves out the jobs of the Actions run that is asking, so a workflow does not wait for itself', async () => {
+    // The release workflow gates on its own commit: its own in-flight jobs are
+    // check runs on that sha. Everything else must still have passed.
+    const own = { name: 'preflight', status: 'in_progress', conclusion: null, details_url: 'https://github.com/o/r/actions/runs/999/job/1' }
+    checkRuns([{ ...ok('rust'), details_url: 'https://github.com/o/r/actions/runs/111/job/7' }, own])
+    expect((await run({ CI_GATE_IGNORE_RUN_ID: '' , GITHUB_RUN_ID: '' })).status).toBe(2)
+    const r = await run({ GITHUB_RUN_ID: '999' })
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('1 checks passed')
+    // Another run's pending job is not waved through.
+    expect((await run({ GITHUB_RUN_ID: '111' })).status).toBe(2)
+    // A red check from elsewhere still refuses.
+    checkRuns([{ name: 'rust', status: 'completed', conclusion: 'failure', details_url: 'https://github.com/o/r/actions/runs/111/job/7' }, own])
+    expect((await run({ GITHUB_RUN_ID: '999' })).status).toBe(1)
   })
 
   it('SKIP_CI_GATE=1 bypasses a red verdict loudly', async () => {

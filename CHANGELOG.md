@@ -10,6 +10,21 @@ per-feature release; the current package version is 0.9.0.
 
 ### Added
 
+- Releases are one command: `scripts/release.sh vX.Y.Z` (and the `v*` tag
+  workflow, which runs the same stages) gates the tree, builds every image
+  the self-host bundle references for amd64 and arm64, generates the bundle
+  pinned to those image digests with `SHA256SUMS` and an Ed25519-signed
+  `release-manifest.json`, installs and boots that bundle (health, served
+  version, a scanned sample title, its stream bytes), verifies every image is
+  pullable without credentials on both architectures, and only then moves
+  `latest` and creates the release. `--dry-run` publishes nothing. See
+  `docs/RELEASING.md`.
+- `selfhost/install.sh` installs a release bundle (`EMERALD_VERSION=vX.Y.Z`,
+  default the latest release) instead of the compose template on `main`.
+- `crates/updater`: signed self-update with automatic go-back for the compose
+  bundle and for a single binary, plus the `emerald-updater` command
+  (`check`, `apply`, `rollback`, `status`, `run`).
+
 - Web app-wide Search (`#/search`, a Search entry in the nav and on Home, and
   the `/` key from anywhere): one query reaches the library's movies and TV
   shows, episodes by title, live channels and guide programmes, and titles
