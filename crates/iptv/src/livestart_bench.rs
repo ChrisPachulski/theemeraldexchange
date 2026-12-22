@@ -50,6 +50,8 @@
 //!   rule (`custom`) beside the built-in `first` (start at the first listed
 //!   segment once it is in hand) and `edge3` (start three target durations
 //!   behind the live edge, the AVPlayer and hls.js default).
+//! - `LIVESTART_START=1`: ask for the playlist at its first segment, as the web
+//!   player does; unset waits for the native players' starting window.
 //! - `LIVESTART_FEED_CHECK=0` turns the engine's picture checks off (the
 //!   production default, on, is the bench default).
 //! - `LIVESTART_CATALOG` (5000): filler channels, so the sibling scan a dial
@@ -237,7 +239,8 @@ impl Engine {
         assert!(seeded.is_ok(), "no slot for the bench viewer");
         let secret = &self.state.config.stream_token_secret;
         let t = crate::playlist::sign(secret, StreamKind::Remux, id, SUB, 3600, None);
-        let url = format!("/api/iptv/stream/live/{id}/remux/index.m3u8?t={t}");
+        let start = env("LIVESTART_START").map_or(String::new(), |v| format!("&start={v}"));
+        let url = format!("/api/iptv/stream/live/{id}/remux/index.m3u8?t={t}{start}");
         (url, slot, "seeded")
     }
 

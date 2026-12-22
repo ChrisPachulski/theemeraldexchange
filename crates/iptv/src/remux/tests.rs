@@ -267,7 +267,7 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
         "-probesize",
         "10M",
         "-analyzeduration",
-        "10M",
+        "1M",
         "-rw_timeout",
         "15000000",
         "-user_agent",
@@ -296,10 +296,12 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
         "hls",
         "-hls_time",
         "2",
+        "-hls_init_time",
+        "1",
         "-hls_list_size",
         "40",
         "-hls_flags",
-        "delete_segments+append_list+omit_endlist",
+        "delete_segments+omit_endlist",
         "-hls_segment_filename",
         "seg_%05d.ts",
         &s.manifest_path.display().to_string(),
@@ -420,7 +422,7 @@ async fn a_storm_without_progress_on_a_proven_dial_relaunches_in_place_with_disc
     let argvs = r.fake.argvs();
     assert_eq!(
         flag(&argvs[0], "-hls_flags"),
-        "delete_segments+append_list+omit_endlist"
+        "delete_segments+omit_endlist"
     );
     assert_eq!(
         flag(&argvs[1], "-hls_flags"),
@@ -569,7 +571,7 @@ fn the_probe_counts_a_storm_inside_its_window_and_one_jump_over_an_hour() {
     let now = Instant::now();
     let w = Duration::from_secs(10);
     let line = "x timestamp discontinuity (stream id=257): -170333, new offset= -1";
-    let mut p = Probe::new(false, w);
+    let mut p = Probe::new(false, true, w);
     for _ in 0..TS_STORM_LINES - 1 {
         assert_eq!(p.line(line, now), Verdict::Log { arm_stall: false });
     }
@@ -582,7 +584,7 @@ fn the_probe_counts_a_storm_inside_its_window_and_one_jump_over_an_hour() {
         matches!(p.line(line, later), Verdict::WatchClock(r) if r.starts_with("timestamp-discontinuity storm"))
     );
 
-    let mut p = Probe::new(false, w);
+    let mut p = Probe::new(false, true, w);
     let jump = |us: &str| format!("x timestamp discontinuity (stream id=256): {us}, new offset= 1");
     assert_eq!(
         p.line(&jump("3600000000"), now),
@@ -593,21 +595,92 @@ fn the_probe_counts_a_storm_inside_its_window_and_one_jump_over_an_hour() {
     );
 }
 
+/// The verdict that ends a launch, reading what ffmpeg 6.1 printed after a
+/// one-second probe.
+fn judged(reencode: bool, patient: bool, streams: &[&str]) -> Option<Verdict> {
+    let mut p = Probe::new(reencode, patient, Duration::from_secs(10));
+    let input = "Input #0, mpegts, from 'https://x/1.ts':";
+    let mapping = ["Stream mapping:"];
+    [input]
+        .iter()
+        .chain(streams)
+        .chain(&mapping)
+        .map(|l| p.line(l, Instant::now()))
+        .find(|v| !matches!(v, Verdict::Log { .. }))
+}
+
+#[test]
+fn a_short_probe_that_misses_a_track_asks_for_the_long_one() {
+    let video = "  Stream #0:0[0x100]: Video: h264 (High) ([27][0][0][0] / 0x001B), yuv420p(progressive), 768x432 [SAR 1:1 DAR 16:9], 30 fps";
+    let audio = "  Stream #0:1[0x101]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 48000 Hz, stereo, fltp, 98 kb/s";
+    let late_audio = "  Stream #0:1[0x101]: Audio: aac ([15][0][0][0] / 0x000F), 0 channels";
+    // Copying H.264 needs no picture size: its headers travel in the stream.
+    let late_h264 =
+        "  Stream #0:0[0x100]: Video: h264 ([27][0][0][0] / 0x001B), none, 25 fps, 25 tbr, 90k tbn";
+    let unknown = "  Stream #0:0[0x100]: Video: none, 90k tbn";
+    assert_eq!(judged(false, false, &[video, audio]), None);
+    assert_eq!(judged(false, false, &[late_h264, audio]), None);
+    for missing in [
+        &[video, late_audio][..],
+        &[video],
+        &[audio],
+        &[unknown, audio],
+    ] {
+        assert_eq!(judged(false, false, missing), Some(Verdict::Patient));
+    }
+    // Encoding does need the size.
+    assert_eq!(
+        judged(true, false, &[late_h264, audio]),
+        Some(Verdict::Patient)
+    );
+    // The long probe's answer is final: a silent channel plays.
+    assert_eq!(judged(false, true, &[video]), None);
+}
+
+#[tokio::test]
+async fn a_late_track_costs_one_longer_probe_and_is_remembered() {
+    let fake = Fake::new(&format!(
+        "case \"$*\" in *'-analyzeduration 1M'*) \
+         echo \"Input #0, mpegts, from 'x':\" >&2\n\
+         echo '  Stream #0:0[0x100]: Video: h264 (High), yuv420p, 768x432, 30 fps' >&2\n\
+         echo 'Stream mapping:' >&2;; esac\n{LIVE}"
+    ));
+    fake.again(LIVE);
+    let r = remux_with(fake, &[], proven());
+    let s = r.start("77", "plex:test").unwrap();
+    r.launched(2).await;
+    assert_eq!(r.ids(), vec![s.session_id.clone()], "same session and slot");
+    assert!(!r.dead.is_dead("77"));
+    let probes = |argv: &[String]| {
+        let i = argv.iter().position(|a| a == "-analyzeduration").unwrap();
+        argv[i + 1].clone()
+    };
+    let argvs = r.fake.argvs();
+    assert_eq!(probes(&argvs[0]), "1M");
+    assert_eq!(probes(&argvs[1]), "10M");
+    // Nothing had been published, so this is still a first launch.
+    assert!(!argvs[1].iter().any(|a| a.contains("append_list")));
+    r.remux.stop(&s.session_id, "test");
+    r.start("77", "plex:other").unwrap();
+    r.launched(3).await;
+    assert_eq!(probes(&r.fake.argvs()[2]), "10M");
+}
+
 #[test]
 fn the_probe_reads_only_the_input_codec_of_a_copy_session() {
     let now = Instant::now();
     let hevc = "  Stream #0:0[0x100]: Video: hevc (Main), yuv420p";
-    let mut p = Probe::new(false, Duration::from_secs(10));
+    let mut p = Probe::new(false, true, Duration::from_secs(10));
     assert_eq!(
         p.line("Output #0, hls, to 'x':", now),
         Verdict::Log { arm_stall: false }
     );
     assert_eq!(p.line(hevc, now), Verdict::Log { arm_stall: false });
-    let mut p = Probe::new(true, Duration::from_secs(10));
+    let mut p = Probe::new(true, true, Duration::from_secs(10));
     assert_eq!(p.line(hevc, now), Verdict::Log { arm_stall: false });
-    let mut p = Probe::new(false, Duration::from_secs(10));
+    let mut p = Probe::new(false, true, Duration::from_secs(10));
     assert_eq!(p.line(hevc, now), Verdict::Reencode("hevc".into()));
-    let mut p = Probe::new(false, Duration::from_secs(10));
+    let mut p = Probe::new(false, true, Duration::from_secs(10));
     assert_eq!(
         p.line("Stream #0:0: Video: AVC", now),
         Verdict::Log { arm_stall: false }
@@ -626,7 +699,7 @@ fn the_probe_reads_only_the_input_codec_of_a_copy_session() {
 #[test]
 fn the_probe_tells_a_refusal_from_silence_and_from_unreadable_bytes() {
     let after = |lines: &[&str]| {
-        let mut p = Probe::new(false, Duration::from_secs(10));
+        let mut p = Probe::new(false, true, Duration::from_secs(10));
         for l in lines {
             p.line(l, Instant::now());
         }
@@ -1058,7 +1131,8 @@ async fn completed_workers_leave_an_anonymous_summary_across_restarts() {
             "retry_spawned",
             "outcome",
             "provider_sent",
-            "http_status"
+            "http_status",
+            "first_listed_ms"
         ]
     );
 }
@@ -1317,6 +1391,34 @@ mod real_ffmpeg {
         assert!(
             !remux.needs_reencode("1"),
             "h264 input stays on the copy path"
+        );
+        remux.stop(&s.session_id, "test");
+    }
+
+    /// Audio that starts five seconds in is announced from the first packet,
+    /// but the short probe cannot describe it. It must still be played.
+    #[tokio::test]
+    async fn a_real_late_audio_track_is_in_the_published_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = Command::new("ffmpeg")
+            .args("-v error -f lavfi -i testsrc2=size=160x90:rate=30 -itsoffset 5 -f lavfi -i sine=frequency=440 -map 0:v -map 1:a -t 30 -c:v libx264 -preset ultrafast -threads 1 -g 30 -c:a aac -max_interleave_delta 0 -f mpegts pipe:1".split(' '))
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        let (remux, s) = play(dir.path(), out.stdout).await;
+        published(&remux, &s, 8).await;
+        assert!(remux.0.patient.lock().unwrap().contains_key("1"));
+        let seg = Command::new("ffprobe")
+            .args("-v error -show_entries stream=codec_type -of csv=p=0".split(' '))
+            .arg(s.dir.join("seg_00007.ts"))
+            .output()
+            .await
+            .unwrap();
+        let kinds = String::from_utf8(seg.stdout).unwrap();
+        assert!(
+            kinds.contains("audio") && kinds.contains("video"),
+            "{kinds}"
         );
         remux.stop(&s.session_id, "test");
     }

@@ -103,6 +103,9 @@ pub fn reconnect_delay(streak: u32) -> Duration {
         .min(RECONNECT_MAX)
 }
 
+/// Steady-state segment length (`-hls_time`).
+const MIN_TARGET_DURATION: u32 = 2;
+
 /// `^seg_\d{5}\.ts$`
 pub(crate) fn is_seg_file(s: &str) -> bool {
     let b = s.as_bytes();
@@ -378,6 +381,13 @@ pub(crate) fn rewrite_remux_manifest(
         if !seen_segment && line.trim() == "#EXT-X-DISCONTINUITY" {
             continue;
         }
+        // The opening segments are shorter than the rest, but a player reads
+        // its distance from the live edge off this and it must not change.
+        if let Some(d) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
+            let d = d.trim().parse().unwrap_or(0u32).max(MIN_TARGET_DURATION);
+            out.push(format!("#EXT-X-TARGETDURATION:{d}"));
+            continue;
+        }
         if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") {
             emit_seq(&mut out);
             continue;
@@ -436,6 +446,20 @@ pub fn manifest_ready(path: &std::path::Path, min: usize) -> bool {
         .filter(|l| is_seg_file(l.trim()))
         .nth(min.saturating_sub(1))
         .is_some()
+}
+
+/// Seconds of media the manifest lists.
+pub fn listed_seconds(path: &std::path::Path) -> f64 {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| {
+            l.strip_prefix("#EXTINF:")?
+                .split(',')
+                .next()?
+                .parse::<f64>()
+                .ok()
+        })
+        .sum()
 }
 
 /// `<sessionId>/<segFile>` from a remux segment token; None on any other
