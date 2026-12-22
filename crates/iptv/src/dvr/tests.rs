@@ -553,6 +553,27 @@ struct Rig {
 /// A recorder on the stub at a fixed clock (`AppState` supplies the tracker,
 /// remux and egress proxy, as in prod).
 async fn rig(run: &str, now: &'static str, extra: &[(&str, &str)]) -> Rig {
+    rig_clock(run, Box::new(move || t(now)), extra).await
+}
+
+/// A test clock the test moves by hand.
+#[derive(Clone)]
+struct Hands(Arc<Mutex<DateTime<Utc>>>);
+
+impl Hands {
+    fn at(now: &str) -> Hands {
+        Hands(Arc::new(Mutex::new(t(now))))
+    }
+    fn set(&self, now: &str) {
+        *self.0.lock().unwrap() = t(now);
+    }
+    fn clock(&self) -> Clock {
+        let h = self.0.clone();
+        Box::new(move || *h.lock().unwrap())
+    }
+}
+
+async fn rig_clock(run: &str, clock: Clock, extra: &[(&str, &str)]) -> Rig {
     let stub = Stub::new(run);
     let (pool, db_dir) = pool().await;
     let (bin, dir) = (stub.bin(), stub.rec_dir());
@@ -572,7 +593,7 @@ async fn rig(run: &str, now: &'static str, extra: &[(&str, &str)]) -> Rig {
         &config,
         state.streams.tracker.clone(),
         state.streams.live.remux.clone(),
-        Box::new(move || t(now)),
+        clock,
         Duration::from_secs(1),
     );
     Rig {
@@ -1572,4 +1593,123 @@ mod range_props {
             }
         }
     }
+}
+
+// ---- crash safety ------------------------------------------------------------------
+
+/// Opens its output the way ffmpeg does (`-y` truncates; without it an
+/// existing file is refused), then appends one nanosecond timestamp line
+/// every 100 ms until SIGTERM (exit 255, like ffmpeg).
+const TICKER: &str = "ow=0\nfor a in \"$@\"; do [ \"$a\" = -y ] && ow=1; done\n\
+    if [ -e \"$out\" ] && [ $ow = 0 ]; then echo \"File '$out' already exists. Exiting.\" >&2; exit 1; fi\n\
+    : > \"$out\"\ntrap 'exit 255' TERM\ntouch \"$c/ready\"\n\
+    while :; do date +%s%N >> \"$out\"; sleep 0.1; done\n";
+
+/// Every `.ts` byte under the recordings dir for `id`, in path order.
+fn captured(rec_dir: &str, id: &str) -> Vec<u8> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(std::path::Path::new(rec_dir), &mut files);
+    files.retain(|p| {
+        p.to_string_lossy().contains(id) && p.extension().is_some_and(|e| e == "ts")
+    });
+    files.sort();
+    files
+        .iter()
+        .flat_map(|p| std::fs::read(p).unwrap_or_default())
+        .collect()
+}
+
+/// The ticker's records (ns timestamps) in `bytes`.
+fn records(bytes: &[u8]) -> Vec<u128> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect()
+}
+
+/// The data-loss regression: a recording interrupted mid-window (service
+/// shutdown) and resumed on the next boot must keep what it had captured.
+/// Before the part-file recorder the resume reopened `<id>.ts` with `-y` and
+/// every second recorded before the interruption was gone.
+#[tokio::test]
+async fn a_resumed_recording_keeps_what_it_captured_before_the_interruption() {
+    let hands = Hands::at(NOW);
+    let r = rig_clock(
+        TICKER,
+        hands.clock(),
+        &[
+            ("MEDIA_INTERNAL_PRINCIPAL_MODE", "enforce"),
+            ("INTERNAL_PRINCIPAL_SECRET", PRINCIPAL_SECRET),
+        ],
+    )
+    .await;
+    let dir = r.stub.rec_dir();
+    let row = r.started().await;
+    // ~2 s of programme on disk, then the service is stopped (deploy/crash).
+    wait_for(|| records(&captured(&dir, &row.id)).len() >= 20).await;
+    r.rec.stop_all(Duration::from_secs(5)).await;
+    let before = records(&captured(&dir, &row.id));
+    assert_eq!(status(&r.pool, &row.id).await.status, "recording");
+    // Next boot: the scheduler resumes it and it records ~1 s more.
+    std::fs::remove_file(r.stub.dir.path().join("ctl/ready")).unwrap();
+    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
+    r.ready().await;
+    let resumed_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    wait_for(|| {
+        records(&captured(&dir, &row.id))
+            .iter()
+            .filter(|ts| **ts > resumed_at)
+            .count()
+            >= 10
+    })
+    .await;
+    // The window closes; the recording completes and is played back.
+    hands.set(AFTER_WINDOW);
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    assert_eq!(status(&r.pool, &row.id).await.status, "completed");
+    let app = router(r.state.clone());
+    let res = app
+        .oneshot(
+            axum::http::Request::builder()
+                .uri(format!("/api/dvr/recordings/{}/play", row.id))
+                .header(header::AUTHORIZATION, bearer("plex:42", "user"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let played = records(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    );
+    let kept = before.iter().filter(|ts| played.contains(ts)).count();
+    let lost = before.len() - kept;
+    let lost_secs = (before.last().unwrap() - before.first().unwrap()) as f64 / 1e9
+        * lost as f64
+        / before.len() as f64;
+    println!(
+        "MEASURED pre-interruption records={} lost={} lost_secs={lost_secs:.2}",
+        before.len(),
+        lost
+    );
+    assert_eq!(lost, 0, "{lost_secs:.2} s recorded before the interruption were lost");
+    assert!(played.iter().any(|ts| *ts > resumed_at), "the resumed part plays too");
 }
