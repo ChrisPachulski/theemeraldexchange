@@ -19,6 +19,7 @@ pub mod encoders;
 pub mod keyframes;
 pub mod langid;
 pub mod plan;
+pub mod preencode;
 pub mod routes;
 pub mod session;
 mod subcache;
