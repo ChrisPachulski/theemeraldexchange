@@ -21,7 +21,10 @@ def main() -> int:
     if len(a) < 2:
         sys.exit(__doc__)
     scale = float(a[a.index("--length-scale") + 1]) if "--length-scale" in a else 1.0
-    from piper import PiperVoice, SynthesisConfig
+    try:
+        from piper_tts import PiperVoice, SynthesisConfig
+    except ImportError:
+        from piper import PiperVoice, SynthesisConfig
 
     voice = PiperVoice.load(a[1])
     script = json.load(open(a[0]))
