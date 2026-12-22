@@ -134,6 +134,15 @@ impl SimProvider {
         self.cards.insert(token.to_string(), card);
     }
 
+    /// Number and total amount of the charges that succeeded here: what the
+    /// card networks actually moved, to reconcile against the engine.
+    pub fn successful_charges(&self) -> (usize, i64) {
+        (
+            self.charges.len(),
+            self.charges.iter().map(|c| c.amount).sum(),
+        )
+    }
+
     /// The simulated clock.
     pub fn clock(&self) -> Timestamp {
         self.clock

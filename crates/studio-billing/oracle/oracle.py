@@ -338,7 +338,7 @@ class Account:
             self.invoices.append({
                 "sub": self.subs.index(sub), "reason": "subscription_cycle",
                 "created_at": at, "period": [start, end], "total": price,
-                "credit_applied": 0, "amount_due": 0, "status": "void",
+                "credit_applied": 0, "amount_due": price, "status": "void",
                 "paid_at": None, "charge": None,
             })
             sub["periods"].append({"start": start, "end": end, "basis": "void"})

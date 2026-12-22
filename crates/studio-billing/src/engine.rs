@@ -562,7 +562,6 @@ impl Engine {
 
     fn record_charge(
         &mut self,
-        tenant: TenantId,
         member: MemberId,
         amount: i64,
         at: Timestamp,
@@ -570,6 +569,7 @@ impl Engine {
         processor_fee: i64,
         purpose: ChargePurpose,
     ) -> ChargeId {
+        let tenant = self.s.members[member.idx()].tenant;
         let fee = &self.s.tenants[tenant.idx()].config.platform_fee;
         let platform_fee = mul_div(amount, fee.percent_bps, BPS, fee.rounding);
         let id = ChargeId(self.s.charges.len() as u64);
@@ -653,7 +653,6 @@ impl Engine {
         match outcome {
             Ok((charge_ref, fee)) => {
                 let c = self.record_charge(
-                    tenant,
                     member,
                     due,
                     at,
@@ -892,7 +891,7 @@ impl Engine {
                 }],
                 total: price,
                 credit_applied: 0,
-                amount_due: 0,
+                amount_due: price,
                 status: InvoiceStatus::Void,
                 paid_at: None,
                 charge: None,
@@ -1459,7 +1458,6 @@ impl Engine {
             };
             let id = PurchaseId(e.s.purchases.len() as u64);
             let c = e.record_charge(
-                tenant,
                 member,
                 amount,
                 at,

@@ -69,6 +69,13 @@ pub struct RunOutput {
     pub stats: RunStats,
 }
 
+/// What a keyed command resolved to the first time it ran.
+type Resolved = (
+    Option<SubscriptionId>,
+    Option<InvoiceId>,
+    Option<(ChargeId, i64)>,
+);
+
 enum Step {
     Op {
         account: usize,
@@ -287,14 +294,7 @@ pub fn run(sc: &Scenario, opts: RunOptions) -> RunOutput {
     let mut card_seq = 0u64;
     // What each keyed command resolved to the first time, so a replay sends
     // the very same request.
-    let mut resolved: BTreeMap<
-        (usize, usize),
-        (
-            Option<SubscriptionId>,
-            Option<InvoiceId>,
-            Option<(ChargeId, i64)>,
-        ),
-    > = BTreeMap::new();
+    let mut resolved: BTreeMap<(usize, usize), Resolved> = BTreeMap::new();
 
     while let Some((at, class, n)) = agenda.pop_first() {
         let step = steps.remove(&n).expect("step");
