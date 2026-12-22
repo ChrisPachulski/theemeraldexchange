@@ -119,3 +119,7 @@ scripts/security/exposure-drift.log
 # >>> starforge managed (ephemeral runtime dirs) >>>
 .claude/worktrees/
 # <<< starforge managed <<<
+
+# Playback rig: generated fixtures, npm cache, work dirs and reports
+/rig/.cache/
+/rig/out/
