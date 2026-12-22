@@ -898,6 +898,39 @@ pub fn sidecar_vtt_args(input: &str, source_index: i64, out_path: &str) -> Vec<S
     ]
 }
 
+/// Build the ffmpeg argument vector that writes SEVERAL text subtitle streams
+/// as WebVTT in one invocation: one output per `(stream index, output path)`.
+///
+/// Like [`sidecar_vtt_args`] this maps no video or audio and never paces to
+/// wall-clock, but the container is demuxed once for all the streams instead
+/// of once per stream (see [`crate::subs::embedded`]). Each output carries its
+/// own `-map` / codec / format options, which ffmpeg applies to the output
+/// file that follows them.
+pub fn subtitle_tracks_vtt_args(input: &str, outputs: &[(i64, String)]) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-nostdin".into(),
+        // Global: never prompt before overwriting (stdin is null).
+        "-y".into(),
+        "-i".into(),
+        input.to_string(),
+    ];
+    for (source_index, out_path) in outputs {
+        args.extend([
+            "-map".into(),
+            format!("0:{source_index}"),
+            "-c:s".into(),
+            "webvtt".into(),
+            "-f".into(),
+            "webvtt".into(),
+            out_path.clone(),
+        ]);
+    }
+    args
+}
+
 /// Compose the `-vf` filtergraph from scale / tone-map / burn-in. Returns
 /// `None` when no filter is needed (e.g. an encode driven solely by an audio
 /// or container change).
