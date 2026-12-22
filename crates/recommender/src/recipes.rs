@@ -4,6 +4,7 @@
 
 pub mod fused;
 pub mod ranker;
+pub mod tonight;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -90,6 +91,8 @@ pub struct Caches {
     models: Mutex<HashMap<(String, &'static str), Arc<ranker::Model>>>,
     model_fit: Mutex<()>,
     idf: Mutex<fused::IdfCache>,
+    /// The Tonight row's per-member taste.
+    pub tonight: tonight::TasteCache,
     /// Pins the catalog's "this year" (goldens); None is the UTC year.
     pub this_year: Option<i32>,
 }
