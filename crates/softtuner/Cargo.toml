@@ -1,0 +1,30 @@
+[package]
+name = "softtuner"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Dev/test software tuner: speaks the HDHomeRun HTTP interface (and a minimal Xtream live path) and replays recorded MPEG-TS broadcasts in real time with scripted faults. Never deployed."
+publish = false
+
+[[bin]]
+name = "softtuner"
+path = "src/main.rs"
+
+[lib]
+name = "softtuner"
+path = "src/lib.rs"
+
+[dependencies]
+# The HTTP side is a few fixed GET/POST routes served straight off the socket
+# (no axum): a tuner fault has to reset, stall or black-hole a connection, which
+# a framework's connection handling hides.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "signal"] }
+serde.workspace = true
+serde_json.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"
