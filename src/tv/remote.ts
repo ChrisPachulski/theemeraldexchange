@@ -16,7 +16,7 @@
 
 import { isBackspace, registerPlatformKeys, remoteKey, type RemoteKey } from './keys'
 import { isTvLayer, openOsk, openPicker, type TvLayer } from './layers'
-import { useNativeIme } from './mode'
+import { prefersNativeIme } from './mode'
 import { pick, type Box, type Direction } from './spatial'
 
 const CONTROL_SEL =
@@ -95,6 +95,23 @@ function focusEl(el: HTMLElement) {
   if (!topOverlay()) lastFocus.set(routeKey(), el)
 }
 
+/** The control nearest the top-left of a screen's content: where a viewer
+ *  looks first. Top counts for more than left, so a wide row's first card
+ *  beats a button floating at the right edge above it. */
+function firstByPosition(root: ParentNode): HTMLElement | null {
+  let best: HTMLElement | null = null
+  let bestScore = Infinity
+  for (const el of controlsIn(root)) {
+    const r = el.getBoundingClientRect()
+    const s = r.top + r.left * 0.3
+    if (s < bestScore) {
+      bestScore = s
+      best = el
+    }
+  }
+  return best
+}
+
 function initialTarget(scope: HTMLElement | null): HTMLElement | null {
   if (scope) {
     if (scope.matches(PLAYER_SEL)) return scope
@@ -107,7 +124,7 @@ function initialTarget(scope: HTMLElement | null): HTMLElement | null {
   const preferred = document.querySelector<HTMLElement>('main [data-tv-autofocus]')
   if (preferred && shown(preferred)) return preferred
   const main = document.querySelector('main')
-  return (main && controlsIn(main)[0]) ?? controlsIn(document)[0] ?? null
+  return (main && firstByPosition(main)) ?? controlsIn(document)[0] ?? null
 }
 
 /** Put focus somewhere sensible when it is nowhere (page load, a route
@@ -500,7 +517,7 @@ function settleFocus() {
     if (main && active && main.contains(active) && active !== main) {
       routeFocusUntil = 0
     } else {
-      const first = main ? (main.querySelector<HTMLElement>('[data-tv-autofocus]') ?? controlsIn(main)[0]) : null
+      const first = main ? (main.querySelector<HTMLElement>('[data-tv-autofocus]') ?? firstByPosition(main)) : null
       if (first && shown(first)) {
         routeFocusUntil = 0
         focusEl(first)
@@ -522,7 +539,7 @@ let installed = false
 export function installRemote() {
   if (installed) return
   installed = true
-  nativeIme = useNativeIme()
+  nativeIme = prefersNativeIme()
   registerPlatformKeys()
 
   const s = state()

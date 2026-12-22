@@ -65,13 +65,11 @@ html.tv sup {
    DESIGN.md: focus is a Cut Emerald outline. At ten feet it is the cursor,
    so it is thicker (0.2rem ~ 5px at 1080p), always on for the focused
    element (old TV engines have no :focus-visible), and carries a soft glow
-   plus a slight lift so it reads over artwork. */
+   so it reads over artwork. */
 html.tv :focus {
   outline: 0.2rem solid var(--emerald);
   outline-offset: 0.15rem;
   box-shadow: 0 0 0 0.45rem rgba(0, 0, 0, 0.55), 0 0 1.6rem 0.3rem rgba(21, 163, 98, 0.55);
-  position: relative;
-  z-index: 2;
 }
 
 /* Containers that only hold focus for the trap (a dialog, the player's
@@ -81,18 +79,6 @@ html.tv [role='dialog']:focus,
 html.tv main:focus {
   outline: none;
   box-shadow: none;
-  z-index: auto;
-}
-
-/* The focused element of a fixed or absolutely placed control keeps its
-   own positioning. */
-html.tv .home__entry:focus,
-html.tv .top-nav :focus,
-html.tv .home-nav :focus,
-html.tv .replay-btn:focus,
-html.tv .tv-layer :focus {
-  position: revert;
-  position: revert-layer;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -371,4 +357,9 @@ html.tv .home-nav__brand {
 
 html.tv select {
   font-size: var(--t-xs);
+}
+
+/* The intro clip is a second video; TV mode never plays it (see Kraken.tsx). */
+html.tv .replay-btn {
+  display: none;
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { GemScene } from '../../lib/gemScene'
 import { prefersReducedMotion } from '../../lib/viewTransition'
+import { isTvMode } from '../../tv/mode'
 import './EmeraldMark.css'
 
 interface EmeraldMarkProps {
@@ -37,6 +38,9 @@ export function EmeraldMark({ width = 64, variant = 'single', className }: Emera
     // have webdriver set, so production is unaffected — the canvas
     // still renders with its aria-label as a graceful fallback.
     if (typeof navigator !== 'undefined' && navigator.webdriver) return
+    // TV mode keeps the static glyph: no WebGL scene (and no three.js
+    // download) on a television's GPU and memory budget.
+    if (isTvMode()) return
 
     // three.js is ~600KB and only the brand mark uses it, so GemScene lives in
     // its own lazy chunk pulled in here after mount. The <canvas> below already

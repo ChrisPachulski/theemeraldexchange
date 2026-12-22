@@ -9,7 +9,7 @@
 //   - at build time over the CSS of `npm run build:tv`, because a packaged
 //     app loaded from file:// may not read its own cssRules.
 
-import { flooredFontSize } from './fontFloorRule'
+import { flooredFontShorthand, flooredFontSize } from './fontFloorRule'
 
 const done = new WeakSet<CSSStyleSheet>()
 
@@ -20,6 +20,12 @@ function floorRules(rules: CSSRuleList) {
     if (size) {
       const next = flooredFontSize(size)
       if (next) rule.style!.setProperty('font-size', next, rule.style!.getPropertyPriority('font-size'))
+    }
+    // A shorthand that mixes a literal size with var() has no longhand value.
+    const shorthand = !size && rule.style ? rule.style.getPropertyValue('font') : ''
+    if (shorthand) {
+      const next = flooredFontShorthand(shorthand)
+      if (next) rule.style!.setProperty('font', next, rule.style!.getPropertyPriority('font'))
     }
     if (rule.cssRules) floorRules(rule.cssRules)
   }

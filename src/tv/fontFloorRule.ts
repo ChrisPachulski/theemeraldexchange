@@ -27,3 +27,13 @@ export function flooredFontSize(value: string): string | null {
       return null
   }
 }
+
+/** The same floor for a `font` shorthand (`0.625rem/1.3 var(--font-mono)`):
+ *  the size is the first length; weights are unitless so they never match. */
+export function flooredFontShorthand(value: string): string | null {
+  const m = /(^|\s)(\d*\.?\d+(?:rem|em|px|pt|%))(?=\s*\/|\s)/.exec(value)
+  if (!m) return null
+  const next = flooredFontSize(m[2])
+  if (!next) return null
+  return value.slice(0, m.index) + m[1] + next + value.slice(m.index + m[0].length)
+}

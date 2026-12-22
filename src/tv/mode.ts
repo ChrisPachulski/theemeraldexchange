@@ -82,7 +82,7 @@ export function initTvMode(): boolean {
 
 /** `?ime=native` (remembered) hands text entry to the platform keyboard
  *  instead of the built-in on-screen one. */
-export function useNativeIme(): boolean {
+export function prefersNativeIme(): boolean {
   const param = new URLSearchParams(window.location.search).get('ime')
   if (param === 'native' || param === 'osk') write('eex.tv.ime', param)
   return read('eex.tv.ime') === 'native'

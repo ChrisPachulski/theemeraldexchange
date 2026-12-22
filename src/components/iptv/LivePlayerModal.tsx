@@ -3,6 +3,8 @@ import IptvPlayer, { type LiveLostReason } from '../player/IptvPlayer'
 import { iptvApi, type StreamGrant } from '../../lib/api/iptv'
 import { ApiError } from '../../lib/api/errors'
 import { useModalA11y } from '../../lib/hooks/useModalA11y'
+import { isTvMode } from '../../tv/mode'
+import { TvChannelSurf } from '../../tv/TvChannelSurf'
 import { MiniGuide } from './MiniGuide'
 import { OFFLINE_REPROBE_MS, RECONNECT_ATTEMPTS, reconnectWaitMs } from './liveReconnect'
 
@@ -222,6 +224,14 @@ export function LivePlayerModal({
           </div>
         )}
       </div>
+      {live && isTvMode() && (
+        <TvChannelSurf
+          categoryIds={guideCategoryIds}
+          favorites={favorites}
+          currentStreamId={Number(itemId)}
+          onPick={(row) => onSurf({ stream_id: row.stream_id, name: row.name })}
+        />
+      )}
       {live && guideOpen && (
         <MiniGuide
           categoryIds={guideCategoryIds}

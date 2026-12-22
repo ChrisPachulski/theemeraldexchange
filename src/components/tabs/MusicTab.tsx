@@ -77,6 +77,8 @@ export function MusicTab() {
           <nav className="music-crumbs" aria-label="Music library">
             <button
               type="button"
+              // TV remote: Back goes up one level of the drill (src/tv/remote.ts).
+              data-tv-back={album ? undefined : ''}
               onClick={() => {
                 setArtist(null)
                 setAlbum(null)
@@ -85,7 +87,7 @@ export function MusicTab() {
               <span aria-hidden="true">‹ </span>Artists
             </button>
             {album && (
-              <button type="button" onClick={() => setAlbum(null)}>
+              <button type="button" data-tv-back="" onClick={() => setAlbum(null)}>
                 <span aria-hidden="true">‹ </span>
                 {artist.name}
               </button>
