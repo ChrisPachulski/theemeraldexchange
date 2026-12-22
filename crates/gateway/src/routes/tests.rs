@@ -696,6 +696,7 @@ async fn own_policy_is_default_open_and_reflects_the_store() {
                     arr: true,
                 }),
                 kid: true,
+                filters: None,
             },
         )
         .await
@@ -759,6 +760,52 @@ async fn admin_policy_routes() {
             "invalid_maxContentRating",
         ),
         (json!({ "kid": "yes" }), "invalid_kid"),
+        (json!({ "filters": [] }), "invalid_filters"),
+        (
+            json!({ "filters": { "violence": "skip" } }),
+            "invalid_filters",
+        ),
+        (
+            json!({ "filters": { "gore": { "action": "skip", "minLevel": 1 } } }),
+            "unknown_filter_key",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "skip", "minLevel": 1, "x": 1 } } }),
+            "unknown_filter_key",
+        ),
+        (
+            json!({ "filters": { "sex": { "minLevel": 1 } } }),
+            "invalid_filter_action",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "blur", "minLevel": 1 } } }),
+            "invalid_filter_action",
+        ),
+        // Muting leaves the picture playing: a language-only action.
+        (
+            json!({ "filters": { "violence": { "action": "mute", "minLevel": 1 } } }),
+            "invalid_filter_action",
+        ),
+        (
+            json!({ "filters": { "flashing": { "action": "mute", "minLevel": 3 } } }),
+            "invalid_filter_action",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "skip", "minLevel": 0 } } }),
+            "invalid_filter_minLevel",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "skip", "minLevel": 4 } } }),
+            "invalid_filter_minLevel",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "skip", "minLevel": "2" } } }),
+            "invalid_filter_minLevel",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "skip", "minLevel": 1.5 } } }),
+            "invalid_filter_minLevel",
+        ),
         (
             json!({ "allowedSections": { "live": "yes", "downloads": true, "arr": true } }),
             "invalid_allowedSections",
@@ -780,6 +827,34 @@ async fn admin_policy_routes() {
     let r = put(&admin, json!({ "allowedSections": null, "kid": false })).await;
     assert_eq!(r.body, OPEN);
     assert_eq!(put(&admin, json!({})).await.body, OPEN);
+
+    // Family filters ride the same document; the member reads their own.
+    let filters = json!({
+        "violence": { "action": "skip", "minLevel": 2 },
+        "sex": { "action": "skip", "minLevel": 1 },
+        "language": { "action": "mute", "minLevel": 2 },
+        "flashing": { "action": "skip", "minLevel": 3 }
+    });
+    let r = put(&admin, json!({ "filters": filters })).await;
+    assert_eq!(r.status, 200);
+    let want = json!({ "maxContentRating": null, "allowedSections": null, "kid": false, "filters": filters });
+    assert_eq!(serde_json::from_str::<Value>(&r.body).unwrap(), want);
+    let own = t.call("GET", "/api/policy", Some(&guest), None).await;
+    assert_eq!(serde_json::from_str::<Value>(&own.body).unwrap(), want);
+    // A category may be left out or switched off, `language` may skip, and an
+    // omitted minLevel acts on every mark.
+    let r = put(
+        &admin,
+        json!({ "filters": { "language": { "action": "skip" }, "sex": { "action": "off", "minLevel": 3 } } }),
+    )
+    .await;
+    assert_eq!(
+        r.body,
+        r#"{"maxContentRating":null,"allowedSections":null,"kid":false,"filters":{"sex":{"action":"off","minLevel":3},"language":{"action":"skip","minLevel":1}}}"#
+    );
+    // No category set is no filters, and the document is the pre-filters one.
+    assert_eq!(put(&admin, json!({ "filters": {} })).await.body, OPEN);
+    assert_eq!(put(&admin, json!({ "filters": null })).await.body, OPEN);
 
     let r = t
         .call(

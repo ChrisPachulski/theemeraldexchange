@@ -716,13 +716,93 @@ pub struct Policy {
     pub max_content_rating: Option<String>,
     pub allowed_sections: Option<Sections>,
     pub kid: bool,
+    /// Family filters. Omitted from the document when unset, so a policy
+    /// written before filters existed reads and writes byte-identically.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Filters>,
+}
+
+/// The content-mark categories a filter can act on.
+pub const FILTER_CATEGORIES: [&str; 4] = ["violence", "sex", "language", "flashing"];
+
+/// What a person's player does with a content mark of one category.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FilterAction {
+    Off,
+    Skip,
+    /// Audio off for the span while the picture plays: `language` only.
+    Mute,
+}
+
+impl FilterAction {
+    /// `mute` is only an action for `language`; anything else is None.
+    pub fn parse(category: &str, action: &str) -> Option<FilterAction> {
+        Some(match action {
+            "off" => FilterAction::Off,
+            "skip" => FilterAction::Skip,
+            "mute" if category == "language" => FilterAction::Mute,
+            _ => return None,
+        })
+    }
+}
+
+/// Act on marks of level >= `min_level` (1 mild, 2 moderate, 3 strong).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Filter {
+    pub action: FilterAction,
+    pub min_level: u8,
+}
+
+/// Per-person family filters. An absent category is off. Unlike the rating
+/// cap these bind an admin's own viewing too, when set on their sub.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Filters {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub violence: Option<Filter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sex: Option<Filter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<Filter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flashing: Option<Filter>,
+}
+
+impl Filters {
+    /// Build from a per-category lookup; None when no category is set, so an
+    /// empty `filters` object stores as no filters at all.
+    pub fn collect<E>(
+        mut get: impl FnMut(&'static str) -> Result<Option<Filter>, E>,
+    ) -> Result<Option<Filters>, E> {
+        let f = Filters {
+            violence: get("violence")?,
+            sex: get("sex")?,
+            language: get("language")?,
+            flashing: get("flashing")?,
+        };
+        Ok((f != Filters::default()).then_some(f))
+    }
+}
+
+/// Lenient read of one category: an unreadable action is no filter, and an
+/// unreadable level falls to 1 (the filter then acts on every mark).
+fn normalize_filter(category: &str, v: &Value) -> Option<Filter> {
+    let action = FilterAction::parse(category, v.get("action")?.as_str()?)?;
+    let min_level = v
+        .get("minLevel")
+        .and_then(Value::as_u64)
+        .filter(|l| (1..=3).contains(l))
+        .map_or(1, |l| l as u8);
+    Some(Filter { action, min_level })
 }
 
 pub type PoliciesFile = IndexMap<String, Policy>;
 
 /// Coerce a persisted value into a Policy (hand-edited files): an unknown
 /// rating is no cap, a partial section map fills the gaps as allowed, a
-/// non-boolean kid is false. The route validates strictly before writing.
+/// non-boolean kid is false, an unreadable filter is off. The route validates
+/// strictly before writing.
 pub fn normalize_policy(v: &Value) -> Policy {
     let sections = v
         .get("allowedSections")
@@ -743,6 +823,12 @@ pub fn normalize_policy(v: &Value) -> Policy {
             .map(String::from),
         allowed_sections: sections,
         kid: v.get("kid") == Some(&Value::Bool(true)),
+        filters: v.get("filters").filter(|f| f.is_object()).and_then(|f| {
+            Filters::collect(|c| {
+                Ok::<_, std::convert::Infallible>(f.get(c).and_then(|v| normalize_filter(c, v)))
+            })
+            .unwrap_or_default()
+        }),
     }
 }
 
