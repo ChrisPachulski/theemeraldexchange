@@ -18,7 +18,8 @@ use crate::db::utc_now_iso;
 /// recently_shown rows older than this are dropped on every write and sweep
 /// (the read window in the user context is the same 30 days).
 pub const RECENTLY_SHOWN_RETENTION_DAYS: i64 = 30;
-/// A feedback event credits the newest rec_log row this recent.
+/// A feedback event without an impression id (or whose id matches no row of
+/// this sub and title) credits the newest rec_log row this recent.
 const FEEDBACK_ATTRIBUTION_MINUTES: i64 = 10;
 
 type Tx = Transaction<'static, Sqlite>;
@@ -59,7 +60,9 @@ fn ok() -> Json<Value> {
 }
 
 /// Store a feedback signal, clear the signals it contradicts, and credit the
-/// newest in-window recommendation of the title (rec_outcomes).
+/// recommendation it came from (rec_outcomes): the rec_log row of the event's
+/// impression id when it names one of this sub's rows for the title, else the
+/// newest in-window recommendation of the title (last-touch).
 pub async fn feedback(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -69,6 +72,7 @@ pub async fn feedback(
     let ev = validate::feedback(&body).map_err(ApiError::Invalid)?;
     let sub = authoritative_sub(&st.config, principal.as_ref(), &ev.sub)?;
     let (kind, tmdb_id, signal) = (ev.kind, ev.tmdb_id, ev.signal);
+    let impression_id = ev.impression_id;
     let clear = match signal {
         "dislike" => {
             "DELETE FROM user_feedback WHERE sub=? AND kind=? AND tmdb_id=?
@@ -116,19 +120,40 @@ pub async fn feedback(
         let Some(outcome) = outcome else {
             return Ok((tx, ()));
         };
-        let rec: Option<i64> = sqlx::query_scalar(
-            "SELECT id FROM rec_log
-               WHERE sub = ? AND kind = ? AND tmdb_id = ?
-                 AND datetime(ts) >= datetime('now', ?)
-               ORDER BY datetime(ts) DESC, id DESC LIMIT 1",
-        )
-        .bind(&sub)
-        .bind(kind)
-        .bind(tmdb_id)
-        .bind(format!("-{FEEDBACK_ATTRIBUTION_MINUTES} minutes"))
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(rec_id) = rec else {
+        // The id is only a claim: it must name a row of this sub and title.
+        let exact: Option<i64> = match &impression_id {
+            Some(id) => {
+                sqlx::query_scalar(
+                    "SELECT id FROM rec_log
+                       WHERE impression_id = ? AND tmdb_id = ? AND sub = ? AND kind = ?
+                       ORDER BY id DESC LIMIT 1",
+                )
+                .bind(id)
+                .bind(tmdb_id)
+                .bind(&sub)
+                .bind(kind)
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+            None => None,
+        };
+        let rec: Option<(i64, bool)> = match exact {
+            Some(id) => Some((id, true)),
+            None => sqlx::query_scalar(
+                "SELECT id FROM rec_log
+                   WHERE sub = ? AND kind = ? AND tmdb_id = ?
+                     AND datetime(ts) >= datetime('now', ?)
+                   ORDER BY datetime(ts) DESC, id DESC LIMIT 1",
+            )
+            .bind(&sub)
+            .bind(kind)
+            .bind(tmdb_id)
+            .bind(format!("-{FEEDBACK_ATTRIBUTION_MINUTES} minutes"))
+            .fetch_optional(&mut *tx)
+            .await?
+            .map(|id| (id, false)),
+        };
+        let Some((rec_id, via_impression)) = rec else {
             tracing::warn!(
                 "feedback attribution skipped: no in-session rec_log row sub={sub:?} kind={kind} \
                  tmdb_id={tmdb_id} signal={signal} window={FEEDBACK_ATTRIBUTION_MINUTES}m"
@@ -149,12 +174,15 @@ pub async fn feedback(
             .await?;
         }
         sqlx::query(
-            "INSERT INTO rec_outcomes(rec_id, outcome, ts) VALUES (?, ?, ?)
-               ON CONFLICT(rec_id, outcome) DO UPDATE SET ts = excluded.ts",
+            "INSERT INTO rec_outcomes(rec_id, outcome, ts, via_impression) VALUES (?, ?, ?, ?)
+               ON CONFLICT(rec_id, outcome) DO UPDATE SET
+                 ts = excluded.ts,
+                 via_impression = MAX(via_impression, excluded.via_impression)",
         )
         .bind(rec_id)
         .bind(outcome)
         .bind(&now)
+        .bind(via_impression)
         .execute(&mut *tx)
         .await?;
         Ok((tx, ()))
@@ -195,8 +223,9 @@ pub async fn shown(
     Ok(Json(json!({ "count": count })))
 }
 
-/// Log what the recommender showed (rec_log, for attribution and the funnel)
-/// and mark it shown.
+/// Log what the recommender served (rec_log, for attribution and the funnel)
+/// and mark it shown. The batch's impression id, when the gateway passes the
+/// one /score minted, lands on every row with the item's interleaving arm.
 pub async fn impressions(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -213,8 +242,9 @@ pub async fn impressions(
         let now = utc_now_iso();
         for it in &ev.items {
             sqlx::query(
-                "INSERT INTO rec_log(sub, kind, tmdb_id, rank, score, provenance, model_version, ts)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO rec_log(sub, kind, tmdb_id, rank, score, provenance, model_version,
+                                     ts, impression_id, arm)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&sub)
             .bind(ev.kind)
@@ -224,6 +254,8 @@ pub async fn impressions(
             .bind(it.provenance)
             .bind(&it.model_version)
             .bind(&now)
+            .bind(&ev.impression_id)
+            .bind(it.arm)
             .execute(&mut *tx)
             .await?;
         }
@@ -238,6 +270,40 @@ pub async fn impressions(
         }
         trim_recently_shown(&mut tx).await?;
         Ok((tx, ()))
+    })
+    .await?;
+    Ok(Json(json!({ "count": count })))
+}
+
+/// Cards of one impression became visible in the client: stamp seen_at on
+/// their rec_log rows, once (a repeat report keeps the first time). An id
+/// that names no row of this sub updates nothing.
+pub async fn seen(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let (body, principal) = gate(&st, &headers, &bytes)?;
+    let ev = validate::seen(&body).map_err(ApiError::Invalid)?;
+    if ev.tmdb_ids.is_empty() {
+        return Ok(Json(json!({ "count": 0 })));
+    }
+    let sub = authoritative_sub(&st.config, principal.as_ref(), &ev.sub)?;
+    let count = write(&st.pool, move |mut tx| async move {
+        let ids = serde_json::to_string(&ev.tmdb_ids).expect("ints serialize");
+        let done = sqlx::query(
+            "UPDATE rec_log SET seen_at = ?
+               WHERE impression_id = ? AND sub = ? AND kind = ? AND seen_at IS NULL
+                 AND tmdb_id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(utc_now_iso())
+        .bind(&ev.impression_id)
+        .bind(&sub)
+        .bind(ev.kind)
+        .bind(ids)
+        .execute(&mut *tx)
+        .await?;
+        Ok((tx, done.rows_affected()))
     })
     .await?;
     Ok(Json(json!({ "count": count })))

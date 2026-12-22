@@ -459,8 +459,19 @@ async fn retention_sweep_keeps_attributed_and_recent_rows() {
 ///   only type, msg and loc[0] are compared.
 /// - /events/feedback no longer accepts 'shown', so its literal_error lists
 ///   one signal fewer.
+/// - /metrics/funnel grew per-model_version and per-arm splits, a veto rate
+///   and caveats that describe the window; the Python keys (window_days,
+///   impressions and the four first rates) are compared and must not move.
 fn normalize(path: &str, body: &Value) -> Value {
     let mut body = body.clone();
+    if path.starts_with("/metrics/funnel")
+        && let Some(o) = body.as_object_mut().filter(|o| o.contains_key("metrics"))
+    {
+        o.retain(|k, _| ["window_days", "impressions", "metrics"].contains(&k.as_str()));
+        if let Some(m) = o["metrics"].as_object_mut() {
+            m.remove("veto_rate");
+        }
+    }
     if let Some(details) = body.get_mut("detail").and_then(Value::as_array_mut) {
         for d in details {
             if d["type"] == "json_invalid" {
@@ -835,13 +846,20 @@ async fn score_goldens() {
                 "{name} {}: score {sx} vs {sy}",
                 y["tmdb_id"]
             );
+            // impression_id is this port's own addition: the response's id.
+            assert_eq!(x["impression_id"], got["impression_id"], "{name}");
             let strip = |v: &Value| {
                 let mut v = v.clone();
                 v.as_object_mut().unwrap().remove("score");
+                v.as_object_mut().unwrap().remove("impression_id");
                 v
             };
             assert_eq!(strip(x), strip(y), "{name}: item");
         }
+        assert!(
+            validate::is_impression_id(got["impression_id"].as_str().unwrap()),
+            "{name}: impression_id"
+        );
         let mut gd = got["diag"].as_object().unwrap().clone();
         let mut wd = want["diag"].as_object().unwrap().clone();
         assert!(
@@ -852,4 +870,485 @@ async fn score_goldens() {
         assert_eq!(gd, wd, "{name}: diag");
     }
     assert!(scored >= 25, "{scored}");
+}
+
+// ---- impression ids, visibility and interleaving -----------------------------
+
+const IMP: &str = "0123456789abcdef0123456789abcdef";
+const IMP2: &str = "fedcba9876543210fedcba9876543210";
+const OTHER: &str = "plex:777";
+
+impl App {
+    async fn get(&self, path: &str) -> (u16, Value) {
+        let req = Request::get(path)
+            .header("x-recommender-secret", EVENT)
+            .body(HttpBody::empty())
+            .unwrap();
+        self.send(req).await
+    }
+
+    /// Log one served pick of tmdb 555 the way the gateway does.
+    async fn serve(
+        &self,
+        sub: &str,
+        impression_id: Option<&str>,
+        version: &str,
+        arm: Option<&str>,
+    ) {
+        let mut body = json!({"sub": sub, "kind": "movie", "items": [
+            {"tmdb_id": 555, "rank": 0, "score": 0.5, "provenance": "personalized",
+             "model_version": version}]});
+        if let Some(id) = impression_id {
+            body["impression_id"] = id.into();
+        }
+        if let Some(arm) = arm {
+            body["items"][0]["arm"] = arm.into();
+        }
+        assert_eq!(self.post("/events/impressions", body).await.0, 200);
+    }
+
+    /// (rec_log.model_version, outcome, via_impression) of every outcome.
+    async fn outcomes(&self) -> Vec<(String, String, i64)> {
+        sqlx::query_as(
+            "SELECT r.model_version, o.outcome, o.via_impression
+               FROM rec_outcomes o JOIN rec_log r ON r.id = o.rec_id
+               ORDER BY r.id, o.outcome",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn signal(&self, sub: &str, signal: &str, impression_id: Option<&str>) -> (u16, Value) {
+        let mut body = json!({"sub": sub, "kind": "movie", "tmdb_id": 555, "signal": signal});
+        if let Some(id) = impression_id {
+            body["impression_id"] = id.into();
+        }
+        self.post("/events/feedback", body).await
+    }
+}
+
+fn outcome(version: &str, outcome: &str, via: i64) -> (String, String, i64) {
+    (version.into(), outcome.into(), via)
+}
+
+#[tokio::test]
+async fn impressions_store_the_id_and_arm_and_old_bodies_still_work() {
+    let a = events_app().await;
+    a.serve(SUB, None, "v0", None).await;
+    a.serve(SUB, Some(IMP), "v1", Some("b")).await;
+    let rows: Vec<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT model_version, impression_id, arm, seen_at FROM rec_log ORDER BY id",
+    )
+    .fetch_all(&a.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("v0".into(), None, None, None),
+            ("v1".into(), Some(IMP.into()), Some("b".into()), None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_outcome_with_an_impression_id_credits_exactly_that_pick() {
+    let a = events_app().await;
+    // The same title served twice, by two model versions; last-touch would
+    // always pick the newer v2 row.
+    a.serve(SUB, Some(IMP), "v1", None).await;
+    a.serve(SUB, Some(IMP2), "v2", None).await;
+
+    assert_eq!(a.signal(SUB, "clicked", Some(IMP)).await.0, 200);
+    assert_eq!(a.outcomes().await, [outcome("v1", "clicked", 1)]);
+
+    // No id (an old client): the last-touch rule, flagged as such.
+    assert_eq!(a.signal(SUB, "added", None).await.0, 200);
+    assert_eq!(a.signal(SUB, "clicked", Some(IMP2)).await.0, 200);
+    assert_eq!(
+        a.outcomes().await,
+        [
+            outcome("v1", "clicked", 1),
+            outcome("v2", "added", 0),
+            outcome("v2", "clicked", 1),
+        ]
+    );
+
+    // An exact match does not expire with the 10-minute last-touch window.
+    sqlx::query("UPDATE rec_log SET ts = '2026-01-01T00:00:00.000000+00:00'")
+        .execute(&a.pool)
+        .await
+        .unwrap();
+    assert_eq!(a.signal(SUB, "like", Some(IMP)).await.0, 200);
+    assert!(a.outcomes().await.contains(&outcome("v1", "liked", 1)));
+    // ... while an event without one now finds nothing to credit.
+    let before = a.outcomes().await;
+    assert_eq!(a.signal(SUB, "clicked", None).await.0, 200);
+    assert_eq!(a.outcomes().await, before);
+}
+
+#[tokio::test]
+async fn an_impression_id_of_another_sub_or_title_falls_back_to_last_touch() {
+    let a = events_app().await;
+    a.serve(SUB, Some(IMP), "v1", None).await;
+    // OTHER never saw IMP: nothing of theirs to credit, and SUB's row is untouched.
+    assert_eq!(a.signal(OTHER, "clicked", Some(IMP)).await.0, 200);
+    assert_eq!(a.outcomes().await, []);
+    // With a recent row of their own, the fallback credits that one.
+    a.serve(OTHER, Some(IMP2), "v2", None).await;
+    assert_eq!(a.signal(OTHER, "clicked", Some(IMP)).await.0, 200);
+    assert_eq!(a.outcomes().await, [outcome("v2", "clicked", 0)]);
+    // A well-formed id that names nothing behaves the same.
+    let unknown = "a".repeat(32);
+    assert_eq!(a.signal(SUB, "added", Some(&unknown)).await.0, 200);
+    assert!(a.outcomes().await.contains(&outcome("v1", "added", 0)));
+}
+
+#[tokio::test]
+async fn impression_ids_are_shape_checked_everywhere() {
+    let a = events_app().await;
+    a.serve(SUB, Some(IMP), "v1", None).await;
+    let upper = IMP.to_uppercase();
+    let long = format!("{IMP}0");
+    let bad: Vec<Value> = vec![
+        json!(""),
+        json!("abc"),
+        json!(upper),
+        json!(long),
+        json!(&IMP[1..]),
+        json!("0123456789abcdef0123456789abcdeg"),
+        json!("0123456789abcdef 123456789abcdef"),
+        json!(12345),
+        json!(["0123456789abcdef0123456789abcdef"]),
+    ];
+    for id in &bad {
+        for (path, body) in [
+            (
+                "/events/feedback",
+                json!({"sub": SUB, "kind": "movie", "tmdb_id": 555, "signal": "clicked",
+                       "impression_id": id}),
+            ),
+            (
+                "/events/impressions",
+                json!({"sub": SUB, "kind": "movie", "impression_id": id, "items": [
+                    {"tmdb_id": 9, "rank": 0, "score": 0.5, "provenance": "discover",
+                     "model_version": "v"}]}),
+            ),
+            (
+                "/events/impressions/seen",
+                json!({"sub": SUB, "kind": "movie", "impression_id": id, "tmdb_ids": [555]}),
+            ),
+        ] {
+            let (status, body) = a.post(path, body).await;
+            assert_eq!(status, 422, "{path} {id}: {body}");
+            assert_eq!(
+                body["detail"][0]["loc"],
+                json!(["body", "impression_id"]),
+                "{path} {id}"
+            );
+        }
+    }
+    // Nothing was written by any of them.
+    assert_eq!(a.count("rec_log").await, 1);
+    assert_eq!(a.count("rec_outcomes").await, 0);
+    assert_eq!(a.count("user_feedback").await, 0);
+    let seen: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rec_log WHERE seen_at IS NOT NULL")
+        .fetch_one(&a.pool)
+        .await
+        .unwrap();
+    assert_eq!(seen, 0);
+
+    // null is "no id"; a bad arm is refused; seen needs its id.
+    let (status, _) = a
+        .post(
+            "/events/feedback",
+            json!({"sub": SUB, "kind": "movie", "tmdb_id": 555, "signal": "clicked",
+                   "impression_id": null}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (status, body) = a
+        .post(
+            "/events/impressions",
+            json!({"sub": SUB, "kind": "movie", "items": [
+                {"tmdb_id": 9, "rank": 0, "score": 0.5, "provenance": "discover",
+                 "model_version": "v", "arm": "c"}]}),
+        )
+        .await;
+    assert_eq!(status, 422, "{body}");
+    let (status, body) = a
+        .post(
+            "/events/impressions/seen",
+            json!({"sub": SUB, "kind": "movie", "tmdb_ids": [555]}),
+        )
+        .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(body["detail"][0]["type"], "missing");
+}
+
+#[tokio::test]
+async fn seen_stamps_the_impressions_own_rows_once() {
+    let a = events_app().await;
+    a.serve(SUB, Some(IMP), "v1", None).await;
+    a.serve(SUB, Some(IMP2), "v2", None).await;
+    let seen_at = |pool: SqlitePool| async move {
+        sqlx::query_scalar::<_, Option<String>>("SELECT seen_at FROM rec_log ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let report = |sub: &'static str, id: &'static str, ids: Value| {
+        a.post(
+            "/events/impressions/seen",
+            json!({"sub": sub, "kind": "movie", "impression_id": id, "tmdb_ids": ids}),
+        )
+    };
+    // Someone else's sub, another kind's title, an empty batch: nothing.
+    assert_eq!(
+        report(OTHER, IMP, json!([555])).await,
+        (200, json!({"count": 0}))
+    );
+    assert_eq!(
+        report(SUB, IMP, json!([556])).await,
+        (200, json!({"count": 0}))
+    );
+    assert_eq!(
+        report(SUB, IMP, json!([])).await,
+        (200, json!({"count": 0}))
+    );
+    assert_eq!(seen_at(a.pool.clone()).await, [None, None]);
+
+    assert_eq!(
+        report(SUB, IMP, json!([555, 556])).await,
+        (200, json!({"count": 1}))
+    );
+    let first = seen_at(a.pool.clone()).await;
+    assert!(first[0].is_some() && first[1].is_none(), "{first:?}");
+    // A repeat keeps the first time.
+    assert_eq!(
+        report(SUB, IMP, json!([555])).await,
+        (200, json!({"count": 0}))
+    );
+    assert_eq!(seen_at(a.pool.clone()).await, first);
+
+    let (status, body) = report(SUB, IMP, json!([0])).await;
+    assert_eq!(status, 422, "{body}");
+}
+
+#[tokio::test]
+async fn funnel_splits_by_model_version_over_seen_impressions() {
+    let a = events_app().await;
+    // v1: two picks of one impression, one seen and clicked. v2: one pick
+    // logged by an old gateway (no id), added by last-touch.
+    let (status, _) = a
+        .post(
+            "/events/impressions",
+            json!({"sub": SUB, "kind": "movie", "impression_id": IMP, "items": [
+                {"tmdb_id": 555, "rank": 0, "score": 0.5, "provenance": "personalized",
+                 "model_version": "v1"},
+                {"tmdb_id": 556, "rank": 1, "score": 0.4, "provenance": "personalized",
+                 "model_version": "v1"}]}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let (status, _) = a
+        .post(
+            "/events/impressions",
+            json!({"sub": SUB, "kind": "movie", "items": [
+                {"tmdb_id": 700, "rank": 0, "score": 0.5, "provenance": "discover",
+                 "model_version": "v2"}]}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    a.post(
+        "/events/impressions/seen",
+        json!({"sub": SUB, "kind": "movie", "impression_id": IMP, "tmdb_ids": [555]}),
+    )
+    .await;
+    assert_eq!(a.signal(SUB, "clicked", Some(IMP)).await.0, 200);
+    a.post(
+        "/events/feedback",
+        json!({"sub": SUB, "kind": "movie", "tmdb_id": 700, "signal": "added"}),
+    )
+    .await;
+
+    let (status, f) = a.get("/metrics/funnel?window_days=7").await;
+    assert_eq!(status, 200, "{f}");
+    assert_eq!(
+        (f["impressions"].as_i64(), f["seen"].as_i64()),
+        (Some(3), Some(1))
+    );
+    let v = f["by_model_version"].as_array().unwrap();
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[0]["model_version"], "v1");
+    assert_eq!(v[0]["denominator"], "seen");
+    assert_eq!(
+        (v[0]["served"].as_i64(), v[0]["impressions"].as_i64()),
+        (Some(2), Some(1))
+    );
+    assert_eq!(v[0]["metrics"]["click_rate"]["n"], 1);
+    assert_eq!(v[0]["metrics"]["click_rate"]["d"], 1);
+    assert_eq!(v[0]["legacy_attributed_outcomes"], 0);
+    assert_eq!(v[1]["model_version"], "v2");
+    assert_eq!(v[1]["denominator"], "served");
+    assert_eq!(v[1]["metrics"]["added_rate"]["n"], 1);
+    assert_eq!(v[1]["legacy_rows"], 1);
+    assert_eq!(v[1]["legacy_attributed_outcomes"], 1);
+    assert_eq!(
+        f["attribution"],
+        json!({"outcomes": 2, "by_impression_id": 1, "legacy_last_touch": 1,
+               "rows_without_impression_id": 1})
+    );
+    assert_eq!(f["by_arm"], json!([]));
+    assert_eq!(f["arm_comparison"], Value::Null);
+}
+
+/// The synthetic catalog of the /score goldens and one of its request bodies.
+async fn scored_app() -> (App, Value) {
+    let g: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/score-goldens.json")).unwrap();
+    let a = events_app().await;
+    seed_score_golden(&a.pool, &g).await;
+    let sc = g["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sc| sc["name"] == "mmr_default_movie")
+        .unwrap();
+    let body = serde_json::from_str(sc["raw"].as_str().unwrap()).unwrap();
+    (a, body)
+}
+
+fn ids_of(items: &Value) -> Vec<i64> {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["tmdb_id"].as_i64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn score_mints_one_impression_id_per_response() {
+    let (a, body) = scored_app().await;
+    let (status, first) = a.post("/score", body.clone()).await;
+    assert_eq!(status, 200, "{first}");
+    let id = first["impression_id"].as_str().unwrap();
+    assert!(validate::is_impression_id(id), "{id}");
+    let items = first["items"].as_array().unwrap();
+    assert_eq!(items.len(), 20);
+    for it in items {
+        assert_eq!(it["impression_id"], id);
+        // One ranker: no arm, and the version stays at the top level.
+        assert!(it.get("arm").is_none() && it.get("model_version").is_none());
+    }
+    assert!(first["diag"].get("interleave").is_none());
+    let (_, second) = a.post("/score", body).await;
+    assert_ne!(second["impression_id"], first["impression_id"]);
+    assert_eq!(ids_of(&second["items"]), ids_of(&first["items"]));
+}
+
+#[tokio::test]
+async fn a_flagged_challenger_shares_the_strip_and_nothing_else_does() {
+    let (a, body) = scored_app().await;
+    sqlx::raw_sql(
+        "INSERT INTO model_config(version, recipe, params_json, active, created_at) VALUES
+           ('v-a', 'baseline_cosine', '{}', 1, '2026-01-01'),
+           ('v-b', 'mmr_diverse', '{\"mmr_lambda\": 0.3}', 0, '2026-01-01')",
+    )
+    .execute(&a.pool)
+    .await
+    .unwrap();
+    // An inactive config is not a challenger until someone flags it.
+    let (_, alone) = a.post("/score", body.clone()).await;
+    assert_eq!(alone["model_version"], "v-a");
+    assert!(alone["diag"].get("interleave").is_none());
+    assert!(alone["items"][0].get("arm").is_none());
+    let a_ranking = ids_of(&alone["items"]);
+
+    sqlx::query("UPDATE model_config SET challenger = 1 WHERE version = 'v-b'")
+        .execute(&a.pool)
+        .await
+        .unwrap();
+    let (status, both) = a.post("/score", body.clone()).await;
+    assert_eq!(status, 200, "{both}");
+    // The active config is still the active config.
+    assert_eq!(
+        (&both["model_version"], &both["recipe"]),
+        (&json!("v-a"), &json!("baseline_cosine"))
+    );
+    let items = both["items"].as_array().unwrap();
+    assert_eq!(items.len(), 20);
+    let ids = ids_of(&both["items"]);
+    let unique: std::collections::HashSet<i64> = ids.iter().copied().collect();
+    assert_eq!(unique.len(), ids.len(), "no title twice");
+    let of = |arm: &str| -> Vec<i64> {
+        items
+            .iter()
+            .filter(|i| i["arm"] == arm)
+            .map(|i| i["tmdb_id"].as_i64().unwrap())
+            .collect()
+    };
+    let (picks_a, picks_b) = (of("a"), of("b"));
+    assert_eq!(picks_a.len() + picks_b.len(), 20);
+    assert!(
+        picks_a.len().abs_diff(picks_b.len()) <= 1,
+        "{picks_a:?} {picks_b:?}"
+    );
+    for it in items {
+        assert_eq!(it["impression_id"], both["impression_id"]);
+        let version = if it["arm"] == "a" { "v-a" } else { "v-b" };
+        assert_eq!(it["model_version"], version);
+    }
+    // Arm a's picks are the active ranking's, in its order.
+    let mut rest = a_ranking.iter();
+    for id in &picks_a {
+        assert!(
+            rest.any(|r| r == id),
+            "{id} out of the active ranking's order"
+        );
+    }
+    assert_eq!(
+        both["diag"]["interleave"],
+        json!({"challenger_version": "v-b", "challenger_recipe": "mmr_diverse",
+               "a": picks_a.len(), "b": picks_b.len()})
+    );
+
+    // A challenger that cannot score never costs the household its strip.
+    sqlx::query("UPDATE model_config SET recipe = 'nope' WHERE version = 'v-b'")
+        .execute(&a.pool)
+        .await
+        .unwrap();
+    let (status, fallback) = a.post("/score", body).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids_of(&fallback["items"]), a_ranking);
+    assert!(fallback["items"][0].get("arm").is_none());
+}
+
+#[tokio::test]
+async fn a_cold_start_household_is_never_interleaved() {
+    let (a, _) = scored_app().await;
+    sqlx::raw_sql(
+        "INSERT INTO model_config(version, recipe, params_json, active, challenger, created_at)
+           VALUES ('v-a', 'baseline_cosine', '{}', 1, 0, '2026-01-01'),
+                  ('v-b', 'mmr_diverse', '{}', 0, 1, '2026-01-01')",
+    )
+    .execute(&a.pool)
+    .await
+    .unwrap();
+    let (status, body) = a
+        .post(
+            "/score",
+            json!({"sub": "google:12345", "kind": "movie", "n": 20, "library": [],
+                   "feedback": [], "household_rejections": []}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["recipe"], "cold_start_trending");
+    assert!(body["diag"].get("interleave").is_none());
+    assert!(body["items"][0].get("arm").is_none());
+    assert!(validate::is_impression_id(
+        body["impression_id"].as_str().unwrap()
+    ));
 }

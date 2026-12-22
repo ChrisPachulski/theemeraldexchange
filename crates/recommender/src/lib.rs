@@ -11,6 +11,7 @@ pub mod featurize;
 pub mod holdout;
 pub mod http;
 pub mod ingest;
+pub mod interleave;
 pub mod metrics;
 pub mod optimizer;
 pub mod reasons;
