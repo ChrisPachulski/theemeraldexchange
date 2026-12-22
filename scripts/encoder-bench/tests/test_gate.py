@@ -1,0 +1,112 @@
+"""The yield gate, with every probe mocked."""
+import datetime
+import unittest
+
+from encbench import gate
+
+
+class FakeWorld:
+    def __init__(self):
+        self.now = 1000.0
+        self.naps = []
+        self.active = [0]
+        self.load = [0.5]
+        self.procs = set()
+        self.cpu = [(0, 0)]
+        self.logs = []
+
+    def sleep(self, secs):
+        self.naps.append(secs)
+        self.now += secs
+
+    def pop(self, seq):
+        return seq.pop(0) if len(seq) > 1 else seq[0]
+
+    def gate(self, **kw):
+        def active(_url):
+            value = self.pop(self.active)
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        return gate.YieldGate(
+            sleep=self.sleep, clock=lambda: self.now,
+            loadavg=lambda: self.pop(self.load),
+            cpu_times=lambda: self.pop(self.cpu),
+            active_sessions=active,
+            process_check=lambda name: name in self.procs,
+            log=self.logs.append, **kw,
+        )
+
+
+class GateTest(unittest.TestCase):
+    def test_quiet_box_goes_straight_through(self):
+        w = FakeWorld()
+        g = w.gate(health_url="http://localhost/health", max_load=4.0)
+        self.assertEqual(g.busy_reasons(), [])
+        self.assertTrue(g.wait_until_clear())
+        self.assertEqual(w.naps, [])
+
+    def test_waits_while_a_session_is_active_then_proceeds(self):
+        w = FakeWorld()
+        w.active = [2, 1, 0]
+        g = w.gate(health_url="http://localhost/health", retry_secs=30)
+        self.assertTrue(g.wait_until_clear())
+        self.assertEqual(w.naps, [30, 30])
+        self.assertEqual(g.waited_secs, 60)
+        self.assertIn("2 active session", w.logs[0])
+
+    def test_unreadable_health_counts_as_busy(self):
+        w = FakeWorld()
+        w.active = [OSError("refused"), 0]
+        g = w.gate(health_url="http://localhost/health")
+        self.assertTrue(g.wait_until_clear())
+        self.assertEqual(len(w.naps), 1)
+        self.assertIn("unreadable", w.logs[0])
+
+    def test_no_health_url_means_no_session_check(self):
+        w = FakeWorld()
+        w.active = [OSError("would fail")]
+        self.assertEqual(w.gate().busy_reasons(), [])
+
+    def test_load_and_named_process_block(self):
+        w = FakeWorld()
+        w.load = [5.5]
+        w.procs = {"Plex Transcoder"}
+        reasons = w.gate(max_load=4.0, process_names=["Plex Transcoder"]).busy_reasons()
+        self.assertEqual(len(reasons), 2)
+        self.assertIn("load 5.50", reasons[0])
+        self.assertIn("Plex Transcoder", reasons[1])
+
+    def test_cpu_busy_fraction_is_sampled_over_an_interval(self):
+        w = FakeWorld()
+        w.cpu = [(100, 1000), (190, 1100)]  # 90% of the interval busy
+        g = w.gate(max_cpu_busy=0.5, cpu_sample_secs=1)
+        self.assertIn("cpu 90% busy", g.busy_reasons()[0])
+        w.cpu = [(100, 1000), (120, 1100)]
+        self.assertEqual(g.busy_reasons(), [])
+
+    def test_gives_up_at_the_deadline_without_touching_anything(self):
+        w = FakeWorld()
+        w.active = [1]
+        g = w.gate(health_url="http://localhost/health", retry_secs=30)
+        self.assertFalse(g.wait_until_clear(deadline=w.now + 70))
+        self.assertEqual(w.naps, [30, 30, 10], "the last nap is cut to the window end")
+        self.assertFalse(g.wait_until_clear(deadline=w.now - 1))
+
+    def test_parse_until_rolls_to_tomorrow_and_refuses_a_long_window(self):
+        now = datetime.datetime(2026, 1, 5, 22, 30)
+        self.assertEqual(
+            datetime.datetime.fromtimestamp(gate.parse_until("23:45", now)),
+            datetime.datetime(2026, 1, 5, 23, 45),
+        )
+        self.assertEqual(
+            datetime.datetime.fromtimestamp(gate.parse_until("01:00", now)),
+            datetime.datetime(2026, 1, 6, 1, 0),
+        )
+        with self.assertRaises(ValueError):
+            gate.parse_until("21:00", now)  # 22.5 h away: a typo or another timezone
+
+
+if __name__ == "__main__":
+    unittest.main()

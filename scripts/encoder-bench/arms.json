@@ -1,0 +1,193 @@
+{
+  "version": 1,
+  "about": [
+    "Arms for scripts/encoder-bench. An arm is the transcoder's own argv (from `transcoder print-args`) plus patch operations; see encbench/argvpatch.py for the operations and README.md for the fields.",
+    "`request` is merged into the print-args request (grant-shaped): caps pick the ladder arm. The default caps are the web client's (H.264 only, SDR).",
+    "`group` names the picture size being compared; BD-rate is computed inside a group. Family `h264` is today's encoder with only the rate changed; the baseline arm (no patch at all) is one more point on that curve."
+  ],
+  "request": {
+    "media_kind": "movie",
+    "caps": {
+      "containers": ["mp4"],
+      "video_codecs": ["h264"],
+      "audio_codecs": ["aac"],
+      "hdr": false
+    }
+  },
+  "reference": {
+    "cpu": [
+      {"op": "remove", "flag": "-b:v"},
+      {"op": "remove", "flag": "-maxrate"},
+      {"op": "remove", "flag": "-bufsize"},
+      {"op": "insert", "before": "-f", "args": ["-qp", "0"]}
+    ],
+    "vaapi": [
+      {"op": "remove", "flag": "-b:v"},
+      {"op": "remove", "flag": "-maxrate"},
+      {"op": "remove", "flag": "-bufsize"},
+      {"op": "set", "flag": "-rc_mode", "value": "CQP"},
+      {"op": "set", "flag": "-global_quality", "value": "10"}
+    ],
+    "qsv": [
+      {"op": "remove", "flag": "-b:v"},
+      {"op": "remove", "flag": "-maxrate"},
+      {"op": "remove", "flag": "-bufsize"},
+      {"op": "insert", "before": "-f", "args": ["-global_quality", "10"]}
+    ]
+  },
+  "arms": [
+    {
+      "id": "baseline-{height}",
+      "family": "baseline",
+      "group": "{height}",
+      "baseline": true,
+      "matrix": {"height": [1080, 720]},
+      "request": {"caps": {"max_height": "{height}"}},
+      "patch": []
+    },
+    {
+      "id": "h264-1080-{kbps}k",
+      "family": "h264",
+      "group": "1080",
+      "matrix": {"kbps": [2000, 3500, 5000, 7000, 14000]},
+      "request": {"caps": {"max_height": 1080}},
+      "patch": [
+        {"op": "set", "flag": "-b:v", "value": "{kbps}k"},
+        {"op": "scale", "flag": "-maxrate", "from": "-b:v", "factor": 1.5},
+        {"op": "scale", "flag": "-bufsize", "from": "-b:v", "factor": 3}
+      ]
+    },
+    {
+      "id": "h264-720-{kbps}k",
+      "family": "h264",
+      "group": "720",
+      "matrix": {"kbps": [1000, 1500, 2500, 6000, 8000]},
+      "request": {"caps": {"max_height": 720}},
+      "patch": [
+        {"op": "set", "flag": "-b:v", "value": "{kbps}k"},
+        {"op": "scale", "flag": "-maxrate", "from": "-b:v", "factor": 1.5},
+        {"op": "scale", "flag": "-bufsize", "from": "-b:v", "factor": 3}
+      ]
+    },
+    {
+      "id": "h264-gq{gq}-{height}",
+      "family": "h264-gq",
+      "group": "{height}",
+      "encoders": ["vaapi"],
+      "matrix": {"height": [1080, 720], "gq": [18, 20, 26, 29]},
+      "request": {"caps": {"max_height": "{height}"}},
+      "patch": [
+        {"op": "set", "flag": "-global_quality", "value": "{gq}"}
+      ]
+    },
+    {
+      "id": "hevc-1080-{kbps}k",
+      "family": "hevc",
+      "group": "1080",
+      "encoders": ["cpu"],
+      "matrix": {"kbps": [1000, 1750, 2500, 3500, 5000, 7000, 10000]},
+      "request": {"caps": {"max_height": 1080}},
+      "patch": [
+        {"op": "set", "flag": "-c:v", "value": "libx265"},
+        {"op": "set", "flag": "-b:v", "value": "{kbps}k"},
+        {"op": "scale", "flag": "-maxrate", "from": "-b:v", "factor": 1.5},
+        {"op": "scale", "flag": "-bufsize", "from": "-b:v", "factor": 3},
+        {"op": "insert", "before": "-f", "args": ["-forced-idr", "1", "-tag:v", "hvc1"]},
+        {"op": "insert", "before": "-hls_segment_filename", "args": ["-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"]},
+        {"op": "sub", "flag": "-hls_segment_filename", "pattern": "\\.ts$", "repl": ".m4s"}
+      ]
+    },
+    {
+      "id": "hevc-720-{kbps}k",
+      "family": "hevc",
+      "group": "720",
+      "encoders": ["cpu"],
+      "matrix": {"kbps": [500, 750, 1250, 2000, 3000, 4000]},
+      "request": {"caps": {"max_height": 720}},
+      "patch": [
+        {"op": "set", "flag": "-c:v", "value": "libx265"},
+        {"op": "set", "flag": "-b:v", "value": "{kbps}k"},
+        {"op": "scale", "flag": "-maxrate", "from": "-b:v", "factor": 1.5},
+        {"op": "scale", "flag": "-bufsize", "from": "-b:v", "factor": 3},
+        {"op": "insert", "before": "-f", "args": ["-forced-idr", "1", "-tag:v", "hvc1"]},
+        {"op": "insert", "before": "-hls_segment_filename", "args": ["-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"]},
+        {"op": "sub", "flag": "-hls_segment_filename", "pattern": "\\.ts$", "repl": ".m4s"}
+      ]
+    },
+    {
+      "id": "hevc-{height}-{kbps}k",
+      "family": "hevc",
+      "group": "{height}",
+      "encoders": ["vaapi"],
+      "note": "Placeholder, not yet run on the iGPU: hevc_vaapi with the H.264 arm's low-power QVBR settings. If the driver rejects -bf 2 or QVBR for HEVC the arm is journaled as failed with ffmpeg's message; adjust the patch.",
+      "matrix": {"height": [1080], "kbps": [1750, 2500, 3500, 5000, 7000, 10000]},
+      "request": {"caps": {"max_height": "{height}"}},
+      "patch": [
+        {"op": "set", "flag": "-c:v", "value": "hevc_vaapi"},
+        {"op": "set", "flag": "-profile:v", "value": "main"},
+        {"op": "set", "flag": "-b:v", "value": "{kbps}k"},
+        {"op": "scale", "flag": "-maxrate", "from": "-b:v", "factor": 1.5},
+        {"op": "scale", "flag": "-bufsize", "from": "-b:v", "factor": 3},
+        {"op": "insert", "before": "-f", "args": ["-tag:v", "hvc1"]},
+        {"op": "insert", "before": "-hls_segment_filename", "args": ["-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"]},
+        {"op": "sub", "flag": "-hls_segment_filename", "pattern": "\\.ts$", "repl": ".m4s"}
+      ]
+    },
+    {
+      "id": "av1-1080-{kbps}k",
+      "family": "av1",
+      "group": "1080",
+      "encoders": ["cpu"],
+      "note": "libsvtav1 ignores -force_key_frames (measured with ffmpeg 6.1), so the 2 s segment cadence comes from -g {gop} (source fps x 2).",
+      "matrix": {"kbps": [1000, 1750, 2500, 3500, 5000, 7000, 10000]},
+      "request": {"caps": {"max_height": 1080}},
+      "patch": [
+        {"op": "set", "flag": "-c:v", "value": "libsvtav1"},
+        {"op": "set", "flag": "-preset", "value": "8"},
+        {"op": "set", "flag": "-b:v", "value": "{kbps}k"},
+        {"op": "scale", "flag": "-maxrate", "from": "-b:v", "factor": 1.5},
+        {"op": "scale", "flag": "-bufsize", "from": "-b:v", "factor": 3},
+        {"op": "insert", "before": "-f", "args": ["-g", "{gop}"]},
+        {"op": "insert", "before": "-hls_segment_filename", "args": ["-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"]},
+        {"op": "sub", "flag": "-hls_segment_filename", "pattern": "\\.ts$", "repl": ".m4s"}
+      ]
+    },
+    {
+      "id": "av1-720-{kbps}k",
+      "family": "av1",
+      "group": "720",
+      "encoders": ["cpu"],
+      "matrix": {"kbps": [500, 750, 1250, 2000, 3000, 4000]},
+      "request": {"caps": {"max_height": 720}},
+      "patch": [
+        {"op": "set", "flag": "-c:v", "value": "libsvtav1"},
+        {"op": "set", "flag": "-preset", "value": "8"},
+        {"op": "set", "flag": "-b:v", "value": "{kbps}k"},
+        {"op": "scale", "flag": "-maxrate", "from": "-b:v", "factor": 1.5},
+        {"op": "scale", "flag": "-bufsize", "from": "-b:v", "factor": 3},
+        {"op": "insert", "before": "-f", "args": ["-g", "{gop}"]},
+        {"op": "insert", "before": "-hls_segment_filename", "args": ["-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"]},
+        {"op": "sub", "flag": "-hls_segment_filename", "pattern": "\\.ts$", "repl": ".m4s"}
+      ]
+    },
+    {
+      "id": "av1-vaapi-{height}-{kbps}k",
+      "family": "av1",
+      "group": "{height}",
+      "encoders": ["vaapi"],
+      "enabled": false,
+      "note": "Placeholder, off by default: av1_vaapi needs ffmpeg 6.1+ (the image ships Debian's 5.1) and an iGPU with AV1 encode (Alder Lake has none). Enable on hardware that has both.",
+      "matrix": {"height": [1080], "kbps": [1750, 2500, 3500, 5000, 7000]},
+      "request": {"caps": {"max_height": "{height}"}},
+      "patch": [
+        {"op": "set", "flag": "-c:v", "value": "av1_vaapi"},
+        {"op": "remove", "flag": "-profile:v"},
+        {"op": "set", "flag": "-b:v", "value": "{kbps}k"},
+        {"op": "scale", "flag": "-maxrate", "from": "-b:v", "factor": 1.5},
+        {"op": "scale", "flag": "-bufsize", "from": "-b:v", "factor": 3},
+        {"op": "insert", "before": "-hls_segment_filename", "args": ["-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"]},
+        {"op": "sub", "flag": "-hls_segment_filename", "pattern": "\\.ts$", "repl": ".m4s"}
+      ]
+    }
+  ]
+}

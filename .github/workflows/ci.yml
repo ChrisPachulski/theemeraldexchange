@@ -399,6 +399,23 @@ jobs:
           cache-from: type=gha,scope=ci-transcoder
           cache-to: type=gha,mode=max,scope=ci-transcoder
 
+      - name: Build + push encoder-bench image (main only)
+        # The transcoder image above plus python3, a VMAF-capable ffmpeg and
+        # scripts/encoder-bench (see its README). Bench-only: nothing deploys
+        # it, so a failure here must never fail the run deploy-nas.sh gates on.
+        if: env.PUSH == 'true'
+        continue-on-error: true
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: ./scripts/encoder-bench
+          file: ./scripts/encoder-bench/Dockerfile
+          push: true
+          build-args: |
+            TRANSCODER_IMAGE=${{ steps.rel.outputs.base }}-transcoder:${{ steps.rel.outputs.sha }}
+          tags: |
+            ${{ steps.rel.outputs.base }}-encoder-bench:main
+            ${{ steps.rel.outputs.base }}-encoder-bench:${{ steps.rel.outputs.sha }}
+
       - name: Build recommender image (main only; loaded for the checks below)
         if: env.PUSH == 'true'
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0

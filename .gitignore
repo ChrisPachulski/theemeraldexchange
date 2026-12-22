@@ -26,6 +26,10 @@ dist-ssr
 playback-probe.json
 playback-probe.enabled
 
+# Encoder bench output (scripts/encoder-bench): results, and private/, the
+# title-key -> path map that must never leave the box it was written on.
+encoder-bench-out/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
