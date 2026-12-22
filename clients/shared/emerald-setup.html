@@ -82,7 +82,10 @@
     var k = tv.keys
     if (e.keyCode === k.DOWN && document.activeElement === input) { button.focus(); e.preventDefault() }
     else if (e.keyCode === k.UP && document.activeElement === button) { input.focus(); e.preventDefault() }
-    else if (e.keyCode === k.ENTER && document.activeElement === input && input.value) {
+    else if (e.keyCode === k.ENTER && document.activeElement === button) {
+      // Do not rely on the engine turning OK into a click.
+      connect(); e.preventDefault()
+    } else if (e.keyCode === k.ENTER && document.activeElement === input && input.value) {
       // OK on a filled field submits; on an empty one the TV opens its keyboard.
       connect(); e.preventDefault()
     } else if (e.keyCode === k.BACK) {
