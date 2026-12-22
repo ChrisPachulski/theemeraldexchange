@@ -230,7 +230,7 @@ end function
 ' One sample of every request, for requests.json and the contract test.
 function EE_AllRequests() as object
     base = "https://server.invalid"
-    caps = EE_BuildCaps({ hevc: false, ac3: false, eac3: false, uhd: false, altAudio: true })
+    facts = { hevc: false, ac3: false, eac3: false, uhd: false, altAudio: true }
     grant = "/api/transcode/session/s9"
     return [
         EE_ReqVersion(),
@@ -254,8 +254,8 @@ function EE_AllRequests() as object
         EE_ReqSaveWatch(EE_WatchBody("episode", 31, 120, 1500, false)),
         EE_ReqSuggestions("movie"),
         EE_ReqSuggestions("tv"),
-        EE_ReqPlayback("movie", 7, caps, 0, false),
-        EE_ReqPlayback("episode", 31, caps, 120, true),
+        EE_ReqPlayback("movie", 7, EE_BuildCaps(facts), 0, false),
+        EE_ReqPlayback("episode", 31, EE_BuildCaps(facts), 120, true),
         EE_ReqSubtitles("movie", 7),
         EE_ReqSubtitleFile("/api/media/subtitles/movie/7/file?language=en&source=opensubtitles"),
         EE_ReqHeartbeat(base + grant + "/heartbeat?t=tok"),

@@ -112,7 +112,9 @@ sub endDialog()
 end sub
 
 sub onScreenReady()
-    if not m.launched
+    ' Not while the first-run dialog is open: the order Roku measures is
+    ' AppDialogInitiate, AppDialogComplete, then AppLaunchComplete at Home.
+    if not m.launched and not m.dialogBeacon
         m.launched = true
         m.top.signalBeacon("AppLaunchComplete")
     end if
@@ -131,6 +133,7 @@ sub pushScreen(name as string, params as object)
     m.screens.Push(screen)
     screen.params = params
     screen.setFocus(true)
+    if screen.ready then onScreenReady()
 end sub
 
 sub popScreen()
