@@ -67,6 +67,8 @@ pub struct Row {
     pub fresh: bool,
     /// Served only without media-core.
     pub no_media_core: bool,
+    /// The media kinds `{title}` stands for.
+    pub kinds: &'static [&'static str],
 }
 
 impl Row {
@@ -88,6 +90,10 @@ impl Row {
     }
     fn or_token(mut self, k: StreamKind, rid: &'static str) -> Row {
         self.or_token = Some((k, rid));
+        self
+    }
+    fn kinds(mut self, kinds: &'static [&'static str]) -> Row {
+        self.kinds = kinds;
         self
     }
     fn fresh(mut self) -> Row {
@@ -123,6 +129,7 @@ fn row(
         or_token: None,
         fresh: false,
         no_media_core: false,
+        kinds: &["movie", "episode", "video", "track"],
     }
 }
 
@@ -340,7 +347,8 @@ pub fn rows() -> Vec<Row> {
             "/api/auth/workos/native/start",
             Public,
             "starts the app's PKCE sign-in",
-        ),
+        )
+        .body(json!({"code_challenge": "0123456789012345678901234567890123456789012"})),
         row(
             Edge,
             "POST",
@@ -419,7 +427,7 @@ pub fn rows() -> Vec<Row> {
             "renames one of the caller's own devices",
         )
         .at("/api/devices/self/{own_jti}/name")
-        .body(json!({"name": "Den TV"})),
+        .body(json!({"device_name": "Den TV"})),
         row(
             Edge,
             "GET",
@@ -531,7 +539,7 @@ pub fn rows() -> Vec<Row> {
             "renames any device",
         )
         .at("/api/admin/devices/{member_jti}/name")
-        .body(json!({"name": "Den TV"})),
+        .body(json!({"device_name": "Den TV"})),
         row(
             Edge,
             "GET",
@@ -1262,10 +1270,11 @@ pub fn rows() -> Vec<Row> {
         m("GET", "/api/media/stream/{kind}/{id}", Rated, "a title's bytes, by grant or session")
             .at("/api/media/stream/{title}").or_token(K::Vod, "media:{title}"),
         m("GET", "/api/media/subtitles/{kind}/{id}", Rated, "a title's subtitle list: the dialogue is the content")
-            .at("/api/media/subtitles/{title}"),
+            .at("/api/media/subtitles/{title}")
+.kinds(&["movie", "episode"]),
         m("GET", "/api/media/subtitles/{kind}/{id}/file", Rated, "a title's dialogue")
-            .at("/api/media/subtitles/{title}/file?lang=en&source=opensubtitles"),
-        m("GET", "/api/media/chapters/{kind}/{id}", Rated, "a title's chapter names").at("/api/media/chapters/{title}"),
+            .at("/api/media/subtitles/{title}/file?lang=en&source=opensubtitles").kinds(&["movie", "episode"]),
+        m("GET", "/api/media/chapters/{kind}/{id}", Rated, "a title's chapter names").at("/api/media/chapters/{title}").kinds(&["movie", "episode", "video"]),
         // YouTube is an unrated catalog, hidden from any cap.
         m("GET", "/api/media/youtube/channels", Uncapped, "YouTube channels"),
         m("GET", "/api/media/youtube/channel-art", Uncapped, "a channel's artwork")

@@ -138,7 +138,11 @@ enum Cred {
 
 fn shapes(row: &Row, caller: Caller) -> Vec<Shape> {
     let titles: Vec<(&str, bool)> = if row.at.contains("{title}") {
-        TITLES.to_vec()
+        TITLES
+            .iter()
+            .filter(|(t, _)| row.kinds.iter().any(|k| t.starts_with(&format!("{k}/"))))
+            .copied()
+            .collect()
     } else {
         vec![("", false)]
     };
@@ -155,7 +159,7 @@ fn shapes(row: &Row, caller: Caller) -> Vec<Shape> {
             Access::Token(kind, rid, _) => {
                 let rid = rid.map(String::from).unwrap_or_else(|| match kind {
                     StreamKind::Segment => "http://127.0.0.1:9/a.ts".into(),
-                    StreamKind::Playlist => "playlist".into(),
+                    StreamKind::Playlist => "iptv-channels-all".into(),
                     _ => "7".into(),
                 });
                 push(Cred::Token(kind, rid));
@@ -294,7 +298,15 @@ async fn judge(
             (format!("{want}{of}"), show())
         });
     }
-    let refused = refusal(got.status) && got.reached.is_empty();
+    // An encoded slash can fold the rest of the path into another route's
+    // parameter; that route finding nothing by that name is a refusal too.
+    let refused = if got.reached.is_empty() {
+        refusal(got.status)
+    } else {
+        got.reached
+            .iter()
+            .all(|r| r.route != row.key() && refusal(r.answered))
+    };
     (!(as_plain || refused)).then(|| {
         (
             format!("{want} as when plainly spelled, or a refusal"),

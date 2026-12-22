@@ -59,6 +59,8 @@ pub struct Reached {
     pub route: String,
     pub sub: String,
     pub role: String,
+    /// What the sidecar's handler answered.
+    pub answered: u16,
 }
 
 /// Shared by every world: the listeners, the template database, the callers'
@@ -539,7 +541,7 @@ fn route_of<'a>(routes: &'a [Route], s: Surface, method: &str, path: &str) -> Op
                 && pat
                     .iter()
                     .zip(&segs)
-                    .all(|(p, s)| p == s || (p.starts_with('{') && !s.is_empty()))
+                    .all(|(p, s)| p == s || p.starts_with('{'))
         })
         .min_by_key(|r| r.path.matches('{').count())
 }
@@ -564,13 +566,13 @@ async fn sidecar(
         .await
         .unwrap_or_default();
     let req = Request::from_parts(parts, sidecars::body(bytes));
-    let ran = match side.serve(surface, req).await {
+    let (answered, ran) = match side.serve(surface, req).await {
         Verdict::Refused(status) => return status.into_response(),
         Verdict::Empty(status) => match &hit {
             None => return status.into_response(),
-            Some(_) => None,
+            Some(_) => (status, None),
         },
-        Verdict::Ran(body) => body,
+        Verdict::Ran(status, body) => (status, body),
     };
     let route = hit.map_or_else(|| format!("{} UNKNOWN ROUTE", surface.name()), |r| r.key());
     if let Some(c) = claims {
@@ -578,6 +580,7 @@ async fn sidecar(
             route,
             sub: c.sub,
             role: c.role,
+            answered: answered.as_u16(),
         };
         reached.lock().unwrap().entry(c.req_id).or_default().push(r);
     }
@@ -598,7 +601,7 @@ async fn third_party(req: Request) -> Response {
     let movies: Vec<Value> = [(1, "G"), (2, "PG"), (3, "R"), (4, "")]
         .iter()
         .map(|(id, cert)| {
-            let mut m = json!({"id": id, "title": format!("m{id}"), "tmdbId": id, "year": 2000});
+            let mut m = json!({"id": id, "title": format!("m{id}"), "tmdbId": id, "year": 2000, "rootFolderPath": "/lib"});
             if !cert.is_empty() {
                 m["certification"] = json!(cert);
             }

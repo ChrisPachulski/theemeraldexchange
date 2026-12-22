@@ -18,7 +18,7 @@ pub struct Sidecars;
 pub enum Verdict {
     Refused(StatusCode),
     Empty(StatusCode),
-    Ran(Option<axum::body::Bytes>),
+    Ran(StatusCode, Option<axum::body::Bytes>),
 }
 
 impl Sidecars {

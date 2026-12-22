@@ -39,8 +39,10 @@ pub enum Verdict {
     Refused(StatusCode),
     /// An empty 404 or 405: no such route (or a file handler's miss).
     Empty(StatusCode),
-    /// The handler ran. A JSON success body is kept for the gateway to read.
-    Ran(Option<axum::body::Bytes>),
+    /// The handler ran, and what it answered: a title that does not exist is
+    /// still a caller let through. A JSON success body is kept for the
+    /// gateway to read.
+    Ran(StatusCode, Option<axum::body::Bytes>),
 }
 
 impl Sidecars {
@@ -64,7 +66,7 @@ impl Sidecars {
         let task = tokio::spawn(router.clone().oneshot(req));
         let res = match tokio::time::timeout(PATIENCE, task).await {
             Ok(Ok(Ok(res))) => res,
-            _ => return Verdict::Ran(None),
+            _ => return Verdict::Ran(StatusCode::OK, None),
         };
         let status = res.status();
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
@@ -82,10 +84,10 @@ impl Sidecars {
             return Verdict::Empty(status);
         }
         if !(status.is_success() && json) {
-            return Verdict::Ran(None);
+            return Verdict::Ran(status, None);
         }
         let body = axum::body::to_bytes(res.into_body(), 8 << 20).await;
-        Verdict::Ran(body.ok())
+        Verdict::Ran(status, body.ok())
     }
 }
 
@@ -171,7 +173,8 @@ async fn iptv(dir: &Path, principal: &str, stream: &str) -> Router {
     iptv::api::router(iptv::api::AppState::new(pool, Arc::new(config)))
 }
 
-/// The playlist export only opens for a token on file.
+/// The playlist export only opens for a token on file. The row cannot be
+/// revoked: another cell's account deletion must not decide this one's.
 pub async fn file_playlist_token(dir: &Path, jti: &str, sub: &str) {
     let path = dir.join("iptv.db");
     let pool = iptv::db::open(path.to_str().expect("utf-8 path"))
@@ -186,6 +189,13 @@ pub async fn file_playlist_token(dir: &Path, jti: &str, sub: &str) {
     .execute(&pool)
     .await
     .expect("playlist token row");
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS keep_tokens BEFORE UPDATE ON iptv_playlist_tokens \
+         BEGIN SELECT RAISE(IGNORE); END",
+    )
+    .execute(&pool)
+    .await
+    .expect("playlist token trigger");
     pool.close().await;
 }
 
