@@ -10,6 +10,9 @@
 #   ghcr.io/<owner>/theemeraldexchange-backend      (Dockerfile: the Rust gateway,
 #                                                    BUNDLE_SPA=on → serves the
 #                                                    SPA same-origin)
+#   ghcr.io/<owner>/theemeraldexchange-emerald      (Dockerfile --target emerald:
+#                                                    the whole server as one
+#                                                    program, one container)
 #   ghcr.io/<owner>/theemeraldexchange-media-core   (crates/media-core/Dockerfile)
 #   ghcr.io/<owner>/theemeraldexchange-transcoder   (crates/transcoder/Dockerfile)
 #   ghcr.io/<owner>/theemeraldexchange-iptv         (crates/iptv/Dockerfile)
@@ -50,6 +53,14 @@ jobs:
             dockerfile: ./Dockerfile
             build-args: |
               BUNDLE_SPA=on
+              EEX_RELEASE=${{ github.ref_name }}
+          # The one-container image: the single program `emerald` (all five
+          # services in one process, web app embedded), Dockerfile target
+          # `emerald`. selfhost/docker-compose.one.yml pulls it.
+          - name: emerald
+            dockerfile: ./Dockerfile
+            target: emerald
+            build-args: |
               EEX_RELEASE=${{ github.ref_name }}
           - name: media-core
             dockerfile: ./crates/media-core/Dockerfile
@@ -123,6 +134,8 @@ jobs:
         with:
           context: .
           file: ${{ matrix.service.dockerfile }}
+          # Empty (every service but emerald) builds the Dockerfile's last stage.
+          target: ${{ matrix.service.target }}
           platforms: linux/${{ matrix.platform.arch }}
           build-args: ${{ matrix.service.build-args }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -150,7 +163,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [backend, media-core, transcoder, iptv, recommender]
+        service: [backend, emerald, media-core, transcoder, iptv, recommender]
     steps:
       - name: Download digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
