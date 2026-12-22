@@ -1,0 +1,671 @@
+{
+  "generated_by": "UPDATE_CONTRACT=1 npx vitest run tests/contracts/clientApiSurface.test.ts",
+  "note": "Path parameters hold dummy values (1, movie, ...). src/lib/api is driven for real against a recording fetch; other call sites are read from source.",
+  "calls": [
+    {
+      "method": "DELETE",
+      "path": "/api/account/self",
+      "source": "src/components/auth/UserMenu.tsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/invites",
+      "source": "src/lib/auth/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/invites",
+      "source": "src/lib/auth/admin.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/admin/invites/1",
+      "source": "src/lib/auth/admin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/members",
+      "source": "src/lib/auth/admin.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/admin/members/1",
+      "source": "src/lib/auth/admin.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/apple",
+      "source": "src/lib/auth/appleFlow.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/device/link/claim",
+      "source": "deviceLink.claimDeviceLink"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/logout",
+      "source": "src/lib/auth/AuthProvider.tsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/methods",
+      "source": "src/lib/auth/AuthProvider.tsx"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/plex/check",
+      "source": "src/lib/auth/plexFlow.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/plex/config",
+      "source": "src/lib/auth/plexFlow.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/workos/email/start",
+      "source": "src/components/auth/EmailSignIn.tsx"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/workos/email/verify",
+      "source": "src/components/auth/EmailSignIn.tsx"
+    },
+    {
+      "method": "URL",
+      "path": "/api/auth/workos/start",
+      "source": "src/components/walkthrough/Walkthrough.tsx"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/devices/self",
+      "source": "src/components/auth/DevicesPanel.tsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/devices/self",
+      "source": "src/components/auth/DevicesPanel.tsx"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/devices/self/1",
+      "source": "src/components/auth/DevicesPanel.tsx"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/devices/self/1/name",
+      "source": "src/components/auth/DevicesPanel.tsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/dvr/recordings",
+      "source": "dvr.dvrApi.list"
+    },
+    {
+      "method": "POST",
+      "path": "/api/dvr/recordings",
+      "source": "dvr.dvrApi.schedule"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/dvr/recordings/1",
+      "source": "dvr.dvrApi.remove"
+    },
+    {
+      "method": "POST",
+      "path": "/api/dvr/recordings/1/grant",
+      "source": "dvr.dvrApi.grant"
+    },
+    {
+      "method": "GET",
+      "path": "/api/feedback",
+      "source": "src/lib/hooks/useUserFeedback.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/feedback",
+      "source": "src/lib/hooks/useUserFeedback.ts"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/feedback/1/1/1",
+      "source": "src/lib/hooks/useUserFeedback.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/grabs/by-item",
+      "source": "grabs.grabs.byItem"
+    },
+    {
+      "method": "GET",
+      "path": "/api/grabs/recent",
+      "source": "grabs.grabs.recent"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/categories",
+      "source": "iptv.iptvApi.categories"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/epg/channel/1",
+      "source": "iptv.iptvApi.epgChannel"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/epg/grid",
+      "source": "iptv.iptvApi.epgGrid"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/epg/search",
+      "source": "iptv.iptvApi.epgSearch"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/favorites",
+      "source": "iptv.iptvApi.favorites"
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/favorites",
+      "source": "iptv.iptvApi.addFavorite"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/iptv/favorites/1/1",
+      "source": "iptv.iptvApi.removeFavorite"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/history",
+      "source": "iptv.iptvApi.history"
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/history",
+      "source": "iptv.iptvApi.putHistory"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/live",
+      "source": "iptv.iptvApi.listLive"
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/playlist/token",
+      "source": "iptv.iptvApi.generatePlaylist"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/playlist/tokens",
+      "source": "iptv.iptvApi.listPlaylistTokens"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/iptv/playlist/tokens/1",
+      "source": "iptv.iptvApi.revokePlaylistToken"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/series",
+      "source": "iptv.iptvApi.listSeries"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/series/1",
+      "source": "iptv.iptvApi.seriesDetail"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/sessions",
+      "source": "iptv.iptvApi.listSessions"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/iptv/sessions/1",
+      "source": "iptv.iptvApi.killSession"
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/stream/catchup/1/grant",
+      "source": "iptv.iptvApi.grantCatchup"
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/stream/live/1/grant",
+      "source": "iptv.iptvApi.grantLive"
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/stream/series/1/grant",
+      "source": "iptv.iptvApi.grantSeries"
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/stream/vod/1/grant",
+      "source": "iptv.iptvApi.grantVod"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/vod",
+      "source": "iptv.iptvApi.listVod"
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/vod/1",
+      "source": "iptv.iptvApi.vodDetail"
+    },
+    {
+      "method": "GET",
+      "path": "/api/limits",
+      "source": "src/lib/hooks/useLimits.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/me",
+      "source": "src/lib/auth/session.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/chapters/1/1",
+      "source": "media.mediaApi.chapters"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/episodes",
+      "source": "media.mediaApi.searchEpisodes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/markers",
+      "source": "media.mediaApi.markers"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/movies",
+      "source": "media.mediaApi.movies"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/movies",
+      "source": "media.mediaApi.allMovies"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/music/albums",
+      "source": "media.mediaApi.musicAlbums"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/music/artists",
+      "source": "media.mediaApi.musicArtists"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/music/tracks",
+      "source": "media.mediaApi.musicTracks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/playback/1/1",
+      "source": "media.mediaApi.playback"
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/scan",
+      "source": "media.mediaApi.scan"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/shows",
+      "source": "media.mediaApi.shows"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/shows",
+      "source": "media.mediaApi.allShows"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/shows/1/episodes",
+      "source": "media.mediaApi.episodes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/watch",
+      "source": "media.mediaApi.watch"
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/watch",
+      "source": "media.mediaApi.saveWatch"
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/watch",
+      "source": "media.mediaApi.flushWatch"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/youtube/channels",
+      "source": "media.mediaApi.youtubeChannels"
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/youtube/videos",
+      "source": "media.mediaApi.youtubeVideos"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/notifications/discord",
+      "source": "src/components/auth/DiscordNotifications.tsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/notifications/discord",
+      "source": "src/components/auth/DiscordNotifications.tsx"
+    },
+    {
+      "method": "POST",
+      "path": "/api/notifications/discord",
+      "source": "src/components/auth/DiscordNotifications.tsx"
+    },
+    {
+      "method": "POST",
+      "path": "/api/notifications/discord/test",
+      "source": "src/components/auth/DiscordNotifications.tsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/plex/library-links",
+      "source": "src/lib/hooks/usePlexLinks.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/plex/server-id",
+      "source": "src/lib/hooks/usePlexLinks.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/policy",
+      "source": "src/lib/hooks/usePolicy.ts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/radarr/api/v3/command",
+      "source": "radarr.radarr.command"
+    },
+    {
+      "method": "GET",
+      "path": "/api/radarr/api/v3/history/movie",
+      "source": "radarr.radarr.history"
+    },
+    {
+      "method": "GET",
+      "path": "/api/radarr/api/v3/movie",
+      "source": "radarr.radarr.movies"
+    },
+    {
+      "method": "POST",
+      "path": "/api/radarr/api/v3/movie",
+      "source": "radarr.radarr.addMovie"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/radarr/api/v3/movie/1",
+      "source": "radarr.radarr.removeMovie"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/radarr/api/v3/movie/1",
+      "source": "radarr.radarr.editMovie"
+    },
+    {
+      "method": "POST",
+      "path": "/api/radarr/api/v3/movie/1/upgrade",
+      "source": "radarr.radarr.upgrade"
+    },
+    {
+      "method": "GET",
+      "path": "/api/radarr/api/v3/movie/lookup",
+      "source": "radarr.radarr.lookup"
+    },
+    {
+      "method": "GET",
+      "path": "/api/radarr/api/v3/qualityprofile",
+      "source": "radarr.radarr.qualityProfiles"
+    },
+    {
+      "method": "GET",
+      "path": "/api/radarr/api/v3/queue",
+      "source": "radarr.radarr.queue"
+    },
+    {
+      "method": "GET",
+      "path": "/api/radarr/api/v3/release",
+      "source": "radarr.radarr.releases"
+    },
+    {
+      "method": "POST",
+      "path": "/api/radarr/api/v3/release",
+      "source": "radarr.radarr.grabRelease"
+    },
+    {
+      "method": "GET",
+      "path": "/api/radarr/api/v3/rename",
+      "source": "radarr.radarr.renamePreview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/radarr/api/v3/rootfolder",
+      "source": "radarr.radarr.rootFolders"
+    },
+    {
+      "method": "GET",
+      "path": "/api/radarr/api/v3/system/status",
+      "source": "radarr.radarr.systemStatus"
+    },
+    {
+      "method": "POST",
+      "path": "/api/recommender/event",
+      "source": "recommenderEvents.postClickEvent"
+    },
+    {
+      "method": "GET",
+      "path": "/api/recommender/metrics",
+      "source": "src/components/downloads/UsageDashboard.tsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sab/api",
+      "source": "sab.sab.queue"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sab/api",
+      "source": "sab.sab.history"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/sab/api/queue/1",
+      "source": "sab.sab.deleteItem"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sab/api/queue/1/pause",
+      "source": "sab.sab.pauseItem"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sab/api/queue/1/resume",
+      "source": "sab.sab.resumeItem"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/settings/anthropic-key",
+      "source": "settings.deleteAnthropicKey"
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings/anthropic-key",
+      "source": "settings.getAnthropicKeyInfo"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/settings/anthropic-key",
+      "source": "settings.putAnthropicKey"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sonarr/api/v3/command",
+      "source": "sonarr.sonarr.command"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sonarr/api/v3/episode",
+      "source": "sonarr.sonarr.episodes"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/sonarr/api/v3/episode/monitor",
+      "source": "sonarr.sonarr.monitorEpisodes"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sonarr/api/v3/history/series",
+      "source": "sonarr.sonarr.history"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sonarr/api/v3/qualityprofile",
+      "source": "sonarr.sonarr.qualityProfiles"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sonarr/api/v3/queue",
+      "source": "sonarr.sonarr.queue"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sonarr/api/v3/release",
+      "source": "sonarr.sonarr.releases"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sonarr/api/v3/release",
+      "source": "sonarr.sonarr.grabRelease"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sonarr/api/v3/rename",
+      "source": "sonarr.sonarr.renamePreview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sonarr/api/v3/rootfolder",
+      "source": "sonarr.sonarr.rootFolders"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sonarr/api/v3/series",
+      "source": "sonarr.sonarr.series"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sonarr/api/v3/series",
+      "source": "sonarr.sonarr.addSeries"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/sonarr/api/v3/series/1",
+      "source": "sonarr.sonarr.removeSeries"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/sonarr/api/v3/series/1",
+      "source": "sonarr.sonarr.editSeries"
+    },
+    {
+      "method": "POST",
+      "path": "/api/sonarr/api/v3/series/1/seasons/1/monitor",
+      "source": "sonarr.sonarr.monitorSeason"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sonarr/api/v3/series/lookup",
+      "source": "sonarr.sonarr.lookup"
+    },
+    {
+      "method": "GET",
+      "path": "/api/sonarr/api/v3/system/status",
+      "source": "sonarr.sonarr.systemStatus"
+    },
+    {
+      "method": "URL",
+      "path": "/api/suggestions/1",
+      "source": "src/lib/hooks/useSuggested.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/telemetry/config",
+      "source": "src/lib/telemetry.ts"
+    },
+    {
+      "method": "URL",
+      "path": "/api/telemetry/tunnel",
+      "source": "src/lib/telemetry.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tmdb/credits",
+      "source": "tmdb.fetchCast"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tmdb/person/1",
+      "source": "tmdb.fetchPerson"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tmdb/related",
+      "source": "tmdb.fetchRelated"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tmdb/videos",
+      "source": "tmdb.fetchVideos"
+    },
+    {
+      "method": "GET",
+      "path": "/api/usage/admin",
+      "source": "src/components/downloads/UsageDashboard.tsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/usage/me",
+      "source": "src/components/auth/ApiKeySettings.tsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/users",
+      "source": "src/components/tabs/UsersTab.tsx"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/users/1/policy",
+      "source": "src/lib/auth/admin.ts"
+    },
+    {
+      "method": "GET",
+      "path": "/api/watchlist",
+      "source": "watchlist.watchlistApi.list"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/watchlist/undefined/undefined",
+      "source": "watchlist.watchlistApi.toggle"
+    }
+  ]
+}
