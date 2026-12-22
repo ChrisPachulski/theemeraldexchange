@@ -13,18 +13,58 @@ takes the union.
 With `--center` the film's centre channel alone is heard (5.1 films carry
 dialogue there, clear of music). `--merge OTHER.json` adds another pass's
 spans to this one, so a film can be heard both ways and the union kept.
+`subs OUT.json FILE.srt` adds a film's own subtitles to a finished pass as
+speech: people timed them, so they catch quiet words both detectors miss.
+Captions that are wholly in brackets (sounds, not speech) are skipped.
 
 Usage: transcribe.py FILM OUT.json [--model small.en] [--center] [--merge OTHER.json]
+       transcribe.py subs OUT.json FILE.srt
 Needs: ffmpeg on PATH, `pip install faster-whisper`.
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
 
 
+def srt_ms(stamp: str) -> int:
+    h, m, rest = stamp.strip().split(":")
+    sec, ms = rest.replace(".", ",").split(",")
+    return ((int(h) * 60 + int(m)) * 60 + int(sec)) * 1000 + int(ms)
+
+
+def spoken_cues(srt: str) -> list:
+    """Timed cues of an SRT file that hold speech."""
+    out = []
+    for block in re.split(r"\n\s*\n", srt.replace("\r", "").lstrip("\ufeff").strip()):
+        lines = block.strip().split("\n")
+        at = next((i for i, l in enumerate(lines) if "-->" in l), None)
+        if at is None:
+            continue
+        start, end = lines[at].split("-->")
+        text = re.sub(r"<[^>]+>", "", " ".join(lines[at + 1:])).strip()
+        if not re.sub(r"\([^)]*\)|\[[^\]]*\]", "", text).strip(" -\u266a"):
+            continue
+        out.append({"start_ms": srt_ms(start), "end_ms": srt_ms(end.split()[0]), "text": text})
+    return out
+
+
+def add_subs(out: str, srt: str) -> int:
+    data = json.load(open(out))
+    cues = spoken_cues(open(srt, encoding="utf-8", errors="replace").read())
+    data["spans"] += [{"start_ms": c["start_ms"], "end_ms": c["end_ms"], "source": "subtitle"} for c in cues]
+    data["spans"].sort(key=lambda s: (s["start_ms"], s["end_ms"]))
+    data["cues"] = cues  # people wrote these: better than the recogniser's
+    json.dump(data, open(out, "w"))
+    print(f"{len(cues)} spoken subtitles added", file=sys.stderr)
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) == 4 and sys.argv[1] == "subs":
+        return add_subs(sys.argv[2], sys.argv[3])
     ap = argparse.ArgumentParser()
     ap.add_argument("film")
     ap.add_argument("out")
