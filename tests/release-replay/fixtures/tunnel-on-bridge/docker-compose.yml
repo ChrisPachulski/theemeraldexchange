@@ -1,0 +1,18 @@
+# Fixture: the deployed-but-never-committed state behind the 2026-05-30 API
+# outage. The tunnel was moved off host networking onto its own bridge
+# namespace while its origin stayed "localhost:3001" — where, from inside the
+# tunnel container, nothing listens. The gate's ingress check must refuse it.
+services:
+  backend:
+    image: registry.invalid/app:1.0.0
+    ports:
+      - "127.0.0.1:3001:3001"
+    environment:
+      PORT: "3001"
+  cloudflared:
+    image: cloudflare/cloudflared:2024.12.2
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: "${TUNNEL_TOKEN}"
+    depends_on:
+      - backend
