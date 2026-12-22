@@ -1,6 +1,11 @@
 //! The local recommender sidecar (services/recommender.ts): fire-and-forget
 //! event mirrors (3 s), `/score` (15 s), the admin funnel metrics, and the
-//! `/api/recommender/{event,metrics}` routes.
+//! `/api/recommender/{event,seen,metrics}` routes.
+//!
+//! `/score` mints an impression id per response; it rides to the SPA on each
+//! card and comes back with every outcome (click, add, like, dislike) and
+//! with the visibility report, so the sidecar credits the exact pick. A
+//! client that sends none keeps the sidecar's last-touch attribution.
 //!
 //! Every call carries `x-recommender-secret` when configured and, when the
 //! caller is known and INTERNAL_PRINCIPAL_SECRET is set, an internal-principal
@@ -154,16 +159,60 @@ pub fn spawn_mirror(
     tokio::spawn(async move { mirror(&st, path, body, label, caller.as_ref()).await });
 }
 
-/// A feedback-family event: like, dislike, clicked, added, watched.
+/// The most cards one visibility report may name (the sidecar's batch cap).
+const SEEN_MAX: usize = 200;
+
+/// An impression id exactly as the sidecar mints it: 32 lowercase hex digits.
+pub fn is_impression_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// An `impressionId` that is present but not a well-formed id.
+#[derive(Debug, PartialEq)]
+pub struct BadImpressionId;
+
+/// A client's optional `impressionId`: absent or null is None; anything but
+/// a well-formed id is an error (never forwarded, never guessed at).
+pub fn impression_id_field(v: Option<&Value>) -> Result<Option<String>, BadImpressionId> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if is_impression_id(s) => Ok(Some(s.clone())),
+        Some(_) => Err(BadImpressionId),
+    }
+}
+
+/// Take the SPA's `impressionId` off a Sonarr/Radarr add body before the body
+/// is validated and forwarded: the field is the recommender's, not the *arr's.
+/// A malformed one is dropped, since an add never fails over attribution.
+pub fn take_impression_id(raw: &mut Value) -> Option<String> {
+    let taken = raw.as_object_mut()?.remove("impressionId");
+    impression_id_field(taken.as_ref()).ok().flatten()
+}
+
+/// The 'added' conversion event of a kept Sonarr/Radarr add.
+pub fn added_event(sub: &str, kind: Kind, tmdb_id: &Value, impression_id: Option<&str>) -> Value {
+    let mut ev = json!({ "sub": sub, "kind": kind, "tmdb_id": tmdb_id, "signal": "added" });
+    if let Some(id) = impression_id {
+        ev["impression_id"] = id.into();
+    }
+    ev
+}
+
+/// A feedback-family event: like, dislike, clicked, added, watched. With the
+/// card's impression id the sidecar credits that exact pick.
 pub fn post_feedback(
     st: &AppState,
     sub: &str,
     kind: Kind,
     tmdb_id: u64,
     signal: &str,
+    impression_id: Option<&str>,
     caller: Option<&Caller>,
 ) {
-    let body = json!({ "sub": sub, "kind": kind, "tmdb_id": tmdb_id, "signal": signal });
+    let mut body = json!({ "sub": sub, "kind": kind, "tmdb_id": tmdb_id, "signal": signal });
+    if let Some(id) = impression_id {
+        body["impression_id"] = id.into();
+    }
     spawn_mirror(
         st,
         "/events/feedback",
@@ -235,6 +284,9 @@ pub struct Impression {
     pub score: f64,
     pub provenance: String,
     pub model_version: String,
+    /// The interleaving arm that drafted the pick, when the strip had two.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arm: Option<String>,
 }
 
 pub fn post_impressions(
@@ -242,17 +294,44 @@ pub fn post_impressions(
     sub: &str,
     kind: Kind,
     items: &[Impression],
+    impression_id: Option<&str>,
     caller: Option<&Caller>,
 ) {
     if items.is_empty() {
         return;
     }
-    let body = json!({ "sub": sub, "kind": kind, "items": items });
+    let mut body = json!({ "sub": sub, "kind": kind, "items": items });
+    if let Some(id) = impression_id {
+        body["impression_id"] = id.into();
+    }
     spawn_mirror(
         st,
         "/events/impressions",
         body,
         "recommender.postImpressions",
+        caller,
+    );
+}
+
+/// Cards of one impression became visible in the client.
+pub fn post_seen(
+    st: &AppState,
+    sub: &str,
+    kind: Kind,
+    impression_id: &str,
+    tmdb_ids: &[u64],
+    caller: Option<&Caller>,
+) {
+    if tmdb_ids.is_empty() {
+        return;
+    }
+    let body =
+        json!({ "sub": sub, "kind": kind, "impression_id": impression_id, "tmdb_ids": tmdb_ids });
+    spawn_mirror(
+        st,
+        "/events/impressions/seen",
+        body,
+        "recommender.postSeen",
         caller,
     );
 }
@@ -339,6 +418,7 @@ fn clamp_window(n: f64) -> i64 {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/recommender/event", post(event))
+        .route("/api/recommender/seen", post(seen))
         .route("/api/recommender/metrics", get(metrics))
 }
 
@@ -376,7 +456,8 @@ async fn metrics(
 /// Mirrors the one client-side signal with no other delivery path: a click
 /// on a suggestion card. 'added' fires server-side once the *arr confirms,
 /// and like/dislike go through /api/feedback's household-veto rules, so the
-/// signal list is locked to 'clicked'.
+/// signal list is locked to 'clicked'. `impressionId` is optional (a card
+/// served before impression ids, or by an older client, has none).
 async fn event(
     State(st): State<AppState>,
     auth::RequireAuth(p): auth::RequireAuth,
@@ -403,10 +484,71 @@ async fn event(
     if raw.get("signal").and_then(Value::as_str) != Some("clicked") {
         return err(StatusCode::BAD_REQUEST, "invalid_signal");
     }
+    let Ok(impression_id) = impression_id_field(raw.get("impressionId")) else {
+        return err(StatusCode::BAD_REQUEST, "invalid_impressionId");
+    };
     // Validation runs either way; the sidecar sees traffic only when on.
     if st.config.use_local_recommender {
         let caller = Caller::new(&p, &headers);
-        post_feedback(&st, &p.session.sub, kind, tmdb_id, "clicked", Some(&caller));
+        post_feedback(
+            &st,
+            &p.session.sub,
+            kind,
+            tmdb_id,
+            "clicked",
+            impression_id.as_deref(),
+            Some(&caller),
+        );
+    }
+    ok()
+}
+
+/// The strip's visibility report: the cards of one impression that scrolled
+/// into view, batched by the client and sent once per card. The sidecar
+/// stamps only rows of this member's own impression.
+async fn seen(
+    State(st): State<AppState>,
+    auth::RequireAuth(p): auth::RequireAuth,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let raw = match auth::json_body(body, EVENT_BODY_LIMIT).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !truthy(&raw) {
+        return err(StatusCode::BAD_REQUEST, "invalid_body");
+    }
+    let Some(kind) = raw
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(Kind::parse)
+    else {
+        return err(StatusCode::BAD_REQUEST, "invalid_kind");
+    };
+    let Ok(Some(impression_id)) = impression_id_field(raw.get("impressionId")) else {
+        return err(StatusCode::BAD_REQUEST, "invalid_impressionId");
+    };
+    let ids = raw
+        .get("tmdbIds")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() <= SEEN_MAX)
+        .and_then(|a| a.iter().map(positive_int).collect::<Option<Vec<u64>>>());
+    let Some(mut ids) = ids else {
+        return err(StatusCode::BAD_REQUEST, "invalid_tmdbIds");
+    };
+    ids.sort_unstable();
+    ids.dedup();
+    if st.config.use_local_recommender {
+        let caller = Caller::new(&p, &headers);
+        post_seen(
+            &st,
+            &p.session.sub,
+            kind,
+            &impression_id,
+            &ids,
+            Some(&caller),
+        );
     }
     ok()
 }

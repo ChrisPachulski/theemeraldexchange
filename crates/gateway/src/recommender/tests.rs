@@ -116,7 +116,7 @@ async fn score_errors_carry_the_status_and_a_bounded_body() {
 async fn mirrors_post_their_bodies_and_swallow_failures() {
     let t = setup(true).await;
     let c = caller(&t.st, ALICE, "user").await;
-    post_feedback(&t.st, "u-1", Kind::Movie, 7, "like", Some(&c));
+    post_feedback(&t.st, "u-1", Kind::Movie, 7, "like", None, Some(&c));
     post_rejection(&t.st, Kind::Tv, 42, None);
     post_shown(&t.st, ALICE, Kind::Movie, &[1, 2, 3], None);
     post_shown(&t.st, ALICE, Kind::Tv, &[], None);
@@ -126,9 +126,17 @@ async fn mirrors_post_their_bodies_and_swallow_failures() {
         score: 0.9,
         provenance: "personalized".into(),
         model_version: "v1".into(),
+        arm: None,
     };
-    post_impressions(&t.st, ALICE, Kind::Movie, std::slice::from_ref(&item), None);
-    post_impressions(&t.st, ALICE, Kind::Tv, &[], None);
+    post_impressions(
+        &t.st,
+        ALICE,
+        Kind::Movie,
+        std::slice::from_ref(&item),
+        None,
+        None,
+    );
+    post_impressions(&t.st, ALICE, Kind::Tv, &[], None, None);
     let mut calls: Vec<(String, Value)> = t
         .rec
         .settle()
@@ -187,6 +195,94 @@ async fn mirrors_post_their_bodies_and_swallow_failures() {
         "{logs}"
     );
     assert!(logs.contains("status=504"), "{logs}");
+}
+
+const IMP: &str = "0123456789abcdef0123456789abcdef";
+
+#[test]
+fn impression_ids_are_shape_checked() {
+    assert!(is_impression_id(IMP));
+    for bad in [
+        "",
+        "abc",
+        "0123456789ABCDEF0123456789ABCDEF",
+        "0123456789abcdef0123456789abcde",
+        "0123456789abcdef0123456789abcdef0",
+        "0123456789abcdef0123456789abcdeg",
+        "0123456789abcdef 123456789abcdef",
+    ] {
+        assert!(!is_impression_id(bad), "{bad:?}");
+    }
+    assert_eq!(impression_id_field(None), Ok(None));
+    assert_eq!(impression_id_field(Some(&Value::Null)), Ok(None));
+    assert_eq!(impression_id_field(Some(&json!(IMP))), Ok(Some(IMP.into())));
+    for bad in [json!("nope"), json!(7), json!([IMP]), json!({ "id": IMP })] {
+        assert_eq!(
+            impression_id_field(Some(&bad)),
+            Err(BadImpressionId),
+            "{bad}"
+        );
+    }
+
+    // An add body gives its id up whether or not the id is any good.
+    let mut body = json!({ "tmdbId": 5, "impressionId": IMP });
+    assert_eq!(take_impression_id(&mut body), Some(IMP.into()));
+    assert_eq!(body, json!({ "tmdbId": 5 }));
+    let mut body = json!({ "tmdbId": 5, "impressionId": "<script>" });
+    assert_eq!(take_impression_id(&mut body), None);
+    assert_eq!(body, json!({ "tmdbId": 5 }));
+    assert_eq!(take_impression_id(&mut json!([1])), None);
+    assert_eq!(
+        added_event(ALICE, Kind::Tv, &json!(9), None),
+        json!({ "sub": ALICE, "kind": "tv", "tmdb_id": 9, "signal": "added" })
+    );
+    assert_eq!(
+        added_event(ALICE, Kind::Tv, &json!(9), Some(IMP))["impression_id"],
+        IMP
+    );
+}
+
+#[tokio::test]
+async fn mirrors_carry_the_impression_id_when_there_is_one() {
+    let t = setup(true).await;
+    post_feedback(&t.st, ALICE, Kind::Movie, 7, "added", Some(IMP), None);
+    let item = Impression {
+        tmdb_id: 7,
+        rank: 0,
+        score: 0.5,
+        provenance: "discover".into(),
+        model_version: "v2".into(),
+        arm: Some("b".into()),
+    };
+    post_impressions(&t.st, ALICE, Kind::Movie, &[item], Some(IMP), None);
+    post_seen(&t.st, ALICE, Kind::Tv, IMP, &[3, 4], None);
+    post_seen(&t.st, ALICE, Kind::Tv, IMP, &[], None);
+    let mut calls: Vec<(String, Value)> = t
+        .rec
+        .settle()
+        .await
+        .into_iter()
+        .map(|c| (c.path, c.body))
+        .collect();
+    calls.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        calls,
+        vec![
+            (
+                "/events/feedback".into(),
+                json!({ "sub": ALICE, "kind": "movie", "tmdb_id": 7, "signal": "added", "impression_id": IMP })
+            ),
+            (
+                "/events/impressions".into(),
+                json!({ "sub": ALICE, "kind": "movie", "impression_id": IMP, "items": [
+                { "tmdb_id": 7, "rank": 0, "score": 0.5, "provenance": "discover", "model_version": "v2", "arm": "b" }] })
+            ),
+            (
+                "/events/impressions/seen".into(),
+                json!({ "sub": ALICE, "kind": "tv", "impression_id": IMP, "tmdb_ids": [3, 4] })
+            ),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -437,4 +533,147 @@ async fn metrics_is_admin_only_and_passes_the_funnel_through() {
             r#"{"error":"metrics_unavailable","detail":"funnel metrics 500: boom"}"#
         )
     );
+}
+
+#[tokio::test]
+async fn a_click_forwards_its_impression_id_and_refuses_a_malformed_one() {
+    let t = setup(true).await;
+    let c = member(&t.st, ALICE, "guest", "user").await;
+    let click_with = |id: Value| json!({ "kind": "movie", "tmdbId": 12345, "signal": "clicked", "impressionId": id });
+    assert_eq!(
+        click(&t, Some(&c), click_with(json!(IMP))).await.status,
+        200
+    );
+    // null is an old client's "none".
+    assert_eq!(
+        click(&t, Some(&c), click_with(Value::Null)).await.status,
+        200
+    );
+    let bodies: Vec<Value> = t.rec.settle().await.into_iter().map(|c| c.body).collect();
+    assert_eq!(
+        bodies,
+        vec![
+            json!({ "sub": ALICE, "kind": "movie", "tmdb_id": 12345, "signal": "clicked", "impression_id": IMP }),
+            json!({ "sub": ALICE, "kind": "movie", "tmdb_id": 12345, "signal": "clicked" }),
+        ]
+    );
+    for bad in [
+        json!("abc"),
+        json!(IMP.to_uppercase()),
+        json!(5),
+        json!({ "$ne": 1 }),
+    ] {
+        let r = click(&t, Some(&c), click_with(bad.clone())).await;
+        assert_eq!(
+            (r.status.as_u16(), r.body.as_str()),
+            (400, r#"{"error":"invalid_impressionId"}"#),
+            "{bad}"
+        );
+    }
+    assert!(t.rec.settle().await.is_empty());
+}
+
+// --- /api/recommender/seen ---------------------------------------------------------------
+
+async fn seen_req(t: &T, cookie: Option<&str>, body: Value) -> Reply {
+    send(
+        &t.app,
+        json_req("POST", "/api/recommender/seen", cookie, Some(&body)),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn seen_validation() {
+    let t = setup(true).await;
+    let ok_body = json!({ "kind": "movie", "impressionId": IMP, "tmdbIds": [1] });
+    assert_eq!(seen_req(&t, None, ok_body.clone()).await.status, 401);
+    let c = member(&t.st, ALICE, "guest", "user").await;
+    let too_many: Vec<u64> = (1..=201).collect();
+    for (body, code) in [
+        (json!(false), "invalid_body"),
+        (
+            json!({ "kind": "audio", "impressionId": IMP, "tmdbIds": [1] }),
+            "invalid_kind",
+        ),
+        (
+            json!({ "kind": "movie", "tmdbIds": [1] }),
+            "invalid_impressionId",
+        ),
+        (
+            json!({ "kind": "movie", "impressionId": null, "tmdbIds": [1] }),
+            "invalid_impressionId",
+        ),
+        (
+            json!({ "kind": "movie", "impressionId": "0123", "tmdbIds": [1] }),
+            "invalid_impressionId",
+        ),
+        (
+            json!({ "kind": "movie", "impressionId": IMP }),
+            "invalid_tmdbIds",
+        ),
+        (
+            json!({ "kind": "movie", "impressionId": IMP, "tmdbIds": "1" }),
+            "invalid_tmdbIds",
+        ),
+        (
+            json!({ "kind": "movie", "impressionId": IMP, "tmdbIds": [1, 0] }),
+            "invalid_tmdbIds",
+        ),
+        (
+            json!({ "kind": "movie", "impressionId": IMP, "tmdbIds": [1, 2.5] }),
+            "invalid_tmdbIds",
+        ),
+        (
+            json!({ "kind": "movie", "impressionId": IMP, "tmdbIds": [1, "2"] }),
+            "invalid_tmdbIds",
+        ),
+        (
+            json!({ "kind": "movie", "impressionId": IMP, "tmdbIds": too_many }),
+            "invalid_tmdbIds",
+        ),
+    ] {
+        let r = seen_req(&t, Some(&c), body.clone()).await;
+        assert_eq!(
+            (r.status.as_u16(), r.body),
+            (400, format!(r#"{{"error":"{code}"}}"#)),
+            "{body}"
+        );
+    }
+    assert!(
+        t.rec.settle().await.is_empty(),
+        "nothing invalid is mirrored"
+    );
+}
+
+#[tokio::test]
+async fn seen_mirrors_the_members_own_report_only_with_the_local_recommender() {
+    let body = json!({ "kind": "tv", "impressionId": IMP, "tmdbIds": [9, 3, 9] });
+    let off = setup(false).await;
+    let c = member(&off.st, ALICE, "guest", "user").await;
+    let r = seen_req(&off, Some(&c), body.clone()).await;
+    assert_eq!(
+        (r.status.as_u16(), r.body.as_str()),
+        (200, r#"{"ok":true}"#)
+    );
+    assert!(off.rec.settle().await.is_empty());
+
+    let on = setup(true).await;
+    let c = member(&on.st, ALICE, "guest", "user").await;
+    assert_eq!(seen_req(&on, Some(&c), body).await.status, 200);
+    // An empty batch is a no-op, not an error.
+    let none = json!({ "kind": "tv", "impressionId": IMP, "tmdbIds": [] });
+    assert_eq!(seen_req(&on, Some(&c), none).await.status, 200);
+    let calls = on.rec.settle().await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        (calls[0].method.as_str(), calls[0].path.as_str()),
+        ("POST", "/events/impressions/seen")
+    );
+    // The sub is the session's, never the body's; ids are deduped.
+    assert_eq!(
+        calls[0].body,
+        json!({ "sub": ALICE, "kind": "tv", "impression_id": IMP, "tmdb_ids": [3, 9] })
+    );
+    assert_eq!(open(&on.st, calls[0].bearer.as_deref().unwrap()).sub, ALICE);
 }

@@ -847,3 +847,112 @@ async fn media_db_opens_read_only_and_never_creates() {
     std::fs::remove_file(&path).unwrap();
     assert!(cached.get(p).await.is_some(), "cached");
 }
+
+// --- impression ids on the recommender path ---------------------------------------------
+
+const IMP: &str = "0123456789abcdef0123456789abcdef";
+
+fn scored(impression_id: Value, items: Value) -> Route {
+    Route::json(
+        "POST",
+        "/rec/score",
+        200,
+        &json!({ "items": items, "impression_id": impression_id, "model_version": "v7",
+                 "recipe": "mmr_diverse", "diag": {} }),
+    )
+}
+
+fn pick(id: i64, extra: Value) -> Value {
+    let mut v = json!({ "tmdb_id": id, "title": format!("Pick {id}"), "year": 2020,
+                        "poster_path": null, "overview": null, "score": 0.5,
+                        "provenance": "personalized", "reason": "because" });
+    v.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    v
+}
+
+async fn recommender_strip(score: Route) -> (Value, Vec<Call>) {
+    let t = setup(
+        vec![radarr_eleven(), score],
+        &[
+            ("USE_LOCAL_RECOMMENDER", "1"),
+            ("RECOMMENDER_EVENT_SECRET", "rec-secret"),
+        ],
+        fast(),
+        false,
+    )
+    .await;
+    let (status, body) = t.get("/api/suggestions/movie", &[]).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["source"], "recommender", "{body}");
+    let logged = t.calls("/rec/events/impressions").await;
+    (body, logged)
+}
+
+#[tokio::test]
+async fn the_impression_id_rides_every_card_and_the_impression_log() {
+    let items = json!([
+        pick(501, json!({ "impression_id": IMP })),
+        pick(502, json!({ "impression_id": IMP })),
+    ]);
+    let (body, logged) = recommender_strip(scored(json!(IMP), items)).await;
+    let cards = body["items"].as_array().unwrap();
+    assert_eq!(cards.len(), 2);
+    for card in cards {
+        assert_eq!(card["impressionId"], IMP);
+    }
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].body["impression_id"], IMP);
+    assert_eq!(
+        logged[0].body["items"],
+        json!([
+            { "tmdb_id": 501, "rank": 0, "score": 0.5, "provenance": "personalized", "model_version": "v7" },
+            { "tmdb_id": 502, "rank": 1, "score": 0.5, "provenance": "personalized", "model_version": "v7" },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn an_interleaved_strip_logs_each_picks_arm_and_model_version() {
+    let items = json!([
+        pick(
+            501,
+            json!({ "impression_id": IMP, "arm": "b", "model_version": "v8" })
+        ),
+        pick(
+            502,
+            json!({ "impression_id": IMP, "arm": "a", "model_version": "v7" })
+        ),
+        pick(503, json!({ "impression_id": IMP, "arm": "zebra" })),
+    ]);
+    let (body, logged) = recommender_strip(scored(json!(IMP), items)).await;
+    // The arm is the funnel's business, not the client's.
+    assert!(body["items"][0].get("arm").is_none());
+    let rows = logged[0].body["items"].as_array().unwrap();
+    assert_eq!(
+        (&rows[0]["arm"], &rows[0]["model_version"]),
+        (&json!("b"), &json!("v8"))
+    );
+    assert_eq!(
+        (&rows[1]["arm"], &rows[1]["model_version"]),
+        (&json!("a"), &json!("v7"))
+    );
+    assert!(rows[2].get("arm").is_none(), "an unknown arm is dropped");
+    assert_eq!(rows[2]["model_version"], "v7");
+}
+
+#[tokio::test]
+async fn a_sidecar_without_impression_ids_serves_the_old_shapes() {
+    for id in [Value::Null, json!("not-an-id"), json!(42)] {
+        let (body, logged) =
+            recommender_strip(scored(id.clone(), json!([pick(501, json!({}))]))).await;
+        assert!(body["items"][0].get("impressionId").is_none(), "{id}");
+        assert!(logged[0].body.get("impression_id").is_none(), "{id}");
+        assert_eq!(
+            logged[0].body,
+            json!({ "sub": ALICE, "kind": "movie", "items": [
+                { "tmdb_id": 501, "rank": 0, "score": 0.5, "provenance": "personalized", "model_version": "v7" }] })
+        );
+    }
+}
