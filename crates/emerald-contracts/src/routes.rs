@@ -67,10 +67,10 @@ pub fn segments(path: &'static str) -> impl Iterator<Item = Segment> {
 /// selects among `paths`, and its captures by name; None when nothing
 /// matches. The choice is the one axum's matcher makes: at the first segment
 /// where two candidates differ, a literal beats a capture.
-pub fn match_path<'p>(
+pub fn match_path(
     paths: impl IntoIterator<Item = &'static str>,
-    request: &'p [String],
-) -> Option<(&'static str, Vec<(&'static str, &'p str)>)> {
+    request: &[String],
+) -> Option<(&'static str, Vec<(&'static str, &str)>)> {
     let mut best: Option<(&'static str, Vec<bool>)> = None;
     for path in paths {
         let mut literal = Vec::with_capacity(request.len());
