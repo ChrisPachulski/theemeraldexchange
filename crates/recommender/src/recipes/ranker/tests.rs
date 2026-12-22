@@ -478,6 +478,23 @@ fn slate_calibration_pulls_in_underrepresented_genre() {
 }
 
 #[test]
+fn top_k_is_the_head_of_a_stable_sort() {
+    // Few distinct values, so every cut runs through a tie.
+    let mut rng = crate::rng::Generator::new(9);
+    let mut v: Vec<f64> = (0..200).map(|_| (rng.next_u64() % 7) as f64).collect();
+    v.extend([f64::NEG_INFINITY, -0.0, 0.0]);
+    let mut sorted: Vec<usize> = (0..v.len()).collect();
+    sorted.sort_by(|a, b| v[*b].total_cmp(&v[*a]));
+    for k in 0..=v.len() + 1 {
+        let mut want = sorted[..k.min(v.len())].to_vec();
+        let mut got = top_k(&v, k);
+        want.sort_unstable();
+        got.sort_unstable();
+        assert_eq!(got, want, "k = {k}");
+    }
+}
+
+#[test]
 fn solve_matches_a_known_system() {
     let a = [[2.0, 1.0, -1.0], [-3.0, -1.0, 2.0], [-2.0, 1.0, 2.0]];
     let x = solve(a, [8.0, -11.0, -3.0]);

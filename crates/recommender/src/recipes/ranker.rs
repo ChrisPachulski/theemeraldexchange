@@ -28,7 +28,7 @@ use chrono::Datelike;
 use serde_json::{Map, Value, json};
 use sqlx::{Row, SqlitePool};
 
-use super::fused::{KEY_CREW_JOBS_SQL, dot, is_kids};
+use super::fused::{KEY_CREW_JOBS_SQL, TILE, dot, dot_wide, dots, is_kids, widened};
 use super::{Caches, Def, EMBED_EPS, P, RecipeResult, ScoredItem, cold_start_result, diag};
 use crate::config::Config;
 use crate::context::{
@@ -656,42 +656,44 @@ pub fn features(cat: &Catalog, refs: &Refs, rows: &[usize]) -> (Vec<[f64; NF]>, 
     let (np_, nn) = (refs.pos.len(), refs.neg.len());
     let mut xs = Vec::with_capacity(rows.len());
     let mut affinity = Vec::with_capacity(rows.len());
-    for &r in rows {
-        let own_p = refs.pos_col.get(&r).copied();
-        let own_n = refs.neg_col.get(&r).copied();
-        let e = cat.emb(r);
-        let s_pos: Vec<f32> = refs.pos.iter().map(|&p| dot(e, cat.emb(p))).collect();
-        let s_neg: Vec<f32> = refs.neg.iter().map(|&q| dot(e, cat.emb(q))).collect();
-        let (pos_max, pos_topk) = sim_stats(&s_pos, own_p, -1.0);
-        let (neg_max, neg_topk) = sim_stats(&s_neg, own_n, -1.0);
-        let mut x = [0f64; NF];
-        x[0] = f64::from(pos_max);
-        x[1] = f64::from(pos_topk);
-        if nn > 0 {
-            x[2] = f64::from((neg_max - pos_max).max(0.0));
-            x[3] = f64::from((neg_topk - pos_topk).max(0.0));
+    for tile in rows.chunks(TILE) {
+        let embs: Vec<&[f32]> = tile.iter().map(|&r| cat.emb(r)).collect();
+        let sims_pos = dots(&embs, refs.pos.iter().map(|&p| cat.emb(p)));
+        let sims_neg = dots(&embs, refs.neg.iter().map(|&q| cat.emb(q)));
+        for ((&r, s_pos), s_neg) in tile.iter().zip(sims_pos).zip(sims_neg) {
+            let own_p = refs.pos_col.get(&r).copied();
+            let own_n = refs.neg_col.get(&r).copied();
+            let (pos_max, pos_topk) = sim_stats(&s_pos, own_p, -1.0);
+            let (neg_max, neg_topk) = sim_stats(&s_neg, own_n, -1.0);
+            let mut x = [0f64; NF];
+            x[0] = f64::from(pos_max);
+            x[1] = f64::from(pos_topk);
+            if nn > 0 {
+                x[2] = f64::from((neg_max - pos_max).max(0.0));
+                x[3] = f64::from((neg_topk - pos_topk).max(0.0));
+            }
+            let mut aff = s_pos;
+            for (k, m) in mats.iter().enumerate() {
+                let ov_pos = overlap(m, r, &inv_pos[k], np_);
+                let ov_neg = overlap(m, r, &inv_neg[k], nn);
+                x[4 + 2 * k] = f64::from(sim_stats(&ov_pos, own_p, 0.0).0);
+                x[5 + 2 * k] = f64::from(sim_stats(&ov_neg, own_n, 0.0).0);
+                aff.iter_mut().zip(&ov_pos).for_each(|(a, o)| *a += 0.5 * o);
+            }
+            let variant = if own_p.is_some() {
+                1
+            } else if own_n.is_some() {
+                2
+            } else {
+                0
+            };
+            x[CHEAP].copy_from_slice(&cheap(cat, refs, r, variant));
+            if let Some(c) = own_p {
+                aff[c] = f32::NEG_INFINITY;
+            }
+            xs.push(x);
+            affinity.push(aff);
         }
-        let mut aff = s_pos;
-        for (k, m) in mats.iter().enumerate() {
-            let ov_pos = overlap(m, r, &inv_pos[k], np_);
-            let ov_neg = overlap(m, r, &inv_neg[k], nn);
-            x[4 + 2 * k] = f64::from(sim_stats(&ov_pos, own_p, 0.0).0);
-            x[5 + 2 * k] = f64::from(sim_stats(&ov_neg, own_n, 0.0).0);
-            aff.iter_mut().zip(&ov_pos).for_each(|(a, o)| *a += 0.5 * o);
-        }
-        let variant = if own_p.is_some() {
-            1
-        } else if own_n.is_some() {
-            2
-        } else {
-            0
-        };
-        x[CHEAP].copy_from_slice(&cheap(cat, refs, r, variant));
-        if let Some(c) = own_p {
-            aff[c] = f32::NEG_INFINITY;
-        }
-        xs.push(x);
-        affinity.push(aff);
     }
     (xs, affinity)
 }
@@ -925,11 +927,13 @@ impl Caches {
 
 // --- candidates --------------------------------------------------------------
 
-/// Indices of the `k` largest of `v` (argpartition's set; ties to the
-/// earlier index).
+/// Indices of the `k` largest of `v`, in no order (argpartition's set; ties
+/// to the earlier index).
 fn top_k(v: &[f64], k: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..v.len()).collect();
-    idx.sort_by(|a, b| v[*b].total_cmp(&v[*a]));
+    if (1..idx.len()).contains(&k) {
+        idx.select_nth_unstable_by(k - 1, |a, b| v[*b].total_cmp(&v[*a]).then(a.cmp(b)));
+    }
     idx.truncate(k);
     idx
 }
@@ -945,9 +949,10 @@ pub fn interests(cat: &Catalog, rows: &[usize], k: usize) -> (Vec<Vec<f32>>, Vec
         .collect();
     let mut assign = vec![0usize; rows.len()];
     for _ in 0..15 {
-        for (a, &r) in assign.iter_mut().zip(rows) {
-            let e = cat.emb(r);
-            *a = argmax(cent.iter().map(|c| f64::from(dot(e, c))));
+        let slices: Vec<&[f32]> = cent.iter().map(Vec::as_slice).collect();
+        let sims = dots(&slices, rows.iter().map(|&r| cat.emb(r)));
+        for (i, a) in assign.iter_mut().enumerate() {
+            *a = argmax(sims.iter().map(|s| f64::from(s[i])));
         }
         for (c, centroid) in cent.iter_mut().enumerate() {
             let mut v: Option<Vec<f32>> = None;
@@ -1073,15 +1078,14 @@ pub fn candidates(
     let (cent, sizes) = interests(cat, &refs.pos, k);
     let roots: Vec<f64> = sizes.iter().map(|s| (*s as f64).sqrt()).collect();
     let total = roots.iter().sum::<f64>().max(f64::from(EMBED_EPS));
-    for (c, centroid) in cent.iter().enumerate() {
+    let slices: Vec<&[f32]> = cent.iter().map(Vec::as_slice).collect();
+    let sims = dots(&slices, elig.iter().map(|&r| cat.emb(r)));
+    for (c, sims) in sims.iter().enumerate() {
         let share = roots[c] / total;
         let q = elig
             .len()
             .min(((share * (pool - n_cheap) as f64).round_ties_even() as usize).max(1));
-        let sims: Vec<f64> = elig
-            .iter()
-            .map(|&r| f64::from(dot(cat.emb(r), centroid)))
-            .collect();
+        let sims: Vec<f64> = sims.iter().map(|s| f64::from(*s)).collect();
         picked.extend(top_k(&sims, q).into_iter().map(|i| elig[i]));
     }
     // fresh: the best recent releases by the cheap model, so the slate's
@@ -1146,6 +1150,7 @@ pub fn slate(
     let has_target: Vec<usize> = (0..target.len()).filter(|g| target[*g] > 0.0).collect();
     let mut qsum = vec![0f64; target.len()];
     let mut best_sim = vec![0f64; z.len()];
+    let wide: Vec<Vec<f64>> = emb.iter().map(|e| widened(e)).collect();
     let mut left = vec![true; z.len()];
     let mut seen_coll: HashSet<i64> = HashSet::new();
     let mut chosen = Vec::new();
@@ -1185,8 +1190,8 @@ pub fn slate(
         chosen.push(i);
         left[i] = false;
         qsum.iter_mut().zip(&gdist[i]).for_each(|(q, g)| *q += g);
-        for (b, e) in best_sim.iter_mut().zip(emb) {
-            *b = b.max(f64::from(dot(emb[i], e)));
+        for (b, e) in best_sim.iter_mut().zip(&wide) {
+            *b = b.max(f64::from(dot_wide(&wide[i], e)));
         }
         n_kids += usize::from(kids[i]);
         n_fresh += usize::from(fresh[i]);
