@@ -23,7 +23,12 @@
 //! `Season 2` folder above a bare `E13 - Title.mkv`, the `Title (Year)` folder
 //! above an abbreviated scene file, the release folder above an obfuscated
 //! one. Nothing is invented: an episode whose season is written nowhere has
-//! `season: None`, and a name with no usable title is `Unknown`.
+//! `season: None`, an episode whose show is named nowhere (`S01E02.mkv` in a
+//! generic folder) has an empty title, and a name with nothing usable is
+//! `Unknown`. A show's year is returned in `year`, never inside the title.
+
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
@@ -112,6 +117,10 @@ struct Tok {
     episode: Option<i64>,
     /// A leading `09.03.08`: read as a date only when a title follows.
     soft: bool,
+    /// Inside round brackets.
+    round: bool,
+    /// A marker whose episode is a bare number (`S2 - 07`).
+    bare: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -156,8 +165,18 @@ fn take_digits(s: &str) -> Option<(i64, usize, &str)> {
     Some((s[..n].parse().ok()?, n, &s[n..]))
 }
 
+/// A plausible release year: 1900 up to next year. The clock is read once;
+/// without one the bound is fixed.
 fn is_year(n: i64) -> bool {
-    (1900..=2039).contains(&n)
+    static NEXT_YEAR: OnceLock<i64> = OnceLock::new();
+    let max = *NEXT_YEAR.get_or_init(|| {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        // Mean Gregorian year; a day's error at New Year does not matter.
+        (1970 + secs / 31_556_952) as i64 + 1
+    });
+    (1900..=max.max(2027)).contains(&n)
 }
 
 fn is_resolution(low: &str) -> bool {
@@ -439,6 +458,8 @@ fn new_tok(text: &str, depth: u8, group: u32, sep: Sep, hyph: bool) -> Tok {
         season: None,
         episode: None,
         soft: false,
+        round: false,
+        bare: false,
     };
     let low = tok.low.as_str();
     if all_digits(low) && low.len() <= 9 {
@@ -538,6 +559,7 @@ fn tokenize(seg: &str) -> Vec<Tok> {
     let mut depth = 0u8;
     let mut next_group = 0u32;
     let mut stack: Vec<u32> = Vec::new();
+    let mut round_groups: Vec<u32> = Vec::new();
     let mut sep = Sep::default();
     for c in seg.chars() {
         let c = match c {
@@ -566,6 +588,9 @@ fn tokenize(seg: &str) -> Vec<Tok> {
                 depth = depth.saturating_add(1);
                 next_group += 1;
                 stack.push(next_group);
+                if c == '(' {
+                    round_groups.push(next_group);
+                }
             }
             ']' | ')' | '}' => {
                 depth = depth.saturating_sub(1);
@@ -579,6 +604,9 @@ fn tokenize(seg: &str) -> Vec<Tok> {
         let group = stack.last().copied().unwrap_or(0);
         emit_word(&word, depth, group, &mut sep, &mut out);
     }
+    for t in &mut out {
+        t.round = round_groups.contains(&t.group);
+    }
     out
 }
 
@@ -586,17 +614,21 @@ fn tokenize(seg: &str) -> Vec<Tok> {
 // Markers
 // ---------------------------------------------------------------------------
 
-/// `s01e02`, `s06xe01`, `s6ep5`, `s2014e18`: `(season, episode, more)`.
+/// `s01e02`, `s06xe01`, `s01x02`, `s6ep5`, `s2014e18`: `(season, episode, more)`.
 fn parse_sxe(low: &str) -> Option<(i64, i64, bool)> {
     let rest = low.strip_prefix('s')?;
     let (season, sd, rest) = take_digits(rest)?;
     if sd > 4 {
         return None;
     }
-    let rest = rest.strip_prefix('x').unwrap_or(rest);
-    let rest = rest.strip_prefix("ep").or_else(|| rest.strip_prefix('e'))?;
+    let after_x = rest.strip_prefix('x');
+    let rest = after_x.unwrap_or(rest);
+    let rest = rest
+        .strip_prefix("ep")
+        .or_else(|| rest.strip_prefix('e'))
+        .or(after_x)?;
     let (episode, ed, rest) = take_digits(rest)?;
-    if ed > 4 {
+    if ed > 5 {
         return None;
     }
     if rest.is_empty() {
@@ -608,17 +640,24 @@ fn parse_sxe(low: &str) -> Option<(i64, i64, bool)> {
     more.then_some((season, episode, true))
 }
 
-/// `2x05`, `01x02`, `1940x01`.
+/// `2x05`, `01x02`, `1940x01`, `02x03x04`.
 fn parse_nxm(low: &str) -> Option<(i64, i64)> {
     let (season, sd, rest) = take_digits(low)?;
     let rest = rest.strip_prefix('x')?;
-    let (episode, ed, rest) = take_digits(rest)?;
+    let (episode, ed, mut rest) = take_digits(rest)?;
+    // 02x03x04x15: more episodes follow the first.
+    while let Some((_, d, r)) = rest.strip_prefix('x').and_then(take_digits) {
+        if d > 3 {
+            return None;
+        }
+        rest = r;
+    }
     if !rest.is_empty() || ed > 3 {
         return None;
     }
     match sd {
         1 | 2 if ed <= 2 || season > 0 => Some((season, episode)),
-        4 if is_year(season) && ed == 2 => Some((season, episode)),
+        4 if is_year(season) && ed <= 2 => Some((season, episode)),
         _ => None,
     }
 }
@@ -629,7 +668,7 @@ fn parse_s(low: &str) -> Option<i64> {
     (rest.is_empty() && d <= 2).then_some(n)
 }
 
-/// `e13`, `ep5`, `e01v2`.
+/// `e13`, `ep5`, `e01v2`, `e1e3`.
 fn parse_e(low: &str) -> Option<i64> {
     let rest = low
         .strip_prefix("epi")
@@ -639,7 +678,10 @@ fn parse_e(low: &str) -> Option<i64> {
     let version = rest
         .strip_prefix('v')
         .is_some_and(|v| v.len() == 1 && all_digits(v));
-    (d <= 4 && (rest.is_empty() || version)).then_some(n)
+    let more = rest
+        .strip_prefix('e')
+        .is_some_and(|r| take_digits(r).is_some_and(|(_, _, r)| r.is_empty()));
+    (d <= 5 && (rest.is_empty() || version || more)).then_some(n)
 }
 
 /// `3of9`.
@@ -752,6 +794,19 @@ fn classify_markers(toks: &mut [Tok], season_words: bool) {
     while i < n {
         let low = toks[i].low.clone();
         let class = toks[i].class;
+        // Se.1 afl.2
+        if season_words
+            && low == "se"
+            && i + 2 < n
+            && is_plain_number(&toks[i + 1], 2)
+            && is_episode_word(&toks[i + 2].low)
+        {
+            let s = toks[i + 1].num;
+            mark(&mut toks[i], s, None);
+            toks[i + 1].class = Class::Part;
+            i += 2;
+            continue;
+        }
         if class != Class::Word && class != Class::Number && class != Class::Code {
             i += 1;
             continue;
@@ -787,8 +842,20 @@ fn classify_markers(toks: &mut [Tok], season_words: bool) {
                         continue;
                     }
                     if is_plain_number(next, 3) && (next.hyph || next.dash) {
-                        let e = next.num;
+                        let (e, bare) = (next.num, next.dash);
                         mark(&mut toks[i], Some(s), e);
+                        toks[i].bare = bare;
+                        toks[i + 1].class = Class::Part;
+                        i += 2;
+                        continue;
+                    }
+                    // S02 01, and the absolute S21 999
+                    let same_place = next.depth == toks[i].depth && next.space && !next.dot;
+                    let closes = i + 2 >= n || toks[i + 2].class != Class::Word;
+                    if is_plain_number(next, 4) && same_place && closes {
+                        let (e, bare) = (next.num, next.digits >= 3);
+                        mark(&mut toks[i], Some(s), e);
+                        toks[i].bare = bare;
                         toks[i + 1].class = Class::Part;
                         i += 2;
                         continue;
@@ -859,7 +926,7 @@ fn classify_markers(toks: &mut [Tok], season_words: bool) {
                 let v = next.num.unwrap_or(0);
                 if low == "cap" && (3..=4).contains(&next.digits) {
                     mark(&mut toks[i], Some(v / 100), Some(v % 100));
-                } else if next.digits <= 4 {
+                } else if next.digits <= 5 {
                     mark(&mut toks[i], None, Some(v));
                 } else {
                     i += 1;
@@ -886,7 +953,7 @@ fn classify_markers(toks: &mut [Tok], season_words: bool) {
                 i += 2;
                 continue;
             }
-            if matches!(next_low.as_str(), "bolum" | "серия") {
+            if matches!(next_low.as_str(), "bolum" | "blm" | "серия") {
                 mark(&mut toks[i], None, v);
                 toks[i + 1].class = Class::Part;
                 i += 2;
@@ -928,8 +995,10 @@ struct Opts {
     season_words: bool,
     /// Read a bare number as an episode where the shape supports it.
     weak_numbers: bool,
-    /// The file sits in a season folder or under a shows root.
+    /// The file sits in a season folder or in a show's folder.
     tv: bool,
+    /// The file sits in a season folder or under a shows root.
+    show_root: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1060,11 +1129,15 @@ impl Scan<'_> {
                 }
                 Class::Year => {
                     if !first {
+                        // `Name 1999 2005`, `Name 2001 (2013)`: the later
+                        // year is the year, the earlier one is title.
                         let next_is_year = i + 1 < n
                             && toks[i + 1].class == Class::Year
-                            && toks[i + 1].depth == 0
+                            && toks[i + 1].num != t.num
                             && !toks[i + 1].hyph
-                            && !toks[i + 1].dash;
+                            && !toks[i + 1].dash
+                            && (toks[i + 1].depth == 0
+                                || (sole_in_group(toks, i + 1) && self.marker.is_none()));
                         if !next_is_year {
                             return i;
                         }
@@ -1118,7 +1191,7 @@ impl Scan<'_> {
                 k -= 1;
             }
             let run = end - k;
-            let rest_is_article = k == ts + 1 && is_article(&toks[ts].low);
+            let rest_is_article = is_article(&toks[k - 1].low);
             if run > 0 && !rest_is_article && (alone || (head && run >= 2)) {
                 end = k;
                 followed = true;
@@ -1142,12 +1215,14 @@ fn build_title(toks: &[Tok]) -> String {
     let kept: Vec<&Tok> = toks.iter().filter(|t| !mixed || !cjk(t)).collect();
     let single = |t: &Tok| t.text.chars().count() == 1 && t.text.chars().all(char::is_alphabetic);
     // 2.5 and 1.2.3 keep their dots.
-    let number = |t: &Tok| t.class == Class::Number && t.digits == 1;
+    let number = |t: &Tok| all_digits(&t.text);
     let mut out = String::new();
     for (i, t) in kept.iter().enumerate() {
         if i > 0 {
             let prev = kept[i - 1];
-            if t.hyph {
+            if t.dash {
+                out.push_str(" - ");
+            } else if t.hyph {
                 out.push('-');
             } else if t.dot
                 && !t.space
@@ -1175,338 +1250,661 @@ fn build_title(toks: &[Tok]) -> String {
         .to_string()
 }
 
+/// One segment on its way from tokens to a [`Seg`]. [`analyze`] runs the
+/// steps in order; each fills in a little more.
+struct Draft {
+    toks: Vec<Tok>,
+    o: Opts,
+    seg: Seg,
+    /// Index of the first season/episode marker.
+    marker: Option<usize>,
+    /// The title is `toks[ts..end]`.
+    ts: usize,
+    end: usize,
+    /// No lowercase letter anywhere: capitals say nothing.
+    caseless: bool,
+    /// A fansub name: a leading `[Group]`, a checksum, a fansub tag.
+    anime: bool,
+    /// Carries a source only films come from (`BluRay`, `CAM`, `PPV`).
+    film_source: bool,
+    /// The name starts with its episode number.
+    lead_episode: bool,
+    /// The episode was read from a bare number, not from a marker.
+    bare_episode: bool,
+}
+
+/// Read one path segment (a file stem or a folder name).
 fn analyze(text: &str, o: Opts) -> Seg {
     let mut toks = tokenize(text);
+    promote_bracket_title(&mut toks);
     classify_sequences(&mut toks);
     classify_markers(&mut toks, o.season_words);
-    let n = toks.len();
-    let mut seg = Seg {
-        key: key_of(text),
-        ..Seg::default()
+    let mut d = Draft::new(text, toks, o);
+    if d.toks.is_empty() {
+        return d.seg;
+    }
+    d.keep_closing_date();
+    d.read_markers();
+    d.find_title_start();
+    d.skip_group_prefix();
+    d.read_leading_number();
+    d.find_title_end();
+    d.read_bare_numbers();
+    d.keep_season_tag();
+    d.pick_year();
+    d.finish()
+}
+
+/// `[Group][Title Words][01][1080p]`: a name written wholly in brackets has
+/// its title in the second group, or in the only one.
+fn promote_bracket_title(toks: &mut [Tok]) {
+    if toks.is_empty() || toks.iter().any(|t| t.depth == 0) {
+        return;
+    }
+    let mut groups: Vec<u32> = Vec::new();
+    for t in toks.iter() {
+        if groups.last() != Some(&t.group) {
+            groups.push(t.group);
+        }
+    }
+    let pick = if groups.len() == 1 {
+        groups[0]
+    } else {
+        groups[1]
     };
-    if n == 0 {
-        return seg;
-    }
-    seg.tech = toks.iter().any(|t| t.class == Class::Tech);
-    seg.dated = toks
-        .iter()
-        .any(|t| t.class == Class::Date && !t.soft && t.depth == 0);
-    seg.sample = toks
-        .iter()
-        .any(|t| matches!(t.low.as_str(), "sample" | "proof"));
-    let caseless = !text.chars().any(char::is_lowercase);
-    let anime = (toks[0].depth > 0 && toks.iter().any(|t| t.depth == 0))
-        || toks
-            .iter()
-            .any(|t| t.class == Class::Crc || matches!(t.low.as_str(), "vostfr" | "fansub"));
-
-    // Season and episode from explicit markers: the first of each.
-    let mut marker = None;
-    for (i, t) in toks.iter().enumerate() {
-        if t.class != Class::Marker {
-            continue;
+    let wordy = toks.iter().filter(|t| t.group == pick).all(|t| {
+        matches!(
+            t.class,
+            Class::Word | Class::Lang | Class::Code | Class::Loud
+        )
+    });
+    if wordy {
+        for t in toks.iter_mut().filter(|t| t.group == pick) {
+            t.depth = 0;
+            t.group = 0;
         }
-        marker.get_or_insert(i);
-        if seg.episode.is_none() {
-            if t.episode.is_some() {
-                seg.episode = t.episode;
-                if t.season.is_some() {
-                    seg.season = t.season;
-                    seg.strong = true;
-                    seg.range = (i + 1 < n
-                        && parse_e(&toks[i + 1].low).is_some()
-                        && toks[i + 1].class != Class::Number)
-                        || parse_sxe(&t.low).is_some_and(|m| m.2);
-                } else if seg.season.is_some() {
-                    seg.strong = true;
+    }
+}
+
+/// 307 is season 3, episode 7.
+fn split_number(seg: &mut Seg, v: i64) {
+    seg.season = Some(v / 100);
+    seg.episode = Some(v % 100);
+    seg.raw = Some(v);
+}
+
+impl Draft {
+    fn new(text: &str, toks: Vec<Tok>, o: Opts) -> Self {
+        let anime = toks.first().is_some_and(|t| t.depth > 0) && toks.iter().any(|t| t.depth == 0)
+            || toks
+                .iter()
+                .any(|t| t.class == Class::Crc || matches!(t.low.as_str(), "vostfr" | "fansub"));
+        let film_source = toks.iter().any(|t| {
+            listed(
+                "bluray bdrip brrip bdremux remux bdmux brmux hdcam telesync hdts dvdscr \
+                 screener r5 hddvd ppv",
+                &t.low,
+            )
+        });
+        let seg = Seg {
+            key: key_of(text),
+            tech: toks.iter().any(|t| t.class == Class::Tech),
+            sample: toks
+                .iter()
+                .any(|t| matches!(t.low.as_str(), "sample" | "proof")),
+            ..Seg::default()
+        };
+        Self {
+            caseless: !text.chars().any(char::is_lowercase),
+            anime,
+            film_source,
+            toks,
+            o,
+            seg,
+            marker: None,
+            ts: 0,
+            end: 0,
+            lead_episode: false,
+            bare_episode: false,
+        }
+    }
+
+    fn scan(&self) -> Scan<'_> {
+        Scan {
+            toks: &self.toks,
+            marker: self.marker,
+            caseless: self.caseless,
+            weak: self.weak(),
+        }
+    }
+
+    /// Bare numbers may still be read as the episode.
+    fn weak(&self) -> bool {
+        self.o.weak_numbers && !self.o.folder && self.seg.episode.is_none()
+    }
+
+    /// `My Film 2013-12-09`: a date that closes a name (or is followed only
+    /// by the year) belongs to the title. A date in the middle of a name is
+    /// an air date.
+    fn keep_closing_date(&mut self) {
+        let toks = &mut self.toks;
+        let is_date = |t: &Tok| t.class == Class::Date && !t.soft && t.depth == 0;
+        if let Some(last) = toks.iter().rposition(is_date) {
+            let first = toks.iter().position(is_date).unwrap_or(last);
+            let rest: Vec<&Tok> = toks[last + 1..].iter().filter(|t| t.depth == 0).collect();
+            let closes = rest.is_empty() || (rest.len() == 1 && rest[0].class == Class::Year);
+            let plain = toks.iter().all(|t| t.class != Class::Marker);
+            if closes && plain && first > 0 && toks[..first].iter().all(|t| t.class == Class::Word)
+            {
+                for t in toks.iter_mut().filter(|t| is_date(t)) {
+                    t.class = Class::Word;
                 }
-            } else if seg.season.is_none() {
-                seg.season = t.season;
-                seg.season_word = parse_s(&t.low).is_none();
             }
         }
+        self.seg.dated = toks.iter().any(is_date);
     }
-    let weak = o.weak_numbers && !o.folder && seg.episode.is_none();
 
-    // Where the title starts: after leading brackets, sites and tags.
-    let mut ts = 0;
-    loop {
-        if ts >= n {
-            break;
-        }
-        let t = &toks[ts];
-        if t.depth > 0 || t.class == Class::Site {
-            ts += 1;
-            continue;
-        }
-        if matches!(t.class, Class::Tech | Class::Lang | Class::Code) {
-            let mut j = ts + 1;
-            while j < n && toks[j].depth == 0 && !toks[j].dash && is_noise(&toks[j]) {
-                j += 1;
-            }
-            if j < n && toks[j].depth == 0 && toks[j].dash {
-                ts = j;
+    /// Season and episode from explicit markers: the first of each.
+    fn read_markers(&mut self) {
+        let n = self.toks.len();
+        for i in 0..n {
+            let t = &self.toks[i];
+            if t.class != Class::Marker {
                 continue;
             }
-            if t.class == Class::Tech && ts + 1 < n {
+            self.marker.get_or_insert(i);
+            if self.seg.episode.is_some() {
+                continue;
+            }
+            if t.episode.is_some() {
+                self.seg.episode = t.episode;
+                self.bare_episode = t.bare;
+                if t.season.is_some() {
+                    self.seg.season = t.season;
+                    self.seg.strong = true;
+                    let next_is_episode = i + 1 < n
+                        && parse_e(&self.toks[i + 1].low).is_some()
+                        && self.toks[i + 1].class != Class::Number;
+                    self.seg.range = next_is_episode || parse_sxe(&t.low).is_some_and(|m| m.2);
+                } else if self.seg.season.is_some() {
+                    self.seg.strong = true;
+                }
+            } else if self.seg.season.is_none() {
+                self.seg.season = t.season;
+                self.seg.season_word = parse_s(&t.low).is_none();
+            }
+        }
+    }
+
+    /// Where the title starts: after leading brackets, sites and tags.
+    fn find_title_start(&mut self) {
+        let toks = &mut self.toks;
+        let n = toks.len();
+        let mut ts = 0;
+        while ts < n {
+            let t = &toks[ts];
+            if t.depth > 0 || t.class == Class::Site {
                 ts += 1;
                 continue;
             }
-        }
-        if t.class == Class::Date && t.soft {
-            let after = ts + 3;
-            if after < n && toks[after].class == Class::Word && toks[after].depth == 0 {
-                ts = after;
-                continue;
+            if matches!(t.class, Class::Tech | Class::Lang | Class::Code) {
+                // `Fr - Title`, `h265 - HEVC Title`
+                let mut j = ts + 1;
+                while j < n && toks[j].depth == 0 && !toks[j].dash && is_noise(&toks[j]) {
+                    j += 1;
+                }
+                if j < n && toks[j].depth == 0 && toks[j].dash {
+                    ts = j;
+                    continue;
+                }
+                if t.class == Class::Tech && ts + 1 < n {
+                    ts += 1;
+                    continue;
+                }
             }
-            for t in &mut toks[ts..(ts + 3).min(n)] {
-                t.class = Class::Number;
+            if t.class == Class::Date && t.soft {
+                let after = ts + 3;
+                if after < n && toks[after].class == Class::Word && toks[after].depth == 0 {
+                    ts = after;
+                    continue;
+                }
+                for t in &mut toks[ts..(ts + 3).min(n)] {
+                    t.class = Class::Number;
+                }
             }
+            break;
         }
-        break;
+        if let Some(k) = toks.iter().position(|t| t.class == Class::FilmNo)
+            && k + 1 < n
+        {
+            ts = k + 1;
+        }
+        self.ts = ts;
     }
-    if let Some(k) = toks.iter().position(|t| t.class == Class::FilmNo)
-        && k + 1 < n
-    {
-        ts = k + 1;
-    }
-    // A scene file carries its group in front: `grp-the.title.2016.1080p.x264`.
-    if ts + 1 < n && toks[ts].class == Class::Word && toks[ts].depth == 0 {
-        let prefix = &toks[ts];
-        let next = &toks[ts + 1];
+
+    /// A scene file carries its group in front:
+    /// `grp-the.long.title.2016.1080p.x264`. A hyphenated first word of a
+    /// title (`Iron-Hand.2018`) is told apart by its capital, by a group at
+    /// the end of the name, or by being all there is to the title.
+    fn skip_group_prefix(&mut self) {
+        let (ts, n) = (self.ts, self.toks.len());
+        if ts + 1 >= n || self.toks[ts].class != Class::Word || self.toks[ts].depth > 0 {
+            return;
+        }
+        let toks = &self.toks;
+        let (prefix, next) = (&toks[ts], &toks[ts + 1]);
         let title_case = {
             let mut cs = prefix.text.chars();
             cs.next().is_some_and(char::is_uppercase) && cs.all(char::is_lowercase)
         };
         let last_free = toks.iter().rposition(|t| t.depth == 0);
         let group_at_end = last_free.is_some_and(|l| toks[l].hyph && l > ts + 1);
+        let words_after = self.scan().title_end(ts + 1) - (ts + 1);
         if next.hyph
             && next.depth == 0
             && matches!(next.class, Class::Word | Class::Loud)
             && (2..=6).contains(&prefix.text.chars().count())
             && prefix.text.chars().all(|c| c.is_ascii_alphanumeric())
-            && seg.tech
+            && self.seg.tech
             && !group_at_end
             && !title_case
             && !prefix.dash
+            && words_after >= 2
         {
-            ts += 1;
-            toks[ts].hyph = false;
+            self.ts += 1;
+            self.toks[ts + 1].hyph = false;
         }
     }
-    // `01 - Name`, `003. Name`, `03-Name`, `[Group] 06 Name`, or a lone `01`.
-    let mut lead_episode = false;
-    if weak && ts < n {
+
+    /// `01 - Name`, `003. Name`, `03-Name`, `[Group] 06 Name`, a lone `01`,
+    /// and under a season folder `1 Name` and `4-12 - Name`.
+    fn read_leading_number(&mut self) {
+        let (ts, n) = (self.ts, self.toks.len());
+        if !self.weak() || ts >= n {
+            return;
+        }
+        let toks = &self.toks;
         let t = &toks[ts];
+        if t.class != Class::Number || t.depth > 0 || t.hyph || t.digits > 3 {
+            return;
+        }
         let padded = t.text.starts_with('0') && t.digits >= 2;
-        if t.class == Class::Number && t.depth == 0 && !t.hyph && t.digits <= 3 {
-            let rest_free = toks[ts + 1..].iter().any(|t| t.depth == 0 && !is_noise(t));
-            let ok = if !rest_free {
-                padded || t.versioned || o.tv
-            } else if o.tv && t.digits >= 2 {
-                toks[ts + 1].depth == 0 && toks[ts + 1].class == Class::Word
-            } else {
-                let next = &toks[ts + 1];
-                next.depth == 0
-                    && matches!(
-                        next.class,
-                        Class::Word | Class::Lang | Class::Code | Class::Loud
-                    )
-                    && (next.dash || next.hyph || (next.dot && next.space) || (ts > 0 && padded))
-            };
-            if ok {
-                seg.episode = t.num;
-                if t.digits == 3 && !padded {
-                    seg.raw = t.num;
-                }
-                lead_episode = true;
-                ts += 1;
-                if ts < n {
-                    toks[ts].hyph = false;
-                }
-            }
+        // 4-12 - Name
+        if self.o.show_root
+            && ts + 2 < n
+            && t.digits <= 2
+            && is_plain_number(&toks[ts + 1], 2)
+            && toks[ts + 1].digits == 2
+            && toks[ts + 1].hyph
+            && toks[ts + 2].dash
+        {
+            self.seg.season = t.num;
+            self.seg.episode = toks[ts + 1].num;
+            self.seg.strong = true;
+            self.lead_episode = true;
+            self.ts += 2;
+            return;
+        }
+        let rest_free = toks[ts + 1..].iter().any(|t| t.depth == 0 && !is_noise(t));
+        let ok = if !rest_free {
+            padded || t.versioned || self.o.tv
+        } else {
+            let next = &toks[ts + 1];
+            let wordy = matches!(
+                next.class,
+                Class::Word | Class::Lang | Class::Code | Class::Loud
+            );
+            next.depth == 0
+                && ((self.o.tv && (wordy || next.dash))
+                    || (wordy
+                        && (next.dash
+                            || next.hyph
+                            || (next.dot && next.space)
+                            || (ts > 0 && padded))))
+        };
+        if !ok {
+            return;
+        }
+        self.seg.episode = t.num;
+        if t.digits == 3 && !padded {
+            self.seg.raw = t.num;
+        }
+        self.lead_episode = true;
+        self.ts += 1;
+        if self.ts < n {
+            self.toks[self.ts].hyph = false;
         }
     }
 
-    let scan = Scan {
-        toks: &toks,
-        marker,
-        caseless,
-        weak: weak && !lead_episode,
-    };
-    let mut end = scan.title_end(ts);
-    end = scan.trim(ts, end);
-    let weak = weak && !lead_episode;
+    /// Where the title ends, with a film's ` - Subtitle` kept when a year
+    /// follows it, and trailing languages and editions dropped.
+    fn find_title_end(&mut self) {
+        let scan = self.scan();
+        let toks = &self.toks;
+        let n = toks.len();
+        let ts = self.ts;
+        let mut end = scan.title_end(ts);
+        while self.marker.is_none() && end > ts && end < n {
+            let t = &toks[end];
+            // `Name - 07 (2016)` is an episode; `Name - 2 (2013)` a sequel.
+            let episode_like =
+                t.class == Class::Number && (t.digits >= 2 || t.versioned) && self.o.weak_numbers;
+            if !t.dash || t.depth > 0 || episode_like {
+                break;
+            }
+            if !matches!(t.class, Class::Word | Class::Number) {
+                break;
+            }
+            let e2 = scan.title_end(end);
+            let year_follows = e2 > end
+                && e2 < n
+                && toks[e2].class == Class::Year
+                && (toks[e2].depth == 0 || sole_in_group(toks, e2));
+            if !year_follows {
+                break;
+            }
+            end = e2;
+        }
+        self.end = scan.trim(ts, end);
+    }
 
-    // Bare numbers as episodes.
-    if weak {
-        let terminal = |j: usize| {
-            j + 1 >= n
+    /// Bare numbers as episodes, where the shape of the name supports it.
+    fn read_bare_numbers(&mut self) {
+        if !self.weak() || self.lead_episode {
+            return;
+        }
+        let before = self.seg.episode;
+        self.bracketed_number();
+        if self.seg.episode.is_none() {
+            self.dashed_number();
+        }
+        if self.seg.episode.is_none() {
+            self.closing_number();
+        }
+        if self.seg.episode.is_none() {
+            self.number_after_year();
+        }
+        if self.seg.episode.is_none() {
+            self.padded_number();
+        }
+        if self.seg.episode.is_none() {
+            self.number_with_air_date();
+        }
+        self.bare_episode |= before.is_none() && self.seg.episode.is_some();
+    }
+
+    /// `Name [05]`, `Name {01}`, `Name [401]`: a number alone in square or
+    /// curly brackets right after the name.
+    fn bracketed_number(&mut self) {
+        let toks = &self.toks;
+        let n = toks.len();
+        let mut j = self.end;
+        while j < n
+            && ((toks[j].class == Class::Marker
+                && toks[j].episode.is_none()
+                && parse_s(&toks[j].low).is_some())
+                || (toks[j].class == Class::Year && sole_in_group(toks, j)))
+        {
+            j += 1;
+        }
+        if j >= n || j <= self.ts || self.end <= self.ts {
+            return;
+        }
+        let t = &toks[j];
+        if !sole_in_group(toks, j) || t.round || !is_plain_number(t, 4) || t.digits < 2 {
+            return;
+        }
+        if toks[..j].iter().any(|t| t.class == Class::Tech) {
+            return;
+        }
+        let v = t.num.unwrap_or(0);
+        let padded = t.text.starts_with('0');
+        if t.digits == 2 || padded {
+            self.seg.episode = Some(v);
+        } else {
+            split_number(&mut self.seg, v);
+        }
+    }
+
+    /// `Name - 05`, `Name - 101 (01)`.
+    fn dashed_number(&mut self) {
+        let n = self.toks.len();
+        for j in self.end..n {
+            let toks = &self.toks;
+            let t = &toks[j];
+            if t.class == Class::Tech {
+                break;
+            }
+            if t.depth > 0 || t.class != Class::Number || !t.dash || t.digits > 4 || j == self.ts {
+                continue;
+            }
+            let v = t.num.unwrap_or(0);
+            let terminal = j + 1 >= n
                 || toks[j + 1].depth > 0
                 || toks[j + 1].dash
                 || is_noise(&toks[j + 1])
-                || matches!(toks[j + 1].class, Class::Number | Class::Date | Class::Year)
-        };
-        let split = |v: i64| (Some(v / 100), Some(v % 100));
-        // [401]
-        if seg.episode.is_none()
+                || matches!(toks[j + 1].class, Class::Number | Class::Date | Class::Year);
+            let sequel = t.digits == 1 && !t.versioned && !self.anime && !self.o.tv;
+            if (t.digits == 4 && v >= 1900) || !terminal || sequel {
+                continue;
+            }
+            let confirmed = t.digits == 3
+                && j + 1 < n
+                && sole_in_group(toks, j + 1)
+                && toks[j + 1].num == Some(v % 100);
+            let digits = t.digits;
+            // `Name - Second Name - 05`: all of it names the show.
+            if j > self.end
+                && self.end > self.ts
+                && toks[self.end..j]
+                    .iter()
+                    .all(|t| t.depth == 0 && matches!(t.class, Class::Word | Class::Number))
+            {
+                self.end = j;
+            }
+            self.seg.episode = Some(v);
+            if confirmed {
+                let season = self.seg.season;
+                split_number(&mut self.seg, v);
+                self.seg.season = season.or(self.seg.season);
+            } else if digits >= 3 {
+                self.seg.raw = Some(v);
+            }
+            break;
+        }
+    }
+
+    /// `Name 05 <tags>`, `name.117.hdtv`, `Name.103.104.720p`,
+    /// `Name.10708.hdtv`, `[Group]Name-01[720p]`.
+    fn closing_number(&mut self) {
+        let toks = &self.toks;
+        let (ts, end, n) = (self.ts, self.end, toks.len());
+        if end <= ts + 1 {
+            return;
+        }
+        let t = &toks[end - 1];
+        let stop_ok = end >= n
+            || toks[end].depth > 0
+            || (is_noise(&toks[end]) && !toks[end].dash)
+            || toks[end].hyph;
+        let only_article = end == ts + 2 && is_article(&toks[ts].low);
+        // `Name 13 (1995)` is a film with a number in its name.
+        let year_follows = end < n && toks[end].class == Class::Year;
+        if t.class != Class::Number || t.depth > 0 || !stop_ok || only_article || year_follows {
+            return;
+        }
+        let v = t.num.unwrap_or(0);
+        let padded = t.text.starts_with('0');
+        if t.hyph {
+            // Name-01[720p]; `Adam-12` is a title.
+            if padded && (2..=3).contains(&t.digits) && self.anime {
+                self.seg.episode = Some(v);
+                self.end -= 1;
+            }
+            return;
+        }
+        // A film source says a plain number is part of the title.
+        if self.film_source && !self.anime && !self.o.tv && !padded && !t.versioned {
+            return;
+        }
+        let absolute = self.anime || self.o.tv;
+        // Two episodes in a row: 103.104, 10708, 010910.
+        let pair = |a: i64, b: i64| a / 100 == b / 100 && b == a + 1;
+        if t.digits == 3 && end >= ts + 3 {
+            let p = &toks[end - 2];
+            if is_plain_number(p, 3) && p.digits == 3 && pair(p.num.unwrap_or(0), v) {
+                let first = p.num.unwrap_or(0);
+                split_number(&mut self.seg, first);
+                self.end -= 2;
+                return;
+            }
+        }
+        if (5..=6).contains(&t.digits) && !t.versioned && v % 100 == v / 100 % 100 + 1 {
+            self.seg.season = Some(v / 10000);
+            self.seg.episode = Some(v / 100 % 100);
+            self.end -= 1;
+            return;
+        }
+        if t.versioned {
+            self.seg.episode = Some(v);
+        } else {
+            match t.digits {
+                2 => self.seg.episode = Some(v),
+                3 if padded || self.anime => self.seg.episode = Some(v),
+                3 => {
+                    let season = self.seg.season;
+                    split_number(&mut self.seg, v);
+                    self.seg.season = season.or(self.seg.season);
+                }
+                4 if padded => split_number(&mut self.seg, v),
+                4 if absolute && !is_year(v) => self.seg.episode = Some(v),
+                _ => return,
+            }
+            if t.digits >= 3 {
+                self.seg.raw = Some(v);
+            }
+        }
+        self.end -= 1;
+    }
+
+    /// `Name.2005.211`, `Name 2018 06 720p`.
+    fn number_after_year(&mut self) {
+        let toks = &self.toks;
+        let (ts, end, n) = (self.ts, self.end, toks.len());
+        if end + 1 >= n || end <= ts || toks[end].class != Class::Year || toks[end].depth > 0 {
+            return;
+        }
+        let t = &toks[end + 1];
+        if !is_plain_number(t, 3) || t.depth > 0 || t.dash {
+            return;
+        }
+        let v = t.num.unwrap_or(0);
+        if t.digits == 3 {
+            split_number(&mut self.seg, v);
+            self.seg.show_year = toks[end].num;
+        } else if t.digits == 2
+            && t.text.starts_with('0')
+            && (end + 2 >= n || toks[end + 2].class == Class::Tech)
+        {
+            self.seg.episode = Some(v);
+            self.seg.show_year = toks[end].num;
+        }
+    }
+
+    /// `Name.05.Episode.Name` and `Name.(Tag).01.Episode.Name`.
+    fn padded_number(&mut self) {
+        let toks = &self.toks;
+        let (ts, end, n) = (self.ts, self.end, toks.len());
+        if end >= n || end <= ts {
+            return;
+        }
+        let mut j = end;
+        while j < n && toks[j].depth > 0 {
+            j += 1;
+        }
+        if j < n {
+            let t = &toks[j];
+            if t.class == Class::Number
+                && !t.versioned
+                && !t.hyph
+                && (2..=3).contains(&t.digits)
+                && t.text.starts_with('0')
+            {
+                self.seg.episode = t.num;
+            }
+        }
+    }
+
+    /// `Name.101.Title.2010.11.23`: an air date makes the number an episode.
+    fn number_with_air_date(&mut self) {
+        if !self.seg.dated {
+            return;
+        }
+        let hit = (self.ts + 1..self.end)
+            .find(|&j| is_plain_number(&self.toks[j], 3) && self.toks[j].digits == 3);
+        if let Some(j) = hit {
+            let v = self.toks[j].num.unwrap_or(0);
+            split_number(&mut self.seg, v);
+            self.end = j;
+        }
+    }
+
+    /// `Name S2 - 07`, `Name S21 999`, `Name S2 [05]`: a season tag followed
+    /// by a bare (often absolute) number is how the release names the show;
+    /// it stays in the title, and the season is still reported.
+    fn keep_season_tag(&mut self) {
+        let (ts, end) = (self.ts, self.end);
+        if !self.bare_episode || end <= ts || end >= self.toks.len() {
+            return;
+        }
+        let t = &self.toks[end];
+        if t.class == Class::Marker && t.depth == 0 && !t.dash && parse_s(&t.low).is_some() {
+            self.toks[end].class = Class::Word;
+            self.end += 1;
+        }
+    }
+
+    /// One alone in brackets, else the last one before the technical part,
+    /// else the first one after it.
+    fn pick_year(&mut self) {
+        let toks = &self.toks;
+        let (ts, end, n) = (self.ts, self.end, toks.len());
+        let limit = (end..n)
+            .find(|&i| matches!(toks[i].class, Class::Tech | Class::Extra))
+            .unwrap_or(n);
+        let years = |from: usize, to: usize| (from..to).filter(|&i| toks[i].class == Class::Year);
+        let pick = years(end, limit)
+            .find(|&i| sole_in_group(toks, i))
+            .or_else(|| years(end, limit).next_back())
+            .or_else(|| years(limit, n).next());
+        self.seg.year = pick.and_then(|i| toks[i].num);
+        if self.seg.show_year.is_none()
             && end < n
             && end > ts
-            && sole_in_group(&toks, end)
-            && is_plain_number(&toks[end], 4)
-            && toks[end].digits >= 3
-        {
-            let v = toks[end].num.unwrap_or(0);
-            (seg.season, seg.episode) = split(v);
-            seg.raw = Some(v);
-        }
-        // Name - 05
-        if seg.episode.is_none() {
-            for j in end..n {
-                let t = &toks[j];
-                if t.class == Class::Tech {
-                    break;
-                }
-                if t.depth > 0 || t.class != Class::Number || !t.dash || t.digits > 4 {
-                    continue;
-                }
-                let v = t.num.unwrap_or(0);
-                if (t.digits == 4 && v >= 1900) || !terminal(j) || j == ts {
-                    continue;
-                }
-                seg.episode = Some(v);
-                // Name - 101 (01)
-                if t.digits == 3
-                    && j + 1 < n
-                    && sole_in_group(&toks, j + 1)
-                    && toks[j + 1].num == Some(v % 100)
-                {
-                    let season = seg.season;
-                    (seg.season, seg.episode) = split(v);
-                    seg.season = season.or(seg.season);
-                }
-                if t.digits >= 3 {
-                    seg.raw = Some(v);
-                }
-                break;
-            }
-        }
-        // Name 05 <tags>
-        if seg.episode.is_none() && end > ts + 1 {
-            let t = &toks[end - 1];
-            let stop_ok = end >= n
-                || toks[end].depth > 0
-                || (is_noise(&toks[end]) && !toks[end].dash)
-                || toks[end].hyph;
-            let stop_ok = stop_ok && !(end < n && toks[end].class == Class::Year);
-            let only_article = end == ts + 2 && is_article(&toks[ts].low);
-            if t.class == Class::Number && !t.hyph && t.depth == 0 && stop_ok && !only_article {
-                let v = t.num.unwrap_or(0);
-                let padded = t.text.starts_with('0');
-                let reading = if t.versioned {
-                    Some((None, Some(v)))
-                } else {
-                    match t.digits {
-                        2 => Some((None, Some(v))),
-                        3 if padded || anime => Some((None, Some(v))),
-                        3 => Some(split(v)),
-                        4 if padded => Some(split(v)),
-                        _ => None,
-                    }
-                };
-                if let Some((s, e)) = reading {
-                    seg.season = seg.season.or(s);
-                    seg.episode = e;
-                    if t.digits >= 3 {
-                        seg.raw = Some(v);
-                    }
-                    end -= 1;
-                }
-            }
-        }
-        // Name.2005.211
-        if seg.episode.is_none()
-            && end + 1 < n
-            && end > ts
             && toks[end].class == Class::Year
-            && toks[end].depth == 0
-            && is_plain_number(&toks[end + 1], 3)
-            && toks[end + 1].digits == 3
-            && toks[end + 1].depth == 0
-            && !toks[end + 1].dash
+            && self.marker.is_some_and(|m| end < m)
         {
-            let v = toks[end + 1].num.unwrap_or(0);
-            (seg.season, seg.episode) = split(v);
-            seg.raw = Some(v);
-        }
-        // Name.05.Episode.Name and Name.(Tag).01.Episode.Name
-        if seg.episode.is_none() && end < n && end > ts {
-            let mut j = end;
-            while j < n && toks[j].depth > 0 {
-                j += 1;
-            }
-            if j < n {
-                let t = &toks[j];
-                if t.class == Class::Number
-                    && !t.versioned
-                    && !t.hyph
-                    && (2..=3).contains(&t.digits)
-                    && t.text.starts_with('0')
-                {
-                    seg.episode = t.num;
-                }
-            }
-        }
-        // Name.101.Title.2010.11.23: an air date makes the number an episode.
-        if seg.episode.is_none() && toks.iter().any(|t| t.class == Class::Date && !t.soft) {
-            let hit = (ts + 1..end).find(|&j| is_plain_number(&toks[j], 3) && toks[j].digits == 3);
-            if let Some(j) = hit {
-                let v = toks[j].num.unwrap_or(0);
-                (seg.season, seg.episode) = split(v);
-                seg.raw = Some(v);
-                end = j;
-            }
+            self.seg.show_year = toks[end].num;
         }
     }
 
-    // Year: one alone in brackets, else the last one before the technical
-    // part, else the first one after it.
-    let limit = (end..n)
-        .find(|&i| matches!(toks[i].class, Class::Tech | Class::Extra))
-        .unwrap_or(n);
-    let years = |from: usize, to: usize| (from..to).filter(|&i| toks[i].class == Class::Year);
-    let pick = years(end, limit)
-        .find(|&i| sole_in_group(&toks, i))
-        .or_else(|| years(end, limit).next_back())
-        .or_else(|| years(limit, n).next());
-    seg.year = pick.and_then(|i| toks[i].num);
-
-    if end < n && end > ts && toks[end].class == Class::Year && marker.is_some_and(|m| end < m) {
-        seg.show_year = toks[end].num;
-    }
-    let title_toks = &toks[ts.min(end)..end];
-    seg.title = build_title(title_toks);
-    seg.words = title_toks.iter().filter(|t| !t.hyph).count();
-    seg.junk = !title_toks.is_empty()
-        && title_toks.iter().all(|t| {
-            t.low.len() >= 6
-                && t.low.chars().any(|c| c.is_ascii_digit())
-                && t.low.chars().any(char::is_alphabetic)
-        });
-    if lead_episode {
-        seg.alt = std::mem::take(&mut seg.title);
-    } else if seg.title.is_empty() && marker.is_some() {
-        // The name after a leading marker: `2x05 - Show - Title`.
-        let mut k = marker.unwrap_or(0);
-        while k < n && (matches!(toks[k].class, Class::Marker | Class::Part) || toks[k].depth > 0) {
-            k += 1;
+    fn finish(mut self) -> Seg {
+        let title_toks = &self.toks[self.ts.min(self.end)..self.end];
+        let title = build_title(title_toks);
+        self.seg.words = title_toks.iter().filter(|t| !t.hyph).count();
+        self.seg.junk = !title_toks.is_empty()
+            && title_toks.iter().all(|t| {
+                t.low.len() >= 6
+                    && t.low.chars().any(|c| c.is_ascii_digit())
+                    && t.low.chars().any(char::is_alphabetic)
+            });
+        if self.lead_episode {
+            self.seg.alt = title;
+        } else {
+            self.seg.title = title;
         }
-        if k < n {
-            let e = scan.trim(k, scan.title_end(k));
-            seg.alt = build_title(&toks[k..e]);
-        }
+        self.seg
     }
-    seg
 }
 
 // ---------------------------------------------------------------------------
@@ -1552,6 +1950,20 @@ fn split_path(path: &str) -> Vec<&str> {
     out.into_iter().filter(|s| !s.trim().is_empty()).collect()
 }
 
+/// What a camera or a phone calls its files: `IMG_2031`, `DSC01234`,
+/// `VID_20190102_120000`. Not a title, and the digits are not a year.
+fn is_camera_name(stem: &str) -> bool {
+    let letters = stem.chars().take_while(char::is_ascii_alphabetic).count();
+    let (prefix, rest) = stem.split_at(letters);
+    listed(
+        "IMG DSC DSCN DSCF VID MOV MVI PXL GOPR GX GH PANO WP",
+        prefix,
+    ) && rest.chars().filter(char::is_ascii_digit).count() >= 3
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '_' | '-' | ' '))
+}
+
 fn folder_key(name: &str) -> String {
     fold(name).replace(['_', '.', '-'], " ").trim().to_string()
 }
@@ -1586,12 +1998,14 @@ const FILE: Opts = Opts {
     season_words: true,
     weak_numbers: true,
     tv: false,
+    show_root: false,
 };
 const FOLDER: Opts = Opts {
     folder: true,
     season_words: true,
     weak_numbers: false,
     tv: false,
+    show_root: false,
 };
 
 fn episode(
@@ -1600,9 +2014,6 @@ fn episode(
     season: Option<i64>,
     episode: Option<i64>,
 ) -> ParsedRelease {
-    if title.is_empty() {
-        return ParsedRelease::unknown();
-    }
     ParsedRelease {
         kind: ReleaseKind::Episode,
         title: title.to_string(),
@@ -1632,29 +2043,35 @@ pub fn parse_path(path: &str) -> ParsedRelease {
         return ParsedRelease::unknown();
     };
     let stem = strip_extension(name.trim());
+    if is_camera_name(stem) {
+        return ParsedRelease::unknown();
+    }
     let movie_hint = parents.iter().any(|p| is_movie_root(&folder_key(p)));
-    // Folders, nearest first, without the generic ones.
-    let folders: Vec<Seg> = parents
+    let show_hint = parents.iter().any(|p| is_show_root(&folder_key(p)));
+    // Folders, nearest first.
+    let near: Vec<(bool, Seg)> = parents
         .iter()
         .rev()
-        .filter(|p| !is_generic_folder(p))
-        .take(3)
-        .map(|p| analyze(p.trim(), FOLDER))
+        .take(4)
+        .map(|p| (is_generic_folder(p), analyze(p.trim(), FOLDER)))
         .collect();
-    // The show folder: the nearest one with a name of its own.
-    let show_title = folders
+    let folders: Vec<&Seg> = near.iter().filter(|(g, _)| !g).map(|(_, f)| f).collect();
+    // The show folder: the one the file is in, or the one above its season
+    // folder. A generic folder (`Temp`, `Series`) names no show.
+    let show_title = near
         .iter()
-        .find(|f| !f.title.is_empty() && !f.junk)
-        .map(|f| f.title.as_str())
+        .find(|(_, f)| !(f.season.is_some() && f.episode.is_none() && f.title.is_empty()))
+        .filter(|(generic, f)| !generic && !f.junk)
+        .map(|(_, f)| f.title.as_str())
         .unwrap_or("");
     let folder_season = folders
         .iter()
         .find(|f| f.season.is_some() && f.episode.is_none())
         .and_then(|f| f.season);
-    let show_hint = parents.iter().any(|p| is_show_root(&folder_key(p)));
     let file_opts = Opts {
         weak_numbers: !movie_hint,
-        tv: !movie_hint && (folder_season.is_some() || (show_hint && !folders.is_empty())),
+        tv: !movie_hint && (folder_season.is_some() || (show_hint && !show_title.is_empty())),
+        show_root: !movie_hint && (folder_season.is_some() || show_hint),
         ..FILE
     };
     let file = analyze(stem, file_opts);
@@ -1665,23 +2082,21 @@ pub fn parse_path(path: &str) -> ParsedRelease {
         .take_while(|f| f.strong || f.title.is_empty() || f.junk)
         .find(|f| f.strong && f.episode.is_some() && !f.range && !f.title.is_empty());
 
-    let own_title = |seg: &Seg| -> String {
-        if !seg.title.is_empty() {
-            seg.title.clone()
-        } else if !show_title.is_empty() {
-            show_title.to_string()
-        } else {
-            seg.alt.clone()
-        }
-    };
-
     if file.strong && file.episode.is_some() {
         if file.sample
             && let Some(f) = folder_episode
         {
             return episode(&f.title, f.show_year, f.season, f.episode);
         }
-        return episode(&own_title(&file), file.show_year, file.season, file.episode);
+        // What follows a leading `S01E02` is the episode's name, not the
+        // show's: without a show folder the title stays empty.
+        let title = if file.title.is_empty() {
+            show_title
+        } else {
+            &file.title
+        };
+        let season = file.season.or(folder_season);
+        return episode(title, file.show_year, season, file.episode);
     }
     if let Some(f) = folder_episode {
         return episode(&f.title, f.show_year, f.season, f.episode);
@@ -1692,11 +2107,27 @@ pub fn parse_path(path: &str) -> ParsedRelease {
         // 401 under "Season 4" is episode 1.
         if let (Some(raw), Some(fs)) = (file.raw, folder_season)
             && raw / 100 == fs
+            && raw >= 100
         {
             season = Some(fs);
             number = Some(raw % 100);
         }
-        return episode(&own_title(&file), file.show_year, season, number);
+        // In a season folder what follows a leading number is the episode's
+        // name; elsewhere (`01 - Name`) it is all the name there is.
+        let alt = if folder_season.is_some() {
+            ""
+        } else {
+            &file.alt
+        };
+        let title = [&file.title, show_title, alt]
+            .into_iter()
+            .find(|t| !t.is_empty())
+            .unwrap_or("");
+        // A bare number with neither a name nor a season folder is nothing.
+        if title.is_empty() && folder_season.is_none() {
+            return ParsedRelease::unknown();
+        }
+        return episode(title, file.show_year, season, number);
     }
 
     // No episode anywhere: a film, or a season pack named by `S02` alone.
@@ -1715,18 +2146,18 @@ pub fn parse_path(path: &str) -> ParsedRelease {
         return episode(&file.title, file.show_year, file.season, None);
     }
     // A dated broadcast (`Show.2015.07.21.Guest`) is an episode with no number.
-    if file.dated && file.year.is_none() && !movie_hint {
+    if file.dated && file.year.is_none() && !movie_hint && !file.title.is_empty() {
         return episode(&file.title, None, None, None);
     }
     if file.year.is_some() && !file.title.is_empty() && !file.junk {
         return movie(&file.title, file.year);
     }
-    let movie_folder = parents
+    let movie_folder = near
         .iter()
-        .rev()
-        .filter(|p| !is_generic_folder(p))
+        .zip(parents.iter().rev())
+        .filter(|((generic, _), _)| !generic)
         .take(2)
-        .map(|p| {
+        .map(|(_, p)| {
             analyze(
                 p.trim(),
                 Opts {
@@ -1981,7 +2412,11 @@ mod tests {
         );
         assert_eq!(
             ep("[Group] Tin Roof - Second Name - 11 [1080p]"),
-            e("Tin Roof", None, 11)
+            e("Tin Roof - Second Name", None, 11)
+        );
+        assert_eq!(
+            ep("Tin Roof - Livre V - Ep 23 - Name.avi"),
+            e("Tin Roof", None, 23)
         );
         assert_eq!(
             ep("[Group] Tin Roof Season 3 - 11 (BD 1080p)"),
@@ -2040,6 +2475,234 @@ mod tests {
         assert_eq!(
             film("Mise à Jour (Some Director, 1967) [Vhs.Rip]"),
             m("Mise à Jour", Some(1967))
+        );
+    }
+
+    #[test]
+    fn a_film_keeps_its_subtitle_when_a_year_follows() {
+        assert_eq!(
+            film("Tin Roof - The Long Rain (2004) 1080p.mkv"),
+            m("Tin Roof - The Long Rain", Some(2004))
+        );
+        assert_eq!(
+            film("Tin Roof - 2 (2013).mkv"),
+            m("Tin Roof - 2", Some(2013))
+        );
+        assert_eq!(
+            film("Tin Roof - The Final Cut (1982).mkv").0,
+            "Tin Roof - The Final Cut"
+        );
+        // Without a year what follows the dash is anyone's guess.
+        assert_eq!(
+            film("Tin Roof - Some Actor Multi 1080p BluRay x264.mkv").0,
+            "Tin Roof"
+        );
+        assert_eq!(
+            film("Tin Roof - 2016 - WEBDL-1080p - x264 AC3.mkv"),
+            m("Tin Roof", Some(2016))
+        );
+        // A padded number after the dash is still an episode.
+        assert_eq!(
+            ep("Tin.Roof.-.07.(2016).[Group][WEBRip]"),
+            e("Tin Roof", None, 7)
+        );
+    }
+
+    #[test]
+    fn an_earlier_year_before_the_bracketed_one_is_title() {
+        assert_eq!(
+            film("Tin Roof 2001 (2013).mkv"),
+            m("Tin Roof 2001", Some(2013))
+        );
+        assert_eq!(
+            film("/srv/Movies/Harbor (2007)/Harbor (2006).mkv"),
+            m("Harbor", Some(2006))
+        );
+    }
+
+    #[test]
+    fn numbers_in_names_that_look_like_films() {
+        assert_eq!(
+            film("Lunar.13.1080p.BluRay.x264-GRP.mkv"),
+            m("Lunar 13", None)
+        );
+        assert_eq!(film("Lunar 13 (1995).mkv"), m("Lunar 13", Some(1995)));
+        assert_eq!(
+            film("Cage.Night.179.PPV.HDTV.x264-GRP"),
+            m("Cage Night 179", None)
+        );
+        // The same shape from a broadcast source is an episode.
+        assert_eq!(ep("Lunar.13.HDTV.x264-GRP"), e("Lunar", None, 13));
+    }
+
+    #[test]
+    fn a_closing_date_is_title_and_a_date_inside_is_an_air_date() {
+        assert_eq!(
+            film("My Recital 2013-12-09"),
+            m("My Recital 2013-12-09", None)
+        );
+        assert_eq!(
+            film("My Recital 2013.12.09 2013"),
+            m("My Recital 2013.12.09", Some(2013))
+        );
+        assert_eq!(film("My Recital 20131209.mp4").1, None);
+        let p = parse_path("The.Late.Hour.2015.07.21.Some.Guest.720p.HDTV.x264-GRP");
+        assert_eq!(
+            (p.kind, p.title.as_str()),
+            (ReleaseKind::Episode, "The Late Hour")
+        );
+    }
+
+    #[test]
+    fn camera_files_are_not_titles() {
+        for name in [
+            "IMG_2031.MOV",
+            "DSC_1999.MOV",
+            "VID_20190102_120000.mp4",
+            "PXL_20230101.mp4",
+        ] {
+            assert_eq!(parse_path(name).kind, ReleaseKind::Unknown, "{name}");
+        }
+        assert_eq!(film("Imogen 1999.mkv"), m("Imogen", Some(1999)));
+    }
+
+    #[test]
+    fn group_prefix_or_hyphenated_title() {
+        assert_eq!(
+            film("grp-the.tin.roof.2016.1080p.bluray.x264.mkv").0,
+            "the tin roof"
+        );
+        // One word after the hyphen is the rest of a title, not a title.
+        assert_eq!(film("iron-hand.2002.1080p.bluray.x264.mkv").0, "iron-hand");
+        assert_eq!(
+            film("Iron-Hand.Comes.Home.2021.1080p.BluRay.x264.mkv").0,
+            "Iron-Hand Comes Home"
+        );
+    }
+
+    #[test]
+    fn names_written_wholly_in_brackets() {
+        assert_eq!(
+            ep("[Group][Tin_Roof_no_Yane][04][BDRIP][1920x1080][x264_AAC][7620E503].mp4"),
+            e("Tin Roof no Yane", None, 4)
+        );
+        assert_eq!(
+            ep("[Group][某剧 Tin Roof][03][1080p][HEVC].mkv"),
+            e("Tin Roof", None, 3)
+        );
+        assert_eq!(
+            ep("[Group] 某剧 Tin Roof - 05 [1080p].mkv"),
+            e("Tin Roof", None, 5)
+        );
+        assert_eq!(film("[tin].mkv"), m("tin", None));
+    }
+
+    #[test]
+    fn a_number_alone_in_square_or_curly_brackets() {
+        assert_eq!(
+            ep("[Group] Tin Roof [21][Ma10p_1080p][x265_flac].mkv"),
+            e("Tin Roof", None, 21)
+        );
+        assert_eq!(
+            ep("Tin_Roof_2_[01]_[Group]_[WEBRip_1080p]"),
+            e("Tin Roof 2", None, 1)
+        );
+        assert_eq!(
+            ep("Tin Roof (2010) {01} Some Name.hdtv-720p"),
+            e("Tin Roof", None, 1)
+        );
+        assert_eq!(
+            ep("[Group]Tin_Roof-01[1280x720][122E6EF8]"),
+            e("Tin Roof", None, 1)
+        );
+        // After the technical part a bracketed number is not an episode.
+        assert_eq!(
+            film("Tin.Roof.2006.Blu-Ray.x264.720p.AC3-grp[42].mkv"),
+            m("Tin Roof", Some(2006))
+        );
+    }
+
+    #[test]
+    fn a_season_tag_before_a_bare_number_stays_in_the_title() {
+        assert_eq!(
+            ep("[Group] Tin Roof S2 - 07 [720p]"),
+            e("Tin Roof S2", Some(2), 7)
+        );
+        assert_eq!(ep("Tin Roof S21 999"), e("Tin Roof S21", Some(21), 999));
+        assert_eq!(
+            ep("[Group] Tin Roof S2 [05][HEVC 1080p]"),
+            e("Tin Roof S2", Some(2), 5)
+        );
+        // With a dash before the tag, or a real episode marker, it does not.
+        assert_eq!(
+            ep("[Group] Tin Roof - S2 - 07 [720p]"),
+            e("Tin Roof", Some(2), 7)
+        );
+        assert_eq!(ep("Tin Roof S02 - E07 - HDTV"), e("Tin Roof", Some(2), 7));
+        assert_eq!(
+            ep(r"C:\Shelf\Tin Roof\Tin Roof S02 10.mkv"),
+            e("Tin Roof", Some(2), 10)
+        );
+    }
+
+    #[test]
+    fn more_marker_shapes() {
+        assert_eq!(
+            ep("Season 1/tinroof S01x02 blah.avi"),
+            e("tinroof", Some(1), 2)
+        );
+        assert_eq!(
+            ep("Tin Roof - 02x03x04x15 - Name.mp4"),
+            e("Tin Roof", Some(2), 3)
+        );
+        assert_eq!(
+            ep("Tin Roof - [02x01x02] - Name"),
+            e("Tin Roof", Some(2), 1)
+        );
+        assert_eq!(
+            ep("Season 2009/Tin Roof - 2009x03 - Name.mp4"),
+            e("Tin Roof", Some(2009), 3)
+        );
+        assert_eq!(
+            ep("Tin Roof.S6.E1E3.Name.1080p.WEB-DL"),
+            e("Tin Roof", Some(6), 1)
+        );
+        assert_eq!(
+            ep("Tin Roof - S42 Ep10718 - Ep10722"),
+            e("Tin Roof", Some(42), 10718)
+        );
+        assert_eq!(ep("Tin Roof Se.3 afl.3 en 4"), e("Tin Roof", Some(3), 3));
+        assert_eq!(
+            ep("Tin Roof 69. Blm (29.10.2023) 1080p WebDL"),
+            e("Tin Roof", None, 69)
+        );
+        assert_eq!(
+            ep("Tin.Roof.103.104.720p.HDTV.X264-GRP"),
+            e("Tin Roof", Some(1), 3)
+        );
+        assert_eq!(ep("Tin.Roof.10708.hdtv-grp.mp4"), e("Tin Roof", Some(1), 7));
+        assert_eq!(ep("Tin Roof 2018 06 720p x265.mp4"), e("Tin Roof", None, 6));
+        assert_eq!(
+            ep("[Group] Tin Roof 1004 [E63F2984].mkv"),
+            e("Tin Roof", None, 1004)
+        );
+    }
+
+    #[test]
+    fn an_episode_without_a_show_folder_has_an_empty_title() {
+        assert_eq!(ep("/srv/Temp/S01E02 foo.mp4"), e("", Some(1), 2));
+        assert_eq!(ep("Series/4x12 - The Name.mp4"), e("", Some(4), 12));
+        assert_eq!(ep("Series/4-12 - The Name.mp4"), e("", Some(4), 12));
+        assert_eq!(ep("Season 2/Episode 16.avi"), e("", Some(2), 16));
+        assert_eq!(ep("Season 2/7 - 12 Angry Jurors.avi"), e("", Some(2), 7));
+        assert_eq!(ep("Season 21/Tin Roof 1001"), e("Tin Roof", Some(21), 1001));
+        assert_eq!(
+            ep(r"C:\Shelf\Tin Roof\Season 01\1 Pilot (1080p HD).mkv"),
+            e("Tin Roof", Some(1), 1)
+        );
+        assert_eq!(
+            ep(r"z:\tv shows\Tin Roof\Season 2\05 Name.mkv"),
+            e("Tin Roof", Some(2), 5)
         );
     }
 
@@ -2154,7 +2817,8 @@ mod tests {
             parse_path("c48db7d2aeb040e8a920a9fd6effcbf4.mkv").kind,
             ReleaseKind::Unknown
         );
-        assert_eq!(parse_path("S01E02.mkv").kind, ReleaseKind::Unknown);
+        assert_eq!(parse_path("05.mkv").kind, ReleaseKind::Unknown);
+        assert_eq!(parse_path("IMG_2031.MOV").kind, ReleaseKind::Unknown);
         // A numbered title followed by words is not an episode.
         assert_eq!(film("Agent_117--A_Nest_of_Spies.mkv"), m("Agent 117", None));
         assert_eq!(
