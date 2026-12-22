@@ -57,12 +57,17 @@ fi
 android_sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
 gradle_bin=${GRADLE:-}
 if [ -z "$gradle_bin" ]; then
-  if [ -x "$root/clients/androidtv/gradlew" ] && [ -f "$root/clients/androidtv/gradle/wrapper/gradle-wrapper.jar" ]; then
+  # An installed Gradle 8.13+ (what AGP 8.13 needs) saves the wrapper's
+  # download; any other version, or none, goes through the pinned wrapper.
+  for candidate in "$(command -v gradle 2>/dev/null || true)" /opt/gradle/bin/gradle; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ] \
+       && "$candidate" --version 2>/dev/null | grep -Eq '^Gradle 8\.(1[3-9]|[2-9][0-9])'; then
+      gradle_bin=$candidate
+      break
+    fi
+  done
+  if [ -z "$gradle_bin" ] && [ -f "$root/clients/androidtv/gradle/wrapper/gradle-wrapper.jar" ]; then
     gradle_bin="$root/clients/androidtv/gradlew"
-  elif command -v gradle >/dev/null 2>&1; then
-    gradle_bin=$(command -v gradle)
-  elif [ -x /opt/gradle/bin/gradle ]; then
-    gradle_bin=/opt/gradle/bin/gradle
   fi
 fi
 if [ -z "$android_sdk" ] || [ ! -d "$android_sdk/platforms" ]; then
