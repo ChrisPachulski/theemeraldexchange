@@ -8,11 +8,12 @@
 /// `film` is input 0, `description_wav` (one timeline, film length) input 1.
 pub fn mux_args(film: &str, description_wav: &str, out: &str, language: &str) -> Vec<String> {
     // The voice keys a compressor on the film sound, so the film dips only
-    // while a line is spoken and returns between lines.
-    let graph = "[1:a]aresample=48000,pan=stereo|c0=c0|c1=c0,asplit=2[voice][key];\
+    // while a line is spoken and returns between lines. The limiter keeps the
+    // voice plus a loud scene from clipping.
+    let graph = "[1:a]aresample=48000,pan=stereo|c0=c0|c1=c0,volume=-6dB,asplit=2[voice][key];\
                  [0:a:0]aresample=48000,aformat=channel_layouts=stereo[bed];\
                  [bed][key]sidechaincompress=threshold=0.02:ratio=8:attack=80:release=600[ducked];\
-                 [ducked][voice]amix=inputs=2:normalize=0:duration=first[ad]";
+                 [ducked][voice]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.9:level=0[ad]";
     [
         "-hide_banner",
         "-nostdin",
