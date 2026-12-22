@@ -118,6 +118,16 @@ pub async fn erase(st: &AppState, sub: &str) -> Vec<(&'static str, String)> {
             .map(drop)
             .map_err(|e| e.to_string()),
     );
+    // A local account's name and password hash go with the account.
+    attempt(
+        "password",
+        sqlx::query("DELETE FROM local_accounts WHERE sub = ?")
+            .bind(sub)
+            .execute(pool)
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string()),
+    );
     let stores = &st.stores;
     attempt(
         "policy",
