@@ -10,12 +10,14 @@
 # Env: TIZEN_REQUIRED_VERSION  platform floor written to config.xml (2.3)
 #      TIZEN_PACKAGE_ID        10-character package id (EmrldExch0 placeholder)
 #      EMERALD_SERVER_URL      optional default server baked into the package
+#      EMERALD_CLIENTS_BUILD_DIR  where staging and default output go (clients/build)
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 assets=${1:-"$root/dist-tv"}
-out=${2:-"$root/clients/build/emerald-tizen-unsigned.wgt"}
+build=${EMERALD_CLIENTS_BUILD_DIR:-"$root/clients/build"}
+out=${2:-"$build/emerald-tizen-unsigned.wgt"}
 required=${TIZEN_REQUIRED_VERSION:-2.3}
 package_id=${TIZEN_PACKAGE_ID:-EmrldExch0}
 
@@ -28,7 +30,7 @@ if [ "${#package_id}" -ne 10 ]; then
 fi
 
 version=${EMERALD_APP_VERSION:-$(node -p "require('$root/package.json').version")}
-stage="$root/clients/build/stage/tizen"
+stage="$build/stage/tizen"
 
 node "$here/../shared/stage.mjs" tizen "$assets" "$stage" >/dev/null
 sed -e "s/@VERSION@/$version/" -e "s/@REQUIRED_VERSION@/$required/" \

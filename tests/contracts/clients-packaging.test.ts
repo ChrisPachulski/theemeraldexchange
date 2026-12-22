@@ -35,8 +35,6 @@ beforeAll(() => {
 
 afterAll(() => {
   rmSync(tmp, { recursive: true, force: true })
-  // The scripts stage under clients/build/stage; leave the tree as found.
-  for (const d of ['tizen', 'webos', 'webos-ipk']) rmSync(join(clients, 'build/stage', d), { recursive: true, force: true })
 })
 
 function xml(text: string): Document {
@@ -50,7 +48,8 @@ function pngSize(file: string): [number, number] {
 }
 
 function run(script: string, args: string[], env: Record<string, string> = {}) {
-  return spawnSync(script, args, { encoding: 'utf8', env: { ...process.env, ...env } })
+  // Stage and build under the temp dir, never in the developer's clients/build.
+  return spawnSync(script, args, { encoding: 'utf8', env: { ...process.env, EMERALD_CLIENTS_BUILD_DIR: join(tmp, 'build'), ...env } })
 }
 
 // --- staging ----------------------------------------------------------------

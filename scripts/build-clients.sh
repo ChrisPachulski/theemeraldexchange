@@ -16,12 +16,14 @@
 #
 # Env (all optional): EMERALD_SERVER_URL, TIZEN_REQUIRED_VERSION,
 #   TIZEN_PACKAGE_ID, WEBOS_APP_ID, WEBOS_PACKAGER, ANDROID_HOME /
-#   ANDROID_SDK_ROOT, ANDROID_APPLICATION_ID, GRADLE (path to gradle).
+#   ANDROID_SDK_ROOT, ANDROID_APPLICATION_ID, GRADLE (path to gradle),
+#   EMERALD_CLIENTS_BUILD_DIR (output directory, default clients/build).
 set -u
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 assets=${1:-"$root/dist-tv"}
-build="$root/clients/build"
+build=${EMERALD_CLIENTS_BUILD_DIR:-"$root/clients/build"}
+export EMERALD_CLIENTS_BUILD_DIR="$build"
 logs="$build/logs"
 failed=0
 
@@ -38,10 +40,10 @@ assets=$(cd "$assets" && pwd)
 mkdir -p "$logs"
 
 # --- Samsung Tizen -----------------------------------------------------------
-if out=$("$root/clients/tizen/package.sh" "$assets" 2>"$logs/tizen.log"); then
+if out=$("$root/clients/tizen/package.sh" "$assets" "$build/emerald-tizen-unsigned.wgt" 2>"$logs/tizen.log"); then
   pass tizen "$out" "unsigned: needs a Samsung certificate to install"
 else
-  fail tizen "packaging failed, see clients/build/logs/tizen.log"
+  fail tizen "packaging failed, see $logs/tizen.log"
 fi
 
 # --- LG webOS ----------------------------------------------------------------
@@ -50,7 +52,7 @@ if out=$("$root/clients/webos/package.sh" "$assets" "$build" 2>"$logs/webos.log"
   how=$(grep -o 'built .*' "$logs/webos.log" | tail -n 1)
   pass webos "$ipk" "$how"
 else
-  fail webos "packaging failed, see clients/build/logs/webos.log"
+  fail webos "packaging failed, see $logs/webos.log"
 fi
 
 # --- Android TV / Fire TV ----------------------------------------------------
@@ -89,7 +91,7 @@ else
       fail androidtv "Gradle succeeded but $apk is missing"
     fi
   else
-    fail androidtv "Gradle build failed, see clients/build/logs/androidtv.log"
+    fail androidtv "Gradle build failed, see $logs/androidtv.log"
   fi
 fi
 
@@ -102,7 +104,7 @@ if mkdir -p "$cast" && cp "$root/clients/chromecast/receiver/index.html" "$root/
   (cd "$cast" && tar -czf "$build/emerald-chromecast-receiver.tar.gz" .)
   pass chromecast "$build/emerald-chromecast-receiver.tar.gz" "host over https, then register the URL with Google"
 else
-  fail chromecast "could not collect the receiver files, see clients/build/logs/chromecast.log"
+  fail chromecast "could not collect the receiver files, see $logs/chromecast.log"
 fi
 
 exit $failed

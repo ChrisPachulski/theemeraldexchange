@@ -15,12 +15,14 @@
 #
 # Env: WEBOS_APP_ID        application id (com.example.emerald.tv placeholder)
 #      EMERALD_SERVER_URL  optional default server baked into the package
+#      EMERALD_CLIENTS_BUILD_DIR  where staging and default output go (clients/build)
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 assets=${1:-"$root/dist-tv"}
-outdir=${2:-"$root/clients/build"}
+build=${EMERALD_CLIENTS_BUILD_DIR:-"$root/clients/build"}
+outdir=${2:-"$build"}
 app_id=${WEBOS_APP_ID:-com.example.emerald.tv}
 packager=${WEBOS_PACKAGER:-auto}
 
@@ -36,7 +38,7 @@ case "$app_id" in
 esac
 
 version=${EMERALD_APP_VERSION:-$(node -p "require('$root/package.json').version")}
-stage="$root/clients/build/stage/webos"
+stage="$build/stage/webos"
 
 node "$here/../shared/stage.mjs" webos "$assets" "$stage" >/dev/null
 cp "$here/icon.png" "$here/largeIcon.png" "$here/splash.png" "$stage/"
@@ -74,7 +76,7 @@ if [ -n "$ares" ]; then
   "$ares" -n -o "$outdir" "$stage" >&2
   echo "[webos] built with ares-package ($ares)" >&2
 else
-  work="$root/clients/build/stage/webos-ipk"
+  work="$build/stage/webos-ipk"
   rm -rf "$work"
   mkdir -p "$work/data/usr/palm/applications/$app_id" "$work/data/usr/palm/packages/$app_id" "$work/control"
   cp -R "$stage/." "$work/data/usr/palm/applications/$app_id/"
