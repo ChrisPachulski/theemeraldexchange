@@ -1,0 +1,35 @@
+[package]
+name = "emerald"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "The Emerald Exchange as one program: `emerald --media /path` runs the gateway, media-core, transcoder, iptv and recommender in a single process and serves the web app."
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "emerald"
+path = "src/main.rs"
+
+[dependencies]
+gateway = { path = "../gateway" }
+media-core = { path = "../media-core" }
+transcoder = { path = "../transcoder" }
+iptv = { path = "../iptv" }
+recommender = { path = "../recommender" }
+# firstrun: the generated secrets file.
+emerald-contracts = { path = "../emerald-contracts" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync", "io-util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+# The smoke test and the session-cookie example mint a session with the
+# install's own SESSION_SECRET (there is no local sign-in to drive instead).
+auth = { path = "../auth" }
+chrono = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde_json.workspace = true
+tempfile = "3"
