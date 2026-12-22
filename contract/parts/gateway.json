@@ -1026,7 +1026,10 @@
       "responses": {},
       "forward": {
         "service": "iptv",
-        "prefix": "/api/dvr/recordings"
+        "prefix": "/api/dvr/recordings",
+        "token_prefixes": [
+          "/api/dvr/recordings/"
+        ]
       },
       "condition": "DVR_ENABLED=1 and IPTV enabled"
     },
@@ -1039,7 +1042,10 @@
       "responses": {},
       "forward": {
         "service": "iptv",
-        "prefix": "/api/dvr/recordings"
+        "prefix": "/api/dvr/recordings",
+        "token_prefixes": [
+          "/api/dvr/recordings/"
+        ]
       },
       "condition": "DVR_ENABLED=1 and IPTV enabled"
     },
@@ -1062,7 +1068,10 @@
       "responses": {},
       "forward": {
         "service": "iptv",
-        "prefix": "/api/dvr/recordings/{id}"
+        "prefix": "/api/dvr/recordings/{id}",
+        "token_prefixes": [
+          "/api/dvr/recordings/"
+        ]
       },
       "condition": "DVR_ENABLED=1 and IPTV enabled"
     },
@@ -1085,7 +1094,10 @@
       "responses": {},
       "forward": {
         "service": "iptv",
-        "prefix": "/api/dvr/recordings/{id}"
+        "prefix": "/api/dvr/recordings/{id}",
+        "token_prefixes": [
+          "/api/dvr/recordings/"
+        ]
       },
       "condition": "DVR_ENABLED=1 and IPTV enabled"
     },
@@ -1108,7 +1120,10 @@
       "responses": {},
       "forward": {
         "service": "iptv",
-        "prefix": "/api/dvr/recordings/{id}/grant"
+        "prefix": "/api/dvr/recordings/{id}/grant",
+        "token_prefixes": [
+          "/api/dvr/recordings/"
+        ]
       },
       "condition": "DVR_ENABLED=1 and IPTV enabled"
     },
@@ -1131,7 +1146,10 @@
       "responses": {},
       "forward": {
         "service": "iptv",
-        "prefix": "/api/dvr/recordings/{id}/play"
+        "prefix": "/api/dvr/recordings/{id}/play",
+        "token_prefixes": [
+          "/api/dvr/recordings/"
+        ]
       },
       "condition": "DVR_ENABLED=1 and IPTV enabled"
     },
@@ -2230,7 +2248,10 @@
       "responses": {},
       "forward": {
         "service": "media-core",
-        "prefix": "/api/media"
+        "prefix": "/api/media",
+        "token_prefixes": [
+          "/api/media/stream/"
+        ]
       },
       "condition": "USE_MEDIA_CORE=1"
     },
@@ -10645,6 +10666,9 @@
         "blocked": [
           "/api/transcode/grant",
           "/api/transcode/warm"
+        ],
+        "token_prefixes": [
+          "/api/transcode/session/"
         ]
       },
       "condition": "USE_MEDIA_CORE=1"

@@ -1493,6 +1493,9 @@
       "tag": "admin",
       "summary": "Duplicate files (admin)",
       "auth": "internal",
+      "gates": [
+        "admin"
+      ],
       "responses": {
         "200": {
           "content_type": "application/json",
@@ -1869,6 +1872,9 @@
       "tag": "admin",
       "summary": "Audio-language gate results (admin)",
       "auth": "internal",
+      "gates": [
+        "admin"
+      ],
       "responses": {
         "200": {
           "content_type": "application/json",
@@ -2284,6 +2290,9 @@
       "tag": "admin",
       "summary": "Fix a title's TMDB match (admin)",
       "auth": "internal",
+      "gates": [
+        "admin"
+      ],
       "params": [
         {
           "name": "kind",
@@ -2406,6 +2415,9 @@
       "tag": "admin",
       "summary": "TMDB match candidates for a title (admin)",
       "auth": "internal",
+      "gates": [
+        "admin"
+      ],
       "params": [
         {
           "name": "kind",
@@ -4661,6 +4673,9 @@
       "tag": "admin",
       "summary": "Refetch one title's metadata (admin)",
       "auth": "internal",
+      "gates": [
+        "admin"
+      ],
       "params": [
         {
           "name": "kind",
@@ -4783,6 +4798,9 @@
       "tag": "admin",
       "summary": "Start a library scan (admin)",
       "auth": "internal",
+      "gates": [
+        "admin"
+      ],
       "responses": {
         "200": {
           "content_type": "application/json",
@@ -6127,16 +6145,6 @@
       "tag": "watch",
       "summary": "Erase the member's whole watch history",
       "auth": "internal",
-      "params": [
-        {
-          "name": "sub",
-          "in": "query",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
       "responses": {
         "200": {
           "content_type": "application/json",
@@ -6210,16 +6218,6 @@
       "tag": "watch",
       "summary": "The member's watch-progress rows, newest first, with display metadata (continue watching)",
       "auth": "internal",
-      "params": [
-        {
-          "name": "sub",
-          "in": "query",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
       "responses": {
         "200": {
           "content_type": "application/json",
@@ -6296,16 +6294,6 @@
       "tag": "watch",
       "summary": "Upsert the member's position in one title",
       "auth": "internal",
-      "params": [
-        {
-          "name": "sub",
-          "in": "query",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
       "request": {
         "content_type": "application/json",
         "schema": {
@@ -6399,16 +6387,6 @@
       "tag": "watch",
       "summary": "Mark a show or one season watched/unwatched",
       "auth": "internal",
-      "params": [
-        {
-          "name": "sub",
-          "in": "query",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
       "request": {
         "content_type": "application/json",
         "schema": {
@@ -6514,16 +6492,6 @@
       "tag": "watch",
       "summary": "The next unwatched episode of each show the member is between episodes of",
       "auth": "internal",
-      "params": [
-        {
-          "name": "sub",
-          "in": "query",
-          "required": false,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
       "responses": {
         "200": {
           "content_type": "application/json",
@@ -6618,14 +6586,6 @@
           "required": true,
           "schema": {
             "type": "integer"
-          }
-        },
-        {
-          "name": "sub",
-          "in": "query",
-          "required": false,
-          "schema": {
-            "type": "string"
           }
         }
       ],

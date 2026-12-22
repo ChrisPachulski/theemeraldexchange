@@ -74,6 +74,9 @@ fn json_body(o: Op, schema: Value) -> Op {
 /// JSON body not typed yet.
 fn untyped_list(method: &str, path: &str, tag: &str, summary: &str) -> Op {
     let mut o = mc(method, path).tag(tag).sum(summary);
+    if summary.ends_with("(admin)") {
+        o = o.gate("admin");
+    }
     let status = 200;
     o = o.unspecified(status, "handler-built JSON, not typed in the contract yet");
     for name in ["id", "kind"] {
@@ -159,7 +162,10 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             ("streamUrl", string()),
         ]),
     );
-    let sub_q = |o: Op| o.q("sub?", string());
+    // `?sub=` names the acting member only with the principal mode off (the
+    // tests' posture); behind the gateway the principal decides, so it is not
+    // a client parameter.
+    let sub_q = |o: Op| o;
 
     let mut ops = vec![
         // --- library browse -------------------------------------------------

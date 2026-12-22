@@ -62,6 +62,10 @@ pub struct Forward {
     /// Sidecar paths the gateway refuses before forwarding.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub blocked: Vec<String>,
+    /// Path prefixes under which a `?t=` stream token is accepted in place
+    /// of the session.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub token_prefixes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -150,7 +154,17 @@ impl Op {
             service: service.into(),
             prefix: prefix.into(),
             blocked: blocked.iter().map(|s| (*s).to_string()).collect(),
+            token_prefixes: Vec::new(),
         });
+        self
+    }
+    /// Paths under `prefix` take a `?t=` stream token instead of the session.
+    pub fn token_under(mut self, prefix: &str) -> Op {
+        self.forward
+            .as_mut()
+            .expect("token_under follows forward")
+            .token_prefixes
+            .push(prefix.into());
         self
     }
     /// Retype a path parameter (they default to string).

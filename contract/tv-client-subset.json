@@ -1,0 +1,5149 @@
+{
+  "about": "The subset of contract/openapi.json a TV or phone client (Roku, Android TV, tvOS) implements, grouped by feature. Paths are relative to the server origin. Schemas are JSON Schema 2020-12; `$ref` resolves into `schemas` below. `errors` maps each error status to the `error` codes the body can carry.",
+  "auth": {
+    "admin": "As session, and the member's role is admin (403 otherwise).",
+    "gates": {
+      "rating-cap": "403 `rating_blocked` when the member's `maxContentRating` excludes the title (or any unrated catalog).",
+      "section": "403 when the member's policy (GET /api/policy `allowedSections`) excludes the section the route belongs to."
+    },
+    "public": "No credential.",
+    "session": "Send `Authorization: Bearer <device token>`. Obtain the token by device link: POST /api/auth/device/link/start, show `code` and `verify_url`, POST /api/auth/device/link/poll every `interval` seconds until `status` is `authorized` (then `token`) or `denied`. A 401 `unauthenticated` on any call means the token was revoked: pair again.",
+    "stream-token": "No header. The URL a grant returned already carries `?t=`; fetch it as-is and never log it.",
+    "stream-token-or-session": "Either of the two above."
+  },
+  "errors": "Non-2xx JSON bodies are `{\"error\": \"<code>\"}`, sometimes with `reason`, `detail` or `message`. Branch on the status and `error`, never on prose.",
+  "generated_by": "cargo run -p api-contract --bin eex-contract",
+  "groups": {
+    "auth": {
+      "description": "Sign-in, device link/pair, the session, own devices",
+      "operations": [
+        {
+          "auth": "public",
+          "errors": {
+            "400": [
+              "incomplete_device_fields",
+              "invalid_body",
+              "invalid_nonce",
+              "missing identity_token"
+            ],
+            "401": "invalid_identity_token",
+            "403": "Forbidden",
+            "413": [
+              "body_too_large"
+            ],
+            "429": [
+              "plex_rate_limited",
+              "rate_limited"
+            ],
+            "500": [
+              "internal"
+            ],
+            "503": [
+              "apple_not_configured"
+            ]
+          },
+          "gates": [
+            "rate-limited",
+            "native-bootstrap-csrf-exemption"
+          ],
+          "method": "POST",
+          "path": "/api/auth/apple",
+          "request": {
+            "$ref": "#/schemas/IdentityTokenSignIn"
+          },
+          "responses": {
+            "200": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/DeviceLinkAuthorized"
+                },
+                {
+                  "$ref": "#/schemas/CookieSignInAuthorized"
+                }
+              ]
+            }
+          },
+          "summary": "Verify a Apple identity token; mint a device Bearer (device fields present) or set the session cookie",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {
+            "413": [
+              "body_too_large"
+            ],
+            "429": [
+              "plex_rate_limited",
+              "rate_limited"
+            ],
+            "500": [
+              "internal"
+            ],
+            "503": [
+              "apple_not_configured"
+            ]
+          },
+          "gates": [
+            "rate-limited"
+          ],
+          "method": "GET",
+          "path": "/api/auth/apple/nonce",
+          "responses": {
+            "200": {
+              "properties": {
+                "expires_in": {
+                  "type": "integer"
+                },
+                "nonce": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "nonce",
+                "expires_in"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Issue a single-use nonce for the native Sign in with Apple device pairing",
+          "typing": "typed"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": [
+              "invalid_body",
+              "invalid_code"
+            ],
+            "401": "unauthenticated",
+            "404": [
+              "unknown_code"
+            ],
+            "409": [
+              "already_claimed"
+            ],
+            "410": [
+              "expired"
+            ],
+            "413": [
+              "body_too_large"
+            ]
+          },
+          "method": "POST",
+          "path": "/api/auth/device/link/claim",
+          "request": {
+            "properties": {
+              "code": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/DeviceLinkClaimed"
+            }
+          },
+          "summary": "A signed-in member approves the device showing this code",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {
+            "400": [
+              "invalid_body",
+              "invalid_request"
+            ],
+            "413": [
+              "body_too_large"
+            ],
+            "429": [
+              "plex_rate_limited",
+              "rate_limited"
+            ],
+            "500": [
+              "internal"
+            ]
+          },
+          "gates": [
+            "rate-limited"
+          ],
+          "method": "POST",
+          "path": "/api/auth/device/link/poll",
+          "request": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "device_id"
+            ],
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/PairingPending"
+                },
+                {
+                  "$ref": "#/schemas/DeviceLinkDenied"
+                },
+                {
+                  "$ref": "#/schemas/DeviceLinkAuthorized"
+                }
+              ]
+            }
+          },
+          "summary": "The device polls its code; once claimed, receives its device Bearer",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {
+            "400": [
+              "invalid_body",
+              "missing_device_fields"
+            ],
+            "413": [
+              "body_too_large"
+            ],
+            "429": [
+              "plex_rate_limited",
+              "rate_limited"
+            ],
+            "500": [
+              "internal"
+            ]
+          },
+          "gates": [
+            "rate-limited"
+          ],
+          "method": "POST",
+          "path": "/api/auth/device/link/start",
+          "request": {
+            "properties": {
+              "device_id": {
+                "type": "string"
+              },
+              "device_name": {
+                "type": "string"
+              },
+              "device_platform": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "device_name",
+              "device_platform"
+            ],
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/DeviceLinkStarted"
+            }
+          },
+          "summary": "A device with no browser asks for a link code to show on screen",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {
+            "400": "Bad request",
+            "403": "Forbidden",
+            "413": [
+              "body_too_large"
+            ],
+            "429": [
+              "plex_rate_limited",
+              "rate_limited"
+            ],
+            "500": [
+              "internal"
+            ],
+            "502": [
+              "plex_unavailable"
+            ],
+            "503": [
+              "device_pairing_unavailable",
+              "plex_not_configured"
+            ]
+          },
+          "gates": [
+            "rate-limited",
+            "native-bootstrap-csrf-exemption"
+          ],
+          "method": "POST",
+          "path": "/api/auth/device/poll",
+          "request": {
+            "properties": {
+              "device_id": {
+                "type": "string"
+              },
+              "device_name": {
+                "type": "string"
+              },
+              "device_platform": {
+                "type": "string"
+              },
+              "invite_code": {
+                "type": "string"
+              },
+              "pinId": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "device_id",
+              "device_name",
+              "device_platform",
+              "pinId"
+            ],
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/PairingPending"
+                },
+                {
+                  "$ref": "#/schemas/PlexDeviceAuthorized"
+                }
+              ]
+            }
+          },
+          "summary": "Device pairing over a Plex PIN: poll, then mint a device Bearer",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {
+            "400": [
+              "incomplete_device_fields",
+              "invalid_body",
+              "invalid_nonce",
+              "missing identity_token"
+            ],
+            "401": "invalid_identity_token",
+            "403": "Forbidden",
+            "413": [
+              "body_too_large"
+            ],
+            "429": [
+              "plex_rate_limited",
+              "rate_limited"
+            ],
+            "500": [
+              "internal"
+            ],
+            "503": [
+              "google_not_configured"
+            ]
+          },
+          "gates": [
+            "rate-limited",
+            "native-bootstrap-csrf-exemption"
+          ],
+          "method": "POST",
+          "path": "/api/auth/google",
+          "request": {
+            "$ref": "#/schemas/IdentityTokenSignIn"
+          },
+          "responses": {
+            "200": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/DeviceLinkAuthorized"
+                },
+                {
+                  "$ref": "#/schemas/CookieSignInAuthorized"
+                }
+              ]
+            }
+          },
+          "summary": "Verify a Google identity token; mint a device Bearer (device fields present) or set the session cookie",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {},
+          "method": "POST",
+          "path": "/api/auth/logout",
+          "responses": {
+            "200": {
+              "properties": {
+                "ok": {
+                  "const": true
+                }
+              },
+              "required": [
+                "ok"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Clear the session cookie (best-effort Plex sign-out first)",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {},
+          "method": "GET",
+          "path": "/api/auth/methods",
+          "responses": {
+            "200": {
+              "properties": {
+                "apple": {
+                  "type": "boolean"
+                },
+                "google": {
+                  "type": "boolean"
+                },
+                "plex": {
+                  "type": "boolean"
+                },
+                "workos": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "plex",
+                "apple",
+                "google",
+                "workos"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Which sign-in providers this install has configured",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {
+            "400": [
+              "invalid_body",
+              "invalid_request",
+              "missing_device_fields"
+            ],
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "413": [
+              "body_too_large"
+            ],
+            "429": [
+              "plex_rate_limited",
+              "rate_limited"
+            ],
+            "500": [
+              "internal"
+            ],
+            "503": [
+              "workos_not_configured",
+              "workos_unavailable"
+            ]
+          },
+          "gates": [
+            "rate-limited",
+            "native-bootstrap-csrf-exemption"
+          ],
+          "method": "POST",
+          "path": "/api/auth/workos/native",
+          "request": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "code_verifier": {
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "device_name": {
+                "type": "string"
+              },
+              "device_platform": {
+                "type": "string"
+              },
+              "invite_code": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "device_id",
+              "device_name",
+              "device_platform",
+              "code",
+              "code_verifier",
+              "state"
+            ],
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/DeviceLinkAuthorized"
+            }
+          },
+          "summary": "Native WorkOS PKCE: exchange code + verifier, mint a device Bearer",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {
+            "400": [
+              "invalid_body",
+              "invalid_code_challenge",
+              "invalid_redirect_uri"
+            ],
+            "413": [
+              "body_too_large"
+            ],
+            "429": [
+              "plex_rate_limited",
+              "rate_limited"
+            ],
+            "500": [
+              "internal"
+            ],
+            "503": [
+              "workos_not_configured"
+            ]
+          },
+          "gates": [
+            "rate-limited",
+            "native-bootstrap-csrf-exemption"
+          ],
+          "method": "POST",
+          "path": "/api/auth/workos/native/start",
+          "request": {
+            "properties": {
+              "code_challenge": {
+                "type": "string"
+              },
+              "redirect_uri": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code_challenge"
+            ],
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "properties": {
+                "redirect_uri": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url",
+                "state",
+                "redirect_uri"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Native WorkOS PKCE: mint a state and return the AuthKit URL",
+          "typing": "typed"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "unauthenticated"
+          },
+          "method": "GET",
+          "path": "/api/devices/self",
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/DeviceList"
+            }
+          },
+          "summary": "The caller's own paired devices",
+          "typing": "typed"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "unauthenticated",
+            "404": [
+              "not_found"
+            ]
+          },
+          "gates": [
+            "owner"
+          ],
+          "method": "DELETE",
+          "path": "/api/devices/self/{jti}",
+          "responses": {
+            "200": {
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "revoked": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ok",
+                "revoked"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Revoke one of the caller's devices",
+          "typing": "typed"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "unauthenticated"
+          },
+          "method": "GET",
+          "path": "/api/me",
+          "responses": {
+            "200": {
+              "properties": {
+                "user": {
+                  "$ref": "#/schemas/Session"
+                }
+              },
+              "required": [
+                "user"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "The reconciled caller (sub, username, role, auth_mode)",
+          "typing": "typed"
+        }
+      ]
+    },
+    "bootstrap": {
+      "description": "Server discovery and feature flags",
+      "operations": [
+        {
+          "auth": "public",
+          "errors": {
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "path": "/api/health",
+          "responses": {
+            "200": {
+              "properties": {
+                "ok": {
+                  "const": true
+                }
+              },
+              "required": [
+                "ok"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Gateway liveness (checks server.db)",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {},
+          "method": "GET",
+          "path": "/api/limits",
+          "responses": {
+            "200": {
+              "properties": {
+                "accountDeletionEnabled": {
+                  "type": "boolean"
+                },
+                "defaultProfileName": {
+                  "type": "string"
+                },
+                "defaultRadarrRootFolderPath": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "defaultSonarrRootFolderPath": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "dvrEnabled": {
+                  "type": "boolean"
+                },
+                "iptvEnabled": {
+                  "type": "boolean"
+                },
+                "maxMovieGb": {
+                  "type": "number"
+                },
+                "maxTvGbPerEpisode": {
+                  "type": "number"
+                },
+                "mediaEnabled": {
+                  "type": "boolean"
+                },
+                "minFreeGb": {
+                  "type": "number"
+                },
+                "musicEnabled": {
+                  "type": "boolean"
+                },
+                "radarrEnabled": {
+                  "type": "boolean"
+                },
+                "sabEnabled": {
+                  "type": "boolean"
+                },
+                "sonarrEnabled": {
+                  "type": "boolean"
+                },
+                "themeMusicEnabled": {
+                  "type": "boolean"
+                },
+                "useLocalRecommender": {
+                  "type": "boolean"
+                },
+                "youtubeEnabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "minFreeGb",
+                "maxMovieGb",
+                "maxTvGbPerEpisode",
+                "useLocalRecommender",
+                "defaultProfileName",
+                "defaultSonarrRootFolderPath",
+                "defaultRadarrRootFolderPath",
+                "iptvEnabled",
+                "mediaEnabled",
+                "musicEnabled",
+                "youtubeEnabled",
+                "sonarrEnabled",
+                "radarrEnabled",
+                "sabEnabled",
+                "accountDeletionEnabled",
+                "dvrEnabled",
+                "themeMusicEnabled"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Feature flags and limits a client needs before and after sign-in",
+          "typing": "typed"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "unauthenticated",
+            "500": "Internal error"
+          },
+          "method": "GET",
+          "path": "/api/policy",
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/Policy"
+            }
+          },
+          "summary": "The caller's own policy: rating cap, allowed sections, kid flag",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {
+            "500": "Internal error",
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "path": "/api/telemetry/config",
+          "responses": {
+            "200": {
+              "properties": {
+                "dsn": {
+                  "type": "string"
+                },
+                "environment": {
+                  "type": "string"
+                },
+                "release": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "dsn",
+                "environment",
+                "release"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "The telemetry DSN, environment and release for client SDKs",
+          "typing": "typed"
+        },
+        {
+          "auth": "public",
+          "errors": {
+            "500": "Internal error"
+          },
+          "method": "GET",
+          "path": "/api/version",
+          "responses": {
+            "200": {
+              "properties": {
+                "accepting_device_pairs": {
+                  "type": "boolean"
+                },
+                "auth_modes": {
+                  "items": {
+                    "enum": [
+                      "plex",
+                      "apple",
+                      "google",
+                      "workos"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "release": {
+                  "type": "string"
+                },
+                "schemas": {
+                  "properties": {
+                    "exchange": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "present": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "present"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "properties": {
+                            "current": {
+                              "anyOf": [
+                                {
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "current"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "media": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "present": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "present"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "properties": {
+                            "current": {
+                              "anyOf": [
+                                {
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "current"
+                          ],
+                          "type": "object"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "exchange",
+                    "media"
+                  ],
+                  "type": "object"
+                },
+                "server_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "server_id",
+                "release",
+                "auth_modes",
+                "accepting_device_pairs",
+                "schemas"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Server id, release, configured sign-in providers, whether device pairing is accepted",
+          "typing": "typed"
+        }
+      ]
+    },
+    "dvr": {
+      "description": "Recordings",
+      "operations": [
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section"
+          ],
+          "method": "GET",
+          "path": "/api/dvr/recordings",
+          "responses": {
+            "200": {
+              "properties": {
+                "recordings": {
+                  "items": {
+                    "$ref": "#/schemas/DvrRecording"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "recordings"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Every recording",
+          "typing": "typed",
+          "when": "DVR_ENABLED=1 and IPTV enabled"
+        },
+        {
+          "auth": "admin",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "409": "Conflict",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "POST",
+          "path": "/api/dvr/recordings",
+          "request": {
+            "properties": {
+              "channel_name": {
+                "type": "string"
+              },
+              "channel_stream_id": {
+                "type": "number"
+              },
+              "start_utc": {
+                "type": "string"
+              },
+              "stop_utc": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "channel_stream_id",
+              "channel_name",
+              "title",
+              "start_utc",
+              "stop_utc"
+            ],
+            "type": "object"
+          },
+          "responses": {
+            "201": {
+              "properties": {
+                "recording": {
+                  "$ref": "#/schemas/DvrRecording"
+                }
+              },
+              "required": [
+                "recording"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Schedule a recording (admin)",
+          "typing": "typed",
+          "when": "DVR_ENABLED=1 and IPTV enabled"
+        },
+        {
+          "auth": "admin",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "DELETE",
+          "path": "/api/dvr/recordings/{id}",
+          "responses": {
+            "200": {
+              "properties": {
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Cancel a running recording or delete a finished one (admin)",
+          "typing": "typed",
+          "when": "DVR_ENABLED=1 and IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section"
+          ],
+          "method": "GET",
+          "path": "/api/dvr/recordings/{id}",
+          "responses": {
+            "200": {
+              "properties": {
+                "recording": {
+                  "$ref": "#/schemas/DvrRecording"
+                }
+              },
+              "required": [
+                "recording"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "One recording",
+          "typing": "typed",
+          "when": "DVR_ENABLED=1 and IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section",
+            "rating-cap"
+          ],
+          "method": "POST",
+          "path": "/api/dvr/recordings/{id}/grant",
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/StreamGrant"
+            }
+          },
+          "summary": "Get a tokenised playback URL for a completed recording",
+          "typing": "typed",
+          "when": "DVR_ENABLED=1 and IPTV enabled"
+        },
+        {
+          "auth": "stream-token-or-session",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "416": "Range not satisfiable",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section",
+            "rating-cap"
+          ],
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "t",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/dvr/recordings/{id}/play",
+          "responses": {
+            "200": {
+              "non_json": "video/mp2t"
+            },
+            "206": {
+              "non_json": "video/mp2t"
+            }
+          },
+          "summary": "The recorded MPEG-TS, range-seekable",
+          "typing": "non-json",
+          "when": "DVR_ENABLED=1 and IPTV enabled"
+        }
+      ]
+    },
+    "epg": {
+      "description": "Programme guide",
+      "operations": [
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section"
+          ],
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "from",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "to",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/epg/channel/{id}",
+          "responses": {
+            "200": {
+              "items": {
+                "$ref": "#/schemas/EpgProgramme"
+              },
+              "type": "array"
+            }
+          },
+          "summary": "One channel's programmes in a window (default 24 h from now)",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section"
+          ],
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "categoryId",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "categoryIds",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "q",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "hasEpg",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "from",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "to",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/epg/grid",
+          "responses": {
+            "200": {
+              "items": {
+                "$ref": "#/schemas/EpgGridRow"
+              },
+              "type": "array"
+            }
+          },
+          "summary": "The guide grid: channels with their programmes in a window (gzip when large)",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section"
+          ],
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "channelIds",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/epg/now",
+          "responses": {
+            "200": {
+              "items": {
+                "$ref": "#/schemas/EpgNowRow"
+              },
+              "type": "array"
+            }
+          },
+          "summary": "Now and next for a list of channels",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "429": "Rate limited",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section",
+            "rate-limited"
+          ],
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "q",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "from",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "to",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/epg/search",
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/EpgSearchResult"
+            }
+          },
+          "summary": "Search programmes across the whole synced guide",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        }
+      ]
+    },
+    "home": {
+      "description": "Home shelves: continue watching, next up, watchlist, suggestions",
+      "operations": [
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "path": "/api/media/watch",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/WatchEntry"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "The member's watch-progress rows, newest first, with display metadata (continue watching)",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "path": "/api/media/watch/next-up",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/WatchEntry"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "The next unwatched episode of each show the member is between episodes of",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "unauthenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "gates": [
+            "trusted-origin"
+          ],
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "force",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/suggestions/{kind}",
+          "responses": {
+            "200": {
+              "properties": {
+                "_diag": {},
+                "items": {
+                  "items": {},
+                  "type": "array"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "items"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "The suggestion shelf: personalised, trending or cold-start titles to add",
+          "typing": "typed"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "unauthenticated",
+            "500": "Internal error"
+          },
+          "method": "GET",
+          "path": "/api/watchlist",
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/Watchlist"
+            }
+          },
+          "summary": "The caller's watchlist, movies and shows, newest first",
+          "typing": "typed"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "unauthenticated",
+            "500": "Internal error"
+          },
+          "method": "DELETE",
+          "path": "/api/watchlist/{kind}/{id}",
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/Watchlist"
+            }
+          },
+          "summary": "Remove a watchlist entry; answers the whole list",
+          "typing": "typed"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "unauthenticated",
+            "413": "Body too large",
+            "500": "Internal error"
+          },
+          "method": "PUT",
+          "path": "/api/watchlist/{kind}/{id}",
+          "request": {
+            "properties": {
+              "poster_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title"
+            ],
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/Watchlist"
+            }
+          },
+          "summary": "Add or update a watchlist entry; answers the whole list",
+          "typing": "typed"
+        }
+      ]
+    },
+    "library": {
+      "description": "Browse movies, shows and episodes; artwork",
+      "operations": [
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "path": "/api/media/episodes/{id}",
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/EpisodeRow"
+            }
+          },
+          "summary": "One episode",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "w",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            }
+          ],
+          "path": "/api/media/images/{kind}/{id}",
+          "responses": {
+            "200": {
+              "non_json": "image/*"
+            }
+          },
+          "summary": "Artwork: a TMDB poster/backdrop by file name, or album/audiobook/photo art by id",
+          "typing": "non-json",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "q",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "offset",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            }
+          ],
+          "path": "/api/media/movies",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/MovieRow"
+                  },
+                  "type": "array"
+                },
+                "total": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "items",
+                "total"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Movies, title order; `q` is a full-text prefix search",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "path": "/api/media/movies/{id}",
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/MovieRow"
+            }
+          },
+          "summary": "One movie",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "q",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "offset",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            }
+          ],
+          "path": "/api/media/shows",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/ShowRow"
+                  },
+                  "type": "array"
+                },
+                "total": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "items",
+                "total"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Shows, title order; `q` is a full-text prefix search",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "path": "/api/media/shows/{id}",
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/ShowRow"
+            }
+          },
+          "summary": "One show",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "path": "/api/media/shows/{id}/episodes",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/EpisodeDetail"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "A show's episodes with per-file facts (duration, resolution, audio and subtitle tracks)",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        }
+      ]
+    },
+    "live": {
+      "description": "Live TV channels, favorites, tune (grant + stream), sessions",
+      "operations": [
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section"
+          ],
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "kind",
+              "required": true,
+              "schema": {
+                "enum": [
+                  "live",
+                  "vod",
+                  "series"
+                ],
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/categories",
+          "responses": {
+            "200": {
+              "items": {
+                "$ref": "#/schemas/IptvCategory"
+              },
+              "type": "array"
+            }
+          },
+          "summary": "Categories of one kind",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section"
+          ],
+          "method": "GET",
+          "path": "/api/iptv/favorites",
+          "responses": {
+            "200": {
+              "items": {
+                "$ref": "#/schemas/IptvFavorite"
+              },
+              "type": "array"
+            }
+          },
+          "summary": "The member's favorites",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section"
+          ],
+          "method": "POST",
+          "path": "/api/iptv/favorites",
+          "request": {
+            "properties": {
+              "itemId": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "live",
+                  "vod",
+                  "series"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "itemId"
+            ],
+            "type": "object"
+          },
+          "responses": {
+            "201": {
+              "empty": true
+            }
+          },
+          "summary": "Add a favorite",
+          "typing": "non-json",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section"
+          ],
+          "method": "DELETE",
+          "path": "/api/iptv/favorites/{kind}/{item_id}",
+          "responses": {
+            "204": {
+              "empty": true
+            }
+          },
+          "summary": "Remove a favorite",
+          "typing": "non-json",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section"
+          ],
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "categoryId",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "q",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "offset",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            }
+          ],
+          "path": "/api/iptv/live",
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/PageOfLiveChannel"
+            }
+          },
+          "summary": "Live channels, paged",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "path": "/api/iptv/sessions",
+          "responses": {
+            "200": {
+              "properties": {
+                "ours": {
+                  "items": {
+                    "$ref": "#/schemas/StreamSessionView"
+                  },
+                  "type": "array"
+                },
+                "self": {
+                  "type": "string"
+                },
+                "upstream": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "activeConnections": {
+                          "type": "number"
+                        },
+                        "maxConnections": {
+                          "type": "number"
+                        },
+                        "status": {}
+                      },
+                      "required": [
+                        "activeConnections",
+                        "maxConnections",
+                        "status"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "self",
+                "upstream",
+                "ours"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Active stream sessions: the member's own (admin: everyone's) and the provider's connection count",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "409": "Conflict",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "owner-or-admin"
+          ],
+          "method": "DELETE",
+          "path": "/api/iptv/sessions/{id}",
+          "responses": {
+            "200": {
+              "properties": {
+                "ok": {
+                  "const": true
+                }
+              },
+              "required": [
+                "ok"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Release a stream session (own, or any as admin)",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "429": "Rate limited",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "gates": [
+            "section",
+            "rating-cap"
+          ],
+          "method": "POST",
+          "path": "/api/iptv/stream/catchup/{id}/grant",
+          "request": {
+            "properties": {
+              "durationMin": {
+                "type": "number"
+              },
+              "duration_min": {
+                "type": "number"
+              },
+              "startUtc": {
+                "type": "string"
+              },
+              "start_utc": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/StreamGrant"
+            }
+          },
+          "summary": "Tune a time-shifted window of a channel with catch-up",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "stream-token",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "t",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/stream/catchup/{id}/{start}/{file}",
+          "responses": {
+            "200": {
+              "non_json": "video/mp2t"
+            },
+            "206": {
+              "non_json": "video/mp2t"
+            }
+          },
+          "summary": "Catch-up MPEG-TS bytes (`{durationMin}.ts`)",
+          "typing": "non-json",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "stream-token",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "t",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/stream/live/{file}",
+          "responses": {
+            "200": {
+              "non_json": "video/mp2t"
+            },
+            "206": {
+              "non_json": "video/mp2t"
+            }
+          },
+          "summary": "Live MPEG-TS bytes (`{streamId}.ts`)",
+          "typing": "non-json",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "429": "Rate limited",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "gates": [
+            "section",
+            "rating-cap"
+          ],
+          "method": "POST",
+          "path": "/api/iptv/stream/live/{id}/grant",
+          "request": {
+            "properties": {
+              "delivery": {
+                "type": "string"
+              },
+              "player": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/StreamGrant"
+            }
+          },
+          "summary": "Tune a live channel: take a concurrency slot and get a tokenised stream URL (MPEG-TS, or an HLS remux for AVPlayer-class clients)",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "stream-token",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "t",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/stream/live/{id}/remux/index.m3u8",
+          "responses": {
+            "200": {
+              "non_json": "application/vnd.apple.mpegurl"
+            },
+            "206": {
+              "non_json": "application/vnd.apple.mpegurl"
+            }
+          },
+          "summary": "The HLS manifest of a live remux session",
+          "typing": "non-json",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "stream-token",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "t",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "n",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/stream/live/{id}/remux/seg",
+          "responses": {
+            "200": {
+              "non_json": "video/mp2t"
+            },
+            "206": {
+              "non_json": "video/mp2t"
+            }
+          },
+          "summary": "One segment of a live remux session",
+          "typing": "non-json",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "stream-token",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "u",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/stream/segment",
+          "responses": {
+            "200": {
+              "non_json": "*/*"
+            },
+            "206": {
+              "non_json": "*/*"
+            }
+          },
+          "summary": "An HLS sub-resource (variant playlist or segment) named by a signed token",
+          "typing": "non-json",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "429": "Rate limited",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "gates": [
+            "section",
+            "rating-cap"
+          ],
+          "method": "POST",
+          "path": "/api/iptv/stream/series/{id}/grant",
+          "request": {
+            "properties": {},
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/StreamGrant"
+            }
+          },
+          "summary": "Get a tokenised URL for a provider series episode",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "stream-token",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "t",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/stream/series/{id}/{ext}",
+          "responses": {
+            "200": {
+              "non_json": "video/*"
+            },
+            "206": {
+              "non_json": "video/*"
+            }
+          },
+          "summary": "Provider series episode bytes or a rewritten HLS playlist",
+          "typing": "non-json",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "429": "Rate limited",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "gates": [
+            "section",
+            "rating-cap"
+          ],
+          "method": "POST",
+          "path": "/api/iptv/stream/vod/{id}/grant",
+          "request": {
+            "properties": {},
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/StreamGrant"
+            }
+          },
+          "summary": "Get a tokenised URL for a provider VOD title",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "stream-token",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "t",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/stream/vod/{id}/{ext}",
+          "responses": {
+            "200": {
+              "non_json": "video/*"
+            },
+            "206": {
+              "non_json": "video/*"
+            }
+          },
+          "summary": "Provider VOD bytes (range-seekable) or a rewritten HLS playlist",
+          "typing": "non-json",
+          "when": "IPTV enabled"
+        }
+      ]
+    },
+    "playback": {
+      "description": "Start playback, stream, transcode session control, markers, chapters",
+      "operations": [
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "rating-cap"
+          ],
+          "method": "GET",
+          "path": "/api/media/chapters/{kind}/{id}",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/Chapter"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "The file's embedded chapters",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "media_kind",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "media_id",
+              "required": true,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "marker_type",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/media/markers",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/Marker"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Skip-intro / skip-credits windows of a title",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "unauthenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "gates": [
+            "rating-cap"
+          ],
+          "method": "POST",
+          "path": "/api/media/playback/{kind}/{id}",
+          "request": {
+            "$ref": "#/schemas/PlaybackRequest"
+          },
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/PlaybackGrant"
+            }
+          },
+          "summary": "Start playback of a library title: a tokenised direct-play URL, or a transcode session with manifest, heartbeat and stop URLs",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "stream-token-or-session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "415": "Unsupported media",
+            "416": "Range not satisfiable",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "gates": [
+            "rating-cap"
+          ],
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "containers",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "video_codecs",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "max_height",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "max_bitrate",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "hdr",
+              "required": false,
+              "schema": {
+                "type": "boolean"
+              }
+            },
+            {
+              "in": "query",
+              "name": "audio_codecs",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "aac_max_channels",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            }
+          ],
+          "path": "/api/media/stream/{kind}/{id}",
+          "responses": {
+            "200": {
+              "non_json": "video/*"
+            },
+            "206": {
+              "non_json": "video/*"
+            }
+          },
+          "summary": "Direct-play bytes of a title, range-seekable",
+          "typing": "non-json",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "stream-token-or-session",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "session-owner-or-admin"
+          ],
+          "method": "POST",
+          "path": "/api/transcode/session/{id}/heartbeat",
+          "responses": {
+            "200": {
+              "properties": {
+                "ok": {
+                  "const": true
+                }
+              },
+              "required": [
+                "ok"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Keep the session alive while playing; 404 means it was reaped and playback must be re-granted",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "stream-token-or-session",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "gates": [
+            "session-owner-or-admin"
+          ],
+          "method": "GET",
+          "path": "/api/transcode/session/{id}/index.m3u8",
+          "responses": {
+            "200": {
+              "non_json": "application/vnd.apple.mpegurl"
+            }
+          },
+          "summary": "The session's HLS playlist (a finite VOD playlist for native Apple players)",
+          "typing": "non-json",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "stream-token-or-session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "gates": [
+            "session-owner-or-admin"
+          ],
+          "method": "POST",
+          "params": [
+            {
+              "in": "query",
+              "name": "to",
+              "required": true,
+              "schema": {
+                "type": "integer"
+              }
+            }
+          ],
+          "path": "/api/transcode/session/{id}/seek",
+          "responses": {
+            "200": {
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "to": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "ok",
+                "to"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Restart the encoder at a new position",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "stream-token-or-session",
+          "errors": {
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "session-owner-or-admin"
+          ],
+          "method": "POST",
+          "path": "/api/transcode/session/{id}/stop",
+          "responses": {
+            "200": {
+              "properties": {
+                "ok": {
+                  "const": true
+                }
+              },
+              "required": [
+                "ok"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "End the session and free its encoder slot",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "stream-token-or-session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "session-owner-or-admin"
+          ],
+          "method": "GET",
+          "path": "/api/transcode/session/{id}/{segment}",
+          "responses": {
+            "200": {
+              "non_json": "*/*"
+            },
+            "206": {
+              "non_json": "*/*"
+            }
+          },
+          "summary": "One HLS asset of the session: a media segment, init segment, audio rendition playlist or the sidecar subtitles.vtt",
+          "typing": "non-json",
+          "when": "USE_MEDIA_CORE=1"
+        }
+      ]
+    },
+    "progress": {
+      "description": "Report and read playback progress (resume)",
+      "operations": [
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "path": "/api/media/watch",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/WatchEntry"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "The member's watch-progress rows, newest first, with display metadata (continue watching)",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "415": "Unsupported media",
+            "422": "Unprocessable",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "POST",
+          "path": "/api/media/watch",
+          "request": {
+            "$ref": "#/schemas/WatchUpsert"
+          },
+          "responses": {
+            "200": {
+              "properties": {
+                "ok": {
+                  "const": true
+                },
+                "watched_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ok",
+                "watched_at"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Upsert the member's position in one title",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        }
+      ]
+    },
+    "requests": {
+      "description": "Add titles through Radarr/Sonarr",
+      "operations": [
+        {
+          "auth": "session",
+          "errors": {
+            "401": "unauthenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "path": "/api/radarr/api/v3/movie",
+          "responses": {
+            "200": {
+              "json": "untyped"
+            }
+          },
+          "summary": "The Radarr library, forwarded",
+          "typing": "untyped"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "unauthenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "409": "Conflict",
+            "429": "Rate limited",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "gates": [
+            "section",
+            "section:arr",
+            "rate-limited"
+          ],
+          "method": "POST",
+          "path": "/api/radarr/api/v3/movie",
+          "request": {
+            "untyped": "Radarr's add body; non-admin bodies are rebuilt server-side"
+          },
+          "responses": {
+            "200": {
+              "json": "unspecified"
+            },
+            "201": {
+              "json": "unspecified"
+            }
+          },
+          "summary": "Add a title to Radarr and run the size-capped grab",
+          "typing": "unspecified"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "unauthenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "term",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/radarr/api/v3/movie/lookup",
+          "responses": {
+            "200": {
+              "json": "untyped"
+            }
+          },
+          "summary": "Radarr title lookup, forwarded",
+          "typing": "untyped"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "unauthenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "path": "/api/sonarr/api/v3/series",
+          "responses": {
+            "200": {
+              "json": "untyped"
+            }
+          },
+          "summary": "The Sonarr library, forwarded",
+          "typing": "untyped"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "unauthenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "409": "Conflict",
+            "429": "Rate limited",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "gates": [
+            "section",
+            "section:arr",
+            "rate-limited"
+          ],
+          "method": "POST",
+          "path": "/api/sonarr/api/v3/series",
+          "request": {
+            "untyped": "Sonarr's add body; non-admin bodies are rebuilt server-side"
+          },
+          "responses": {
+            "200": {
+              "json": "unspecified"
+            },
+            "201": {
+              "json": "unspecified"
+            }
+          },
+          "summary": "Add a title to Sonarr and run the size-capped grab",
+          "typing": "unspecified"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "unauthenticated",
+            "403": "Forbidden",
+            "500": "Internal error",
+            "502": "Upstream failure",
+            "503": "Unavailable"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "term",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/sonarr/api/v3/series/lookup",
+          "responses": {
+            "200": {
+              "json": "untyped"
+            }
+          },
+          "summary": "Sonarr title lookup, forwarded",
+          "typing": "untyped"
+        }
+      ]
+    },
+    "search": {
+      "description": "Search the library and the guide",
+      "operations": [
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "429": "Rate limited",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "section",
+            "rate-limited"
+          ],
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "q",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "from",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "to",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/iptv/epg/search",
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/EpgSearchResult"
+            }
+          },
+          "summary": "Search programmes across the whole synced guide",
+          "typing": "typed",
+          "when": "IPTV enabled"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "q",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "offset",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            }
+          ],
+          "path": "/api/media/episodes",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/EpisodeRow"
+                  },
+                  "type": "array"
+                },
+                "total": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "items",
+                "total"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Episodes across every show; `q` searches title and overview",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "q",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "offset",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            }
+          ],
+          "path": "/api/media/movies",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/MovieRow"
+                  },
+                  "type": "array"
+                },
+                "total": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "items",
+                "total"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Movies, title order; `q` is a full-text prefix search",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "401": "Not authenticated",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "q",
+              "required": false,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "offset",
+              "required": false,
+              "schema": {
+                "type": "integer"
+              }
+            }
+          ],
+          "path": "/api/media/shows",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/ShowRow"
+                  },
+                  "type": "array"
+                },
+                "total": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "items",
+                "total"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Shows, title order; `q` is a full-text prefix search",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        }
+      ]
+    },
+    "tracks": {
+      "description": "Subtitle and audio tracks",
+      "operations": [
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "method": "GET",
+          "path": "/api/media/shows/{id}/episodes",
+          "responses": {
+            "200": {
+              "properties": {
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/EpisodeDetail"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "A show's episodes with per-file facts (duration, resolution, audio and subtitle tracks)",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "rating-cap"
+          ],
+          "method": "GET",
+          "path": "/api/media/subtitles/{kind}/{id}",
+          "responses": {
+            "200": {
+              "properties": {
+                "can_download": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "$ref": "#/schemas/SubtitleSidecar"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "items",
+                "can_download"
+              ],
+              "type": "object"
+            }
+          },
+          "summary": "Sidecar subtitles available for a title (embedded tracks are listed on the episode/playback file facts)",
+          "typing": "typed",
+          "when": "USE_MEDIA_CORE=1"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": "Bad request",
+            "401": "Not authenticated",
+            "403": "Forbidden",
+            "404": "Not found",
+            "500": "Internal error",
+            "502": "Upstream failure"
+          },
+          "gates": [
+            "rating-cap"
+          ],
+          "method": "GET",
+          "params": [
+            {
+              "in": "query",
+              "name": "language",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "source",
+              "required": true,
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "path": "/api/media/subtitles/{kind}/{id}/file",
+          "responses": {
+            "200": {
+              "non_json": "text/vtt"
+            }
+          },
+          "summary": "One sidecar subtitle as WebVTT",
+          "typing": "non-json",
+          "when": "USE_MEDIA_CORE=1"
+        }
+      ]
+    }
+  },
+  "operations_total": 79,
+  "schemas": {
+    "AuthMode": {
+      "description": "The provider an identity signed in with.",
+      "enum": [
+        "plex",
+        "local",
+        "apple",
+        "google",
+        "workos"
+      ],
+      "type": "string"
+    },
+    "Chapter": {
+      "description": "One container chapter, seconds-granular (audiobook navigation needs no\nfiner resolution, and whole seconds keep [`FileProbe`] `Eq`).",
+      "properties": {
+        "end_secs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "start_secs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "start_secs",
+        "end_secs"
+      ],
+      "type": "object"
+    },
+    "CookieSignInAuthorized": {
+      "properties": {
+        "status": {
+          "const": "authorized"
+        },
+        "user": {
+          "properties": {
+            "email": {
+              "type": "string"
+            },
+            "role": {
+              "$ref": "#/schemas/Role"
+            },
+            "sub": {
+              "type": "string"
+            },
+            "username": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "username",
+            "role"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "status",
+        "user"
+      ],
+      "type": "object"
+    },
+    "Device": {
+      "description": "The public view (field order is the TS one). No kid.",
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "device_name": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "string"
+        },
+        "is_current": {
+          "description": "Self list only: the caller's own Bearer device.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "issued_at": {
+          "type": "string"
+        },
+        "jti": {
+          "type": "string"
+        },
+        "last_seen_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_seen_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "platform": {
+          "type": "string"
+        },
+        "revoked": {
+          "type": "boolean"
+        },
+        "revoked_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revoked_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server_id": {
+          "type": "string"
+        },
+        "sub": {
+          "description": "Admin list only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "jti",
+        "device_id",
+        "device_name",
+        "platform",
+        "server_id",
+        "issued_at",
+        "expires_at",
+        "revoked"
+      ],
+      "type": "object"
+    },
+    "DeviceLinkAuthorized": {
+      "properties": {
+        "server_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        },
+        "user": {
+          "$ref": "#/schemas/DeviceTokenUser"
+        }
+      },
+      "required": [
+        "status",
+        "token",
+        "server_id",
+        "user"
+      ],
+      "type": "object"
+    },
+    "DeviceLinkClaimed": {
+      "properties": {
+        "device_name": {
+          "type": "string"
+        },
+        "device_platform": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "device_name",
+        "device_platform"
+      ],
+      "type": "object"
+    },
+    "DeviceLinkDenied": {
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "DeviceLinkStarted": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "expires_in": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "interval": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "verify_url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "verify_url",
+        "expires_in",
+        "interval"
+      ],
+      "type": "object"
+    },
+    "DeviceList": {
+      "description": "Serialized as a struct: `json!` would re-sort the view's keys.",
+      "properties": {
+        "devices": {
+          "items": {
+            "$ref": "#/schemas/Device"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "devices"
+      ],
+      "type": "object"
+    },
+    "DeviceTokenUser": {
+      "properties": {
+        "role": {
+          "$ref": "#/schemas/Role"
+        },
+        "sub": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sub",
+        "username",
+        "role"
+      ],
+      "type": "object"
+    },
+    "DvrRecording": {
+      "properties": {
+        "channel_name": {
+          "type": "string"
+        },
+        "channel_stream_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "start_utc": {
+          "type": "string"
+        },
+        "status": {
+          "description": "scheduled | recording | completed | failed | missed | cancelled",
+          "type": "string"
+        },
+        "stop_utc": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "channel_stream_id",
+        "channel_name",
+        "title",
+        "start_utc",
+        "stop_utc",
+        "status",
+        "created_at",
+        "updated_at"
+      ],
+      "type": "object"
+    },
+    "EpgGridRow": {
+      "properties": {
+        "epg_channel_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "num": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "programmes": {
+          "items": {
+            "$ref": "#/schemas/EpgProgramme"
+          },
+          "type": "array"
+        },
+        "stream_icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tv_archive": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tv_archive_duration": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "stream_id",
+        "num",
+        "name",
+        "tv_archive",
+        "programmes"
+      ],
+      "type": "object"
+    },
+    "EpgNowRow": {
+      "properties": {
+        "channel_stream_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "$ref": "#/schemas/EpgProgramme"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/schemas/EpgProgramme"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stream_icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "channel_stream_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "EpgProgramme": {
+      "properties": {
+        "channel_id": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start_utc": {
+          "type": "string"
+        },
+        "stop_utc": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "channel_id",
+        "start_utc",
+        "stop_utc"
+      ],
+      "type": "object"
+    },
+    "EpgSearchHit": {
+      "properties": {
+        "categoryId": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "channel": {
+          "$ref": "#/schemas/LiveChannel",
+          "description": "Same wire format as /live. Names are neither unique nor stable."
+        },
+        "channelName": {
+          "type": "string"
+        },
+        "programIndex": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "programme": {
+          "$ref": "#/schemas/EpgProgramme"
+        },
+        "streamId": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "channel",
+        "streamId",
+        "channelName",
+        "programme",
+        "programIndex"
+      ],
+      "type": "object"
+    },
+    "EpgSearchResult": {
+      "properties": {
+        "hits": {
+          "items": {
+            "$ref": "#/schemas/EpgSearchHit"
+          },
+          "type": "array"
+        },
+        "total": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hits",
+        "total"
+      ],
+      "type": "object"
+    },
+    "EpisodeAudio": {
+      "description": "One audio track of an episode as the show detail projects it.",
+      "properties": {
+        "channels": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "codec": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "EpisodeDetail": {
+      "description": "Only the show detail needs per-file facts. Project them from the existing\nscan in one join. Never expose filesystem paths, track titles or raw JSON.",
+      "properties": {
+        "air_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "episode": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "file_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "file_info": {
+          "$ref": "#/schemas/EpisodeFileInfo"
+        },
+        "id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "season": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "show_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "show_id",
+        "season",
+        "episode",
+        "file_id",
+        "file_info"
+      ],
+      "type": "object"
+    },
+    "EpisodeFileInfo": {
+      "properties": {
+        "audio": {
+          "items": {
+            "$ref": "#/schemas/EpisodeAudio"
+          },
+          "type": "array"
+        },
+        "duration_secs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hdr_format": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subtitles": {
+          "items": {
+            "$ref": "#/schemas/EpisodeSubtitle"
+          },
+          "type": "array"
+        },
+        "video_codec": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "video_height": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "audio",
+        "subtitles"
+      ],
+      "type": "object"
+    },
+    "EpisodeRow": {
+      "properties": {
+        "air_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "episode": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "file_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "season": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "show_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "show_id",
+        "season",
+        "episode",
+        "file_id"
+      ],
+      "type": "object"
+    },
+    "EpisodeSubtitle": {
+      "description": "One subtitle track of an episode as the show detail projects it.",
+      "properties": {
+        "codec": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "forced"
+      ],
+      "type": "object"
+    },
+    "IdentityTokenSignIn": {
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "device_name": {
+          "type": "string"
+        },
+        "device_platform": {
+          "type": "string"
+        },
+        "identity_token": {
+          "type": "string"
+        },
+        "invite_code": {
+          "type": "string"
+        },
+        "name": {},
+        "nonce": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity_token"
+      ],
+      "type": "object"
+    },
+    "IptvCategory": {
+      "properties": {
+        "category_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "category_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "IptvFavorite": {
+      "properties": {
+        "added_ts": {
+          "type": "string"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "sub": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sub",
+        "kind",
+        "item_id",
+        "added_ts"
+      ],
+      "type": "object"
+    },
+    "IptvStreamKind": {
+      "enum": [
+        "live",
+        "vod",
+        "series",
+        "catchup",
+        "remux"
+      ],
+      "type": "string"
+    },
+    "LiveChannel": {
+      "properties": {
+        "category_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "epg_channel_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "num": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stream_icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tv_archive": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tv_archive_duration": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "stream_id",
+        "name",
+        "tv_archive"
+      ],
+      "type": "object"
+    },
+    "Marker": {
+      "properties": {
+        "end_secs": {
+          "type": "integer"
+        },
+        "marker_type": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "start_secs": {
+          "type": "integer"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "marker_type",
+        "start_secs",
+        "end_secs",
+        "source",
+        "updated_at"
+      ],
+      "type": "object"
+    },
+    "MovieRow": {
+      "properties": {
+        "added_at": {
+          "type": "string"
+        },
+        "content_rating": {
+          "default": null,
+          "description": "US certification (e.g. \"PG-13\"), NULL when TMDB carried none or the row\nis not yet enriched. The Apple parental gate filters on this.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "imdb_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overview": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "poster_blurhash": {
+          "default": null,
+          "description": "Blurhash of the poster, NULL until the artwork backfill describes it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "poster_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "tmdb_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "year": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "added_at",
+        "file_id"
+      ],
+      "type": "object"
+    },
+    "PageOfLiveChannel": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/schemas/LiveChannel"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "offset": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "total": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "limit",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "PairingPending": {
+      "properties": {
+        "status": {
+          "const": "pending"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "PlaybackGrant": {
+      "anyOf": [
+        {
+          "properties": {
+            "delivery": {
+              "const": "progressive"
+            },
+            "durationSecs": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "delivery",
+            "url",
+            "durationSecs"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "delivery": {
+              "const": "hls"
+            },
+            "durationSecs": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "heartbeatUrl": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sessionId": {
+              "type": "string"
+            },
+            "stopUrl": {
+              "type": "string"
+            },
+            "subtitle": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "forced": {
+                      "type": "boolean"
+                    },
+                    "language": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "language",
+                    "forced"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "trickplayUrl": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "delivery",
+            "url",
+            "heartbeatUrl",
+            "stopUrl",
+            "sessionId",
+            "durationSecs",
+            "subtitle",
+            "trickplayUrl"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PlaybackRequest": {
+      "properties": {
+        "aac_max_channels": {
+          "type": "integer"
+        },
+        "alt_audio": {
+          "type": "boolean"
+        },
+        "audio_codecs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "containers": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "dolby_vision": {
+          "type": "boolean"
+        },
+        "force_hls": {
+          "type": "boolean"
+        },
+        "hdr": {
+          "type": "boolean"
+        },
+        "hls_fmp4_hevc": {
+          "type": "boolean"
+        },
+        "max_bitrate": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_height": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "native_hls": {
+          "type": "boolean"
+        },
+        "start_secs": {
+          "type": "number"
+        },
+        "video_codecs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "PlexDeviceAuthorized": {
+      "description": "The success body, in the TS key order. The apps keep the token in the\nKeychain under the server id, so a server_id reset forces a re-pair.",
+      "properties": {
+        "server_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        },
+        "user": {
+          "$ref": "#/schemas/PlexPairedUser"
+        }
+      },
+      "required": [
+        "status",
+        "token",
+        "server_id",
+        "user"
+      ],
+      "type": "object"
+    },
+    "PlexPairedUser": {
+      "properties": {
+        "role": {
+          "$ref": "#/schemas/Role"
+        },
+        "sub": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sub",
+        "username",
+        "role"
+      ],
+      "type": "object"
+    },
+    "Policy": {
+      "description": "Parental controls and section scoping. `None` fields restrict nothing:\nan absent sub is default-open, so adding a member never locks them out.",
+      "properties": {
+        "allowedSections": {
+          "anyOf": [
+            {
+              "$ref": "#/schemas/PolicySections"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kid": {
+          "type": "boolean"
+        },
+        "maxContentRating": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kid"
+      ],
+      "type": "object"
+    },
+    "PolicySections": {
+      "properties": {
+        "arr": {
+          "type": "boolean"
+        },
+        "downloads": {
+          "type": "boolean"
+        },
+        "live": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "live",
+        "downloads",
+        "arr"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "enum": [
+        "admin",
+        "user"
+      ],
+      "type": "string"
+    },
+    "Session": {
+      "description": "A verified session. Serializes as the `/api/me` `user` object, which never\nshows the Plex token.",
+      "properties": {
+        "auth_mode": {
+          "$ref": "#/schemas/AuthMode"
+        },
+        "role": {
+          "$ref": "#/schemas/Role"
+        },
+        "sub": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sub",
+        "username",
+        "role",
+        "auth_mode"
+      ],
+      "type": "object"
+    },
+    "ShowRow": {
+      "properties": {
+        "added_at": {
+          "type": "string"
+        },
+        "content_rating": {
+          "default": null,
+          "description": "US content rating (e.g. \"TV-MA\"), NULL when TMDB carried none or the row\nis not yet enriched. The Apple parental gate filters on this.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "imdb_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overview": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "poster_blurhash": {
+          "default": null,
+          "description": "Blurhash of the poster, NULL until the artwork backfill describes it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "poster_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "tmdb_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tvdb_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "year": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "added_at"
+      ],
+      "type": "object"
+    },
+    "StreamGrant": {
+      "properties": {
+        "delivery": {
+          "enum": [
+            "mpegts",
+            "hls",
+            "progressive"
+          ],
+          "type": "string"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "delivery"
+      ],
+      "type": "object"
+    },
+    "StreamSessionView": {
+      "properties": {
+        "ip": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/schemas/IptvStreamKind"
+        },
+        "lastSeen": {
+          "type": "integer"
+        },
+        "resolvedTitle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resourceId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": "integer"
+        },
+        "sub": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "sub",
+        "kind",
+        "resourceId",
+        "title",
+        "resolvedTitle",
+        "ip",
+        "startedAt",
+        "lastSeen"
+      ],
+      "type": "object"
+    },
+    "SubtitleSidecar": {
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "source",
+        "url"
+      ],
+      "type": "object"
+    },
+    "TitleKind": {
+      "enum": [
+        "movie",
+        "tv"
+      ],
+      "type": "string"
+    },
+    "WatchEntry": {
+      "properties": {
+        "completed": {
+          "type": "integer"
+        },
+        "duration_secs": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "episode": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "media_id": {
+          "type": "integer"
+        },
+        "media_kind": {
+          "type": "string"
+        },
+        "movie_tmdb_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "position_secs": {
+          "type": "integer"
+        },
+        "poster_blurhash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "poster_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "season": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show_tmdb_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sub": {
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "watched_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sub",
+        "media_kind",
+        "media_id",
+        "position_secs",
+        "duration_secs",
+        "watched_at",
+        "completed"
+      ],
+      "type": "object"
+    },
+    "WatchUpsert": {
+      "properties": {
+        "completed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "duration_secs": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "media_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "media_kind": {
+          "type": "string"
+        },
+        "position_secs": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "media_kind",
+        "media_id",
+        "position_secs"
+      ],
+      "type": "object"
+    },
+    "Watchlist": {
+      "properties": {
+        "items": {
+          "items": {
+            "properties": {
+              "added_at": {
+                "type": "string"
+              },
+              "id": {
+                "type": "integer"
+              },
+              "kind": {
+                "$ref": "#/schemas/TitleKind"
+              },
+              "poster_path": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "title",
+              "added_at"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    }
+  },
+  "vectors": [
+    "tests/vectors/api-auth.json",
+    "tests/vectors/api-gateway.json",
+    "tests/vectors/api-media-core.json",
+    "tests/vectors/api-iptv.json",
+    "tests/vectors/api-transcoder.json"
+  ]
+}

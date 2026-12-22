@@ -307,7 +307,8 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .sum("Proxy to media-core: every /api/media route it registers; `/stream/{kind}/{id}?t=` takes a stream token instead of the session")
             .auth(SESSION)
             .when("USE_MEDIA_CORE=1")
-            .forward("media-core", "/api/media", &[]),
+            .forward("media-core", "/api/media", &[])
+            .token_under("/api/media/stream/"),
         op("GET", "/api/media/images/tmdb/{name}")
             .tag("artwork")
             .sum("Without media-core: redirect TMDB artwork to the TMDB CDN")
@@ -327,7 +328,8 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .sum("Proxy to the transcoder's session routes: `?t=` session token on /session/{id}/*, else the session; /grant and /warm are refused")
             .auth(STREAM_TOKEN_OR_SESSION)
             .when("USE_MEDIA_CORE=1")
-            .forward("transcoder", "/api/transcode", &["/api/transcode/grant", "/api/transcode/warm"]),
+            .forward("transcoder", "/api/transcode", &["/api/transcode/grant", "/api/transcode/warm"])
+            .token_under("/api/transcode/session/"),
         // --- IPTV / DVR proxies -------------------------------------------------
         op("GET", "/api/iptv/stream/{*rest}")
             .tag("live-stream")
@@ -380,7 +382,8 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
                 .sum(&format!("{sum} (forwarded to the iptv service)"))
                 .auth(class)
                 .when("DVR_ENABLED=1 and IPTV enabled")
-                .forward("iptv", path, &[]),
+                .forward("iptv", path, &[])
+                .token_under("/api/dvr/recordings/"),
         );
     }
 
