@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use recommender::{config::Config, db, http};
+use recommender::{config::Config, db};
 use tracing::Level;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::{LevelFilter, filter_fn};
@@ -45,7 +45,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return cli(cmd, &args[1..]).await;
     }
 
-    recommender::serve::serve(None, shutdown_signal()).await?;
+    recommender::serve::serve(None, shutdown_signal())
+        .await
+        .map_err(|e| e as Box<dyn std::error::Error>)?;
     Ok(())
 }
 

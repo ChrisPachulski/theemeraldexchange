@@ -20,7 +20,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    media_core::serve::serve(None, shutdown_signal()).await?;
+    media_core::serve::serve(None, shutdown_signal())
+        .await
+        .map_err(|e| e as Box<dyn std::error::Error>)?;
     Ok(())
 }
 

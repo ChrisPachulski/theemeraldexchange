@@ -17,15 +17,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .map_or_else(|| std::path::PathBuf::from("./data"), |p| p.to_path_buf());
-    // RECOMMENDER_EVENT_SECRET only matters (and is only required) with the
-    // local recommender on.
-    let names = emerald_contracts::firstrun::SECRET_NAMES;
-    let names = if std::env::var("USE_LOCAL_RECOMMENDER").as_deref() == Ok("1") {
-        &names[..]
-    } else {
-        &names[..4]
-    };
-    emerald_contracts::firstrun::apply_env_for_service(Some(&data_dir), names)?;
+    // Only what this boot would otherwise refuse to start without, so a
+    // deployment (or dev run) that boots today behaves exactly as before:
+    // two always, two more in production, the event secret with the local
+    // recommender on.
+    let mut names = vec!["SESSION_SECRET", "STREAM_TOKEN_SECRET"];
+    if std::env::var("NODE_ENV").as_deref() == Ok("production") {
+        names.extend(["DEVICE_TOKEN_SECRET", "INTERNAL_PRINCIPAL_SECRET"]);
+    }
+    if std::env::var("USE_LOCAL_RECOMMENDER").as_deref() == Ok("1") {
+        names.push("RECOMMENDER_EVENT_SECRET");
+    }
+    emerald_contracts::firstrun::apply_env_for_service(Some(&data_dir), &names)?;
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -50,7 +53,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with(sentry_tracing::ErrorLayer::new().with_filter(LevelFilter::ERROR))
         .init();
 
-    gateway::serve::serve(gateway::serve::Options::default(), shutdown_signal()).await?;
+    gateway::serve::serve(gateway::serve::Options::default(), shutdown_signal())
+        .await
+        .map_err(|e| e as Box<dyn std::error::Error>)?;
     Ok(())
 }
 
