@@ -53,18 +53,34 @@ domain, no build. On any box with Docker and its Compose plugin (and a POSIX she
 
 ```bash
 mkdir emerald && cd emerald
-curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh
-docker compose up -d
+curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh -s -- /path/to/media
 ```
 
-Check it: once the backend container reports healthy, the gateway answers on port 3001.
+One command, one input (your media folder; leave it off and the installer asks). It generates
+every secret, pulls the images, starts the server and waits until it is healthy; nothing in
+`.env` needs a hand edit.
 
 ```bash
 $ curl -fsS http://localhost:3001/api/health
 {"ok":true}
 ```
 
-The installer generates every secret and asks for your media folder. Then **make yourself the
+<details>
+<summary>Other ways to run it: one container, or one program with no Docker</summary>
+
+- **One container** instead of five: `EMERALD_BUNDLE=one` before `sh` runs
+  [`selfhost/docker-compose.one.yml`](selfhost/docker-compose.one.yml), the whole server as a
+  single program in a single container (no trailers, Whisper subtitles or VAAPI in that image).
+- **One program, no Docker**: `emerald --media /path/to/media` (the `emerald` crate) runs the
+  gateway, media-core, transcoder, IPTV and recommender in one process, serves the web app it
+  embeds, keeps its data in your per-user data folder and prints the address to open. It needs
+  `ffmpeg` and `ffprobe` installed or beside it. Build it with
+  `npm ci && npm run build && cargo build --release -p emerald`.
+- `scripts/measure-install.sh` times a fresh install of either, from start command to the first
+  bytes of a film.
+</details>
+
+Then **make yourself the
 owner**: put your provider sub (`workos:user_…`, `plex:<id>`, `apple:<subject>` or
 `google:<subject>`) in `ADMIN_SUBS` in `.env`, restart, sign in with that provider, and invite
 your household from the avatar menu.
