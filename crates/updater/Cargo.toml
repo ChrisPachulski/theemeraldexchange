@@ -1,0 +1,28 @@
+[package]
+name = "emerald-updater"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Signed self-update with automatic go-back: single-binary swap and digest-pinned compose bundle drivers."
+publish = false
+
+[lib]
+name = "emerald_updater"
+path = "src/lib.rs"
+
+[[bin]]
+name = "emerald-updater"
+path = "src/bin/emerald-updater.rs"
+
+[dependencies]
+base64.workspace = true
+ring = "0.17"
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tempfile = "3"

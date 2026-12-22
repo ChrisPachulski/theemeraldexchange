@@ -978,6 +978,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "emerald-updater"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "enum-as-inner"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
