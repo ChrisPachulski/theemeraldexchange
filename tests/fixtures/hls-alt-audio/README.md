@@ -20,7 +20,7 @@ ffmpeg -y \
   -c:a aac -b:a 32k -ac 2 \
   -f hls -hls_time 2 -hls_list_size 0 -hls_playlist_type vod \
   -var_stream_map "v:0,agroup:aud a:0,agroup:aud,language:eng,name:English,default:yes a:1,agroup:aud,language:fra,name:French" \
-  -master_pl_name master.m3u8 -hls_segment_filename "%v_%03d.ts" "%v.m3u8"
+  -master_pl_name master.m3u8 -hls_segment_filename "%v_%03d.mpegts" "%v.m3u8"
 ```
 
 ffmpeg names the renditions `audio_1` / `audio_2`; `master.m3u8` was then

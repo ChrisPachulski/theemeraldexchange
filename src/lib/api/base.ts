@@ -59,7 +59,7 @@ const API_BASE = runtimeApiBase() || (import.meta.env.VITE_API_BASE_URL ?? '').r
 /** False when there is no API to talk to yet: a packaged TV app before its
  *  server address is set. Same-origin web pages are always configured. */
 export function apiBaseConfigured(): boolean {
-  return API_BASE !== '' || /^https?:$/.test(window.location.protocol)
+  return API_BASE !== '' || window.location.protocol !== 'file:'
 }
 
 /** Save the server address (TV build pairing screen). False if it is not a URL. */

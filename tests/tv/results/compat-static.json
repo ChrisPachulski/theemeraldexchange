@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-22T23:31:10.690Z",
+  "generatedAt": "2026-12-22T23:55:02.097Z",
   "verdict": "static check only: unproven on a real Chromium 53/69 engine",
   "buildTarget": "chrome 53",
   "syntax": {
@@ -62,12 +62,12 @@
         "title": "CSS Masks",
         "count": 11
       },
-      "mdn-text-decoration-shorthand": {
-        "title": "text-decoration shorthand property",
-        "count": 8
-      },
       "css-logical-props": {
         "title": "CSS Logical Properties",
+        "count": 8
+      },
+      "mdn-text-decoration-shorthand": {
+        "title": "text-decoration shorthand property",
         "count": 8
       },
       "viewport-unit-variants": {
@@ -90,16 +90,16 @@
         "title": ":is() CSS pseudo-class",
         "count": 4
       },
-      "css-placeholder": {
-        "title": "::placeholder CSS pseudo-element",
-        "count": 3
-      },
       "css-has": {
         "title": ":has() CSS relational pseudo-class",
         "count": 3
       },
       "css-focus-within": {
         "title": ":focus-within CSS pseudo-class",
+        "count": 3
+      },
+      "css-placeholder": {
+        "title": "::placeholder CSS pseudo-element",
         "count": 3
       },
       "css-content-visibility": {
@@ -118,12 +118,12 @@
         "title": "CSS3 Multiple column layout",
         "count": 1
       },
-      "css-clip-path": {
-        "title": "CSS clip-path property (for HTML)",
-        "count": 1
-      },
       "css-display-contents": {
         "title": "CSS display: contents",
+        "count": 1
+      },
+      "css-clip-path": {
+        "title": "CSS clip-path property (for HTML)",
         "count": 1
       },
       "css-caret-color": {
@@ -208,12 +208,12 @@
         "title": "CSS3 Multiple column layout",
         "count": 1
       },
-      "css-clip-path": {
-        "title": "CSS clip-path property (for HTML)",
-        "count": 1
-      },
       "css-display-contents": {
         "title": "CSS display: contents",
+        "count": 1
+      },
+      "css-clip-path": {
+        "title": "CSS clip-path property (for HTML)",
         "count": 1
       }
     }
