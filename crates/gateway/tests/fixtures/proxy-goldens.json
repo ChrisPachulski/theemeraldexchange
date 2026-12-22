@@ -529,6 +529,15 @@
         },
         {
           "method": "GET",
+          "path": "/mc/api/media/content-marks",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"analysis\":null,\"items\":[]}"
+        },
+        {
+          "method": "GET",
           "path": "/mc/api/media/youtube/videos",
           "status": 200,
           "headers": {
@@ -844,6 +853,71 @@
           "name": "alice GET /api/media/chapters/video/5",
           "as": "alice",
           "path": "/api/media/chapters/video/5",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"rating_blocked\"}",
+          "body_len": 26,
+          "body_sum": 2460,
+          "calls": []
+        },
+        {
+          "name": "alice GET /api/media/content-marks?media_kind=movie&media_id=7",
+          "as": "alice",
+          "path": "/api/media/content-marks?media_kind=movie&media_id=7",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"rating_blocked\"}",
+          "body_len": 26,
+          "body_sum": 2460,
+          "calls": []
+        },
+        {
+          "name": "alice GET /api/media/content%2Dmarks?media_kind=movie&media_id=7",
+          "as": "alice",
+          "path": "/api/media/content%2Dmarks?media_kind=movie&media_id=7",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"rating_blocked\"}",
+          "body_len": 26,
+          "body_sum": 2460,
+          "calls": []
+        },
+        {
+          "name": "alice GET /api/media/content-marks?media_kind=movie&media_id=8",
+          "as": "alice",
+          "path": "/api/media/content-marks?media_kind=movie&media_id=8",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"analysis\":null,\"items\":[]}",
+          "body_len": 28,
+          "body_sum": 2585,
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/mc/api/media/content-marks",
+              "query": "media_kind=movie&media_id=8",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "alice GET /api/media/content-marks?media_kind=video&media_id=5",
+          "as": "alice",
+          "path": "/api/media/content-marks?media_kind=video&media_id=5",
           "status": 403,
           "headers": {
             "content-type": "application/json"

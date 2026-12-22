@@ -10,6 +10,8 @@
 //!   capped profile cannot skip the grant.
 //! - `/subtitles/{movie,episode}/<id>/...` and `/chapters/{movie,episode,video}/<id>`:
 //!   the session and the rating cap (dialogue is the blocked content).
+//! - `/content-marks?media_kind=&media_id=`: the session and the rating cap,
+//!   on the title the query names (family-filter marks describe the content).
 //! - `/youtube/...`: the session; an unrated catalog, hidden from any cap.
 //! - everything else: the session.
 
@@ -158,6 +160,14 @@ async fn gate(
         return Ok(a);
     }
     let a = session(st, headers).await?;
+    // Content marks name their title in the query, not the path. Where the
+    // strong moments of a film sit is about the blocked content too.
+    if subpath == "/content-marks"
+        && let Some(kind) = query_first(&pairs, "media_kind")
+        && let Some(id) = query_first(&pairs, "media_id")
+    {
+        gate_rating(st, &a, kind, id).await?;
+    }
     if subpath.starts_with("/youtube/") {
         match st.stores.policies.cap_blocks_unrated(&a.session).await {
             Ok(false) => {}
