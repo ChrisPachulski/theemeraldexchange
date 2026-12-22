@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct AudioTrack {
     pub index: i64,
     #[serde(default)]
@@ -18,6 +19,7 @@ pub struct AudioTrack {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SubtitleTrack {
     pub index: i64,
     #[serde(default)]
@@ -61,6 +63,7 @@ pub struct FileProbe {
 /// One container chapter, seconds-granular (audiobook navigation needs no
 /// finer resolution, and whole seconds keep [`FileProbe`] `Eq`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Chapter {
     pub title: Option<String>,
     pub start_secs: i64,
@@ -90,6 +93,7 @@ pub struct MediaFileRow {
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct MovieRow {
     pub id: i64,
     pub tmdb_id: Option<i64>,
@@ -112,6 +116,7 @@ pub struct MovieRow {
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ShowRow {
     pub id: i64,
     pub tmdb_id: Option<i64>,
@@ -135,6 +140,7 @@ pub struct ShowRow {
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct EpisodeRow {
     pub id: i64,
     pub show_id: i64,
@@ -146,6 +152,7 @@ pub struct EpisodeRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct WatchStateRow {
     pub sub: String,
     pub media_kind: String,

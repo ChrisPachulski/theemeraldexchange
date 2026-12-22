@@ -27,6 +27,7 @@ pub(super) fn opensubtitles_base() -> String {
 pub(super) const OPENSUBTITLES_USER_AGENT: &str = "theemeraldexchange v1";
 
 #[derive(Debug, Deserialize, Default)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SubtitleLangBody {
     /// BCP-47-ish language code; defaults to English.
     pub language: Option<String>,

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::models::MediaFileRow;
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ClientCaps {
     #[serde(default)]
     pub containers: Vec<String>,

@@ -12,6 +12,7 @@ pub struct MarkerQuery {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct MarkerUpsert {
     pub media_kind: String,
     pub media_id: i64,

@@ -1,0 +1,428 @@
+{
+  "description": "API contract conformance vectors for media-core's library, watch-progress, marker and subtitle routes. Clients reach them through the gateway at the same /api/media paths (the gateway replaces ?sub= with the signed-in member). Replayed in-process by `cargo test -p media-core real_responses_conform`.",
+  "service": "media-core",
+  "fixture": {
+    "movies": [
+      {
+        "id": 1,
+        "title": "Sample",
+        "year": 2020
+      }
+    ],
+    "shows": [
+      {
+        "id": 1,
+        "title": "Contract Show",
+        "year": 2021,
+        "tmdb_id": 4242,
+        "episodes": [
+          {
+            "id": 1,
+            "season": 1,
+            "episode": 1,
+            "title": "Episode 1"
+          },
+          {
+            "id": 2,
+            "season": 1,
+            "episode": 2,
+            "title": "Episode 2"
+          }
+        ]
+      }
+    ],
+    "acting_member": "plex:1 (principal mode off: ?sub=)"
+  },
+  "flows": [
+    {
+      "name": "library browse",
+      "steps": [
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/movies",
+          "path": "/api/media/movies",
+          "status": 200,
+          "body_contains": {
+            "total": 1,
+            "items": [
+              {
+                "id": 1,
+                "title": "Sample",
+                "year": 2020
+              }
+            ]
+          }
+        },
+        {
+          "name": "search movies",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/movies",
+          "path": "/api/media/movies?q=sam&limit=10",
+          "status": 200,
+          "body_contains": {
+            "total": 1
+          }
+        },
+        {
+          "name": "search with no hit",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/movies",
+          "path": "/api/media/movies?q=zzzz",
+          "status": 200,
+          "body_contains": {
+            "total": 0,
+            "items": []
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/movies/{id}",
+          "path": "/api/media/movies/1",
+          "status": 200,
+          "body_contains": {
+            "id": 1,
+            "title": "Sample"
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/movies/{id}",
+          "path": "/api/media/movies/999",
+          "status": 404
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/shows",
+          "path": "/api/media/shows",
+          "status": 200,
+          "body_contains": {
+            "total": 1,
+            "items": [
+              {
+                "id": 1,
+                "title": "Contract Show",
+                "tmdb_id": 4242
+              }
+            ]
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/shows/{id}",
+          "path": "/api/media/shows/1",
+          "status": 200,
+          "body_contains": {
+            "title": "Contract Show"
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/shows/{id}",
+          "path": "/api/media/shows/999",
+          "status": 404
+        },
+        {
+          "name": "episodes with audio and subtitle tracks",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/shows/{id}/episodes",
+          "path": "/api/media/shows/1/episodes",
+          "status": 200
+        },
+        {
+          "name": "search episodes",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/episodes",
+          "path": "/api/media/episodes?q=episode",
+          "status": 200,
+          "body_contains": {
+            "total": 2
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/episodes/{id}",
+          "path": "/api/media/episodes/1",
+          "status": 200,
+          "body_contains": {
+            "show_id": 1,
+            "season": 1,
+            "episode": 1
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/episodes/{id}",
+          "path": "/api/media/episodes/999",
+          "status": 404
+        }
+      ]
+    },
+    {
+      "name": "playback progress and resume",
+      "steps": [
+        {
+          "name": "nothing watched yet",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/watch",
+          "path": "/api/media/watch?sub=plex:1",
+          "status": 200,
+          "body_contains": {
+            "items": []
+          }
+        },
+        {
+          "name": "report progress",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/media/watch",
+          "path": "/api/media/watch?sub=plex:1",
+          "body": {
+            "media_kind": "episode",
+            "media_id": 1,
+            "position_secs": 120,
+            "duration_secs": 1800
+          },
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/media/watch",
+          "path": "/api/media/watch?sub=plex:1",
+          "body": {
+            "media_kind": "movie",
+            "media_id": 1,
+            "position_secs": 600,
+            "duration_secs": 3600,
+            "completed": false
+          },
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "name": "resume points with titles and posters",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/watch",
+          "path": "/api/media/watch?sub=plex:1",
+          "status": 200
+        },
+        {
+          "name": "finish the episode",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/media/watch",
+          "path": "/api/media/watch?sub=plex:1",
+          "body": {
+            "media_kind": "episode",
+            "media_id": 1,
+            "position_secs": 1800,
+            "duration_secs": 1800,
+            "completed": true
+          },
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "name": "the next episode is up",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/watch/next-up",
+          "path": "/api/media/watch/next-up?sub=plex:1",
+          "status": 200,
+          "body_contains": {
+            "items": [
+              {
+                "media_kind": "episode",
+                "media_id": 2,
+                "show_title": "Contract Show",
+                "season": 1,
+                "episode": 2
+              }
+            ]
+          }
+        },
+        {
+          "name": "mark the show watched",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/media/watch/bulk",
+          "path": "/api/media/watch/bulk?sub=plex:1",
+          "body": {
+            "show_id": 1,
+            "completed": true
+          },
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/media/watch/bulk",
+          "path": "/api/media/watch/bulk?sub=plex:1",
+          "body": {
+            "show_id": 999,
+            "completed": true
+          },
+          "status": 404
+        },
+        {
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/media/watch/{kind}/{id}",
+          "path": "/api/media/watch/movie/1?sub=plex:1",
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/media/watch",
+          "path": "/api/media/watch?sub=plex:1",
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "name": "an unknown kind is refused",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/media/watch",
+          "path": "/api/media/watch?sub=plex:1",
+          "body": {
+            "media_kind": "song",
+            "media_id": 1,
+            "position_secs": 1
+          },
+          "status": 400
+        }
+      ]
+    },
+    {
+      "name": "markers, subtitles, chapters",
+      "steps": [
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/markers",
+          "path": "/api/media/markers?media_kind=movie&media_id=1",
+          "status": 200,
+          "body_contains": {
+            "items": []
+          }
+        },
+        {
+          "as": "member",
+          "method": "PUT",
+          "template": "/api/media/markers",
+          "path": "/api/media/markers",
+          "body": {
+            "media_kind": "movie",
+            "media_id": 1,
+            "marker_type": "intro",
+            "start_secs": 10,
+            "end_secs": 70
+          },
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/markers",
+          "path": "/api/media/markers?media_kind=movie&media_id=1",
+          "status": 200,
+          "body_contains": {
+            "items": [
+              {
+                "marker_type": "intro",
+                "start_secs": 10,
+                "end_secs": 70
+              }
+            ]
+          }
+        },
+        {
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/media/markers",
+          "path": "/api/media/markers?media_kind=movie&media_id=1&marker_type=intro",
+          "status": 200,
+          "body_contains": {
+            "ok": true,
+            "deleted": 1
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/subtitles/{kind}/{id}",
+          "path": "/api/media/subtitles/movie/1",
+          "status": 200,
+          "body_contains": {
+            "items": []
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/subtitles/{kind}/{id}",
+          "path": "/api/media/subtitles/song/1",
+          "status": 400
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/subtitles/status",
+          "path": "/api/media/subtitles/status",
+          "status": 200
+        },
+        {
+          "name": "OpenSubtitles is not configured",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/media/subtitles/{kind}/{id}/download",
+          "path": "/api/media/subtitles/movie/1/download",
+          "body": {
+            "language": "en"
+          },
+          "status": 503
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/media/chapters/{kind}/{id}",
+          "path": "/api/media/chapters/movie/999",
+          "status": 404
+        }
+      ]
+    }
+  ]
+}

@@ -143,7 +143,8 @@ pub(super) async fn get_show(
 /// Only the show detail needs per-file facts. Project them from the existing
 /// scan in one join. Never expose filesystem paths, track titles or raw JSON.
 #[derive(sqlx::FromRow, serde::Serialize)]
-struct EpisodeDetail {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(crate) struct EpisodeDetail {
     #[sqlx(flatten)]
     #[serde(flatten)]
     episode: EpisodeRow,
@@ -152,14 +153,17 @@ struct EpisodeDetail {
 }
 
 #[derive(sqlx::FromRow, serde::Serialize)]
-struct EpisodeFileInfo {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub(crate) struct EpisodeFileInfo {
     duration_secs: Option<i64>,
     video_height: Option<i64>,
     video_codec: Option<String>,
     hdr_format: Option<String>,
     #[serde(rename = "audio", serialize_with = "serialize_audio")]
+    #[cfg_attr(test, schemars(with = "Vec<super::contract::EpisodeAudio>"))]
     audio_tracks_json: String,
     #[serde(rename = "subtitles", serialize_with = "serialize_subtitles")]
+    #[cfg_attr(test, schemars(with = "Vec<super::contract::EpisodeSubtitle>"))]
     subtitle_tracks_json: String,
 }
 

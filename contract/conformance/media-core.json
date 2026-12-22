@@ -1,0 +1,28 @@
+{
+  "service": "media-core",
+  "exchanges": 32,
+  "passed": 32,
+  "operations_exercised": [
+    "DELETE /api/media/markers",
+    "DELETE /api/media/watch",
+    "DELETE /api/media/watch/{kind}/{id}",
+    "GET /api/media/chapters/{kind}/{id}",
+    "GET /api/media/episodes",
+    "GET /api/media/episodes/{id}",
+    "GET /api/media/markers",
+    "GET /api/media/movies",
+    "GET /api/media/movies/{id}",
+    "GET /api/media/shows",
+    "GET /api/media/shows/{id}",
+    "GET /api/media/shows/{id}/episodes",
+    "GET /api/media/subtitles/status",
+    "GET /api/media/subtitles/{kind}/{id}",
+    "GET /api/media/watch",
+    "GET /api/media/watch/next-up",
+    "POST /api/media/subtitles/{kind}/{id}/download",
+    "POST /api/media/watch",
+    "POST /api/media/watch/bulk",
+    "PUT /api/media/markers"
+  ],
+  "failures": []
+}
