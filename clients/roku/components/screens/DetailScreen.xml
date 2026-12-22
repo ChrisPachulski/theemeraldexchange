@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="DetailScreen" extends="EEScreen">
+  <script type="text/brightscript" uri="pkg:/source/lib/Urls.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Requests.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Caps.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Resume.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Epg.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/LinkFlow.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Mappers.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Subtitles.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/DeepLink.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Registry.brs" />
+  <script type="text/brightscript" uri="pkg:/components/lib/SG.brs" />
+  <script type="text/brightscript" uri="pkg:/components/screens/DetailScreen.brs" />
+  <children>
+    <Rectangle id="posterSlate" translation="[120, 140]" width="460" height="690" color="0x111814FF" />
+    <Poster id="poster" translation="[120, 140]" width="460" height="690" loadDisplayMode="scaleToZoom" />
+    <Label id="title" translation="[660, 140]" width="1140" wrap="true" maxLines="2" color="0xE7EDE9FF">
+      <Font role="font" uri="font:BoldSystemFontFile" size="64" />
+    </Label>
+    <Label id="meta" translation="[660, 310]" width="1140" color="0x00A55AFF" />
+    <Label id="overview" translation="[660, 370]" width="1140" height="300" wrap="true" maxLines="7" lineSpacing="6" color="0x99A19CFF" />
+    <ButtonGroup id="buttons" translation="[660, 700]" />
+    <Label id="status" translation="[660, 640]" width="1140" wrap="true" color="0x99A19CFF" />
+  </children>
+</component>
