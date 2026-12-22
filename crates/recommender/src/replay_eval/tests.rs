@@ -37,7 +37,7 @@ fn close(got: &Value, want: &Value, path: &str) {
     }
 }
 
-async fn build_snapshot(dir: &std::path::Path, snap: &Value) {
+pub(crate) async fn build_snapshot(dir: &std::path::Path, snap: &Value) {
     let ranker: Value =
         serde_json::from_str(include_str!("../../tests/fixtures/ranker-goldens.json")).unwrap();
     let pool = crate::db::open(&dir.join("exchange.db")).await.unwrap();

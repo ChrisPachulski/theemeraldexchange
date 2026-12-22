@@ -113,6 +113,14 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
                 .ok_or("replay-eval needs EEX_OWNER_SUB (the household sub to replay)")?;
             Ok(recommender::replay_eval::run(&opts, owner).await?)
         }
+        ("rolling-eval", rest) => {
+            let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+            let opts = recommender::rolling_eval::Opts::parse(rest, env)
+                .map_err(|e| format!("{e}; usage: {}", recommender::rolling_eval::USAGE))?;
+            let owner = env("EEX_OWNER_SUB")
+                .ok_or("rolling-eval needs EEX_OWNER_SUB (the household sub to replay)")?;
+            Ok(recommender::rolling_eval::run(&opts, owner).await?)
+        }
         ("verify-embedding", [baseline]) => {
             // Reads only RECOMMENDER_MODEL_DIR: the image check runs without secrets.
             let model_dir = recommender::config::model_dir(|k| std::env::var(k).ok());
@@ -124,7 +132,8 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
         }
         _ => Err(format!(
             "unknown command {cmd:?}; usage: eex-recommender [featurize [--limit N] | \
-             ingest --mode M ... | optimize | replay-eval ... | verify-embedding <baseline.json>]"
+             ingest --mode M ... | optimize | replay-eval ... | rolling-eval ... | \
+             verify-embedding <baseline.json>]"
         )
         .into()),
     }
