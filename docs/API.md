@@ -294,7 +294,15 @@ The Plex integration supplies the users list. The gateway's user routes handle p
 |---|---|---|---|
 | GET | `/api/users` | admin | Merge accepted/shared/home/local-PMS/pending Plex user lists into one dashboard-access roster. |
 | GET | `/api/users/policies` | admin | Every stored per-user policy document. |
-| PUT | `/api/users/:sub/policy` | admin | Replace one user's policy (parental rating cap, section allowlist, kid flag). |
+| PUT | `/api/users/:sub/policy` | admin | Replace one user's policy (parental rating cap, section allowlist, kid flag, family filters). |
+
+A policy may carry `filters`, the person's family filters: one optional entry
+per category (`violence`, `sex`, `language`, `flashing`), each
+`{ "action": "off" | "skip" | "mute", "minLevel": 1..3 }`. `mute` is valid
+only for `language`, and the player acts on marks of level `minLevel` and
+above. An absent `filters` or category is off, and the key is omitted from
+the document then. Unlike the rating cap, filters set on an admin's own sub
+apply to that admin's viewing.
 
 ## /api/policy
 
@@ -452,6 +460,29 @@ earns the recommender signal. Collections (`/collections`) belong to the
 household: every member lists and opens all of them, and only the maker or an
 admin changes one (`can_edit`). Playlists stay private.
 `scripts/import-plex-collections.sh` copies Plex's collections in once.
+
+Family filters skip or mute; they never alter the film file. Media-core
+keeps the marks and the gateway proxies them like any other media route.
+They are a help, not a guarantee.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/media/content-marks?media_kind=&media_id=` | session + rating cap | `{ analysis, items }`: a title's marks ordered by `start_ms`. `analysis: null` means the title has not been checked. |
+| PUT | `/api/media/content-marks` | admin | Store an analyzer's marks document: replaces the title's `detected` marks in one transaction (manual ones survive) and records the analysis. Returns `{ ok, replaced }`. |
+| POST | `/api/media/content-marks/manual` | admin | Add one hand-placed mark. Returns `{ ok, id }`. |
+| DELETE | `/api/media/content-marks/:id` | admin | Remove one mark. |
+| POST | `/api/media/content-reports` | session | Report a `missed` moment or a `wrong_cut` at `position_ms`, stored under the caller's sub. |
+| GET | `/api/media/content-reports` | admin | With `media_kind` and `media_id`: `{ missed, wrong_cut, items }`. Without `media_id`: `{ films }`, the counts per reported title. |
+
+A mark is `{ category, level, start_ms, end_ms, action }` on a `movie` or
+`episode`: `level` 1 mild to 3 strong, `action` `skip` or `mute` (`mute` for
+`language` only), and `0 <= start_ms < end_ms`. The marks document adds
+`analyzer_version`, `duration_ms`, optional `analysis_secs` and up to 20,000
+`marks`, each with optional `confidence` (0 to 1), `detector` and `note`.
+Invalid input is a 400 and stores nothing; an unknown title is a 404. The
+gateway caps a proxied body at 1 MiB, so a larger document goes to media-core
+directly. A member's reports are erased with their watch history
+(`DELETE /watch`).
 
 ## /api/transcode
 
