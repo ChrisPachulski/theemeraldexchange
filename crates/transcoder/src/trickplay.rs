@@ -200,9 +200,10 @@ fn is_truthy(v: &str) -> bool {
 ///   TRUE only for a RE-ENCODE session with the trick-play thumbnail pass
 ///   running; FALSE for a copy-remux (no thumbnails exist) so the master never
 ///   advertises an I-frame playlist that would 404.
-/// * `subs` — the session's sidecar subtitle, when one is being extracted;
-///   advertised as the same `subs` group the subtitle rendition
-///   ([`crate::subs_manifest::media_tag`]) uses, so native pickers see it here.
+/// * `subs` — the session's subtitle renditions whose files exist now (see
+///   [`crate::subs_manifest`]); each becomes an `#EXT-X-MEDIA:TYPE=SUBTITLES`
+///   line in the `subs` group, so native pickers list every one. Empty leaves
+///   the variant without a `SUBTITLES` attribute.
 /// * `audio` — alternate-audio renditions (see [`AudioRendition`]). When
 ///   non-empty the variant gains `AUDIO="aud"` and each rendition is emitted as
 ///   an `#EXT-X-MEDIA:TYPE=AUDIO` line; empty leaves the variant's audio in-band
@@ -211,7 +212,7 @@ pub(crate) fn master(
     variant_bandwidth_bps: u32,
     resolution: Option<(u32, u32)>,
     include_iframe: bool,
-    subs: Option<&crate::plan::SidecarSubtitle>,
+    subs: &[crate::subs_manifest::SubtitleRendition],
     audio: &[AudioRendition],
 ) -> String {
     let mut m = String::with_capacity(256);
@@ -234,8 +235,8 @@ pub(crate) fn master(
         m.push_str(&audio_media_tag(rendition));
     }
 
-    if let Some(s) = subs {
-        m.push_str(&crate::subs_manifest::media_tag(s));
+    for rendition in subs {
+        m.push_str(&crate::subs_manifest::media_tag(rendition));
     }
 
     // Variant attributes, in a stable order: RESOLUTION, AUDIO, SUBTITLES.
@@ -246,7 +247,7 @@ pub(crate) fn master(
     if !audio.is_empty() {
         attrs.push_str(&format!(",AUDIO=\"{AUDIO_GROUP_ID}\""));
     }
-    if subs.is_some() {
+    if !subs.is_empty() {
         attrs.push_str(",SUBTITLES=\"subs\"");
     }
 
@@ -593,7 +594,7 @@ mod tests {
 
     #[test]
     fn master_lists_video_variant_and_iframe_rendition() {
-        let m = master(6_000_000, Some((1920, 1080)), true, None, &[]);
+        let m = master(6_000_000, Some((1920, 1080)), true, &[], &[]);
         assert!(m.starts_with("#EXTM3U\n"));
         assert!(m.contains("#EXT-X-VERSION:4\n"));
         // The I-frame rendition drives AVPlayer's scrubbing thumbnails.
@@ -613,7 +614,7 @@ mod tests {
 
     #[test]
     fn master_omits_resolution_when_unknown() {
-        let m = master(3_000_000, None, true, None, &[]);
+        let m = master(3_000_000, None, true, &[], &[]);
         assert!(m.contains("#EXT-X-STREAM-INF:BANDWIDTH=3000000\n"), "{m}");
         assert!(!m.contains("RESOLUTION="), "{m}");
         assert!(m.trim_end().ends_with("media.m3u8"), "{m}");
@@ -623,19 +624,21 @@ mod tests {
     fn master_omits_iframe_rendition_when_not_requested() {
         // A copy-remux session has no thumbnail pass; the master must not
         // advertise an I-frame playlist that would 404.
-        let m = master(3_000_000, None, false, None, &[]);
+        let m = master(3_000_000, None, false, &[], &[]);
         assert!(!m.contains("#EXT-X-I-FRAME-STREAM-INF"), "{m}");
         assert!(m.contains("#EXT-X-STREAM-INF:BANDWIDTH=3000000\n"), "{m}");
     }
 
     #[test]
     fn master_advertises_subs_group_when_sidecar_present() {
-        let subs = crate::plan::SidecarSubtitle {
-            source_index: 2,
-            language: Some("eng".into()),
-            forced: false,
-        };
-        let m = master(3_000_000, None, true, Some(&subs), &[]);
+        let subs = [crate::subs_manifest::sidecar_rendition(
+            &crate::plan::SidecarSubtitle {
+                source_index: 2,
+                language: Some("eng".into()),
+                forced: false,
+            },
+        )];
+        let m = master(3_000_000, None, true, &subs, &[]);
         assert!(
             m.contains("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\""),
             "{m}"
@@ -657,7 +660,7 @@ mod tests {
             rendition("eng", Some("eng"), true, None),
             rendition("spa", Some("spa"), false, Some(1)),
         ];
-        let m = master(6_000_000, None, false, None, &audio);
+        let m = master(6_000_000, None, false, &[], &audio);
         // The group itself and the variant's reference to it.
         assert!(
             m.contains("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\""),
@@ -687,16 +690,18 @@ mod tests {
     #[test]
     fn master_audio_group_composes_with_iframe_and_subs() {
         // A re-encode session can carry ALL THREE rendition groups at once.
-        let subs = crate::plan::SidecarSubtitle {
-            source_index: 3,
-            language: Some("eng".into()),
-            forced: false,
-        };
+        let subs = [crate::subs_manifest::sidecar_rendition(
+            &crate::plan::SidecarSubtitle {
+                source_index: 3,
+                language: Some("eng".into()),
+                forced: false,
+            },
+        )];
         let audio = [
             rendition("eng", Some("eng"), true, None),
             rendition("fra", Some("fra"), false, Some(2)),
         ];
-        let m = master(5_000_000, Some((1920, 1080)), true, Some(&subs), &audio);
+        let m = master(5_000_000, Some((1920, 1080)), true, &subs, &audio);
         assert!(m.contains("#EXT-X-I-FRAME-STREAM-INF"), "{m}");
         assert!(
             m.contains("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\""),
@@ -719,7 +724,7 @@ mod tests {
     fn master_without_audio_is_unchanged() {
         // Empty renditions ⇒ no audio group, no AUDIO attribute — a single-audio
         // title's master is byte-for-byte what it was before Spec S4.
-        let m = master(3_000_000, None, false, None, &[]);
+        let m = master(3_000_000, None, false, &[], &[]);
         assert!(!m.contains("TYPE=AUDIO"), "{m}");
         assert!(!m.contains("AUDIO=\"aud\""), "{m}");
     }

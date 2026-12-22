@@ -39,6 +39,7 @@ use crate::plan::{
     plan_transcode_forced, reencode_late_packet_configured_audio,
 };
 use crate::session::{SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index};
+use crate::subs::prepare::{PrepareEnv, PrepareError, PrepareRequest};
 
 /// Transcoder app state — the session manager + principal posture.
 #[derive(Clone)]
@@ -131,6 +132,11 @@ pub fn router(state: AppState) -> Router {
         .route("/grant", post(grant))
         .route("/warm", post(warm))
         .route("/langid", post(langid))
+        .route("/subtitles/prepare", post(subtitles_prepare))
+        .route("/subtitles/tracks", post(subtitles_tracks))
+        .route("/subtitles/track", post(subtitles_track))
+        .route("/session/{id}/subtitles", get(session_subtitles))
+        .route("/session/{id}/subs/{file}", get(session_subtitle_track))
         .route("/session/{id}/index.m3u8", get(session_manifest))
         .route("/session/{id}/{segment}", get(session_segment))
         .route("/session/{id}/heartbeat", post(session_heartbeat))
@@ -613,10 +619,29 @@ async fn grant(
     }
 
     if let TranscodePlan::DirectPlay { reason } = &plan {
+        // A direct-play file is streamed by media-core, not by a session
+        // here, so its subtitles are the cached manifest's tracks, served
+        // beside the media bytes (`…/stream/{kind}/{id}/subs/<key>.vtt`, see
+        // `subtitles_tracks`). Listed here when already prepared.
+        let subtitles: Vec<Value> = state
+            .sessions
+            .cached_subtitles(&input_path)
+            .await
+            .map(|m| crate::subs::offer::offers(&m))
+            .unwrap_or_default()
+            .iter()
+            .map(|o| {
+                o.descriptor(format!(
+                    "/api/media/stream/{media_kind}/{media_id}/subs/{}.vtt",
+                    o.key
+                ))
+            })
+            .collect();
         return Json(json!({
             "directPlay": true,
             "transcode": false,
             "reason": reason,
+            "subtitles": subtitles,
         }))
         .into_response();
     }
@@ -627,6 +652,9 @@ async fn grant(
     // path — a direct-play file streams the original, whose embedded subs the
     // native player renders itself.
     let sidecar = plan_sidecar_subtitle(&row);
+    // Every text stream is offered, not only that one: `sidecar` stays the
+    // single track older clients read from the grant's `subtitle` field.
+    let subtitle_tracks = crate::subs::embedded::text_streams(&row.subtitle_tracks());
 
     let opts = StartOpts {
         media_kind,
@@ -642,6 +670,7 @@ async fn grant(
         duration_secs: row.duration_secs,
         owner,
         subtitle: sidecar.clone(),
+        subtitle_tracks,
         // Source audio tracks (probe order) — the plan's `extra_audio` carries
         // only indices; the native master reads language/title from here to NAME
         // each alternate-audio rendition (Spec S4).
@@ -660,6 +689,12 @@ async fn grant(
                     "forced": s.forced,
                 })
             });
+            // Every track that is ready NOW (all of them when the file was
+            // prepared before). One still being extracted is not listed: the
+            // client finds it later at `subtitlesUrl`.
+            let subtitles = session_subtitle_list(&state, &session_id)
+                .await
+                .map_or_else(Vec::new, |(list, _)| list);
             // An alt_audio session with extra tracks plays from its audio
             // master (a reused session always shares this grant's plan).
             let master_url = state.sessions.web_master(&session_id).await.map(|_| {
@@ -677,6 +712,8 @@ async fn grant(
                 "masterUrl": master_url,
                 "heartbeatUrl": format!("/api/transcode/session/{session_id}/heartbeat"),
                 "subtitle": subtitle,
+                "subtitles": subtitles,
+                "subtitlesUrl": format!("/api/transcode/session/{session_id}/subtitles"),
             }))
             .into_response()
         }
@@ -884,6 +921,14 @@ async fn session_segment(
             None => session_not_found(),
         };
     }
+    // One prepared track's media playlist, referenced by the masters' subs
+    // group. Resolves only for a track this session has ready.
+    if let Some(key) = crate::subs_manifest::track_playlist_key(&segment) {
+        return match state.sessions.subtitle_track_playlist(&id, key).await {
+            Some(body) => m3u8_response(body),
+            None => session_not_found(),
+        };
+    }
     if crate::trickplay::enabled() && segment == crate::trickplay::IFRAME_PLAYLIST_NAME {
         return match state.sessions.trickplay_iframe(&id).await {
             Some(body) => m3u8_response(body),
@@ -1041,6 +1086,231 @@ async fn session_segment(
             Json(json!({ "error": "segment not available" })),
         )
             .into_response(),
+    }
+}
+
+/// The session's ready subtitle tracks as grant entries, and whether more are
+/// still being extracted. `None` for an unknown session.
+async fn session_subtitle_list(state: &AppState, id: &str) -> Option<(Vec<Value>, bool)> {
+    let (offers, pending) = state.sessions.subtitles(id).await?;
+    let list = offers
+        .iter()
+        .map(|o| o.descriptor(format!("/api/transcode/session/{id}/subs/{}.vtt", o.key)))
+        .collect();
+    Some((list, pending))
+}
+
+/// `GET …/session/{id}/subtitles` — the tracks the session can serve NOW, in
+/// the grant's `subtitles` shape. A track extracted after the grant was issued
+/// appears here; `pending` says whether to look again. Owner-bound like the
+/// manifest: the list names the title's languages and track titles.
+async fn session_subtitles(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Path(id): Path<String>,
+) -> Response {
+    let claims = claims.map(|Extension(c)| c);
+    let Some(owner) = state.sessions.session_owner(&id).await else {
+        return session_not_found();
+    };
+    if !session_authorized(&claims, owner.as_deref()) {
+        return forbidden();
+    }
+    let Some((subtitles, pending)) = session_subtitle_list(&state, &id).await else {
+        return session_not_found();
+    };
+    (
+        StatusCode::OK,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "subtitles": subtitles, "pending": pending })),
+    )
+        .into_response()
+}
+
+fn vtt_response(body: Vec<u8>, cache_control: &'static str) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (axum::http::header::CONTENT_TYPE, "text/vtt"),
+            (axum::http::header::CACHE_CONTROL, cache_control),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+fn subtitle_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "no such subtitle track" })),
+    )
+        .into_response()
+}
+
+/// `GET …/session/{id}/subs/{key}.vtt` — one prepared track. Same auth and
+/// ownership as the sidecar `subtitles.vtt` (dialogue is the title's content).
+/// The key is validated (`[a-z0-9-]+`) and must name a track this session has
+/// published; nothing else under the session dir is reachable from here.
+async fn session_subtitle_track(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Path((id, file)): Path<(String, String)>,
+) -> Response {
+    let claims = claims.map(|Extension(c)| c);
+    let Some(owner) = state.sessions.session_owner(&id).await else {
+        return session_not_found();
+    };
+    if !session_authorized(&claims, owner.as_deref()) {
+        return forbidden();
+    }
+    let Some(key) = file.strip_suffix(".vtt") else {
+        return subtitle_not_found();
+    };
+    let Some(path) = state.sessions.subtitle_track_path(&id, key).await else {
+        return subtitle_not_found();
+    };
+    // A client reading subtitles is alive (see `session_segment`).
+    state.sessions.heartbeat(&id).await;
+    match tokio::fs::read(&path).await {
+        // Published complete by one rename and never rewritten, and the URL is
+        // per session: as cacheable as a segment.
+        Ok(body) => vtt_response(body, "public, max-age=31536000, immutable"),
+        Err(_) => subtitle_not_found(),
+    }
+}
+
+/// Nightly preparation of one file's subtitles (see `crate::subs::prepare`),
+/// called by media-core. Answers when the file is done; one request at a
+/// time, 503 `subprep_busy` for a second. The summary carries no cue text.
+async fn subtitles_prepare(
+    State(state): State<AppState>,
+    Json(req): Json<PrepareRequest>,
+) -> Response {
+    if req.path.trim().is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "empty_path" })),
+        )
+            .into_response();
+    }
+    if !state.sessions.is_source_path_allowed(&req.path) {
+        return source_path_forbidden();
+    }
+    let Some(_slot) = state.sessions.try_subprep_slot() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "subprep_busy" })),
+        )
+            .into_response();
+    };
+    let cache_root = state.sessions.subtitle_cache_root();
+    let work_dir = state.sessions.subtitle_work_dir();
+    let env = PrepareEnv {
+        ffmpeg_bin: state.sessions.ffmpeg_bin(),
+        cache_root: &cache_root,
+        work_dir: &work_dir,
+    };
+    match crate::subs::prepare::prepare(env, &req).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(PrepareError::SourceMissing) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "source_missing" })),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "subtitle preparation failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "subprep_failed" })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// `POST /api/transcode/subtitles/tracks` body: which prepared tracks does a
+/// source file have? Asked by media-core for a title that direct-plays (no
+/// session here to ask).
+#[derive(Debug, Deserialize)]
+pub struct SubtitleTracksRequest {
+    pub path: String,
+    /// The file's probed subtitle streams. With `extract`, a file that has
+    /// never been prepared gets its quick extraction started from these.
+    #[serde(default)]
+    pub subtitle_tracks: Vec<media_core::models::SubtitleTrack>,
+    #[serde(default)]
+    pub extract: bool,
+}
+
+/// The cached tracks of a source file, without URLs (the caller knows where it
+/// serves them) or cue text. Never waits for ffmpeg: on a miss with `extract`
+/// the detached quick pass is started and `pending` is true.
+async fn subtitles_tracks(
+    State(state): State<AppState>,
+    Json(req): Json<SubtitleTracksRequest>,
+) -> Response {
+    if req.path.trim().is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "empty_path" })),
+        )
+            .into_response();
+    }
+    if !state.sessions.is_source_path_allowed(&req.path) {
+        return source_path_forbidden();
+    }
+    let manifest = state.sessions.cached_subtitles(&req.path).await;
+    let streams = crate::subs::embedded::text_streams(&req.subtitle_tracks);
+    let covered = manifest.as_ref().is_some_and(|m| {
+        m.complete
+            || streams
+                .iter()
+                .all(|s| m.tracks.iter().any(|t| t.key == s.key()))
+    });
+    let pending = if covered {
+        false
+    } else if req.extract {
+        state.sessions.spawn_quick_subtitles(&req.path, streams)
+    } else {
+        state.sessions.quick_subtitles_running(&req.path)
+    };
+    let manifest = manifest.unwrap_or_default();
+    Json(json!({
+        "tracks": crate::subs::offer::offers(&manifest),
+        "complete": manifest.complete,
+        "pending": pending,
+    }))
+    .into_response()
+}
+
+/// `POST /api/transcode/subtitles/track` body.
+#[derive(Debug, Deserialize)]
+pub struct SubtitleTrackRequest {
+    pub path: String,
+    pub key: String,
+}
+
+/// One cached track's WebVTT, for media-core to serve beside a direct-play
+/// title. Only a track the manifest offers is returned.
+async fn subtitles_track(
+    State(state): State<AppState>,
+    Json(req): Json<SubtitleTrackRequest>,
+) -> Response {
+    if !state.sessions.is_source_path_allowed(&req.path) {
+        return source_path_forbidden();
+    }
+    if !crate::subs::offer::is_valid_key(&req.key) {
+        return subtitle_not_found();
+    }
+    let track = state
+        .sessions
+        .cached_subtitles(&req.path)
+        .await
+        .and_then(|m| m.offered().find(|t| t.key == req.key).cloned());
+    match track {
+        // The cues can change when the file is prepared again.
+        Some(track) => vtt_response(track.vtt.into_bytes(), "private, max-age=300"),
+        None => subtitle_not_found(),
     }
 }
 
