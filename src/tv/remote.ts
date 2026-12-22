@@ -1,0 +1,560 @@
+// The remote controller: everything a 5-key remote (arrows, Enter, Back) plus
+// media keys does in TV mode. Installed once from main.tsx when TV mode is on;
+// nothing here runs otherwise.
+//
+//   arrows  spatial focus movement inside the top layer (overlay, else page)
+//   Enter   activates; on a text field opens the on-screen keyboard, on a
+//           <select> opens an option list
+//   Back    closes the top layer, else goes to the previous screen, else (at
+//           the root) asks the host to exit
+//   player  Enter = play/pause, Left/Right = seek, Up/Down = move to controls
+//
+// Components opt in to nothing. Three attributes exist for the rare screen
+// that needs a hint: [data-tv-autofocus] (preferred first focus),
+// [data-tv-back] (Back clicks it, e.g. a drill-down's parent crumb) and
+// [data-tv-skip] (never focused).
+
+import { isBackspace, registerPlatformKeys, remoteKey, type RemoteKey } from './keys'
+import { isTvLayer, openOsk, openPicker, type TvLayer } from './layers'
+import { useNativeIme } from './mode'
+import { pick, type Box, type Direction } from './spatial'
+
+const CONTROL_SEL =
+  'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],' +
+  '[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=checkbox],[role=switch],[role=slider],[role=radio],[tabindex]'
+const OVERLAY_SEL = '[data-tv-layer],dialog[open],[role=dialog],[role=menu],[popover]'
+const PLAYER_SEL = '.iptv-player-modal'
+const TEXT_TYPES = /^(text|search|email|url|tel|password|number|)$/
+
+let nativeIme = false
+let synthesizing = false
+const lastFocus = new Map<string, HTMLElement>()
+
+// ── DOM queries ──────────────────────────────────────────────────────────
+
+function shown(el: Element): boolean {
+  const h = el as HTMLElement
+  if (h.closest('[inert],[hidden],[data-tv-skip]')) return false
+  if ((h as HTMLButtonElement).disabled) return false
+  if (h.tagName === 'INPUT' && (h as HTMLInputElement).type === 'hidden') return false
+  const r = h.getBoundingClientRect()
+  if (r.width <= 0 || r.height <= 0) return false
+  return getComputedStyle(h).visibility === 'visible'
+}
+
+function isControl(el: Element): boolean {
+  const h = el as HTMLElement
+  const native = /^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY)$/.test(h.tagName) || h.hasAttribute('role')
+  if (!native && !(h.tabIndex >= 0)) return false
+  return shown(h)
+}
+
+function overlays(): HTMLElement[] {
+  return (Array.from(document.querySelectorAll(OVERLAY_SEL)) as HTMLElement[]).filter(shown)
+}
+
+function topOverlay(): HTMLElement | null {
+  const all = overlays()
+  return all.length ? all[all.length - 1] : null
+}
+
+function controlsIn(scope: ParentNode): HTMLElement[] {
+  return (Array.from(scope.querySelectorAll(CONTROL_SEL)) as HTMLElement[]).filter(isControl)
+}
+
+function isTextField(el: Element | null): el is HTMLInputElement | HTMLTextAreaElement {
+  if (!el) return false
+  if (el.tagName === 'TEXTAREA') return true
+  return el.tagName === 'INPUT' && TEXT_TYPES.test((el as HTMLInputElement).type)
+}
+
+function routeKey(): string {
+  return window.location.hash.replace(/^#\/?/, '').split('/')[0] || 'home'
+}
+
+function box(el: Element): Box {
+  const r = el.getBoundingClientRect()
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+// ── focus ────────────────────────────────────────────────────────────────
+
+function focusEl(el: HTMLElement) {
+  // A text field is parked read-only while it merely holds focus, so a TV's
+  // own keyboard does not pop up on every pass over it; Enter opens ours.
+  if (isTextField(el) && !nativeIme && !el.readOnly) {
+    el.readOnly = true
+    el.setAttribute('data-tv-parked', '')
+  }
+  el.focus({ preventScroll: true })
+  try {
+    el.scrollIntoView({ block: 'center', inline: 'center' })
+  } catch {
+    el.scrollIntoView()
+  }
+  if (!topOverlay()) lastFocus.set(routeKey(), el)
+}
+
+function initialTarget(scope: HTMLElement | null): HTMLElement | null {
+  if (scope) {
+    if (scope.matches(PLAYER_SEL)) return scope
+    const preferred = scope.querySelector<HTMLElement>('[data-tv-autofocus],[autofocus]')
+    if (preferred && shown(preferred)) return preferred
+    return controlsIn(scope)[0] ?? scope
+  }
+  const remembered = lastFocus.get(routeKey())
+  if (remembered && remembered.isConnected && shown(remembered)) return remembered
+  const preferred = document.querySelector<HTMLElement>('main [data-tv-autofocus]')
+  if (preferred && shown(preferred)) return preferred
+  const main = document.querySelector('main')
+  return (main && controlsIn(main)[0]) ?? controlsIn(document)[0] ?? null
+}
+
+/** Put focus somewhere sensible when it is nowhere (page load, a route
+ *  change, an overlay opening, the focused element unmounting). */
+function ensureFocus() {
+  const scope = topOverlay()
+  const active = document.activeElement as HTMLElement | null
+  const root: ParentNode = scope ?? document
+  if (active && active !== document.body && root.contains(active) && (active === scope || shown(active))) return
+  const target = initialTarget(scope)
+  if (!target) return
+  if (target === scope) {
+    if (!scope.hasAttribute('tabindex')) scope.tabIndex = -1
+    scope.focus({ preventScroll: true })
+  } else {
+    focusEl(target)
+  }
+}
+
+function scrollParent(el: Element, horizontal: boolean): Element | null {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const cs = getComputedStyle(p)
+    const o = horizontal ? cs.overflowX : cs.overflowY
+    const room = horizontal ? p.scrollWidth - p.clientWidth : p.scrollHeight - p.clientHeight
+    if ((o === 'auto' || o === 'scroll') && room > 1) return p
+  }
+  return document.scrollingElement
+}
+
+function tryMove(from: Box, exclude: Element | null, scope: ParentNode, dir: Direction): boolean {
+  const list = controlsIn(scope).filter((el) => el !== exclude)
+  const i = pick(from, list.map(box), dir)
+  if (i < 0) return false
+  focusEl(list[i])
+  return true
+}
+
+/** Move focus; when nothing lies that way, scroll the nearest scroller (a
+ *  virtualised list mounts its next rows) and look again. */
+function move(dir: Direction): boolean {
+  const scope = topOverlay()
+  const root: ParentNode = scope ?? document
+  const active = document.activeElement as HTMLElement | null
+  if (!active || active === document.body || !root.contains(active) || active === scope) {
+    const target = initialTarget(scope)
+    if (target && target !== scope) focusEl(target)
+    return true
+  }
+  const from = box(active)
+  if (tryMove(from, active, root, dir)) return true
+  const horizontal = dir === 'left' || dir === 'right'
+  const scroller = scrollParent(active, horizontal)
+  if (!scroller) return false
+  const before = horizontal ? scroller.scrollLeft : scroller.scrollTop
+  const sign = dir === 'right' || dir === 'down' ? 1 : -1
+  const step = sign * Math.round((horizontal ? scroller.clientWidth : scroller.clientHeight) * 0.6)
+  if (horizontal) scroller.scrollLeft = before + step
+  else scroller.scrollTop = before + step
+  const moved = (horizontal ? scroller.scrollLeft : scroller.scrollTop) - before
+  if (moved === 0) return false
+  const shifted: Box = horizontal
+    ? { ...from, left: from.left - moved, right: from.right - moved }
+    : { ...from, top: from.top - moved, bottom: from.bottom - moved }
+  window.setTimeout(() => {
+    const still = document.activeElement === active && active.isConnected ? active : null
+    tryMove(shifted, still, root, dir)
+  }, 60)
+  return true
+}
+
+// ── Back ─────────────────────────────────────────────────────────────────
+
+type TvHistoryState = { tvIdx?: number; tvOverlay?: number }
+let idx = 0
+let closingFromHistory = false
+let replacing = false
+
+function state(): TvHistoryState {
+  const s = window.history.state as TvHistoryState | null
+  return s && typeof s === 'object' ? s : {}
+}
+
+function closeOverlay(el: HTMLElement) {
+  if (isTvLayer(el)) {
+    ;(el as TvLayer).tvClose?.()
+    return
+  }
+  if (el.hasAttribute('popover')) {
+    ;(el as HTMLElement & { hidePopover?: () => void }).hidePopover?.()
+    return
+  }
+  if (el.tagName === 'DIALOG') {
+    // What the platform does for Escape: a cancellable `cancel`, then close.
+    const cancel = new Event('cancel', { cancelable: true })
+    el.dispatchEvent(cancel)
+    if (!cancel.defaultPrevented) (el as HTMLDialogElement).close()
+    return
+  }
+  // Plain-div dialogs and the account menu close on Escape (useModalA11y).
+  const target = el.contains(document.activeElement) ? (document.activeElement as HTMLElement) : el
+  synthesizing = true
+  try {
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true } as KeyboardEventInit),
+    )
+  } finally {
+    synthesizing = false
+  }
+}
+
+type Host = {
+  tizen?: { application?: { getCurrentApplication?: () => { exit?: () => void } } }
+  webOS?: { platformBack?: () => void }
+  PalmSystem?: { platformBack?: () => void }
+}
+
+/** Back at the root: hand the key to the platform (leave the app). A plain
+ *  browser has nothing to exit to, so there it does nothing. */
+function exitHost() {
+  const host = window as unknown as Host
+  try {
+    const app = host.tizen?.application?.getCurrentApplication?.()
+    if (app?.exit) return app.exit()
+    if (host.webOS?.platformBack) return host.webOS.platformBack()
+    if (host.PalmSystem?.platformBack) return host.PalmSystem.platformBack()
+  } catch {
+    /* host API refused */
+  }
+}
+
+function back(): void {
+  const overlay = topOverlay()
+  if (overlay) {
+    closeOverlay(overlay)
+    return
+  }
+  const up = document.querySelector<HTMLElement>('[data-tv-back]')
+  if (up && shown(up)) {
+    up.click()
+    return
+  }
+  if ((state().tvIdx ?? idx) > 0) {
+    window.history.back()
+    return
+  }
+  if (routeKey() !== 'home') {
+    // A deep link with nothing behind it: Back lands on Home, in place.
+    replacing = true
+    window.location.replace('#/home')
+    return
+  }
+  exitHost()
+}
+
+/** Each screen gets an index in history.state and each open overlay its own
+ *  entry, so a host that implements Back as history.back() (a WebView's back
+ *  button, a browser) closes the top overlay first, like the key does. */
+function onHistoryMove() {
+  const s = state()
+  if (typeof s.tvIdx === 'number') {
+    idx = s.tvIdx
+    const want = s.tvOverlay ?? 0
+    const open = overlays()
+    if (open.length > want) {
+      closingFromHistory = true
+      closeOverlay(open[open.length - 1])
+    }
+    return
+  }
+  // A fresh entry (a hash navigation): the next screen.
+  if (replacing) replacing = false
+  else idx += 1
+  window.history.replaceState({ ...s, tvIdx: idx }, '')
+}
+
+function syncOverlayHistory() {
+  const s = state()
+  if (typeof s.tvIdx !== 'number') return
+  const have = s.tvOverlay ?? 0
+  const open = overlays().length
+  if (open > have) {
+    for (let depth = have + 1; depth <= open; depth++) {
+      window.history.pushState({ tvIdx: s.tvIdx, tvOverlay: depth }, '')
+    }
+  } else if (open < have) {
+    if (closingFromHistory) {
+      // history already moved; if more than one overlay went, catch up.
+      closingFromHistory = false
+      return
+    }
+    window.history.go(open - have)
+  }
+  closingFromHistory = false
+}
+
+// ── player ───────────────────────────────────────────────────────────────
+
+function click(scope: ParentNode, selector: string): boolean {
+  const el = scope.querySelector<HTMLElement>(selector)
+  if (!el || (el as HTMLButtonElement).disabled) return false
+  el.click()
+  return true
+}
+
+function togglePlay(player: HTMLElement) {
+  if (click(player, '.media-controls__button--primary')) return
+  const video = player.querySelector('video')
+  if (!video) return
+  if (video.paused) void video.play().catch(() => undefined)
+  else video.pause()
+}
+
+function seek(player: HTMLElement, forward: boolean) {
+  if (click(player, forward ? '.media-controls [aria-label^="Forward"]' : '.media-controls [aria-label^="Back "]')) return
+  const video = player.querySelector('video')
+  if (video && isFinite(video.duration)) video.currentTime = Math.max(0, video.currentTime + (forward ? 30 : -10))
+}
+
+function mediaKey(k: RemoteKey): boolean {
+  const player = document.querySelector<HTMLElement>(PLAYER_SEL)
+  if (!player) return false
+  const video = player.querySelector('video')
+  switch (k) {
+    case 'playpause':
+      togglePlay(player)
+      return true
+    case 'play':
+      if (video?.paused) togglePlay(player)
+      return true
+    case 'pause':
+      if (video && !video.paused) togglePlay(player)
+      return true
+    case 'stop':
+      closeOverlay(player)
+      return true
+    case 'forward':
+    case 'rewind':
+      seek(player, k === 'forward')
+      return true
+    case 'next':
+      return click(player, '[aria-label="Next episode"]') || surf(1)
+    case 'previous':
+      return click(player, '[aria-label="Previous episode"]') || surf(-1)
+    case 'channelup':
+      return surf(1)
+    case 'channeldown':
+      return surf(-1)
+    default:
+      return false
+  }
+}
+
+/** Channel up/down: the live player listens and tunes the neighbour. */
+function surf(delta: number): boolean {
+  window.dispatchEvent(new CustomEvent('eex:tv-channel', { detail: delta }))
+  return true
+}
+
+// ── keys ─────────────────────────────────────────────────────────────────
+
+const DIRS: Partial<Record<RemoteKey, Direction>> = { up: 'up', down: 'down', left: 'left', right: 'right' }
+
+function caretAtEdge(field: HTMLInputElement | HTMLTextAreaElement, dir: Direction): boolean {
+  try {
+    const start = field.selectionStart
+    const end = field.selectionEnd
+    if (start === null || end === null) return true
+    return dir === 'left' ? start === 0 && end === 0 : start === field.value.length && end === field.value.length
+  } catch {
+    return true // number/email inputs expose no selection
+  }
+}
+
+function swallow(e: KeyboardEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+}
+
+function onKeyDown(e: KeyboardEvent) {
+  if (synthesizing || e.ctrlKey || e.metaKey || e.altKey) return
+  const k = remoteKey(e)
+  if (!k) return
+  const active = document.activeElement as HTMLElement | null
+  const typing = isTextField(active) && !active.readOnly
+
+  if (k === 'back') {
+    if (typing && isBackspace(e)) return // editing with a real keyboard
+    swallow(e)
+    back()
+    return
+  }
+
+  const dir = DIRS[k]
+  const scope = topOverlay()
+  const player = scope && scope.matches(PLAYER_SEL) ? scope : null
+  const immersive = !!player && (!active || active === player || active === document.body || active.tagName === 'VIDEO' || !player.contains(active))
+
+  if (!dir && k !== 'enter') {
+    if (mediaKey(k)) swallow(e)
+    return
+  }
+
+  if (dir) {
+    if (typing) {
+      // Native text editing (platform keyboard or a real one): Left/Right
+      // move the caret until it hits the end, Up/Down always leave.
+      if ((dir === 'left' || dir === 'right') && !caretAtEdge(active as HTMLInputElement, dir)) return
+    }
+    if (player && immersive) {
+      if (dir === 'left' || dir === 'right') {
+        // VOD: MediaControls' own document handler seeks. Live has no seek.
+        if (!player.querySelector('.media-controls')) swallow(e)
+        return
+      }
+      swallow(e)
+      const first = player.querySelector<HTMLElement>('.media-controls__button--primary') ?? controlsIn(player)[0]
+      if (first) focusEl(first)
+      return
+    }
+    if (active && active.tagName === 'INPUT' && (active as HTMLInputElement).type === 'range' && (dir === 'left' || dir === 'right')) {
+      // The scrubber: seek by the skip steps rather than one second a press.
+      if (player && active.classList.contains('media-controls__scrubber')) {
+        swallow(e)
+        seek(player, dir === 'right')
+      } else {
+        e.stopPropagation() // any other slider: the native step
+      }
+      return
+    }
+    swallow(e)
+    const movedOn = move(dir)
+    // Down off the bottom of the player's controls returns to the picture.
+    if (!movedOn && player && dir === 'down') player.focus({ preventScroll: true })
+    return
+  }
+
+  // Enter
+  if (player && immersive) {
+    swallow(e)
+    togglePlay(player)
+    return
+  }
+  if (!active || active === document.body) {
+    swallow(e)
+    ensureFocus()
+    return
+  }
+  if (isTextField(active)) {
+    if (nativeIme) return
+    swallow(e)
+    openOsk(active)
+    ensureFocus()
+    return
+  }
+  if (active.tagName === 'SELECT') {
+    swallow(e)
+    openPicker(active as HTMLSelectElement)
+    ensureFocus()
+    return
+  }
+  const tag = active.tagName
+  const nativeEnter = tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY'
+  if (!nativeEnter) {
+    // Checkboxes, radios and ARIA widgets do not click on Enter by themselves.
+    swallow(e)
+    active.click()
+  }
+  // Buttons, links and <summary> activate natively on Enter.
+}
+
+let ensureTimer = 0
+let routeFocusUntil = 0
+const seenPlayers = new WeakSet<Element>()
+
+function settleFocus() {
+  syncOverlayHistory()
+  const scope = topOverlay()
+  if (scope && scope.matches(PLAYER_SEL) && !seenPlayers.has(scope)) {
+    // A player opens on the picture, not on its Close button: Enter is
+    // play/pause until the viewer moves onto the controls.
+    seenPlayers.add(scope)
+    if (!scope.hasAttribute('tabindex')) scope.tabIndex = -1
+    scope.focus({ preventScroll: true })
+    return
+  }
+  if (!scope && routeFocusUntil) {
+    // A new screen: move from the nav into its content once that renders.
+    const main = document.querySelector('main')
+    const active = document.activeElement
+    if (main && active && main.contains(active) && active !== main) {
+      routeFocusUntil = 0
+    } else {
+      const first = main ? (main.querySelector<HTMLElement>('[data-tv-autofocus]') ?? controlsIn(main)[0]) : null
+      if (first && shown(first)) {
+        routeFocusUntil = 0
+        focusEl(first)
+        return
+      }
+      if (Date.now() > routeFocusUntil) routeFocusUntil = 0
+    }
+  }
+  ensureFocus()
+}
+
+function scheduleEnsure() {
+  window.clearTimeout(ensureTimer)
+  ensureTimer = window.setTimeout(settleFocus, 90)
+}
+
+let installed = false
+
+export function installRemote() {
+  if (installed) return
+  installed = true
+  nativeIme = useNativeIme()
+  registerPlatformKeys()
+
+  const s = state()
+  if (typeof s.tvIdx === 'number') idx = s.tvIdx
+  else window.history.replaceState({ ...s, tvIdx: 0 }, '')
+  window.addEventListener('popstate', onHistoryMove)
+  window.addEventListener('hashchange', () => {
+    if (typeof state().tvIdx !== 'number') onHistoryMove()
+    routeFocusUntil = Date.now() + 4000
+    scheduleEnsure()
+  })
+
+  window.addEventListener('keydown', onKeyDown, true)
+  // A parked field becomes editable again the moment it loses focus, so a
+  // pointer or a real keyboard is never locked out.
+  document.addEventListener(
+    'focusout',
+    (e) => {
+      const el = e.target as HTMLElement | null
+      if (el && el.hasAttribute && el.hasAttribute('data-tv-parked') && !document.querySelector('[data-tv-layer]')) {
+        ;(el as HTMLInputElement).readOnly = false
+        el.removeAttribute('data-tv-parked')
+      }
+    },
+    true,
+  )
+  new MutationObserver(scheduleEnsure).observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['open', 'hidden', 'disabled'],
+  })
+  routeFocusUntil = Date.now() + 4000
+  scheduleEnsure()
+}

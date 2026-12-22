@@ -1,0 +1,8 @@
+import { installFontFloor } from './fontFloor'
+import { installRemote } from './remote'
+
+/** Everything TV mode adds at runtime; loaded only when TV mode is on. */
+export function startTv() {
+  installFontFloor()
+  installRemote()
+}

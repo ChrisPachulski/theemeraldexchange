@@ -1,0 +1,65 @@
+// Device-token auth for a paired TV.
+//
+// A TV pairs with a link code (./TvPairing.tsx) and receives a device-token
+// Bearer instead of a session cookie: a packaged TV app is not same-origin
+// with the API, and a TV browser cannot complete a provider sign-in. The
+// token is kept in localStorage and attached to API calls by wrapping fetch
+// once, so the ~70 existing call sites stay untouched.
+
+import { apiUrl } from '../lib/api/base'
+import { tvStorage } from './mode'
+
+const TOKEN_KEY = 'eex.deviceToken'
+const DEVICE_ID_KEY = 'eex.deviceId'
+
+export function deviceToken(): string | null {
+  return tvStorage.read(TOKEN_KEY)
+}
+
+export function storeDeviceToken(token: string | null) {
+  tvStorage.write(TOKEN_KEY, token)
+}
+
+/** A stable random id for this TV; the link code is bound to it. */
+export function deviceId(): string {
+  const existing = tvStorage.read(DEVICE_ID_KEY)
+  if (existing) return existing
+  const bytes = new Uint8Array(16)
+  window.crypto.getRandomValues(bytes)
+  let id = ''
+  for (let i = 0; i < bytes.length; i++) id += (bytes[i] + 0x100).toString(16).slice(1)
+  tvStorage.write(DEVICE_ID_KEY, id)
+  return id
+}
+
+function isApiUrl(url: string): boolean {
+  try {
+    const api = new URL(apiUrl('/api/'))
+    const target = new URL(url, window.location.href)
+    return target.origin === api.origin && target.pathname.indexOf('/api/') === 0
+  } catch {
+    return false
+  }
+}
+
+let wrapped = false
+
+/** Attach `Authorization: Bearer <device token>` to API requests while a
+ *  token is stored. A 401 on the session read means the device was revoked:
+ *  the token is dropped so the pairing screen comes back. */
+export function installBearerFetch() {
+  if (wrapped) return
+  wrapped = true
+  const original = window.fetch.bind(window)
+  window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    const token = deviceToken()
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (!token || !isApiUrl(url)) return original(input, init)
+    const headers = new Headers(init?.headers ?? (typeof input === 'object' && 'headers' in input ? input.headers : undefined))
+    if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
+    return original(input, { ...init, headers }).then((res) => {
+      if (res.status === 401 && new URL(url, window.location.href).pathname === '/api/me') storeDeviceToken(null)
+      return res
+    })
+  }
+}
