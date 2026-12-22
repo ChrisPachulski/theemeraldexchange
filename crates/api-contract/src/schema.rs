@@ -17,6 +17,8 @@ pub mod source {
     pub const DECLARED: &str = "declared";
     /// Opaque JSON relayed from an upstream (Radarr, Sonarr, SABnzbd, TMDB ...).
     pub const UNTYPED: &str = "untyped";
+    /// JSON the handler builds itself that the contract does not type yet.
+    pub const UNSPECIFIED: &str = "unspecified";
     /// Not JSON: media bytes, playlists, images, redirects, plain text.
     pub const BINARY: &str = "binary";
     /// No body.

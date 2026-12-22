@@ -40,7 +40,9 @@ pub(crate) fn routes() -> Router<AuthState> {
 }
 
 #[derive(Serialize)]
-struct Invites {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "InviteList"))]
+pub(crate) struct Invites {
     invites: Vec<invites::Summary>,
 }
 
@@ -139,14 +141,18 @@ async fn revoke_invite(
 
 /// A member row plus the SPA's owner flag (ADMIN_SUBS or role admin).
 #[derive(Serialize)]
-struct MemberView {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "MemberView"))]
+pub(crate) struct MemberView {
     #[serde(flatten)]
     member: Member,
     is_admin: bool,
 }
 
 #[derive(Serialize)]
-struct Members {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "MemberList"))]
+pub(crate) struct Members {
     members: Vec<MemberView>,
 }
 

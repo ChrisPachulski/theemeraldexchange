@@ -12,6 +12,7 @@
 //! Nothing here is linked by a service binary: the crate is a dev-dependency.
 
 pub mod assemble;
+pub mod flows;
 pub mod part;
 pub mod schema;
 pub mod validate;
@@ -88,6 +89,25 @@ pub fn check_part(part: &Part, also: &std::collections::BTreeSet<(String, String
         panic!("{e}");
     }
     if let Err(e) = check_or_update(&part.rel_path(), &pretty(part)) {
+        panic!("{e}");
+    }
+}
+
+/// The standard tail of a crate's conformance test: the step failures and
+/// the contract failures must both be empty, and the summary is committed as
+/// contract/conformance/<service>.json.
+pub fn check_conformance(result: &part::Conformance, step_failures: &[String]) {
+    let rel = format!("contract/conformance/{}.json", result.service);
+    assert!(
+        step_failures.is_empty() && result.failures.is_empty(),
+        "{} conformance: {} step failure(s), {} contract failure(s)\n  {}\n  {}",
+        result.service,
+        step_failures.len(),
+        result.failures.len(),
+        step_failures.join("\n  "),
+        result.failures.join("\n  ")
+    );
+    if let Err(e) = check_or_update(&rel, &pretty(result)) {
         panic!("{e}");
     }
 }

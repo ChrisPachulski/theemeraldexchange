@@ -244,6 +244,19 @@ impl Op {
         );
         self
     }
+    /// JSON the handler builds itself, not typed in the contract yet.
+    pub fn unspecified(mut self, status: u16, description: &str) -> Op {
+        self.responses.insert(
+            status.to_string(),
+            Body {
+                content_type: "application/json".into(),
+                schema: None,
+                source: source::UNSPECIFIED.into(),
+                description: description.into(),
+            },
+        );
+        self
+    }
     /// A non-JSON response (bytes, playlist, image, text, redirect).
     pub fn binary(mut self, status: u16, content_type: &str, description: &str) -> Op {
         self.responses.insert(
@@ -306,11 +319,13 @@ impl Op {
             .find(|(status, _)| status.starts_with('2') || status.starts_with('3'))
     }
 
-    /// `typed`, `untyped` or `non-json`, by the success response.
+    /// `typed`, `untyped` (opaque upstream JSON), `unspecified` or `non-json`,
+    /// by the success response.
     pub fn typing(&self) -> &'static str {
         match self.success().map(|(_, b)| b.source.as_str()) {
             Some(source::DERIVED | source::ENVELOPE | source::DECLARED) => "typed",
-            Some(source::UNTYPED) | None => "untyped",
+            Some(source::UNTYPED) => "untyped",
+            Some(source::UNSPECIFIED) | None => "unspecified",
             _ => "non-json",
         }
     }

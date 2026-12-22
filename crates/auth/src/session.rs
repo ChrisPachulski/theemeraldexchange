@@ -24,6 +24,7 @@ pub const KID: &str = "session-v1";
 /// A verified session. Serializes as the `/api/me` `user` object, which never
 /// shows the Plex token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Session {
     pub sub: String,
     pub username: String,

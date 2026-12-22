@@ -212,7 +212,9 @@ async fn check_inner(
 
 /// The success body, in the TS key order.
 #[derive(Serialize)]
-struct Authorized<'a> {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PlexSignInAuthorized"))]
+pub(crate) struct Authorized<'a> {
     status: &'static str,
     user: SignedIn<'a>,
     #[serde(rename = "discoveredServers", skip_serializing_if = "Vec::is_empty")]
@@ -220,7 +222,9 @@ struct Authorized<'a> {
 }
 
 #[derive(Serialize)]
-struct SignedIn<'a> {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PlexSignedInUser"))]
+pub(crate) struct SignedIn<'a> {
     sub: &'a str,
     username: &'a str,
     email: Option<&'a str>,
@@ -229,7 +233,9 @@ struct SignedIn<'a> {
 }
 
 #[derive(Serialize)]
-struct Server {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PlexDiscoveredServer"))]
+pub(crate) struct Server {
     name: String,
     id: String,
     owned: bool,
