@@ -50,21 +50,21 @@ pub struct Snapshot {
     pub owner: String,
 }
 
-struct Household {
+pub(crate) struct Household {
     /// Owned before T, in library.json order.
-    library: Vec<(i64, Option<String>)>,
-    engaged: HashSet<i64>,
-    liked: HashSet<i64>,
-    disliked: HashSet<i64>,
-    rejected: HashSet<i64>,
-    test_pos: HashSet<i64>,
-    test_neg: HashSet<i64>,
+    pub(crate) library: Vec<(i64, Option<String>)>,
+    pub(crate) engaged: HashSet<i64>,
+    pub(crate) liked: HashSet<i64>,
+    pub(crate) disliked: HashSet<i64>,
+    pub(crate) rejected: HashSet<i64>,
+    pub(crate) test_pos: HashSet<i64>,
+    pub(crate) test_neg: HashSet<i64>,
     /// Served after T.
-    test_imp: HashSet<i64>,
-    future_adds: HashSet<i64>,
+    pub(crate) test_imp: HashSet<i64>,
+    pub(crate) future_adds: HashSet<i64>,
 }
 
-fn read_json(snap: &Snapshot, name: &str) -> Result<Value> {
+pub(crate) fn read_json(snap: &Snapshot, name: &str) -> Result<Value> {
     let p = snap.dir.join(name);
     let text =
         std::fs::read_to_string(&p).map_err(|e| Error::Invalid(format!("{}: {e}", p.display())))?;
@@ -72,7 +72,7 @@ fn read_json(snap: &Snapshot, name: &str) -> Result<Value> {
 }
 
 /// The `id`s of a [{"id": n}, ...] list.
-fn ids(v: &Value) -> HashSet<i64> {
+pub(crate) fn ids(v: &Value) -> HashSet<i64> {
     v.as_array()
         .into_iter()
         .flatten()
@@ -177,7 +177,11 @@ async fn household(
     })
 }
 
-async fn context(pool: &SqlitePool, hh: &Household, kind: &'static str) -> Result<UserContext> {
+pub(crate) async fn context(
+    pool: &SqlitePool,
+    hh: &Household,
+    kind: &'static str,
+) -> Result<UserContext> {
     let sorted = |s: &HashSet<i64>| {
         s.iter()
             .copied()
@@ -248,7 +252,7 @@ async fn candidate_batch(
 
 /// Scores for arbitrary ids: the ranker's own hook, or fused with its
 /// candidate pool pinned to the ids.
-async fn score_ids(
+pub(crate) async fn score_ids(
     pool: &SqlitePool,
     caches: &Arc<Caches>,
     recipe: &str,
@@ -297,7 +301,7 @@ fn auc(scores: &HashMap<i64, f64>, pos: &HashSet<i64>, neg: &HashSet<i64>) -> (f
 }
 
 /// Hanley-McNeil standard error.
-fn auc_se(a: f64, n_p: usize, n_n: usize) -> f64 {
+pub(crate) fn auc_se(a: f64, n_p: usize, n_n: usize) -> f64 {
     if a.is_nan() || n_p == 0 || n_n == 0 {
         return f64::NAN;
     }
@@ -308,10 +312,10 @@ fn auc_se(a: f64, n_p: usize, n_n: usize) -> f64 {
 
 #[derive(Debug, Serialize)]
 pub struct CtxSizes {
-    lib: usize,
-    eng: usize,
-    dis: usize,
-    rej: usize,
+    pub(crate) lib: usize,
+    pub(crate) eng: usize,
+    pub(crate) dis: usize,
+    pub(crate) rej: usize,
 }
 
 /// household_eval.evaluate's dict; NaN serializes as null.
@@ -628,6 +632,14 @@ impl Opts {
 
 /// The CLI: one JSON line per kind on stdout.
 pub async fn run(opts: &Opts, owner: String) -> Result<()> {
+    // A sealed snapshot holds a final period nobody may score here: replay-eval
+    // reads everything after T, so it stands aside for rolling-eval.
+    if opts.snap.join(crate::rolling_eval::SEAL_FILE).exists() {
+        return Err(Error::Invalid(format!(
+            "{} is sealed; use rolling-eval (it honours the seal)",
+            opts.snap.display()
+        )));
+    }
     let pool = crate::db::open_snapshot(&opts.snap.join("exchange.db")).await?;
     let snap = Snapshot {
         dir: opts.snap.clone(),
@@ -659,4 +671,4 @@ pub async fn run(opts: &Opts, owner: String) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -18,6 +18,7 @@ pub mod recipes;
 pub mod replay_eval;
 pub mod retrieval;
 pub mod rng;
+pub mod rolling_eval;
 pub mod schedule;
 pub mod tmdb;
 
