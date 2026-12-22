@@ -4,15 +4,49 @@
 # NAS (shipped from the laptop's .env.production via scripts/deploy-nas.sh).
 # Docker Compose loads .env automatically — no env_file: directive needed.
 #
-# The backend binds 127.0.0.1:3001 only (LAN-invisible). cloudflared joins the
-# backend's network namespace (network_mode: service:backend) so it can dial that
-# listener as localhost:3001 directly — matching the tunnel's dashboard origin
-# "http://localhost:3001" without granting access to the host's loopback ports.
+# The backend's TCP port is published on 127.0.0.1:3001 only (LAN-invisible).
+# The public path is cloudflared -> the gateway's unix socket in the
+# `tunnel-sock` volume (see the cloudflared service). No container shares
+# another's network namespace.
 #
 # The recommender service runs only inside the Docker network — the
 # backend reaches it via `http://recommender:8000`. It is never exposed
 # through the Cloudflare Tunnel. Port 8001 on loopback is for admin
 # debugging only.
+#
+# SELF-HEALING RULES (tests/outage-replay replays the outages behind each;
+# docs/operations/self-healing.md has the full record):
+#   1. Services find each other through /etc/hosts, not Docker's DNS. Every
+#      service has a fixed address on the project network and the same
+#      `extra_hosts` list (the &service-hosts anchor). Docker's embedded DNS
+#      (127.0.0.11) is served by dockerd itself: on 2026-12-05 dockerd died,
+#      the containers ran on, and every sibling lookup failed for six hours.
+#      A hosts file needs no daemon.
+#   2. No `network_mode: service:` / `container:`. A container that joins
+#      another's network namespace is left in a dead namespace whenever the
+#      other one restarts, and must not start before it. Without the sharing
+#      there is no start order to get wrong.
+#   3. `restart: always`, not `unless-stopped`. After a daemon restart,
+#      `unless-stopped` leaves every container stopped that an init script's
+#      "stop" had stopped first; `always` starts them.
+# A NEW SERVICE needs: an address below, a line in &service-hosts, the
+# `extra_hosts: *service-hosts` key and `restart: always`.
+# tests/contracts/composeSelfHealing.test.ts enforces all three.
+#
+# EEX_NET_PREFIX moves the project network if 172.31.251.0/24 is taken on the
+# host (first three octets, e.g. 10.89.7). Changing it needs `compose down`
+# first: a network's subnet cannot be changed in place.
+
+x-service-hosts: &service-hosts
+  - "backend:${EEX_NET_PREFIX:-172.31.251}.10"
+  - "recommender:${EEX_NET_PREFIX:-172.31.251}.11"
+  - "media-core:${EEX_NET_PREFIX:-172.31.251}.12"
+  - "iptv:${EEX_NET_PREFIX:-172.31.251}.13"
+  - "transcoder:${EEX_NET_PREFIX:-172.31.251}.14"
+  - "glitchtip:${EEX_NET_PREFIX:-172.31.251}.20"
+  - "exchange-glitchtip:${EEX_NET_PREFIX:-172.31.251}.20"
+  - "glitchtip-db:${EEX_NET_PREFIX:-172.31.251}.21"
+  - "glitchtip-redis:${EEX_NET_PREFIX:-172.31.251}.22"
 
 services:
   backend:
@@ -29,7 +63,11 @@ services:
         CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-}"
     image: theemeraldexchange-backend:latest
     container_name: exchange-backend
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.10"
+    extra_hosts: *service-hosts
     stop_grace_period: 20s
     # Hardening (audit 9-4): no privilege escalation, drop all Linux caps
     # (none are needed beyond the defaults that stay dropped), read-only root
@@ -45,8 +83,9 @@ services:
     # Resource ceiling (audit 9-2) so no single service starves the NAS.
     mem_limit: 768m
     cpus: 1.5
-    # Readiness probe (audit 9-1) so cloudflared waits for a serving backend
-    # instead of racing a not-yet-listening container. /api/health is public.
+    # Readiness probe (audit 9-1) so cloudflared's first start waits for a
+    # serving backend (and for the backend to have created the tunnel-sock
+    # volume with its own ownership). /api/health is public.
     # The image runs eex-gateway (the Rust backend) by default; stated here so
     # the service's process is explicit at the compose layer.
     command: ["eex-gateway"]
@@ -76,9 +115,17 @@ services:
       # copy at /app/data/media.db — availability tags silently aged. Not
       # :ro because WAL readers take read-locks in the -shm file.
       - "/mnt/user/appdata/exchange-backend/media-core-db:/media-core-db"
+      # The tunnel's way in (see TUNNEL_SOCKET_PATH below). The image owns
+      # /run/eex-tunnel as the gateway's user, and a new named volume takes
+      # the ownership of the directory it is first mounted over.
+      - tunnel-sock:/run/eex-tunnel
     environment:
       NODE_ENV: production
       PORT: "3001"
+      # The gateway also listens on this unix socket, and cloudflared's
+      # ingress origin is the socket (unix:/run/eex-tunnel/gateway.sock).
+      # Client-address headers are believed only there (next variable).
+      TUNNEL_SOCKET_PATH: "/run/eex-tunnel/gateway.sock"
       GRAB_LOG_PATH: "/app/data/grabs.jsonl"
       # Owner deployment serves the SPA from Netlify — keep backend SPA
       # serving OFF (plan 006 Phase 2; the self-host compose leaves this
@@ -134,11 +181,13 @@ services:
       ALLOW_UNSCOPED_PLEX_LOGIN: "${ALLOW_UNSCOPED_PLEX_LOGIN:-0}"
       PLEX_SERVER_URL: "${PLEX_SERVER_URL:-}"
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS}"
-      # Trust CF-Connecting-IP/True-Client-IP for per-client auth buckets
-      # only in this compose topology:
-      # cloudflared shares the backend netns and the host publish is
-      # loopback-only, so clients cannot forge these headers by reaching the
-      # backend directly.
+      # Trust CF-Connecting-IP/True-Client-IP for per-client auth buckets.
+      # With TUNNEL_SOCKET_PATH set the gateway believes them only on
+      # requests that arrive on that socket, which nothing but cloudflared
+      # mounts, and removes them from every request on TCP :3001. So a
+      # sibling container, the loopback publish or the Tailscale sidecar can
+      # reach the gateway but cannot name a client address
+      # (crates/gateway/src/ingress.rs).
       TRUST_CLIENT_IP_HEADERS: "1"
       # *arr / SAB are optional since plan 006 Phase 0: unset keys mean the
       # integration is not configured (typed 503 <service>_not_configured;
@@ -204,7 +253,11 @@ services:
         CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-}"
     image: theemeraldexchange-recommender:latest
     container_name: exchange-recommender
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.11"
+    extra_hosts: *service-hosts
     # Hardening (audit 9-4): no privilege escalation, drop all Linux caps,
     # read-only root fs. Writes go to the /data volume; /tmp is tmpfs. The
     # MiniLM model is baked into the image (/srv/minilm, read-only).
@@ -303,7 +356,11 @@ services:
         CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-}"
     image: theemeraldexchange-media-core:latest
     container_name: exchange-media-core
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.12"
+    extra_hosts: *service-hosts
     # Hardening (audit 9-4): no privilege escalation, drop all Linux caps,
     # read-only root fs. Writes go to the /data volume; media is mounted :ro;
     # /tmp is tmpfs.
@@ -389,7 +446,11 @@ services:
         CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-}"
     image: theemeraldexchange-iptv:latest
     container_name: exchange-iptv
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.13"
+    extra_hosts: *service-hosts
     # Past the remux drain (5 s) and the DVR stop (6 s) in main.rs, so a
     # SIGTERM lets every ffmpeg child exit and an open recording stays resumable.
     stop_grace_period: 20s
@@ -479,7 +540,11 @@ services:
         CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-}"
     image: theemeraldexchange-transcoder:latest
     container_name: exchange-transcoder
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.14"
+    extra_hosts: *service-hosts
     # Hardening (audit 9-4): the highest-value target (root + ffmpeg + mounted
     # media). No privilege escalation, drop all Linux caps, read-only root fs.
     # ffmpeg writes only to /scratch (the durable bind mount below) + /tmp
@@ -587,7 +652,7 @@ services:
     # against this file to flag pins whose tag is >12 months old.
     image: cloudflare/cloudflared:2026.6.0@sha256:ba461b8aa9c042156dbd39c38657fe7431bafa063220eab8d5330a523863da9f
     container_name: exchange-cloudflared
-    restart: unless-stopped
+    restart: always
     # Opt-in (plan 006 Phase 4): the PUBLIC remote-access path. Off in a
     # basic install; the owner deployment enables it via
     # COMPOSE_PROFILES=remote-cloudflare[,telemetry]. Private remote access
@@ -600,25 +665,42 @@ services:
     cap_drop:
       - ALL
     read_only: true
-    # Audit 9-7: removed `network_mode: host`. On host networking a compromised
-    # tunnel image gets the NAS host's full network namespace and can reach every
-    # loopback-published admin port (recommender :8001, media-core :8002,
-    # transcoder :8003, glitchtip :8100) plus any other 127.0.0.1 homelab
-    # service. Instead of host networking we join the BACKEND's network namespace
-    # (network_mode: service:backend): the tunnel shares only the backend's netns,
-    # never the host's, so the loopback admin ports above stay unreachable — but
-    # its `localhost:3001` now resolves to the backend's own listener, so the
-    # existing dashboard ingress origin (http://localhost:3001) keeps working with
-    # no dashboard change. The 127.0.0.1:3001 host publish stays for admin/debug.
-    # NOTE: recreating the backend container breaks this netns reference — restart
-    # cloudflared after any backend recreate (depends_on only orders first start).
-    network_mode: "service:backend"
+    # The image's own user, stated so the socket's permissions are not a
+    # guess (the gateway makes the socket connectable by other uids).
+    user: "65532:65532"
+    # HOW THE TUNNEL REACHES THE GATEWAY
+    # Through the gateway's unix socket in the `tunnel-sock` volume. The
+    # tunnel's ingress origin (Zero Trust dashboard -> Tunnels -> Public
+    # hostname -> Service) must be:   unix:/run/eex-tunnel/gateway.sock
+    #
+    # Until 2026-12 cloudflared joined the backend's network namespace
+    # (network_mode: service:backend) and dialled localhost:3001. That
+    # reference was frozen to one backend container: any restart or recreate
+    # of the backend outside a deploy script left the tunnel in a dead
+    # namespace and the public API on Cloudflare 530 until someone recreated
+    # cloudflared (2026-06-28; scripts/nas-cloudflared-watchdog.sh). A socket
+    # is looked up by path on every connection, so there is nothing to go
+    # stale: a new gateway binds a new socket at the same path.
+    #
+    # What the shared namespace was for, and what holds it now:
+    #   - nobody but the tunnel may tell the gateway a client address: the
+    #     gateway believes those headers only on this socket, and only this
+    #     container mounts it (read-only: it can connect, not replace it);
+    #   - the tunnel must not reach the host's loopback admin ports (audit
+    #     9-7): it is on a network of its own, never the host's;
+    #   - new: it cannot reach the sibling services either. In the backend's
+    #     namespace it could; `tunnel-egress` has no other container on it.
+    networks:
+      - tunnel-egress
+    volumes:
+      - tunnel-sock:/run/eex-tunnel:ro
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: "${TUNNEL_TOKEN}"
-    # Wait for the backend to report HEALTHY (audit 9-1), not merely started —
-    # otherwise the tunnel comes up pointing at a not-yet-listening backend and
-    # the first requests after a redeploy 502.
+    # First start only: wait for the backend to report HEALTHY (audit 9-1),
+    # so the volume exists and the socket is bound. Nothing depends on this
+    # order afterwards; a tunnel that starts first answers 502 until the
+    # gateway binds its socket, then works.
     depends_on:
       backend:
         condition: service_healthy
@@ -639,13 +721,16 @@ services:
   tailscale:
     image: tailscale/tailscale:v1.94.1@sha256:21df0b5a84efa35c0a507f4dd2340e1b1295683634a28968707354d5bd991d9c
     container_name: exchange-tailscale
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.15"
+    extra_hosts: *service-hosts
     profiles: ["remote"]
     security_opt:
       - "no-new-privileges:true"
     cap_drop:
       - ALL
-    network_mode: "service:backend"
     environment:
       # One-time auth key from https://login.tailscale.com/admin/settings/keys
       TS_AUTHKEY: "${TS_AUTHKEY:-}"
@@ -683,7 +768,11 @@ services:
     image: glitchtip/glitchtip:6.1@sha256:7e497103d3694e95fce232e83193cc2ef6865569314c66eb577b97c7c651008b
     container_name: exchange-glitchtip
     profiles: ["telemetry"]
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.20"
+    extra_hosts: *service-hosts
     # Resource ceiling: Glitchtip shares this 7.5GB box with Plex. Uncapped, a
     # Granian/Django surge (or a boot-time migrate spike) can OOM the host and
     # take Plex down — the exact failure the other services' limits prevent.
@@ -759,7 +848,11 @@ services:
     image: postgres:15@sha256:1b92e7a80c021647bf70f5d3eb66066a998e4f5cf43c07bb9dc9f729782cf88e
     container_name: exchange-glitchtip-db
     profiles: ["telemetry"]
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.21"
+    extra_hosts: *service-hosts
     # Resource ceiling (Plex co-tenancy): cap Postgres so autovacuum / the
     # boot-time migrate + maintain_partitions pass can't balloon and starve the host.
     mem_limit: 768m
@@ -804,7 +897,11 @@ services:
     image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
     container_name: exchange-glitchtip-redis
     profiles: ["telemetry"]
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.22"
+    extra_hosts: *service-hosts
     # Resource ceiling (Plex co-tenancy): Valkey is a small cache/broker here;
     # cap it so an unbounded keyspace can't grow into Plex's memory.
     mem_limit: 256m
@@ -839,7 +936,11 @@ services:
     container_name: exchange-glitchtip-worker
     profiles: ["telemetry"]
     command: ./bin/start.sh
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.23"
+    extra_hosts: *service-hosts
     # Resource ceiling (Plex co-tenancy): cap the async task worker so a backlog
     # sweep / event-ingest burst can't OOM the host.
     mem_limit: 512m
@@ -893,3 +994,19 @@ volumes:
   # Tailscale node identity (plan 006 Phase 4). Losing it re-registers the
   # node (a new machine appears in the tailnet admin) — persist it.
   tailscale-state:
+  # The gateway's tunnel socket (TUNNEL_SOCKET_PATH). A plain directory on
+  # purpose: a tmpfs volume can be mounted twice after a daemon restart, and
+  # the two sides would then look at different sockets.
+  tunnel-sock:
+
+networks:
+  # Fixed subnet so every service can have a fixed address (rule 1 at the
+  # top). Addresses Docker hands out itself (compose run, one-offs) come from
+  # the upper half and cannot collide with the fixed ones.
+  default:
+    ipam:
+      config:
+        - subnet: "${EEX_NET_PREFIX:-172.31.251}.0/24"
+          ip_range: "${EEX_NET_PREFIX:-172.31.251}.128/25"
+  # cloudflared's way out to Cloudflare's edge. Nothing else joins it.
+  tunnel-egress:

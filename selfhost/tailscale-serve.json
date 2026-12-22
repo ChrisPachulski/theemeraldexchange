@@ -6,7 +6,7 @@
   "Web": {
     "${TS_CERT_DOMAIN}:443": {
       "Handlers": {
-        "/": { "Proxy": "http://127.0.0.1:3001" }
+        "/": { "Proxy": "http://backend:3001" }
       }
     }
   }

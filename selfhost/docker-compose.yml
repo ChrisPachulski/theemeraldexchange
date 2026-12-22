@@ -17,11 +17,31 @@
 # Then set ADMIN_SUBS to your provider sub (workos:/plex:/apple:/google:/local:) and
 # restart: that identity is the owner.
 
+# Self-healing rules (the same three as the repository's docker-compose.yml;
+# tests/outage-replay replays the outages behind them):
+#   1. services find each other through /etc/hosts (fixed addresses + the
+#      &service-hosts list), not Docker's DNS, which stops when dockerd does;
+#   2. no container shares another's network namespace;
+#   3. `restart: always`, so everything returns after a daemon restart.
+# EMERALD_NET_PREFIX moves the network if 172.31.252.0/24 is taken on your
+# host (first three octets). Change it with the stack down.
+
+x-service-hosts: &service-hosts
+  - "backend:${EMERALD_NET_PREFIX:-172.31.252}.10"
+  - "recommender:${EMERALD_NET_PREFIX:-172.31.252}.11"
+  - "media-core:${EMERALD_NET_PREFIX:-172.31.252}.12"
+  - "iptv:${EMERALD_NET_PREFIX:-172.31.252}.13"
+  - "transcoder:${EMERALD_NET_PREFIX:-172.31.252}.14"
+
 services:
   backend:
     image: ghcr.io/chrispachulski/theemeraldexchange-backend:latest
     container_name: emerald-backend
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EMERALD_NET_PREFIX:-172.31.252}.10"
+    extra_hosts: *service-hosts
     stop_grace_period: 20s
     mem_limit: "${BACKEND_MEMORY_LIMIT:-768m}"
     cpus: "${BACKEND_CPUS:-1.5}"
@@ -113,7 +133,11 @@ services:
   media-core:
     image: ghcr.io/chrispachulski/theemeraldexchange-media-core:latest
     container_name: emerald-media-core
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EMERALD_NET_PREFIX:-172.31.252}.12"
+    extra_hosts: *service-hosts
     stop_grace_period: 20s
     mem_limit: "${MEDIA_CORE_MEMORY_LIMIT:-768m}"
     cpus: "${MEDIA_CORE_CPUS:-1.0}"
@@ -147,7 +171,11 @@ services:
   iptv:
     image: ghcr.io/chrispachulski/theemeraldexchange-iptv:latest
     container_name: emerald-iptv
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EMERALD_NET_PREFIX:-172.31.252}.13"
+    extra_hosts: *service-hosts
     stop_grace_period: 20s
     mem_limit: "${IPTV_MEMORY_LIMIT:-768m}"
     cpus: "${IPTV_CPUS:-1.5}"
@@ -183,7 +211,11 @@ services:
   transcoder:
     image: ghcr.io/chrispachulski/theemeraldexchange-transcoder:latest
     container_name: emerald-transcoder
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EMERALD_NET_PREFIX:-172.31.252}.14"
+    extra_hosts: *service-hosts
     stop_grace_period: 20s
     mem_limit: "${TRANSCODER_MEMORY_LIMIT:-3g}"
     cpus: "${TRANSCODER_CPUS:-3.0}"
@@ -216,7 +248,11 @@ services:
   recommender:
     image: ghcr.io/chrispachulski/theemeraldexchange-recommender:latest
     container_name: emerald-recommender
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EMERALD_NET_PREFIX:-172.31.252}.11"
+    extra_hosts: *service-hosts
     stop_grace_period: 20s
     mem_limit: "${RECOMMENDER_MEMORY_LIMIT:-1500m}"
     cpus: "${RECOMMENDER_CPUS:-1.5}"
@@ -245,17 +281,21 @@ services:
   # ── PRIVATE remote access (COMPOSE_PROFILES=remote) ──────────────────────
   # Tailscale Serve: https://<TS_HOSTNAME>.<your-tailnet>.ts.net, visible to
   # YOUR tailnet devices only — never the public internet. The https hostname
-  # also keeps login cookies Secure away from home.
+  # also keeps login cookies Secure away from home. It proxies to
+  # http://backend:3001 over the stack's network (tailscale-serve.json).
   tailscale:
     image: tailscale/tailscale:v1.94.1@sha256:21df0b5a84efa35c0a507f4dd2340e1b1295683634a28968707354d5bd991d9c
     container_name: emerald-tailscale
-    restart: unless-stopped
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EMERALD_NET_PREFIX:-172.31.252}.15"
+    extra_hosts: *service-hosts
     profiles: ["remote"]
     security_opt:
       - "no-new-privileges:true"
     cap_drop:
       - ALL
-    network_mode: "service:backend"
     environment:
       TS_AUTHKEY: "${TS_AUTHKEY:-}"
       TS_HOSTNAME: "${TS_HOSTNAME:-emerald}"
@@ -276,3 +316,10 @@ volumes:
   recommender-db:
   transcoder-scratch:
   tailscale-state:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${EMERALD_NET_PREFIX:-172.31.252}.0/24"
+          ip_range: "${EMERALD_NET_PREFIX:-172.31.252}.128/25"
