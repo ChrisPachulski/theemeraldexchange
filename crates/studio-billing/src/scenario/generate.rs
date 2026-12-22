@@ -80,7 +80,10 @@ fn gen_card(rng: &mut Rng, around: Timestamp, start: Timestamp, end: Timestamp) 
                 card.decline_windows.push(window(rng));
             }
         }
-        76..=82 => card.expires_at = Some(Timestamp(rng.range(around.0, end.0))),
+        76..=79 => card.expires_at = Some(Timestamp(rng.range(around.0, end.0))),
+        // Expiring on the exact second of a likely renewal (the charge at
+        // that second must decline).
+        80..=82 => card.expires_at = Some(add_months(around, rng.range(1, 8))),
         83..=87 => {
             card.decline_windows.push(window(rng));
             card.expires_at = Some(Timestamp(rng.range(around.0, end.0)));
@@ -90,9 +93,16 @@ fn gen_card(rng: &mut Rng, around: Timestamp, start: Timestamp, end: Timestamp) 
             // Declines starting just before a likely renewal and lasting long
             // enough to hit some retries but not always all of them.
             let k = rng.range(1, 6);
-            let a = add_months(around, k).plus_secs(-rng.range(0, 3 * DAY));
-            card.decline_windows
-                .push((a, a.plus_secs(rng.range(DAY, 20 * DAY))));
+            let renewal = add_months(around, k);
+            let a = renewal.plus_secs(-rng.range(0, 3 * DAY));
+            let b = if rng.chance(40) {
+                // Ends on the exact second of a possible retry: windows are
+                // half-open, so that retry must succeed.
+                renewal.plus_secs(rng.pick(&[1, 2, 3, 4, 7, 8, 9, 14, 15]) * DAY)
+            } else {
+                a.plus_secs(rng.range(DAY, 20 * DAY))
+            };
+            card.decline_windows.push((a, b));
         }
     }
     card
