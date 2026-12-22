@@ -379,8 +379,24 @@ proptest! {
                 // Indices 4..8 are second deliveries of events 0..4.
                 w.e.ingest_webhook(WebhookEvent { id: format!("evt_{}", i % 4), kind: events[i % 4].clone() });
             }
-            let answers: Vec<bool> = (1..28).map(|n| w.e.can_watch(m, VideoId(0), d(n))).collect();
-            (w.e.ledger(w.tenant).unwrap().trial_balance(), answers, w.e.parked_webhooks().len())
+            let answers: Vec<bool> = (1..28)
+                .map(|n| w.e.can_watch(m, VideoId(0), d(n)))
+                .collect();
+            let ledger = w.e.ledger(w.tenant).unwrap();
+            // Every posting, with the instant it is booked at, in a canonical
+            // order: facts are dated by the provider, not by arrival.
+            let mut postings: Vec<String> = ledger
+                .transactions()
+                .iter()
+                .map(|tx| format!("{:?} {:?} {:?}", tx.at, tx.kind, tx.postings))
+                .collect();
+            postings.sort();
+            (
+                ledger.trial_balance(),
+                answers,
+                w.e.parked_webhooks().len(),
+                postings,
+            )
         };
         let shuffled = build(&order);
         prop_assert_eq!(&shuffled, &build(&[0, 1, 2, 3]));

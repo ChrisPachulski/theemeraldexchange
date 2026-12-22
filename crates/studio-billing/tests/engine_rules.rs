@@ -176,6 +176,21 @@ fn dispute_lost_out_of_order_and_duplicated() {
     assert_eq!(w.balance(Account::DisputeHold), 0);
     assert_eq!(w.balance(Account::DisputeLosses), 1000);
     assert_eq!(w.balance(Account::DisputeFees), 1500);
+    let dated: Vec<(TxKind, Timestamp)> =
+        w.e.ledger(w.tenant)
+            .unwrap()
+            .transactions()
+            .iter()
+            .skip(1)
+            .map(|t| (t.kind, t.at))
+            .collect();
+    assert_eq!(
+        dated,
+        [
+            (TxKind::DisputeOpened, ts(2025, 1, 10, 0, 0, 0)),
+            (TxKind::DisputeLost, ts(2025, 1, 20, 0, 0, 0)),
+        ]
+    );
     // Access for that period stops when the dispute opens and never returns.
     assert!(w.e.can_watch(m, VideoId(0), ts(2025, 1, 9, 23, 59, 59)));
     assert!(!w.e.can_watch(m, VideoId(0), ts(2025, 1, 10, 0, 0, 0)));
@@ -248,9 +263,16 @@ fn external_refund_webhook_is_booked_once() {
     w.p.advance(ts(2025, 1, 4, 0, 0, 0));
     let evs = w.p.drain_events();
     assert_eq!(evs.len(), 1);
+    // It arrives a week late; it is booked on the day it happened.
+    w.advance(ts(2025, 1, 10, 0, 0, 0));
     assert_eq!(w.e.ingest_webhook(evs[0].clone()), IngestResult::Applied);
     assert_eq!(w.e.ingest_webhook(evs[0].clone()), IngestResult::Duplicate);
     assert_eq!(w.balance(Account::Refunds), 999);
+    let booked = w.e.ledger(w.tenant).unwrap().transactions().last().unwrap();
+    assert_eq!(
+        (booked.kind, booked.at),
+        (TxKind::Refund, ts(2025, 1, 3, 0, 0, 0))
+    );
     // 10% of 999 rounded down = 99, all of it back after the full refund.
     assert_eq!(w.balance(Account::PlatformFees), 0);
     assert!(!w.e.can_watch(m, VideoId(7), ts(2025, 1, 3, 0, 0, 0)));
