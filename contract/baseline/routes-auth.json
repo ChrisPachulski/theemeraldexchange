@@ -1,0 +1,228 @@
+[
+  {
+    "path": "/api/admin/devices",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/devices/{jti}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/devices/{jti}/name",
+    "methods": [
+      "PATCH"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/invites",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/invites/{prefix}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/members",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/members/{sub}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/apple",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/apple/nonce",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/device/link/claim",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/device/link/poll",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/device/link/start",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/device/poll",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/google",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/logout",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/methods",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/plex/check",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/plex/config",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/callback",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/email/start",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/email/verify",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/native",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/native/start",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/start",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/devices/self",
+    "methods": [
+      "DELETE",
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/devices/self/{jti}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/devices/self/{jti}/name",
+    "methods": [
+      "PATCH"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/me",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  }
+]

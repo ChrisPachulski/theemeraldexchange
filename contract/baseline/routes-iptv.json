@@ -1,0 +1,310 @@
+[
+  {
+    "path": "/api/dvr/recordings",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/dvr/recordings/{id}",
+    "methods": [
+      "DELETE",
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/dvr/recordings/{id}/grant",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/dvr/recordings/{id}/play",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/categories",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/epg/channel/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/epg/grid",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/epg/now",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/epg/search",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/favorites",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/favorites/{kind}/{item_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/history",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/live",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/playlist.m3u",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/playlist/token",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/playlist/tokens",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/playlist/tokens/{jti}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/series",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/series/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/sessions",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/sessions/{id}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/catchup/{id}/grant",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/catchup/{id}/{start}/{file}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/live/{file}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/live/{id}/grant",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/live/{id}/remux/index.m3u8",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/live/{id}/remux/seg",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/segment",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/series/{id}/grant",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/series/{id}/{ext}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/vod/{id}/grant",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/vod/{id}/{ext}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/vod",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/vod/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/healthz",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/internal/availability",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/internal/members/{sub}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/internal/members/{sub}/revoke-playlist-tokens",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  }
+]

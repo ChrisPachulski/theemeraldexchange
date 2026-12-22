@@ -1,0 +1,90 @@
+[
+  {
+    "path": "/api/transcode/grant",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/transcode/langid",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/transcode/session/{id}/heartbeat",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/transcode/session/{id}/index.m3u8",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/transcode/session/{id}/seek",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/transcode/session/{id}/stop",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/transcode/session/{id}/{segment}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/transcode/sessions",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/transcode/warm",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/health",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/version",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  }
+]

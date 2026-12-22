@@ -350,4 +350,6 @@ async fn funnel(
 }
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 pub(crate) mod tests;

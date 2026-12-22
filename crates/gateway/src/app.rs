@@ -40,23 +40,28 @@ const LIMITED_PREFIXES: &[&str] = &["/api/media", "/api/transcode", "/api/iptv",
 
 /// The whole public surface.
 pub fn router(state: AppState) -> Router {
-    let routes = Router::new()
+    edge(api_routes(&state), &state)
+}
+
+/// Every registered route, before the fallbacks and layers of [`edge`] (the
+/// contract test walks this table).
+pub(crate) fn api_routes(state: &AppState) -> Router {
+    Router::new()
         .route("/api/health", get(health))
         .route("/api/limits", get(limits))
         .route("/api/version", get(version))
         .merge(crate::routes::router())
         .merge(crate::arr::router())
         .merge(crate::tmdb::router())
-        .merge(crate::suggestions::router(&state))
+        .merge(crate::suggestions::router(state))
         .merge(crate::usage::router())
         .merge(crate::account::router())
         .merge(crate::plex::router())
         .merge(crate::telemetry::router())
-        .merge(crate::proxy::iptv::router(&state))
-        .merge(media_routes(&state))
+        .merge(crate::proxy::iptv::router(state))
+        .merge(media_routes(state))
         .with_state(state.clone())
-        .merge(auth::router(state.auth.clone()));
-    edge(routes, &state)
+        .merge(auth::router(state.auth.clone()))
 }
 
 /// /api/media and /api/transcode only with USE_MEDIA_CORE: without

@@ -59,6 +59,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+# The API contract (contract/openapi.json): route walk, schemas, conformance.
+api-contract = { path = "../api-contract" }
+schemars = "1"
 # Paused clocks for the TMDB rate-limit pacing test.
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

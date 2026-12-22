@@ -47,6 +47,8 @@ mod stores;
 mod stream;
 mod subtitles;
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 pub(crate) mod testsupport;
 mod themes;
 mod watch;

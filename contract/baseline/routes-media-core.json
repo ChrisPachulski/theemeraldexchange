@@ -1,0 +1,432 @@
+[
+  {
+    "path": "/api/media/audiobooks",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/audiobooks/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/chapters/{kind}/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/collections",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/collections/{id}",
+    "methods": [
+      "DELETE",
+      "GET",
+      "PUT"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/collections/{id}/items",
+    "methods": [
+      "DELETE",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/duplicates",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/episodes",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/episodes/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/images/{kind}/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/language-checks",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/markers",
+    "methods": [
+      "DELETE",
+      "GET",
+      "PUT"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/match/{kind}/{id}",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/match/{kind}/{id}/candidates",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/movies",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/movies/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/music/albums",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/music/artists",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/music/tracks",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/photos",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/photos/{id}/file",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/play/{kind}/{id}/grant",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/playlists",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/playlists/{id}",
+    "methods": [
+      "DELETE",
+      "GET",
+      "PUT"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/playlists/{id}/items",
+    "methods": [
+      "DELETE",
+      "POST",
+      "PUT"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/podcasts",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/podcasts/{id}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/podcasts/{id}/episodes",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/podcasts/{id}/refresh",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/refresh/{kind}/{id}",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/scan",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/scan/status",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/shows",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/shows/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/shows/{id}/episodes",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/stream/{kind}/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/subtitles/status",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/subtitles/{kind}/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/subtitles/{kind}/{id}/download",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/subtitles/{kind}/{id}/file",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/subtitles/{kind}/{id}/transcribe",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/theme/show/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/watch",
+    "methods": [
+      "DELETE",
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/watch/bulk",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/watch/next-up",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/watch/{kind}/{id}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/youtube/channel-art",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/youtube/channels",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/youtube/videos",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/youtube/videos/{id}/thumb",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/health",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/version",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  }
+]

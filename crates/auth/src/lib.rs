@@ -23,6 +23,8 @@ mod signin;
 pub mod workos;
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod route_goldens;
 #[cfg(test)]
 mod testutil;

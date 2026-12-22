@@ -1,0 +1,74 @@
+[
+  {
+    "path": "/events/feedback",
+    "methods": [
+      "POST"
+    ],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/events/feedback/clear",
+    "methods": [
+      "POST"
+    ],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/events/impressions",
+    "methods": [
+      "POST"
+    ],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/events/rejection",
+    "methods": [
+      "POST"
+    ],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/events/rejection/clear",
+    "methods": [
+      "POST"
+    ],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/events/shown",
+    "methods": [
+      "POST"
+    ],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/health",
+    "methods": [
+      "GET"
+    ],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/metrics/funnel",
+    "methods": [
+      "GET"
+    ],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/score",
+    "methods": [
+      "POST"
+    ],
+    "fallback": true,
+    "service": false
+  }
+]

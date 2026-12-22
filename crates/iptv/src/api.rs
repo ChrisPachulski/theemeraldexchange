@@ -969,4 +969,6 @@ pub(crate) fn limit_key(claims: &Claims) -> String {
 }
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests;
