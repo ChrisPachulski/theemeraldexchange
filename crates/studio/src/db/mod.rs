@@ -1,0 +1,178 @@
+//! The database, and the ONE place tenant isolation is enforced.
+//!
+//! The connection pool is private to this module. The rest of the crate can
+//! reach data only through two handles:
+//!
+//! * [`TenantDb`]: bound to one [`TenantId`] at construction. Every statement
+//!   it runs goes through `TenantDb::q*`, which refuses SQL that does not
+//!   filter on `tenant_id = ?1` and binds the handle's tenant as `?1` itself.
+//!   A caller cannot pass a different tenant and cannot leave the filter out.
+//! * [`PlatformDb`]: the platform operator's view (the `tenants` table, the
+//!   job queue claim, cross-tenant usage totals). It is a different type, so
+//!   using it is always a visible, deliberate choice.
+//!
+//! `sqlx` is not used anywhere outside `src/db/` (a test enforces that), so a
+//! query without a tenant cannot be written by accident in a route.
+//!
+//! Postgres later: the SQL here is plain (`?N` placeholders, `ON CONFLICT`,
+//! integer timestamps). Moving means swapping the pool type, `?N` for `$N`,
+//! `INSERT OR IGNORE` for `ON CONFLICT DO NOTHING`, and optionally adding
+//! row-level security keyed on a per-transaction `app.tenant_id` setting as a
+//! second fence behind this module.
+
+mod platform;
+mod tenant;
+mod tenant_id;
+
+pub use platform::{ClaimedJob, PlatformDb, TenantRecord, UsageTotals};
+pub use tenant::*;
+pub use tenant_id::TenantId;
+
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("database error: {0}")]
+    Sqlx(#[from] sqlx::Error),
+    #[error("conflict")]
+    Conflict,
+    #[error("invalid: {0}")]
+    Invalid(&'static str),
+    #[error("not found")]
+    NotFound,
+}
+
+pub type DbResult<T> = Result<T, DbError>;
+
+pub(in crate::db) fn is_unique_violation(e: &sqlx::Error) -> bool {
+    match e {
+        sqlx::Error::Database(d) => d.is_unique_violation(),
+        _ => false,
+    }
+}
+
+const MIGRATIONS: &[(i64, &str, &str)] = &[(
+    1,
+    "0001_init",
+    include_str!("../../migrations/0001_init.sql"),
+)];
+
+#[derive(Clone)]
+pub struct Db {
+    pool: SqlitePool,
+}
+
+impl Db {
+    /// Open (creating if needed) and migrate. WAL, foreign keys on.
+    pub async fn open(path: &std::path::Path) -> DbResult<Db> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| DbError::Sqlx(sqlx::Error::Io(e)))?;
+        }
+        let opts = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_secs(10))
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(8)
+            .connect_with(opts)
+            .await?;
+        let db = Db { pool };
+        db.migrate().await?;
+        Ok(db)
+    }
+
+    async fn migrate(&self) -> DbResult<()> {
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS _migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)",
+        )
+        .execute(&self.pool)
+        .await?;
+        for (version, name, sql) in MIGRATIONS {
+            let done: Option<i64> =
+                sqlx::query_scalar("SELECT version FROM _migrations WHERE version = ?1")
+                    .bind(version)
+                    .fetch_optional(&self.pool)
+                    .await?;
+            if done.is_some() {
+                continue;
+            }
+            let mut tx = self.pool.begin().await?;
+            sqlx::raw_sql(*sql).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO _migrations (version, name, applied_at) VALUES (?1, ?2, ?3)")
+                .bind(version)
+                .bind(name)
+                .bind(crate::ids::now())
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+
+    /// The platform operator's handle. Not tenant-scoped, on purpose.
+    pub fn platform(&self) -> PlatformDb {
+        PlatformDb::new(self.pool.clone())
+    }
+
+    /// The handle for one tenant's data.
+    pub fn tenant(&self, tenant: &TenantId) -> TenantDb {
+        TenantDb::new(self.pool.clone(), tenant.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The choke point is only real if nothing else can run SQL. Fail the
+    /// build's tests if `sqlx` shows up outside `src/db/`, or if a statement
+    /// in `tenant.rs` bypasses the scoped helpers.
+    #[test]
+    fn sqlx_is_confined_to_the_db_module() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src.clone()];
+        let mut offenders = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let rel = path.strip_prefix(&src).unwrap().to_string_lossy().to_string();
+                if rel.starts_with("db/") || rel.starts_with("db\\") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                if text.contains("sqlx") {
+                    offenders.push(rel);
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "sqlx used outside src/db: {offenders:?}");
+    }
+
+    #[test]
+    fn tenant_module_only_queries_through_the_scoped_helpers() {
+        let text = include_str!("tenant.rs");
+        // Everything above the marker is the helper block; nothing below it
+        // may call sqlx's query constructors directly.
+        let (_, body) = text
+            .split_once("// ---- END OF SCOPED HELPERS ----")
+            .expect("marker present");
+        for needle in ["sqlx::query", "query_as(", "query_scalar(", "raw_sql"] {
+            assert!(
+                !body.contains(needle),
+                "tenant.rs runs `{needle}` outside the tenant-scoped helpers"
+            );
+        }
+    }
+}
