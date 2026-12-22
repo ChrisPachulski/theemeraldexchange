@@ -762,7 +762,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
 
     // Every track the session has ready, each URL tokened like the single
     // one above; `subtitlesUrl` lists those that become ready later.
-    let subtitles = subtitle_tracks(handoff.get("subtitles"), &with_token);
+    let subtitles = subtitle_tracks(handoff.get("subtitles"), with_token);
     let subtitles_url =
         text(&handoff, "subtitlesUrl").map_or(Value::Null, |u| Value::String(with_token(u)));
 
