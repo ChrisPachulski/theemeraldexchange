@@ -63,8 +63,8 @@ pub const FINGERPRINT_RULE: i64 = 2;
 /// PCM rate the windows are decoded to.
 pub const SAMPLE_RATE: u32 = 5512;
 /// Analysis frame (371 ms) and hop (93 ms), in samples.
-const FRAME: usize = 2048;
-const HOP: usize = 512;
+pub(crate) const FRAME: usize = 2048;
+pub(crate) const HOP: usize = 512;
 /// Length of the first window, and the least overlap the second accepts.
 pub const WINDOW_SECS: u32 = 12;
 /// Band layout of the hash: 33 bands give 32 neighbour differences per frame.
@@ -107,7 +107,7 @@ pub const MAX_BER: f32 = 0.32;
 pub const MAX_OFFSET_DRIFT_MS: i64 = 30_000;
 /// RMS (full scale 1.0) under which a window counts as silence: a silent
 /// window hashes to all zeros and would match every other silent window.
-const SILENCE_RMS: f64 = 0.003;
+pub(crate) const SILENCE_RMS: f64 = 0.003;
 /// Wall-clock cap for one ffmpeg window decode.
 const DECODE_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -247,6 +247,62 @@ fn band_edges() -> [usize; BANDS + 1] {
     edges
 }
 
+/// The hash itself, one analysis frame at a time: feed consecutive frames of
+/// [`FRAME`] samples that each start [`HOP`] after the last, and every frame
+/// but the first yields one 32-bit word. Shared with `marker_detect`, which
+/// streams whole regions through it.
+pub(crate) struct WordHasher {
+    fft: Fft,
+    hann: Vec<f64>,
+    edges: [usize; BANDS + 1],
+    re: Vec<f64>,
+    im: Vec<f64>,
+    previous: Option<[f64; BANDS]>,
+}
+
+impl WordHasher {
+    pub(crate) fn new() -> Self {
+        WordHasher {
+            fft: Fft::new(FRAME),
+            hann: (0..FRAME)
+                .map(|i| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / FRAME as f64).cos())
+                .collect(),
+            edges: band_edges(),
+            re: vec![0.0; FRAME],
+            im: vec![0.0; FRAME],
+            previous: None,
+        }
+    }
+
+    /// Hash the next frame (`FRAME` samples from `samples`, in order).
+    pub(crate) fn push_frame(&mut self, samples: impl Iterator<Item = i16>) -> Option<u32> {
+        self.im.fill(0.0);
+        self.re.fill(0.0);
+        for ((slot, sample), window) in self.re.iter_mut().zip(samples).zip(&self.hann) {
+            *slot = sample as f64 * window;
+        }
+        self.fft.run(&mut self.re, &mut self.im);
+        let mut bands = [0.0f64; BANDS];
+        for (m, band) in bands.iter_mut().enumerate() {
+            *band = (self.edges[m]..self.edges[m + 1].max(self.edges[m] + 1))
+                .map(|bin| self.re[bin] * self.re[bin] + self.im[bin] * self.im[bin])
+                .sum();
+        }
+        let word = self.previous.map(|prev| {
+            let mut word = 0u32;
+            for m in 0..BANDS - 1 {
+                let delta = (bands[m] - bands[m + 1]) - (prev[m] - prev[m + 1]);
+                if delta > 0.0 {
+                    word |= 1 << m;
+                }
+            }
+            word
+        });
+        self.previous = Some(bands);
+        word
+    }
+}
+
 /// Hash one window of mono PCM at [`SAMPLE_RATE`]. `None` for a silent window
 /// or one too short for [`MIN_OVERLAP_FRAMES`] words.
 pub fn hash_window(pcm: &[i16]) -> Option<Vec<u32>> {
@@ -257,37 +313,12 @@ pub fn hash_window(pcm: &[i16]) -> Option<Vec<u32>> {
     if (energy / pcm.len() as f64).sqrt() < SILENCE_RMS {
         return None;
     }
-    let fft = Fft::new(FRAME);
-    let hann: Vec<f64> = (0..FRAME)
-        .map(|i| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / FRAME as f64).cos())
-        .collect();
-    let edges = band_edges();
-    let (mut re, mut im) = (vec![0.0; FRAME], vec![0.0; FRAME]);
-    let mut previous: Option<[f64; BANDS]> = None;
+    let mut hasher = WordHasher::new();
     let mut words = Vec::with_capacity((pcm.len() - FRAME) / HOP + 1);
     for start in (0..=pcm.len() - FRAME).step_by(HOP) {
-        for i in 0..FRAME {
-            re[i] = pcm[start + i] as f64 * hann[i];
-            im[i] = 0.0;
-        }
-        fft.run(&mut re, &mut im);
-        let mut bands = [0.0f64; BANDS];
-        for (m, band) in bands.iter_mut().enumerate() {
-            *band = (edges[m]..edges[m + 1].max(edges[m] + 1))
-                .map(|bin| re[bin] * re[bin] + im[bin] * im[bin])
-                .sum();
-        }
-        if let Some(prev) = previous {
-            let mut word = 0u32;
-            for m in 0..BANDS - 1 {
-                let delta = (bands[m] - bands[m + 1]) - (prev[m] - prev[m + 1]);
-                if delta > 0.0 {
-                    word |= 1 << m;
-                }
-            }
+        if let Some(word) = hasher.push_frame(pcm[start..start + FRAME].iter().copied()) {
             words.push(word);
         }
-        previous = Some(bands);
     }
     (words.len() >= MIN_OVERLAP_FRAMES).then_some(words)
 }
@@ -366,15 +397,20 @@ pub fn compare(a: &Fingerprint, b: &Fingerprint) -> Option<Match> {
 }
 
 /// Little-endian blob of a hashed window, and back.
-fn to_blob(words: &[u32]) -> Vec<u8> {
+pub(crate) fn to_blob(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-fn from_blob(blob: &[u8]) -> Vec<u32> {
+pub(crate) fn from_blob(blob: &[u8]) -> Vec<u32> {
     blob.chunks_exact(4)
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
 }
+
+/// Held for the length of one ffmpeg decode by every background pass that
+/// decodes library audio (this gate and `marker_pass`), so the passes
+/// together never run more than one decode at a time.
+pub(crate) static DECODE_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Decode one window of the first audio stream to mono PCM with `ffmpeg_bin`.
 pub async fn decode_window(
@@ -424,15 +460,19 @@ pub async fn decode_window(
 /// A decode child's peak resident memory, in kB, past which it is logged.
 /// A window peaks at 29-55 MB (live and measured, 2026-11-29); the one in
 /// flight at the 2026-11-29 OOM kill held 210 MB, and nothing said why.
-const PEAK_RSS_LOG_KB: libc::c_long = 150 * 1024;
+pub(crate) const PEAK_RSS_LOG_KB: libc::c_long = 150 * 1024;
 
 /// What a child run by [`run_reaped`] left.
-struct Reaped {
-    status: std::process::ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct Reaped<T = Vec<u8>> {
+    pub(crate) status: std::process::ExitStatus,
+    /// What the stdout sink made of the child's output (the bytes themselves
+    /// for [`run_reaped`]).
+    pub(crate) stdout: T,
+    pub(crate) stderr: Vec<u8>,
     /// Its peak resident memory in kB (`ru_maxrss`).
-    peak_kb: libc::c_long,
+    pub(crate) peak_kb: libc::c_long,
+    /// User plus system CPU time it used, in milliseconds.
+    pub(crate) cpu_ms: u64,
 }
 
 /// Run `cmd` to its end, its stdout and stderr read whole, and reap it with
@@ -440,13 +480,37 @@ struct Reaped {
 /// SIGKILLed past `limit`. Blocking: the caller runs it on a blocking thread.
 /// Only this function reaps the child, so the kill can never reach a pid
 /// reused by another process.
-fn run_reaped(mut cmd: Command, limit: Duration) -> Result<Reaped, String> {
+fn run_reaped(cmd: Command, limit: Duration) -> Result<Reaped, String> {
+    run_reaped_with(cmd, limit, None, Vec::new(), |buf: &mut Vec<u8>, chunk| {
+        buf.extend_from_slice(chunk)
+    })
+}
+
+/// [`run_reaped`] with the child's stdout streamed through `feed` into `sink`
+/// as it arrives (so a long decode is never held whole), and the child's
+/// scheduling priority lowered by `nice` when given.
+pub(crate) fn run_reaped_with<T, F>(
+    mut cmd: Command,
+    limit: Duration,
+    nice: Option<libc::c_int>,
+    sink: T,
+    feed: F,
+) -> Result<Reaped<T>, String>
+where
+    T: Send + 'static,
+    F: FnMut(&mut T, &[u8]) + Send + 'static,
+{
     use std::os::unix::process::ExitStatusExt;
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("ffmpeg spawn failed: {e}"))?;
     let pid = child.id() as libc::pid_t;
-    let stdout = drain(child.stdout.take());
+    if let Some(nice) = nice {
+        // SAFETY: pid is this process's own child, not yet reaped. A refusal
+        // only leaves the child at the parent's priority.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, nice) };
+    }
+    let stdout = drain_into(child.stdout.take(), sink, feed);
     let stderr = drain(child.stderr.take());
     let started = std::time::Instant::now();
     let mut killed = false;
@@ -475,7 +539,9 @@ fn run_reaped(mut cmd: Command, limit: Duration) -> Result<Reaped, String> {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let stdout = stdout.join().unwrap_or_default();
+    let stdout = stdout
+        .join()
+        .map_err(|_| "ffmpeg output reader panicked".to_string())?;
     let stderr = stderr.join().unwrap_or_default();
     if killed {
         return Err(format!("ffmpeg timed out after {}s", limit.as_secs()));
@@ -486,11 +552,37 @@ fn run_reaped(mut cmd: Command, limit: Duration) -> Result<Reaped, String> {
     } else {
         usage.ru_maxrss
     };
+    let millis = |t: libc::timeval| t.tv_sec as u64 * 1000 + t.tv_usec as u64 / 1000;
     Ok(Reaped {
         status: std::process::ExitStatus::from_raw(raw),
         stdout,
         stderr,
         peak_kb,
+        cpu_ms: millis(usage.ru_utime) + millis(usage.ru_stime),
+    })
+}
+
+/// Read a child's pipe to its end on its own thread, each chunk handed to
+/// `feed` with `sink`; the thread returns the sink.
+fn drain_into<R, T, F>(pipe: Option<R>, mut sink: T, mut feed: F) -> std::thread::JoinHandle<T>
+where
+    R: std::io::Read + Send + 'static,
+    T: Send + 'static,
+    F: FnMut(&mut T, &[u8]) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        if let Some(mut pipe) = pipe {
+            let mut chunk = vec![0u8; 64 * 1024];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => feed(&mut sink, &chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        sink
     })
 }
 
@@ -513,6 +605,7 @@ pub async fn fingerprint_file(
     duration_ms: u64,
 ) -> Result<Fingerprint, String> {
     let plan = window_plan(duration_ms).ok_or_else(|| "too short or no duration".to_string())?;
+    let _slot = DECODE_SLOT.lock().await;
     let mut windows = [None, None];
     for (w, spec) in plan.iter().enumerate() {
         windows[w] = hash_window(&decode_window(ffmpeg_bin, path, *spec).await?);
@@ -543,13 +636,13 @@ impl PassReport {
 }
 
 /// Whether a progress line is due once `processed` files are done.
-fn progress_due(processed: u64) -> bool {
+pub(crate) fn progress_due(processed: u64) -> bool {
     processed > 0 && processed.is_multiple_of(PROGRESS_EVERY)
 }
 
 /// Files per minute over `elapsed` (one decimal), and the whole minutes left
 /// at that rate for the rest of `total`; `None` before anything is measured.
-fn pass_rate(processed: u64, total: u64, elapsed: Duration) -> Option<(f64, u64)> {
+pub(crate) fn pass_rate(processed: u64, total: u64, elapsed: Duration) -> Option<(f64, u64)> {
     let minutes = elapsed.as_secs_f64() / 60.0;
     if processed == 0 || minutes <= 0.0 {
         return None;
@@ -871,38 +964,14 @@ pub fn enabled_from_env() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_reaped_child_gives_its_output_exit_and_peak_memory() {
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "printf ab; printf oops >&2; exit 3"])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let out = run_reaped(cmd, Duration::from_secs(10)).unwrap();
-        assert_eq!(out.status.code(), Some(3));
-        assert_eq!(
-            (out.stdout.as_slice(), out.stderr.as_slice()),
-            (&b"ab"[..], &b"oops"[..])
-        );
-        assert!(
-            out.peak_kb > 0 && out.peak_kb < PEAK_RSS_LOG_KB,
-            "{}",
-            out.peak_kb
-        );
-        let mut cmd = Command::new("sleep");
-        cmd.arg("30").stdout(std::process::Stdio::piped());
-        let started = std::time::Instant::now();
-        let err = run_reaped(cmd, Duration::from_millis(100)).err().unwrap();
-        assert!(err.contains("timed out"), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(5));
-    }
+pub(crate) mod testaudio {
+    //! Synthetic programme audio shared by the fingerprint tests.
+    use super::SAMPLE_RATE;
 
     /// Deterministic stand-in for programme audio: 250 ms notes of a seeded
     /// pseudo-random pitch (with a harmonic) over a little noise, so the
     /// spectrum moves the way speech and music do.
-    fn programme(seed: u64, secs: f64) -> Vec<i16> {
+    pub(crate) fn programme(seed: u64, secs: f64) -> Vec<i16> {
         let mut state = seed
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
@@ -932,13 +1001,45 @@ mod tests {
     }
 
     /// A second encode of the same recording: quieter, with its own noise.
-    fn reencode(pcm: &[i16], gain: f64, noise_seed: u64) -> Vec<i16> {
+    pub(crate) fn reencode(pcm: &[i16], gain: f64, noise_seed: u64) -> Vec<i16> {
         let noise = programme(noise_seed, pcm.len() as f64 / SAMPLE_RATE as f64);
         pcm.iter()
             .zip(&noise)
             .map(|(&s, &n)| (s as f64 * gain + n as f64 * 0.03) as i16)
             .collect()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reaped_child_gives_its_output_exit_and_peak_memory() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf ab; printf oops >&2; exit 3"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let out = run_reaped(cmd, Duration::from_secs(10)).unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(
+            (out.stdout.as_slice(), out.stderr.as_slice()),
+            (&b"ab"[..], &b"oops"[..])
+        );
+        assert!(
+            out.peak_kb > 0 && out.peak_kb < PEAK_RSS_LOG_KB,
+            "{}",
+            out.peak_kb
+        );
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30").stdout(std::process::Stdio::piped());
+        let started = std::time::Instant::now();
+        let err = run_reaped(cmd, Duration::from_millis(100)).err().unwrap();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    use super::testaudio::{programme, reencode};
 
     fn window_of(pcm: &[i16], start_secs: f64) -> Vec<i16> {
         let start = (start_secs * SAMPLE_RATE as f64) as usize;
