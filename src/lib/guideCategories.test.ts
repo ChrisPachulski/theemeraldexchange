@@ -29,6 +29,16 @@ describe('isDefaultGuideCategory', () => {
     }
   })
 
+  it("seeds the network tuner's Antenna category, by exact name only", () => {
+    for (const name of ['Antenna', 'ANTENNA', ' antenna ']) {
+      expect(isDefaultGuideCategory(name), name).toBe(true)
+    }
+    for (const name of ['Antenna TV UK', 'UK| Antenna', 'Antennas']) {
+      expect(isDefaultGuideCategory(name), name).toBe(false)
+    }
+    expect(defaultGuideSelection([cat(1, 'UK| News'), cat(9000000000000, 'Antenna')])).toEqual([9000000000000])
+  })
+
   it('never qualifies an adult category, even with a US prefix or "sports"', () => {
     for (const name of ['USA XXX', 'US| Adult', 'XXX Sports', 'US 18+']) {
       expect(isDefaultGuideCategory(name), name).toBe(false)

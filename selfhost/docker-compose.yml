@@ -168,6 +168,11 @@ services:
       XTREAM_HOST: "${XTREAM_HOST:-}"
       XTREAM_USERNAME: "${XTREAM_USERNAME:-}"
       XTREAM_PASSWORD: "${XTREAM_PASSWORD:-}"
+      # Antenna TV (HDHomeRun-class network tuner): a comma list of host[:port].
+      # Works with or without an Xtream provider. Broadcast discovery
+      # (HDHOMERUN_DISCOVER) cannot leave this bridged network, so name the host.
+      HDHOMERUN_HOSTS: "${HDHOMERUN_HOSTS:-}"
+      HDHOMERUN_DISCOVER: "${HDHOMERUN_DISCOVER:-1}"
       STREAM_TOKEN_SECRET: "${STREAM_TOKEN_SECRET}"
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
       MEDIA_INTERNAL_PRINCIPAL_MODE: "enforce"

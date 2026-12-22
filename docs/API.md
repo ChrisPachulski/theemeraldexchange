@@ -238,7 +238,7 @@ and on-demand surfaces are absent when IPTV is disabled.
 | GET | `/api/iptv/sessions` | session | Caller's own active stream sessions (admin sees everyone's). |
 | DELETE | `/api/iptv/sessions/:sessionId` | session, self or admin | Force-release a stream session; also tears down its live remux ffmpeg if applicable. |
 | GET | `/api/iptv/categories` | session + section(live) | Category list for `live`/`vod`/`series`. |
-| GET | `/api/iptv/live` | session + section(live) | Live channel listing. |
+| GET | `/api/iptv/live` | session + section(live) | Live channel listing. A network-tuner (antenna) channel additionally carries `source: "tuner"`, `guide_number` ("5.1"), `video_codec` and `audio_codec` (e.g. `HEVC`/`AC4` for an unencrypted ATSC 3.0 service); Xtream rows are unchanged. Tuner channels sit in the `Antenna` live category. |
 | GET | `/api/iptv/vod` | session + section(live) | VOD listing. |
 | GET | `/api/iptv/series` | session + section(live) | Series listing. |
 | GET | `/api/iptv/epg/now` | session + section(live) | Now-playing EPG entries for a channel id list. |
@@ -256,7 +256,7 @@ and on-demand surfaces are absent when IPTV is disabled.
 | DELETE | `/api/iptv/favorites/:kind/:itemId` | session + section(live) | Remove a favorite. |
 | GET | `/api/iptv/history` | session + section(live) | Caller's watch history. |
 | POST | `/api/iptv/history` | session + section(live) | Upsert a watch-position row; mirrors a `watched` signal to the recommender once per qualifying transition. |
-| POST | `/api/iptv/stream/live/:streamId/grant` | session + section(live) + rating cap | Acquire a concurrency slot and mint a stream token for live playback (mpegts or, for AVPlayer, an HLS remux). |
+| POST | `/api/iptv/stream/live/:streamId/grant` | session + section(live) + rating cap | Acquire a concurrency slot and mint a stream token for live playback (mpegts or, for AVPlayer, an HLS remux). A tuner channel needs no provider panel: it takes one of its device's tuners instead of an Xtream connection, the response adds `source: "tuner"`, and when no tuner is free the answer is `503 {"error": "tuner_busy", "reason": "tuner_busy", "devices": [...], "holders": [{purpose: live\|preview\|record, channel, title, sinceMs, idle}], "external": bool}` (`external` = the device itself reported all tuners in use). The byte routes answer the same body when the device refuses the dial. |
 | POST | `/api/iptv/stream/catchup/:streamId/grant` | session + section(live) + rating cap | Same, for a time-shifted catch-up window within the channel's archive retention. |
 | GET | `/api/iptv/stream/live/:streamId.ts` | stream token (`?t=`, kind `live`) | Raw MPEG-TS byte proxy with dead-feed sibling failover. |
 | GET | `/api/iptv/stream/live/:streamId/remux/index.m3u8` | stream token (`?t=`, kind `remux`) | HLS manifest for the ffmpeg remux session, with sibling failover and a startup-window wait. |
@@ -268,6 +268,14 @@ and on-demand surfaces are absent when IPTV is disabled.
 | GET | `/api/iptv/stream/series/:episodeId/:ext` | stream token (`?t=`, kind `series`) | Series-episode byte proxy or HLS playlist rewrite. |
 | GET | `/api/iptv/stream/segment` | stream token (`?u=`, kind `segment`) | Generic HLS sub-resource proxy (variant playlists / media segments) with SSRF containment on the resolved upstream URL. |
 | GET | `/api/iptv/export/recommender` | shared secret (`x-iptv-export-secret` header) | Dump the VOD/series catalog for the recommender sidecar's offline ingest. |
+| GET | `/api/iptv/tuners` | admin | Network tuners (HDHomeRun-class): each device with its tuner count, lineup counts (`channels`, `enabledChannels`, `skippedProtected`, `skippedInvalid`), `online`, per-tuner status from the device's `status.json` (`tuners[]`: `resource`, `channel`, `name`, `signalStrength`, `signalQuality`, `symbolQuality`, `inUse`) and the tuner leases this service holds (`leases[]`). `discover` says whether UDP discovery is on. |
+| POST | `/api/iptv/tuners` | admin | Add a tuner by address: body `{"host": "host[:port]"}`. The host must answer `discover.json` as a tuner; `400 bad_host`, `502 tuner_unreachable` / `not_a_tuner` otherwise. `201` with the device. |
+| POST | `/api/iptv/tuners/discover` | admin | Run a discovery pass now (configured hosts, known devices, UDP broadcast when enabled) and refresh every lineup. Returns the device list plus `found` and `failed`. |
+| POST | `/api/iptv/tuners/:deviceId/scan` | admin | Start a channel scan (optional body `{"source": "Antenna"}`; must be one the device offers). `202` with the scan status; `409 tuner_in_use` while anything is tuned on the device, `409 scan_not_possible`. The lineup is re-imported when the device reports the scan finished. |
+| GET | `/api/iptv/tuners/:deviceId/scan` | admin | Scan progress from the device: `{inProgress, possible, progress, found, source, sourceList}`. |
+| GET | `/api/iptv/tuners/:deviceId/lineup` | admin | The stored lineup (`channels[]`: `streamId`, `guideNumber`, `name`, `videoCodec`, `audioCodec`, `hd`, `atsc3`, `enabled`) and `skippedProtected`: how many lineup entries were left out because they are content-protected (those are never stored, listed or tuned). |
+| POST | `/api/iptv/tuners/:deviceId/lineup` | admin | Fetch the device's lineup again now; same body as the GET. |
+| PUT | `/api/iptv/tuners/:deviceId/channels/:streamId` | admin | Body `{"enabled": bool}`: list a tuner channel in the guide or take it out. |
 | POST | `/api/iptv/admin/sync` | admin | Kick off a background Xtream catalog sync job. |
 | GET | `/api/iptv/admin/sync/:id` | admin | Poll a sync job's status. |
 

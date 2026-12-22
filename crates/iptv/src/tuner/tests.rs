@@ -416,20 +416,22 @@ async fn adding_a_device_by_host_is_admin_only_and_checks_it_is_a_tuner() {
     assert_eq!(list["devices"][0]["tuners"][1]["inUse"], false);
 }
 
+type ChannelRow = (
+    i64,
+    i64,
+    String,
+    String,
+    i64,
+    Option<String>,
+    Option<String>,
+);
+
 // ---- lineup -----------------------------------------------------------------------
 
 #[tokio::test]
 async fn the_lineup_is_imported_without_its_protected_channels() {
     let (t, dev) = with_device(4, &[]).await;
-    let rows: Vec<(
-        i64,
-        i64,
-        String,
-        String,
-        i64,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let rows: Vec<ChannelRow> = sqlx::query_as(
         "SELECT stream_id, num, name, guide_number, category_id, video_codec, audio_codec \
          FROM channels WHERE source = 'tuner' ORDER BY stream_id",
     )

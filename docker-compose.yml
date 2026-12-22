@@ -421,6 +421,12 @@ services:
       XTREAM_HOST: "${XTREAM_HOST:-}"
       XTREAM_USERNAME: "${XTREAM_USERNAME:-}"
       XTREAM_PASSWORD: "${XTREAM_PASSWORD:-}"
+      # Antenna TV from an HDHomeRun-class network tuner. HDHOMERUN_HOSTS is a
+      # comma list of host[:port]; set it here, because the UDP discovery
+      # broadcast (HDHOMERUN_DISCOVER, on by default, harmless when nothing
+      # answers) does not leave a bridged container network.
+      HDHOMERUN_HOSTS: "${HDHOMERUN_HOSTS:-}"
+      HDHOMERUN_DISCOVER: "${HDHOMERUN_DISCOVER:-1}"
       IPTV_MAX_CONCURRENT_STREAMS: "${IPTV_MAX_CONCURRENT_STREAMS:-4}"
       IPTV_STREAM_TOKEN_TTL_SECS: "${IPTV_STREAM_TOKEN_TTL_SECS:-300}"
       IPTV_LIST_TIMEOUT_MS: "${IPTV_LIST_TIMEOUT_MS:-30000}"

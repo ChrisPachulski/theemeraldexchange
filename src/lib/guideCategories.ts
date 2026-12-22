@@ -12,6 +12,10 @@
 // Apple app saw a saved "US Sports" become "XXX"). The old id-keyed pref
 // (`guide.categoryIds`) is never read again.
 //
+// A network tuner's channels arrive in one category the iptv service names
+// "Antenna" (crates/iptv/src/tuner.rs ANTENNA_CATEGORY_NAME). It is always part
+// of the default set: those are the household's own local channels.
+//
 // The default is pure name-matching against the loaded category list (the only
 // category metadata the client has — an EPG grid row carries none). Swap
 // `isDefaultGuideCategory` for a server-driven default if one ever ships.
@@ -19,6 +23,9 @@ import type { CategoryDto } from './api/iptv'
 
 /** localStorage key holding the newline-separated selected category names. */
 export const GUIDE_CATEGORY_KEY = 'guide.categoryNames'
+
+/** The live category a network tuner's (antenna) channels are listed under. */
+const ANTENNA_CATEGORY = 'ANTENNA'
 
 const ADULT_TOKENS = new Set(['XXX', 'ADULT', 'ADULTS', 'PORN', '18+', 'ONLYFANS'])
 
@@ -43,6 +50,7 @@ export function isAdultCategory(name: string): boolean {
 export function isDefaultGuideCategory(name: string): boolean {
   if (isAdultCategory(name)) return false
   const upper = name.toUpperCase()
+  if (upper.trim() === ANTENNA_CATEGORY) return true
   if (upper.includes('SPORT')) return true
   // First alphabetic run, e.g. "US| News" → "US", "USA| Sports" → "USA".
   const firstToken = upper.match(/[A-Z]+/)?.[0] ?? ''
