@@ -17,8 +17,7 @@ function overlap(a0: number, a1: number, b0: number, b1: number): number {
  *  A candidate qualifies when it lies beyond the origin along the axis. Among
  *  those, boxes that share the origin's row/column (their projections on the
  *  cross axis overlap) always beat boxes that do not, so Left/Right stay in a
- *  shelf and Up/Down stay in a column; the rest are ranked by distance with
- *  the cross-axis offset weighted heavier than the travel. */
+ *  shelf and Up/Down stay in a column; the rest are ranked by distance. */
 export function score(from: Box, to: Box, dir: Direction): number {
   const horizontal = dir === 'left' || dir === 'right'
   const fc = { x: (from.left + from.right) / 2, y: (from.top + from.bottom) / 2 }
@@ -48,9 +47,11 @@ export function score(from: Box, to: Box, dir: Direction): number {
     // Same row/column: nearest along the axis; ties broken by alignment.
     return travel + cross * 0.01
   }
-  // Off-axis: must be clearly worse than any aligned candidate on screen.
+  // Off-axis: always worse than an aligned candidate; among themselves the
+  // nearest wins (travel plus how far it sits off to the side), so Up from
+  // a control bar lands on the row just above, not on a far corner button.
   const gap = -shared
-  return 100_000 + travel + gap * 4 + cross * 0.5
+  return 100_000 + travel + gap + cross * 0.25
 }
 
 /** Index of the best candidate, or -1. */

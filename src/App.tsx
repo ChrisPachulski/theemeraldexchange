@@ -14,6 +14,7 @@ import { AuthProvider, useAuth } from './lib/auth'
 import { isPlexUser } from './lib/hooks/usePlexLinks'
 import { useLimits } from './lib/hooks/useLimits'
 import { useRatingGate, useSectionAccess } from './lib/hooks/usePolicy'
+import { apiBaseConfigured } from './lib/api/base'
 import { isTvMode } from './tv/mode'
 // View Transitions cross-fade + persistent-shell view-transition-names.
 // Imported here (always-mounted root) so the ::view-transition rules and
@@ -176,6 +177,15 @@ function Shell() {
 // instead of flashing the logged-out walkthrough.
 function AuthGate({ initialInviteCode }: { initialInviteCode: string }) {
   const { sessionState, sessionError, retrySession, user } = useAuth()
+  // A packaged TV app that has not been told where its server is cannot
+  // read a session at all: ask for the address first.
+  if (isTvMode() && !apiBaseConfigured()) {
+    return (
+      <Suspense fallback={null}>
+        <TvPairing />
+      </Suspense>
+    )
+  }
   if (sessionState === 'loading') return null
   if (sessionState === 'unavailable' || (sessionState === 'authenticated' && !user)) {
     return (

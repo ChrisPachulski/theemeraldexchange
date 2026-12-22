@@ -10,6 +10,7 @@ import { ADMIN_USER, emptyQueue, installBackgroundMocks, mockMe, type MockUser }
 
 const WEBM = readFileSync('tests/fixtures/webm/episode-60s.webm')
 const HLS_DIR = 'tests/fixtures/hls'
+const ALT_AUDIO_DIR = 'tests/fixtures/hls-alt-audio'
 const VTT = 'WEBVTT\n\n00:00.000 --> 01:00.000\nHello from the sidecar\n'
 
 export const json = (body: unknown, status = 200) => ({
@@ -141,7 +142,7 @@ export type TvMockLog = { grants: string[]; playback: Array<{ path: string; body
 export type TvMockOptions = {
   /** null = signed out (the TV pairing screen). */
   user?: MockUser | null
-  /** Offer a sidecar subtitle and two audio tracks on VOD grants. */
+  /** VOD grants become HLS with two audio renditions and a sidecar subtitle. */
   tracks?: boolean
 }
 
@@ -226,19 +227,21 @@ export async function installTvMocks(page: Page, opts: TvMockOptions = {}): Prom
     if (grant) {
       const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>
       log.playback.push({ path: p, body })
+      if (opts.tracks) {
+        // Transcoded HLS with two audio renditions (hls.js fills the Audio
+        // menu from them) and a sidecar subtitle.
+        return route.fulfill(json({
+          delivery: 'hls',
+          url: `/api/transcode/alt-${grant[2]}/master.m3u8?t=tok`,
+          durationSecs: 8,
+          subtitle: { url: `/api/media/subs/${grant[2]}.vtt?t=tok`, language: 'eng', forced: false },
+        }))
+      }
       return route.fulfill(json({
         delivery: 'progressive',
         url: `/api/media/stream/${grant[1]}/${grant[2]}?t=tok`,
         durationSecs: 60,
-        subtitle: opts.tracks ? { url: `/api/media/subs/${grant[2]}.vtt?t=tok`, language: 'eng', forced: false } : null,
-        ...(opts.tracks
-          ? {
-              audioTracks: [
-                { index: 0, language: 'eng', title: 'English', codec: 'aac', channels: 2, default: true },
-                { index: 1, language: 'fra', title: 'French', codec: 'aac', channels: 2, default: false },
-              ],
-            }
-          : {}),
+        subtitle: null,
       }))
     }
     if (p.startsWith('/api/media/stream/')) return fulfilVideo(route)
@@ -300,6 +303,13 @@ export async function installTvMocks(page: Page, opts: TvMockOptions = {}): Prom
       }))
     }
     return route.fulfill(json({ items: [], total: 0 }))
+  })
+
+  await page.route('**/api/transcode/**', (route) => {
+    const name = new URL(route.request().url()).pathname.split('/').pop() ?? ''
+    if (!/^[\w.]+$/.test(name)) return route.fulfill({ status: 404, body: '' })
+    const type = name.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t'
+    return route.fulfill({ status: 200, contentType: type, body: readFileSync(`${ALT_AUDIO_DIR}/${name}`) })
   })
 
   await page.route('**/api/iptv/**', async (route) => {

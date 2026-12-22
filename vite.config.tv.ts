@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs'
+import { readFileSync, writeFileSync } from 'fs'
 import path from 'path'
 import browserslist from 'browserslist'
 import { browserslistToTargets, transform } from 'lightningcss'
@@ -174,6 +174,12 @@ function tvRuntimeConfig(): Plugin {
         html: html.replace('/src/main.tsx', '/src/main.tv.tsx'),
         tags: [{ tag: 'script', attrs: { src: './config.js' }, injectTo: 'head-prepend' }],
       }),
+    },
+    closeBundle() {
+      // plugin-legacy marks its scripts `crossorigin`; a file:// page has an
+      // opaque origin, so that attribute alone makes Chromium refuse them.
+      const index = path.resolve(import.meta.dirname, 'dist-tv/index.html')
+      writeFileSync(index, readFileSync(index, 'utf-8').replace(/(<script\b[^>]*?)\s+crossorigin(?:="[^"]*")?/g, '$1'))
     },
     generateBundle() {
       this.emitFile({

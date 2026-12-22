@@ -407,6 +407,7 @@ function onKeyDown(e: KeyboardEvent) {
   if (synthesizing || e.ctrlKey || e.metaKey || e.altKey) return
   const k = remoteKey(e)
   if (!k) return
+  userActed = true
   const active = document.activeElement as HTMLElement | null
   const typing = isTextField(active) && !active.readOnly
 
@@ -420,6 +421,9 @@ function onKeyDown(e: KeyboardEvent) {
   const dir = DIRS[k]
   const scope = topOverlay()
   const player = scope && scope.matches(PLAYER_SEL) ? scope : null
+  // A key can arrive before the focus pass has seen a player that just
+  // opened; it must not land on the Close button the modal focused.
+  if (player) enterPlayer(player)
   const immersive = !!player && (!active || active === player || active === document.body || active.tagName === 'VIDEO' || !player.contains(active))
 
   if (!dir && k !== 'enter') {
@@ -497,41 +501,52 @@ function onKeyDown(e: KeyboardEvent) {
 
 let ensureTimer = 0
 let routeFocusUntil = 0
+let userActed = false
 const seenPlayers = new WeakSet<Element>()
 
+/** A player opens on the picture, not on its Close button: Enter is
+ *  play/pause until the viewer moves onto the controls. True the first time
+ *  a given player is seen. */
+function enterPlayer(player: HTMLElement): boolean {
+  if (seenPlayers.has(player)) return false
+  seenPlayers.add(player)
+  if (!player.hasAttribute('tabindex')) player.tabIndex = -1
+  player.focus({ preventScroll: true })
+  return true
+}
+
 function settleFocus() {
+  ensureSince = 0
   syncOverlayHistory()
   const scope = topOverlay()
-  if (scope && scope.matches(PLAYER_SEL) && !seenPlayers.has(scope)) {
-    // A player opens on the picture, not on its Close button: Enter is
-    // play/pause until the viewer moves onto the controls.
-    seenPlayers.add(scope)
-    if (!scope.hasAttribute('tabindex')) scope.tabIndex = -1
-    scope.focus({ preventScroll: true })
-    return
-  }
+  if (scope && scope.matches(PLAYER_SEL) && enterPlayer(scope)) return
   if (!scope && routeFocusUntil) {
     // A new screen: move from the nav into its content once that renders.
-    const main = document.querySelector('main')
-    const active = document.activeElement
-    if (main && active && main.contains(active) && active !== main) {
+    // Content arrives in pieces (a shelf after its request), so until the
+    // viewer presses a key the choice is revised as better targets appear.
+    if (userActed || Date.now() > routeFocusUntil) {
       routeFocusUntil = 0
     } else {
+      const main = document.querySelector('main')
       const first = main ? (main.querySelector<HTMLElement>('[data-tv-autofocus]') ?? firstByPosition(main)) : null
       if (first && shown(first)) {
-        routeFocusUntil = 0
-        focusEl(first)
+        if (first !== document.activeElement) focusEl(first)
         return
       }
-      if (Date.now() > routeFocusUntil) routeFocusUntil = 0
     }
   }
   ensureFocus()
 }
 
+let ensureSince = 0
+
+/** Debounced on DOM changes, but never starved by a screen that keeps
+ *  changing (a progress bar, a clock): it runs within 300ms regardless. */
 function scheduleEnsure() {
+  const now = Date.now()
+  if (!ensureSince) ensureSince = now
   window.clearTimeout(ensureTimer)
-  ensureTimer = window.setTimeout(settleFocus, 90)
+  ensureTimer = window.setTimeout(settleFocus, now - ensureSince > 300 ? 0 : 90)
 }
 
 let installed = false
@@ -549,6 +564,7 @@ export function installRemote() {
   window.addEventListener('hashchange', () => {
     if (typeof state().tvIdx !== 'number') onHistoryMove()
     routeFocusUntil = Date.now() + 4000
+    userActed = false
     scheduleEnsure()
   })
 

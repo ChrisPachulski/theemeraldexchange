@@ -44,9 +44,16 @@ function isApiUrl(url: string): boolean {
 
 let wrapped = false
 
+const TV_BUILD = import.meta.env.VITE_TV_BUILD === '1'
+
 /** Attach `Authorization: Bearer <device token>` to API requests while a
  *  token is stored. A 401 on the session read means the device was revoked:
- *  the token is dropped so the pairing screen comes back. */
+ *  the token is dropped so the pairing screen comes back.
+ *
+ *  Requests that carry the token, and every API request of the packaged TV
+ *  build, are sent without cookies: the Bearer is the credential there, and
+ *  a credentialed cross-origin request would need the server to name the
+ *  app's (file:// = "null") origin in its CORS reply. */
 export function installBearerFetch() {
   if (wrapped) return
   wrapped = true
@@ -54,11 +61,11 @@ export function installBearerFetch() {
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const token = deviceToken()
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-    if (!token || !isApiUrl(url)) return original(input, init)
+    if ((!token && !TV_BUILD) || !isApiUrl(url)) return original(input, init)
     const headers = new Headers(init?.headers ?? (typeof input === 'object' && 'headers' in input ? input.headers : undefined))
-    if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
-    return original(input, { ...init, headers }).then((res) => {
-      if (res.status === 401 && new URL(url, window.location.href).pathname === '/api/me') storeDeviceToken(null)
+    if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
+    return original(input, { ...init, headers, credentials: 'omit' }).then((res) => {
+      if (token && res.status === 401 && new URL(url, window.location.href).pathname === '/api/me') storeDeviceToken(null)
       return res
     })
   }
