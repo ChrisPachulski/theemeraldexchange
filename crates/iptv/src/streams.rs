@@ -14,12 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
 use emerald_contracts::stream_token::StreamKind;
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -313,29 +311,6 @@ impl DeadFeeds {
             "fast clean EOF; tagged as a dead feed, failing over to a sibling"
         );
     }
-}
-
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/iptv/sessions", get(list_sessions))
-        .route("/api/iptv/sessions/{id}", delete(release_session))
-        .route("/api/iptv/stream/live/{id}/grant", post(live_grant))
-        .route("/api/iptv/stream/catchup/{id}/grant", post(catchup_grant))
-        .route("/api/iptv/stream/vod/{id}/grant", post(vod_grant))
-        .route("/api/iptv/stream/series/{id}/grant", post(series_grant))
-        .route("/api/iptv/stream/live/{file}", get(live_ts))
-        .route(
-            "/api/iptv/stream/live/{id}/remux/index.m3u8",
-            get(remux_manifest),
-        )
-        .route("/api/iptv/stream/live/{id}/remux/seg", get(remux_seg))
-        .route(
-            "/api/iptv/stream/catchup/{id}/{start}/{file}",
-            get(catchup_ts),
-        )
-        .route("/api/iptv/stream/vod/{id}/{ext}", get(vod_bytes))
-        .route("/api/iptv/stream/series/{id}/{ext}", get(series_bytes))
-        .route("/api/iptv/stream/segment", get(segment))
 }
 
 // ---- helpers ---------------------------------------------------------------------
@@ -711,7 +686,7 @@ fn with_headers(mut res: Response, pairs: &[(header::HeaderName, &'static str)])
 
 /// The caller's own sessions (all of them for an admin) and the provider's
 /// own connection counters.
-async fn list_sessions(State(s): State<AppState>, claims: Claims) -> Response {
+pub(crate) async fn list_sessions(State(s): State<AppState>, claims: Claims) -> Response {
     let (sub, admin) = match caller(&claims) {
         Ok(c) => c,
         Err(r) => return r,
@@ -742,7 +717,7 @@ async fn list_sessions(State(s): State<AppState>, claims: Claims) -> Response {
 
 /// Force-release a slot: admins any, members their own. DVR slots are stopped
 /// from the DVR panel, which ends the recording and the slot together.
-async fn release_session(
+pub(crate) async fn release_session(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,
@@ -790,7 +765,7 @@ async fn release_session(
 
 // ---- grants ------------------------------------------------------------------------
 
-async fn live_grant(
+pub(crate) async fn live_grant(
     State(s): State<AppState>,
     claims: Claims,
     headers: HeaderMap,
@@ -857,7 +832,7 @@ async fn live_grant(
     axum::Json(body).into_response()
 }
 
-async fn catchup_grant(
+pub(crate) async fn catchup_grant(
     State(s): State<AppState>,
     claims: Claims,
     headers: HeaderMap,
@@ -977,7 +952,7 @@ fn mime(ext: &str, hls: bool) -> &'static str {
     }
 }
 
-async fn vod_grant(
+pub(crate) async fn vod_grant(
     State(s): State<AppState>,
     claims: Claims,
     headers: HeaderMap,
@@ -1022,7 +997,7 @@ async fn vod_grant(
     on_demand_grant(&s, StreamKind::Vod, &id, &sub, ext, session_id)
 }
 
-async fn series_grant(
+pub(crate) async fn series_grant(
     State(s): State<AppState>,
     claims: Claims,
     headers: HeaderMap,
@@ -1072,7 +1047,7 @@ async fn series_grant(
 
 /// Raw live MPEG-TS for browsers and external players. Playlist URLs arrive
 /// without a grant, so a missing reservation is taken here under the cap.
-async fn live_ts(
+pub(crate) async fn live_ts(
     State(s): State<AppState>,
     claims: Claims,
     headers: HeaderMap,
@@ -1246,7 +1221,7 @@ async fn live_ts(
     )
 }
 
-async fn catchup_ts(
+pub(crate) async fn catchup_ts(
     State(s): State<AppState>,
     claims: Claims,
     headers: HeaderMap,
@@ -1330,7 +1305,7 @@ async fn catchup_ts(
     }
 }
 
-async fn vod_bytes(
+pub(crate) async fn vod_bytes(
     state: State<AppState>,
     claims: Claims,
     headers: HeaderMap,
@@ -1340,7 +1315,7 @@ async fn vod_bytes(
     on_demand_bytes(state, claims, headers, Kind::Vod, id, ext, q).await
 }
 
-async fn series_bytes(
+pub(crate) async fn series_bytes(
     state: State<AppState>,
     claims: Claims,
     headers: HeaderMap,
@@ -1501,7 +1476,7 @@ fn start_feed_check(s: &AppState, creds: &Creds, e: &remux_map::Entry) {
 
 /// The AVPlayer live playlist: ensure the viewer's remux session, wait for a
 /// small starting window, and serve it rewritten to signed segment URLs.
-async fn remux_manifest(
+pub(crate) async fn remux_manifest(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,
@@ -1623,7 +1598,7 @@ async fn remux_manifest(
 }
 
 /// One remux segment, bound by its token to a session of this viewer.
-async fn remux_seg(
+pub(crate) async fn remux_seg(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,
@@ -1686,7 +1661,7 @@ fn rewrite<'a>(s: &'a AppState, sub: &'a str) -> Rewrite<'a> {
 
 /// A signed on-demand HLS segment or sub-playlist. The rid comes from
 /// provider-controlled manifest lines, so every hop must be public.
-async fn segment(
+pub(crate) async fn segment(
     State(s): State<AppState>,
     claims: Claims,
     headers: HeaderMap,
