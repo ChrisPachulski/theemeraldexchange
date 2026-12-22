@@ -219,6 +219,41 @@ async fn the_spa_never_answers_api_paths_or_writes() {
 }
 
 #[tokio::test]
+async fn pages_carry_the_script_policy_and_api_answers_do_not() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("dist")).unwrap();
+    std::fs::write(dir.path().join("dist/index.html"), "<!doctype html>").unwrap();
+    let mut st = state_in(&dir, &[]).await;
+    st.spa_dir = Some(dir.path().join("dist"));
+    let app = router(st);
+    for path in ["/", "/deep/link"] {
+        let r = send(&app, get_req(path)).await;
+        let enforced = r.headers["content-security-policy"].to_str().unwrap();
+        for must in [
+            "object-src 'none'",
+            "base-uri 'self'",
+            "frame-ancestors 'none'",
+        ] {
+            assert!(enforced.contains(must), "{path}: {enforced}");
+        }
+        let full = r
+            .headers
+            .get("content-security-policy-report-only")
+            .map_or(enforced, |v| v.to_str().unwrap());
+        assert_eq!(full, include_str!("../csp.txt"), "{path}");
+    }
+    let r = send(&app, get_req("/api/health")).await;
+    assert_eq!(
+        r.headers["content-security-policy"],
+        "frame-ancestors 'none'"
+    );
+    assert!(
+        !r.headers
+            .contains_key("content-security-policy-report-only")
+    );
+}
+
+#[tokio::test]
 async fn request_ids_follow_honos_rule() {
     let dir = tempfile::tempdir().unwrap();
     let app = router(state_in(&dir, &[]).await);
