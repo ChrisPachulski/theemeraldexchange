@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="LiveScreen" extends="EEScreen">
+  <script type="text/brightscript" uri="pkg:/source/lib/Urls.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Requests.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Caps.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Resume.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Epg.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/LinkFlow.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Mappers.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Subtitles.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/DeepLink.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Registry.brs" />
+  <script type="text/brightscript" uri="pkg:/components/lib/SG.brs" />
+  <script type="text/brightscript" uri="pkg:/components/screens/LiveScreen.brs" />
+  <children>
+    <Label id="title" translation="[96, 56]" text="Live TV" color="0xE7EDE9FF">
+      <Font role="font" uri="font:BoldSystemFontFile" size="48" />
+    </Label>
+    <LabelList id="categories" translation="[96, 180]" itemSize="[300, 56]" itemSpacing="[0, 6]" numRows="13"
+      color="0x99A19CFF" focusedColor="0xE7EDE9FF" />
+    <TimeGrid id="guide" translation="[440, 170]" />
+    <Label id="detail" translation="[440, 930]" width="1380" wrap="true" maxLines="3" color="0x99A19CFF" />
+    <Label id="status" translation="[440, 480]" width="1380" horizAlign="center" wrap="true" color="0x99A19CFF" />
+  </children>
+</component>

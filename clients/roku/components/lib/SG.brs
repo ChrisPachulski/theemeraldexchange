@@ -125,3 +125,25 @@ sub EE_Message(title as string, text as string)
     m.eeDialog = dialog
     m.top.getScene().dialog = dialog
 end sub
+
+' Fire-and-forget request that must outlive the screen sending it (the final
+' progress flush and the session stop on the way out of the player). The task
+' is parented to the scene; finished ones are swept on the next call.
+sub EE_SendDetached(req as object)
+    scene = m.top.getScene()
+    ee = EE_Session()
+    done = []
+    for i = 0 to scene.getChildCount() - 1
+        child = scene.getChild(i)
+        if child.subtype() = "ApiTask" and child.response <> invalid then done.Push(child)
+    end for
+    for each child in done
+        scene.removeChild(child)
+    end for
+    task = CreateObject("roSGNode", "ApiTask")
+    task.baseUrl = ee.baseUrl
+    task.token = ee.token
+    task.request = req
+    scene.appendChild(task)
+    task.control = "RUN"
+end sub
