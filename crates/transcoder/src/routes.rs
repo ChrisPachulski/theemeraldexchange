@@ -22,13 +22,15 @@ use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, USER_AGENT};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{MethodFilter, MethodRouter, on};
 use axum::{Extension, Json, Router, middleware};
 use emerald_contracts::internal_principal::InternalClaims;
+use emerald_contracts::routes::{Route, TRANSCODE_ROUTES, TranscodeRoute};
 use media_core::auth::verify_principal;
 use media_core::capability::ClientCaps;
 use media_core::config::PrincipalMode;
 use media_core::models::MediaFileRow;
+use media_core::route_table::mount;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -125,28 +127,37 @@ pub fn require_media_root(
     Ok(())
 }
 
-/// Build the router. Public health/version; authed `/api/transcode/*`.
+/// Build the router. Public health/version; authed `/api/transcode/*`. The
+/// routes are data ([`TRANSCODE_ROUTES`], which the gateway also allow-lists
+/// from): a new route needs an entry there, an arm in [`handler`] and a
+/// gateway policy, or the build fails.
 pub fn router(state: AppState) -> Router {
-    let api = Router::new()
-        .route("/grant", post(grant))
-        .route("/warm", post(warm))
-        .route("/langid", post(langid))
-        .route("/session/{id}/index.m3u8", get(session_manifest))
-        .route("/session/{id}/{segment}", get(session_segment))
-        .route("/session/{id}/heartbeat", post(session_heartbeat))
-        .route("/session/{id}/seek", post(session_seek))
-        .route("/session/{id}/stop", post(session_stop))
-        .route("/sessions", get(list_sessions))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            principal_layer,
-        ));
-
-    Router::new()
-        .route("/health", get(health))
-        .route("/version", get(version))
-        .nest("/api/transcode", api)
+    let public = |r: &&'static Route<TranscodeRoute>| {
+        matches!(r.id, TranscodeRoute::Health | TranscodeRoute::Version)
+    };
+    let api = mount(TRANSCODE_ROUTES.iter().filter(|r| !public(r)), handler).layer(
+        middleware::from_fn_with_state(state.clone(), principal_layer),
+    );
+    mount(TRANSCODE_ROUTES.iter().filter(public), handler)
+        .merge(api)
         .with_state(state)
+}
+
+/// The handler behind each route of [`TRANSCODE_ROUTES`].
+fn handler(id: TranscodeRoute, m: MethodFilter) -> MethodRouter<AppState> {
+    match id {
+        TranscodeRoute::Health => on(m, health),
+        TranscodeRoute::Version => on(m, version),
+        TranscodeRoute::Grant => on(m, grant),
+        TranscodeRoute::Warm => on(m, warm),
+        TranscodeRoute::LangId => on(m, langid),
+        TranscodeRoute::SessionManifest => on(m, session_manifest),
+        TranscodeRoute::SessionSegment => on(m, session_segment),
+        TranscodeRoute::SessionHeartbeat => on(m, session_heartbeat),
+        TranscodeRoute::SessionSeek => on(m, session_seek),
+        TranscodeRoute::SessionStop => on(m, session_stop),
+        TranscodeRoute::ListSessions => on(m, list_sessions),
+    }
 }
 
 /// Internal-principal gate. Off → skip; Log → warn+allow; Enforce → reject.

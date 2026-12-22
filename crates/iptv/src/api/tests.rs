@@ -7,6 +7,7 @@ use super::*;
 use crate::catalog::tests::{channel, exec, pool, prog};
 use crate::config::test_config;
 use axum::http::{HeaderValue, Method};
+use axum::routing::post;
 use std::sync::Mutex;
 use tower::ServiceExt;
 
