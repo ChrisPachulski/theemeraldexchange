@@ -72,7 +72,7 @@ use self::language::list_language_checks;
 use self::library::{
     get_episode, get_movie, get_show, list_episodes, list_episodes_all, list_movies, list_shows,
 };
-use self::markers::{delete_marker, get_markers, put_marker};
+use self::markers::{delete_marker, get_markers, marker_coverage, put_marker};
 use self::music::{list_albums, list_artists, list_tracks};
 use self::photos::{list_photos, photo_file};
 use self::playlists::{
@@ -182,6 +182,7 @@ pub fn router(state: AppState) -> Router {
             "/markers",
             get(get_markers).put(put_marker).delete(delete_marker),
         )
+        .route("/markers/coverage", get(marker_coverage))
         .route("/chapters/{kind}/{id}", get(get_chapters))
         .route("/scan", post(trigger_scan))
         .route("/scan/status", get(scan_status))
