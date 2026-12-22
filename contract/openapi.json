@@ -7009,6 +7009,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -7167,6 +7189,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -7293,6 +7337,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -7428,6 +7494,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -7560,6 +7648,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -7717,6 +7827,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -8572,6 +8704,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -8723,6 +8877,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -8906,6 +9082,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -9030,6 +9228,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -9197,6 +9417,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -9313,6 +9555,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -9452,6 +9716,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -9589,6 +9875,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -9732,6 +10040,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -9877,6 +10207,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -10019,6 +10371,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -10119,6 +10493,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -10258,6 +10654,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -10356,6 +10774,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -10490,6 +10930,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -10632,6 +11094,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -10772,6 +11256,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -10898,6 +11404,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -11047,6 +11575,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -11273,6 +11823,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -11441,6 +12013,28 @@
               }
             },
             "description": "source unavailable: {ok:false, reason, available_alternatives}"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -11586,6 +12180,28 @@
               }
             },
             "description": "source unavailable: {ok:false, reason, available_alternatives}"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -11800,6 +12416,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -11952,6 +12590,28 @@
               }
             },
             "description": "source unavailable: {ok:false, reason, available_alternatives}"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -12105,6 +12765,28 @@
               }
             },
             "description": "source unavailable: {ok:false, reason, available_alternatives}"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -12222,6 +12904,28 @@
               }
             },
             "description": "Upstream failure"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -12429,6 +13133,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -12589,6 +13315,28 @@
               }
             },
             "description": "source unavailable: {ok:false, reason, available_alternatives}"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -12796,6 +13544,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -12956,6 +13726,28 @@
               }
             },
             "description": "source unavailable: {ok:false, reason, available_alternatives}"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -13095,6 +13887,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -13235,6 +14049,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -13537,6 +14373,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -13672,6 +14530,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -13834,6 +14714,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -13954,6 +14856,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -14066,6 +14990,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -14201,6 +15147,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -14334,6 +15302,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -14467,6 +15457,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -14602,6 +15614,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -14735,6 +15769,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -14849,6 +15905,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -14973,6 +16051,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -15092,6 +16192,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -15277,6 +16399,28 @@
               }
             },
             "description": "Upstream failure"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -15394,6 +16538,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -15537,6 +16703,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -15666,6 +16854,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -15818,6 +17028,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -15961,6 +17193,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -16104,6 +17358,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -16228,6 +17504,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -16348,6 +17646,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -16465,6 +17785,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -16579,6 +17921,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -16693,6 +18057,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -16807,6 +18193,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -16924,6 +18332,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -17088,6 +18518,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -17380,6 +18832,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -17492,6 +18966,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -17627,6 +19123,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -17760,6 +19278,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -17893,6 +19433,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -18028,6 +19590,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -18161,6 +19745,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -18294,6 +19900,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -18408,6 +20036,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -18520,6 +20170,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -18655,6 +20327,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -18790,6 +20484,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -18925,6 +20641,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -19068,6 +20806,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -19182,6 +20942,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -19296,6 +21078,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -19420,6 +21224,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -19540,6 +21366,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -19670,6 +21518,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -19913,6 +21783,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -20011,6 +21903,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -20175,6 +22089,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -20360,6 +22296,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -20529,6 +22487,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -20721,6 +22701,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -20852,6 +22854,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -20958,6 +22982,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -21061,6 +23107,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -21203,6 +23271,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -21357,6 +23447,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -21462,6 +23574,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -21601,6 +23735,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -21728,6 +23884,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -21845,6 +24023,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -21962,6 +24162,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -22104,6 +24326,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -32427,6 +34671,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -32539,6 +34805,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -32664,6 +34952,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -32820,6 +35130,28 @@
               }
             },
             "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -32941,6 +35273,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -33086,6 +35440,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [
@@ -33184,6 +35560,28 @@
               }
             },
             "description": "The sidecar could not be reached"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
           }
         },
         "security": [

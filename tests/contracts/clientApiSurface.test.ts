@@ -6,13 +6,15 @@
 // components/hooks are read from source. The (method, path) list is
 // committed as contract/baseline/client-calls.json and every entry must
 // resolve to an operation of contract/openapi.json: a client call to a
-// route the server does not register fails this test.
+// route the server does not register, or with a method it does not serve,
+// fails this test.
 //
 // Regenerate: UPDATE_CONTRACT=1 npx vitest run tests/contracts/clientApiSurface.test.ts
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from 'fs'
 import { dirname, join, relative, resolve } from 'path'
 import { fileURLToPath } from 'url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Contract } from '../../contract/tools/contractLib'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const OUT = join(ROOT, 'contract/baseline/client-calls.json')
@@ -151,5 +153,19 @@ describe('web client API surface', () => {
     }
     expect(existsSync(OUT), 'contract/baseline/client-calls.json is missing').toBe(true)
     expect(content).toBe(readFileSync(OUT, 'utf8'))
+
+    // Every call resolves to an operation of the generated contract. The
+    // status is unknown here, so only the route and the method are judged.
+    const contract = new Contract()
+    const unresolved = list.flatMap((c) => {
+      const verdict = contract.check({
+        method: c.method === 'URL' ? 'GET' : c.method,
+        path: c.path,
+        status: 0,
+      }).verdict
+      const bad = verdict === 'no_such_route' || (verdict === 'wrong_method' && c.method !== 'URL')
+      return bad ? [`${c.method} ${c.path} (${verdict}) from ${c.source}`] : []
+    })
+    expect(unresolved, 'web client calls with no contract operation').toEqual([])
   }, 60_000)
 })

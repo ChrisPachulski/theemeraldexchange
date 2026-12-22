@@ -263,6 +263,15 @@ pub fn assemble() -> Result<Assembled, String> {
                 source: source::DECLARED.into(),
                 description: "The sidecar could not be reached".into(),
             });
+            o.responses.entry("504".into()).or_insert(Body {
+                content_type: "application/json".into(),
+                schema: Some(crate::schema::obj(&[
+                    ("error", crate::schema::string()),
+                    ("service?", crate::schema::string()),
+                ])),
+                source: source::DECLARED.into(),
+                description: "The sidecar did not answer in time".into(),
+            });
         }
         out.push(Public {
             op: o,
