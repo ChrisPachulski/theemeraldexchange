@@ -8,4 +8,44 @@ rust-version.workspace = true
 description = "Emerald Studio: the multi-tenant streaming service businesses rent to sell their own films. A separate binary; the home product does not link it."
 publish = false
 
+[lib]
+name = "studio"
+path = "src/lib.rs"
+
+[[bin]]
+name = "studio"
+path = "src/main.rs"
+
+[features]
+# Pulls the HOME product's transcoder in, only to measure today's per-viewer
+# conversion for docs/baseline.md. The server itself never links it.
+baseline = ["dep:transcoder", "dep:media-core"]
+
+[[example]]
+name = "baseline"
+required-features = ["baseline"]
+
 [dependencies]
+axum = { version = "0.8", features = ["json", "query", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "fs", "signal", "net", "time", "sync", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower = { version = "0.5", features = ["util"] }
+futures-util = "0.3"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+subtle.workspace = true
+base64.workspace = true
+rand.workspace = true
+argon2 = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+thiserror = "2"
+transcoder = { path = "../transcoder", optional = true }
+media-core = { path = "../media-core", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+proptest.workspace = true
