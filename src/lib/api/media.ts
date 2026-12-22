@@ -273,6 +273,31 @@ export type PlaybackSubtitle = {
   forced: boolean
 }
 
+/** Where a subtitle track came from. */
+export type SubtitleTrackSource = 'embedded' | 'external' | 'ocr' | 'generated'
+
+/** One of a title's subtitle tracks: a complete WebVTT file. A grant lists
+ *  every track that is ready when it is issued (`PlaybackGrant.subtitles`);
+ *  tracks still being extracted on a first play turn up at
+ *  `PlaybackGrant.subtitlesUrl`. */
+export type PlaybackSubtitleTrack = {
+  /** Stable id of the track within the title (`emb-2`, `ext-0`, `ocr-4`, `gen-1`). */
+  key: string
+  /** Absolute, token-bearing `.vtt` URL. */
+  url: string
+  /** Language tag as the file reports it (`eng`, `spa`), when known. */
+  language: string | null
+  /** The track's own label (`SDH`, `Signs & Songs`), when it has one. */
+  title: string | null
+  /** A forced/narrative track (foreign-dialogue lines only). */
+  forced: boolean
+  /** Written for the hearing impaired (carries sound descriptions). */
+  sdh: boolean
+  source: SubtitleTrackSource
+  /** The cue times were corrected against the title's audio. */
+  shifted: boolean
+}
+
 export type PlaybackGrant = {
   delivery: 'progressive' | 'hls'
   /** Absolute, token-bearing stream/manifest URL. */
@@ -288,6 +313,14 @@ export type PlaybackGrant = {
   sessionId?: string
   /** Sidecar subtitle for the transcode path; `null` when the title has none. */
   subtitle?: PlaybackSubtitle | null
+  /** Every subtitle track ready now, in the file's order; empty when there is
+   *  none (or none yet). Always set on a grant from `mediaApi.playback`.
+   *  `subtitle` above remains the single track older players read. */
+  subtitles?: PlaybackSubtitleTrack[]
+  /** Absolute, token-bearing URL answering `{ subtitles, pending }` with the
+   *  current list: fetch it (see `mediaApi.subtitleTracks`) to pick up tracks
+   *  extracted after the grant. `null` when the title can have none. */
+  subtitlesUrl?: string | null
   /** The session's trick-play (I-frames-only) playlist, which drives the
    *  scrubber's seek previews. Re-encode sessions only; null otherwise. */
   trickplayUrl?: string | null
@@ -651,7 +684,48 @@ type RawPlaybackGrant = {
   stopUrl?: string | null
   sessionId?: string
   subtitle?: { url: string; language?: string | null; forced?: boolean } | null
+  subtitles?: RawSubtitleTrack[] | null
+  subtitlesUrl?: string | null
   trickplayUrl?: string | null
+}
+
+type RawSubtitleTrack = {
+  key?: string
+  url?: string
+  language?: string | null
+  title?: string | null
+  forced?: boolean
+  sdh?: boolean
+  source?: string
+  shifted?: boolean
+}
+
+const SUBTITLE_SOURCES: readonly SubtitleTrackSource[] = ['embedded', 'external', 'ocr', 'generated']
+
+/** The grant's (or list route's) tracks with absolute URLs. An entry without
+ *  a key or URL is dropped; an unknown source reads as `embedded`, so a newer
+ *  server cannot break an older client. The embedded ?t= token is preserved. */
+export function absolutizeSubtitleTracks(
+  tracks: RawSubtitleTrack[] | null | undefined,
+): PlaybackSubtitleTrack[] {
+  if (!Array.isArray(tracks)) return []
+  const out: PlaybackSubtitleTrack[] = []
+  for (const t of tracks) {
+    if (!t || typeof t.key !== 'string' || !t.key || typeof t.url !== 'string' || !t.url) continue
+    out.push({
+      key: t.key,
+      url: t.url.startsWith('/') ? apiUrl(t.url) : t.url,
+      language: t.language ?? null,
+      title: t.title ?? null,
+      forced: t.forced === true,
+      sdh: t.sdh === true,
+      source: SUBTITLE_SOURCES.includes(t.source as SubtitleTrackSource)
+        ? (t.source as SubtitleTrackSource)
+        : 'embedded',
+      shifted: t.shifted === true,
+    })
+  }
+  return out
 }
 
 // The grant's url/heartbeatUrl are returned root-relative; resolve them through
@@ -684,6 +758,12 @@ function absolutizeGrant(g: RawPlaybackGrant): PlaybackGrant {
             forced: g.subtitle.forced ?? false,
           }
         : null,
+    subtitles: absolutizeSubtitleTracks(g.subtitles),
+    subtitlesUrl: g.subtitlesUrl
+      ? g.subtitlesUrl.startsWith('/')
+        ? apiUrl(g.subtitlesUrl)
+        : g.subtitlesUrl
+      : null,
     trickplayUrl: g.trickplayUrl
       ? g.trickplayUrl.startsWith('/')
         ? apiUrl(g.trickplayUrl)
@@ -908,4 +988,22 @@ export const mediaApi = {
    *  (pagehide/tab close). The absolute stopUrl carries its own ?t= token. */
   stop: (url: string) =>
     fetch(url, { method: 'POST', keepalive: true }).catch(() => undefined),
+
+  /** The title's subtitle tracks as they stand now, from a grant's absolute
+   *  `subtitlesUrl` (which carries its own ?t= token). `pending` means an
+   *  extraction is still adding tracks, so it is worth asking again. Never
+   *  rejects: a failed lookup is an empty, settled list. */
+  subtitleTracks: async (
+    url: string,
+    req?: RequestOpts,
+  ): Promise<{ tracks: PlaybackSubtitleTrack[]; pending: boolean }> => {
+    try {
+      const res = await fetch(url, { credentials: 'include', signal: req?.signal })
+      if (!res.ok) return { tracks: [], pending: false }
+      const body = (await res.json()) as { subtitles?: RawSubtitleTrack[] | null; pending?: boolean }
+      return { tracks: absolutizeSubtitleTracks(body.subtitles), pending: body.pending === true }
+    } catch {
+      return { tracks: [], pending: false }
+    }
+  },
 }
