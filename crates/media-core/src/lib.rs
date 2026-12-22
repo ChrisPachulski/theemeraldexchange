@@ -17,6 +17,7 @@ pub mod cron;
 pub mod db;
 pub mod dup_gate;
 pub mod episode_group;
+pub mod episode_text;
 pub mod error;
 pub mod filename;
 pub mod lang_gate;
