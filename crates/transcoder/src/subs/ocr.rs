@@ -150,19 +150,25 @@ pub struct OcrReport {
     pub forced: usize,
 }
 
-/// Which decoder reads a codec, by ffprobe's codec name.
+/// Which route reads a codec, by ffprobe's codec name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageCodec {
+    /// Blu-ray PGS: stream-copied to `.sup`, decoded by [`super::pgs`].
     Pgs,
+    /// DVD subtitles: stream-copied to Matroska, decoded by [`super::vobsub`].
     VobSub,
+    /// DVB subtitles: ffmpeg converts them to DVD subtitles in the same pass
+    /// (subtitle bitmaps only, still no video decode), then as [`Self::VobSub`].
+    /// The conversion keeps at most four colours, which is enough for text.
+    Dvb,
 }
 
 impl ImageCodec {
-    /// `dvb_subtitle` is not read yet and is reported as unsupported.
     pub fn from_name(codec: &str) -> Option<Self> {
         match codec.trim().to_ascii_lowercase().as_str() {
             "hdmv_pgs_subtitle" | "pgssub" | "pgs" => Some(Self::Pgs),
             "dvd_subtitle" | "dvdsub" | "vobsub" => Some(Self::VobSub),
+            "dvb_subtitle" | "dvbsub" => Some(Self::Dvb),
             _ => None,
         }
     }
@@ -980,7 +986,8 @@ pub fn tidy_cues(mut cues: Vec<Cue>) -> Vec<Cue> {
 
 // ---------------------------------------------------------------- the pipeline
 
-/// ffmpeg arguments for the extraction pass: stream-copy one subtitle stream.
+/// ffmpeg arguments for the extraction pass: one subtitle stream, copied
+/// (DVB: converted to DVD subtitles), nothing else mapped.
 pub fn extract_args(input: &Path, stream_index: i64, codec: ImageCodec, out: &Path) -> Vec<String> {
     let mut args: Vec<String> = ["-hide_banner", "-nostdin", "-v", "error", "-y", "-i"]
         .iter()
@@ -988,14 +995,14 @@ pub fn extract_args(input: &Path, stream_index: i64, codec: ImageCodec, out: &Pa
         .collect();
     args.push(input.to_string_lossy().into_owned());
     args.extend(["-map".to_string(), format!("0:{stream_index}")]);
-    args.extend(["-c", "copy", "-f"].iter().map(|s| (*s).to_string()));
-    args.push(
-        match codec {
-            ImageCodec::Pgs => "sup",
-            ImageCodec::VobSub => "matroska",
-        }
-        .to_string(),
-    );
+    let (codec_arg, format) = match codec {
+        ImageCodec::Pgs => ("copy", "sup"),
+        ImageCodec::VobSub => ("copy", "matroska"),
+        ImageCodec::Dvb => ("dvdsub", "matroska"),
+    };
+    for a in ["-c:s", codec_arg, "-f", format] {
+        args.push(a.to_string());
+    }
     args.push(out.to_string_lossy().into_owned());
     args
 }
@@ -1062,7 +1069,9 @@ fn render_pages(
     opts: &OcrOptions,
 ) -> std::io::Result<(Vec<PendingCue>, usize, usize)> {
     let mut cues: Vec<PendingCue> = Vec::new();
-    let mut by_picture: HashMap<Gray, usize> = HashMap::new();
+    // Identical pictures (a repeated line, a chorus) share one page. Keyed by
+    // two independent 64-bit hashes so the pages themselves need not be kept.
+    let mut by_picture: HashMap<(u64, u64), usize> = HashMap::new();
     let mut pages = 0usize;
     let mut pictures = 0usize;
     let mut add = |cue: ImageCue| -> std::io::Result<()> {
@@ -1078,15 +1087,13 @@ fn render_pages(
                 continue;
             };
             italic &= slanted;
-            let id = match by_picture.get(&page) {
+            let key = (page_hash(&page, 0), page_hash(&page, 1));
+            let id = match by_picture.get(&key) {
                 Some(&id) => id,
                 None => {
                     let id = pages;
                     std::fs::write(page_path(dir, id), page.to_pgm())?;
-                    // Remember only small pages; the map must stay light.
-                    if page.data.len() <= 400_000 && by_picture.len() < 4_000 {
-                        by_picture.insert(page, id);
-                    }
+                    by_picture.insert(key, id);
                     pages += 1;
                     id
                 }
@@ -1117,7 +1124,7 @@ fn render_pages(
                 add(cue)?;
             }
         }
-        ImageCodec::VobSub => {
+        ImageCodec::VobSub | ImageCodec::Dvb => {
             let bytes = std::fs::read(extracted)?;
             for cue in vobsub::decode_blocks(&vobsub::parse_mkv(&bytes)) {
                 add(cue)?;
@@ -1125,6 +1132,14 @@ fn render_pages(
         }
     }
     Ok((cues, pages, pictures))
+}
+
+fn page_hash(page: &Gray, salt: u8) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    salt.hash(&mut h);
+    page.hash(&mut h);
+    h.finish()
 }
 
 fn page_path(dir: &Path, id: usize) -> PathBuf {
@@ -1196,7 +1211,7 @@ pub async fn read_image_track_with(
     let work = WorkDir::new()?;
     let extracted = work.0.join(match image_codec {
         ImageCodec::Pgs => "track.sup",
-        ImageCodec::VobSub => "track.mkv",
+        ImageCodec::VobSub | ImageCodec::Dvb => "track.mkv",
     });
     let mut extract = niced(&tools.ffmpeg_bin);
     extract.args(extract_args(input, stream_index, image_codec, &extracted));
@@ -1750,7 +1765,7 @@ mod tests {
         );
         assert!(
             dvd.join(" ")
-                .ends_with("-map 0:2 -c copy -f matroska /s/t.mkv")
+                .ends_with("-map 0:2 -c:s copy -f matroska /s/t.mkv")
         );
         assert_eq!(
             pgs.iter().filter(|a| *a == "-i").count(),
@@ -1769,7 +1784,7 @@ mod tests {
             ImageCodec::from_name("DVD_SUBTITLE"),
             Some(ImageCodec::VobSub)
         );
-        assert_eq!(ImageCodec::from_name("dvb_subtitle"), None);
+        assert_eq!(ImageCodec::from_name("dvb_subtitle"), Some(ImageCodec::Dvb));
         assert_eq!(ImageCodec::from_name("subrip"), None);
     }
 
@@ -1809,7 +1824,7 @@ mod tests {
 
     #[tokio::test]
     async fn text_and_unknown_codecs_are_refused() {
-        for codec in ["subrip", "dvb_subtitle", ""] {
+        for codec in ["subrip", "ass", ""] {
             let err = read_image_track(
                 &tools(Some("tesseract")),
                 Path::new("/x.mkv"),
