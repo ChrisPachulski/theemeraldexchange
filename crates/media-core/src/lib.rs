@@ -20,6 +20,8 @@ pub mod episode_group;
 pub mod error;
 pub mod filename;
 pub mod lang_gate;
+pub mod marker_detect;
+pub mod marker_pass;
 pub mod models;
 pub mod playback_budget;
 pub mod podcasts;
@@ -377,6 +379,34 @@ pub fn spawn_duplicate_gate(state: AppState) -> Option<tokio::task::JoinHandle<(
             )
             .await;
             tokio::time::sleep(dup_gate::IDLE).await;
+        }
+    }))
+}
+
+/// Spawn skip-marker detection ([`marker_pass::run_pass`]) on its own task:
+/// one pass after [`marker_pass::BOOT_DELAY`], then one every
+/// [`marker_pass::IDLE`], so the first pass covers the library and later
+/// ones only new or changed episode files. Detached in `main`; yields to any
+/// running scan and shares its one decode slot with the duplicate gate.
+/// Returns `None` when `MEDIA_MARKER_DETECT` turns it off.
+pub fn spawn_marker_detection(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+    if !marker_pass::enabled_from_env() {
+        tracing::info!("skip-marker detection disabled (MEDIA_MARKER_DETECT)");
+        return None;
+    }
+    let settings = marker_pass::settings_from_env();
+    Some(tokio::spawn(async move {
+        tokio::time::sleep(marker_pass::BOOT_DELAY).await;
+        loop {
+            marker_pass::run_pass(
+                &state.db,
+                "ffmpeg",
+                &state.scanning,
+                marker_pass::Pacing::default(),
+                settings,
+            )
+            .await;
+            tokio::time::sleep(marker_pass::IDLE).await;
         }
     }))
 }

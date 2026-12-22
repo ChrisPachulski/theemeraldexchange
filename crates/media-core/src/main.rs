@@ -3,8 +3,8 @@ use std::sync::atomic::AtomicBool;
 
 use media_core::{
     AppState, artwork::Store as ArtworkStore, build_router, config::Config, db::Db,
-    spawn_codec_tag_backfill, spawn_duplicate_gate, spawn_language_gate, spawn_scheduler,
-    tmdb::TmdbClient,
+    spawn_codec_tag_backfill, spawn_duplicate_gate, spawn_language_gate, spawn_marker_detection,
+    spawn_scheduler, tmdb::TmdbClient,
 };
 
 #[tokio::main]
@@ -67,6 +67,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Flag files whose default audio track does not speak the language its tag
     // claims (a dub tagged eng); the transcoder listens, flags only.
     let _language_gate = spawn_language_gate(state.clone());
+    // Find each episode's intro, credits and recap from the audio its season
+    // shares, for the Skip button; never overwrites a marker a person set.
+    let _marker_detection = spawn_marker_detection(state.clone());
 
     let app = build_router(state);
     let ip: std::net::IpAddr = host
