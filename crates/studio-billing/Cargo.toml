@@ -8,4 +8,20 @@ rust-version.workspace = true
 description = "Emerald Studio billing: subscriptions, rentals and an integer-cent ledger, driven by a payment-provider trait and a simulated clock."
 publish = false
 
+[features]
+default = []
+# Skeleton mapping onto the real Stripe API. Compiles request shapes only; it
+# is never exercised against the network without a transport + key supplied
+# by the server.
+stripe = []
+
 [dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[[bin]]
+name = "sim_10k"
+path = "src/bin/sim_10k.rs"
