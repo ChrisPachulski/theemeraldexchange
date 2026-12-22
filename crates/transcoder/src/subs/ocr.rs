@@ -1749,7 +1749,7 @@ mod tests {
         );
         let j = pgs.join(" ");
         assert!(
-            j.contains("-i /media/a b.mkv -map 0:4 -c copy -f sup /s/t.sup"),
+            j.contains("-i /media/a b.mkv -map 0:4 -c:s copy -f sup /s/t.sup"),
             "{j}"
         );
         assert!(j.contains("-nostdin"));
@@ -1771,6 +1771,16 @@ mod tests {
             pgs.iter().filter(|a| *a == "-i").count(),
             1,
             "one input, one pass"
+        );
+        let dvb = extract_args(
+            Path::new("/m.ts"),
+            5,
+            ImageCodec::Dvb,
+            Path::new("/s/t.mkv"),
+        );
+        assert!(
+            dvb.join(" ")
+                .ends_with("-map 0:5 -c:s dvdsub -f matroska /s/t.mkv")
         );
     }
 
