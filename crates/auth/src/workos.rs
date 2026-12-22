@@ -253,7 +253,7 @@ impl Default for Workos {
 
 /// `[A-Za-z0-9_-]` of a length in `len`: the invite, PKCE challenge and
 /// verifier shapes.
-fn token_shape(s: &str, len: std::ops::RangeInclusive<usize>) -> bool {
+pub(crate) fn token_shape(s: &str, len: std::ops::RangeInclusive<usize>) -> bool {
     len.contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -463,7 +463,7 @@ async fn callback_inner(
 
 /// A plausible mailbox, lowercased: one `@` with text on both sides, a dot
 /// in the domain, no whitespace, at most 254 bytes. WorkOS has the final say.
-fn normalize_email(raw: &str) -> Option<String> {
+pub(crate) fn normalize_email(raw: &str) -> Option<String> {
     let email = raw.trim().to_ascii_lowercase();
     let (local, domain) = email.split_once('@')?;
     let ok = email.len() <= 254
@@ -477,7 +477,7 @@ fn normalize_email(raw: &str) -> Option<String> {
 }
 
 /// The emailed code: 6 to 8 ASCII digits.
-fn code_shape(code: &str) -> bool {
+pub(crate) fn code_shape(code: &str) -> bool {
     (6..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_digit())
 }
 

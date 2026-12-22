@@ -9,7 +9,10 @@ members = [
   "crates/gateway",
   "crates/recommender",
   "crates/pin-staleness",
+  "crates/fuzz-harness",
 ]
+# Needs nightly and libFuzzer; run through scripts/fuzz.sh.
+exclude = ["fuzz"]
 # ytresolve (our native Rust YouTube extractor) now lives in its own repo:
 #   https://github.com/ChrisPachulski/rust-yt-extractor
 # The backend consumes only its `eex-ytresolve` binary (built from a pinned
@@ -46,3 +49,15 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# `fuzz-stable` (scripts/fuzz.sh): optimised, with every overflow and
+# assertion check a release build leaves out.
+[profile.fuzz]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+strip = false
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true

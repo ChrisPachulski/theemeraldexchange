@@ -55,7 +55,7 @@ pub fn router() -> Router<AppState> {
 
 /// A positive safe integer (`Number(raw)`), validated before any upstream
 /// call so garbage cannot turn into TMDB requests on the shared budget.
-fn positive_id(raw: Option<&str>) -> Option<u64> {
+pub(crate) fn positive_id(raw: Option<&str>) -> Option<u64> {
     safe_positive(js_str_number(raw?))
 }
 
@@ -636,7 +636,7 @@ async fn split_season(
 /// when TMDB has votes for it (an unrated episode reads 0.0), the names of its
 /// crew whose job is "Director" (deduplicated, TMDB's order), each key left
 /// out when absent, and an episode with neither left out.
-fn project_episode_facts(season: &Value) -> IndexMap<String, Value> {
+pub(crate) fn project_episode_facts(season: &Value) -> IndexMap<String, Value> {
     season
         .get("episodes")
         .and_then(Value::as_array)
@@ -677,7 +677,7 @@ fn project_episode_facts(season: &Value) -> IndexMap<String, Value> {
 }
 
 /// Episode number -> still URL, for the episodes TMDB has a still for.
-fn project_stills(season: &Value) -> IndexMap<String, Value> {
+pub(crate) fn project_stills(season: &Value) -> IndexMap<String, Value> {
     season
         .get("episodes")
         .and_then(Value::as_array)
@@ -706,7 +706,7 @@ fn sort_key(r: &Value, k: &str) -> f64 {
 
 /// Movie and TV roles with a title or name, popularity then rating first,
 /// capped, projected onto the fields the apps render.
-fn project_person_cast(cast: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
+pub(crate) fn project_person_cast(cast: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
     let mut rows: Vec<&Value> = cast
         .iter()
         .filter(|r| {
@@ -1109,7 +1109,7 @@ fn pick_logo(logos: &[Value]) -> Option<String> {
 
 /// `{logo, seasons}` from /movie/{id}/images (logos at the top) or /tv/{id}
 /// with images appended (logos under `images`, posters per season).
-fn project_art(kind: &str, body: &Value) -> Value {
+pub(crate) fn project_art(kind: &str, body: &Value) -> Value {
     let at = if kind == "tv" {
         "/images/logos"
     } else {
@@ -1207,7 +1207,7 @@ fn clip_review(text: &str) -> String {
 }
 
 /// Page 1's reviews, newest first, at most [`REVIEWS_CAP`].
-fn project_reviews(results: &[Value]) -> Vec<Value> {
+pub(crate) fn project_reviews(results: &[Value]) -> Vec<Value> {
     fn created(r: &Value) -> Option<&str> {
         r.get("created_at").and_then(Value::as_str)
     }

@@ -186,7 +186,7 @@ async fn build_map(st: &AppState, token: &str) -> Result<LinkMap, String> {
 /// (`?lang=en`) stripped, pointing at its ratingKey. A later item with the
 /// same id wins; one without a ratingKey drops the entry, as TS's
 /// `map[id] = undefined` did once serialized.
-fn index_item(out: &mut KindMap, item: &Value) {
+pub(crate) fn index_item(out: &mut KindMap, item: &Value) {
     let guids = item.get("Guid").and_then(Value::as_array);
     let mut ids: [Option<&str>; 3] = [None; 3];
     for id in guids
@@ -228,7 +228,7 @@ async fn server_id(State(st): State<AppState>, _auth: RequireAuth) -> Response {
 // ── /api/plex/remote-access ──
 
 /// A `<Setting id="key" ... value="...">` value from the PMS prefs XML.
-fn pref(xml: &str, key: &str) -> Option<String> {
+pub(crate) fn pref(xml: &str, key: &str) -> Option<String> {
     let re = Regex::new(&format!(r#"id="{key}"[^/]*?value="([^"]*)""#)).expect("pref regex");
     re.captures(xml).map(|m| m[1].to_string())
 }

@@ -1738,5 +1738,31 @@ async fn segment(
     }
 }
 
+/// Fuzz entry: the path/query/header decoders of the stream routes.
+#[doc(hidden)]
+pub fn fuzz_decoders(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    if let Some(n) = positive_int(&text) {
+        assert!(n > 0);
+    }
+    let enc = encode_uri_component(&text);
+    assert!(
+        enc.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.!~*'()%".contains(&b))
+    );
+    let _ = is_digits(&text);
+    let _ = mime(&text, data.len() % 2 == 0);
+    let mut headers = HeaderMap::new();
+    let mut lines = data.split(|&b| b == b'\n');
+    for name in ["cf-connecting-ip", "x-forwarded-for"] {
+        if let Some(v) = lines.next().and_then(|l| HeaderValue::from_bytes(l).ok()) {
+            headers.insert(name, v);
+        }
+    }
+    if let Some(ip) = client_ip(&headers) {
+        assert!(!ip.is_empty() && ip.trim() == ip);
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -978,6 +978,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "emerald-fuzz"
+version = "0.1.0"
+dependencies = [
+ "auth",
+ "base64 0.23.1",
+ "emerald-contracts",
+ "gateway",
+ "iptv",
+ "media-core",
+ "serde_json",
+ "transcoder",
+]
+
+[[package]]
 name = "enum-as-inner"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

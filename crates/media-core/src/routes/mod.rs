@@ -223,7 +223,7 @@ pub struct ListQuery {
 
 /// Normalize the pagination knobs: limit defaults to 50 and clamps to
 /// `1..=200`; offset defaults to 0 and never goes negative.
-fn paginate(limit: Option<i64>, offset: Option<i64>) -> (i64, i64) {
+pub(crate) fn paginate(limit: Option<i64>, offset: Option<i64>) -> (i64, i64) {
     let limit = limit.unwrap_or(50).clamp(1, 200);
     let offset = offset.unwrap_or(0).max(0);
     (limit, offset)
@@ -238,7 +238,7 @@ fn paginate(limit: Option<i64>, offset: Option<i64>) -> (i64, i64) {
 /// string literal, so FTS5 operators a user might type (`-`, `*`, `:`, `(`, `"`,
 /// `AND`/`OR`/`NOT`) cannot inject query syntax. Returns `None` when the term
 /// has no usable tokens, so the caller falls back to the unfiltered listing.
-fn fts_query(raw: &str) -> Option<String> {
+pub(crate) fn fts_query(raw: &str) -> Option<String> {
     let terms: Vec<String> = raw
         .split_whitespace()
         .map(|w| w.replace('"', "").trim().to_string())

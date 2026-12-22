@@ -1307,5 +1307,52 @@ fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
     None
 }
 
+/// Fuzz entry points for this module's private parsers (see `crate::fuzz_api`).
+#[doc(hidden)]
+pub mod fuzz {
+    use super::*;
+
+    pub fn picture(data: &[u8]) {
+        picture::fuzz(data);
+    }
+
+    pub fn cadence(data: &[u8]) {
+        cadence::fuzz(data);
+    }
+
+    /// ffmpeg's stderr, line by line, through the launch probe in both modes,
+    /// and the credential scrubber. The first line is `user`, the second `pass`.
+    pub fn stderr(data: &[u8]) {
+        let text = String::from_utf8_lossy(data);
+        let mut lines = text.split('\n');
+        let user = lines.next().unwrap_or("");
+        let pass = lines.next().unwrap_or("");
+        let now = Instant::now();
+        for reencode in [false, true] {
+            let mut probe = Probe::new(reencode, Duration::from_secs(10));
+            for (i, line) in text.split('\n').enumerate() {
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                let _ = probe.line(line, now + Duration::from_millis(i as u64));
+                let _ = probe.provider_sent();
+            }
+        }
+        for line in text.split('\n').take(64) {
+            let out = scrub(line, user, pass);
+            // A secret long enough not to sit inside the marker never survives.
+            for v in [user, pass] {
+                if v.len() >= 4 && !"REDACTED/".contains(v) && !v.contains("REDACTED") {
+                    assert!(!out.contains(v), "scrub left a credential in the line");
+                }
+            }
+        }
+        let _ = assert_http(user);
+        let id = safe_id_part(pass);
+        assert!(
+            id.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        );
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

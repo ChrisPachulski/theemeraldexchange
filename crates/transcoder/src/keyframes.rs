@@ -196,7 +196,7 @@ async fn probe(ffmpeg_bin: &str, path: &Path) -> Option<Vec<f64>> {
 
 /// Parse `pts_time,flags` CSV lines, keeping the pts of keyframe packets
 /// (`flags` starting with `K`). Lines with a non-numeric / `N/A` pts are skipped.
-fn parse_keyframes(csv: &str) -> Vec<f64> {
+pub(crate) fn parse_keyframes(csv: &str) -> Vec<f64> {
     csv.lines()
         .filter_map(|line| {
             let (pts, flags) = line.split_once(',')?;

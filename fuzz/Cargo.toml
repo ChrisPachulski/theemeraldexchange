@@ -1,0 +1,31 @@
+# The libFuzzer driver. Outside the workspace: it needs nightly (coverage
+# instrumentation), and a stable `cargo build --workspace` must not see it.
+# Run it through scripts/fuzz.sh.
+[package]
+name = "emerald-fuzz-libfuzzer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+emerald-fuzz = { path = "../crates/fuzz-harness" }
+
+# One binary for every target (EEX_FUZZ_TARGET names it): the dependency tree
+# is large and one link per target would dominate a run.
+[[bin]]
+name = "any"
+path = "fuzz_targets/any.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+
+[workspace]

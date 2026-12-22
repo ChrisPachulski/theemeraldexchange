@@ -2941,7 +2941,7 @@ fn numbered_range(tail: &str) -> bool {
 }
 
 /// A [`numbered_range`] tail past its second episode number.
-fn past_range(tail: &str) -> Option<&str> {
+pub(crate) fn past_range(tail: &str) -> Option<&str> {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^(?:(?:[ ._-]*[eE]\d+)+|-\d+)(?:[ ._-]|$)").expect("range pattern")
     });
@@ -2951,7 +2951,7 @@ fn past_range(tail: &str) -> Option<&str> {
 /// The words of a name's tail before its first release token
 /// ([`release_token`]; " - Justice Bluray-1080p.mkv": "Justice"),
 /// separators dropped.
-fn lead_words(tail: &str) -> Vec<&str> {
+pub(crate) fn lead_words(tail: &str) -> Vec<&str> {
     tail.split(|c: char| c.is_whitespace() || c == '.' || c == '_')
         .map(|w| w.trim_matches('-'))
         .filter(|w| !w.is_empty())
@@ -2962,7 +2962,7 @@ fn lead_words(tail: &str) -> Vec<&str> {
 /// A word that starts a release's quality, source, codec, audio or
 /// container tags, never an episode's title: "1080p", "Bluray-1080p",
 /// "WEB-DL", "AMZN", "x265", "AAC5", "REPACK", "mkv".
-fn release_token(word: &str) -> bool {
+pub(crate) fn release_token(word: &str) -> bool {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"(?i)^(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|[xh]26[45]|hevc|avc|xvid|divx|av1|10bit",
@@ -2982,7 +2982,7 @@ fn release_token(word: &str) -> bool {
 /// A title or name as one run of lowercase letters and digits, its " / "
 /// and "&" read as "and": "Blood & Circulation" and "Blood.and.Circulation"
 /// are both "bloodandcirculation", "Roz's" and "Rozs" both "rozs".
-fn run_key(s: &str) -> String {
+pub(crate) fn run_key(s: &str) -> String {
     static SEPARATOR: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\s/\s|&").expect("separator pattern"));
     crate::tmdb_split::normalized_name(&SEPARATOR.replace_all(s, " and ")).replace(' ', "")
@@ -3096,7 +3096,7 @@ fn paired_episodes<'a>(
 /// A TMDB title that names no episode: empty, a bare number ("12", "#3",
 /// "1.05"), a numbered stand-in ("Episode 3", "Ep. 4", "Week 2", "Folge
 /// 12", "Épisode 5", "Chapter 7", "Part 2"), or "TBA".
-fn placeholder_title(title: &str) -> bool {
+pub(crate) fn placeholder_title(title: &str) -> bool {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"(?i)^(?:(?:episode|episodio|episódio|épisode|ep|folge|aflevering|afsnit",
@@ -3122,7 +3122,7 @@ fn placeholder_title(title: &str) -> bool {
 /// part before a "-" is a release token ends the title too ("x264-GRP",
 /// "1080p-AMZN"). None for a name of two episodes by number ("S01E18-E19",
 /// "S08E01-02"), one with no title, or a placeholder ([`placeholder_title`]).
-fn name_title(file: &Path) -> Option<String> {
+pub(crate) fn name_title(file: &Path) -> Option<String> {
     let name = file.file_name()?.to_str()?;
     let tail = filename::after_marker(name)?;
     let tail = match tail.rsplit_once('.') {
@@ -4247,7 +4247,7 @@ async fn locked_show_for(
 }
 
 /// The normalized title and year a movie file's name gives.
-fn movie_key(path: &Path) -> Option<(String, Option<i64>)> {
+pub(crate) fn movie_key(path: &Path) -> Option<(String, Option<i64>)> {
     let name = path.file_name()?.to_str()?;
     match filename::classify(filename::RootKind::Movies, path, name) {
         ParsedName::Movie { title, year } => Some((filename::normalize_show_name(&title), year)),
@@ -5139,14 +5139,14 @@ pub struct MusicMeta {
 }
 
 /// The leading integer of a tag like `"1/12"` or `" 03 "` → `1` / `3`.
-fn parse_leading_int(s: &str) -> Option<i64> {
+pub(crate) fn parse_leading_int(s: &str) -> Option<i64> {
     let digits: String = s.trim().chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
 }
 
 /// A 4-digit 1900–2099 year prefixing a `date`/`year` tag (`"1959-08-17"` →
 /// `1959`). Anything shorter or out of range yields `None`.
-fn parse_leading_year(s: &str) -> Option<i64> {
+pub(crate) fn parse_leading_year(s: &str) -> Option<i64> {
     let digits: String = s.trim().chars().take_while(char::is_ascii_digit).collect();
     if digits.len() >= 4
         && let Ok(y) = digits[..4].parse::<i64>()
@@ -6187,7 +6187,7 @@ fn ytdl_sub_date(code: &str) -> Option<String> {
 
 /// The channel a video belongs to: the first folder under its root. A file
 /// sitting directly in a root has no channel and is skipped.
-fn youtube_channel(
+pub(crate) fn youtube_channel(
     roots: &[std::path::PathBuf],
     path: &std::path::Path,
 ) -> Option<(String, std::path::PathBuf)> {

@@ -60,7 +60,7 @@ fn invalid_body(message: &str) -> Response {
 
 /// The TS body rules: every field optional, a wrong type is a 400 (never a
 /// silent default). An unparseable body reads as empty.
-fn issue_options(body: &Value) -> std::result::Result<IssueOptions, &'static str> {
+pub(crate) fn issue_options(body: &Value) -> std::result::Result<IssueOptions, &'static str> {
     let label = match body.get("label") {
         None | Some(Value::Null) => None,
         // trim, then the first 120 UTF-16 units; empty becomes null.

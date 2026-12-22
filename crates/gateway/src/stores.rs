@@ -592,7 +592,7 @@ fn normalize_watch_entry(v: &Value) -> Option<WatchEntry> {
     })
 }
 
-fn normalize_watch_list(v: Option<&Value>) -> Vec<WatchEntry> {
+pub(crate) fn normalize_watch_list(v: Option<&Value>) -> Vec<WatchEntry> {
     let mut seen = HashSet::new();
     v.and_then(Value::as_array)
         .into_iter()

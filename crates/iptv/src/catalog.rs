@@ -696,6 +696,23 @@ pub async fn remember_guide_scope(
     crate::sync::put_state(pool, GUIDE_SCOPE_KEY, &value, now_iso).await
 }
 
+/// Fuzz entry: a typed search turned into LIKE clauses and bind values.
+#[doc(hidden)]
+pub fn fuzz_search(data: &[u8]) {
+    let q = String::from_utf8_lossy(data);
+    let words = search_words(&q);
+    assert!(words.iter().all(|w| !w.is_empty() && w.chars().all(char::is_alphanumeric)));
+    for run_together in [false, true] {
+        let (sql, args) = word_match("c.name", &q, run_together);
+        // The caller's text travels only in bind values, never in the SQL.
+        assert_eq!(sql.matches('?').count(), args.len());
+    }
+    let escaped = escape_like(&q);
+    assert!(escaped.len() >= q.len());
+    let _ = clamp_limit(q.parse().ok());
+    let _ = clamp_offset(q.parse().ok());
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

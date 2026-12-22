@@ -293,7 +293,7 @@ fn empty_json_array() -> String {
 }
 
 impl GrantFile {
-    fn into_row(self) -> MediaFileRow {
+    pub(crate) fn into_row(self) -> MediaFileRow {
         MediaFileRow {
             id: 0,
             path: self.path,
@@ -477,7 +477,7 @@ async fn probe_audio_start_secs(ffmpeg_bin: &str, path: &str) -> HashMap<i64, f6
 /// Parse ffprobe's `-show_entries stream=index,start_time -print_format json`
 /// output. ffprobe prints `start_time` as a string; a stream without one
 /// (or with "N/A") is left out.
-fn parse_stream_start_secs(stdout: &[u8]) -> HashMap<i64, f64> {
+pub(crate) fn parse_stream_start_secs(stdout: &[u8]) -> HashMap<i64, f64> {
     let Ok(doc) = serde_json::from_slice::<Value>(stdout) else {
         return HashMap::new();
     };
@@ -721,7 +721,7 @@ const NATIVE_SEGMENT_POLL: Duration = Duration::from_millis(500);
 /// forwards User-Agent to the transcoder (see server/routes/transcode.ts), so
 /// this distinguishes native players — which need a finite VOD playlist — from
 /// hls.js in a browser, which keeps the proven growing EVENT playlist.
-fn is_native_hls_client(headers: &HeaderMap) -> bool {
+pub(crate) fn is_native_hls_client(headers: &HeaderMap) -> bool {
     headers
         .get(USER_AGENT)
         .and_then(|v| v.to_str().ok())

@@ -196,6 +196,23 @@ pub(super) async fn watch(remux: &Remux, plan: &Plan, resumed: bool) {
     }
 }
 
+/// Fuzz entry: frame-cadence classification of raw thumbnail bytes and the
+/// playlist duration sum.
+pub(super) fn fuzz(data: &[u8]) {
+    let seconds_in = f64::from(data.first().copied().unwrap_or(0)) / 8.0;
+    let _ = classify(data, seconds_in);
+    // A length ffmpeg would really give: whole frames at ~30 fps.
+    let n = 100 + data.len() % 64;
+    let frames: Vec<u8> = data.iter().copied().cycle().take(FRAME * n).collect();
+    if frames.len() == FRAME * n {
+        let _ = classify(&frames, n as f64 / 30.0);
+    }
+    let text = String::from_utf8_lossy(data);
+    let files: Vec<&str> = text.lines().map(str::trim).filter(|l| l.ends_with(".ts")).take(20).collect();
+    let total = seconds(&text, &files);
+    assert!(!total.is_nan() || text.contains("NaN") || text.contains("nan"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

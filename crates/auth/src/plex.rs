@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 use crate::config::Config;
 
 mod device;
-mod signin;
+pub(crate) mod signin;
 pub(crate) use signin::routes;
 
 pub const PLEX_TV: &str = "https://plex.tv";
@@ -433,7 +433,7 @@ fn http_date_patterns() -> &'static [Regex; 3] {
 /// An HTTP-date as UTC. Like JS Date.parse the weekday is not checked.
 // ponytail: RFC 850's two-digit year follows chrono (00-68 = 20xx), JS
 // puts 50-68 in the 1900s; it only moves a clamped log figure.
-fn parse_http_date(v: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn parse_http_date(v: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     let [imf, rfc850, asctime] = http_date_patterns();
     let (rest, fmt) = if imf.is_match(v) {
         (&v[5..], "%d %b %Y %H:%M:%S GMT")
@@ -454,7 +454,7 @@ fn is_digits(v: &str) -> bool {
 }
 
 /// Plex's Retry-After passes through only as digits or an HTTP-date.
-fn normalized_retry_after(value: Option<&str>) -> String {
+pub(crate) fn normalized_retry_after(value: Option<&str>) -> String {
     match value.map(crate::js_trim) {
         Some(v) if is_digits(v) || parse_http_date(v).is_some() => v.to_string(),
         _ => RATE_LIMIT_FALLBACK.to_string(),
@@ -462,7 +462,7 @@ fn normalized_retry_after(value: Option<&str>) -> String {
 }
 
 /// Seconds to wait, for the logs: 0-30.
-fn retry_after_seconds(retry_after: &str) -> u64 {
+pub(crate) fn retry_after_seconds(retry_after: &str) -> u64 {
     let max = RATE_LIMIT_LOG_MAX_SECONDS;
     if is_digits(retry_after) {
         return retry_after.parse::<u64>().map_or(max, |n| n.min(max));
@@ -518,7 +518,7 @@ fn attr<'a>(a: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
     a.get(k).map(String::as_str).filter(|v| !v.is_empty())
 }
 
-fn parse_users(xml: &str) -> Vec<PlexFriend> {
+pub(crate) fn parse_users(xml: &str) -> Vec<PlexFriend> {
     element_attrs(xml, "User")
         .iter()
         .filter_map(|a| {
@@ -537,7 +537,7 @@ fn parse_users(xml: &str) -> Vec<PlexFriend> {
         .collect()
 }
 
-fn parse_shared_servers(xml: &str) -> Vec<PlexFriend> {
+pub(crate) fn parse_shared_servers(xml: &str) -> Vec<PlexFriend> {
     element_attrs(xml, "SharedServer")
         .iter()
         .filter_map(|a| {
@@ -560,7 +560,7 @@ fn parse_shared_servers(xml: &str) -> Vec<PlexFriend> {
         .collect()
 }
 
-fn parse_accounts(xml: &str) -> Vec<PlexFriend> {
+pub(crate) fn parse_accounts(xml: &str) -> Vec<PlexFriend> {
     element_attrs(xml, "Account")
         .iter()
         .filter_map(|a| {
@@ -579,7 +579,7 @@ fn parse_accounts(xml: &str) -> Vec<PlexFriend> {
         .collect()
 }
 
-fn parse_pending(raw: Value) -> Vec<PlexFriend> {
+pub(crate) fn parse_pending(raw: Value) -> Vec<PlexFriend> {
     let records = match raw {
         Value::Array(a) => a,
         Value::Object(mut o) => match o.remove("friends") {

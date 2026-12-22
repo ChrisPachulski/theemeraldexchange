@@ -88,7 +88,7 @@ pub struct Identity {
 }
 
 #[derive(Clone)]
-struct Key {
+pub(crate) struct Key {
     n: Vec<u8>,
     e: Vec<u8>,
 }
@@ -303,7 +303,7 @@ impl Jwks {
 }
 
 /// Length of `header.payload` (the signing input) in a three-part token.
-fn header_len(token: &str) -> usize {
+pub(crate) fn header_len(token: &str) -> usize {
     token.rfind('.').unwrap_or(token.len())
 }
 
@@ -311,12 +311,12 @@ fn text<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     m.get(k).and_then(Value::as_str)
 }
 
-fn json_object(segment: &str) -> Option<Map<String, Value>> {
+pub(crate) fn json_object(segment: &str) -> Option<Map<String, Value>> {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(segment).ok()?).ok()
 }
 
 /// RSA signing keys with a kid. Others (EC, `use: enc`, another alg) are skipped.
-fn parse_jwks(body: &[u8]) -> Option<HashMap<String, Key>> {
+pub(crate) fn parse_jwks(body: &[u8]) -> Option<HashMap<String, Key>> {
     let set: Value = serde_json::from_slice(body).ok()?;
     let keys = set.get("keys")?.as_array()?;
     let field = |k: &Value, f: &str| k.get(f).and_then(Value::as_str).map(String::from);

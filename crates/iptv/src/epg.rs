@@ -761,6 +761,15 @@ pub async fn refresh(pool: &SqlitePool, cfg: &Config, now: DateTime<Utc>) -> Res
     Ok(stored)
 }
 
+/// Fuzz entry: the title and id folds run on every guide row.
+#[doc(hidden)]
+pub fn fuzz_titles(text: &str) {
+    let _ = is_placeholder_title(Some(text));
+    if let Some(stem) = west_stem(text) {
+        assert!(text.starts_with(stem) && !stem.is_empty());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

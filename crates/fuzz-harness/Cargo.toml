@@ -1,0 +1,27 @@
+[package]
+name = "emerald-fuzz"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Fuzz harness for every parser of outside bytes: one target registry driven by cargo test (deterministic), a stable long-run engine and the libFuzzer crate in /fuzz."
+publish = false
+
+[lib]
+name = "emerald_fuzz"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fuzz-stable"
+path = "src/bin/fuzz-stable.rs"
+
+[dependencies]
+emerald-contracts = { path = "../emerald-contracts" }
+media-core = { path = "../media-core" }
+transcoder = { path = "../transcoder" }
+iptv = { path = "../iptv" }
+auth = { path = "../auth" }
+gateway = { path = "../gateway" }
+serde_json.workspace = true
+base64.workspace = true

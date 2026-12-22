@@ -207,8 +207,8 @@ pub struct LangIdRequest {
 
 /// The sampled track and the runtime.
 #[derive(Debug, PartialEq)]
-struct AudioProbe {
-    duration_ms: u64,
+pub(crate) struct AudioProbe {
+    pub(crate) duration_ms: u64,
     audio_stream: usize,
     language_tag: Option<String>,
 }
@@ -263,7 +263,7 @@ async fn probe_audio(ffmpeg_bin: &str, path: &str) -> Result<AudioProbe, String>
     parse_probe(&json)
 }
 
-fn parse_probe(json: &Value) -> Result<AudioProbe, String> {
+pub(crate) fn parse_probe(json: &Value) -> Result<AudioProbe, String> {
     let streams = json
         .get("streams")
         .and_then(Value::as_array)
@@ -305,7 +305,7 @@ fn secs(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
 
-fn first_line(stderr: &[u8]) -> String {
+pub(crate) fn first_line(stderr: &[u8]) -> String {
     String::from_utf8_lossy(stderr)
         .lines()
         .next()

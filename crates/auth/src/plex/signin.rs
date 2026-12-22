@@ -237,7 +237,7 @@ struct Server {
 
 /// Whether the body named a pinId (a non-empty string or a number), and its
 /// value when that is an integer, read the way JS `Number()` reads it.
-pub(super) fn pin_id(body: &Value) -> (bool, Option<i64>) {
+pub(crate) fn pin_id(body: &Value) -> (bool, Option<i64>) {
     let n = match body.get("pinId") {
         Some(Value::Number(n)) => n.as_f64(),
         Some(Value::String(s)) if !s.is_empty() => js_number(s),

@@ -19,7 +19,10 @@ pub mod dup_gate;
 pub mod episode_group;
 pub mod error;
 pub mod filename;
+#[doc(hidden)]
+pub mod fuzz_api;
 pub mod lang_gate;
+pub mod launch;
 pub mod models;
 pub mod playback_budget;
 pub mod podcasts;

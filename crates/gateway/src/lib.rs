@@ -8,6 +8,8 @@ pub mod app;
 pub mod arr;
 pub mod backup;
 pub mod config;
+#[doc(hidden)]
+pub mod fuzz_api;
 pub mod jsonl;
 pub mod media_token;
 pub mod parental;

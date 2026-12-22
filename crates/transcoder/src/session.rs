@@ -90,7 +90,7 @@ fn now_secs() -> u64 {
 /// from `[A-Za-z0-9._-]` (no separators, no NUL, no absolute paths). ffmpeg
 /// only ever writes `seg_%05d.ts` and `index.m3u8`, so this whitelist is
 /// strictly wider than the real surface while still blocking traversal.
-fn is_safe_segment_name(name: &str) -> bool {
+pub(crate) fn is_safe_segment_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -99,7 +99,7 @@ fn is_safe_segment_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
-fn sanitize(value: &str) -> String {
+pub(crate) fn sanitize(value: &str) -> String {
     value
         .chars()
         .map(|c| {
@@ -493,7 +493,7 @@ fn alt_audio_advertisable(start_secs: u64) -> bool {
 /// it is required and must never be empty. `uri_index` is `Some` for a
 /// separately-segmented rendition (`audio_{n}.m3u8`) and `None` for the in-band
 /// primary.
-fn rendition_from(
+pub(crate) fn rendition_from(
     track: Option<&AudioTrack>,
     position: usize,
     is_default: bool,

@@ -62,7 +62,7 @@ pub async fn lookup(st: &AppState, svc: Arr, uri: &Uri) -> Res {
     Ok(Json(rank(term, rows, &library, key)).into_response())
 }
 
-fn is_id_term(term: &str) -> bool {
+pub(crate) fn is_id_term(term: &str) -> bool {
     term.split_once(':')
         .is_some_and(|(p, _)| matches!(p.trim().to_lowercase().as_str(), "tvdb" | "tmdb" | "imdb"))
 }
@@ -112,7 +112,7 @@ async fn library(st: &AppState, svc: Arr, path: &str) -> Rows {
 /// then its remaining rows: matches ahead of near-misses, and rows with no
 /// poster last (a metadata stub, or a title announced too recently for art,
 /// which must stay addable).
-fn rank(term: &str, found: Vec<Value>, library: &[Value], key: &str) -> Vec<Value> {
+pub(crate) fn rank(term: &str, found: Vec<Value>, library: &[Value], key: &str) -> Vec<Value> {
     let q = words(term);
     if q.is_empty() {
         return found;

@@ -356,6 +356,40 @@ impl Detector {
     }
 }
 
+/// Fuzz entry: the playlist window and the framecrc/thumbnail sample parser.
+/// The first line is the playlist-or-framecrc text; when the input's first
+/// byte is odd, thumbnails of the size the parsed frame count calls for are
+/// made from the bytes after it, so the picture checks run too.
+pub(super) fn fuzz(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    for after in [None, Some(0), Some(u64::from(data.len() as u32))] {
+        if let Some((last, files)) = window(&text, after) {
+            assert!(!files.is_empty() && files.len() <= 20);
+            assert!(files.iter().all(|f| sequence(f).is_some()));
+            assert_eq!(sequence(files[files.len() - 1]), Some(last));
+        }
+    }
+    let _ = sequence(&text);
+    let (frames, crc) = match data.iter().position(|&b| b == 0) {
+        Some(i) => (&data[..i], &data[i + 1..]),
+        None => (&data[..0], data),
+    };
+    let _ = parse(frames, crc);
+    let rows = crc
+        .split(|&b| b == b'\n')
+        .filter(|l| l.first() == Some(&b'0'))
+        .count();
+    if !frames.is_empty() && rows <= 64 {
+        let sized: Vec<u8> = frames.iter().copied().cycle().take(FRAME * rows).collect();
+        if let Some(s) = parse(&sized, crc) {
+            assert_eq!(s.image.len(), FRAME);
+            let mut detector = Detector::default();
+            let _ = detector.observe(Some(s));
+            let _ = detector.observe(None);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

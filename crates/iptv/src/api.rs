@@ -968,5 +968,38 @@ pub(crate) fn limit_key(claims: &Claims) -> String {
         .map_or_else(|| "anon".to_string(), |c| format!("sub:{}", c.sub))
 }
 
+/// Fuzz entry: the query-string coercions every route runs on caller input.
+#[doc(hidden)]
+pub fn fuzz_query(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    let q: Vec<(String, String)> = text
+        .split('&')
+        .map(|kv| match kv.split_once('=') {
+            Some((k, v)) => (k.to_string(), v.to_string()),
+            None => (kv.to_string(), String::new()),
+        })
+        .collect();
+    let _ = epg_window(&q, 6);
+    assert!(category_ids(&q).len() <= 500);
+    if let Some(term) = search_term(&q) {
+        assert!(term.encode_utf16().count() <= 100);
+    }
+    let _ = positive_limit(&q);
+    for (k, v) in &q {
+        let _ = js_int(v);
+        let _ = int_or_undef(Some(v));
+        let _ = js_date(v);
+        for n in [0, 1, 2, 100] {
+            let cut = js_slice(v, n);
+            assert!(cut.encode_utf16().count() <= n && v.starts_with(cut));
+        }
+        let _ = param(&q, k);
+    }
+    if let Ok(v) = serde_json::from_slice::<Value>(data) {
+        let _ = js_number(&v);
+        let _ = js_truthy(&v);
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -933,5 +933,49 @@ async fn serve_file(path: &str, range: Option<&str>) -> Response {
     }
 }
 
+/// Fuzz entry points for this module's private parsers (see `crate::fuzz_api`).
+#[doc(hidden)]
+pub mod fuzz {
+    use super::*;
+
+    /// A `Range` header against a file size taken from the first eight bytes.
+    pub fn range(data: &[u8]) {
+        let (head, rest) = data.split_at(data.len().min(8));
+        let mut size = [0u8; 8];
+        size[..head.len()].copy_from_slice(head);
+        let size = u64::from_le_bytes(size);
+        let header = String::from_utf8_lossy(rest);
+        for size in [size, size & 0xffff, 0, 1, u64::MAX] {
+            if let Some(Ok((start, end))) = parse_range(Some(&header), size) {
+                assert!(start <= end && end < size, "range outside the file");
+            }
+        }
+        assert!(parse_range(None, size).is_none());
+    }
+
+    /// The schedule route's JSON body, as the route coerces it, then `validate`
+    /// and the scheduler's transitions over the same strings.
+    pub fn body(data: &[u8]) {
+        let Ok(body) = serde_json::from_slice::<Value>(data) else {
+            return;
+        };
+        let input = NewRecording {
+            channel_stream_id: body
+                .get("channel_stream_id")
+                .map_or(f64::NAN, crate::api::js_number),
+            channel_name: js_string(body.get("channel_name")),
+            title: js_string(body.get("title")),
+            start_utc: js_string(body.get("start_utc")),
+            stop_utc: js_string(body.get("stop_utc")),
+        };
+        let existing = vec![(input.stop_utc.clone(), input.start_utc.clone())];
+        let now = Utc::now();
+        let _ = validate(&input, now, &existing);
+        let _ = validate(&input, now, &[]);
+        let _ = record_session_id(&input.title);
+        let _ = signal_name(input.channel_stream_id as i32);
+    }
+}
+
 #[cfg(test)]
 mod tests;

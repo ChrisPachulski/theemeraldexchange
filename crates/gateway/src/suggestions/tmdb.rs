@@ -175,7 +175,7 @@ fn results(
 }
 
 /// Rows in order, the first of each truthy id kept.
-fn dedupe(rows: impl IntoIterator<Item = Value>, today: Option<&str>) -> Vec<Item> {
+pub(crate) fn dedupe(rows: impl IntoIterator<Item = Value>, today: Option<&str>) -> Vec<Item> {
     let mut seen = HashSet::new();
     let mut items = vec![];
     for r in rows {

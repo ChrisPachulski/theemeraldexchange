@@ -296,7 +296,7 @@ pub async fn reconcile_bearer(
 /// cookie path runs), Some(None) when the token is not UTF-8. The value is
 /// trimmed first, as Fetch Headers does for Hono, so a bare `Bearer   ` is
 /// another scheme, not an empty token.
-fn bearer(headers: &HeaderMap) -> Option<Option<&str>> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<Option<&str>> {
     let rest = headers
         .get(header::AUTHORIZATION)?
         .as_bytes()

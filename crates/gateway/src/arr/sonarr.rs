@@ -1093,6 +1093,16 @@ fn rank(a: &Value, b: &Value) -> Ordering {
         .unwrap_or(Ordering::Equal)
 }
 
+/// Fuzz entry: the release sort over untrusted rows.
+#[doc(hidden)]
+pub fn fuzz_rank(rows: &[Value]) {
+    let mut v: Vec<&Value> = rows.iter().collect();
+    v.sort_by(|a, b| rank(a, b));
+    for r in v {
+        let _ = (chunk_key(r), indexer_of(r));
+    }
+}
+
 /// The size-capped TV grab: search each season (Sonarr's /release without a
 /// season is the RSS cache, not a search), keep what is under the
 /// per-episode cap in a monitored season, prefer what Sonarr's profile
