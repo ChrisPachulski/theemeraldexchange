@@ -1,0 +1,692 @@
+//! One household on 127.0.0.1: the gateway's real router over a throwaway
+//! server.db, the sidecars behind it (sidecars.rs), and one fake for every
+//! third party. Nothing here can reach another machine.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use emerald_contracts::stream_token::{StreamClaims, StreamKind};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use crate::inventory::{Route, Surface};
+use crate::policy::Caller;
+use crate::sidecars::{self, Sidecars, Verdict};
+
+const SESSION: &str = "matrix-session-secret-0123456789abcdef0123";
+const STREAM: &str = "matrix-stream-secret-0123456789abcdef01234";
+const DEVICE: &str = "matrix-device-secret-0123456789abcdef01234";
+const PRINCIPAL: &str = "matrix-principal-secret-0123456789abcdef01";
+
+/// Nobody's: an ADMIN_SUBS entry, so the fixture's admin is not the last one.
+const OWNER: &str = "local:01ARZ3NDEKTSV4RRFFQ69G5FA0";
+/// The member the admin routes act on, and the maker of the shared fixtures.
+pub const OTHER: &str = "google:5550001";
+
+pub fn sub(c: Caller) -> Option<&'static str> {
+    match c {
+        Caller::Anonymous => None,
+        // The linked device was approved by the same member.
+        Caller::Member | Caller::Device => Some("google:5550002"),
+        Caller::Capped => Some("google:5550003"),
+        Caller::Revoked => Some("google:5550004"),
+        Caller::Admin => Some("local:01ARZ3NDEKTSV4RRFFQ69G5FA1"),
+    }
+}
+
+/// The capped member's rating: PG. Titles as `kind/id`, and whether they are
+/// above it. The certifications live in the Radarr and Sonarr fakes.
+pub const TITLES: &[(&str, bool)] = &[
+    ("movie/1", false),   // G
+    ("movie/2", false),   // PG, the cap itself
+    ("movie/3", true),    // R
+    ("movie/4", true),    // no certification
+    ("movie/99", true),   // not in the library
+    ("episode/1", false), // TV-Y
+    ("episode/2", true),  // TV-MA
+    ("video/1", true),    // YouTube: never rated
+    ("track/1", false),   // music: exempt
+];
+
+#[derive(Clone, Debug)]
+pub struct Reached {
+    pub route: String,
+    pub sub: String,
+    pub role: String,
+}
+
+/// Shared by every world: the listeners, the template database, the callers'
+/// credentials.
+pub struct Fixture {
+    dir: tempfile::TempDir,
+    urls: HashMap<&'static str, String>,
+    reached: Arc<Mutex<HashMap<String, Vec<Reached>>>>,
+    devices: HashMap<Caller, (String, String)>,
+    invite: String,
+}
+
+/// One gateway over its own copy of server.db.
+pub struct World {
+    pub router: Router,
+    fx: Arc<Fixture>,
+    _dir: tempfile::TempDir,
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub reached: Vec<Reached>,
+}
+
+impl Fixture {
+    pub async fn start(routes: Vec<Route>) -> Arc<Fixture> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let media_db = dir.path().join("media.db").to_str().unwrap().to_string();
+        seed_media(&media_db).await;
+        let side = Arc::new(Sidecars::start(dir.path(), &media_db, PRINCIPAL, STREAM).await);
+        for c in [
+            Caller::Member,
+            Caller::Capped,
+            Caller::Revoked,
+            Caller::Admin,
+        ] {
+            sidecars::file_playlist_token(dir.path(), &playlist_jti(c), sub(c).unwrap()).await;
+        }
+        let reached: Arc<Mutex<HashMap<String, Vec<Reached>>>> = Arc::default();
+        let routes = Arc::new(routes);
+        let mut urls = HashMap::new();
+        for (name, surface) in [
+            ("media-core", Surface::MediaCore),
+            ("transcoder", Surface::Transcoder),
+            ("iptv", Surface::Iptv),
+        ] {
+            let (side, reached, routes) = (side.clone(), reached.clone(), routes.clone());
+            let app = Router::new().fallback(move |req: Request| {
+                let (side, reached, routes) = (side.clone(), reached.clone(), routes.clone());
+                async move { sidecar(surface, &side, &routes, &reached, req).await }
+            });
+            urls.insert(name, listen(app).await);
+        }
+        urls.insert(
+            "third-party",
+            listen(Router::new().fallback(third_party)).await,
+        );
+        let mut fx = Fixture {
+            dir,
+            urls,
+            reached,
+            devices: HashMap::new(),
+            invite: String::new(),
+        };
+        fx.template().await;
+        Arc::new(fx)
+    }
+
+    fn config(&self, db: &std::path::Path, media_core: bool) -> gateway::config::Config {
+        let dir = db.parent().unwrap();
+        let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
+        let third = &self.urls["third-party"];
+        let mut c = gateway::config::Config::from_lookup(|k| {
+            Some(match k {
+                "SESSION_SECRET" => SESSION.into(),
+                "STREAM_TOKEN_SECRET" => STREAM.into(),
+                "DEVICE_TOKEN_SECRET" => DEVICE.into(),
+                "INTERNAL_PRINCIPAL_SECRET" => PRINCIPAL.into(),
+                "SERVE_SPA" => "0".into(),
+                "ADMIN_SUBS" => OWNER.into(),
+                "SERVER_DB_PATH" => db.to_str().unwrap().into(),
+                "USER_FEEDBACK_PATH" => p("feedback.json"),
+                "REJECTIONS_PATH" => p("rejections.json"),
+                "USER_WATCHLIST_PATH" => p("watchlist.json"),
+                "USER_POLICIES_PATH" => p("policies.json"),
+                "USAGE_LOG_PATH" => p("usage.jsonl"),
+                "GRAB_LOG_PATH" => p("grabs.jsonl"),
+                "RECOMMENDER_DB_PATH" => p("exchange.db"),
+                "MEDIA_DB_PATH" => self.dir.path().join("media.db").to_str().unwrap().into(),
+                "USE_MEDIA_CORE" => if media_core { "1" } else { "0" }.into(),
+                "MEDIA_CORE_URL" => self.urls["media-core"].clone(),
+                "MEDIA_TRANSCODER_URL" => self.urls["transcoder"].clone(),
+                "IPTV_SERVICE_URL" => self.urls["iptv"].clone(),
+                "DVR_ENABLED" | "USE_LOCAL_RECOMMENDER" => "1".into(),
+                "RECOMMENDER_URL" => format!("{third}/rec"),
+                "RECOMMENDER_EVENT_SECRET" => "matrix-recommender-secret-0123456789".into(),
+                "SONARR_URL" => format!("{third}/sonarr"),
+                "RADARR_URL" => format!("{third}/radarr"),
+                "SAB_URL" => format!("{third}/sab"),
+                "SONARR_API_KEY" | "RADARR_API_KEY" | "SAB_API_KEY" | "TMDB_API_KEY" => {
+                    "fixture".into()
+                }
+                "DEFAULT_ROOT_FOLDER_PATH" => "/lib".into(),
+                "DEFAULT_PROFILE_NAME" => "any".into(),
+                // No refusal here may be a rate limit's.
+                "ARR_MUTATE_RATE_CAPACITY" => "1000000".into(),
+                "EEX_TELEMETRY_DSN" => third.replace("http://", "http://fixture@") + "/1",
+                "APPLE_CLIENT_ID" | "GOOGLE_CLIENT_ID" | "WORKOS_CLIENT_ID" | "WORKOS_API_KEY"
+                | "PLEX_CLIENT_ID" => "fixture".into(),
+                "PLEX_SERVER_URL" => "http://127.0.0.1:9".into(),
+                "WORKOS_REDIRECT_URI" => "http://gw.test/api/auth/workos/callback".into(),
+                _ => return None,
+            })
+        })
+        .expect("gateway config");
+        c.ext.tmdb_base = format!("{third}/tmdb");
+        c.ext.omdb_base = format!("{third}/omdb/");
+        c.ext.wikidata_sparql = format!("{third}/wikidata");
+        c.ext.rt_base = format!("{third}/rt/");
+        c.ext.anthropic_base = format!("{third}/anthropic");
+        for bin in [
+            &mut c.ext.ytresolve_bin,
+            &mut c.ext.ytdlp_bin,
+            &mut c.ext.ffmpeg_bin,
+            &mut c.ext.ffprobe_bin,
+        ] {
+            *bin = format!("/nonexistent/eex-test/{bin}");
+        }
+        c.ext.mux_dir = self.dir.path().join("mux");
+        c
+    }
+
+    /// The database every world starts from: the members, a linked device per
+    /// member (through the real link flow), and an invite.
+    async fn template(&mut self) {
+        let dir = self.dir.path().join("template");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(self.dir.path().join("mux")).unwrap();
+        std::fs::write(self.dir.path().join("mux/abcdefghijk.mp4"), b"mp4").unwrap();
+        let db = dir.join("server.db");
+        let config = self.config(&db, true);
+        let pool = auth::db::open(&config.auth.server_db_path).await.unwrap();
+        for (sub, role) in [
+            (sub(Caller::Member).unwrap(), "user"),
+            (sub(Caller::Capped).unwrap(), "user"),
+            (sub(Caller::Revoked).unwrap(), "user"),
+            (sub(Caller::Admin).unwrap(), "admin"),
+            (OTHER, "user"),
+        ] {
+            sqlx::query(
+                "INSERT INTO members (sub, display_name, role, auth_mode, joined_at) \
+                 VALUES (?, 'fixture', ?, ?, '2026-01-01T00:00:00.000Z')",
+            )
+            .bind(sub)
+            .bind(role)
+            .bind(sub.split(':').next().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        std::fs::write(
+            dir.join("policies.json"),
+            json!({ sub(Caller::Capped).unwrap(): { "maxContentRating": "PG" } }).to_string(),
+        )
+        .unwrap();
+        let router = gateway::router(gateway::AppState::new(pool.clone(), config));
+        let call = async |m: &str, path: &str, c: Caller, body: Value| -> Value {
+            let mut req = plain(m, path, Some(&body));
+            sign_in(&mut req, c, None);
+            let res = router.clone().oneshot(req).await.unwrap();
+            assert!(
+                res.status().is_success(),
+                "fixture {m} {path}: {}",
+                res.status()
+            );
+            body_json(res).await
+        };
+        for c in [
+            Caller::Device,
+            Caller::Capped,
+            Caller::Revoked,
+            Caller::Admin,
+        ] {
+            // The device caller's approver is the member.
+            let by = if c == Caller::Device {
+                Caller::Member
+            } else {
+                c
+            };
+            let id = format!("tv-{}", c.name());
+            let start = json!({"device_id": id, "device_name": "TV", "device_platform": "tvos"});
+            let code = call(
+                "POST",
+                "/api/auth/device/link/start",
+                Caller::Anonymous,
+                start,
+            )
+            .await["code"]
+                .clone();
+            call(
+                "POST",
+                "/api/auth/device/link/claim",
+                by,
+                json!({ "code": code }),
+            )
+            .await;
+            let poll = json!({"code": code, "device_id": id});
+            let got = call(
+                "POST",
+                "/api/auth/device/link/poll",
+                Caller::Anonymous,
+                poll,
+            )
+            .await;
+            let token = find_token(&got).unwrap_or_else(|| panic!("no device token in {got}"));
+            let jti: String =
+                sqlx::query_scalar("SELECT jti FROM device_tokens WHERE device_id = ?")
+                    .bind(&id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            self.devices.insert(c, (token, jti));
+        }
+        call("POST", "/api/admin/invites", Caller::Admin, json!({})).await;
+        let hash: String = sqlx::query_scalar("SELECT code_hash FROM invites")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        self.invite = hash[..12].to_string();
+        // Revoked after the device was linked: both credentials outlive it.
+        sqlx::query("UPDATE members SET revoked_at = '2026-02-01T00:00:00.000Z' WHERE sub = ?")
+            .bind(sub(Caller::Revoked).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    pub async fn world(self: &Arc<Self>, media_core: bool) -> World {
+        let dir = tempfile::tempdir_in(self.dir.path()).unwrap();
+        let from = self.dir.path().join("template");
+        for f in ["server.db", "policies.json"] {
+            std::fs::copy(from.join(f), dir.path().join(f)).unwrap();
+        }
+        let config = self.config(&dir.path().join("server.db"), media_core);
+        let pool = auth::db::open(&config.auth.server_db_path).await.unwrap();
+        World {
+            router: gateway::router(gateway::AppState::new(pool, config)),
+            fx: self.clone(),
+            _dir: dir,
+        }
+    }
+
+    pub fn device(&self, c: Caller) -> Option<&(String, String)> {
+        let key = if c == Caller::Member {
+            Caller::Device
+        } else {
+            c
+        };
+        self.devices.get(&key)
+    }
+}
+
+impl World {
+    /// Fill the placeholders of a path or body, making what they name.
+    pub async fn fill(&self, text: &str, c: Caller) -> String {
+        let mut out = text.to_string();
+        let none = ("-".to_string(), "NONE".to_string());
+        let own = &self.fx.device(c).unwrap_or(&none).1;
+        out = out.replace("{own_jti}", own);
+        out = out.replace("{member_jti}", &self.fx.device(Caller::Device).unwrap().1);
+        out = out.replace("{invite}", &self.fx.invite);
+        out = out.replace("{other_sub}", OTHER);
+        if out.contains("{code}") {
+            let body =
+                json!({"device_id": "tv-new", "device_name": "TV", "device_platform": "tvos"});
+            let path = "/api/auth/device/link/start";
+            let got = self.setup("POST", path, Caller::Anonymous, body).await;
+            out = out.replace("{code}", got["code"].as_str().unwrap());
+        }
+        if out.contains("{group}") {
+            // The caller's own group; a signed-out caller aims at a member's.
+            let by = if sub(c).is_none() || c == Caller::Revoked {
+                Caller::Member
+            } else {
+                c
+            };
+            let body = json!({"media_kind": "movie", "media_id": 1});
+            let got = self.setup("POST", "/api/syncplay/groups", by, body).await;
+            out = out.replace("{group}", got["id"].as_str().unwrap());
+        }
+        if out.contains("{envelope}") {
+            let dsn = self.fx.urls["third-party"].replace("http://", "http://fixture@") + "/1";
+            out = format!("{}\n{{}}\n", json!({ "dsn": dsn }));
+        }
+        out
+    }
+
+    async fn setup(&self, method: &str, path: &str, c: Caller, body: Value) -> Value {
+        let mut req = plain(method, path, Some(&body));
+        sign_in(
+            &mut req,
+            c,
+            self.fx.device(Caller::Device).map(|d| d.0.as_str()),
+        );
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        assert!(
+            res.status().is_success(),
+            "setup {method} {path}: {}",
+            res.status()
+        );
+        body_json(res).await
+    }
+
+    /// Send as `c` (a session, unless `cookieless`) and report the status and
+    /// what ran behind the proxies.
+    pub async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        c: Caller,
+        cookieless: bool,
+        body: Option<&str>,
+    ) -> Option<Reply> {
+        let id = uuid();
+        let mut req = Request::builder()
+            .method(Method::from_bytes(method.as_bytes()).unwrap())
+            .uri(path)
+            .header("host", "gw.test")
+            .header("x-request-id", &id);
+        if let Some(sub) = sub(c) {
+            req = req.header("x-eex-expected-sub", sub);
+        }
+        if body.is_some() {
+            req = req.header("content-type", "application/json");
+        }
+        // A path the HTTP parser itself refuses never becomes a request.
+        let mut req = req
+            .body(Body::from(body.unwrap_or_default().to_string()))
+            .ok()?;
+        if cookieless {
+            // A player: no cookie, no Origin.
+        } else {
+            sign_in(
+                &mut req,
+                c,
+                self.fx.device(Caller::Device).map(|d| d.0.as_str()),
+            );
+        }
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let status = res.status().as_u16();
+        // The whole body, so a streamed forward has finished.
+        body_json(res).await;
+        let reached = self.fx.reached.lock().unwrap().remove(&id);
+        Some(Reply {
+            status,
+            reached: reached.unwrap_or_default(),
+        })
+    }
+}
+
+/// A stream token for `c`, minted while they were a member.
+pub fn token(c: Caller, kind: StreamKind, rid: &str) -> Option<String> {
+    let now = now();
+    let claims = StreamClaims {
+        exp: now + 3600,
+        iat: now,
+        jti: if kind == StreamKind::Playlist {
+            playlist_jti(c)
+        } else {
+            uuid()
+        },
+        k: kind,
+        nbf: now,
+        rid: rid.into(),
+        sub: sub(c)?.into(),
+        v: 1,
+    };
+    Some(emerald_contracts::stream_token::sign(
+        STREAM.as_bytes(),
+        &claims,
+    ))
+}
+
+fn playlist_jti(c: Caller) -> String {
+    let c = if c == Caller::Device {
+        Caller::Member
+    } else {
+        c
+    };
+    format!("playlist-{}", c.name())
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn uuid() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(1);
+    format!("matrix-{}", N.fetch_add(1, Ordering::Relaxed))
+}
+
+fn plain(method: &str, path: &str, body: Option<&Value>) -> Request {
+    Request::builder()
+        .method(Method::from_bytes(method.as_bytes()).unwrap())
+        .uri(path)
+        .header("host", "gw.test")
+        .header("content-type", "application/json")
+        .body(Body::from(body.map(Value::to_string).unwrap_or_default()))
+        .unwrap()
+}
+
+/// A browser's cookie and Origin, or the device's bearer.
+fn sign_in(req: &mut Request, c: Caller, device: Option<&str>) {
+    let h = req.headers_mut();
+    if c == Caller::Device {
+        let bearer = format!("Bearer {}", device.expect("a linked device"));
+        h.insert("authorization", bearer.parse().unwrap());
+        return;
+    }
+    h.insert("origin", "http://gw.test".parse().unwrap());
+    if let Some(sub) = sub(c) {
+        let session = auth::session::Session {
+            sub: sub.into(),
+            username: "fixture".into(),
+            // The cookie's role is never trusted; the members row decides.
+            role: auth::Role::User,
+            auth_mode: auth::AuthMode::parse(sub.split(':').next().unwrap()).unwrap(),
+            plex_auth_token: None,
+        };
+        let key = auth::session::SessionKey::from_secret(SESSION);
+        let cookie = auth::session::mint(&key, &session, now());
+        h.insert("cookie", format!("eex.session={cookie}").parse().unwrap());
+    }
+}
+
+async fn body_json(res: Response) -> Value {
+    let bytes = axum::body::to_bytes(res.into_body(), 32 << 20)
+        .await
+        .unwrap_or_default();
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+}
+
+/// The bearer in a link poll's answer, whatever its field is called.
+fn find_token(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if s.split('.').count() == 5 => Some(s.clone()),
+        Value::Object(m) => m.values().find_map(find_token),
+        _ => None,
+    }
+}
+
+async fn listen(app: Router) -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    url
+}
+
+/// Which of the sidecar's routes a raw path lands on: axum matches literals
+/// against the undecoded path and prefers them over parameters.
+fn route_of<'a>(routes: &'a [Route], s: Surface, method: &str, path: &str) -> Option<&'a Route> {
+    let segs: Vec<&str> = path.split('/').collect();
+    routes
+        .iter()
+        .filter(|r| r.surface == s && r.method == method)
+        .filter(|r| {
+            let pat: Vec<&str> = r.path.split('/').collect();
+            pat.len() == segs.len()
+                && pat
+                    .iter()
+                    .zip(&segs)
+                    .all(|(p, s)| p == s || (p.starts_with('{') && !s.is_empty()))
+        })
+        .min_by_key(|r| r.path.matches('{').count())
+}
+
+async fn sidecar(
+    surface: Surface,
+    side: &Sidecars,
+    routes: &[Route],
+    reached: &Mutex<HashMap<String, Vec<Reached>>>,
+    req: Request,
+) -> Response {
+    let (mut parts, body) = req.into_parts();
+    let hit = route_of(routes, surface, parts.method.as_str(), parts.uri.path()).cloned();
+    let claims = parts
+        .headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "))
+        .and_then(|t| media_core::auth::verify_principal(PRINCIPAL, t, now()).ok());
+    // reqwest sends an absolute form nowhere; the router wants the path.
+    parts.headers.remove("host");
+    let bytes = axum::body::to_bytes(body, 8 << 20)
+        .await
+        .unwrap_or_default();
+    let req = Request::from_parts(parts, sidecars::body(bytes));
+    let ran = match side.serve(surface, req).await {
+        Verdict::Refused(status) => return status.into_response(),
+        Verdict::Empty(status) => match &hit {
+            None => return status.into_response(),
+            Some(_) => None,
+        },
+        Verdict::Ran(body) => body,
+    };
+    let route = hit.map_or_else(|| format!("{} UNKNOWN ROUTE", surface.name()), |r| r.key());
+    if let Some(c) = claims {
+        let r = Reached {
+            route,
+            sub: c.sub,
+            role: c.role,
+        };
+        reached.lock().unwrap().entry(c.req_id).or_default().push(r);
+    }
+    let body = ran.unwrap_or_else(|| {
+        // Enough for the playback grant to carry on to a direct-play URL.
+        json!({"directPlay": true, "file": {"duration_secs": 60}})
+            .to_string()
+            .into()
+    });
+    ([("content-type", "application/json")], body).into_response()
+}
+
+/// Sonarr, Radarr, SABnzbd, TMDB, the recommender and crash reporting: a
+/// plausible success for everything.
+async fn third_party(req: Request) -> Response {
+    let path = req.uri().path().to_string();
+    let method = req.method().clone();
+    let movies: Vec<Value> = [(1, "G"), (2, "PG"), (3, "R"), (4, "")]
+        .iter()
+        .map(|(id, cert)| {
+            let mut m = json!({"id": id, "title": format!("m{id}"), "tmdbId": id, "year": 2000});
+            if !cert.is_empty() {
+                m["certification"] = json!(cert);
+            }
+            m
+        })
+        .collect();
+    let series: Vec<Value> = [(1, "TV-Y"), (2, "TV-MA")]
+        .iter()
+        .map(|(id, cert)| {
+            json!({"id": id, "title": format!("s{id}"), "tvdbId": id, "certification": cert,
+                "rootFolderPath": "/lib", "seasons": [{"seasonNumber": 1, "monitored": false}]})
+        })
+        .collect();
+    let release = json!([{"guid": "g1", "indexerId": 1, "title": "r", "size": 1000,
+        "seasonNumber": 1, "downloadAllowed": true, "rejected": false}]);
+    let mut status = StatusCode::OK;
+    let body = match path.as_str() {
+        "/radarr/api/v3/movie" if method == Method::GET => json!(movies),
+        "/sonarr/api/v3/series" if method == Method::GET => json!(series),
+        "/radarr/api/v3/movie" | "/sonarr/api/v3/series" => {
+            status = StatusCode::CREATED;
+            json!({"id": 9, "title": "x"})
+        }
+        p if p.ends_with("/rootfolder") => {
+            json!([{"id": 1, "path": "/lib", "accessible": true, "freeSpace": 9_000_000_000_000_i64}])
+        }
+        p if p.ends_with("/qualityprofile") => json!([{"id": 1, "name": "Any"}]),
+        p if p.ends_with("/release") && method == Method::GET => release,
+        p if p.contains("/api/v3/queue") => json!({"records": [], "totalRecords": 0}),
+        p if p.contains("/api/v3/movie/") => movies[0].clone(),
+        p if p.contains("/api/v3/series/") => series[0].clone(),
+        p if p.contains("/api/v3/") => json!([]),
+        p if p.starts_with("/tmdb/find/") => json!({"tv_results": [{"id": 5}]}),
+        p if p.starts_with("/tmdb/") => {
+            json!({"id": 5, "cast": [], "crew": [], "results": [], "episodes": []})
+        }
+        _ => json!({}),
+    };
+    (status, axum::Json(body)).into_response()
+}
+
+/// media.db with a title on each side of the cap, and a collection and a
+/// podcast that belong to someone else. Deletes of those two are ignored, so
+/// one caller's delete cannot decide another's status.
+async fn seed_media(path: &str) {
+    let db = media_core::db::Db::connect(path).await.expect("media.db");
+    let mut sql = vec![];
+    let file: PathBuf = PathBuf::from(path).with_file_name("clip.mp4");
+    for id in 1..=6 {
+        std::fs::write(file.with_file_name(format!("clip{id}.mp4")), b"clip").unwrap();
+        sql.push(format!(
+            "INSERT INTO media_files (id, path, size_bytes, mtime, container, duration_secs, \
+             video_codec, video_height, audio_tracks_json, subtitle_tracks_json, scanned_at) \
+             VALUES ({id}, '{}', 4, '0', 'mp4', 60, 'h264', 1080, '[]', '[]', '0')",
+            file.with_file_name(format!("clip{id}.mp4")).display()
+        ));
+    }
+    for id in 1..=4 {
+        sql.push(format!(
+            "INSERT INTO movies (id, tmdb_id, title, added_at, file_id) VALUES ({id}, {id}, 'm{id}', '0', {id})"
+        ));
+    }
+    for id in 1..=2 {
+        sql.push(format!(
+            "INSERT INTO shows (id, tmdb_id, tvdb_id, title, added_at) VALUES ({id}, {id}, {id}, 's{id}', '0')"
+        ));
+        sql.push(format!(
+            "INSERT INTO episodes (id, show_id, season, episode, file_id) VALUES ({id}, {id}, 1, 1, {})",
+            id + 4
+        ));
+    }
+    sql.push(format!(
+        "INSERT INTO collections (id, sub, name, created_at, updated_at) VALUES (1, '{OTHER}', 'theirs', '0', '0')"
+    ));
+    sql.push(format!(
+        "INSERT INTO podcasts (id, feed_url, title, added_at, owner_sub) \
+         VALUES (1, 'http://127.0.0.1:9/feed', 'theirs', '0', '{OTHER}')"
+    ));
+    for t in ["collections", "podcasts"] {
+        sql.push(format!(
+            "CREATE TRIGGER keep_{t} BEFORE DELETE ON {t} BEGIN SELECT RAISE(IGNORE); END"
+        ));
+    }
+    for s in sql {
+        sqlx::query(sqlx::AssertSqlSafe(s.clone()))
+            .execute(&db.pool)
+            .await
+            .unwrap_or_else(|e| panic!("seed: {e}: {s}"));
+    }
+    db.pool.close().await;
+}
