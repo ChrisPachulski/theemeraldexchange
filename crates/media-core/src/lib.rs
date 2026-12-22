@@ -25,6 +25,7 @@ pub mod playback_budget;
 pub mod podcasts;
 pub mod probe;
 pub mod rate_limit;
+pub mod release_name;
 pub mod routes;
 pub mod scanner;
 pub mod show_match;
