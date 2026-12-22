@@ -120,7 +120,7 @@ pub fn genre_mask(g: Genre) -> u32 {
     g.ids().iter().map(|&id| genre_bit(i64::from(id))).sum()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Movie,
     Tv,

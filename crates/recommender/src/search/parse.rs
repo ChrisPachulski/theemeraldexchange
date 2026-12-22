@@ -253,12 +253,14 @@ enum Entry {
     Prior(Prior),
 }
 
+/// Lexicon phrases sharing a first token, each as (tokens, meaning).
+type Phrases = Vec<(Vec<&'static str>, Entry)>;
+
 /// Every lexicon phrase by its first token, longest first.
-fn phrase_table() -> &'static HashMap<&'static str, Vec<(Vec<&'static str>, Entry)>> {
-    static TABLE: OnceLock<HashMap<&'static str, Vec<(Vec<&'static str>, Entry)>>> =
-        OnceLock::new();
+fn phrase_table() -> &'static HashMap<&'static str, Phrases> {
+    static TABLE: OnceLock<HashMap<&'static str, Phrases>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let mut map: HashMap<&'static str, Vec<(Vec<&'static str>, Entry)>> = HashMap::new();
+        let mut map: HashMap<&'static str, Phrases> = HashMap::new();
         let mut add = |phrase: &'static str, entry: Entry| {
             let toks: Vec<&'static str> = phrase.split(' ').collect();
             map.entry(toks[0]).or_default().push((toks, entry));
@@ -2521,11 +2523,9 @@ impl<'a> Parser<'a> {
                 continue;
             }
             // Comparatives: "funnier", "less scary" (handled by the negator), "shorter".
-            if let Some((n, done)) = self.comparative(i, neg) {
-                if done {
-                    i += n;
-                    continue;
-                }
+            if let Some(n) = self.comparative(i, neg) {
+                i += n;
+                continue;
             }
             let entry = self.entry_at(i);
             let Some((n, entry)) = entry else {
@@ -2598,9 +2598,8 @@ impl<'a> Parser<'a> {
     }
 
     /// "funnier", "more romantic", "shorter", "newer": a concept or a filter
-    /// relative to the anchor. Returns the tokens consumed and whether the
-    /// caller is done with them.
-    fn comparative(&mut self, i: usize, neg: Option<Neg>) -> Option<(usize, bool)> {
+    /// relative to the anchor. Returns the tokens consumed.
+    fn comparative(&mut self, i: usize, neg: Option<Neg>) -> Option<usize> {
         let anchor = self.out.like.first().cloned();
         let t = self.tok(i).to_string();
         match t.as_str() {
@@ -2621,7 +2620,7 @@ impl<'a> Parser<'a> {
                         _ => {}
                     }
                 }
-                Some((1, true))
+                Some(1)
             }
             _ => {
                 let (phrase, n) = COMPARATIVES
@@ -2630,7 +2629,7 @@ impl<'a> Parser<'a> {
                 let c = CONCEPTS.iter().find(|c| c.phrases.contains(&phrase))?;
                 self.apply(c, neg);
                 self.take(i, n);
-                Some((n, true))
+                Some(n)
             }
         }
     }
