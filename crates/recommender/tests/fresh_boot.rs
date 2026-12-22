@@ -60,8 +60,17 @@ async fn fresh_dir_boots_migrates_and_serves_health() {
             .send()
             .await
         {
-            assert_eq!(res.status(), 200);
-            break serde_json::from_str(&res.text().await.unwrap()).unwrap();
+            let (status, text) = (res.status(), res.text().await.unwrap());
+            let body: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            // First of all: is it our child that answered? The port is fixed.
+            assert_eq!(
+                body["db_path"],
+                db.display().to_string(),
+                "port 8000 did not answer as the recommender this test started; \
+                 is another one running there? HTTP {status}: {text}"
+            );
+            assert_eq!(status, 200);
+            break body;
         }
         assert!(Instant::now() < deadline, "/health never answered");
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -70,7 +79,6 @@ async fn fresh_dir_boots_migrates_and_serves_health() {
     assert_eq!(body["ok"], true);
     assert_eq!(body["titles"], 0);
     assert_eq!(body["title_vectors"], 0);
-    assert_eq!(body["db_path"], db.display().to_string());
     assert_eq!(body["internal_principal_mode"], "enforce");
     drop(server);
 
