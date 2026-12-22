@@ -15,7 +15,8 @@
 //! * with `--versus`, both recipes on identical cutoffs and the same
 //!   resamples: the AUC and recall@20 differences, the error ratio
 //!   (1 - AUC_recipe) / (1 - AUC_versus) (0.5 = ranking error halved) and a
-//!   verdict, "win", "loss" or "cannot tell";
+//!   verdict, "win", "loss" or "cannot tell" (a win or loss needs the whole
+//!   interval on one side of zero, and at least ten judged titles a class);
 //! * a power report: the smallest AUC gain these class sizes can detect at
 //!   80% power, and how much more history a halving of the error needs;
 //! * the "tonight" check (see [`tonight`]) when the snapshot has plays.json.
@@ -96,6 +97,9 @@ pub const GRADER_LOG: &str = "grader-log.jsonl";
 
 const POS_SIGNALS: &[&str] = &["added", "clicked", "watched"];
 const POS_OUTCOMES: &[&str] = &["added", "clicked"];
+/// The fewest judged positives, negatives (or future adds, for recall) a
+/// scope needs before its intervals may call a win or a loss.
+const MIN_CLASS: usize = 10;
 /// Later than any timestamp: the upper bound of an unsealed read.
 const OPEN: &str = "9999-12-31";
 
@@ -807,21 +811,29 @@ fn scope_totals(m: &Measured, plan: &Plan, point: &[f64], boot: &Boot, s: usize)
         )
     });
     let comparison = paired.as_ref().map(|(d_auc, d_r20, ratio)| {
+        // A percentile interval over a handful of titles is too narrow to
+        // trust (a class of three can resample to the same answer every
+        // time), so below the floor no interval gets to call a result.
+        let thin = pos.min(neg) < MIN_CLASS;
+        let call = |v: &'static str, enough: bool| if enough { v } else { "cannot tell" };
         // The ratio is an error: below 0.5 is "halved", so the test is flipped.
         let halved = match ratio.verdict(0.5) {
             "loss" => "yes",
             "win" => "no",
             _ => "cannot tell",
         };
+        let note = thin
+            .then(|| format!("fewer than {MIN_CLASS} judged positives or negatives: no verdict"));
         json!({
             "new": plan.recipes[0].0,
             "old": plan.recipes[1].0,
             "auc_diff": d_auc.json(),
             "recall@20_diff": d_r20.json(),
             "error_ratio": ratio.json(),
-            "error_halved": halved,
-            "verdict": d_auc.verdict(0.0),
-            "verdict_recall@20": d_r20.verdict(0.0),
+            "error_halved": call(halved, !thin),
+            "verdict": call(d_auc.verdict(0.0), !thin),
+            "verdict_recall@20": call(d_r20.verdict(0.0), adds >= MIN_CLASS),
+            "verdict_note": note,
         })
     });
 
@@ -1127,8 +1139,11 @@ pub(crate) fn human(out: &Value) -> String {
             );
             let _ = writeln!(
                 s,
-                "  verdict         {}",
-                c["verdict"].as_str().unwrap_or("")
+                "  verdict         {}{}",
+                c["verdict"].as_str().unwrap_or(""),
+                c["verdict_note"]
+                    .as_str()
+                    .map_or_else(String::new, |n| format!(" ({n})"))
             );
         }
         let p = &t["power"];

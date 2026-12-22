@@ -264,7 +264,7 @@ pub(crate) async fn evaluate<R: TonightRanker>(
             "hit@10": est(|e| e.hit10, 12),
             "mrr": est(|e| e.rr, 13),
             // What a shuffled row would score.
-            "chance_hit@5": num(chance.iter().sum::<f64>() / chance.len().max(1) as f64),
+            "chance_hit@5": num(chance.iter().sum::<f64>() / chance.len() as f64),
             "median_candidates": sizes.get(sizes.len() / 2),
         })
     };

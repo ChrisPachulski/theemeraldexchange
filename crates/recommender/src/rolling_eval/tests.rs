@@ -551,6 +551,31 @@ async fn paired_verdict_is_cannot_tell_on_noise_and_win_on_a_planted_effect() {
         .unwrap();
     assert_eq!(out["verdict"], "loss");
     assert_eq!(out["totals"]["all"]["comparison"]["error_halved"], "no");
+
+    // The same effect on a handful of judgments: the interval may well clear
+    // zero, but a few titles do not get to call it.
+    let synth = Synth::build(80, 0.2, 21).await;
+    let engine = Planted::new(&synth, &[("new", 3.0), ("old", 0.0)]);
+    let flags = [
+        "--recipe",
+        "new",
+        "--versus",
+        "old",
+        "--unsealed",
+        "--kind",
+        "movie",
+        "--resamples",
+        "300",
+    ];
+    let out = synth.run(&engine, &flags).await.unwrap();
+    let all = &out["totals"]["all"];
+    assert!(
+        all["neg"].as_u64().unwrap() < 10 && all["pairs"].as_u64().unwrap() > 0,
+        "{all}"
+    );
+    assert_eq!(out["verdict"], "cannot tell");
+    assert_eq!(all["comparison"]["error_halved"], "cannot tell");
+    assert!(all["comparison"]["verdict_note"].is_string());
 }
 
 #[tokio::test]
