@@ -110,19 +110,30 @@ struct Hold {
     owner: usize,
 }
 
+/// The airing an item is ranked by: where it is for one in progress, else
+/// its earliest. Not `airings[0]`, so moving an item to another of its
+/// airings does not change the plan (the expander re-runs it after a move).
+fn lead(i: &Item) -> Option<&Airing> {
+    if i.active {
+        i.airings.first()
+    } else {
+        i.airings.iter().min_by_key(|a| (a.start, a.stop, a.channel))
+    }
+}
+
 /// The order recordings are considered in (indices into `items`).
 pub fn rank(items: &[Item]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..items.len()).collect();
     order.sort_by(|&a, &b| {
         let (x, y) = (&items[a], &items[b]);
         let key = |i: &Item| {
-            let first = i.airings.first();
+            let lead = lead(i);
             (
                 std::cmp::Reverse(i.priority),
                 !i.active,
                 if i.active { 1 } else { i.airings.len() },
-                first.map_or(0, |f| f.stop),
-                first.map_or(0, |f| f.start),
+                lead.map_or(0, |f| f.stop),
+                lead.map_or(0, |f| f.start),
             )
         };
         key(x)
@@ -192,7 +203,9 @@ pub fn assign(items: &[Item], capacity: &impl Capacity) -> BTreeMap<String, Outc
         } else {
             choices.sort_by(|&a, &b| {
                 let (x, y) = (&item.airings[a], &item.airings[b]);
-                (x.start, a).cmp(&(y.start, b))
+                (x.start, x.channel, &x.group, x.stop, a).cmp(&(
+                    y.start, y.channel, &y.group, y.stop, b,
+                ))
             });
         }
         let fit = choices.iter().copied().find(|&a| {

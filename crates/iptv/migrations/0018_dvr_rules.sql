@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS dvr_rules (
 CREATE TABLE IF NOT EXISTS dvr_rule_history (
   rule_id           TEXT NOT NULL,
   program_key       TEXT NOT NULL,
-  series_key        TEXT,
+  series_key        TEXT,                             -- feed series id
+  title_norm        TEXT,
   program_id        TEXT,
   sub_title         TEXT,
   season            INTEGER,

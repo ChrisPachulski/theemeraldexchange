@@ -400,6 +400,36 @@ proptest! {
         prop_assert_eq!(count(usize::MAX), items.len());
     }
 
+    /// Which of its airings an item currently sits on does not change the
+    /// plan, so applying the planner's moves and planning again is a no-op.
+    #[test]
+    fn applying_the_moves_and_planning_again_changes_nothing(
+        items in arb_items(12), n in 0usize..4,
+    ) {
+        let first = assign(&items, &cap(n));
+        let moved: Vec<Item> = items
+            .iter()
+            .map(|i| {
+                let mut i = i.clone();
+                if let Some(p) = first[&i.id].placed() {
+                    i.airings.swap(0, p.airing);
+                }
+                i
+            })
+            .collect();
+        let again = assign(&moved, &cap(n));
+        for i in &moved {
+            match (&first[&i.id], &again[&i.id]) {
+                (Outcome::Record(a), Outcome::Record(b)) => {
+                    prop_assert_eq!(b.airing, 0, "{} moves again", &i.id);
+                    prop_assert_eq!((a.start, a.stop), (b.start, b.stop));
+                }
+                (Outcome::Lose { .. }, Outcome::Lose { .. }) => {}
+                (a, b) => prop_assert!(false, "{}: {a:?} then {b:?}", i.id),
+            }
+        }
+    }
+
     /// Unlimited tuners: everything records on its earliest showing, untrimmed.
     #[test]
     fn with_enough_tuners_nothing_is_lost_moved_late_or_trimmed(items in arb_items(12)) {

@@ -3,8 +3,12 @@
 //! the section, rating and membership gates stay Hono's). ffmpeg is a shell
 //! stub that logs its argv and runs a scripted behaviour, so nothing dials.
 
+use super::capture::{Clock, Tuning, record_session_id};
 use super::*;
 use crate::api::{AppState, router};
+use crate::concurrency::{Acquire, Kind};
+use axum::body::Body;
+use std::sync::{Arc, Mutex};
 use crate::catalog::tests::pool;
 use crate::config::test_config;
 use axum::http::Method;
@@ -27,6 +31,7 @@ fn input(channel: f64, start: &str, stop: &str) -> NewRecording {
         title: "The News at Ten".into(),
         start_utc: start.into(),
         stop_utc: stop.into(),
+        ..NewRecording::default()
     }
 }
 
@@ -168,10 +173,9 @@ fn row(id: &str, status: &str, start: &str, stop: &str) -> Recording {
         start_utc: start.into(),
         stop_utc: stop.into(),
         status: status.into(),
-        file_path: None,
-        error: None,
         created_at: NOW.into(),
         updated_at: NOW.into(),
+        ..Recording::default()
     }
 }
 
@@ -276,21 +280,31 @@ fn after<'a>(a: &'a [String], flag: &str) -> &'a str {
 }
 
 #[test]
-fn record_args_copy_to_mpegts_bounded_overwriting_and_proxied() {
-    let a = build_record_args("https://x/live/u/p/42.ts", "/rec/r.ts", 1800.7, &proxy());
+fn record_args_copy_to_a_new_mpegts_part_with_a_read_timeout_and_proxied() {
+    let a = build_record_args("https://x/live/u/p/42.ts", "/rec/r/part-0001.ts", 1800.7, &proxy());
     assert_eq!(after(&a, "-i"), "https://x/live/u/p/42.ts");
     assert_eq!(after(&a, "-c"), "copy");
     assert_eq!(after(&a, "-f"), "mpegts");
-    assert_eq!(after(&a, "-t"), "1800");
-    // A resumed recording reuses <id>.ts: overwrite it.
-    assert_eq!(&a[a.len() - 2..], ["-y", "/rec/r.ts"]);
+    // The window plus the unsupervised-ffmpeg margin: the supervisor stops it.
+    assert_eq!(after(&a, "-t"), (1800 + ORPHAN_BOUND_SECS).to_string());
+    // Never overwrite: every attempt is a new part.
+    assert_eq!(&a[a.len() - 2..], ["-n", "/rec/r/part-0001.ts"]);
+    assert!(!a.contains(&"-y".to_string()));
+    // A stalled upstream fails the read within seconds.
+    assert_eq!(after(&a, "-rw_timeout"), "5000000");
+    assert_eq!(after(&a, "-user_agent"), UPSTREAM_USER_AGENT);
+    assert!(a.contains(&"-copyts".to_string()));
+    assert_eq!(after(&a, "-flush_packets"), "1");
     let a = build_record_args("u", "f", 0.0, &proxy());
-    assert_eq!(after(&a, "-t"), "1");
+    assert_eq!(after(&a, "-t"), (1 + ORPHAN_BOUND_SECS).to_string());
     let wl = after(&a, "-protocol_whitelist");
     assert!(!wl.contains("file") && !wl.contains("pipe"));
     assert_eq!(after(&a, "-http_proxy"), "http://127.0.0.1:9");
     let pos = |f: &str| a.iter().position(|x| x == f).unwrap();
-    assert!(pos("-http_proxy") < pos("-i"));
+    // Input options sit before the input.
+    for flag in ["-http_proxy", "-rw_timeout", "-user_agent", "-t"] {
+        assert!(pos(flag) < pos("-i"), "{flag}");
+    }
 }
 
 #[test]
@@ -323,7 +337,7 @@ impl FakeRecorder {
 }
 
 impl Recorder for FakeRecorder {
-    fn start(&self, rec: &Recording) -> Result<Option<String>, String> {
+    fn start(&self, rec: &Recording, _until: DateTime<Utc>) -> Result<Option<String>, String> {
         if self.throw_on_start {
             return Err("spawn_failed".into());
         }
@@ -466,13 +480,13 @@ async fn wait_for(mut f: impl FnMut() -> bool) {
 // never signals a shell that has not installed them yet (Rig::ready).
 
 /// Runs until signalled; dies of SIGTERM.
-const UNTIL_TERM: &str = "touch \"$c/ready\"\nexec sleep 30\n";
+const UNTIL_TERM: &str = "echo x > \"$out\"\ntouch \"$c/ready\"\nexec sleep 30\n";
 /// Like real ffmpeg: traps SIGTERM, exits 255 (no signal).
-const TRAP_255: &str =
-    "trap 'kill $! 2>/dev/null; exit 255' TERM\ntouch \"$c/ready\"\nsleep 30 &\nwait\n";
+const TRAP_255: &str = "echo x > \"$out\"\ntrap 'kill $! 2>/dev/null; exit 255' TERM\n\
+    touch \"$c/ready\"\nsleep 30 &\nwait\n";
 /// Exits 0 a beat after SIGTERM (ffmpeg flushing the file).
-const SLOW_TERM: &str =
-    "trap 'kill $! 2>/dev/null; sleep 0.3; exit 0' TERM\ntouch \"$c/ready\"\nsleep 30 &\nwait\n";
+const SLOW_TERM: &str = "echo x > \"$out\"\ntrap 'kill $! 2>/dev/null; sleep 0.3; exit 0' TERM\n\
+    touch \"$c/ready\"\nsleep 30 &\nwait\n";
 
 struct Stub {
     dir: tempfile::TempDir,
@@ -534,11 +548,16 @@ impl Stub {
     }
 
     fn pid(&self) -> i32 {
+        self.try_pid().unwrap()
+    }
+
+    /// None while the stub is between truncating and writing its pid file.
+    fn try_pid(&self) -> Option<i32> {
         std::fs::read_to_string(self.dir.path().join("ctl/pid"))
-            .unwrap()
+            .ok()?
             .trim()
             .parse()
-            .unwrap()
+            .ok()
     }
 }
 
@@ -573,7 +592,24 @@ impl Hands {
     }
 }
 
+/// The supervisor's timings shortened for stubs: quick looks, quick retries,
+/// a 1 s kill grace. Stall detection stays out of the way unless a test
+/// shortens it.
+fn fast() -> Tuning {
+    Tuning {
+        kill_grace: Duration::from_secs(1),
+        watch_every: Duration::from_millis(20),
+        backoff: Duration::from_millis(20),
+        backoff_max: Duration::from_millis(100),
+        ..Tuning::default()
+    }
+}
+
 async fn rig_clock(run: &str, clock: Clock, extra: &[(&str, &str)]) -> Rig {
+    rig_tuned(run, clock, extra, fast()).await
+}
+
+async fn rig_tuned(run: &str, clock: Clock, extra: &[(&str, &str)], tuning: Tuning) -> Rig {
     let stub = Stub::new(run);
     let (pool, db_dir) = pool().await;
     let (bin, dir) = (stub.bin(), stub.rec_dir());
@@ -594,7 +630,7 @@ async fn rig_clock(run: &str, clock: Clock, extra: &[(&str, &str)]) -> Rig {
         state.streams.tracker.clone(),
         state.streams.live.remux.clone(),
         clock,
-        Duration::from_secs(1),
+        tuning,
     );
     Rig {
         pool,
@@ -635,57 +671,129 @@ fn kill(pid: i32, sig: i32) {
     }
 }
 
+/// How many times ffmpeg was started for the recording.
+fn attempts(dir: &std::path::Path) -> usize {
+    journal::read(dir)
+        .iter()
+        .filter(|e| matches!(e, journal::Event::Start { .. }))
+        .count()
+}
+
 #[tokio::test]
-async fn recorder_spawns_ffmpeg_on_the_live_url_and_returns_the_file() {
+async fn recorder_spawns_ffmpeg_on_the_live_url_into_the_first_part() {
     let r = rig(UNTIL_TERM, NOW, &[]).await;
     let row = r.started().await;
     assert_eq!(row.status, "recording");
-    let file = r.rec.file_path_for(&row.id).to_string_lossy().into_owned();
-    assert_eq!(row.file_path.as_deref(), Some(file.as_str()));
+    let dir = r.rec.file_path_for(&row.id);
+    assert_eq!(row.file_path.as_deref(), dir.to_str());
     assert!(r.rec.running().contains(&row.id));
-    wait_for(|| !r.stub.argv().is_empty()).await;
+    r.ready().await;
     let argv = r.stub.argv();
     assert!(argv.contains(&"https://prov.example/live/u/p/7.ts".to_string()));
-    // 13:00 - 12:00 on the recorder's clock.
-    assert_eq!(after(&argv, "-t"), "3600");
+    // 13:00 plus the 3 min end padding, from 12:00 on the recorder's clock.
+    assert_eq!(after(&argv, "-t"), (3780 + ORPHAN_BOUND_SECS).to_string());
     assert!(after(&argv, "-http_proxy").starts_with("http://127.0.0.1:"));
+    assert_eq!(
+        argv.last().map(String::as_str),
+        dir.join("part-0001.ts").to_str()
+    );
+    r.rec.stop(&row.id).await;
+    // Interrupted inside its window: still a recording, to be resumed.
+    assert_eq!(status(&r.pool, &row.id).await.status, "recording");
+}
+
+#[tokio::test]
+async fn an_early_exit_inside_the_window_is_a_reconnect_not_completed() {
+    // ffmpeg writes a little and exits 0: the upstream closed the stream.
+    let hands = Hands::at(NOW);
+    let r = rig_clock("echo x > \"$out\"\nexit 0\n", hands.clock(), &[]).await;
+    let row = r.started().await;
+    let dir = r.rec.file_path_for(&row.id);
+    wait_for(|| journal::list_parts(&dir).iter().filter(|p| p.bytes > 0).count() >= 3).await;
+    let got = status(&r.pool, &row.id).await;
+    assert_eq!(got.status, "recording", "a clean exit mid-window is not the end");
+    assert!(r.rec.running().contains(&row.id));
+    // Coverage is kept current while it records.
+    wait_for(|| attempts(&dir) >= 5).await;
+    assert!(status(&r.pool, &row.id).await.bytes.unwrap_or(0) >= 6);
+    // The window closes: now it is complete, every part kept.
+    hands.set(AFTER_WINDOW);
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    let got = status(&r.pool, &row.id).await;
+    assert_eq!((got.status.as_str(), got.error), ("completed", None));
+    assert!(!r.rec.running().contains(&row.id));
+    let parts = journal::list_parts(&dir);
+    assert!(parts.len() >= 5);
+    assert!(parts.iter().all(|p| std::fs::read(&p.path).unwrap() == b"x\n"));
+    assert_eq!(got.bytes, Some(2 * parts.len() as i64));
+    // The clock stood at 12:00 throughout, so almost none of 11:00-13:00 is
+    // covered: completed, and marked partial rather than silently short.
+    assert!(got.partial && got.gap_secs.unwrap() > 7000.0);
+    assert!(dir.join(journal::MANIFEST).exists());
+}
+
+#[tokio::test]
+async fn a_recording_that_never_captured_anything_fails_when_its_window_closes() {
+    let hands = Hands::at(NOW);
+    let r = rig_clock("exit 1\n", hands.clock(), &[]).await;
+    let row = r.started().await;
+    let dir = r.rec.file_path_for(&row.id);
+    // Inside the window a failing ffmpeg is retried, not final.
+    wait_for(|| attempts(&dir) >= 3).await;
+    assert_eq!(status(&r.pool, &row.id).await.status, "recording");
+    assert!(r.rec.running().contains(&row.id));
+    hands.set(AFTER_WINDOW);
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    let got = status(&r.pool, &row.id).await;
+    assert_eq!(got.status, "failed");
+    assert_eq!(
+        got.error.as_deref(),
+        Some("no data captured: ffmpeg exited code=1 signal=")
+    );
+    assert!(!r.slot_held(&row.id));
+}
+
+#[tokio::test]
+async fn a_killed_ffmpeg_inside_the_window_is_redialled_into_a_new_part() {
+    let r = rig(UNTIL_TERM, NOW, &[]).await;
+    let row = r.started().await;
+    r.ready().await;
+    let dir = r.rec.file_path_for(&row.id);
+    let first = r.stub.pid();
+    kill(first, libc::SIGKILL);
+    wait_for(|| r.stub.try_pid().is_some_and(|p| p != first)).await;
+    wait_for(|| journal::list_parts(&dir).iter().filter(|p| p.bytes > 0).count() == 2).await;
+    assert_eq!(status(&r.pool, &row.id).await.status, "recording");
+    assert!(r.rec.running().contains(&row.id));
+    assert!(r.slot_held(&row.id), "the tuner is kept across the reconnect");
+    assert_eq!(std::fs::read(dir.join("part-0001.ts")).unwrap(), b"x\n");
+    let ends: Vec<String> = journal::read(&dir)
+        .into_iter()
+        .filter_map(|e| match e {
+            journal::Event::End { part: 1, reason, .. } => Some(reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, ["ffmpeg exited code=null signal=SIGKILL"]);
     r.rec.stop(&row.id).await;
 }
 
 #[tokio::test]
-async fn recorder_completes_on_a_clean_exit() {
-    let r = rig("exit 0\n", NOW, &[]).await;
-    let row = r.started().await;
-    assert_eq!(r.exited(&row.id).await.status, "completed");
-}
-
-#[tokio::test]
-async fn recorder_fails_a_non_zero_exit() {
-    let r = rig("exit 1\n", NOW, &[]).await;
-    let row = r.started().await;
-    let got = r.exited(&row.id).await;
-    assert_eq!(got.status, "failed");
-    assert_eq!(got.error.as_deref(), Some("ffmpeg exited code=1 signal="));
-}
-
-#[tokio::test]
-async fn a_sigterm_inside_the_window_leaves_it_recording_to_resume() {
-    // Killed by a SIGTERM from outside (the TS case).
-    let r = rig(UNTIL_TERM, NOW, &[]).await;
-    let row = r.started().await;
-    r.ready().await;
-    kill(r.stub.pid(), libc::SIGTERM);
-    assert_eq!(r.exited(&row.id).await.status, "recording");
-    // Real ffmpeg traps our SIGTERM (shutdown) and exits 255: same verdict.
+async fn a_shutdown_inside_the_window_leaves_it_recording_and_the_next_tick_resumes() {
+    // Real ffmpeg traps our SIGTERM (shutdown) and exits 255.
     let r = rig(TRAP_255, NOW, &[]).await;
     let row = r.started().await;
     r.ready().await;
     r.rec.stop_all(Duration::from_secs(5)).await;
     assert!(!r.rec.running().contains(&row.id));
+    assert!(!r.slot_held(&row.id));
     assert_eq!(status(&r.pool, &row.id).await.status, "recording");
-    // ...and the next tick resumes it.
+    // ...and the next tick resumes it, beside what it had.
     tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
     assert!(r.rec.running().contains(&row.id));
+    let dir = r.rec.file_path_for(&row.id);
+    wait_for(|| journal::list_parts(&dir).len() == 2).await;
+    assert_eq!(std::fs::read(dir.join("part-0001.ts")).unwrap(), b"x\n");
     r.rec.stop(&row.id).await;
 }
 
@@ -705,37 +813,41 @@ async fn a_sigterm_after_the_window_completes() {
 }
 
 #[tokio::test]
-async fn an_exit_after_a_cancel_keeps_cancelled_and_removes_the_partial() {
-    let r = rig(": > \"$out\"\nexec sleep 30\n", NOW, &[]).await;
+async fn an_exit_after_a_cancel_keeps_cancelled_and_removes_the_parts() {
+    let r = rig("echo x > \"$out\"\nexec sleep 30\n", NOW, &[]).await;
     let row = r.started().await;
-    let file = r.rec.file_path_for(&row.id);
-    wait_for(|| file.exists()).await;
+    let dir = r.rec.file_path_for(&row.id);
+    wait_for(|| dir.join("part-0001.ts").exists()).await;
     mark_status(&r.pool, &row.id, "cancelled", None, None, t(NOW))
         .await
         .unwrap();
     r.rec.stop(&row.id).await;
     assert_eq!(status(&r.pool, &row.id).await.status, "cancelled");
-    assert!(!file.exists());
-    // Not double-handled on a failing exit either.
+    assert!(!dir.exists());
+    // A cancel that never reached the recorder still ends the retries.
     let r = rig("exit 1\n", NOW, &[]).await;
     let row = sched(&r.pool, 7, S11, S13).await;
     mark_status(&r.pool, &row.id, "cancelled", None, None, t(NOW))
         .await
         .unwrap();
-    assert!(r.rec.start(&row).unwrap().is_some());
+    assert!(r.rec.start(&row, t(S13)).unwrap().is_some());
     assert_eq!(r.exited(&row.id).await.status, "cancelled");
+    assert!(!r.rec.file_path_for(&row.id).exists());
 }
 
 #[tokio::test]
 async fn stderr_with_creds_is_scrubbed_without_disturbing_the_recording() {
     let r = rig(
-        "echo 'error opening https://prov.example/live/u/p/7.ts' >&2\nexit 0\n",
-        NOW,
+        "echo x > \"$out\"\necho 'error opening https://prov.example/live/u/p/7.ts' >&2\nexit 0\n",
+        AFTER_WINDOW,
         &[],
     )
     .await;
     let row = r.started().await;
-    assert_eq!(r.exited(&row.id).await.status, "completed");
+    // Past its window on the recorder's clock: no reconnect.
+    assert_eq!(r.exited(&row.id).await.status, "recording");
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    assert_eq!(status(&r.pool, &row.id).await.status, "completed");
 }
 
 #[tokio::test]
@@ -806,20 +918,20 @@ async fn sigkill_backstop_fires_only_while_ffmpeg_still_runs() {
     .await;
     let row = r.started().await;
     r.ready().await;
-    tokio::time::timeout(Duration::from_secs(3), r.rec.stop(&row.id))
+    tokio::time::timeout(Duration::from_secs(3), r.rec.finish(&row.id))
         .await
         .unwrap();
     let got = status(&r.pool, &row.id).await;
     assert_eq!(got.status, "failed");
     assert_eq!(
         got.error.as_deref(),
-        Some("ffmpeg exited code=null signal=SIGKILL")
+        Some("no data captured: ffmpeg exited code=null signal=SIGKILL")
     );
     // Obeys SIGTERM: never escalated.
     let r = rig(UNTIL_TERM, AFTER_WINDOW, &[]).await;
     let row = r.started().await;
     r.ready().await;
-    r.rec.stop(&row.id).await;
+    r.rec.finish(&row.id).await;
     let got = status(&r.pool, &row.id).await;
     assert_eq!(got.status, "completed");
     assert_eq!(got.error, None);
@@ -928,9 +1040,9 @@ async fn defers_when_the_tracker_is_full_of_vod_sessions() {
 
 #[tokio::test]
 async fn the_slot_is_released_when_ffmpeg_exits_and_heartbeats_while_it_runs() {
-    let r = rig("exit 0\n", NOW, &[]).await;
+    let r = rig("exit 0\n", AFTER_WINDOW, &[]).await;
     let row = sched(&r.pool, 9, S11, S13).await;
-    assert!(r.rec.start(&row).unwrap().is_some());
+    assert!(r.rec.start(&row, t(S13)).unwrap().is_some());
     r.exited(&row.id).await;
     assert!(!r.slot_held(&row.id));
 
