@@ -282,6 +282,15 @@ div.iptv-tab__status p { margin: 0 0 .5rem; }
 /* Resume-or-start-over prompt before a resumable title plays (MediaPlayer). */
 .media-resume p { margin: 0 0 .75rem; }
 .media-resume__choices { display: flex; gap: .5rem; flex-wrap: wrap; }
+/* Family-filter notice under the player title: one quiet line, never a gate. */
+.media-filter-notice {
+  width: 100%; max-width: 960px; margin: 0; padding: 0 1rem var(--s-2);
+  font-size: var(--t-xs); color: var(--text-muted);
+}
+.media-filter-notice__label {
+  margin-right: var(--s-2); font-weight: 600; letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase; color: var(--emerald);
+}
 /* Up next card over the credits (MediaPlayer binge flow), bottom-right. */
 .media-up-next {
   position: absolute; right: var(--s-5); bottom: 7rem; z-index: 2;

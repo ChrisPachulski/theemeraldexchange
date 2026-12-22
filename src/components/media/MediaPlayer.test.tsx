@@ -12,6 +12,9 @@ import type { StreamGrant } from '../../lib/api/iptv'
 vi.mock('../../lib/hooks/useMediaLibrary', () => ({
   useReportWatch: () => vi.fn(),
 }))
+vi.mock('../../lib/hooks/usePolicy', () => ({
+  useFamilyFilters: () => null,
+}))
 
 const noop = () => {}
 
@@ -149,6 +152,31 @@ describe('MediaPlayerView end card', () => {
   it('is absent while playing', () => {
     const html = renderToStaticMarkup(<MediaPlayerView {...viewProps({ streamGrant: progressiveStreamGrant() })} />)
     expect(html).not.toContain('aria-label="Finished"')
+  })
+})
+
+describe('MediaPlayerView family-filter notice', () => {
+  const familyFilter = {
+    cuts: [],
+    notice: 'Will skip 4 violent moments (2 min 10 s). A help, not a guarantee.',
+    onReport: () => Promise.resolve(),
+    onCutReachesEnd: noop,
+  }
+
+  it('shows the notice before playback starts, as a status and not a prompt', () => {
+    const html = renderToStaticMarkup(<MediaPlayerView {...viewProps({ familyFilter })} />)
+    expect(html).toContain('Starting playback…')
+    expect(html).toContain('role="status"')
+    expect(html).toContain('Will skip 4 violent moments (2 min 10 s). A help, not a guarantee.')
+    // Nothing to answer: the only buttons are the player's own.
+    expect(html.match(/<button/g)).toHaveLength(1)
+  })
+
+  it('shows it alongside the resume prompt and renders none without filters', () => {
+    const html = renderToStaticMarkup(<MediaPlayerView {...viewProps({ familyFilter, resumePromptSecs: 772 })} />)
+    expect(html).toContain('Resume from 12:52')
+    expect(html).toContain('A help, not a guarantee.')
+    expect(renderToStaticMarkup(<MediaPlayerView {...viewProps()} />)).not.toContain('media-filter-notice')
   })
 })
 

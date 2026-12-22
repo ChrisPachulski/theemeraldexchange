@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react'
 import IptvPlayer from '../player/IptvPlayer'
-import { MediaControls, type EpisodeNav } from './MediaControls'
+import { MediaControls, type EpisodeNav, type FamilyFilterControls } from './MediaControls'
 import { episodeCode } from './EpisodePicker'
 import type { StreamGrant } from '../../lib/api/iptv'
 import {
@@ -12,6 +12,8 @@ import {
   type PlaybackGrant,
 } from '../../lib/api/media'
 import { useReportWatch } from '../../lib/hooks/useMediaLibrary'
+import { useFamilyFilters } from '../../lib/hooks/usePolicy'
+import { buildCutPlan, summarizePlan, type ContentMarks, type FilterCategory } from '../../lib/familyFilters'
 import { useModalA11y } from '../../lib/hooks/useModalA11y'
 import { getPlaybackPrefs, subtitleCueVars, usePlaybackPrefs } from '../../lib/playbackPrefs'
 import { ResumePrompt } from './ResumePrompt'
@@ -107,6 +109,9 @@ export type MediaPlayerViewProps = {
   /** "Finished" card after a movie or a show's last episode (Apple
    *  EndCardView): Replay, Done and More like this for `related`. */
   endCard?: { onReplay: () => void; related?: TmdbRef; onPick?: (item: RelatedItem) => void } | null
+  /** Family filters for this title (the person has one on): the notice shown
+   *  from before playback starts, and the plan the controls apply. */
+  familyFilter?: FamilyFilterControls | null
 }
 
 // The end card's More like this. Its own component so the player only needs
@@ -160,6 +165,7 @@ export function MediaPlayerView({
   stillWatching,
   onKeepWatching,
   endCard,
+  familyFilter,
 }: MediaPlayerViewProps) {
   const promptingResume = !error && !streamGrant && resumePromptSecs != null
   // Session-relative produced edge of the growing HLS transcode, reported by
@@ -191,6 +197,14 @@ export function MediaPlayerView({
           ×
         </button>
       </div>
+      {/* Informational only: it never takes focus or waits for an answer, so
+          autoplay (Up Next, Continue Watching) runs straight through it. */}
+      {familyFilter && (
+        <p className="media-filter-notice" role="status">
+          <span className="media-filter-notice__label">Family filters</span>
+          {familyFilter.notice}
+        </p>
+      )}
       {error && (
         <div className="iptv-tab__status iptv-tab__status--error">
           <p>{error}</p>
@@ -241,6 +255,7 @@ export function MediaPlayerView({
               chapters={chapters}
               episodeNav={episodeNav}
               trickplayUrl={trickplayUrl}
+              familyFilter={familyFilter}
             />
           )}
         </>
@@ -489,6 +504,45 @@ export function MediaPlayer({
   }, [kind, id])
   const chapters = chapterState?.id === id ? chapterState.items : undefined
 
+  // Family filters: the person's settings and, once per title, the film's
+  // content marks. Nothing is fetched while every filter is off. Playback
+  // never waits on either read: the filters are a help, not a gate. A failed
+  // read (or a media-core without the route) is reported as such.
+  const filters = useFamilyFilters()
+  const filterable = filters != null && (kind === 'movie' || kind === 'episode')
+  const [marksState, setMarksState] = useState<{ kind: PlayableKind; id: number; marks: ContentMarks | null } | null>(
+    null,
+  )
+  useEffect(() => {
+    if (!filterable) return undefined
+    let live = true
+    mediaApi
+      .contentMarks(kind, id)
+      .then(
+        (marks) => marks,
+        () => null,
+      )
+      .then((marks) => {
+        if (live) setMarksState({ kind, id, marks })
+      })
+    return () => {
+      live = false
+    }
+  }, [kind, id, filterable])
+  const marksLoaded = filterable && marksState?.kind === kind && marksState.id === id
+  const marks = marksLoaded ? marksState.marks : null
+  const filterDurationMs =
+    grant?.durationSecs != null ? grant.durationSecs * 1000 : (marks?.analysis?.duration_ms ?? null)
+  const cuts = useMemo(
+    () => (marks ? buildCutPlan(marks.items, filters, filterDurationMs) : []),
+    [marks, filters, filterDurationMs],
+  )
+  const filterNotice = !marksLoaded
+    ? null
+    : marks
+      ? (summarizePlan(cuts, { checked: marks.analysis !== null, filters })?.text ?? null)
+      : 'Family filters could not be loaded. Nothing will be skipped.'
+
   // "Play again" (session lost or frozen) re-grants where playback stopped,
   // not where the session started.
   const retry = useCallback(() => {
@@ -692,6 +746,27 @@ export function MediaPlayer({
     setEnded(true)
   }, [id, report, grant?.durationSecs])
 
+  // A skip cut runs to the film's end: that is the end of the film. With a
+  // next episode queued the countdown takes over (the cut may have jumped
+  // the window that normally arms it).
+  const onCutReachesEnd = useCallback(() => {
+    videoEl?.pause()
+    onEnded()
+    if (nextEpisode && !upNextCancelledRef.current && getPlaybackPrefs().autoplayNext) {
+      setUpNextSecs((s) => s ?? UP_NEXT_COUNTDOWN_SECS)
+    }
+  }, [videoEl, onEnded, nextEpisode])
+  const onReportContent = useCallback(
+    (report: 'missed' | 'wrong_cut', positionMs: number, category?: FilterCategory) =>
+      mediaApi.reportContent({ kind, id, report, positionMs, category }),
+    [kind, id],
+  )
+  const familyFilter = useMemo<FamilyFilterControls | null>(
+    () =>
+      filterNotice == null ? null : { cuts, notice: filterNotice, onReport: onReportContent, onCutReachesEnd },
+    [filterNotice, cuts, onReportContent, onCutReachesEnd],
+  )
+
   // End-card Replay: the session stopped at the end, so re-grant from 0.
   const replay = useCallback(() => {
     setEnded(false)
@@ -815,6 +890,7 @@ export function MediaPlayer({
       stillWatching={stillWatching != null}
       onKeepWatching={keepWatching}
       endCard={showEndCard ? { onReplay: replay, related, onPick: onPickRelated } : null}
+      familyFilter={familyFilter}
     />
   )
 }
