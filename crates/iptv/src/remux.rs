@@ -45,6 +45,8 @@ const FILM_MEMORY: Duration = Duration::from_secs(3 * 3600);
 /// A provider can send keepalives forever without a single playable frame.
 /// Allow the 15 s playlist wait and one Retry-After interval for a slow start.
 const FIRST_SEGMENT_LIMIT: Duration = Duration::from_secs(18);
+/// How long an exited child's unread stderr is still read.
+const LAST_WORDS: Duration = Duration::from_millis(250);
 /// Discontinuity bursts and large jumps warrant a progress check even at startup.
 pub const TS_STORM_LINES: u32 = 30;
 /// Jump large enough to arm the progress watchdog, in microseconds (1 h).
@@ -1220,6 +1222,39 @@ async fn supervise(
             plan.reencode = true;
         }
         let lived = spawned.elapsed();
+        // The exit can win the select while the child's last lines still sit in
+        // the pipe, and those say why it died. Bounded: a grandchild can hold
+        // the pipe open.
+        if stderr_open && !killed {
+            let until = Instant::now() + LAST_WORDS;
+            while let Ok(Ok(Some(raw))) = tokio::time::timeout_at(until, lines.next_segment()).await
+            {
+                let text = String::from_utf8_lossy(&raw);
+                let line = text.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                match probe.line(line, Instant::now()) {
+                    Verdict::Reencode(_) => {
+                        run.outcome = "reencode";
+                        sh.reencode
+                            .lock()
+                            .unwrap()
+                            .insert(plan.stream_id.clone(), Instant::now() + REENCODE_MEMORY);
+                        break;
+                    }
+                    Verdict::WatchClock(_) => run.clock_warning = true,
+                    Verdict::Log { arm_stall } => {
+                        if arm_stall {
+                            run.first_segment_ms
+                                .get_or_insert_with(|| lived.as_millis() as i64);
+                            run.segments += 1;
+                        }
+                        tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
+                    }
+                }
+            }
+        }
         let (code, signal) = match &status {
             Ok(st) => (st.code(), exit_signal(st)),
             Err(_) => (None, None),
