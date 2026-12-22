@@ -81,6 +81,9 @@ const env: Record<string, string> = {
   USE_MEDIA_CORE: '1',
   MEDIA_CORE_URL: `${STUB}/media-core`,
   MEDIA_TRANSCODER_URL: `${STUB}/transcoder`,
+  // Opt-in split-origin topology (tests/tv/gateway-origin.ts): turns on the
+  // gateway's CORS layer and Origin gate exactly as a deployment's does.
+  ...(process.env.EEX_E2E_ALLOWED_ORIGINS ? { ALLOWED_ORIGINS: process.env.EEX_E2E_ALLOWED_ORIGINS } : {}),
   // No TMDB key, no local recommender, no telemetry: the suggestions route
   // degrades to its documented 503 (coreFlows.spec.ts asserts it).
 }

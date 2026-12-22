@@ -363,3 +363,63 @@ html.tv select {
 html.tv .replay-btn {
   display: none;
 }
+
+/* ── Player: always edge to edge ──────────────────────────────────────────
+   A television has no windowed player. Same layout the app uses when the
+   modal is the fullscreen element (MediaControls.css), without needing the
+   Fullscreen API (absent or prompt-gated on TV engines). */
+html.tv .iptv-player-modal {
+  justify-content: flex-start;
+  background: #000;
+  padding: var(--tv-safe-y) var(--tv-safe-x);
+}
+
+html.tv .iptv-player-modal__header {
+  max-width: none;
+  padding: 0 0 0.5rem;
+}
+
+html.tv .iptv-player-modal__stage {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+html.tv .iptv-player-modal .iptv-player {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+html.tv .iptv-player-modal .iptv-player__video {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  min-height: 0;
+  object-fit: contain;
+}
+
+html.tv .iptv-player-modal .media-controls {
+  width: auto;
+  align-self: stretch;
+}
+
+html.tv .iptv-player__selector select,
+html.tv .playback-settings__row select {
+  min-height: 2.4rem;
+  padding: 0 0.75rem;
+}
+
+/* Nothing of the page's chrome floats over the picture (set by remote.ts;
+   a class, because old TV engines have no :has()). */
+html.tv-playing [class^='top-nav__'],
+html.tv-playing [class^='home-nav'],
+html.tv-playing .home__entries {
+  visibility: hidden;
+}

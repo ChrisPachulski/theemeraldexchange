@@ -15,7 +15,7 @@
 // [data-tv-skip] (never focused).
 
 import { isBackspace, registerPlatformKeys, remoteKey, type RemoteKey } from './keys'
-import { isTvLayer, openOsk, openPicker, type TvLayer } from './layers'
+import { dropOrphanLayers, isTvLayer, openOsk, openPicker, type TvLayer } from './layers'
 import { prefersNativeIme } from './mode'
 import { pick, type Box, type Direction } from './spatial'
 
@@ -521,6 +521,9 @@ function enterPlayer(player: HTMLElement): boolean {
 
 function settleFocus() {
   ensureSince = 0
+  dropOrphanLayers()
+  // The page chrome sits out a playing picture (tv.css: html.tv-playing).
+  document.documentElement.classList.toggle('tv-playing', !!document.querySelector(PLAYER_SEL))
   syncOverlayHistory()
   const scope = topOverlay()
   if (scope && scope.matches(PLAYER_SEL) && enterPlayer(scope)) return
@@ -569,6 +572,7 @@ export function installRemote() {
     if (typeof state().tvIdx !== 'number') onHistoryMove()
     routeFocusUntil = Date.now() + 4000
     userActed = false
+    dropOrphanLayers(true) // a keyboard or option list never outlives its screen
     scheduleEnsure()
   })
 

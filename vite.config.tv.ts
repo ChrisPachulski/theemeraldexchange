@@ -28,7 +28,7 @@ import { flooredFontShorthand, flooredFontSize } from './src/tv/fontFloorRule.ts
 //     (a file:// page may not read its own cssRules at runtime).
 //
 // TV_TARGET (a browserslist query) picks the engine; default "chrome 53"
-// (webOS 4). See docs/TV.md for what a given engine still lacks.
+// (webOS 4). `npm run check:tv` reports what a given engine still lacks.
 
 const TARGET = process.env.TV_TARGET ?? 'chrome 53'
 const TOKENS = path.resolve(import.meta.dirname, 'src/styles/tokens.css')

@@ -3,7 +3,7 @@
 // Plain DOM (no React) so they work over any field in any screen, inside a
 // native <dialog>'s top layer or a fullscreen player alike.
 
-export type TvLayer = HTMLElement & { tvClose?: () => void }
+export type TvLayer = HTMLElement & { tvClose?: () => void; tvAnchor?: HTMLElement }
 
 const LAYER_ATTR = 'data-tv-layer'
 
@@ -43,6 +43,7 @@ function mount(anchor: HTMLElement, label: string, className: string): TvLayer {
   layer.setAttribute('aria-modal', 'true')
   layer.setAttribute('aria-label', label)
   layer.tabIndex = -1
+  layer.tvAnchor = anchor
   layer.tvClose = () => {
     layer.remove()
     if (anchor.isConnected) anchor.focus()
@@ -148,4 +149,14 @@ export function openOsk(field: HTMLInputElement | HTMLTextAreaElement): TvLayer 
 
 export function isTvLayer(el: Element | null): el is TvLayer {
   return !!el && el.hasAttribute(LAYER_ATTR)
+}
+
+/** Remove layers whose field is gone (its screen or dialog closed under
+ *  them), or every layer when `all` (the screen changed). */
+export function dropOrphanLayers(all = false) {
+  const layers = document.querySelectorAll<TvLayer>(`[${LAYER_ATTR}]`)
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i]
+    if (all || !layer.tvAnchor || !layer.tvAnchor.isConnected) layer.remove()
+  }
 }
