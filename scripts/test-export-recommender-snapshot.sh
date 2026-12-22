@@ -127,7 +127,7 @@ expect "the sources are untouched" "$(sums)" "$before"
 exec 9>&-
 wait "$writer"
 expect "only the snapshot's files are written" "$(cd "$tmp" && find . -newer "$tmp/mark" -type f ! -path './app data/*' | sort | tr '\n' ' ')" \
-  "./calls ./snap shot/exchange.db ./snap shot/library.json ./snap shot/plays.json ./snap shot/rejections.json ./snap shot/seal-after ./snap shot/user-feedback.json "
+  "./calls ./snap shot/exchange.db ./snap shot/library.json ./snap shot/plays.json ./snap shot/rejections.json ./snap shot/seal-after ./snap shot/user-feedback.json ./snap shot/working/exchange.db ./snap shot/working/library.json ./snap shot/working/plays.json ./snap shot/working/rejections.json ./snap shot/working/seal-after ./snap shot/working/user-feedback.json "
 
 expect "the copy holds the pages that were still in the log" \
   "$(sqlite3 "file:${out// /%20}/exchange.db?immutable=1" "SELECT group_concat(tmdb_id) FROM (SELECT tmdb_id FROM titles ORDER BY 1)")" "901,902,904"
@@ -148,6 +148,17 @@ expect "plays.json" "$(sqlite3 :memory: "SELECT group_concat(json_extract(value,
    FROM json_each(CAST(readfile('$out/plays.json') AS TEXT));")" \
   "local:a movie 901 2030-01-06T20:00:00+00:00;local:a tv 902 2030-01-08T20:00:00+00:00;local:a movie 905 2030-01-11T00:00:00+00:00;local:b movie 905 2030-02-02T20:00:00+00:00;local:a movie 905 2030-02-10T00:00:00+00:00;local:a movie 901 2030-02-12T00:00:00+00:00"
 expect "the seal is written" "$(cat "$out/seal-after")" "2030-03-01"
+w="$out/working"
+expect "working/: nothing in the database from the seal on" \
+  "$(sqlite3 "file:${w// /%20}/exchange.db?immutable=1" "SELECT group_concat(tmdb_id) FROM user_feedback; SELECT count(*) FROM rec_log; SELECT count(*) FROM titles;" | tr '\n' ' ')" "901 1 3 "
+[[ "$(grep -c '2030-03-09T12\|2031-01-01T00' "$out/exchange.db" -a)" != 0 ]] || fail "the full copy lost its sealed rows"
+! grep -qa '2030-03-09T12\|2031-01-01T00' "$w/exchange.db" || fail "deleted rows are still readable in working/exchange.db"
+ok "working/: the deleted rows are not left in the file"
+expect "working/: a title judged in the sealed period leaves the undated lists" \
+  "$(json "$w/user-feedback.json" "json(j)")$(json "$w/rejections.json" "json(j)")" \
+  '{"local:a":{"movie":{"liked":[{"id":901,"title":"One"}],"disliked":[]},"tv":{"liked":[],"disliked":[]}}}{"movie":[],"tv":[]}'
+expect "working/: library and plays before the seal are kept" \
+  "$(json "$w/library.json" "json_array_length(j, '\$.movie') || json_array_length(j, '\$.tv')")$(json "$w/plays.json" "json_array_length(j)")" "216"
 for line in "user_feedback rows|3" "rec_log rows|1" "titles|3" "feedback span|2030-01-05 .. 2030-03-09" \
   "library movies|2" "library shows|1" "library added span|2029-11-01 .. 2030-02-01" "household rejections|1" \
   "plays|6" "plays from emerald|3" "plays from plex|2" "plays from plex-history|1" "members|2" \
@@ -160,6 +171,10 @@ ok "the report counts rows and gives the date spans"
 
 rm -rf "$out"
 PLEX_DB=none LIBRARY_SOURCE=media-db "$export" "$out" > "$tmp/report"
+[[ ! -e "$out/working" ]] || fail "a working copy without a seal"
+SEAL_AFTER=2030-02-01 PLEX_DB=none "$export" "$tmp/early" > /dev/null
+expect "working/: later adds and plays are cut" \
+  "$(json "$tmp/early/working/library.json" "json_array_length(j, '\$.movie')")$(json "$tmp/early/working/plays.json" "json_array_length(j)")" "12"
 expect "without Plex, only Emerald's plays" "$(json "$out/plays.json" "json_array_length(j)")" "3"
 expect "the library from media-core's scan" "$(json "$out/library.json" "j")" \
   '{"movie":[{"tmdbId":901,"title":"One","added":"2029-12-01T08:00:00Z"},{"tmdbId":905,"title":"Five","added":"2030-02-01T08:00:00Z"}],"tv":[{"tmdbId":902,"title":"Two","added":"2029-11-01T08:00:00Z"}]}'

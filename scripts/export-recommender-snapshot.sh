@@ -15,6 +15,10 @@
 #                       media-core's media_watch_state and Plex's own history
 #   seal-after          only with SEAL_AFTER: the first day of the final period
 #                       that rolling-eval then refuses to read outside --grader
+#   working/            only with SEAL_AFTER: the same files with everything
+#                       dated from that day on removed. Give this directory to
+#                       whoever tunes the ranker; the one above it is the
+#                       grader's.
 #
 # Every path can be overridden:
 #   APPDATA           /mnt/user/appdata
@@ -259,6 +263,68 @@ SELECT 'span', COALESCE(strftime('%Y-%m-%d', min(at), 'unixepoch'), '-') || ' ..
 ")"
 [[ -s "$work/plays.json" ]] || die "plays.json was not written"
 
+# --- working/ --------------------------------------------------------------
+# The copy without the final period. The gateway's two lists carry no dates, so
+# a title judged in that period leaves them altogether.
+if [[ -n "${SEAL_AFTER:-}" ]]; then
+  mkdir "$work/working"
+  cp "$work/exchange.db" "$work/working/exchange.db"
+  sealed_db="$(ro "$work/exchange.db")"
+  # sealed_ids <kind>: titles with a judgment on or after the seal.
+  sealed_ids() {
+    printf "SELECT tmdb_id FROM ex.user_feedback WHERE kind = '%s' AND ts >= '%s'" "$1" "$SEAL_AFTER"
+    printf " UNION SELECT l.tmdb_id FROM ex.rec_outcomes o JOIN ex.rec_log l ON l.id = o.rec_id"
+    printf " WHERE l.kind = '%s' AND o.ts >= '%s'" "$1" "$SEAL_AFTER"
+    if [[ "$has_rejections" == 1 ]]; then
+      printf " UNION SELECT tmdb_id FROM ex.household_rejections WHERE kind = '%s' AND ts >= '%s'" "$1" "$SEAL_AFTER"
+    fi
+  }
+  has_rejections="$(sqlite3 -bail -batch "$sealed_db" \
+    "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'household_rejections';")"
+  movies="$(sealed_ids movie)"
+  shows="$(sealed_ids tv)"
+  # open_items <json array expression> <id query>
+  open_items() {
+    printf "(SELECT json_group_array(json(value)) FROM json_each(%s) WHERE json_extract(value, '\$.id') NOT IN (%s))" "$1" "$2"
+  }
+  sql "
+ATTACH '$sealed_db' AS ex;
+CREATE TEMP TABLE done AS
+SELECT writefile('$work/working/rejections.json', json_object(
+    'movie', json($(open_items "COALESCE(json_extract(j, '\$.movie'), '[]')" "$movies")),
+    'tv', json($(open_items "COALESCE(json_extract(j, '\$.tv'), '[]')" "$shows"))))
+  FROM (SELECT CAST(readfile('$work/rejections.json') AS TEXT) AS j);
+INSERT INTO done
+SELECT writefile('$work/working/user-feedback.json', COALESCE(json_group_object(m.key, json_object(
+    'movie', json_object(
+      'liked', json($(open_items "COALESCE(json_extract(m.value, '\$.movie.liked'), '[]')" "$movies")),
+      'disliked', json($(open_items "COALESCE(json_extract(m.value, '\$.movie.disliked'), '[]')" "$movies"))),
+    'tv', json_object(
+      'liked', json($(open_items "COALESCE(json_extract(m.value, '\$.tv.liked'), '[]')" "$shows")),
+      'disliked', json($(open_items "COALESCE(json_extract(m.value, '\$.tv.disliked'), '[]')" "$shows"))))), '{}'))
+  FROM json_each(CAST(readfile('$work/user-feedback.json') AS TEXT)) AS m;
+INSERT INTO done
+SELECT writefile('$work/working/library.json', json_object(
+    'movie', json((SELECT json_group_array(json(value)) FROM json_each(j, '\$.movie')
+                   WHERE json_extract(value, '\$.added') < '$SEAL_AFTER')),
+    'tv', json((SELECT json_group_array(json(value)) FROM json_each(j, '\$.tv')
+                WHERE json_extract(value, '\$.added') < '$SEAL_AFTER'))))
+  FROM (SELECT CAST(readfile('$work/library.json') AS TEXT) AS j);
+INSERT INTO done
+SELECT writefile('$work/working/plays.json', (SELECT json_group_array(json(value))
+    FROM json_each(CAST(readfile('$work/plays.json') AS TEXT))
+    WHERE json_extract(value, '\$.ts') < '$SEAL_AFTER'));"
+  # Every table that dates its rows, whatever later migrations add. Deleted
+  # content is overwritten with zeros, not only unlinked.
+  dated="$(sqlite3 -bail -batch "$work/working/exchange.db" "
+    SELECT 'DELETE FROM \"' || m.name || '\" WHERE \"' || c.name || '\" >= ''$SEAL_AFTER'';'
+    FROM sqlite_master m JOIN pragma_table_info(m.name) c
+    WHERE m.type = 'table' AND m.sql NOT LIKE 'CREATE VIRTUAL%'
+      AND c.name IN ('ts', 'added_at', 'seen_at');")"
+  sqlite3 -bail -batch "$work/working/exchange.db" "PRAGMA secure_delete=ON; BEGIN; $dated COMMIT;" > /dev/null
+  echo "$SEAL_AFTER" > "$work/working/seal-after"
+fi
+
 # --- hand over -------------------------------------------------------------
 for name in exchange.db library.json user-feedback.json rejections.json plays.json; do
   mv -f "$work/$name" "$out/$name"
@@ -267,6 +333,9 @@ rm -f "$out/exchange.db-wal" "$out/exchange.db-shm"
 if [[ -n "${SEAL_AFTER:-}" ]]; then
   echo "$SEAL_AFTER" > "$out/seal-after"
 fi
+# An older export's working copy would not match these files.
+rm -rf "$out/working"
+if [[ -d "$work/working" ]]; then mv "$work/working" "$out/working"; fi
 
 echo "snapshot written to $out"
 echo "library from: $library_from"
@@ -297,4 +366,5 @@ while IFS='|' read -r what count; do
 done <<< "$play_counts"
 if [[ -n "${SEAL_AFTER:-}" ]]; then
   echo "sealed after|$SEAL_AFTER"
+  echo "copy without the sealed period|$out/working"
 fi
