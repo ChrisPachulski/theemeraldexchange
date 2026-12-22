@@ -1,0 +1,986 @@
+{
+  "service": "recommender",
+  "routes": [
+    {
+      "path": "/events/feedback",
+      "methods": [
+        "POST"
+      ],
+      "fallback": true,
+      "service": false
+    },
+    {
+      "path": "/events/feedback/clear",
+      "methods": [
+        "POST"
+      ],
+      "fallback": true,
+      "service": false
+    },
+    {
+      "path": "/events/impressions",
+      "methods": [
+        "POST"
+      ],
+      "fallback": true,
+      "service": false
+    },
+    {
+      "path": "/events/rejection",
+      "methods": [
+        "POST"
+      ],
+      "fallback": true,
+      "service": false
+    },
+    {
+      "path": "/events/rejection/clear",
+      "methods": [
+        "POST"
+      ],
+      "fallback": true,
+      "service": false
+    },
+    {
+      "path": "/events/shown",
+      "methods": [
+        "POST"
+      ],
+      "fallback": true,
+      "service": false
+    },
+    {
+      "path": "/health",
+      "methods": [
+        "GET"
+      ],
+      "fallback": true,
+      "service": false
+    },
+    {
+      "path": "/metrics/funnel",
+      "methods": [
+        "GET"
+      ],
+      "fallback": true,
+      "service": false
+    },
+    {
+      "path": "/score",
+      "methods": [
+        "POST"
+      ],
+      "fallback": true,
+      "service": false
+    }
+  ],
+  "operations": [
+    {
+      "method": "ANY",
+      "path": "/events/feedback",
+      "tag": "recommender",
+      "summary": "Any other method: FastAPI-style 405",
+      "auth": "internal-open",
+      "responses": {
+        "405": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/events/feedback",
+      "tag": "recommender",
+      "summary": "Record a like/dislike/watched/clicked signal",
+      "auth": "shared-secret",
+      "gates": [
+        "internal-principal"
+      ],
+      "request": {
+        "content_type": "application/json",
+        "source": "untyped",
+        "description": "validated field by field (422 lists the violations)"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "422": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "Internal Server Error"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "ANY",
+      "path": "/events/feedback/clear",
+      "tag": "recommender",
+      "summary": "Any other method: FastAPI-style 405",
+      "auth": "internal-open",
+      "responses": {
+        "405": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/events/feedback/clear",
+      "tag": "recommender",
+      "summary": "Clear a member's signal on a title",
+      "auth": "shared-secret",
+      "gates": [
+        "internal-principal"
+      ],
+      "request": {
+        "content_type": "application/json",
+        "source": "untyped",
+        "description": "validated field by field (422 lists the violations)"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "422": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "Internal Server Error"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "ANY",
+      "path": "/events/impressions",
+      "tag": "recommender",
+      "summary": "Any other method: FastAPI-style 405",
+      "auth": "internal-open",
+      "responses": {
+        "405": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/events/impressions",
+      "tag": "recommender",
+      "summary": "Record ranked impressions",
+      "auth": "shared-secret",
+      "gates": [
+        "internal-principal"
+      ],
+      "request": {
+        "content_type": "application/json",
+        "source": "untyped",
+        "description": "validated field by field (422 lists the violations)"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "count": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "count"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "422": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "Internal Server Error"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "ANY",
+      "path": "/events/rejection",
+      "tag": "recommender",
+      "summary": "Any other method: FastAPI-style 405",
+      "auth": "internal-open",
+      "responses": {
+        "405": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/events/rejection",
+      "tag": "recommender",
+      "summary": "Record a household veto",
+      "auth": "shared-secret",
+      "gates": [
+        "internal-principal"
+      ],
+      "request": {
+        "content_type": "application/json",
+        "source": "untyped",
+        "description": "validated field by field (422 lists the violations)"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "422": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "Internal Server Error"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "ANY",
+      "path": "/events/rejection/clear",
+      "tag": "recommender",
+      "summary": "Any other method: FastAPI-style 405",
+      "auth": "internal-open",
+      "responses": {
+        "405": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/events/rejection/clear",
+      "tag": "recommender",
+      "summary": "Clear a household veto",
+      "auth": "shared-secret",
+      "gates": [
+        "internal-principal"
+      ],
+      "request": {
+        "content_type": "application/json",
+        "source": "untyped",
+        "description": "validated field by field (422 lists the violations)"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "422": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "Internal Server Error"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "ANY",
+      "path": "/events/shown",
+      "tag": "recommender",
+      "summary": "Any other method: FastAPI-style 405",
+      "auth": "internal-open",
+      "responses": {
+        "405": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/events/shown",
+      "tag": "recommender",
+      "summary": "Record titles shown to a member",
+      "auth": "shared-secret",
+      "gates": [
+        "internal-principal"
+      ],
+      "request": {
+        "content_type": "application/json",
+        "source": "untyped",
+        "description": "validated field by field (422 lists the violations)"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "count": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "count"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "422": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "Internal Server Error"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "ANY",
+      "path": "/health",
+      "tag": "recommender",
+      "summary": "Any other method: FastAPI-style 405",
+      "auth": "internal-open",
+      "responses": {
+        "405": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/health",
+      "tag": "recommender",
+      "summary": "Liveness, model and catalog state (private listener)",
+      "auth": "internal-open",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "status document"
+        },
+        "503": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "status document"
+        }
+      }
+    },
+    {
+      "method": "ANY",
+      "path": "/metrics/funnel",
+      "tag": "recommender",
+      "summary": "Any other method: FastAPI-style 405",
+      "auth": "internal-open",
+      "responses": {
+        "405": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/metrics/funnel",
+      "tag": "recommender",
+      "summary": "Impression-to-conversion funnel (GET /api/recommender/metrics relays it)",
+      "auth": "shared-secret",
+      "params": [
+        {
+          "name": "window_days",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "funnel metrics"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "422": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "ANY",
+      "path": "/score",
+      "tag": "recommender",
+      "summary": "Any other method: FastAPI-style 405",
+      "auth": "internal-open",
+      "responses": {
+        "405": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/score",
+      "tag": "recommender",
+      "summary": "Score candidates for a member",
+      "auth": "shared-secret",
+      "gates": [
+        "internal-principal"
+      ],
+      "request": {
+        "content_type": "application/json",
+        "source": "untyped",
+        "description": "validated field by field (422 lists the violations)"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "ranked items with timings"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "422": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "Internal Server Error"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {}
+            },
+            "required": [
+              "detail"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    }
+  ],
+  "schemas": {}
+}
