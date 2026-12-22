@@ -1,0 +1,27 @@
+{
+  "service": "gateway",
+  "exchanges": 30,
+  "passed": 30,
+  "operations_exercised": [
+    "DELETE /api/feedback/{kind}/{tmdb_id}/{signal}",
+    "DELETE /api/settings/anthropic-key",
+    "DELETE /api/watchlist/{kind}/{id}",
+    "GET /api/feedback",
+    "GET /api/health",
+    "GET /api/limits",
+    "GET /api/policy",
+    "GET /api/ratings",
+    "GET /api/settings/anthropic-key",
+    "GET /api/suggestions/{kind}",
+    "GET /api/telemetry/config",
+    "GET /api/users/policies",
+    "GET /api/version",
+    "GET /api/watchlist",
+    "POST /api/feedback",
+    "POST /api/media/playback/{kind}/{id}",
+    "PUT /api/settings/anthropic-key",
+    "PUT /api/users/{sub}/policy",
+    "PUT /api/watchlist/{kind}/{id}"
+  ],
+  "failures": []
+}

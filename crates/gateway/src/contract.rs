@@ -21,7 +21,7 @@ use api_contract::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::proxy::fake::Fake;
+use crate::proxy::fake::{Fake, Route};
 use crate::testutil::{self, ADMIN as ADMIN_SUB, ALICE, BOB, CAROL};
 
 /// Everything on: media-core, IPTV, DVR.
@@ -929,3 +929,53 @@ const KNOWN_PROBE_EXCEPTIONS: &[(&str, &str)] = &[
     // probe runs with media-core on, where the same path is the session proxy.
     ("GET", "/api/media/images/tmdb/{name}"),
 ];
+
+/// Replay tests/vectors/api-gateway.json against the real edge routes, with
+/// media-core stood in for the playback grant.
+#[tokio::test]
+async fn real_responses_conform_to_the_contract() {
+    let part = part().await;
+    let fake = Fake::start(SECRET).await;
+    fake.set_routes(vec![
+        Route::json(
+            "POST",
+            "/mc/api/media/play/movie/7/grant",
+            200,
+            json!({
+                "directPlay": true,
+                "transcoderRequired": false,
+                "reason": "direct play",
+                "file": { "container": "mp4", "duration_secs": 3600, "video_codec": "h264" },
+                "streamUrl": "/api/media/stream/movie/7",
+            }),
+        ),
+        Route::json("POST", "/mc/api/media/play/movie/404/grant", 404, json!({ "error": "not found" })),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let urls = [
+        ("MEDIA_CORE_URL", format!("{}/mc", fake.url)),
+        ("MEDIA_TRANSCODER_URL", format!("{}/tc", fake.url)),
+        ("IPTV_SERVICE_URL", format!("{}/iptv", fake.url)),
+        ("MEDIA_DB_PATH", dir.path().join("media.db").to_str().unwrap().to_string()),
+    ];
+    let mut env: Vec<(&str, &str)> = urls.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    env.extend_from_slice(FULL);
+    let st = testutil::user_state(&dir, &env).await;
+    let member = testutil::member(&st, ALICE, "alice", "user").await;
+    let admin = testutil::member(&st, ADMIN_SUB, "admin", "admin").await;
+    let app = crate::app::api_routes(&st);
+
+    let file = api_contract::flows::load("tests/vectors/api-gateway.json");
+    let mut rec = api_contract::part::Recorder::new(&part);
+    let failures = api_contract::flows::replay(&app, &file, &mut rec, |actor| match actor {
+        "anonymous" => vec![],
+        "member" => vec![
+            ("cookie".into(), member.clone()),
+            ("x-eex-expected-sub".into(), ALICE.into()),
+        ],
+        "admin" => vec![("cookie".into(), admin.clone())],
+        other => panic!("unknown actor {other}"),
+    })
+    .await;
+    api_contract::check_conformance(&rec.finish(), &failures);
+}

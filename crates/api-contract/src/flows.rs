@@ -30,6 +30,10 @@ pub struct VectorFile {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Flow {
     pub name: String,
+    /// Upstream stand-ins the flow needs (`media-core-stub` ...); a runner
+    /// that cannot provide one skips the flow.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
     pub steps: Vec<Step>,
 }
 
