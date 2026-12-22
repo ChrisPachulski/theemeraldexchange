@@ -30,4 +30,6 @@ pub mod xmltv;
 pub mod xtream;
 
 #[cfg(test)]
+mod livestart_bench;
+#[cfg(test)]
 mod testpanel;
