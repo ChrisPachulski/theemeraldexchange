@@ -118,7 +118,7 @@ function EE_ContinueWatching(rows as object, cap as integer) as object
     for each r in rows
         if (r.kind = "movie" or r.kind = "episode") and not r.completed and r.positionSecs > 0 then eligible.Push(r)
     end for
-    eligible.SortBy("watchedAt", "r")
+    eligible = EE_TopDesc(eligible, "watchedAt", 500)
     seen = {}
     out = []
     for each r in eligible
@@ -129,6 +129,29 @@ function EE_ContinueWatching(rows as object, cap as integer) as object
             seen[key] = true
         end if
         if keep and out.Count() < cap then out.Push(r)
+    end for
+    return out
+end function
+
+' The `cap` largest items by a string field, largest first; ties keep their
+' incoming order. Bounded insertion, so a whole library costs O(n * cap).
+function EE_TopDesc(items as object, field as string, cap as integer) as object
+    out = []
+    for each item in items
+        key = EE_Str(item[field])
+        i = out.Count()
+        while i > 0 and EE_Str(out[i - 1][field]) < key
+            i = i - 1
+        end while
+        if i < cap
+            tail = []
+            while out.Count() > i
+                tail.Unshift(out.Pop())
+            end while
+            out.Push(item)
+            out.Append(tail)
+            if out.Count() > cap then out.Pop()
+        end if
     end for
     return out
 end function
@@ -173,14 +196,7 @@ end function
 
 ' Library items newest first by added_at (ISO strings sort lexically).
 function EE_RecentlyAdded(items as object, cap as integer) as object
-    sorted = []
-    sorted.Append(items)
-    sorted.SortBy("addedAt", "r")
-    out = []
-    for each item in sorted
-        if out.Count() < cap then out.Push(item)
-    end for
-    return out
+    return EE_TopDesc(items, "addedAt", cap)
 end function
 
 ' GET /api/suggestions/{kind}: { source, items: [{ id (TMDB), title, posterPath, overview, year }] }.

@@ -1,0 +1,11 @@
+sub main()
+    T_Init()
+    Test_Urls()
+    Test_Requests()
+    Test_Link()
+    Test_Resume()
+    Test_Epg()
+    Test_Mappers()
+    Test_DeepLinkCaps()
+    T_Done()
+end sub
