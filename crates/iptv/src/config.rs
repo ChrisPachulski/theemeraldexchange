@@ -61,6 +61,13 @@ pub struct Config {
     pub iptv_disabled: bool,
     pub dvr_enabled: bool,
     pub dvr_dir: String,
+    /// Ad break detection on finished recordings (`AD_DETECT=0` turns it off;
+    /// it only ever runs with DVR on).
+    pub ad_detect: bool,
+    /// Wall-clock limit on one recording's decode, not counting time paused.
+    pub ad_detect_timeout_secs: u64,
+    /// A break below this confidence (0.5-1) is not written.
+    pub ad_detect_min_confidence: f64,
     /// Nightly iptv.db snapshots (DB_BACKUP_*, the backend's knobs for its own DBs).
     pub db_backup_dir: String,
     pub db_backup_keep: u64,
@@ -170,6 +177,18 @@ impl Config {
             iptv_disabled: flag("IPTV_DISABLED"),
             dvr_enabled: flag("DVR_ENABLED"),
             dvr_dir: raw("DVR_DIR", "./data/recordings"),
+            ad_detect: get("AD_DETECT").as_deref() != Some("0"),
+            ad_detect_timeout_secs: pos("AD_DETECT_TIMEOUT_SECS", 7200)?,
+            ad_detect_min_confidence: match opt("AD_DETECT_MIN_CONFIDENCE") {
+                None => 0.8,
+                Some(v) => v
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|c| (0.5..=1.0).contains(c))
+                    .ok_or_else(|| {
+                        format!("Invalid env var AD_DETECT_MIN_CONFIDENCE: expected 0.5-1, got {v:?}")
+                    })?,
+            },
             db_backup_dir: raw("DB_BACKUP_DIR", "./data/backups"),
             db_backup_keep: pos("DB_BACKUP_KEEP", 7)?,
             db_backup_cron: raw("DB_BACKUP_CRON", "30 3 * * *"),

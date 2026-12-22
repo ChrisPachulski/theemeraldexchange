@@ -118,7 +118,7 @@ pub fn router(state: AppState) -> Router {
         .route("/internal/availability", post(internal_availability))
         .merge(crate::streams::routes())
         .merge(if state.dvr.is_some() {
-            crate::dvr::routes()
+            crate::dvr::routes().merge(crate::ad_detect::routes())
         } else {
             Router::new()
         })

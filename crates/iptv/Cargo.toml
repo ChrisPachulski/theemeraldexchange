@@ -12,6 +12,12 @@ publish = false
 name = "iptv"
 path = "src/main.rs"
 
+# Scores ad detection (and Comskip) against hand-labelled recordings; see the
+# top of the file. Not part of the service image.
+[[bin]]
+name = "ad-eval"
+path = "src/bin/ad_eval.rs"
+
 [lib]
 name = "iptv"
 path = "src/lib.rs"

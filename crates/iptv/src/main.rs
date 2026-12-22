@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use iptv::{api, backup, config::Config, db, dvr, feed_sweep, scheduler, sync::CatalogSync};
+use iptv::{ad_detect, api, backup, config::Config, db, dvr, feed_sweep, scheduler, sync::CatalogSync};
 use tracing::Level;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::{LevelFilter, filter_fn};
@@ -41,6 +41,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .dvr
         .clone()
         .map(|r| dvr::spawn_scheduler(pool.clone(), r, dvr::TICK_EVERY));
+    // Ad breaks in finished recordings: a catch-up pass now, then after each
+    // recording (DVR on and AD_DETECT not 0; None otherwise).
+    let ads = ad_detect::spawn(&state);
     let _backup = backup::spawn(pool.clone(), config.clone());
 
     let _jobs = if config.sync_enabled() {
@@ -72,6 +75,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // window stays 'recording' and resumes on the next boot.
     if let Some(job) = dvr_job {
         job.abort();
+    }
+    if let Some(ads) = ads {
+        ads.stop().await;
     }
     if let Some(r) = recorder {
         r.stop_all(std::time::Duration::from_secs(6)).await;

@@ -404,6 +404,8 @@ struct Shared {
     now: Clock,
     kill_grace: Duration,
     children: Mutex<HashMap<String, Child>>,
+    /// Notified when a recording is marked completed (ad detection waits on it).
+    finished: Arc<tokio::sync::Notify>,
 }
 
 /// Spawns one ffmpeg per recording. Cheap to clone; clones share children.
@@ -434,7 +436,13 @@ impl FfmpegRecorder {
             now,
             kill_grace,
             children: Mutex::default(),
+            finished: Arc::default(),
         }))
+    }
+
+    /// Notified each time a recording reaches `completed`.
+    pub fn finished(&self) -> Arc<tokio::sync::Notify> {
+        self.0.finished.clone()
     }
 
     pub fn file_path_for(&self, id: &str) -> PathBuf {
@@ -561,7 +569,9 @@ impl FfmpegRecorder {
             return Ok(());
         }
         if sigtermed || code == Some(0) {
-            mark_status(&sh.pool, id, "completed", None, None, now).await
+            mark_status(&sh.pool, id, "completed", None, None, now).await?;
+            sh.finished.notify_one();
+            Ok(())
         } else {
             let code = code.map_or_else(|| "null".into(), |c| c.to_string());
             let signal = signal.map(signal_name).unwrap_or_default();
