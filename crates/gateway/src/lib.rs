@@ -8,6 +8,7 @@ pub mod app;
 pub mod arr;
 pub mod backup;
 pub mod config;
+pub mod ingress;
 pub mod jsonl;
 pub mod media_token;
 pub mod parental;
