@@ -44,6 +44,10 @@ ENV_DIR = "FAMILY_FILTER_MODEL_DIR"
 MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
 STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
 CONTEXT = 77
+# Cosine similarity below GATE_LOW counts as no match; at GATE_HIGH or above as a full match.
+# For scale: web image/caption pairs are commonly treated as matching from about 0.28 with
+# this model, and unrelated photos scored 0.19-0.24 against these prompts in a spot check.
+GATE_LOW, GATE_HIGH = 0.21, 0.25
 
 PROMPTS = {
     "violence": [
@@ -103,6 +107,36 @@ PROMPTS = {
         "a cartoon",
         "a person cooking in a kitchen",
         "a red sunset",
+        "a photo of food",
+        "fruit on a table",
+        "an object on a table",
+        "a close-up of hands",
+        "a building",
+        "trees in a forest",
+        "the sea",
+        "a person driving a car",
+        "people sitting in an office",
+        "a person talking on the phone",
+        "a person reading",
+        "people shaking hands",
+        "people hugging",
+        "a person running",
+        "a person riding a horse",
+        "a person in a suit",
+        "a woman in a dress",
+        "a shirtless man at the beach",
+        "a baby",
+        "a group of friends laughing",
+        "a dark room",
+        "a night sky",
+        "a spaceship",
+        "a robot",
+        "a pet dog or cat",
+        "a wild animal",
+        "a toy",
+        "a map",
+        "a computer screen",
+        "a movie scene",
     ],
 }
 
@@ -233,8 +267,8 @@ class ClipZeroShot:
                              for g in PROMPTS}
         del text
         self.thresholds = {
-            "violence": Thresholds(enter=0.55, exit=0.35, level2=0.70, level3=0.60),
-            "sex": Thresholds(enter=0.55, exit=0.35, level2=0.70, level3=0.60),
+            "violence": Thresholds(enter=0.50, exit=0.30, level2=0.70, level3=0.50),
+            "sex": Thresholds(enter=0.50, exit=0.30, level2=0.70, level3=0.50),
         }
 
     def embed(self, frames: np.ndarray) -> np.ndarray:
@@ -246,20 +280,27 @@ class ClipZeroShot:
             out.append(e / np.linalg.norm(e, axis=1, keepdims=True))
         return np.concatenate(out)
 
-    def group_shares(self, frames: np.ndarray) -> dict:
-        logits = 100.0 * self.embed(frames) @ self._text.T
+    def score(self, frames: np.ndarray) -> dict:
+        sims = self.embed(frames) @ self._text.T
+        logits = 100.0 * sims
         logits -= logits.max(axis=1, keepdims=True)
         p = np.exp(logits)
         p /= p.sum(axis=1, keepdims=True)
-        return {g: p[:, idx].sum(axis=1) for g, idx in self._group_index.items()}
+        share = {g: p[:, idx].sum(axis=1) for g, idx in self._group_index.items()}
+        best = {g: sims[:, idx].max(axis=1) for g, idx in self._group_index.items()}
 
-    def score(self, frames: np.ndarray) -> dict:
-        s = self.group_shares(frames)
+        # A share is only relative: a picture unlike every prompt still hands
+        # its probability to something. The gate scales a share down when even
+        # the best-matching prompt of the group is a weak match in absolute terms.
+        def gate(*groups):
+            top = np.maximum.reduce([best[g] for g in groups])
+            return np.clip((top - GATE_LOW) / (GATE_HIGH - GATE_LOW), 0.0, 1.0)
+
         return {
-            "violence": s["violence"] + s["gore"],
-            "violence.strong": s["gore"],
-            "sex": s["nudity"] + s["sex"],
-            "sex.strong": s["sex"],
+            "violence": (share["violence"] + share["gore"]) * gate("violence", "gore"),
+            "violence.strong": share["gore"] * gate("gore"),
+            "sex": (share["nudity"] + share["sex"]) * gate("nudity", "sex"),
+            "sex.strong": share["sex"] * gate("sex"),
         }
 
 
