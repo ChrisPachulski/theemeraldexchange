@@ -214,6 +214,7 @@ pub fn positive_int(v: &Value) -> Option<u64> {
 pub const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct IdTitle {
     pub id: u64,
     pub title: String,
@@ -247,6 +248,8 @@ pub fn normalize_id_title_list(v: Option<&Value>) -> Vec<IdTitle> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "TitleKind"))]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Movie,
@@ -307,6 +310,8 @@ impl Signal {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "FeedbackLists"))]
 pub struct KindLists {
     pub liked: Vec<IdTitle>,
     pub disliked: Vec<IdTitle>,
@@ -315,6 +320,7 @@ pub struct KindLists {
 /// One member's likes (private signal) and dislikes (rolled into the
 /// household rejection list by the route).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct UserFeedback {
     pub movie: KindLists,
     pub tv: KindLists,
@@ -545,6 +551,8 @@ impl JsonStore<Rejections> {
 /// `id` is the tmdbId for movies and the tvdbId for series; `added_at` is
 /// ISO-8601, so newest-first is a string sort.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "WatchlistEntry"))]
 pub struct WatchEntry {
     pub id: u64,
     pub title: String,
@@ -692,6 +700,8 @@ pub enum Section {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PolicySections"))]
 pub struct Sections {
     pub live: bool,
     pub downloads: bool,
@@ -711,6 +721,7 @@ impl Sections {
 /// Parental controls and section scoping. `None` fields restrict nothing:
 /// an absent sub is default-open, so adding a member never locks them out.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Policy {
     pub max_content_rating: Option<String>,
@@ -918,6 +929,7 @@ pub async fn api_key(
 
 /// The UI-safe view: whether a key is stored plus its last 4 characters.
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ApiKeyInfo {
     pub set: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

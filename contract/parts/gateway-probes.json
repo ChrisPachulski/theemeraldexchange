@@ -1,0 +1,6007 @@
+[
+  {
+    "method": "DELETE",
+    "path": "/api/account/self",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 0,
+      "error": "not_probed"
+    },
+    "admin": {
+      "status": 0,
+      "error": "not_probed"
+    },
+    "restricted": {
+      "status": 0,
+      "error": "not_probed"
+    },
+    "capped": {
+      "status": 0,
+      "error": "not_probed"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/devices",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/devices/{jti}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/admin/devices/{jti}/name",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_body"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/invites",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/admin/invites",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 201
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/invites/{prefix}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/admin/members",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/admin/members/{sub}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/apple",
+    "anonymous": {
+      "status": 503,
+      "error": "apple_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "apple_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "apple_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "apple_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "apple_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/apple/nonce",
+    "anonymous": {
+      "status": 503,
+      "error": "apple_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "apple_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "apple_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "apple_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "apple_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/device/link/claim",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_code"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_code"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_code"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_code"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/device/link/poll",
+    "anonymous": {
+      "status": 400,
+      "error": "invalid_request"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_request"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_request"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_request"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_request"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/device/link/start",
+    "anonymous": {
+      "status": 400,
+      "error": "missing_device_fields"
+    },
+    "member": {
+      "status": 400,
+      "error": "missing_device_fields"
+    },
+    "admin": {
+      "status": 400,
+      "error": "missing_device_fields"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "missing_device_fields"
+    },
+    "capped": {
+      "status": 400,
+      "error": "missing_device_fields"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/device/poll",
+    "anonymous": {
+      "status": 400,
+      "error": "missing_pinId"
+    },
+    "member": {
+      "status": 400,
+      "error": "missing_pinId"
+    },
+    "admin": {
+      "status": 400,
+      "error": "missing_pinId"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "missing_pinId"
+    },
+    "capped": {
+      "status": 400,
+      "error": "missing_pinId"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/google",
+    "anonymous": {
+      "status": 503,
+      "error": "google_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "google_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "google_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "google_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "google_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/logout",
+    "anonymous": {
+      "status": 200
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/methods",
+    "anonymous": {
+      "status": 200
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/plex/check",
+    "anonymous": {
+      "status": 400,
+      "error": "missing pinId"
+    },
+    "member": {
+      "status": 400,
+      "error": "missing pinId"
+    },
+    "admin": {
+      "status": 400,
+      "error": "missing pinId"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "missing pinId"
+    },
+    "capped": {
+      "status": 400,
+      "error": "missing pinId"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/plex/config",
+    "anonymous": {
+      "status": 503,
+      "error": "plex_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "plex_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "plex_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "plex_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "plex_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/workos/callback",
+    "anonymous": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/workos/email/start",
+    "anonymous": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/workos/email/verify",
+    "anonymous": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/workos/native",
+    "anonymous": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/workos/native/start",
+    "anonymous": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/workos/start",
+    "anonymous": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "workos_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/devices/self",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/devices/self",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/devices/self/{jti}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "admin": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "capped": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/devices/self/{jti}/name",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_body"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_body"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_body"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_body"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/dvr/recordings",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/dvr/recordings",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/dvr/recordings/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/dvr/recordings/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/dvr/recordings/{id}/grant",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section",
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/dvr/recordings/{id}/play",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section",
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/feedback",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/feedback",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_type"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_type"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_type"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_type"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/feedback/{kind}/{tmdb_id}/{signal}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/grabs/by-item",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_app"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_app"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_app"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_app"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/grabs/recent",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/health",
+    "anonymous": {
+      "status": 200
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/categories",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/epg/channel/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/epg/grid",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/epg/now",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/epg/search",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/favorites",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/iptv/favorites",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/iptv/favorites/{kind}/{item_id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/history",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/iptv/history",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/live",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/playlist.m3u",
+    "anonymous": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "member": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "admin": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "restricted": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "capped": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "derived_auth": "stream-token",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/iptv/playlist/token",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section",
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/playlist/tokens",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/iptv/playlist/tokens/{jti}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/series",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/series/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/sessions",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/iptv/sessions/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/iptv/stream/catchup/{id}/grant",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section",
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/stream/catchup/{id}/{start}/{file}",
+    "anonymous": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "member": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "admin": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "restricted": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "capped": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "derived_auth": "stream-token",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/stream/live/{file}",
+    "anonymous": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "member": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "admin": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "restricted": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "capped": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "derived_auth": "stream-token",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/iptv/stream/live/{id}/grant",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section",
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/stream/live/{id}/remux/index.m3u8",
+    "anonymous": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "member": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "admin": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "restricted": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "capped": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "derived_auth": "stream-token",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/stream/live/{id}/remux/seg",
+    "anonymous": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "member": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "admin": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "restricted": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "capped": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "derived_auth": "stream-token",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/stream/segment",
+    "anonymous": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "member": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "admin": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "restricted": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "capped": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "derived_auth": "stream-token",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/iptv/stream/series/{id}/grant",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section",
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/stream/series/{id}/{ext}",
+    "anonymous": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "member": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "admin": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "restricted": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "capped": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "derived_auth": "stream-token",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/iptv/stream/vod/{id}/grant",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section",
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/stream/vod/{id}/{ext}",
+    "anonymous": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "member": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "admin": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "restricted": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "capped": {
+      "status": 401,
+      "error": "invalid_token"
+    },
+    "derived_auth": "stream-token",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/vod",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/iptv/vod/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/limits",
+    "anonymous": {
+      "status": 200
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/me",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/audiobooks",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/audiobooks/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/chapters/{kind}/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/collections",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/collections",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/media/collections/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/collections/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/media/collections/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/media/collections/{id}/items",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/collections/{id}/items",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/duplicates",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/episodes",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/episodes/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/images/tmdb/{name}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/images/{kind}/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/language-checks",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/media/markers",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/markers",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/media/markers",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/match/{kind}/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/match/{kind}/{id}/candidates",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/movies",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/movies/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/music/albums",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/music/artists",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/music/tracks",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/photos",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/photos/{id}/file",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/play/{kind}/{id}/grant",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/playback/{kind}/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "admin": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/playlists",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/playlists",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/media/playlists/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/playlists/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/media/playlists/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/media/playlists/{id}/items",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/playlists/{id}/items",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/media/playlists/{id}/items",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/podcasts",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/podcasts",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/media/podcasts/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/podcasts/{id}/episodes",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/podcasts/{id}/refresh",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/refresh/{kind}/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/scan",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/scan/status",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/shows",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/shows/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/shows/{id}/episodes",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/stream/{kind}/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/subtitles/status",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/subtitles/{kind}/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/subtitles/{kind}/{id}/download",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/subtitles/{kind}/{id}/file",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/subtitles/{kind}/{id}/transcribe",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/theme/show/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/media/watch",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/watch",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/watch",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/media/watch/bulk",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/watch/next-up",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/media/watch/{kind}/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/youtube/channel-art",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/youtube/channels",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/youtube/videos",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/media/youtube/videos/{id}/thumb",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 403,
+      "error": "rating_blocked"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "rating-cap"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/notifications/discord",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 502,
+      "error": "sonarr_list_failed"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/notifications/discord",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 502,
+      "error": "sonarr_list_failed"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/notifications/discord",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "webhookUrl_required"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/notifications/discord/test",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 502,
+      "error": "sonarr_list_failed"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/plex/library-links",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 409,
+      "error": "no_plex_token"
+    },
+    "admin": {
+      "status": 409,
+      "error": "no_plex_token"
+    },
+    "restricted": {
+      "status": 409,
+      "error": "no_plex_token"
+    },
+    "capped": {
+      "status": 409,
+      "error": "no_plex_token"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/plex/remote-access",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 409,
+      "error": "no_plex_token"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/plex/server-id",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/policy",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/radarr/api/v3/command",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "command_not_allowed"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/radarr/api/v3/history/movie",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "bad_movieId"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/radarr/api/v3/movie",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/radarr/api/v3/movie",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 503,
+      "error": "rootfolder_unreachable"
+    },
+    "admin": {
+      "status": 503,
+      "error": "rootfolder_unreachable"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 503,
+      "error": "rootfolder_unreachable"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/radarr/api/v3/movie/lookup",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/radarr/api/v3/movie/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/radarr/api/v3/movie/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 502,
+      "error": "movie_lookup_failed"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/radarr/api/v3/movie/{id}/upgrade",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 502,
+      "error": "movie_lookup_failed"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/radarr/api/v3/qualityprofile",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/radarr/api/v3/queue",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/radarr/api/v3/queue/clear-stuck",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 502,
+      "error": "queue_unreachable"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/radarr/api/v3/release",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "bad_movieId"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/radarr/api/v3/release",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_body"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/radarr/api/v3/rename",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "bad_movieId"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/radarr/api/v3/rootfolder",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/radarr/api/v3/system/status",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/ratings",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_ids"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_ids"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_ids"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_ids"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/recommender/event",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_kind"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_kind"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_kind"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_kind"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/recommender/metrics",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 503,
+      "error": "recommender_disabled"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/sab/api",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "admin": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/sab/api/queue/{nzo}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/sab/api/queue/{nzo}/pause",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/sab/api/queue/{nzo}/resume",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/settings/anthropic-key",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 409,
+      "error": "principal_changed"
+    },
+    "admin": {
+      "status": 409,
+      "error": "principal_changed"
+    },
+    "restricted": {
+      "status": 409,
+      "error": "principal_changed"
+    },
+    "capped": {
+      "status": 409,
+      "error": "principal_changed"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/settings/anthropic-key",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/settings/anthropic-key",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 409,
+      "error": "principal_changed"
+    },
+    "admin": {
+      "status": 409,
+      "error": "principal_changed"
+    },
+    "restricted": {
+      "status": 409,
+      "error": "principal_changed"
+    },
+    "capped": {
+      "status": 409,
+      "error": "principal_changed"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/sonarr/api/v3/command",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "command_not_allowed"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/sonarr/api/v3/episode",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/sonarr/api/v3/episode/monitor",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_body"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/sonarr/api/v3/history/series",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "bad_seriesId"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/sonarr/api/v3/qualityprofile",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/sonarr/api/v3/queue",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/sonarr/api/v3/queue/clear-stuck",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 502,
+      "error": "queue_unreachable"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/sonarr/api/v3/release",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "bad_seriesId"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/sonarr/api/v3/release",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_body"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/sonarr/api/v3/rename",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 400,
+      "error": "bad_seriesId"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/sonarr/api/v3/rootfolder",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/sonarr/api/v3/series",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/sonarr/api/v3/series",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 503,
+      "error": "rootfolder_unreachable"
+    },
+    "admin": {
+      "status": 503,
+      "error": "rootfolder_unreachable"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 503,
+      "error": "rootfolder_unreachable"
+    },
+    "derived_auth": "session",
+    "derived_gates": [
+      "section"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/api/sonarr/api/v3/series/lookup",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/sonarr/api/v3/series/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/sonarr/api/v3/series/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 502,
+      "error": "series_lookup_failed"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/sonarr/api/v3/series/{id}/seasons/{n}/monitor",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "section_blocked"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/sonarr/api/v3/system/status",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/suggestions/{kind}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 502,
+      "error": "library_unavailable"
+    },
+    "admin": {
+      "status": 502,
+      "error": "library_unavailable"
+    },
+    "restricted": {
+      "status": 502,
+      "error": "library_unavailable"
+    },
+    "capped": {
+      "status": 502,
+      "error": "library_unavailable"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/syncplay/groups",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/syncplay/groups",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_media_kind"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_media_kind"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_media_kind"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_media_kind"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/syncplay/groups/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "admin": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "capped": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/syncplay/groups/{id}/command",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_type"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_type"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_type"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_type"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/syncplay/groups/{id}/join",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "admin": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "capped": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/syncplay/groups/{id}/leave",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "admin": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "capped": {
+      "status": 404,
+      "error": "not_found"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/telemetry/config",
+    "anonymous": {
+      "status": 503,
+      "error": "telemetry_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "telemetry_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "telemetry_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "telemetry_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "telemetry_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/telemetry/tunnel",
+    "anonymous": {
+      "status": 503,
+      "error": "telemetry_not_configured"
+    },
+    "member": {
+      "status": 503,
+      "error": "telemetry_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "telemetry_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "telemetry_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "telemetry_not_configured"
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/tmdb/art",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/tmdb/credits",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/tmdb/person/{person_id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/tmdb/person/{person_id}/credits",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/tmdb/related",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/tmdb/reviews",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/tmdb/stills",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/tmdb/trailer",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_key"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_key"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_key"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_key"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/tmdb/trailer/{key}/stream.mp4",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_key"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_key"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_key"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_key"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/tmdb/trending/{kind}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/tmdb/videos",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "admin": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "restricted": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "capped": {
+      "status": 503,
+      "error": "tmdb_not_configured"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/transcode/langid",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/transcode/session/{id}/heartbeat",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/transcode/session/{id}/index.m3u8",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/transcode/session/{id}/seek",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
+    "path": "/api/transcode/session/{id}/stop",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/transcode/session/{id}/{segment}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/transcode/sessions",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "capped": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/usage/admin",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/usage/log",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/usage/me",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/users",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 409,
+      "error": "no_plex_token"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/users/policies",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/users/{sub}/policy",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/version",
+    "anonymous": {
+      "status": 200
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "public",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
+    "path": "/api/watchlist",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/watchlist/{kind}/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 200
+    },
+    "admin": {
+      "status": 200
+    },
+    "restricted": {
+      "status": 200
+    },
+    "capped": {
+      "status": 200
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "PUT",
+    "path": "/api/watchlist/{kind}/{id}",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_title"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_title"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_title"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_title"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  }
+]
