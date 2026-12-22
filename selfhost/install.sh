@@ -77,10 +77,17 @@ cat <<'DONE'
 
     docker compose up -d
 
-Make yourself the owner: put your provider sub (workos:user_...,
-apple:<subject> or google:<subject>) in ADMIN_SUBS in .env, then
-`docker compose up -d` again. Sign in with that provider and invite the
-household from the avatar menu.
+Make yourself the owner: the server prints a one-time claim code when it
+starts with no owner. Read it with either of
+
+    docker compose logs backend | grep -A6 'no owner yet'
+    docker compose exec backend cat /app/data/claim-code
+
+then open http://<this-machine>:3001, enter the code and choose a name and
+password. Invite the household from the avatar menu. The code is replaced
+every hour, after 5 wrong guesses and on restart; the file always holds the
+current one. (Listing your provider sub in ADMIN_SUBS in .env still works
+and skips the claim.)
 
 Optional extras live in .env (remote access, TMDB, requests, live TV).
 DONE

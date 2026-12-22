@@ -7,6 +7,7 @@ import type { DotState } from '../search/FeedbackDots'
 import { inviteCodeError, useAuth } from '../../lib/auth'
 import { AppleSignInButton } from '../auth/AppleSignInButton'
 import { EmailSignIn } from '../auth/EmailSignIn'
+import { LocalSignIn } from '../auth/LocalSignIn'
 import { apiUrl } from '../../lib/api/base'
 import { deniedMessage } from '../../lib/auth'
 import './Walkthrough.css'
@@ -60,9 +61,11 @@ function extractInviteCode(raw: string): string {
 function SignInBlock({
   placement,
   initialInviteCode,
+  localSignIn,
 }: {
   placement: 'hero' | 'foot'
   initialInviteCode: string
+  localSignIn: boolean
 }) {
   const { signIn, activeSignIn, signInError, discoveredServers, authMethods } = useAuth()
   const [inviteCode, setInviteCode] = useState(initialInviteCode)
@@ -182,6 +185,17 @@ function SignInBlock({
         {showWorkos && (
           <EmailSignIn
             inviteCode={code || undefined}
+            disabled={pending || Boolean(codeError)}
+            idPrefix={inviteFieldId}
+          />
+        )}
+        {/* Name and password: the owner who claimed this server, and anyone
+            invited where no other sign-in is set up. */}
+        {localSignIn && (
+          <LocalSignIn
+            // Remounted when an invite appears, so the form opens on "create".
+            key={invited ? 'invited' : 'returning'}
+            inviteCode={invited ? code : undefined}
             disabled={pending || Boolean(codeError)}
             idPrefix={inviteFieldId}
           />
@@ -413,7 +427,14 @@ type Section = {
   render: () => React.ReactElement
 }
 
-export function Walkthrough({ initialInviteCode = '' }: { initialInviteCode?: string }) {
+export function Walkthrough({
+  initialInviteCode = '',
+  localSignIn = false,
+}: {
+  initialInviteCode?: string
+  /** The server has local accounts: offer the name and password form. */
+  localSignIn?: boolean
+}) {
   const stripRef = useInView<HTMLElement>(() => {})
 
   const sections: Section[] = [
@@ -466,7 +487,7 @@ export function Walkthrough({ initialInviteCode = '' }: { initialInviteCode?: st
                 ? 'You’re invited to a household media library.'
                 : 'A private members’ page for a household media library.'}
             </h1>
-            <SignInBlock placement="hero" initialInviteCode={initialInviteCode} />
+            <SignInBlock placement="hero" initialInviteCode={initialInviteCode} localSignIn={localSignIn} />
             <p className="walkthrough__hero-scroll">[ scroll for the tour ]</p>
           </div>
         </header>
@@ -495,7 +516,7 @@ export function Walkthrough({ initialInviteCode = '' }: { initialInviteCode?: st
             <h2 id="signin-foot-title" className="walkthrough__title">
               Invited? Pick up where you left off.
             </h2>
-            <SignInBlock placement="foot" initialInviteCode={initialInviteCode} />
+            <SignInBlock placement="foot" initialInviteCode={initialInviteCode} localSignIn={localSignIn} />
           </div>
         </section>
         <footer className="walkthrough__foot">

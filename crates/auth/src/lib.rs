@@ -4,6 +4,7 @@
 //! buy nothing.
 
 mod admin;
+pub mod claim;
 mod client_address;
 pub mod config;
 pub mod csrf;
@@ -13,6 +14,7 @@ pub mod device_tokens;
 mod devices;
 pub mod invites;
 pub mod jwks;
+pub mod local;
 pub mod members;
 pub mod outcome;
 pub mod plex;
@@ -64,6 +66,8 @@ pub struct AuthState {
     pub plex: Arc<plex::Plex>,
     /// The sessionGate's per-sub plex.tv verdicts.
     pub(crate) plex_gate: Arc<reconcile::PlexGate>,
+    /// Set once the server is known to have an owner ([`claim::is_claimed`]).
+    pub(crate) claimed: Arc<std::sync::atomic::AtomicBool>,
     /// Pins the clock in tests so committed goldens never expire.
     #[cfg(test)]
     pub(crate) fixed_now: Option<i64>,
@@ -84,6 +88,7 @@ impl AuthState {
             workos: Arc::default(),
             plex: Arc::default(),
             plex_gate: Arc::default(),
+            claimed: Arc::default(),
             config: Arc::new(config),
             pool,
             #[cfg(test)]
@@ -101,13 +106,15 @@ impl AuthState {
 }
 
 /// The auth routes, at their full /api paths: /api/me, /api/auth/*,
-/// /api/devices/*, /api/admin/{devices,invites,members}. CSRF, CORS and the
+/// /api/devices/*, /api/admin/{devices,invites,members}, /api/setup/*. CSRF, CORS and the
 /// request id are the gateway's layers.
 pub fn router(state: AuthState) -> Router {
     Router::new()
         .route("/api/me", get(me))
         .route("/api/auth/logout", post(logout))
         .merge(signin::routes())
+        .merge(local::routes())
+        .merge(claim::routes())
         .merge(plex::routes())
         .merge(workos::routes())
         .merge(device_link::routes())
@@ -157,6 +164,9 @@ pub enum Error {
     /// refuses to boot without it).
     #[error("DEVICE_TOKEN_SECRET is not set")]
     NoDeviceSecret,
+    /// argon2 refused or its blocking task died (never a wrong password).
+    #[error("password hashing failed")]
+    PasswordHash,
     /// A plex.tv failure inside a sign-in (the Display names only the call
     /// and the status, never a token or PIN).
     #[error(transparent)]

@@ -65,9 +65,12 @@ $ curl -fsS http://localhost:3001/api/health
 ```
 
 The installer generates every secret and asks for your media folder. Then **make yourself the
-owner**: put your provider sub (`workos:user_…`, `plex:<id>`, `apple:<subject>` or
-`google:<subject>`) in `ADMIN_SUBS` in `.env`, restart, sign in with that provider, and invite
-your household from the avatar menu.
+owner**: a server with no owner prints a one-time claim code at startup
+(`docker compose logs backend`, also in `/app/data/claim-code`). Open the server in a browser,
+enter the code, choose a name and password, and invite your household from the avatar menu. No
+sign-in provider is needed. Until it is claimed the server answers nothing but health, the
+claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
+`apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
 
 Everything else is opt-in, one row each:
 
@@ -226,7 +229,8 @@ device. The server issues device credentials. The Apple client stores
 the paired account using its server and member identity.
 
 Normal login requires an active member/admin identity or invite redemption. Fresh-install state
-never grants normal login; ownership begins with the operator's own sub in `ADMIN_SUBS`.
+never grants normal login; ownership begins with the operator's own sub in `ADMIN_SUBS`, or with
+the one-time claim code only the server's operator can read.
 Sessions are encrypted cookies (JWE); invite redemption is atomic and race-safe, and provider
 success is confirmed against the browser's `/api/me` session before the dashboard trusts it.
 

@@ -434,3 +434,307 @@ async fn routing_sees_the_normalized_path() {
         assert_eq!((r.status, &r.body), (want.status, &want.body), "{spelling}");
     }
 }
+
+// ── First-run lock-down: an unclaimed server is health, the shell, the claim ──
+
+/// A first-run server with a built SPA and its boot hook run.
+async fn unclaimed_app(extra: &[(&str, &str)]) -> (tempfile::TempDir, crate::AppState, Router) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("dist/assets")).unwrap();
+    std::fs::write(dir.path().join("dist/index.html"), "<!doctype html>").unwrap();
+    std::fs::write(dir.path().join("dist/assets/app.js"), "shell()").unwrap();
+    let mut st = unclaimed_state_in(&dir, extra).await;
+    st.spa_dir = Some(dir.path().join("dist"));
+    auth::claim::boot(&st.auth.pool, &st.auth.config)
+        .await
+        .unwrap();
+    let app = router(st.clone());
+    (dir, st, app)
+}
+
+fn same_origin_post(path: &str, body: Value) -> Request<Body> {
+    Request::post(path)
+        .header("host", "eex.test")
+        .header("origin", "http://eex.test")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+fn claim_req(code: &str) -> Request<Body> {
+    same_origin_post(
+        "/api/setup/claim",
+        json!({ "code": code, "username": "robin", "password": "correct horse battery" }),
+    )
+}
+
+#[tokio::test]
+async fn an_unclaimed_server_serves_only_health_the_shell_and_the_claim() {
+    let (_dir, st, app) = unclaimed_app(&[]).await;
+
+    // Open: liveness, the claim status, the static shell (deep links too).
+    assert_eq!(
+        send(&app, get_req("/api/health")).await.body,
+        r#"{"ok":true}"#
+    );
+    assert_eq!(
+        send(&app, get_req("/api/setup/status")).await.body,
+        r#"{"claimed":false,"local":false}"#
+    );
+    assert_eq!(send(&app, get_req("/")).await.body, "<!doctype html>");
+    assert_eq!(
+        send(&app, get_req("/movies/42")).await.body,
+        "<!doctype html>"
+    );
+    assert_eq!(send(&app, get_req("/assets/app.js")).await.body, "shell()");
+
+    // Shut: identity, config, library, streams, admin, sign-in. Each is the
+    // same 503 whether or not the route exists.
+    for path in [
+        "/api",
+        "/api/me",
+        "/api/version",
+        "/api/limits",
+        "/api/auth/methods",
+        "/api/auth/workos/start",
+        "/api/auth/device/link/start",
+        "/api/admin/invites",
+        "/api/admin/members",
+        "/api/media/movies",
+        "/api/media/stream?rid=media:1",
+        "/api/media/images/tmdb/abc.jpg",
+        "/api/transcode/session/x/index.m3u8?t=token",
+        "/api/iptv/channels",
+        "/api/iptv/stream/live/1.ts",
+        "/api/iptv/playlist.m3u",
+        "/api/library/movies",
+        "/api/watchlist",
+        "/api/telemetry/tunnel",
+        "/api/setup",
+        "/api/setup/status/",
+        "/api/setup/claim/x",
+        "/api/health/..%2fme",
+        "/api/definitely-not-a-route",
+    ] {
+        let r = send(&app, get_req(path)).await;
+        assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert_eq!(r.body, r#"{"error":"server_unclaimed"}"#, "{path}");
+    }
+    for path in [
+        "/api/auth/local/login",
+        "/api/auth/local/signup",
+        "/api/auth/apple",
+        "/api/auth/logout",
+        "/api/admin/invites",
+    ] {
+        let r = send(&app, same_origin_post(path, json!({}))).await;
+        assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+    }
+
+    // A session that would be valid on a claimed server opens nothing: the
+    // lock-down runs before any handler reads a credential.
+    auth::claim::claimed(&st.auth.pool, &[]).await.unwrap();
+    sqlx::query(
+        "INSERT INTO members (sub, role, auth_mode, joined_at) VALUES ('google:7', 'user', 'google', datetime('now'))",
+    )
+    .execute(&st.auth.pool)
+    .await
+    .unwrap();
+    let cookie = auth::session::mint(
+        &st.auth.session_key,
+        &auth::session::Session {
+            sub: "google:7".into(),
+            username: "early".into(),
+            role: auth::Role::User,
+            auth_mode: auth::AuthMode::Google,
+            plex_auth_token: None,
+        },
+        chrono::Utc::now().timestamp(),
+    );
+    let r = send(
+        &app,
+        Request::get("/api/me")
+            .header("cookie", format!("eex.session={cookie}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn an_unclaimed_server_never_reaches_a_route_outside_the_allowlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = unclaimed_state_in(&dir, &[]).await;
+    let secret = || async { "library-bytes" };
+    let app = edge(
+        Router::new()
+            .route("/api/secret", get(secret))
+            .route("/playlist.m3u", get(secret))
+            .route("/api/health", get(|| async { "up" })),
+        &st,
+    );
+    assert_eq!(send(&app, get_req("/api/health")).await.body, "up");
+    let api = send(&app, get_req("/api/secret")).await;
+    assert_eq!(api.status, StatusCode::SERVICE_UNAVAILABLE);
+    // Not under /api, so the static shell answers (none built here: the 404).
+    let bare = send(&app, get_req("/playlist.m3u")).await;
+    assert_eq!(bare.status, StatusCode::NOT_FOUND);
+    assert!(!api.body.contains("library-bytes") && !bare.body.contains("library-bytes"));
+
+    // The same routes answer once the server has an owner.
+    mark_claimed(&st.auth.pool).await;
+    assert_eq!(
+        send(&app, get_req("/api/secret")).await.body,
+        "library-bytes"
+    );
+    assert_eq!(
+        send(&app, get_req("/playlist.m3u")).await.body,
+        "library-bytes"
+    );
+}
+
+#[tokio::test]
+async fn claiming_opens_the_server_for_its_owner_and_closes_the_claim() {
+    let (_dir, st, app) = unclaimed_app(&[("ALLOWED_ORIGINS", "https://app.example")]).await;
+    let code = std::fs::read_to_string(auth::claim::code_path(&st.auth.config)).unwrap();
+    let code = code.trim();
+
+    // A cross-site page cannot drive the claim form.
+    let forged = Request::post("/api/setup/claim")
+        .header("host", "eex.test")
+        .header("origin", "https://evil.example")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "code": code, "username": "mallory", "password": "correct horse battery" })
+                .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(send(&app, forged).await.status, StatusCode::FORBIDDEN);
+
+    let wrong = if code == "0000-0000" {
+        "1111-1111"
+    } else {
+        "0000-0000"
+    };
+    let r = send(&app, claim_req(wrong)).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        send(&app, get_req("/api/me")).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    let r = send(&app, claim_req(code)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let cookie = r.headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let me = send(
+        &app,
+        Request::get("/api/me")
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(me.status, StatusCode::OK);
+    let me: Value = serde_json::from_str(&me.body).unwrap();
+    assert_eq!(me["user"]["role"], "admin");
+    assert_eq!(me["user"]["auth_mode"], "local");
+
+    // The rest of the API is back, and the claim is gone for good.
+    assert_eq!(
+        send(&app, get_req("/api/version")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&app, get_req("/api/me")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&app, get_req("/api/setup/status")).await.body,
+        r#"{"claimed":true,"local":true}"#
+    );
+    let again = send(&app, claim_req(code)).await;
+    assert_eq!(again.status, StatusCode::GONE);
+    assert_eq!(again.body, r#"{"error":"already_claimed"}"#);
+
+    // The owner signs in from another browser with the password.
+    let login = send(
+        &app,
+        same_origin_post(
+            "/api/auth/local/login",
+            json!({ "username": "robin", "password": "correct horse battery" }),
+        ),
+    )
+    .await;
+    assert_eq!(login.status, StatusCode::OK, "{}", login.body);
+}
+
+#[tokio::test]
+async fn a_restart_keeps_a_claimed_server_claimed_and_an_unclaimed_one_locked() {
+    let (dir, st, app) = unclaimed_app(&[]).await;
+    let config = (*st.config).clone();
+    let reopen = || async {
+        let pool = auth::db::open(&config.auth.server_db_path).await.unwrap();
+        let claimed = auth::claim::boot(&pool, &config.auth).await.unwrap();
+        (claimed, router(crate::AppState::new(pool, config.clone())))
+    };
+
+    let (claimed, restarted) = reopen().await;
+    assert!(!claimed);
+    assert_eq!(
+        send(&restarted, get_req("/api/version")).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    let code = std::fs::read_to_string(dir.path().join("claim-code")).unwrap();
+    assert_eq!(
+        send(&restarted, claim_req(code.trim())).await.status,
+        StatusCode::OK
+    );
+    // The process that was already running sees the claim too.
+    assert_eq!(
+        send(&app, get_req("/api/version")).await.status,
+        StatusCode::OK
+    );
+
+    let (claimed, restarted) = reopen().await;
+    assert!(claimed);
+    assert!(!dir.path().join("claim-code").exists());
+    assert_eq!(
+        send(&restarted, get_req("/api/version")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&restarted, claim_req(code.trim())).await.status,
+        StatusCode::GONE
+    );
+}
+
+#[tokio::test]
+async fn admin_subs_is_an_owner_so_nothing_is_locked_and_nothing_is_claimable() {
+    let (dir, st, app) = unclaimed_app(&[("ADMIN_SUBS", "google:1")]).await;
+    assert!(!dir.path().join("claim-code").exists());
+    assert_eq!(
+        send(&app, get_req("/api/version")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&app, get_req("/api/me")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&app, claim_req("0000-0000")).await.status,
+        StatusCode::GONE
+    );
+    let members: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM members")
+        .fetch_one(&st.auth.pool)
+        .await
+        .unwrap();
+    assert_eq!(members, 0);
+}

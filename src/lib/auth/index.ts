@@ -4,6 +4,16 @@
 export { AuthProvider, useAuth } from './AuthProvider'
 export { deniedMessage, inviteCodeError } from './messages'
 export {
+  fetchSetupStatus,
+  passwordError,
+  postJson,
+  useSetupStatus,
+  usernameError,
+  PASSWORD_MIN,
+  USERNAME_RULE,
+  type SetupStatus,
+} from './setupStatus'
+export {
   authModeFromUser,
   type ActiveSignIn,
   type AuthMode,

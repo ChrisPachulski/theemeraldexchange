@@ -63,6 +63,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         posture = %serde_json::to_string(&auth_posture(&config.auth))?,
         "authentication posture"
     );
+    // No owner yet: print the one-time claim code (and write it 0600 beside
+    // server.db). With ADMIN_SUBS or an existing owner this mints nothing.
+    if !auth::claim::boot(&pool, &config.auth).await? {
+        tracing::warn!(
+            "this server is unclaimed: it serves only the claim screen until someone \
+             enters the claim code printed above"
+        );
+    }
     let sweep = auth::spawn_sweep(pool.clone(), &config.auth.token_sweep_cron);
     let snapshots = backup::spawn(pool.clone(), std::sync::Arc::new(config.clone()));
     {

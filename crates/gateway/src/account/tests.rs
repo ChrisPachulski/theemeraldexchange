@@ -268,3 +268,37 @@ async fn iptv_disabled_and_no_media_core_skip_their_steps() {
     assert!(erase(&st, ALICE).await.is_empty());
     assert!(fake.settle().await.is_empty());
 }
+
+#[tokio::test]
+async fn a_local_accounts_name_and_password_hash_are_erased() {
+    let fake = Fake::start("gateway-test-internal-secret-0123456789ab").await;
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(
+        &dir,
+        &fake,
+        &[("IPTV_DISABLED", "1"), ("USE_MEDIA_CORE", "0")],
+    )
+    .await;
+    let (sam, other) = (
+        "local:01HABCDEFGHJKMNPQRSTVWXYZ1",
+        "local:01HABCDEFGHJKMNPQRSTVWXYZ2",
+    );
+    for (sub, name) in [(sam, "sam"), (other, "other")] {
+        add_member(&st, sub, name, "user").await;
+        sqlx::query(
+            "INSERT INTO local_accounts (sub, username, password_hash, created_at) \
+             VALUES (?, ?, '$argon2id$test', datetime('now'))",
+        )
+        .bind(sub)
+        .bind(name)
+        .execute(&st.auth.pool)
+        .await
+        .unwrap();
+    }
+    assert!(erase(&st, sam).await.is_empty());
+    let left: Vec<String> = sqlx::query_scalar("SELECT sub FROM local_accounts")
+        .fetch_all(&st.auth.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [other]);
+}

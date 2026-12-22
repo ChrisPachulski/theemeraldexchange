@@ -106,6 +106,11 @@ pub(crate) fn edge(routes: Router, state: &AppState) -> Router {
         .fallback(move |req: Request| fallback(spa.clone(), req))
         // Hono answered a known path's wrong method with its 404 too.
         .method_not_allowed_fallback(not_found)
+        // Innermost: every route and the fallback sit behind it.
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            unclaimed_lockdown,
+        ))
         .layer(middleware::from_fn(catch_panic))
         .layer(middleware::from_fn(body_limit))
         .layer(middleware::from_fn_with_state(
@@ -127,6 +132,30 @@ pub(crate) fn edge(routes: Router, state: &AppState) -> Router {
             .layer(middleware::from_fn(normalize_path))
             .service(inner),
     )
+}
+
+/// What an unclaimed server (no owner yet, see `auth::claim`) answers on
+/// /api: health for the container healthcheck, and the claim itself.
+const UNCLAIMED_API: &[&str] = &["/api/health", "/api/setup/status", "/api/setup/claim"];
+
+/// Until the server has an owner it serves health, the SPA shell and the
+/// claim routes, and nothing else: every other /api path is a 503 before its
+/// handler (or its auth) runs, and every other path gets the static shell,
+/// never a route. A claimed server pays one atomic load here. A server.db
+/// failure reads as unclaimed, which fails closed.
+async fn unclaimed_lockdown(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    if UNCLAIMED_API.contains(&path) || auth::claim::is_claimed(&st.auth).await.unwrap_or(false) {
+        return next.run(req).await;
+    }
+    if path == "/api" || path.starts_with("/api/") {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "server_unclaimed" })),
+        )
+            .into_response();
+    }
+    fallback(st.spa_dir.clone(), req).await
 }
 
 /// Dot segments resolved as the WHATWG URL parser does (`.`, `..` and their
