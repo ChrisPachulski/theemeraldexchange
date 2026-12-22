@@ -77,7 +77,10 @@ impl AuthState {
                 .device_token_secret
                 .as_deref()
                 .map(|s| Arc::new(device_tokens::Keys::from_secret(s))),
-            limiter: Arc::new(ratelimit::Limiter::new(config.trust_client_ip_headers)),
+            limiter: Arc::new(ratelimit::Limiter::new(
+                config.trust_client_ip_headers,
+                config.rate_limits,
+            )),
             apple_jwks: Arc::new(jwks::Jwks::apple()),
             google_jwks: Arc::new(jwks::Jwks::google()),
             apple_nonces: Arc::default(),
