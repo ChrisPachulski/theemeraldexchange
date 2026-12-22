@@ -88,6 +88,8 @@ pub struct TokenRow {
 }
 
 #[derive(Serialize, Debug)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PlaylistToken"))]
 #[serde(rename_all = "camelCase")]
 pub struct TokenView {
     pub jti: String,
@@ -114,6 +116,8 @@ impl From<TokenRow> for TokenView {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PlaylistTokenMinted"))]
 #[serde(rename_all = "camelCase")]
 pub struct Minted {
     pub jti: String,

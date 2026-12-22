@@ -54,6 +54,8 @@ const KILL_GRACE: Duration = Duration::from_secs(5);
 const FFMPEG_SIGNALLED_EXIT: i32 = 255;
 
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "DvrRecording"))]
 pub struct Recording {
     pub id: String,
     pub channel_stream_id: i64,

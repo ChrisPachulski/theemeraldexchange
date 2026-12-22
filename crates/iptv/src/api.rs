@@ -537,7 +537,9 @@ async fn epg_search(
 // ---- favorites + history ---------------------------------------------------------
 
 #[derive(Serialize, sqlx::FromRow)]
-struct Favorite {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "IptvFavorite"))]
+pub(crate) struct Favorite {
     sub: String,
     kind: String,
     item_id: String,
@@ -547,7 +549,9 @@ struct Favorite {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
-struct HistoryRow {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "IptvHistoryRow"))]
+pub(crate) struct HistoryRow {
     sub: String,
     kind: String,
     item_id: String,

@@ -1,0 +1,5355 @@
+{
+  "service": "iptv",
+  "routes": [
+    {
+      "path": "/api/dvr/recordings",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/dvr/recordings/{id}",
+      "methods": [
+        "DELETE",
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/dvr/recordings/{id}/grant",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/dvr/recordings/{id}/play",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/categories",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/epg/channel/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/epg/grid",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/epg/now",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/epg/search",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/favorites",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/favorites/{kind}/{item_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/history",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/live",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/playlist.m3u",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/playlist/token",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/playlist/tokens",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/playlist/tokens/{jti}",
+      "methods": [
+        "DELETE"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/series",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/series/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/sessions",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/sessions/{id}",
+      "methods": [
+        "DELETE"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/stream/catchup/{id}/grant",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/stream/catchup/{id}/{start}/{file}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/stream/live/{file}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/stream/live/{id}/grant",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/stream/live/{id}/remux/index.m3u8",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/stream/live/{id}/remux/seg",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/stream/segment",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/stream/series/{id}/grant",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/stream/series/{id}/{ext}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/stream/vod/{id}/grant",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/stream/vod/{id}/{ext}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/vod",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/iptv/vod/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/healthz",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/internal/availability",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/internal/members/{sub}",
+      "methods": [
+        "DELETE"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/internal/members/{sub}/revoke-playlist-tokens",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    }
+  ],
+  "operations": [
+    {
+      "method": "GET",
+      "path": "/api/dvr/recordings",
+      "tag": "dvr",
+      "summary": "Every recording",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "recordings": {
+                "items": {
+                  "$ref": "#/components/schemas/DvrRecording"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "recordings"
+            ],
+            "type": "object"
+          },
+          "source": "derived"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "dvr"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/dvr/recordings",
+      "tag": "dvr",
+      "summary": "Schedule a recording (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "properties": {
+            "channel_name": {
+              "type": "string"
+            },
+            "channel_stream_id": {
+              "type": "number"
+            },
+            "start_utc": {
+              "type": "string"
+            },
+            "stop_utc": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "channel_stream_id",
+            "channel_name",
+            "title",
+            "start_utc",
+            "stop_utc"
+          ],
+          "type": "object"
+        },
+        "source": "declared"
+      },
+      "responses": {
+        "201": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "recording": {
+                "$ref": "#/components/schemas/DvrRecording"
+              }
+            },
+            "required": [
+              "recording"
+            ],
+            "type": "object"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "{error, ...}: validation failure"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "409": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "{error, ...}: tuner-slot conflict or duplicate"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "dvr"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/dvr/recordings/{id}",
+      "tag": "dvr",
+      "summary": "Cancel a running recording or delete a finished one (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "status": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "dvr"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/dvr/recordings/{id}",
+      "tag": "dvr",
+      "summary": "One recording",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "recording": {
+                "$ref": "#/components/schemas/DvrRecording"
+              }
+            },
+            "required": [
+              "recording"
+            ],
+            "type": "object"
+          },
+          "source": "derived"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "dvr"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/dvr/recordings/{id}/grant",
+      "tag": "dvr",
+      "summary": "Get a tokenised playback URL for a completed recording",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/StreamGrant"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "dvr"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/dvr/recordings/{id}/play",
+      "tag": "dvr",
+      "summary": "The recorded MPEG-TS, range-seekable",
+      "auth": "stream-token-or-session",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "t",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "video/mp2t",
+          "source": "binary",
+          "description": "The recording"
+        },
+        "206": {
+          "content_type": "video/mp2t",
+          "source": "binary",
+          "description": "A byte range"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "416": {
+          "content_type": "",
+          "source": "binary",
+          "description": "Unsatisfiable range"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "dvr"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/categories",
+      "tag": "live",
+      "summary": "Categories of one kind",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "kind",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "enum": [
+              "live",
+              "vod",
+              "series"
+            ],
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/IptvCategory"
+            },
+            "type": "array"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/epg/channel/{id}",
+      "tag": "epg",
+      "summary": "One channel's programmes in a window (default 24 h from now)",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "from",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "to",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/EpgProgramme"
+            },
+            "type": "array"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "epg"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/epg/grid",
+      "tag": "epg",
+      "summary": "The guide grid: channels with their programmes in a window (gzip when large)",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "categoryId",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "categoryIds",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "q",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "hasEpg",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "from",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "to",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/EpgGridRow"
+            },
+            "type": "array"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "epg"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/epg/now",
+      "tag": "epg",
+      "summary": "Now and next for a list of channels",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "channelIds",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/EpgNowRow"
+            },
+            "type": "array"
+          },
+          "source": "derived"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "epg"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/epg/search",
+      "tag": "epg",
+      "summary": "Search programmes across the whole synced guide",
+      "auth": "internal",
+      "gates": [
+        "rate-limited"
+      ],
+      "params": [
+        {
+          "name": "q",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "from",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "to",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/EpgSearchResult"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "429": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "epg",
+        "search"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/favorites",
+      "tag": "live",
+      "summary": "The member's favorites",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/IptvFavorite"
+            },
+            "type": "array"
+          },
+          "source": "derived"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/favorites",
+      "tag": "live",
+      "summary": "Add a favorite",
+      "auth": "internal",
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "properties": {
+            "itemId": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "live",
+                "vod",
+                "series"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId"
+          ],
+          "type": "object"
+        },
+        "source": "declared"
+      },
+      "responses": {
+        "201": {
+          "content_type": "",
+          "source": "empty",
+          "description": "Added (or already present)"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/iptv/favorites/{kind}/{item_id}",
+      "tag": "live",
+      "summary": "Remove a favorite",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "enum": [
+              "live",
+              "vod",
+              "series"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "item_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "204": {
+          "content_type": "",
+          "source": "empty",
+          "description": "Removed"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/history",
+      "tag": "live",
+      "summary": "The member's provider watch history",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "kind",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/IptvHistoryRow"
+            },
+            "type": "array"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/history",
+      "tag": "live",
+      "summary": "Upsert a watch position",
+      "auth": "internal",
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "properties": {
+            "completed": {},
+            "durationSecs": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "itemId": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "positionSecs": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId"
+          ],
+          "type": "object"
+        },
+        "source": "declared"
+      },
+      "responses": {
+        "201": {
+          "content_type": "",
+          "source": "empty",
+          "description": "Stored"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/live",
+      "tag": "live",
+      "summary": "Live channels, paged",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "categoryId",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "q",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/PageOfLiveChannel"
+          },
+          "source": "derived"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/playlist.m3u",
+      "tag": "playlist",
+      "summary": "The M3U export for external players",
+      "auth": "stream-token",
+      "params": [
+        {
+          "name": "t",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "audio/x-mpegurl",
+          "source": "binary",
+          "description": "The playlist"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/playlist/token",
+      "tag": "playlist",
+      "summary": "Mint a 90-day M3U export token",
+      "auth": "internal",
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "properties": {
+            "deviceName": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "source": "declared"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/PlaylistTokenMinted"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "413": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/playlist/tokens",
+      "tag": "playlist",
+      "summary": "The member's playlist tokens",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "tokens": {
+                "items": {
+                  "$ref": "#/components/schemas/PlaylistToken"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "tokens"
+            ],
+            "type": "object"
+          },
+          "source": "derived"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/iptv/playlist/tokens/{jti}",
+      "tag": "playlist",
+      "summary": "Revoke a playlist token (own, or any as admin)",
+      "auth": "internal",
+      "gates": [
+        "owner-or-admin"
+      ],
+      "params": [
+        {
+          "name": "jti",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "409": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/series",
+      "tag": "live",
+      "summary": "Provider series, paged",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "categoryId",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "q",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/PageOfIptvSeriesItem"
+          },
+          "source": "derived"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/series/{id}",
+      "tag": "live",
+      "summary": "One provider series with its seasons and episodes",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/IptvSeriesDetail"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/sessions",
+      "tag": "live-stream",
+      "summary": "Active stream sessions: the member's own (admin: everyone's) and the provider's connection count",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ours": {
+                "items": {
+                  "$ref": "#/components/schemas/StreamSessionView"
+                },
+                "type": "array"
+              },
+              "self": {
+                "type": "string"
+              },
+              "upstream": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "activeConnections": {
+                        "type": "number"
+                      },
+                      "maxConnections": {
+                        "type": "number"
+                      },
+                      "status": {}
+                    },
+                    "required": [
+                      "activeConnections",
+                      "maxConnections",
+                      "status"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "self",
+              "upstream",
+              "ours"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/iptv/sessions/{id}",
+      "tag": "live-stream",
+      "summary": "Release a stream session (own, or any as admin)",
+      "auth": "internal",
+      "gates": [
+        "owner-or-admin"
+      ],
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "409": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error",
+              "message"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/stream/catchup/{id}/grant",
+      "tag": "live-stream",
+      "summary": "Tune a time-shifted window of a channel with catch-up",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "properties": {
+            "durationMin": {
+              "type": "number"
+            },
+            "duration_min": {
+              "type": "number"
+            },
+            "startUtc": {
+              "type": "string"
+            },
+            "start_utc": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "source": "declared"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/StreamGrant"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "429": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "current": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "ok": {
+                "const": false
+              },
+              "reason": {
+                "const": "iptv_concurrency_limit"
+              },
+              "sessions": {
+                "items": {},
+                "type": "array"
+              }
+            },
+            "required": [
+              "ok",
+              "reason",
+              "limit",
+              "current",
+              "sessions"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": false
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/stream/catchup/{id}/{start}/{file}",
+      "tag": "live-stream",
+      "summary": "Catch-up MPEG-TS bytes (`{durationMin}.ts`)",
+      "auth": "stream-token",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "start",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "file",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "t",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "video/mp2t",
+          "source": "binary",
+          "description": "The stream"
+        },
+        "206": {
+          "content_type": "video/mp2t",
+          "source": "binary",
+          "description": "A byte range"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "source unavailable: {ok:false, reason, available_alternatives}"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/stream/live/{file}",
+      "tag": "live-stream",
+      "summary": "Live MPEG-TS bytes (`{streamId}.ts`)",
+      "auth": "stream-token",
+      "params": [
+        {
+          "name": "file",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "t",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "video/mp2t",
+          "source": "binary",
+          "description": "The stream"
+        },
+        "206": {
+          "content_type": "video/mp2t",
+          "source": "binary",
+          "description": "A byte range"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "source unavailable: {ok:false, reason, available_alternatives}"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/stream/live/{id}/grant",
+      "tag": "live-stream",
+      "summary": "Tune a live channel: take a concurrency slot and get a tokenised stream URL (MPEG-TS, or an HLS remux for AVPlayer-class clients)",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "properties": {
+            "delivery": {
+              "type": "string"
+            },
+            "player": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "source": "declared"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/StreamGrant"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "429": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "current": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "ok": {
+                "const": false
+              },
+              "reason": {
+                "const": "iptv_concurrency_limit"
+              },
+              "sessions": {
+                "items": {},
+                "type": "array"
+              }
+            },
+            "required": [
+              "ok",
+              "reason",
+              "limit",
+              "current",
+              "sessions"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": false
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/stream/live/{id}/remux/index.m3u8",
+      "tag": "live-stream",
+      "summary": "The HLS manifest of a live remux session",
+      "auth": "stream-token",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "t",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/vnd.apple.mpegurl",
+          "source": "binary",
+          "description": "The stream"
+        },
+        "206": {
+          "content_type": "application/vnd.apple.mpegurl",
+          "source": "binary",
+          "description": "A byte range"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "source unavailable: {ok:false, reason, available_alternatives}"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/stream/live/{id}/remux/seg",
+      "tag": "live-stream",
+      "summary": "One segment of a live remux session",
+      "auth": "stream-token",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "t",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "n",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "video/mp2t",
+          "source": "binary",
+          "description": "The stream"
+        },
+        "206": {
+          "content_type": "video/mp2t",
+          "source": "binary",
+          "description": "A byte range"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "source unavailable: {ok:false, reason, available_alternatives}"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/stream/segment",
+      "tag": "live-stream",
+      "summary": "An HLS sub-resource (variant playlist or segment) named by a signed token",
+      "auth": "stream-token",
+      "params": [
+        {
+          "name": "u",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "*/*",
+          "source": "binary",
+          "description": "The sub-resource"
+        },
+        "206": {
+          "content_type": "*/*",
+          "source": "binary",
+          "description": "A byte range"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/stream/series/{id}/grant",
+      "tag": "live-stream",
+      "summary": "Get a tokenised URL for a provider series episode",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "properties": {},
+          "type": "object"
+        },
+        "source": "declared"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/StreamGrant"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "429": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "current": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "ok": {
+                "const": false
+              },
+              "reason": {
+                "const": "iptv_concurrency_limit"
+              },
+              "sessions": {
+                "items": {},
+                "type": "array"
+              }
+            },
+            "required": [
+              "ok",
+              "reason",
+              "limit",
+              "current",
+              "sessions"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": false
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/stream/series/{id}/{ext}",
+      "tag": "live-stream",
+      "summary": "Provider series episode bytes or a rewritten HLS playlist",
+      "auth": "stream-token",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "ext",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "t",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "video/*",
+          "source": "binary",
+          "description": "The stream"
+        },
+        "206": {
+          "content_type": "video/*",
+          "source": "binary",
+          "description": "A byte range"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "source unavailable: {ok:false, reason, available_alternatives}"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/iptv/stream/vod/{id}/grant",
+      "tag": "live-stream",
+      "summary": "Get a tokenised URL for a provider VOD title",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "properties": {},
+          "type": "object"
+        },
+        "source": "declared"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/StreamGrant"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "429": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "current": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "ok": {
+                "const": false
+              },
+              "reason": {
+                "const": "iptv_concurrency_limit"
+              },
+              "sessions": {
+                "items": {},
+                "type": "array"
+              }
+            },
+            "required": [
+              "ok",
+              "reason",
+              "limit",
+              "current",
+              "sessions"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": false
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/stream/vod/{id}/{ext}",
+      "tag": "live-stream",
+      "summary": "Provider VOD bytes (range-seekable) or a rewritten HLS playlist",
+      "auth": "stream-token",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "ext",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "t",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "video/*",
+          "source": "binary",
+          "description": "The stream"
+        },
+        "206": {
+          "content_type": "video/*",
+          "source": "binary",
+          "description": "A byte range"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "source unavailable: {ok:false, reason, available_alternatives}"
+        }
+      },
+      "client": [
+        "live"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/vod",
+      "tag": "live",
+      "summary": "Provider VOD titles, paged",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "categoryId",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "q",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/PageOfIptvVodItem"
+          },
+          "source": "derived"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/iptv/vod/{id}",
+      "tag": "live",
+      "summary": "One provider VOD title",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/IptvVodDetail"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "tag": "internal",
+      "summary": "Liveness (private listener)",
+      "auth": "internal-open",
+      "responses": {
+        "200": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "ok"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/internal/availability",
+      "tag": "internal",
+      "summary": "Which provider titles are still available (gateway only)",
+      "auth": "internal",
+      "request": {
+        "content_type": "application/json",
+        "source": "untyped",
+        "description": "id list"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "availability map"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/internal/members/{sub}",
+      "tag": "internal",
+      "summary": "Erase a member's iptv data (gateway only)",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "sub",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "deletion counts"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/internal/members/{sub}/revoke-playlist-tokens",
+      "tag": "internal",
+      "summary": "Revoke every playlist token of a member (gateway only)",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "sub",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "revoked": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ok",
+              "revoked"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    }
+  ],
+  "schemas": {
+    "DvrRecording": {
+      "properties": {
+        "channel_name": {
+          "type": "string"
+        },
+        "channel_stream_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "start_utc": {
+          "type": "string"
+        },
+        "status": {
+          "description": "scheduled | recording | completed | failed | missed | cancelled",
+          "type": "string"
+        },
+        "stop_utc": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "channel_stream_id",
+        "channel_name",
+        "title",
+        "start_utc",
+        "stop_utc",
+        "status",
+        "created_at",
+        "updated_at"
+      ],
+      "type": "object"
+    },
+    "EpgGridRow": {
+      "properties": {
+        "epg_channel_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "num": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "programmes": {
+          "items": {
+            "$ref": "#/components/schemas/EpgProgramme"
+          },
+          "type": "array"
+        },
+        "stream_icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tv_archive": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tv_archive_duration": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "stream_id",
+        "num",
+        "name",
+        "tv_archive",
+        "programmes"
+      ],
+      "type": "object"
+    },
+    "EpgNowRow": {
+      "properties": {
+        "channel_stream_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/EpgProgramme"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/EpgProgramme"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stream_icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "channel_stream_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "EpgProgramme": {
+      "properties": {
+        "channel_id": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start_utc": {
+          "type": "string"
+        },
+        "stop_utc": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "channel_id",
+        "start_utc",
+        "stop_utc"
+      ],
+      "type": "object"
+    },
+    "EpgSearchHit": {
+      "properties": {
+        "categoryId": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "channel": {
+          "$ref": "#/components/schemas/LiveChannel",
+          "description": "Same wire format as /live. Names are neither unique nor stable."
+        },
+        "channelName": {
+          "type": "string"
+        },
+        "programIndex": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "programme": {
+          "$ref": "#/components/schemas/EpgProgramme"
+        },
+        "streamId": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "channel",
+        "streamId",
+        "channelName",
+        "programme",
+        "programIndex"
+      ],
+      "type": "object"
+    },
+    "EpgSearchResult": {
+      "properties": {
+        "hits": {
+          "items": {
+            "$ref": "#/components/schemas/EpgSearchHit"
+          },
+          "type": "array"
+        },
+        "total": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hits",
+        "total"
+      ],
+      "type": "object"
+    },
+    "IptvCategory": {
+      "properties": {
+        "category_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parent_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "category_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "IptvEpisode": {
+      "properties": {
+        "container_extension": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration_secs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "episode_id": {
+          "type": "string"
+        },
+        "episode_num": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "plot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "episode_id",
+        "episode_num"
+      ],
+      "type": "object"
+    },
+    "IptvFavorite": {
+      "properties": {
+        "added_ts": {
+          "type": "string"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "sub": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sub",
+        "kind",
+        "item_id",
+        "added_ts"
+      ],
+      "type": "object"
+    },
+    "IptvHistoryRow": {
+      "properties": {
+        "completed": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "duration_secs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "position_secs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "sub": {
+          "type": "string"
+        },
+        "watched_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sub",
+        "kind",
+        "item_id",
+        "position_secs",
+        "watched_at",
+        "completed"
+      ],
+      "type": "object"
+    },
+    "IptvSeason": {
+      "properties": {
+        "episodes": {
+          "items": {
+            "$ref": "#/components/schemas/IptvEpisode"
+          },
+          "type": "array"
+        },
+        "season": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "season",
+        "episodes"
+      ],
+      "type": "object"
+    },
+    "IptvSeriesDetail": {
+      "properties": {
+        "category_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cover": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "plot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rating": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "seasons": {
+          "items": {
+            "$ref": "#/components/schemas/IptvSeason"
+          },
+          "type": "array"
+        },
+        "series_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tmdb_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "series_id",
+        "name",
+        "seasons"
+      ],
+      "type": "object"
+    },
+    "IptvSeriesItem": {
+      "properties": {
+        "category_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cover": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "rating": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "series_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tmdb_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "series_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "IptvStreamKind": {
+      "enum": [
+        "live",
+        "vod",
+        "series",
+        "catchup",
+        "remux"
+      ],
+      "type": "string"
+    },
+    "IptvVodDetail": {
+      "properties": {
+        "cast_csv": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "category_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "container_extension": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "director": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "plot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rating": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "stream_icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tmdb_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "year": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "stream_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "IptvVodItem": {
+      "properties": {
+        "category_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "rating": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "stream_icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tmdb_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "year": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "stream_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "LiveChannel": {
+      "properties": {
+        "category_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "epg_channel_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "num": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stream_icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stream_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tv_archive": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tv_archive_duration": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "stream_id",
+        "name",
+        "tv_archive"
+      ],
+      "type": "object"
+    },
+    "PageOfIptvSeriesItem": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/IptvSeriesItem"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "offset": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "total": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "limit",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "PageOfIptvVodItem": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/IptvVodItem"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "offset": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "total": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "limit",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "PageOfLiveChannel": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/LiveChannel"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "offset": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "total": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "total",
+        "limit",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "PlaylistToken": {
+      "properties": {
+        "deviceName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "issuedAt": {
+          "type": "string"
+        },
+        "jti": {
+          "type": "string"
+        },
+        "revoked": {
+          "type": "boolean"
+        },
+        "revokedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sub": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "jti",
+        "sub",
+        "issuedAt",
+        "expiresAt",
+        "revoked"
+      ],
+      "type": "object"
+    },
+    "PlaylistTokenMinted": {
+      "properties": {
+        "deviceName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "jti": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "jti",
+        "url",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "StreamGrant": {
+      "properties": {
+        "delivery": {
+          "enum": [
+            "mpegts",
+            "hls",
+            "progressive"
+          ],
+          "type": "string"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "delivery"
+      ],
+      "type": "object"
+    },
+    "StreamSessionView": {
+      "properties": {
+        "ip": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/components/schemas/IptvStreamKind"
+        },
+        "lastSeen": {
+          "type": "integer"
+        },
+        "resolvedTitle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resourceId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": "integer"
+        },
+        "sub": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "sub",
+        "kind",
+        "resourceId",
+        "title",
+        "resolvedTitle",
+        "ip",
+        "startedAt",
+        "lastSeen"
+      ],
+      "type": "object"
+    }
+  }
+}

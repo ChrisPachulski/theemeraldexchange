@@ -25,6 +25,8 @@ const GUIDE_SCOPE_KEY: &str = "feed_check_guide_scope";
 const DEFAULT_GUIDE_LIMIT: i64 = 500;
 
 #[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "IptvCategory"))]
 pub struct Category {
     pub category_id: i64,
     pub name: String,
@@ -32,6 +34,8 @@ pub struct Category {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "LiveChannel"))]
 pub struct LiveItem {
     pub stream_id: i64,
     pub num: Option<i64>,
@@ -44,6 +48,8 @@ pub struct LiveItem {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "IptvVodItem"))]
 pub struct VodItem {
     pub stream_id: i64,
     pub name: String,
@@ -55,6 +61,8 @@ pub struct VodItem {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "IptvVodDetail"))]
 pub struct VodDetail {
     pub stream_id: i64,
     pub name: String,
@@ -70,6 +78,8 @@ pub struct VodDetail {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "IptvSeriesItem"))]
 pub struct SeriesItem {
     pub series_id: i64,
     pub name: String,
@@ -80,6 +90,8 @@ pub struct SeriesItem {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "IptvEpisode"))]
 pub struct Episode {
     pub episode_id: String,
     #[serde(skip)]
@@ -92,12 +104,16 @@ pub struct Episode {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "IptvSeason"))]
 pub struct Season {
     pub season: i64,
     pub episodes: Vec<Episode>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "IptvSeriesDetail"))]
 pub struct SeriesDetail {
     pub series_id: i64,
     pub name: String,
@@ -111,6 +127,8 @@ pub struct SeriesDetail {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PageOf{T}"))]
 pub struct Page<T> {
     pub items: Vec<T>,
     pub total: i64,
@@ -128,6 +146,8 @@ pub struct ListOpts {
 }
 
 #[derive(Serialize, sqlx::FromRow, Clone, Debug, PartialEq)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "EpgProgramme"))]
 pub struct Programme {
     pub channel_id: String,
     pub start_utc: String,
@@ -137,6 +157,8 @@ pub struct Programme {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "EpgNowRow"))]
 pub struct NowRow {
     pub channel_stream_id: i64,
     pub name: String,
@@ -146,6 +168,8 @@ pub struct NowRow {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "EpgGridRow"))]
 pub struct GridRow {
     pub stream_id: i64,
     pub num: i64,
@@ -169,6 +193,8 @@ pub struct GridOpts {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "EpgSearchHit"))]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     /// Same wire format as /live. Names are neither unique nor stable.
@@ -181,6 +207,8 @@ pub struct SearchHit {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "EpgSearchResult"))]
 pub struct SearchResult {
     pub hits: Vec<SearchHit>,
     pub total: i64,
