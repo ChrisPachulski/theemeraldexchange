@@ -68,6 +68,8 @@ impl AppState {
         AppState {
             http: reqwest::Client::builder()
                 .timeout(MIRROR_TIMEOUT)
+                // Never take the recommender secret to wherever a redirect points.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("reqwest client builds"),
             // A read, not an indexer budget: a literal 10 req/s per caller.

@@ -595,6 +595,37 @@ async fn a_qualifying_watch_posts_watched_once_with_a_fresh_principal() {
 }
 
 #[tokio::test]
+async fn a_watched_post_is_not_sent_on_to_a_redirect() {
+    // The recommender secret is a custom header, which reqwest would keep.
+    let (elsewhere, seen) = mock_recommender().await;
+    let asked: Arc<Mutex<Vec<(HeaderMap, Value)>>> = Arc::default();
+    let a = asked.clone();
+    let app = Router::new().fallback(move |headers: HeaderMap| async move {
+        a.lock().unwrap().push((headers, Value::Null));
+        axum::response::Redirect::temporary(&format!("{elsewhere}/events/feedback"))
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let t = app_with(&[
+        ("USE_LOCAL_RECOMMENDER", "1"),
+        ("RECOMMENDER_URL", &url),
+        ("RECOMMENDER_EVENT_SECRET", "evt"),
+    ])
+    .await;
+    t.seed().await;
+    let body = json!({"kind": "vod", "itemId": "20", "completed": true}).to_string();
+    t.send(Method::POST, "/api/iptv/history", &body).await;
+    wait_for(&asked, 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+}
+
+#[tokio::test]
 async fn no_watched_post_without_use_local_recommender() {
     let (url, seen) = mock_recommender().await;
     let t = app_with(&[("RECOMMENDER_URL", &url)]).await;

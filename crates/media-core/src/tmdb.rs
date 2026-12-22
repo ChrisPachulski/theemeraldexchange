@@ -520,6 +520,9 @@ impl TmdbClient {
     pub fn new(api_key: Option<String>) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
+            // Never take the key to wherever a redirect points: a v3 key would
+            // travel in the Referer.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             // Builder failure here means TLS init failed; the default client
             // keeps the scanner functional (requests will surface errors).
@@ -2418,6 +2421,17 @@ mod tests {
         assert_eq!(c.movie_content_rating(1).await, TmdbFetch::Transient);
         assert_eq!(c.movie_content_rating(2).await, TmdbFetch::DefinitiveMiss);
         assert_eq!(c.movie_content_rating(3).await, TmdbFetch::DefinitiveMiss);
+    }
+
+    #[tokio::test]
+    async fn neither_kind_of_key_goes_to_a_redirect() {
+        // A v3 key would travel in the Referer (the URL before the redirect).
+        for key in ["v3-key", "eyJ.v4.token"] {
+            let (base, caught) = crate::routes::testsupport::redirect_trap().await;
+            let c = TmdbClient::with_base(Some(key.into()), base);
+            assert_eq!(c.movie_content_rating(1).await, TmdbFetch::Transient);
+            assert_eq!(*caught.lock().unwrap(), Vec::<String>::new());
+        }
     }
 
     #[tokio::test]
