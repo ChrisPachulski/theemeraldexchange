@@ -30,7 +30,14 @@
 //!    own match, and 5 of 136 on the household library disagree with Sonarr
 //!    (Cowboy Bebop's points at the live action, Bake Off's at An Extra
 //!    Slice), so it ranks below what the files themselves show;
-//! 7. the folder's `(YYYY)` year against the candidate's first air year (+-1).
+//! 7. the folder's `(YYYY)` year against the candidate's first air year (+-1);
+//! 8. running time: the median probed duration of the folder's regular
+//!    episodes against the episode runtime TMDB lists for the candidate
+//!    ([`crate::runtime_evidence::episode_fits`]). A folder holding S01E01-08
+//!    fits both Avatars by count; 24-minute files are the cartoon, hour-long
+//!    ones the live action. Last, because TMDB's runtimes are the loosest
+//!    fact here (a broadcast slot as often as a running time), and a
+//!    candidate with none listed is never ruled out by it.
 //!
 //! Each step narrows only when it splits the candidates (some pass, some
 //! fail); when all pass or all fail it carries no information and the next
@@ -39,7 +46,9 @@
 //! therefore never re-decided by coverage; [`crate::tmdb_split`] chains it.
 //!
 //! Everything here is pure except [`ShowEvidence::gather`], which reads the
-//! show folder (season folders, file names, `tvshow.nfo`) once per scan.
+//! show folder (season folders, file names, `tvshow.nfo`) once per scan. The
+//! median duration is not on disk: the scanner fills it from the durations it
+//! probed ([`ShowEvidence::median_runtime_secs`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -69,6 +78,10 @@ pub struct ShowEvidence {
     /// Local regular season (1..1900) to the episode numbers on disk in it;
     /// empty when the season folder exists but no file in it parsed.
     pub seasons: BTreeMap<i64, BTreeSet<i64>>,
+    /// Median probed duration (seconds) of the folder's regular episode
+    /// files ([`crate::runtime_evidence::median_secs`]); `None` until the
+    /// scanner has probed enough of them. Never set by [`Self::gather`].
+    pub median_runtime_secs: Option<i64>,
 }
 
 impl ShowEvidence {
@@ -78,6 +91,7 @@ impl ShowEvidence {
             && self.nfo_tvdb.is_none()
             && self.folder_year.is_none()
             && self.seasons.is_empty()
+            && self.median_runtime_secs.is_none()
     }
 
     /// The TVDB id the folder carries, the name tag before the NFO.
@@ -255,6 +269,10 @@ pub struct Candidate {
     pub tvdb_id: Option<i64>,
     /// Regular season number to its episode count (specials excluded).
     pub seasons: BTreeMap<i64, i64>,
+    /// Episode runtimes TMDB lists, in minutes: `episode_run_time`, or when
+    /// that is empty the runtime of `last_episode_to_air`. Empty when TMDB
+    /// lists neither.
+    pub episode_minutes: Vec<i64>,
 }
 
 impl Candidate {
@@ -287,12 +305,26 @@ impl Candidate {
                 (n >= 1).then_some((n, count))
             })
             .collect();
+        let mut episode_minutes: Vec<i64> = doc
+            .get("episode_run_time")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(crate::runtime_evidence::listed_minutes)
+            .collect();
+        if episode_minutes.is_empty() {
+            episode_minutes.extend(
+                doc.pointer("/last_episode_to_air/runtime")
+                    .and_then(crate::runtime_evidence::listed_minutes),
+            );
+        }
         Some(Candidate {
             tmdb_id,
             names,
             first_air_year,
             tvdb_id,
             seasons,
+            episode_minutes,
         })
     }
 
@@ -378,7 +410,29 @@ pub fn rank(pool: &[Candidate], ev: &ShowEvidence, query: &str) -> Vec<i64> {
             c.first_air_year.is_some_and(|y| (y - year).abs() <= 1)
         });
     }
+    if let Some(secs) = ev.median_runtime_secs {
+        narrow_by_runtime(&mut keep, secs);
+    }
     keep.iter().map(|c| c.tmdb_id).collect()
+}
+
+/// The runtime step: drop the candidates whose every listed episode runtime
+/// the folder's median rules out, but only when some other candidate's
+/// listed runtime fits it. A candidate with no listed runtime stays: nothing
+/// rules it out. Unlike [`narrow`], "all the rest are unknown" is not a
+/// split: with no candidate positively fitting, a slot-length runtime that
+/// happens to miss would otherwise hand the show to an entry nothing speaks
+/// for.
+fn narrow_by_runtime(keep: &mut Vec<&Candidate>, median_secs: i64) {
+    let fits = |c: &Candidate| {
+        c.episode_minutes
+            .iter()
+            .any(|m| crate::runtime_evidence::episode_fits(median_secs, *m))
+    };
+    let ruled_out = |c: &Candidate| !c.episode_minutes.is_empty() && !fits(c);
+    if keep.iter().any(|c| fits(c)) && keep.iter().any(|c| ruled_out(c)) {
+        keep.retain(|c| !ruled_out(c));
+    }
 }
 
 #[cfg(test)]
@@ -598,6 +652,81 @@ mod tests {
             rank(&[exact, real], &ev, "Thomas the Tank Engine & Friends"),
             vec![2304]
         );
+    }
+
+    fn runtime_fixture(id: i64) -> Candidate {
+        let fx: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/tmdb-show-runtime.json"))
+                .expect("show runtime fixture parses");
+        Candidate::from_details(&fx["tv"][id.to_string()]).expect("fixture candidate")
+    }
+
+    #[test]
+    fn details_parse_episode_runtimes() {
+        assert_eq!(runtime_fixture(246).episode_minutes, vec![24]);
+        // No episode_run_time: the last aired episode's.
+        assert_eq!(runtime_fixture(82452).episode_minutes, vec![62]);
+        assert!(runtime_fixture(900001).episode_minutes.is_empty());
+        let zero = Candidate::from_details(&json!({ "id": 1, "episode_run_time": [0] })).unwrap();
+        assert!(zero.episode_minutes.is_empty());
+    }
+
+    #[test]
+    fn runtime_tells_the_cartoon_from_the_live_action_when_counts_cannot() {
+        // Eight files of season 1: both Avatars hold them, TMDB's order
+        // (the 2024 series first, in its release month) decided.
+        let pool = [runtime_fixture(82452), runtime_fixture(246)];
+        let name = "Avatar The Last Airbender";
+        let mut ev = evidence(&[8]);
+        assert_eq!(rank(&pool, &ev, name), vec![82452, 246]);
+        // 23-minute files are the cartoon.
+        ev.median_runtime_secs = Some(23 * 60 + 10);
+        assert_eq!(rank(&pool, &ev, name), vec![246]);
+        // Hour-long files are the live action.
+        ev.median_runtime_secs = Some(58 * 60);
+        assert_eq!(rank(&pool, &ev, name), vec![82452]);
+        // 40-minute files fit neither listing: nothing is decided.
+        ev.median_runtime_secs = Some(40 * 60);
+        assert_eq!(rank(&pool, &ev, name), vec![82452, 246]);
+    }
+
+    #[test]
+    fn runtime_ranks_below_every_other_step() {
+        // Twenty files of season 1 cannot be the 8-episode series, whatever
+        // their length says.
+        let pool = [runtime_fixture(82452), runtime_fixture(246)];
+        let mut ev = evidence(&[20]);
+        ev.median_runtime_secs = Some(58 * 60);
+        assert_eq!(rank(&pool, &ev, "Avatar The Last Airbender"), vec![246]);
+        // The folder's year outranks it too.
+        let mut ev = evidence(&[8]);
+        ev.folder_year = Some(2024);
+        ev.median_runtime_secs = Some(23 * 60);
+        assert_eq!(rank(&pool, &ev, "Avatar The Last Airbender"), vec![82452]);
+    }
+
+    #[test]
+    fn a_candidate_without_a_listed_runtime_is_never_ruled_out_by_it() {
+        let name = "Avatar The Last Airbender";
+        let mut ev = evidence(&[8]);
+        ev.median_runtime_secs = Some(23 * 60);
+        // The cartoon fits, the live action is ruled out, the unlisted
+        // entry stays, in TMDB's order.
+        let pool = [
+            runtime_fixture(900001),
+            runtime_fixture(82452),
+            runtime_fixture(246),
+        ];
+        assert_eq!(rank(&pool, &ev, name), vec![900001, 246]);
+        // Nothing positively fits: a miss alone moves nothing.
+        let pool = [runtime_fixture(82452), runtime_fixture(900001)];
+        assert_eq!(rank(&pool, &ev, name), vec![82452, 900001]);
+        // Runtime is evidence, so a folder with only that is not empty.
+        let only = ShowEvidence {
+            median_runtime_secs: Some(60),
+            ..ShowEvidence::default()
+        };
+        assert!(!only.is_empty());
     }
 
     #[test]

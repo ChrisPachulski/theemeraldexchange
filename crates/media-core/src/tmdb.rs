@@ -357,7 +357,10 @@ fn parse_search_response(
 /// matches the hint beats a non-matching one, instead of the tie silently
 /// falling to TMDB's popularity ordering (which bound UK rips to the US show).
 /// With no hint, or when neither ties-candidate matches, the earliest (most
-/// popular) result still wins, exactly as before.
+/// popular) result still wins, exactly as before. The first of
+/// [`search_pool`], which production reads whole; only the unit tests pick
+/// through this.
+#[cfg(test)]
 fn parse_search_response_scored(
     doc: &serde_json::Value,
     is_movie: bool,
@@ -1666,6 +1669,22 @@ impl TmdbClient {
         stored: Option<i64>,
         siblings: &[i64],
     ) -> Option<TmdbMatch> {
+        self.match_show_with(title, file, stored, siblings, None)
+            .await
+    }
+
+    /// [`Self::match_show_at`] with the median probed duration of the
+    /// folder's regular episodes, when the scanner has one
+    /// ([`ShowEvidence::median_runtime_secs`]): the last tie-break between
+    /// same-name series.
+    pub async fn match_show_with(
+        &self,
+        title: &str,
+        file: &Path,
+        stored: Option<i64>,
+        siblings: &[i64],
+        median_runtime_secs: Option<i64>,
+    ) -> Option<TmdbMatch> {
         let folder = show_match::show_folder(file);
         let key = format!("{title}\u{0}{folder:?}\u{0}{stored:?}\u{0}{siblings:?}");
         let hit = self
@@ -1676,7 +1695,8 @@ impl TmdbClient {
         if let Some(hit) = hit {
             return hit;
         }
-        let ev = self.evidence_for_file(file).await;
+        let mut ev = self.evidence_for_file(file).await;
+        ev.median_runtime_secs = median_runtime_secs;
         let picked = match self.pick_show(title, &ev, stored, siblings).await {
             TmdbFetch::Found(m) => Some(self.enrich("tv", m).await),
             TmdbFetch::DefinitiveMiss => None,
@@ -1722,9 +1742,7 @@ impl TmdbClient {
             "tv",
             &title,
             year,
-            false,
             country.as_deref(),
-            None,
         )
         .await
     }
@@ -1745,7 +1763,6 @@ impl TmdbClient {
             "movie",
             title,
             year,
-            true,
             None,
             duration_secs,
         )
@@ -1758,20 +1775,10 @@ impl TmdbClient {
         kind: &str,
         title: &str,
         year: Option<i64>,
-        is_movie: bool,
         country_hint: Option<&str>,
-        duration_secs: Option<i64>,
     ) -> Option<TmdbMatch> {
         match self
-            .match_with_outcome(
-                url,
-                kind,
-                title,
-                year,
-                is_movie,
-                country_hint,
-                duration_secs,
-            )
+            .match_with_outcome(url, kind, title, year, country_hint, None)
             .await
         {
             TmdbFetch::Found(m) => Some(m),
@@ -1785,10 +1792,10 @@ impl TmdbClient {
         kind: &str,
         title: &str,
         year: Option<i64>,
-        is_movie: bool,
         country_hint: Option<&str>,
         duration_secs: Option<i64>,
     ) -> TmdbFetch<TmdbMatch> {
+        let is_movie = kind == "movie";
         // No credential is a TRANSIENT state, not a definitive no-results: a
         // keyless deploy window must never stamp a match negcache and suppress a
         // title once the key returns. (search() collapses keyless to Ok(None),
