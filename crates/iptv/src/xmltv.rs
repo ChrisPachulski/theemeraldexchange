@@ -491,11 +491,15 @@ pub fn xmltv_time_to_iso(s: &str) -> Option<String> {
     if b.len() < 19 || !b[..14].iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let off = &s[s.len() - 5..];
+    // The offset is the last five BYTES only when they are ASCII: a
+    // multi-byte character straddling that cut (a stray non-breaking space
+    // or any non-ASCII tail) is not an offset, so it is malformed, not a
+    // slice across a char boundary.
+    let (gap, off) = s.split_at_checked(s.len() - 5)?;
     let ob = off.as_bytes();
     if !matches!(ob[0], b'+' | b'-')
         || !ob[1..].iter().all(u8::is_ascii_digit)
-        || !s[14..s.len() - 5].chars().all(js_ws)
+        || !gap[14..].chars().all(js_ws)
     {
         return None;
     }
@@ -787,6 +791,53 @@ mod tests {
         for bad in ["Show 30001 &", "Show 30001 &nbsp;"] {
             let broken = feed.replacen("Show 30001 &amp;", bad, 1);
             assert!(filtered(&broken).is_err(), "{bad}");
+        }
+    }
+
+    /// Fuzz regression: a non-ASCII character where the offset should be made
+    /// the byte slices land inside it and panic. Malformed is None; a
+    /// non-ASCII JS-whitespace gap before a real offset still parses.
+    #[test]
+    fn non_ascii_in_a_timestamp_is_malformed_not_a_panic() {
+        for bad in [
+            "20261016123000\u{e9}+000",
+            "20261016123000 +00\u{e9}",
+            "20261016123000\u{1f600}0",
+            "20261016123000 \u{a0}000",
+            "20261016123000+0\u{2003}0",
+            "20261016123000\u{e9}\u{e9}\u{e9}",
+            "20261222180000 +\u{1F600}00",
+        ] {
+            assert_eq!(xmltv_time_to_iso(bad), None, "{bad:?}");
+        }
+        assert_eq!(
+            xmltv_time_to_iso("20261016123000\u{a0}\u{2003}+0000").as_deref(),
+            Some("2026-10-16T12:30:00.000Z")
+        );
+    }
+
+    /// One programme with an unreadable time costs that programme, not the feed.
+    #[test]
+    fn a_non_ascii_time_drops_only_its_programme() {
+        let mut feed = String::from("<tv>");
+        for (title, start) in [
+            ("Before", "20261222170000 +0000"),
+            ("Bad", "20261222180000 +\u{1F600}00"),
+            ("After", "20261222180000 +0000"),
+        ] {
+            feed.push_str(&format!(
+                "<programme start=\"{start}\" stop=\"20261222190000 +0000\" channel=\"a.us\">\
+                 <title>{title}</title></programme>"
+            ));
+        }
+        feed.push_str("</tv>");
+        for chunk in [7, usize::MAX] {
+            let titles: Vec<_> = run(feed.as_bytes(), chunk)
+                .0
+                .into_iter()
+                .filter_map(|p| p.title)
+                .collect();
+            assert_eq!(titles, ["Before", "After"]);
         }
     }
 
