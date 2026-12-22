@@ -978,6 +978,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "emerald-fetch"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "reqwest 0.12.28",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "enum-as-inner"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

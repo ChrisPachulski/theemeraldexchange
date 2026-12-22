@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/emerald-contracts",
+  "crates/fetch",
   "crates/media-core",
   "crates/transcoder",
   "crates/iptv",
