@@ -50,9 +50,7 @@ use std::time::{Duration, Instant};
 pub use error::{Blocked, FetchError};
 // Never re-export `reqwest` itself: a dependent crate without its own reqwest
 // dependency then cannot build a client at all.
-pub use reqwest::{
-    Body, Error as TransportError, IntoUrl, Method, Response, StatusCode, Url, header,
-};
+pub use reqwest::{Body, Error as TransportError, Method, Response, StatusCode, Url, header};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
@@ -249,22 +247,22 @@ macro_rules! builder_options {
 macro_rules! verbs {
     ($t:ty) => {
         impl $t {
-            pub fn get(&self, url: impl reqwest::IntoUrl) -> RequestBuilder {
+            pub fn get(&self, url: impl AsRef<str>) -> RequestBuilder {
                 self.request(Method::GET, url)
             }
-            pub fn post(&self, url: impl reqwest::IntoUrl) -> RequestBuilder {
+            pub fn post(&self, url: impl AsRef<str>) -> RequestBuilder {
                 self.request(Method::POST, url)
             }
-            pub fn put(&self, url: impl reqwest::IntoUrl) -> RequestBuilder {
+            pub fn put(&self, url: impl AsRef<str>) -> RequestBuilder {
                 self.request(Method::PUT, url)
             }
-            pub fn patch(&self, url: impl reqwest::IntoUrl) -> RequestBuilder {
+            pub fn patch(&self, url: impl AsRef<str>) -> RequestBuilder {
                 self.request(Method::PATCH, url)
             }
-            pub fn delete(&self, url: impl reqwest::IntoUrl) -> RequestBuilder {
+            pub fn delete(&self, url: impl AsRef<str>) -> RequestBuilder {
                 self.request(Method::DELETE, url)
             }
-            pub fn head(&self, url: impl reqwest::IntoUrl) -> RequestBuilder {
+            pub fn head(&self, url: impl AsRef<str>) -> RequestBuilder {
                 self.request(Method::HEAD, url)
             }
         }
@@ -315,9 +313,9 @@ impl PublicFetcher {
         PublicBuilder::default()
     }
 
-    pub fn request(&self, method: Method, url: impl reqwest::IntoUrl) -> RequestBuilder {
+    pub fn request(&self, method: Method, url: impl AsRef<str>) -> RequestBuilder {
         RequestBuilder {
-            inner: self.core.client.request(method, url),
+            inner: open(&self.core.client, method, url.as_ref()),
             class: Class::Public,
             core: self.core.clone(),
         }
@@ -390,9 +388,9 @@ impl InternalFetcher {
         Origin::of(url).is_some_and(|o| self.origins.contains(&o))
     }
 
-    pub fn request(&self, method: Method, url: impl reqwest::IntoUrl) -> RequestBuilder {
+    pub fn request(&self, method: Method, url: impl AsRef<str>) -> RequestBuilder {
         RequestBuilder {
-            inner: self.core.client.request(method, url),
+            inner: open(&self.core.client, method, url.as_ref()),
             class: Class::Internal(self.origins.clone()),
             core: self.core.clone(),
         }
@@ -406,14 +404,29 @@ impl InternalFetcher {
 /// where the class check and the redirect loop run.
 #[must_use = "a request does nothing until sent"]
 pub struct RequestBuilder {
-    inner: reqwest::RequestBuilder,
+    /// A URL that never became a request is reported by `send`.
+    inner: Result<reqwest::RequestBuilder, FetchError>,
     class: Class,
     core: Arc<Core>,
 }
 
+fn open(
+    client: &reqwest::Client,
+    method: Method,
+    url: &str,
+) -> Result<reqwest::RequestBuilder, FetchError> {
+    let url = Url::parse(url).map_err(|_| FetchError::bad_url())?;
+    // reqwest reports a scheme it cannot fetch as a build error; it is a
+    // refusal like any other.
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Blocked::Scheme.into());
+    }
+    Ok(client.request(method, url))
+}
+
 impl RequestBuilder {
     fn map(mut self, f: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder) -> Self {
-        self.inner = f(self.inner);
+        self.inner = self.inner.map(f);
         self
     }
 
@@ -464,10 +477,16 @@ impl RequestBuilder {
         self.map(|r| r.timeout(t))
     }
 
+    /// The request as it would be sent, for tests that inspect it.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn build(self) -> Result<reqwest::Request, FetchError> {
+        self.inner?.build().map_err(FetchError::from)
+    }
+
     /// Check the URL, send, and follow redirects by hand, re-checking every
     /// hop. The response streams: nothing here buffers the body.
     pub async fn send(self) -> Result<Response, FetchError> {
-        let (client, req) = self.inner.build_split();
+        let (client, req) = self.inner?.build_split();
         let mut req = req.map_err(FetchError::from)?;
         let deadline = req
             .timeout()

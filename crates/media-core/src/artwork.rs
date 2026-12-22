@@ -582,7 +582,7 @@ pub enum FetchError {
 /// Origin fetch state: a client with redirects off, the fetch slots and the
 /// per-file single-flight locks.
 pub struct Origin {
-    http: reqwest::Client,
+    http: emerald_fetch::InternalFetcher,
     slots: Semaphore,
     inflight: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
 }
@@ -590,11 +590,11 @@ pub struct Origin {
 impl Default for Origin {
     fn default() -> Self {
         Self {
-            http: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+            http: emerald_fetch::InternalFetcher::builder()
+                .no_redirects()
                 .timeout(FETCH_TIMEOUT)
                 .build()
-                .expect("reqwest client (TLS init)"),
+                .expect("HTTP client (TLS init)"),
             slots: Semaphore::new(FETCH_SLOTS),
             inflight: Mutex::new(HashMap::new()),
         }
@@ -667,7 +667,12 @@ pub async fn tmdb_original(
             .acquire()
             .await
             .map_err(|e| ArtworkError::Pool(e.to_string()))?;
-        match fetch(&store.origin.http, &format!("{base}/{file}")).await {
+        match fetch(
+            &store.origin.http.for_origin(base),
+            &format!("{base}/{file}"),
+        )
+        .await
+        {
             Ok(bytes) => {
                 let (st, k) = (store.clone(), key.clone());
                 let stored = tokio::task::spawn_blocking(move || st.put_orig(&k, &bytes))
@@ -759,11 +764,11 @@ pub async fn invalidate(db: &crate::db::Db, store: &Store, key: &str) -> Result<
 /// One GET: 404 is [`FetchError::NotFound`]; any other non-2xx (redirects
 /// included, since the client follows none), a non-image content type or a
 /// body over [`MAX_ORIGINAL_BYTES`] is [`FetchError::Upstream`].
-async fn fetch(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, FetchError> {
-    let upstream = |e: reqwest::Error| FetchError::Upstream(e.without_url().to_string());
-    let mut resp = http.get(url).send().await.map_err(upstream)?;
+async fn fetch(http: &emerald_fetch::InternalFetcher, url: &str) -> Result<Vec<u8>, FetchError> {
+    let upstream = |e: emerald_fetch::FetchError| FetchError::Upstream(e.without_url().to_string());
+    let resp = http.get(url).send().await.map_err(upstream)?;
     let status = resp.status();
-    if status == reqwest::StatusCode::NOT_FOUND {
+    if status == emerald_fetch::StatusCode::NOT_FOUND {
         return Err(FetchError::NotFound);
     }
     if !status.is_success() {
@@ -771,28 +776,22 @@ async fn fetch(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, FetchError>
     }
     let ct = resp
         .headers()
-        .get(reqwest::header::CONTENT_TYPE)
+        .get(emerald_fetch::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
     if !ct.starts_with("image/") {
         return Err(FetchError::Upstream(format!("content type {ct:?}")));
     }
-    let too_large = || FetchError::Upstream("body over the size cap".into());
-    if resp
-        .content_length()
-        .is_some_and(|n| n > MAX_ORIGINAL_BYTES as u64)
-    {
-        return Err(too_large());
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(upstream)? {
-        if body.len() + chunk.len() > MAX_ORIGINAL_BYTES {
-            return Err(too_large());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
+    emerald_fetch::read_capped(resp, MAX_ORIGINAL_BYTES)
+        .await
+        .map_err(|e| {
+            if e.is_too_large() {
+                FetchError::Upstream("body over the size cap".into())
+            } else {
+                upstream(e)
+            }
+        })
 }
 
 /// Fetch the poster of every movie and show that has no `images` row yet, in

@@ -8,7 +8,7 @@
 
 use chrono::Utc;
 use emerald_contracts::stream_token::{self, StreamClaims, StreamKind, TokenError};
-use reqwest::Url;
+use emerald_fetch::Url;
 use serde::Serialize;
 use sqlx::SqlitePool;
 

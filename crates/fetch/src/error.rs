@@ -55,6 +55,7 @@ impl std::error::Error for Blocked {}
 #[derive(Debug)]
 enum Kind {
     Blocked(Blocked),
+    BadUrl,
     BadRedirect,
     TooManyRedirects(usize),
     Timeout,
@@ -69,6 +70,9 @@ pub struct FetchError {
 }
 
 impl FetchError {
+    pub(crate) fn bad_url() -> Self {
+        FetchError { kind: Kind::BadUrl }
+    }
     pub(crate) fn bad_redirect() -> Self {
         FetchError {
             kind: Kind::BadRedirect,
@@ -176,6 +180,7 @@ impl fmt::Display for FetchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
             Kind::Blocked(b) => b.fmt(f),
+            Kind::BadUrl => f.write_str("invalid url"),
             Kind::BadRedirect => f.write_str("bad redirect target"),
             Kind::TooManyRedirects(max) => write!(f, "too many redirects (>{max})"),
             Kind::Timeout => f.write_str("operation timed out"),

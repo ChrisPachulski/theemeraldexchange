@@ -43,7 +43,8 @@ const WATCH_QUALIFY_FRACTION: f64 = 0.4;
 pub struct AppState {
     pub pool: SqlitePool,
     pub config: Arc<Config>,
-    http: reqwest::Client,
+    /// The recommender sidecar.
+    http: emerald_fetch::InternalFetcher,
     search_limit: Arc<RateLimiter>,
     /// Concurrency slots, raw live leases, dead-feed memory, the panel probe.
     pub streams: Arc<crate::streams::Streams>,
@@ -66,10 +67,11 @@ impl AppState {
             )
         });
         AppState {
-            http: reqwest::Client::builder()
+            http: emerald_fetch::InternalFetcher::builder()
+                .origin(&config.recommender_url)
                 .timeout(MIRROR_TIMEOUT)
                 .build()
-                .expect("reqwest client builds"),
+                .expect("HTTP client builds"),
             // A read, not an indexer budget: a literal 10 req/s per caller.
             search_limit: Arc::new(RateLimiter::new(10, 10, Duration::from_secs(1))),
             dvr_limit: Arc::new(RateLimiter::new(

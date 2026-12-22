@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use reqwest::Url;
+use emerald_fetch::{FetchError, InternalFetcher, Url, header};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
@@ -67,7 +67,7 @@ pub fn backoff(base: Duration, attempt: u32) -> Duration {
 }
 
 pub struct TmdbClient {
-    http: reqwest::Client,
+    http: InternalFetcher,
     base: String,
     api_key: Option<String>,
     pub(crate) limiter: RateLimit,
@@ -82,26 +82,27 @@ enum Failure {
 impl TmdbClient {
     /// `base` is TMDB_BASE in production, a local fake in tests.
     pub fn new(auth: Auth, base: &str) -> Result<Self> {
-        let mut headers = reqwest::header::HeaderMap::new();
+        let mut headers = header::HeaderMap::new();
         headers.insert(
-            reqwest::header::ACCEPT,
-            reqwest::header::HeaderValue::from_static("application/json"),
+            header::ACCEPT,
+            header::HeaderValue::from_static("application/json"),
         );
         let api_key = match auth {
             Auth::Bearer(token) => {
-                let mut v = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+                let mut v = header::HeaderValue::from_str(&format!("Bearer {token}"))
                     .map_err(|_| Error::Invalid("TMDB token is not a valid header value".into()))?;
                 v.set_sensitive(true);
-                headers.insert(reqwest::header::AUTHORIZATION, v);
+                headers.insert(header::AUTHORIZATION, v);
                 None
             }
             Auth::Query(key) => Some(key),
         };
-        let http = reqwest::Client::builder()
+        let http = InternalFetcher::builder()
+            .origin(base)
             .default_headers(headers)
             .timeout(TIMEOUT)
             // httpx did not follow redirects; a 3xx is a failed call.
-            .redirect(reqwest::redirect::Policy::none())
+            .no_redirects()
             .build()
             .map_err(|e| Error::Tmdb(e.without_url().to_string()))?;
         Ok(Self {
@@ -183,7 +184,7 @@ impl TmdbClient {
     }
 
     async fn attempt(&self, url: &Url) -> std::result::Result<Value, Failure> {
-        let transport = |e: reqwest::Error| {
+        let transport = |e: FetchError| {
             let e = e.without_url();
             let mut msg = e.to_string();
             let mut src = std::error::Error::source(&e);
@@ -209,7 +210,7 @@ impl TmdbClient {
                 Failure::Fatal(msg)
             });
         }
-        let body = resp.bytes().await.map_err(transport)?;
+        let body = resp.bytes().await.map_err(|e| transport(e.into()))?;
         serde_json::from_slice(&body)
             .map_err(|e| Failure::Fatal(format!("invalid JSON from GET {shown}: {e}")))
     }

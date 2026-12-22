@@ -61,10 +61,10 @@ pub struct TmdbClient {
     /// counting/failing local stub can drive the negative-cache and steady-state
     /// request-avoidance tests without a hardcoded const to a live host.
     base: String,
-    /// One pooled HTTP client for the whole process (reqwest::Client is an Arc
+    /// One pooled HTTP client for the whole process (it is an Arc
     /// internally, cheap to clone). Building a fresh client per call defeated
     /// connection reuse and re-initialized TLS state on every TMDB hit.
-    client: reqwest::Client,
+    client: emerald_fetch::InternalFetcher,
     /// Per-scan memo of show picks (see [`ScanCache`]); shared by clones,
     /// cleared by [`TmdbClient::begin_scan`].
     scan_cache: Arc<Mutex<ScanCache>>,
@@ -120,8 +120,8 @@ pub enum TmdbFetch<T> {
 /// genuinely has no such resource); every other non-2xx — 5xx gateway blips
 /// (the NAS's documented cloudflared netns outages), 429, 403, 5xx — is
 /// transient and must NOT burn the retry budget.
-fn status_is_definitive_miss(status: reqwest::StatusCode) -> bool {
-    status == reqwest::StatusCode::NOT_FOUND
+fn status_is_definitive_miss(status: emerald_fetch::StatusCode) -> bool {
+    status == emerald_fetch::StatusCode::NOT_FOUND
 }
 
 /// Hard cap on how long a single 429 back-off will sleep, so a hostile or
@@ -131,9 +131,9 @@ const MAX_RETRY_AFTER_SECS: u64 = 10;
 /// Parse a TMDB `Retry-After` header (delta-seconds form) into a capped
 /// `Duration`. TMDB sends an integer number of seconds; anything unparseable
 /// falls back to one second so a rate-limited request still backs off.
-fn retry_after_duration(headers: &reqwest::header::HeaderMap) -> Duration {
+fn retry_after_duration(headers: &emerald_fetch::header::HeaderMap) -> Duration {
     let secs = headers
-        .get(reqwest::header::RETRY_AFTER)
+        .get(emerald_fetch::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(1)
@@ -518,15 +518,18 @@ fn is_v4_token(key: &str) -> bool {
 
 impl TmdbClient {
     pub fn new(api_key: Option<String>) -> Self {
-        let client = reqwest::Client::builder()
+        Self::at(api_key, API_BASE.to_string())
+    }
+
+    fn at(api_key: Option<String>, base: String) -> Self {
+        let client = emerald_fetch::InternalFetcher::builder()
+            .origin(&base)
             .timeout(Duration::from_secs(5))
             .build()
-            // Builder failure here means TLS init failed; the default client
-            // keeps the scanner functional (requests will surface errors).
-            .unwrap_or_default();
+            .expect("HTTP client (TLS init)");
         Self {
             api_key,
-            base: API_BASE.to_string(),
+            base,
             client,
             scan_cache: Arc::default(),
             requests: Arc::default(),
@@ -547,10 +550,7 @@ impl TmdbClient {
     /// run hermetically. Never compiled into release.
     #[cfg(test)]
     pub(crate) fn with_base(api_key: Option<String>, base: String) -> Self {
-        Self {
-            base,
-            ..Self::new(api_key)
-        }
+        Self::at(api_key, base)
     }
 
     fn search_movie_url(&self) -> String {
@@ -563,7 +563,7 @@ impl TmdbClient {
 
     /// A GET on `url` carrying the TMDB credential: Bearer header for a v4
     /// token, `api_key` query param for a v3 key (see [`is_v4_token`]).
-    fn authed_get(&self, url: &str, key: &str) -> reqwest::RequestBuilder {
+    fn authed_get(&self, url: &str, key: &str) -> emerald_fetch::RequestBuilder {
         // Every TMDB request is built here once per send (a retry builds
         // again), so this counts what goes out.
         self.requests.0.fetch_add(1, Ordering::Relaxed);
@@ -622,7 +622,7 @@ impl TmdbClient {
             .await
             .map_err(|e| format!("send: {}", e.without_url()))?;
         // Honour a single Retry-After back-off on 429 before surfacing failure.
-        let resp = if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let resp = if resp.status() == emerald_fetch::StatusCode::TOO_MANY_REQUESTS {
             let wait = retry_after_duration(resp.headers());
             tracing::warn!(
                 target: "media_core::tmdb",
@@ -808,7 +808,7 @@ impl TmdbClient {
         };
         // On 429, honour Retry-After once before giving up so a fresh full scan
         // does not lose every episode to a transient rate-limit burst.
-        let resp = if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let resp = if resp.status() == emerald_fetch::StatusCode::TOO_MANY_REQUESTS {
             let wait = retry_after_duration(resp.headers());
             tracing::warn!(
                 target: "media_core::tmdb",
@@ -873,7 +873,7 @@ impl TmdbClient {
         let url = format!("{}{path}", self.base);
         let send = || async { self.authed_get(&url, api_key).query(query).send().await };
         let resp = match send().await {
-            Ok(r) if r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+            Ok(r) if r.status() == emerald_fetch::StatusCode::TOO_MANY_REQUESTS => {
                 let wait = retry_after_duration(r.headers());
                 tracing::warn!(
                     target: "media_core::tmdb",
@@ -2261,7 +2261,7 @@ mod tests {
 
     #[test]
     fn retry_after_parses_seconds_and_caps() {
-        use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+        use emerald_fetch::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
         let mut h = HeaderMap::new();
         h.insert(RETRY_AFTER, HeaderValue::from_static("3"));
@@ -2278,7 +2278,7 @@ mod tests {
 
     #[test]
     fn retry_after_missing_or_unparseable_falls_back_to_one_second() {
-        use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+        use emerald_fetch::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
         // Absent header → 1s default back-off.
         let h = HeaderMap::new();
@@ -2383,15 +2383,17 @@ mod tests {
     #[test]
     fn only_404_is_a_definitive_miss() {
         // 404 = the id genuinely has no such resource → safe to negcache.
-        assert!(status_is_definitive_miss(reqwest::StatusCode::NOT_FOUND));
+        assert!(status_is_definitive_miss(
+            emerald_fetch::StatusCode::NOT_FOUND
+        ));
         // Every transient/gateway/rate-limit status must NOT burn the budget.
         for s in [
-            reqwest::StatusCode::BAD_GATEWAY,
-            reqwest::StatusCode::SERVICE_UNAVAILABLE,
-            reqwest::StatusCode::GATEWAY_TIMEOUT,
-            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-            reqwest::StatusCode::TOO_MANY_REQUESTS,
-            reqwest::StatusCode::FORBIDDEN,
+            emerald_fetch::StatusCode::BAD_GATEWAY,
+            emerald_fetch::StatusCode::SERVICE_UNAVAILABLE,
+            emerald_fetch::StatusCode::GATEWAY_TIMEOUT,
+            emerald_fetch::StatusCode::INTERNAL_SERVER_ERROR,
+            emerald_fetch::StatusCode::TOO_MANY_REQUESTS,
+            emerald_fetch::StatusCode::FORBIDDEN,
         ] {
             assert!(
                 !status_is_definitive_miss(s),

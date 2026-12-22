@@ -337,7 +337,7 @@ pub struct Transcoder {
     url: String,
     secret: Option<String>,
     server_id: String,
-    http: reqwest::Client,
+    http: emerald_fetch::InternalFetcher,
 }
 
 /// Why the transcoder gave no report; the pass stops and retries later.
@@ -352,10 +352,11 @@ impl Transcoder {
             url: format!("{url}/api/transcode/langid"),
             secret: config.internal_principal_secret.clone(),
             server_id: config.server_id.clone(),
-            http: reqwest::Client::builder()
+            http: emerald_fetch::InternalFetcher::builder()
+                .origin(url)
                 .timeout(REQUEST_TIMEOUT)
                 .build()
-                .unwrap_or_default(),
+                .expect("HTTP client (TLS init)"),
         })
     }
 
@@ -396,8 +397,8 @@ impl Transcoder {
             .await
             .map_err(|e| Unavailable(format!("request failed: {e}")))?;
         let status = response.status();
-        if status == reqwest::StatusCode::FORBIDDEN
-            || status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        if status == emerald_fetch::StatusCode::FORBIDDEN
+            || status == emerald_fetch::StatusCode::UNPROCESSABLE_ENTITY
         {
             return Ok(LangIdReport::failed(format!(
                 "transcoder_{}",
@@ -992,7 +993,10 @@ mod tests {
             url: format!("http://{addr}/api/transcode/langid"),
             secret: None,
             server_id: String::new(),
-            http: reqwest::Client::new(),
+            http: emerald_fetch::InternalFetcher::builder()
+                .origin(&format!("http://{addr}"))
+                .build()
+                .unwrap(),
         }
     }
 

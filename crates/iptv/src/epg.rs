@@ -22,7 +22,7 @@ use crate::epg_resolve::{
     resolve_epg_id,
 };
 use crate::xmltv::{Batch, ChannelDef, Parser, Programme};
-use crate::xtream::{iso, send_guarded};
+use crate::xtream::{Upstream, iso, send_guarded};
 
 const EPG_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const EPG_WALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -38,21 +38,17 @@ fn db_err(e: sqlx::Error) -> String {
     format!("db: {e}")
 }
 
-/// A client for feed downloads: no total timeout (the provider feed is 150 MB
-/// and takes minutes; callers bound it) and no redirect following, since
-/// `send_guarded` checks each hop.
-fn feed_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.without_url().to_string())
+/// A client for downloads from the configured `feed` URL: no total timeout,
+/// since the provider feed is 150 MB and takes minutes; callers bound it.
+fn feed_client(feed: &str) -> Result<Upstream, String> {
+    Upstream::new(feed, None, None)
 }
 
 /// An XMLTV body parsed as it downloads (plain or gzip, sniffed by the
 /// parser). Each batch carries channel defs first, then programmes, so a
 /// caller that waits for the first programmes has every def before them.
 pub struct Feed {
-    res: reqwest::Response,
+    res: emerald_fetch::Response,
     parser: Option<Parser>,
     idle: Option<Duration>,
     pending: Option<Batch>,
@@ -60,7 +56,7 @@ pub struct Feed {
 }
 
 impl Feed {
-    fn new(res: reqwest::Response, idle: Option<Duration>) -> Self {
+    fn new(res: emerald_fetch::Response, idle: Option<Duration>) -> Self {
         Feed {
             res,
             parser: Some(Parser::new(true)),
@@ -281,21 +277,22 @@ impl Stage {
 
 /// Fetch the provider's XMLTV (creds in the query, so errors never carry the
 /// URL) and open it as a feed. The panel is trusted; a redirect it answers
-/// with is re-checked by the SSRF guard.
-async fn provider_feed(cfg: &Config, http: &reqwest::Client) -> Result<Feed, String> {
+/// with must be public.
+async fn provider_feed(cfg: &Config) -> Result<Feed, String> {
     let creds = crate::xtream::Creds::from_config(cfg)?;
+    let http = feed_client(&creds.host)?;
     let path = if cfg.iptv_epg_path.starts_with('/') {
         cfg.iptv_epg_path.clone()
     } else {
         format!("/{}", cfg.iptv_epg_path)
     };
-    let mut url = reqwest::Url::parse(&format!("{}{path}", creds.host))
+    let mut url = emerald_fetch::Url::parse(&format!("{}{path}", creds.host))
         .map_err(|_| "xtream_bad_host".to_string())?;
     url.query_pairs_mut()
         .append_pair("username", &creds.username)
         .append_pair("password", &creds.password);
     let idle = EPG_IDLE_TIMEOUT.max(Duration::from_millis(cfg.iptv_list_timeout_ms));
-    let res = tokio::time::timeout(idle, send_guarded(http, url, "xtream.xmltv"))
+    let res = tokio::time::timeout(idle, send_guarded(&http, url, "xtream.xmltv"))
         .await
         .map_err(|_| "epg_idle_timeout".to_string())??;
     if !res.status().is_success() {
@@ -317,8 +314,7 @@ async fn ingest_provider(
     now: DateTime<Utc>,
 ) -> Result<(Staged, Vec<ChannelDef>, usize), String> {
     let (cutoff, horizon) = window(now);
-    let http = feed_client()?;
-    let mut feed = provider_feed(cfg, &http).await?;
+    let mut feed = provider_feed(cfg).await?;
     let mut stage = Stage::new(pool).await?;
     let mut defs = Vec::new();
     let mut stored = 0;
@@ -610,10 +606,10 @@ async fn ingest_external(
     west: &HashSet<String>,
 ) -> Result<ExternalResult, String> {
     let (cutoff, horizon) = window(now);
-    let parsed = reqwest::Url::parse(url).map_err(|_| "external_epg_bad_url".to_string())?;
+    let parsed = emerald_fetch::Url::parse(url).map_err(|_| "external_epg_bad_url".to_string())?;
     // The URL is operator-configured; the aggregator's 30x is not, so every
     // redirect target is re-checked before it is dialed.
-    let res = send_guarded(&feed_client()?, parsed, "external_epg").await?;
+    let res = send_guarded(&feed_client(url)?, parsed, "external_epg").await?;
     if !res.status().is_success() {
         return Err(format!("http_{}", res.status().as_u16()));
     }
@@ -1747,7 +1743,11 @@ mod tests {
         url
     }
     async fn open(url: &str, idle: Option<Duration>) -> Feed {
-        Feed::new(feed_client().unwrap().get(url).send().await.unwrap(), idle)
+        {
+            let http = feed_client(url).unwrap();
+            let url = emerald_fetch::Url::parse(url).unwrap();
+            Feed::new(send_guarded(&http, url, "test").await.unwrap(), idle)
+        }
     }
     async fn drain(feed: &mut Feed) -> Result<(), String> {
         while feed.next().await?.is_some() {}

@@ -3,10 +3,10 @@
 //! provider_checks, so an outage can be explained after the logs are gone.
 use std::time::Duration;
 
-use reqwest::header::RETRY_AFTER;
+use emerald_fetch::{Url, header::RETRY_AFTER};
 use sqlx::SqlitePool;
 
-use crate::xtream::{FetchError, fetch_guarded, retry_at};
+use crate::xtream::{FetchError, Upstream, fetch_guarded, retry_at};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -51,7 +51,7 @@ impl Check {
 }
 
 /// Ask the bare account endpoint. Only a 2xx is up.
-pub(crate) async fn run(http: &reqwest::Client, url: reqwest::Url, pool: &SqlitePool) -> Check {
+pub(crate) async fn run(http: &Upstream, url: Url, pool: &SqlitePool) -> Check {
     let started = tokio::time::Instant::now();
     let now = chrono::Utc::now().timestamp();
     let failure = match tokio::time::timeout(TIMEOUT, fetch_guarded(http, url, None, false)).await {

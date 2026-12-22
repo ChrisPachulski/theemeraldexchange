@@ -21,7 +21,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use emerald_contracts::stream_token::StreamKind;
-use reqwest::Url;
+use emerald_fetch::Url;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
@@ -38,7 +38,7 @@ use crate::provider_check::{self, Check};
 use crate::remux::Remux;
 use crate::remux_map::{self, EnsureOpts, LiveMap};
 use crate::siblings::sibling_feeds;
-use crate::xtream::{self, Creds, fetch_guarded};
+use crate::xtream::{self, Creds, Upstream, fetch_guarded};
 
 /// The User-Agent every provider dial sends; the provider 503s ffmpeg's
 /// default "Lavf/..." (2026-09-12).
@@ -71,8 +71,9 @@ pub struct Streams {
     pub live: LiveMap,
     /// One feed check at a time, on tune or in the idle sweep.
     pub feed: Arc<crate::feed_verify::Scheduler>,
-    /// No redirects followed (each hop is guarded by hand), the provider UA.
-    pub http: reqwest::Client,
+    /// The panel and whatever its playlists and redirects name, with the
+    /// provider UA.
+    pub http: Upstream,
     leases: Mutex<HashMap<String, Lease>>,
     lease_ids: AtomicU64,
     probe_ok_until: Mutex<Option<Instant>>,
@@ -102,11 +103,8 @@ impl Streams {
             feed: Arc::default(),
             tracker,
             dead,
-            http: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent(UPSTREAM_USER_AGENT)
-                .build()
-                .expect("reqwest client builds"),
+            http: Upstream::new(&config.xtream_host, None, Some(UPSTREAM_USER_AGENT))
+                .expect("HTTP client builds"),
             leases: Mutex::new(HashMap::new()),
             lease_ids: AtomicU64::new(0),
             probe_ok_until: Mutex::new(None),
@@ -611,7 +609,7 @@ impl Drop for Watch {
 /// (a retune or a sessions-widget kick) or a dropped body must close the
 /// provider socket even when the client has stopped reading, and hyper only
 /// polls a body when the client pulls bytes.
-fn watched_body(mut res: reqwest::Response, watch: Watch) -> Body {
+fn watched_body(mut res: emerald_fetch::Response, watch: Watch) -> Body {
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let stop = watch.stop.clone().unwrap_or_default();
     tokio::spawn(async move {
@@ -631,7 +629,7 @@ fn watched_body(mut res: reqwest::Response, watch: Watch) -> Body {
         }
     });
     struct St {
-        rx: tokio::sync::mpsc::Receiver<reqwest::Result<Option<Bytes>>>,
+        rx: tokio::sync::mpsc::Receiver<Result<Option<Bytes>, emerald_fetch::TransportError>>,
         w: Watch,
         last_beat: Option<Instant>,
         done: bool,
@@ -678,7 +676,7 @@ fn watched_body(mut res: reqwest::Response, watch: Watch) -> Body {
 
 /// The upstream status and the Range headers a player needs, over the
 /// watched body.
-fn proxied(res: reqwest::Response, content_type: HeaderValue, watch: Watch) -> Response {
+fn proxied(res: emerald_fetch::Response, content_type: HeaderValue, watch: Watch) -> Response {
     let status = StatusCode::from_u16(res.status().as_u16()).unwrap_or(StatusCode::OK);
     let mut kept = Vec::new();
     for name in [
