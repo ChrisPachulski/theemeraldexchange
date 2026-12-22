@@ -1,0 +1,76 @@
+{
+  "candidates": [
+    {
+      "added_at": 1767225600,
+      "kind": "movie",
+      "members": {
+        "apple:000001.0123456789abcdef0123456789abcdef.0001": {
+          "episode": null,
+          "last_played": 1777665600,
+          "progress": 0.4,
+          "season": null,
+          "started": false,
+          "watched": false
+        }
+      },
+      "runtime_min": 100.0,
+      "tmdb_id": 550
+    },
+    {
+      "added_at": 1772323200,
+      "kind": "movie",
+      "members": {
+        "google:1234567890": {
+          "episode": null,
+          "last_played": 1777665600,
+          "progress": 1.0,
+          "season": null,
+          "started": false,
+          "watched": true
+        }
+      },
+      "runtime_min": 120.0,
+      "tmdb_id": 551
+    },
+    {
+      "added_at": 1769904000,
+      "kind": "movie",
+      "members": {},
+      "runtime_min": 90.0,
+      "tmdb_id": 552
+    },
+    {
+      "added_at": 1771113600,
+      "kind": "tv",
+      "members": {
+        "apple:000001.0123456789abcdef0123456789abcdef.0001": {
+          "episode": 2,
+          "last_played": 1777665600,
+          "progress": null,
+          "season": 1,
+          "started": true,
+          "watched": false
+        },
+        "google:1234567890": {
+          "episode": 1,
+          "last_played": null,
+          "progress": null,
+          "season": 1,
+          "started": false,
+          "watched": false
+        }
+      },
+      "runtime_min": 25.0,
+      "tmdb_id": 1399
+    }
+  ],
+  "local_hour": 0,
+  "local_minute": 0,
+  "members": [
+    "apple:000001.0123456789abcdef0123456789abcdef.0001",
+    "google:1234567890"
+  ],
+  "n": 5,
+  "now": 0,
+  "weekday": 0
+}

@@ -282,6 +282,18 @@ async fn the_recommender_orders_the_row_and_sees_the_rooms_watch_state() {
     assert_eq!(show["members"][BOB]["episode"], 1);
     assert_eq!(show["members"][BOB]["started"], false);
     assert_eq!(show["runtime_min"], 25.0);
+
+    // The body is the contract with the recommender, whose own tests post
+    // this same file to its /tonight. Only the clock varies.
+    let mut contract = sent.clone();
+    for key in ["now", "local_hour", "local_minute", "weekday"] {
+        contract[key] = json!(0);
+    }
+    let want: Value = serde_json::from_str(include_str!(
+        "../../../recommender/tests/fixtures/tonight-request.json"
+    ))
+    .unwrap();
+    assert_eq!(contract, want, "the fixture should read: {contract}");
 }
 
 #[tokio::test]

@@ -248,3 +248,28 @@ async fn backfilled_history_changes_the_next_row() {
     assert_ne!(before["items"], after["items"]);
     assert_eq!(after["items"][0]["tmdb_id"].as_i64().unwrap() % 8, 0);
 }
+
+/// The body the gateway really sends (its own test asserts it builds exactly
+/// this file) must parse, and the answer must carry what the gateway reads.
+#[tokio::test]
+async fn the_gateways_request_is_understood() {
+    let d = db(600, 1500).await;
+    let a = app(&d, "off");
+    let mut body: Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/tonight-request.json")).unwrap();
+    (body["now"], body["local_hour"]) = (json!(NOW), json!(20));
+    let (status, got) = post(&a, "/tonight", Some(EVENT), None, &body).await;
+    assert_eq!(status, 200, "{got}");
+    let items = got["items"].as_array().unwrap();
+    // The movie its second member finished comes last, as a fill.
+    assert_eq!(items.len(), 4, "{got}");
+    assert_eq!(items[3]["tier"], "partly_watched");
+    for it in items {
+        assert!(it["tmdb_id"].is_i64() && it["score"].is_f64() && it["reason"].is_string());
+        assert!(it["resume"].is_boolean());
+        assert!(matches!(it["kind"].as_str(), Some("movie" | "tv")));
+    }
+    let show = items.iter().find(|i| i["kind"] == "tv").unwrap();
+    // The room's episode is its furthest-behind member's.
+    assert_eq!((&show["season"], &show["episode"]), (&json!(1), &json!(1)));
+}
