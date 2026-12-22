@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiUrl } from '../api/base'
 import { errorStatus, throwApiError } from '../api/errors'
+import { isImpressionId, rememberImpressions } from '../api/recommenderEvents'
 import type { TrendingItem } from './useTrending'
 
 // Library-aware personalized suggestions for the Discover surface. The
@@ -95,6 +96,7 @@ type SuggestionsResponse = {
     provenance?: SuggestionProvenance
     reason?: string | null
     available_on?: string[]
+    impressionId?: string
   }>
   _diag?: SuggestionDiag
 }
@@ -130,17 +132,23 @@ async function fetchSuggested(
     await throwApiError(r, 'Suggestions')
   }
   const data = (await r.json()) as SuggestionsResponse
+  const items = (data.items ?? []).map((row) => ({
+    id: row.id,
+    title: row.title,
+    posterPath: row.posterPath,
+    overview: row.overview,
+    year: row.year,
+    provenance: row.provenance,
+    reason: row.reason ?? null,
+    available_on: row.available_on,
+    ...(isImpressionId(row.impressionId) ? { impressionId: row.impressionId } : {}),
+  }))
+  // A new recommended lineup replaces the ids outcomes are credited to. The
+  // Trending feed is a separate cached query and must not wipe them: flipping
+  // back shows the cached recommended lineup without a refetch.
+  if (!forceTrending) rememberImpressions(kind, items)
   return {
-    items: (data.items ?? []).map((row) => ({
-      id: row.id,
-      title: row.title,
-      posterPath: row.posterPath,
-      overview: row.overview,
-      year: row.year,
-      provenance: row.provenance,
-      reason: row.reason ?? null,
-      available_on: row.available_on,
-    })),
+    items,
     source: data.source ?? null,
     diag: data._diag ?? null,
   }
