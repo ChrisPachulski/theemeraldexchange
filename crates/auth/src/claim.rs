@@ -230,12 +230,12 @@ fn write_private(path: &std::path::Path, contents: &str) -> std::io::Result<()> 
 /// code file. Returns whether the server is claimed.
 pub async fn boot(pool: &SqlitePool, config: &Config) -> Result<bool> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if claimed_on(&mut *tx, &config.admin_subs).await? {
+    if claimed_on(&mut tx, &config.admin_subs).await? {
         drop(tx);
         let _ = std::fs::remove_file(code_path(config));
         return Ok(true);
     }
-    let code = mint(&mut *tx, chrono::Utc::now().timestamp()).await?;
+    let code = mint(&mut tx, chrono::Utc::now().timestamp()).await?;
     sqlx::query("DELETE FROM server_state WHERE key = ?")
         .bind(K_LOCKED)
         .execute(&mut *tx)
@@ -250,16 +250,13 @@ pub async fn boot(pool: &SqlitePool, config: &Config) -> Result<bool> {
 async fn refresh_code(st: &AuthState) -> Result<()> {
     let now = st.now();
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    if claimed_on(&mut *tx, &st.config.admin_subs).await? {
+    if claimed_on(&mut tx, &st.config.admin_subs).await? {
         return Ok(());
     }
-    if get_secs(&mut *tx, K_EXPIRES)
-        .await?
-        .is_some_and(|e| e > now)
-    {
+    if get_secs(&mut tx, K_EXPIRES).await?.is_some_and(|e| e > now) {
         return Ok(());
     }
-    let code = mint(&mut *tx, now).await?;
+    let code = mint(&mut tx, now).await?;
     tx.commit().await?;
     publish(&st.config, &code);
     Ok(())
@@ -315,17 +312,17 @@ async fn judge(
 async fn attempt(st: &AuthState, code: &str) -> Result<Verdict> {
     let now = st.now();
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let verdict = judge(&mut *tx, &st.config.admin_subs, code, now).await?;
+    let verdict = judge(&mut tx, &st.config.admin_subs, code, now).await?;
     let fresh = match verdict {
         Verdict::Ok | Verdict::Claimed | Verdict::Locked(_) => return Ok(verdict),
-        Verdict::Expired => Some(mint(&mut *tx, now).await?),
+        Verdict::Expired => Some(mint(&mut tx, now).await?),
         Verdict::Wrong => {
-            let failures = get_secs(&mut *tx, K_FAILURES).await?.unwrap_or(0) + 1;
+            let failures = get_secs(&mut tx, K_FAILURES).await?.unwrap_or(0) + 1;
             if failures >= MAX_FAILURES {
-                set_state(&mut *tx, K_LOCKED, &(now + LOCKOUT_SECS).to_string()).await?;
-                Some(mint(&mut *tx, now).await?)
+                set_state(&mut tx, K_LOCKED, &(now + LOCKOUT_SECS).to_string()).await?;
+                Some(mint(&mut tx, now).await?)
             } else {
-                set_state(&mut *tx, K_FAILURES, &failures.to_string()).await?;
+                set_state(&mut tx, K_FAILURES, &failures.to_string()).await?;
                 None
             }
         }
@@ -357,7 +354,7 @@ async fn finalize(
     password_hash: &str,
 ) -> Result<std::result::Result<(), Refusal>> {
     let mut tx = st.pool.begin_with("BEGIN IMMEDIATE").await?;
-    match judge(&mut *tx, &st.config.admin_subs, code, st.now()).await? {
+    match judge(&mut tx, &st.config.admin_subs, code, st.now()).await? {
         Verdict::Ok => {}
         other => return Ok(Err(Refusal::Code(other))),
     }
