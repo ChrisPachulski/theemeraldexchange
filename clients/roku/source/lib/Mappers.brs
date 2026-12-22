@@ -200,10 +200,10 @@ function EE_RecentlyAdded(items as object, cap as integer) as object
 end function
 
 ' GET /api/suggestions/{kind}: { source, items: [{ id (TMDB), title, posterPath, overview, year }] }.
-' These are titles the household does not have yet; the channel only plays
-' what the library holds, so each pick is matched to a library item by TMDB id
-' and unmatched picks are dropped.
-function EE_PlayableSuggestions(json as dynamic, library as object) as object
+' The server recommends titles the household does not have yet. A pick that
+' is in the library (matched by TMDB id) becomes that playable item; the rest
+' are kind "pick": shown, never played, with a note to request it on the web.
+function EE_MapSuggestions(json as dynamic, library as object) as object
     byTmdb = {}
     for each item in library
         if item.tmdbId <> invalid then byTmdb[EE_Str(item.tmdbId)] = item
@@ -212,7 +212,11 @@ function EE_PlayableSuggestions(json as dynamic, library as object) as object
     for each s in EE_Items(json)
         if type(s) = "roAssociativeArray" and s.id <> invalid
             hit = byTmdb[EE_Str(s.id)]
-            if hit <> invalid then out.Push(hit)
+            if hit <> invalid
+                out.Push(hit)
+            else
+                out.Push({ kind: "pick", id: s.id, title: EE_Str(s.title), year: s.year, overview: EE_Str(s.overview), posterPath: EE_Str(s.posterPath) })
+            end if
         end if
     end for
     return out
