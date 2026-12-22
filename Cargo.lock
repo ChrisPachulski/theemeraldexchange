@@ -968,6 +968,7 @@ dependencies = [
  "base64 0.23.1",
  "hkdf 0.12.4",
  "hmac 0.12.1",
+ "matchit",
  "rand 0.10.4",
  "regex",
  "serde",
