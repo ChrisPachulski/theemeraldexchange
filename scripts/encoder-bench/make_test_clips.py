@@ -6,7 +6,7 @@ real content: the numbers they give say nothing about a film library. Sources
 are HEVC, as most titles that reach the re-encode path are, so the web
 client's H.264-only caps force a real video encode.
 
-    make_test_clips.py OUT_DIR [--secs 30] [--ffmpeg ffmpeg]
+    make_test_clips.py OUT_DIR [--secs 20] [--ffmpeg ffmpeg]
 """
 import argparse
 import os
@@ -19,7 +19,7 @@ CLIPS = {
     "grain": (
         "film grain",
         "mandelbrot=s={size}:r=24:end_scale=0.05",
-        "noise=alls=10:allf=t,format=yuv420p",
+        "noise=alls=7:allf=t,format=yuv420p",
     ),
     "sport": (
         "sport",
@@ -44,7 +44,7 @@ HDR_X265 = "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:hdr10=1:rep
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("out_dir")
-    ap.add_argument("--secs", type=int, default=30)
+    ap.add_argument("--secs", type=int, default=20)
     ap.add_argument("--ffmpeg", default="ffmpeg")
     args = ap.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
@@ -59,7 +59,7 @@ def main():
             "-f", "lavfi", "-i", source.format(size=SIZE),
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
             "-t", str(args.secs), "-vf", chain,
-            "-c:v", "libx265", "-preset", "fast", "-crf", "14", "-g", "48",
+            "-c:v", "libx265", "-preset", "fast", "-crf", "16", "-g", "48",
             "-c:a", "aac", "-b:a", "128k", "-ac", "2",
         ]
         params = "log-level=error"

@@ -5,6 +5,7 @@ import fnmatch
 import json
 import os
 import shlex
+import signal
 import sys
 import tempfile
 import time
@@ -195,12 +196,20 @@ def _run(args, titles_file, journal_path, private_path, log):
     )
     log(f"{len(titles)} titles, {len(arms)} arms, encoder {cfg['encoder']}, "
         f"label: {cfg['label']}")
-    why = bench.run(titles)
+    try:
+        why = bench.run(titles)
+    except KeyboardInterrupt:
+        why = "interrupted"
     return journal, why, yield_gate
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+
+    def on_term(_signum, _frame):  # `docker stop`: unwind like Ctrl-C, cleaning up
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, on_term)
 
     def log(msg):
         print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)

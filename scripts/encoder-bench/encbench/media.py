@@ -16,6 +16,19 @@ class StepError(RuntimeError):
         self.what, self.detail = what, detail
 
 
+def _stop_group(proc):
+    """Stop our own child and whatever it started: SIGTERM, then SIGKILL."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=10)
+    except (ProcessLookupError, subprocess.TimeoutExpired):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+
+
 def run(cmd, timeout, cwd=None, nice=None, capture_stdout=False):
     """Run to completion in its own process group; kill only that group on timeout.
 
@@ -35,16 +48,11 @@ def run(cmd, timeout, cwd=None, nice=None, capture_stdout=False):
         try:
             rc = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-                proc.wait(timeout=10)
-            except (ProcessLookupError, subprocess.TimeoutExpired):
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                proc.wait()
+            _stop_group(proc)
             rc = None
+        except BaseException:  # Ctrl-C / SIGTERM: never leave our child running
+            _stop_group(proc)
+            raise
         err.seek(0)
         tail = err.read()[-3000:].decode("utf-8", "replace")
         out.seek(0)
