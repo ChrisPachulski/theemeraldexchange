@@ -4,6 +4,7 @@ members = [
   "crates/emerald-contracts",
   "crates/media-core",
   "crates/transcoder",
+  "crates/describer",
   "crates/iptv",
   "crates/auth",
   "crates/gateway",

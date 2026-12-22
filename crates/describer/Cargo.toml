@@ -1,0 +1,24 @@
+[package]
+name = "describer"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Audio description for blind viewers: finds the gaps between speech, checks a written script against them (no line over dialogue, no name the film has not given, a proving frame per line), and lays the voiced lines into one extra audio track. Batch tool; runs off the NAS."
+publish = false
+
+[[bin]]
+name = "describer"
+path = "src/main.rs"
+
+[lib]
+name = "describer"
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
