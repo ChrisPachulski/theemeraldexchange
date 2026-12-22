@@ -1,0 +1,69 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Build-time knobs, all optional (-P on the command line, or ~/.gradle/gradle.properties):
+//   emeraldApplicationId  the store identity. The default is a placeholder;
+//                         pick the real one before the first release, because
+//                         it can never change afterwards.
+//   emeraldServerUrl      default server for this build (e.g. https://emerald.example).
+//                         Empty: the first-run screen asks. Not a secret.
+//   emeraldKeystore / emeraldKeystorePassword / emeraldKeyAlias / emeraldKeyPassword
+//                         release signing; keep them out of the repository.
+def appId = providers.gradleProperty('emeraldApplicationId').getOrElse('com.example.emerald.tv')
+def serverUrl = providers.gradleProperty('emeraldServerUrl').getOrElse('')
+def keystore = providers.gradleProperty('emeraldKeystore').getOrNull()
+
+// One version for every client: the repository's package.json.
+def repoVersion = new groovy.json.JsonSlurper().parse(file('../../../package.json')).version as String
+def (major, minor, patch) = repoVersion.tokenize('.-').take(3).collect { it as int }
+
+android {
+    namespace 'exchange.emerald.tv'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId appId
+        // API 22 = Fire OS 5, the oldest Fire TV still in use. What decides
+        // whether the UI runs there is the device's WebView, not this number.
+        minSdk 22
+        targetSdk 35
+        versionCode major * 10000 + minor * 100 + patch
+        versionName repoVersion
+        buildConfigField 'String', 'DEFAULT_SERVER_URL', "\"${serverUrl.replace('\\', '\\\\').replace('"', '\\"')}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    signingConfigs {
+        if (keystore != null) {
+            release {
+                storeFile file(keystore)
+                storePassword providers.gradleProperty('emeraldKeystorePassword').get()
+                keyAlias providers.gradleProperty('emeraldKeyAlias').get()
+                keyPassword providers.gradleProperty('emeraldKeyPassword').get()
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystore != null) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+dependencies {
+    // WebViewAssetLoader. 1.12.x is the last line with minSdk 21.
+    implementation 'androidx.webkit:webkit:1.12.1'
+}

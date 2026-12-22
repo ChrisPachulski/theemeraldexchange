@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="GridScreen" extends="EEScreen">
+  <script type="text/brightscript" uri="pkg:/source/lib/Urls.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Requests.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Caps.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Resume.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Epg.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/LinkFlow.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Mappers.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Subtitles.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/DeepLink.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Registry.brs" />
+  <script type="text/brightscript" uri="pkg:/components/lib/SG.brs" />
+  <script type="text/brightscript" uri="pkg:/components/screens/GridScreen.brs" />
+  <children>
+    <Label id="title" translation="[96, 56]" color="0xE7EDE9FF">
+      <Font role="font" uri="font:BoldSystemFontFile" size="48" />
+    </Label>
+    <Label id="count" translation="[96, 122]" color="0x99A19CFF" />
+    <MarkupGrid id="grid" translation="[96, 180]" itemComponentName="PosterCard" numColumns="6" numRows="2"
+      itemSize="[240, 430]" itemSpacing="[52, 28]" drawFocusFeedback="true" vertFocusAnimationStyle="floatingFocus" />
+    <Label id="status" translation="[96, 480]" width="1728" horizAlign="center" wrap="true" color="0x99A19CFF" />
+  </children>
+</component>

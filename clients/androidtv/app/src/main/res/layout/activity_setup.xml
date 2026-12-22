@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- First-run server entry. Two focus stops, top to bottom: the field, then
+     Connect. Everything is reachable with Up / Down / OK. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:paddingLeft="96dp"
+    android:paddingRight="96dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/setup_title"
+        android:textColor="@color/emerald_text"
+        android:textSize="32sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="@string/setup_body"
+        android:textColor="@color/emerald_muted"
+        android:textSize="18sp" />
+
+    <EditText
+        android:id="@+id/server_url"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:hint="@string/setup_hint"
+        android:imeOptions="actionDone"
+        android:importantForAutofill="no"
+        android:inputType="textUri"
+        android:nextFocusDown="@+id/connect"
+        android:singleLine="true"
+        android:textColor="@color/emerald_text"
+        android:textColorHint="@color/emerald_muted"
+        android:textSize="22sp">
+
+        <requestFocus />
+    </EditText>
+
+    <Button
+        android:id="@+id/connect"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="start"
+        android:layout_marginTop="16dp"
+        android:nextFocusUp="@id/server_url"
+        android:paddingLeft="32dp"
+        android:paddingRight="32dp"
+        android:text="@string/setup_connect"
+        android:textSize="20sp" />
+
+    <TextView
+        android:id="@+id/status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:minHeight="28dp"
+        android:textColor="@color/emerald_warning"
+        android:textSize="16sp" />
+</LinearLayout>

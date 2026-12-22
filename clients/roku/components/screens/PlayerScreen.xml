@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="PlayerScreen" extends="EEScreen">
+  <script type="text/brightscript" uri="pkg:/source/lib/Urls.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Requests.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Caps.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Resume.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Epg.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/LinkFlow.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Mappers.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Subtitles.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/DeepLink.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Registry.brs" />
+  <script type="text/brightscript" uri="pkg:/components/lib/SG.brs" />
+  <script type="text/brightscript" uri="pkg:/components/screens/PlayerScreen.brs" />
+  <children>
+    <Rectangle width="1920" height="1080" color="0x000000FF" />
+    <Video id="video" width="1920" height="1080" enableUI="false" enableTrickPlay="false" notificationInterval="1" />
+    <Label id="spinner" translation="[0, 500]" width="1920" horizAlign="center" color="0xE7EDE9FF" />
+    <Group id="overlay" visible="false">
+      <Rectangle translation="[0, 760]" width="1920" height="320" color="0x040806B8" />
+      <Label id="title" translation="[96, 800]" width="1728" maxLines="1" color="0xE7EDE9FF">
+        <Font role="font" uri="font:BoldSystemFontFile" size="44" />
+      </Label>
+      <Label id="subtitle" translation="[96, 860]" width="1728" maxLines="1" color="0x99A19CFF" />
+      <Rectangle id="track" translation="[96, 936]" width="1728" height="8" color="0x26312AFF" />
+      <Rectangle id="fill" translation="[96, 936]" width="0" height="8" color="0x00A55AFF" />
+      <Rectangle id="knob" translation="[96, 928]" width="6" height="24" color="0xE7EDE9FF" visible="false" />
+      <Label id="elapsed" translation="[96, 962]" width="400" color="0xE7EDE9FF" />
+      <Label id="state" translation="[560, 962]" width="800" horizAlign="center" color="0x00A55AFF" />
+      <Label id="remaining" translation="[1424, 962]" width="400" horizAlign="right" color="0x99A19CFF" />
+      <Label id="hint" translation="[96, 1012]" width="1728" horizAlign="center" color="0x636B66FF">
+        <Font role="font" uri="font:SmallestSystemFontFile" size="22" />
+      </Label>
+    </Group>
+    <Group id="menu" visible="false">
+      <Rectangle translation="[1320, 0]" width="600" height="1080" color="0x111814F2" />
+      <Label id="menuTitle" translation="[1368, 96]" width="500" color="0xE7EDE9FF">
+        <Font role="font" uri="font:BoldSystemFontFile" size="40" />
+      </Label>
+      <LabelList id="menuList" translation="[1368, 190]" itemSize="[500, 60]" itemSpacing="[0, 6]" numRows="12"
+        color="0x99A19CFF" focusedColor="0xE7EDE9FF" />
+    </Group>
+    <Timer id="beat" repeat="true" duration="10" />
+    <Timer id="ui" repeat="true" duration="1" />
+    <Timer id="subWait" repeat="false" duration="3" />
+  </children>
+</component>

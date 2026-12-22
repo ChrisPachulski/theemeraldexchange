@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Base for every screen on MainScene's stack. -->
+<component name="EEScreen" extends="Group">
+  <interface>
+    <field id="params" type="assocarray" />
+    <!-- { screen, params, reset } - or the "@boot" / "@signout" / "@forget" commands. -->
+    <field id="navigate" type="assocarray" alwaysNotify="true" />
+    <field id="close" type="boolean" alwaysNotify="true" />
+    <!-- Set true once the screen's first content is on screen (launch beacon). -->
+    <field id="ready" type="boolean" value="false" />
+    <!-- Set false when the screen leaves the stack: stop timers and playback. -->
+    <field id="active" type="boolean" value="true" />
+    <!-- Pulsed when a screen above this one was closed. -->
+    <field id="resumed" type="boolean" alwaysNotify="true" />
+  </interface>
+</component>

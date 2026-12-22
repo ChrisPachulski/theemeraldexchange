@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="SetupScreen" extends="EEScreen">
+  <script type="text/brightscript" uri="pkg:/source/lib/Urls.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Requests.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Caps.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Resume.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Epg.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/LinkFlow.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Mappers.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Subtitles.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/DeepLink.brs" />
+  <script type="text/brightscript" uri="pkg:/source/lib/Registry.brs" />
+  <script type="text/brightscript" uri="pkg:/components/lib/SG.brs" />
+  <script type="text/brightscript" uri="pkg:/components/screens/SetupScreen.brs" />
+  <children>
+    <Label id="title" translation="[160, 200]" width="1600" text="The Emerald Exchange" color="0xE7EDE9FF">
+      <Font role="font" uri="font:BoldSystemFontFile" size="72" />
+    </Label>
+    <Label id="body" translation="[160, 330]" width="1300" wrap="true" lineSpacing="8" color="0x99A19CFF"
+      text="Enter the address of your household's server to get started. It is the same address you open in a browser, for example media.example.com." />
+    <Label id="status" translation="[160, 520]" width="1300" wrap="true" color="0xDE4E4BFF" />
+    <ButtonGroup id="buttons" translation="[160, 640]" />
+  </children>
+</component>
