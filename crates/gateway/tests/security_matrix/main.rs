@@ -255,12 +255,13 @@ async fn judge(
     let got = w.send(row.send, &target, caller, cookieless, body).await?;
     let reached: Vec<&str> = got.reached.iter().map(|r| r.route.as_str()).collect();
     let show = || {
-        let at = if reached.is_empty() {
-            String::new()
-        } else {
-            format!(", ran {}", reached.join(", "))
-        };
-        format!("{}{at}", got.status)
+        let ran: Vec<String> = got
+            .reached
+            .iter()
+            .map(|r| format!("{} (its handler answered {})", r.route, r.answered))
+            .collect();
+        let at = if ran.is_empty() { "" } else { ", ran " };
+        format!("{}{at}{}", got.status, ran.join(", "))
     };
 
     // Whoever is forwarded is the caller, at the caller's own level.
@@ -300,12 +301,14 @@ async fn judge(
     }
     // An encoded slash can fold the rest of the path into another route's
     // parameter; that route finding nothing by that name is a refusal too.
+    // (An edge row and the sidecar row behind it are the same path.)
+    let own = format!(" {} {}", row.send, row.path);
     let refused = if got.reached.is_empty() {
         refusal(got.status)
     } else {
         got.reached
             .iter()
-            .all(|r| r.route != row.key() && refusal(r.answered))
+            .all(|r| !r.route.ends_with(&own) && refusal(r.answered))
     };
     (!(as_plain || refused)).then(|| {
         (
