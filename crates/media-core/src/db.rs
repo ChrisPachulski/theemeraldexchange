@@ -147,6 +147,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0028_match_overrides",
         include_str!("../migrations/0028_match_overrides.sql"),
     ),
+    (
+        29,
+        "0029_marker_detection",
+        include_str!("../migrations/0029_marker_detection.sql"),
+    ),
 ];
 
 #[derive(Clone)]
@@ -403,6 +408,108 @@ mod tests {
             .await
             .unwrap();
         assert!(migrate(&pool, migs, false).await.is_err());
+    }
+
+    /// 0029 rebuilds media_markers (a new marker type, millisecond columns):
+    /// every row written under the old shape survives it, with its edges
+    /// carried into the new columns, and the index is still there.
+    #[tokio::test]
+    async fn the_marker_table_rebuild_keeps_every_existing_row() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let before: Vec<_> = MIGRATIONS.iter().filter(|m| m.0 < 29).copied().collect();
+        migrate(&pool, &before, false).await.unwrap();
+        for (kind, id, marker, start, end, source) in [
+            ("movie", 7, "intro", 0, 90, "manual"),
+            ("movie", 7, "credits", 5400, 5700, "imported"),
+            ("episode", 3, "intro", 61, 121, "detected"),
+        ] {
+            sqlx::query(
+                "INSERT INTO media_markers (media_kind, media_id, marker_type, start_secs, \
+                 end_secs, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'then')",
+            )
+            .bind(kind)
+            .bind(id)
+            .bind(marker)
+            .bind(start)
+            .bind(end)
+            .bind(source)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // The old table refuses a recap.
+        let recap = "INSERT INTO media_markers (media_kind, media_id, marker_type, start_secs, \
+                     end_secs, source, updated_at) VALUES ('episode', 3, 'recap', 0, 40, 'detected', 'now')";
+        assert!(sqlx::query(recap).execute(&pool).await.is_err());
+
+        migrate(&pool, MIGRATIONS, false).await.unwrap();
+        type Row = (
+            String,
+            i64,
+            String,
+            i64,
+            i64,
+            String,
+            String,
+            Option<i64>,
+            Option<i64>,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT media_kind, media_id, marker_type, start_secs, end_secs, source, updated_at, \
+             start_ms, end_ms FROM media_markers ORDER BY media_kind, media_id, marker_type",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let row = |kind: &str, id, marker: &str, start: i64, end: i64, source: &str| -> Row {
+            (
+                kind.into(),
+                id,
+                marker.into(),
+                start,
+                end,
+                source.into(),
+                "then".into(),
+                Some(start * 1000),
+                Some(end * 1000),
+            )
+        };
+        assert_eq!(
+            rows,
+            vec![
+                row("episode", 3, "intro", 61, 121, "detected"),
+                row("movie", 7, "credits", 5400, 5700, "imported"),
+                row("movie", 7, "intro", 0, 90, "manual"),
+            ]
+        );
+        // The new table takes a recap, still refuses an unknown type and a
+        // second marker of one type, and kept its index.
+        sqlx::query(recap).execute(&pool).await.unwrap();
+        assert!(
+            sqlx::query(sqlx::AssertSqlSafe(recap.replace("'recap'", "'outro'")))
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        assert!(sqlx::query(recap).execute(&pool).await.is_err());
+        let objects: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE tbl_name LIKE 'media_markers%' ORDER BY name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            objects,
+            [
+                "media_markers",
+                "media_markers_by_item",
+                "sqlite_autoindex_media_markers_1"
+            ]
+        );
     }
 
     #[tokio::test]
