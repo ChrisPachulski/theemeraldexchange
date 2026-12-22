@@ -1,0 +1,893 @@
+# Compose file for the production NAS deployment.
+#
+# Variable values come from a `.env` file in the same directory on the
+# NAS (shipped from the laptop's .env.production via scripts/deploy-nas.sh).
+# Docker Compose loads .env automatically — no env_file: directive needed.
+#
+# The backend binds 127.0.0.1:3001 only (LAN-invisible). cloudflared joins the
+# backend's network namespace (network_mode: service:backend) so it can dial that
+# listener as localhost:3001 directly — matching the tunnel's dashboard origin
+# "http://localhost:3001" without granting access to the host's loopback ports.
+#
+# The recommender service runs only inside the Docker network — the
+# backend reaches it via `http://recommender:8000`. It is never exposed
+# through the Cloudflare Tunnel. Port 8001 on loopback is for admin
+# debugging only.
+
+services:
+  backend:
+    build:
+      context: .
+      args:
+        # Build identifier baked into the image (Dockerfile ARG → ENV →
+        # /api/version `release`). CI passes the short sha; ad-hoc builds
+        # fall back to 'dev'.
+        EEX_RELEASE: "${EEX_RELEASE:-dev}"
+        # Cap the gateway's Rust compile on a shared host (see the transcoder
+        # service's identical arg for the incident history). The owner deploy
+        # pulls the CI-built image and compiles nothing.
+        CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-}"
+    image: theemeraldexchange-backend:latest
+    container_name: exchange-backend
+    restart: unless-stopped
+    stop_grace_period: 20s
+    # Hardening (audit 9-4): no privilege escalation, drop all Linux caps
+    # (none are needed beyond the defaults that stay dropped), read-only root
+    # fs. The only writable path is the /app/data bind mount below; /tmp is
+    # supplied as tmpfs for transient writes (trailer mux scratch).
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    # Resource ceiling (audit 9-2) so no single service starves the NAS.
+    mem_limit: 768m
+    cpus: 1.5
+    # Readiness probe (audit 9-1) so cloudflared waits for a serving backend
+    # instead of racing a not-yet-listening container. /api/health is public.
+    # The image runs eex-gateway (the Rust backend) by default; stated here so
+    # the service's process is explicit at the compose layer.
+    command: ["eex-gateway"]
+    healthcheck:
+      # The gateway image ships curl for exactly this probe. cloudflared's
+      # `depends_on: service_healthy` gate waits on it, so a probe that cannot
+      # run takes the public site down.
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3001/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      # The CI-built image carries an exec-fail stub at this path (the resolver's
+      # repo is private); the owner deploy rsyncs the real x86_64 binary to
+      # ./bin and mounts it over the stub. Self-host installs keep the stub and
+      # fall back to yt-dlp for trailers.
+      - ./bin/eex-ytresolve:/usr/local/bin/eex-ytresolve:ro
+      # Grab-event log lives here so it survives container rebuilds and
+      # admin can tail it directly on the NAS if the dashboard is down.
+      - "/mnt/user/appdata/exchange-backend/data:/app/data"
+      # media-core's live media.db, for the read-only availability tagger
+      # (mediaLibraryDbSingleton) and /api/version's schema probe. Without
+      # this mount the backend's MEDIA_DB_PATH default resolved to a STALE
+      # copy at /app/data/media.db — availability tags silently aged. Not
+      # :ro because WAL readers take read-locks in the -shm file.
+      - "/mnt/user/appdata/exchange-backend/media-core-db:/media-core-db"
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      GRAB_LOG_PATH: "/app/data/grabs.jsonl"
+      # Owner deployment serves the SPA from Netlify — keep backend SPA
+      # serving OFF (plan 006 Phase 2; the self-host compose leaves this
+      # unset so the bundled dist auto-enables it).
+      SERVE_SPA: "${SERVE_SPA:-0}"
+      # Optional: unset means Plex sign-in is not configured (the Plex auth
+      # routes 503 plex_not_configured).
+      PLEX_CLIENT_ID: "${PLEX_CLIENT_ID:-}"
+      SESSION_SECRET: "${SESSION_SECRET}"
+      # Token-signing IKMs — each HKDF'd to a distinct AES-256-GCM key.
+      # The gateway requires all three in production and asserts they are
+      # pairwise distinct (and distinct from SESSION_SECRET). Without
+      # these passthroughs the backend container boots and immediately
+      # exits on the production config gate.
+      STREAM_TOKEN_SECRET: "${STREAM_TOKEN_SECRET}"
+      DEVICE_TOKEN_SECRET: "${DEVICE_TOKEN_SECRET}"
+      INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
+      # Telemetry DSN (§15.1 amended by plan 006 Phase 0): opt-in. The boot
+      # guard only fires when TELEMETRY_ENABLED=1; with a DSN set telemetry
+      # works regardless. Provisioned from the self-hosted Glitchtip
+      # instance (see docs/operations/glitchtip-setup.md §4).
+      EEX_TELEMETRY_DSN: "${EEX_TELEMETRY_DSN:-}"
+      # Server-side DSN override (§S0-1): the public DSN above may use a host
+      # (e.g. a Tailscale MagicDNS name) the backend container cannot resolve
+      # — that exact misconfiguration made GlitchTip blind to all server
+      # errors. Point this at the GlitchTip container on the shared docker
+      # network (http://<key>@exchange-glitchtip:8000/<project>).
+      EEX_TELEMETRY_DSN_INTERNAL: "${EEX_TELEMETRY_DSN_INTERNAL:-}"
+      TELEMETRY_ENABLED: "${TELEMETRY_ENABLED:-}"
+      # Owner-bootstrap + admin namespaced subs (plex:/local:/apple:/google:/workos:).
+      # Without this passthrough the value lives in .env yet never reaches the
+      # container, which silently locks the owner out.
+      ADMIN_SUBS: "${ADMIN_SUBS:-}"
+      # Sign in with Apple — setting the Services ID enables SIWA. The ENABLE
+      # value is an optional deployment assertion that makes a missing ID fatal.
+      APPLE_CLIENT_ID: "${APPLE_CLIENT_ID:-}"
+      ENABLE_APPLE_SIGN_IN: "${ENABLE_APPLE_SIGN_IN:-}"
+      # Google web/native OAuth client ids accepted as ID-token audiences.
+      # Comma-separate ids when the web and native clients differ.
+      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+      ENABLE_GOOGLE_SIGN_IN: "${ENABLE_GOOGLE_SIGN_IN:-}"
+      # WorkOS AuthKit (hosted login). The API key is the code-exchange secret;
+      # the redirect URI must match the dashboard exactly.
+      WORKOS_CLIENT_ID: "${WORKOS_CLIENT_ID:-}"
+      WORKOS_API_KEY: "${WORKOS_API_KEY:-}"
+      WORKOS_REDIRECT_URI: "${WORKOS_REDIRECT_URI:-}"
+      ENABLE_WORKOS_SIGN_IN: "${ENABLE_WORKOS_SIGN_IN:-}"
+      PLEX_SERVER_ID: "${PLEX_SERVER_ID:-}"
+      # Bootstrap escape hatch for the brief first-deploy window before
+      # PLEX_SERVER_ID is known. Without this passthrough the gateway's
+      # production gate sees an unset value inside the container and exits
+      # at boot. Default 0 keeps the gate locked.
+      ALLOW_UNSCOPED_PLEX_LOGIN: "${ALLOW_UNSCOPED_PLEX_LOGIN:-0}"
+      PLEX_SERVER_URL: "${PLEX_SERVER_URL:-}"
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS}"
+      # Trust CF-Connecting-IP/True-Client-IP for per-client auth buckets
+      # only in this compose topology:
+      # cloudflared shares the backend netns and the host publish is
+      # loopback-only, so clients cannot forge these headers by reaching the
+      # backend directly.
+      TRUST_CLIENT_IP_HEADERS: "1"
+      # *arr / SAB are optional since plan 006 Phase 0: unset keys mean the
+      # integration is not configured (typed 503 <service>_not_configured;
+      # request features hidden) instead of a boot failure.
+      SONARR_URL: "${SONARR_URL:-}"
+      SONARR_API_KEY: "${SONARR_API_KEY:-}"
+      RADARR_URL: "${RADARR_URL:-}"
+      RADARR_API_KEY: "${RADARR_API_KEY:-}"
+      SAB_URL: "${SAB_URL:-}"
+      SAB_API_KEY: "${SAB_API_KEY:-}"
+      TMDB_READ_ACCESS_TOKEN: "${TMDB_READ_ACCESS_TOKEN:-}"
+      TMDB_API_KEY: "${TMDB_API_KEY:-}"
+      OMDB_API_KEY: "${OMDB_API_KEY:-}"
+      MIN_FREE_GB: "${MIN_FREE_GB:-100}"
+      MAX_MOVIE_SIZE_GB: "${MAX_MOVIE_SIZE_GB:-10}"
+      MAX_TV_GB_PER_EPISODE: "${MAX_TV_GB_PER_EPISODE:-5}"
+      # Quality-profile name (case-insensitive) the server picks for
+      # non-admin adds. Without this passthrough the .env.production
+      # value never reaches the backend container and the server falls
+      # back to "choose me" — fine if the household happens to use that
+      # name, silently wrong otherwise. The gateway lowercases on load so the
+      # comparison is symmetric.
+      DEFAULT_PROFILE_NAME: "${DEFAULT_PROFILE_NAME:-Choose Me}"
+      DEFAULT_ROOT_FOLDER_PATH: "${DEFAULT_ROOT_FOLDER_PATH:-}"
+      DEFAULT_SONARR_ROOT_FOLDER_PATH: "${DEFAULT_SONARR_ROOT_FOLDER_PATH:-}"
+      DEFAULT_RADARR_ROOT_FOLDER_PATH: "${DEFAULT_RADARR_ROOT_FOLDER_PATH:-}"
+      # Local recommender wiring. Flip USE_LOCAL_RECOMMENDER=1 once the
+      # recommender container is healthy and its DB has been bootstrapped.
+      USE_LOCAL_RECOMMENDER: "${USE_LOCAL_RECOMMENDER:-0}"
+      RECOMMENDER_URL: "${RECOMMENDER_URL:-http://recommender:8000}"
+      RECOMMENDER_EVENT_SECRET: "${RECOMMENDER_EVENT_SECRET:-}"
+      # Local media-core (M3) wiring. Flip USE_MEDIA_CORE=1 once the
+      # media-core container is healthy and a library path is configured;
+      # until then the backend never proxies to it (no behavior change).
+      USE_MEDIA_CORE: "${USE_MEDIA_CORE:-0}"
+      MEDIA_CORE_URL: "${MEDIA_CORE_URL:-http://media-core:8002}"
+      # Same value as media-core's: /api/limits reports youtubeEnabled from it.
+      YOUTUBE_LIBRARY_PATHS: "${YOUTUBE_LIBRARY_PATHS:-}"
+      # The mount above; keep in lockstep with media-core's MEDIA_DB_PATH.
+      MEDIA_DB_PATH: "/media-core-db/media.db"
+      # When a file can't direct-play, media-core hands the client an HLS
+      # session on the transcoder; the SPA reaches those manifest/segment
+      # URLs through the backend's /api/transcode proxy. Same service URL
+      # media-core itself uses for the grant handoff.
+      MEDIA_TRANSCODER_URL: "${MEDIA_TRANSCODER_URL:-http://transcoder:8003}"
+      # Live TV + DVR: the iptv service below owns iptv.db and every provider
+      # connection; /api/iptv and /api/dvr forward there.
+      IPTV_SERVICE_URL: "${IPTV_SERVICE_URL:-http://iptv:8004}"
+      # DVR (record from the guide): DVR_ENABLED=1 in .env turns it on for both the
+      # backend and iptv; unset keeps it off. Recordings go to /data/recordings
+      # (the image's DVR_DIR), on the iptv data volume.
+      DVR_ENABLED: "${DVR_ENABLED:-}"
+
+  recommender:
+    # The Rust recommender (crates/recommender, bin eex-recommender). Context is
+    # the repo root so cargo resolves the workspace (media-core,
+    # emerald-contracts). It runs its own jobs in process: 03:30 optimizer,
+    # 04:00 TMDB changes then featurize, hourly retention + ranker warm.
+    build:
+      context: .
+      dockerfile: ./crates/recommender/Dockerfile
+      args:
+        CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-}"
+    image: theemeraldexchange-recommender:latest
+    container_name: exchange-recommender
+    restart: unless-stopped
+    # Hardening (audit 9-4): no privilege escalation, drop all Linux caps,
+    # read-only root fs. Writes go to the /data volume; /tmp is tmpfs. The
+    # MiniLM model is baked into the image (/srv/minilm, read-only).
+    #
+    # cap_add (SETUID/SETGID/CHOWN): docker-entrypoint.sh starts as root to
+    # chown the bind-mounted /data, then `exec gosu recommender` drops to
+    # uid 10001 for the long-running process. gosu's setuid()/setgid() and
+    # the entrypoint chown require these three caps — dropping ALL without
+    # re-adding them is what crash-looped the container (gosu: "operation
+    # not permitted"). no-new-privileges still holds; the process never
+    # ends up with more privilege than the entrypoint started with, and
+    # eex-recommender runs unprivileged.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+    read_only: true
+    tmpfs:
+      - /tmp
+    # Resource ceiling (audit 9-2). Embedding (featurize) and the ranker's
+    # catalog matrices are the memory-heaviest paths here.
+    mem_limit: 1500m
+    cpus: 1.5
+    # Readiness probe (audit 9-1). The image already declares its own
+    # HEALTHCHECK; restated here so status is explicit at the compose layer.
+    # start_period is generous: first boot migrates and warms the ranker.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 3s
+      start_period: 60s
+      retries: 3
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      # The SQLite DB lives here so the catalog survives image swaps.
+      - "/mnt/user/appdata/exchange-backend/recommender-db:/data"
+    environment:
+      NODE_ENV: production
+      RECOMMENDER_DB_PATH: "/data/exchange.db"
+      # Rayon's global pool (candle's matmuls) otherwise sizes to the host's
+      # cores, not the 1.5-CPU quota; the NAS shares its 6 threads with Plex.
+      RAYON_NUM_THREADS: "2"
+      # Optimizer's eval gate reads this JSONL of frozen past sessions.
+      # The image does NOT bake it in (it's operator-curated household
+      # history, not source). Place the file at this path on the host's
+      # /mnt/user/appdata/exchange-backend/recommender-db/ — mounted as
+      # /data inside the container — and the optimizer will promote
+      # candidate models that beat baseline on this set. Without it the
+      # binary's vetted seed holdout is used, whose subs fail sub
+      # validation, so every run records the candidate as an inactive
+      # proposal and active stays put.
+      RECOMMENDER_HOLDOUT_PATH: "${RECOMMENDER_HOLDOUT_PATH:-/data/holdout.jsonl}"
+      RECOMMENDER_DEFAULT_RECIPE: "${RECOMMENDER_DEFAULT_RECIPE:-mmr_diverse}"
+      RECOMMENDER_COLD_START_THRESHOLD: "${RECOMMENDER_COLD_START_THRESHOLD:-10}"
+      RECOMMENDER_OPTIMIZER_MAX_DRIFT_PCT: "${RECOMMENDER_OPTIMIZER_MAX_DRIFT_PCT:-0.20}"
+      RECOMMENDER_EVENT_SECRET: "${RECOMMENDER_EVENT_SECRET:-}"
+      # Receiver-side internal-principal verification per contract §4.
+      # Mode controls behavior: off (no-op), log (verify when present, never
+      # block — use to confirm Hono is supplying the header on every
+      # endpoint), enforce (verify always, 401 on missing/invalid). Default
+      # is enforce so the server-minted caller identity is authoritative
+      # rather than trusting a spoofable body sub; config.py fail-fasts at
+      # boot if the secret is missing. Secret must match Hono's
+      # INTERNAL_PRINCIPAL_SECRET. Set to off only to deliberately opt out.
+      INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET:-}"
+      RECOMMENDER_INTERNAL_PRINCIPAL_MODE: "${RECOMMENDER_INTERNAL_PRINCIPAL_MODE:-enforce}"
+      TMDB_READ_ACCESS_TOKEN: "${TMDB_READ_ACCESS_TOKEN:-}"
+      TMDB_API_KEY: "${TMDB_API_KEY:-}"
+      # The optimizer is the only place Claude runs server-side. Per-user
+      # suggestion calls never see this key — they go to the local model.
+      ANTHROPIC_API_KEY: "${ANTHROPIC_OPTIMIZER_KEY:-}"
+      # The container-reachable GlitchTip DSN; unset or empty disables
+      # telemetry (iptv reads the same variable).
+      GLITCHTIP_DSN: "${EEX_TELEMETRY_DSN_INTERNAL:-}"
+
+  # ── media-core (M3) — Rust library server ─────────────────────────────────
+  # Scans a read-only media library, owns media.db, and serves /api/media/*
+  # to the backend over the docker network (never exposed publicly). The
+  # backend only proxies to it when USE_MEDIA_CORE=1, so this service can run
+  # idle until a library path is configured. Binds 0.0.0.0 inside the
+  # container; the published port is bound to the NAS host's loopback only.
+  media-core:
+    # Context is repo root so the Dockerfile can reach the full Rust
+    # workspace (media-core depends on crates/emerald-contracts).
+    build:
+      context: .
+      dockerfile: ./crates/media-core/Dockerfile
+      args:
+        # Cap the Rust compile on the shared NAS (see the transcoder service's
+        # identical arg above for the incident history). Empty = cargo default.
+        CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-}"
+    image: theemeraldexchange-media-core:latest
+    container_name: exchange-media-core
+    restart: unless-stopped
+    # Hardening (audit 9-4): no privilege escalation, drop all Linux caps,
+    # read-only root fs. Writes go to the /data volume; media is mounted :ro;
+    # /tmp is tmpfs.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    # Resource ceiling (audit 9-2).
+    mem_limit: 768m
+    cpus: 1.0
+    # Readiness probe (audit 9-1). The image ships curl + a non-root user.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8002/health"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+    ports:
+      - "127.0.0.1:8002:8002"
+    volumes:
+      # media.db + scan state survive rebuilds here.
+      - "/mnt/user/appdata/exchange-backend/media-core-db:/data"
+      # Media library, READ-ONLY. Point MEDIA_LIBRARY_HOST_PATH at the NAS
+      # share to scan; defaults to an empty test dir so the service boots
+      # healthy before a real library is wired.
+      - "${MEDIA_LIBRARY_HOST_PATH:-/mnt/user/appdata/exchange-backend/media-test}:/media:ro"
+    environment:
+      MEDIA_CORE_HOST: "0.0.0.0"
+      MEDIA_CORE_PORT: "8002"
+      MEDIA_DB_PATH: "/data/media.db"
+      MEDIA_LIBRARY_PATHS: "${MEDIA_LIBRARY_PATHS:-/media}"
+      # ytdl-sub's channel folders under the /media mount (e.g. /media/youtube);
+      # unset = no YouTube library. Keep out of MEDIA_LIBRARY_PATHS.
+      YOUTUBE_LIBRARY_PATHS: "${YOUTUBE_LIBRARY_PATHS:-}"
+      # Internal-principal verification (contract §4), same posture knobs AND
+      # default as the recommender: enforce (fail-closed). The receiver verifies
+      # the server-minted caller identity rather than trusting a spoofable body
+      # sub. config.rs fail-fasts at boot if the secret is missing, so a deploy
+      # that forgets INTERNAL_PRINCIPAL_SECRET refuses to start rather than
+      # silently running unauthenticated. Secret MUST match the backend's value.
+      # Set the mode to log/off only to deliberately walk back during a soak.
+      INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET:-}"
+      MEDIA_INTERNAL_PRINCIPAL_MODE: "${MEDIA_INTERNAL_PRINCIPAL_MODE:-enforce}"
+      SERVER_ID: "${PLEX_SERVER_ID:-}"
+      TMDB_API_KEY: "${TMDB_API_KEY:-}"
+      # Find Subtitles in the player (free key from opensubtitles.com/consumers).
+      # Unset = the player does not offer it.
+      OPENSUBTITLES_API_KEY: "${OPENSUBTITLES_API_KEY:-}"
+      # M4 handoff (§4.x). When set, media-core proxies the transcode-required
+      # path to the transcoder (POST /api/transcode/grant) instead of returning
+      # 503 — its config.rs reads MEDIA_TRANSCODER_URL and falls back to the
+      # 503 "transcoder offline" semantics when this is unset. Points at the
+      # transcoder service over the docker network (never the host port).
+      MEDIA_TRANSCODER_URL: "${MEDIA_TRANSCODER_URL:-http://transcoder:8003}"
+      # Artwork store on the /data volume: /data/images holds the resized WebP
+      # variants and the TMDB originals fetched once (both rebuildable, kept
+      # under this cap by LRU eviction); /data/artwork holds the covers taken
+      # from tags, outside the cap.
+      MEDIA_IMAGE_CACHE_MB: "${MEDIA_IMAGE_CACHE_MB:-2048}"
+      # Spoken-language gate (src/lang_gate.rs): asks the transcoder to listen to
+      # each episode and movie file once and flags a dub whose tag lies. On by
+      # default; off parks it. Flags only, never moves a file.
+      MEDIA_LANGUAGE_GATE: "${MEDIA_LANGUAGE_GATE:-on}"
+      RUST_LOG: "${MEDIA_CORE_LOG:-media_core=info}"
+
+  # ── iptv — Rust live TV / EPG / DVR service ───────────────────────────────
+  # Sole owner of iptv.db and the only process that dials the IPTV provider
+  # (catalog + EPG sync, live/catch-up/VOD streams, the AVPlayer remux, feed
+  # checks, DVR). The backend keeps auth, membership, section and rating gates
+  # and forwards /api/iptv/* and /api/dvr/* here with an internal principal.
+  # Its own container so a media-core deploy or scan restart never drops a live
+  # tune or an in-flight recording, and the provider connection cap lives in
+  # exactly one process. Never exposed publicly.
+  iptv:
+    build:
+      context: .
+      dockerfile: ./crates/iptv/Dockerfile
+      args:
+        # Cap the Rust compile on the shared NAS (see the transcoder's arg).
+        CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-}"
+    image: theemeraldexchange-iptv:latest
+    container_name: exchange-iptv
+    restart: unless-stopped
+    # Past the remux drain (5 s) and the DVR stop (6 s) in main.rs, so a
+    # SIGTERM lets every ffmpeg child exit and an open recording stays resumable.
+    stop_grace_period: 20s
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    read_only: true
+    # Remux segments and feed-check captures (IPTV_REMUX_TMP_DIR=/tmp/iptv-remux).
+    tmpfs:
+      - /tmp
+    # The same ceiling the backend had while it ran this stack in-process.
+    mem_limit: 768m
+    cpus: 1.5
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8004/healthz"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+    ports:
+      - "127.0.0.1:8004:8004"
+    volumes:
+      # iptv.db (+ -wal/-shm), DVR recordings (DVR_DIR=/data/recordings) and the
+      # nightly iptv.db snapshots (DB_BACKUP_DIR=/data/backups). uid 10004.
+      - "/mnt/user/appdata/exchange-backend/iptv:/data"
+    environment:
+      NODE_ENV: production
+      XTREAM_HOST: "${XTREAM_HOST:-}"
+      XTREAM_USERNAME: "${XTREAM_USERNAME:-}"
+      XTREAM_PASSWORD: "${XTREAM_PASSWORD:-}"
+      IPTV_MAX_CONCURRENT_STREAMS: "${IPTV_MAX_CONCURRENT_STREAMS:-4}"
+      IPTV_STREAM_TOKEN_TTL_SECS: "${IPTV_STREAM_TOKEN_TTL_SECS:-300}"
+      IPTV_LIST_TIMEOUT_MS: "${IPTV_LIST_TIMEOUT_MS:-30000}"
+      IPTV_SYNC_CRON: "${IPTV_SYNC_CRON:-0 */6 * * *}"
+      IPTV_EPG_PATH: "${IPTV_EPG_PATH:-/xmltv.php}"
+      # IPTV_FEED_CHECK=0 in .env turns feed checks off.
+      IPTV_FEED_CHECK: "${IPTV_FEED_CHECK:-1}"
+      IPTV_FEED_SWEEP_HOURS_UTC: "${IPTV_FEED_SWEEP_HOURS_UTC:-9-15}"
+      # Stream tokens are minted here and verified by the backend too; the
+      # principal secret and posture match media-core's. Values MUST match the
+      # backend's.
+      STREAM_TOKEN_SECRET: "${STREAM_TOKEN_SECRET}"
+      INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET:-}"
+      MEDIA_INTERNAL_PRINCIPAL_MODE: "${MEDIA_INTERNAL_PRINCIPAL_MODE:-enforce}"
+      # Minted playlist URLs only echo a host under these origins.
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS}"
+      # A qualifying live/VOD watch is posted to the recommender as `watched`.
+      USE_LOCAL_RECOMMENDER: "${USE_LOCAL_RECOMMENDER:-0}"
+      RECOMMENDER_URL: "${RECOMMENDER_URL:-http://recommender:8000}"
+      RECOMMENDER_EVENT_SECRET: "${RECOMMENDER_EVENT_SECRET:-}"
+      # Server-side errors go to the same Glitchtip project as the backend's.
+      GLITCHTIP_DSN: "${EEX_TELEMETRY_DSN_INTERNAL:-}"
+      # Escape hatch for the first boot on a moved iptv.db whose ledger
+      # checksums differ from crates/iptv/migrations (DEPLOY.md). Leave unset.
+      ALLOW_MIGRATION_CHECKSUM_MISMATCH: "${ALLOW_MIGRATION_CHECKSUM_MISMATCH:-}"
+      # DVR (record from the guide): DVR_ENABLED=1 in .env turns it on for both the
+      # backend and iptv; unset keeps it off. Recordings go to /data/recordings
+      # (the image's DVR_DIR), on the iptv data volume.
+      DVR_ENABLED: "${DVR_ENABLED:-}"
+      RUST_LOG: "${IPTV_LOG:-iptv=info}"
+
+  # ── transcoder (M4) — Rust HLS transcode service ──────────────────────────
+  # Fallback path when a client cannot direct-play a library file. media-core
+  # proxies POST /api/transcode/grant here (MEDIA_TRANSCODER_URL) and hands the
+  # client the returned HLS manifest URL. Spawns ffmpeg per session; segments
+  # live on the durable /scratch disk. Same read-only /media mount as media-core so
+  # ffmpeg can read source bytes by the path media-core reports. Never exposed
+  # publicly; binds 0.0.0.0 in-container, published to the NAS loopback only.
+  transcoder:
+    # Exceed the transcoder's internal KILL_GRACE (5s in session.rs) so a
+    # SIGTERM on `docker stop`/compose down lets the graceful-shutdown path
+    # drain axum + SIGTERM->grace->SIGKILL every in-flight ffmpeg child before
+    # Docker hard-kills the container.
+    stop_grace_period: 20s
+    # Context is repo root so the Dockerfile can reach the full Rust workspace
+    # (transcoder depends on crates/media-core + crates/emerald-contracts).
+    build:
+      context: .
+      dockerfile: ./crates/transcoder/Dockerfile
+      args:
+        # Cap the Rust compile to ≤2 of the NAS's 5 cores so a rebuild can't pin
+        # the CPU and starve Plex (a real incident: uncapped build → load 73 →
+        # ~13 min Plex brown-out). Default empty = cargo's all-core default for
+        # CI/dev builders that don't share the box. Set CARGO_BUILD_JOBS=2 in the
+        # deploy shell so compose interpolates it here.
+        CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-}"
+    image: theemeraldexchange-transcoder:latest
+    container_name: exchange-transcoder
+    restart: unless-stopped
+    # Hardening (audit 9-4): the highest-value target (root + ffmpeg + mounted
+    # media). No privilege escalation, drop all Linux caps, read-only root fs.
+    # ffmpeg writes only to /scratch (the durable bind mount below) + /tmp
+    # (tmpfs) and media is mounted :ro, so read_only is safe here.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    read_only: true
+    # Resource ceiling (audit 9-2): the transcoder spawns ffmpeg per session
+    # and is the most likely to OOM the NAS. Cap memory and CPU so a burst of
+    # concurrent transcodes degrades to 503 (TRANSCODER_MAX_SESSIONS) instead
+    # of taking the host down. Tune alongside TRANSCODER_MAX_SESSIONS.
+    mem_limit: 3g
+    cpus: 3.0
+    # Readiness probe (audit 9-1). The image ships curl + a non-root user.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8003/health"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+    # Intel VAAPI hardware transcode (§4.4): map the iGPU render node so the
+    # intel-media-va-driver (iHD) can open it, and add the node's owning group
+    # (gid 18 = `video` on this Unraid host) as a supplementary group so the
+    # non-root `transcoder` uid (10003) keeps access even if the device's
+    # world-rw bit is ever tightened. This survives cap_drop:ALL + read_only
+    # (opening a 0666/0777 device needs no Linux capability and no rootfs write).
+    # With no device mapped the service still boots and the boot smoke-test
+    # demotes QSV→libx264 (graceful CPU fallback) — so this mapping is the only
+    # thing standing between CPU and GPU encode. If the host enumerates the iGPU
+    # at a different render node, change BOTH sides of the mapping.
+    devices:
+      - "/dev/dri/renderD128:/dev/dri/renderD128"
+    group_add:
+      - "18"
+    ports:
+      - "127.0.0.1:8003:8003"
+    volumes:
+      # Media library, READ-ONLY — SAME source as media-core so the input
+      # paths media-core reports resolve identically inside this container.
+      - "${MEDIA_LIBRARY_HOST_PATH:-/mnt/user/appdata/exchange-backend/media-test}:/media:ro"
+      # HLS segment scratch — DURABLE disk (cache SSD), NOT a RAM tmpfs.
+      # VOD transcodes now retain EVERY segment of a title (growing EVENT
+      # playlist, no sliding-window delete — see crates/transcoder/src/args.rs)
+      # so the player can buffer deep and seek anywhere; a whole title does not
+      # fit a 2 GB RAM disk. The cache SSD absorbs the churn fine, and the idle
+      # reaper (30s no-heartbeat → remove_dir_all) plus the boot-sweep
+      # (sweep_scratch_on_boot) bound usage to ACTIVE sessions, never history.
+      # The host dir must let uid 10003 (transcoder) create session subdirs —
+      # provisioned `chmod 1777` (world-writable + sticky, the scratch-dir
+      # convention) by the deploy. Override the path with TRANSCODER_SCRATCH_HOST_PATH.
+      - "${TRANSCODER_SCRATCH_HOST_PATH:-/mnt/user/appdata/exchange-backend/transcoder-scratch}:/scratch"
+    # /tmp stays a small RAM tmpfs (audit 9-4) so the read_only root fs still has
+    # a writable path for transient ffmpeg/runtime writes outside /scratch.
+    # Sibling key to volumes:/environment: — not nested under volumes:.
+    tmpfs:
+      - /tmp
+    environment:
+      TRANSCODER_HOST: "0.0.0.0"
+      TRANSCODER_PORT: "8003"
+      TRANSCODER_TMP_DIR: "/scratch"
+      # Source-path confinement: ffmpeg may only read under the media mount.
+      # Boot refuses (principal mode log/enforce) when this is unset.
+      TRANSCODER_MEDIA_ROOT: "/media"
+      TRANSCODER_FFMPEG_BIN: "/usr/bin/ffmpeg"
+      # Intel VAAPI hardware H.264 encode on the NAS iGPU (Pentium 8505, Alder
+      # Lake UHD), via Debian's stock ffmpeg + intel-media-va-driver. The mapped
+      # /dev/dri/renderD128 above makes this real; the boot smoke-test
+      # (encoders.rs) auto-demotes to libx264 if the device/driver is
+      # unavailable, so "vaapi" is a safe default. Override to "cpu" via the env
+      # to force libx264 (e.g. to sidestep a driver issue).
+      TRANSCODER_HW_ENCODER: "${TRANSCODER_HW_ENCODER:-vaapi}"
+      # Concurrency caps (§4.4/§4.5). Defaults match concurrency.rs (4 / 1).
+      MAX_CONCURRENT_TRANSCODES: "${MAX_CONCURRENT_TRANSCODES:-4}"
+      MAX_CONCURRENT_CPU_TRANSCODES: "${MAX_CONCURRENT_CPU_TRANSCODES:-1}"
+      # Internal-principal verification (contract §4), SAME knobs AND default as
+      # media-core: enforce (fail-closed). Boot-fails without the secret, so a
+      # deploy that forgets INTERNAL_PRINCIPAL_SECRET refuses to start rather
+      # than running unauthenticated. Secret MUST match the backend's value.
+      INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET:-}"
+      MEDIA_INTERNAL_PRINCIPAL_MODE: "${MEDIA_INTERNAL_PRINCIPAL_MODE:-enforce}"
+      # Spoken-language identification for media-core's language gate
+      # (crates/transcoder/src/langid.rs): whisper threads per detection, one
+      # file at a time at nice 19. The binary and model paths come from the image.
+      TRANSCODER_WHISPER_THREADS: "${TRANSCODER_WHISPER_THREADS:-2}"
+      RUST_LOG: "${TRANSCODER_LOG:-transcoder=info,tower_http=info}"
+
+  cloudflared:
+    # Pinned to an explicit version + digest (audit 9-3), mirroring the
+    # glitchtip pin policy below — this is the ONLY public-internet-facing
+    # container (it terminates the Cloudflare Tunnel). `latest` would silently
+    # auto-upgrade the tunnel client through breaking changes on a deploy pull.
+    # To upgrade: bump the tag + digest, docker compose pull, up -d. Resolve a
+    # new digest with: docker buildx imagetools inspect cloudflare/cloudflared:<tag>
+    # The docker ecosystem in .github/dependabot.yml surfaces bumps as PRs.
+    # LOCKSTEP: keep the human tag and the digest pointing at the SAME release.
+    # Docker pulls by DIGEST when both are given — the tag is only a label — so
+    # a digest-only (or tag-only) bump ships something other than what the file
+    # claims. A previous bump updated the digest but left the tag reading
+    # 2024.12.2, which made the pin look ~18 months stale while actually
+    # running 2026.5.2 bits. CI now runs crates/pin-staleness
+    # against this file to flag pins whose tag is >12 months old.
+    image: cloudflare/cloudflared:2026.6.0@sha256:ba461b8aa9c042156dbd39c38657fe7431bafa063220eab8d5330a523863da9f
+    container_name: exchange-cloudflared
+    restart: unless-stopped
+    # Opt-in (plan 006 Phase 4): the PUBLIC remote-access path. Off in a
+    # basic install; the owner deployment enables it via
+    # COMPOSE_PROFILES=remote-cloudflare[,telemetry]. Private remote access
+    # (no public exposure) is the `remote` profile (Tailscale Serve) below.
+    profiles: ["remote-cloudflare"]
+    # Hardening (audit 9-4): no privilege escalation, drop all Linux caps (the
+    # tunnel client needs none), read-only root fs (cloudflared persists nothing).
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    read_only: true
+    # Audit 9-7: removed `network_mode: host`. On host networking a compromised
+    # tunnel image gets the NAS host's full network namespace and can reach every
+    # loopback-published admin port (recommender :8001, media-core :8002,
+    # transcoder :8003, glitchtip :8100) plus any other 127.0.0.1 homelab
+    # service. Instead of host networking we join the BACKEND's network namespace
+    # (network_mode: service:backend): the tunnel shares only the backend's netns,
+    # never the host's, so the loopback admin ports above stay unreachable — but
+    # its `localhost:3001` now resolves to the backend's own listener, so the
+    # existing dashboard ingress origin (http://localhost:3001) keeps working with
+    # no dashboard change. The 127.0.0.1:3001 host publish stays for admin/debug.
+    # NOTE: recreating the backend container breaks this netns reference — restart
+    # cloudflared after any backend recreate (depends_on only orders first start).
+    network_mode: "service:backend"
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: "${TUNNEL_TOKEN}"
+    # Wait for the backend to report HEALTHY (audit 9-1), not merely started —
+    # otherwise the tunnel comes up pointing at a not-yet-listening backend and
+    # the first requests after a redeploy 502.
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # ── Tailscale Serve — PRIVATE remote access (plan 006 Phase 4) ───────────
+  # The default opt-in remote story: COMPOSE_PROFILES=remote. Tailscale
+  # Serve exposes the backend at https://<TS_HOSTNAME>.<tailnet>.ts.net to
+  # tailnet devices ONLY — never the public internet — and the real
+  # hostname + automatic HTTPS keep login cookies Secure on remote
+  # devices. Public exposure is a
+  # separate, deliberate escalation: Tailscale Funnel (edit serve.json) or
+  # the remote-cloudflare profile above.
+  #
+  # Userspace networking (container default): no /dev/net/tun, no
+  # NET_ADMIN — the same cap_drop ALL hardening as every other sidecar.
+  # Shares the backend netns so its 127.0.0.1:3001 proxy target is the
+  # backend listener (same pattern + same recreate caveat as cloudflared).
+  tailscale:
+    image: tailscale/tailscale:v1.94.1@sha256:21df0b5a84efa35c0a507f4dd2340e1b1295683634a28968707354d5bd991d9c
+    container_name: exchange-tailscale
+    restart: unless-stopped
+    profiles: ["remote"]
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    network_mode: "service:backend"
+    environment:
+      # One-time auth key from https://login.tailscale.com/admin/settings/keys
+      TS_AUTHKEY: "${TS_AUTHKEY:-}"
+      TS_HOSTNAME: "${TS_HOSTNAME:-emerald}"
+      TS_STATE_DIR: "/var/lib/tailscale"
+      TS_SERVE_CONFIG: "/config/serve.json"
+      TS_USERSPACE: "true"
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - ./deploy/tailscale-serve.json:/config/serve.json:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # ── Glitchtip telemetry stack ─────────────────────────────────────────────
+  # OPT-IN (plan 006 Phase 4; §15.1 amended): COMPOSE_PROFILES=telemetry
+  # (+ TELEMETRY_ENABLED=1 so a lost DSN fails the backend boot loudly).
+  # Every telemetry-enabled deployment runs its own Glitchtip instance so
+  # crash data remains a per-operator island — no third-party processor, no
+  # data leaves the self-hoster's infrastructure. A basic install runs no
+  # telemetry containers at all. See docs/operations/glitchtip-setup.md.
+  #
+  # The admin UI binds 127.0.0.1:8100 only (LAN-invisible). Route it
+  # through Tailscale or Caddy — see the setup guide for details. Do not
+  # port-forward 8100 to the public internet.
+  #
+  # R3 invariant (plan 006): all four glitchtip services share the SAME
+  # `telemetry` profile so every depends_on edge stays intra-profile —
+  # never add a depends_on from an always-on service toward these.
+  glitchtip:
+    # Pin to a specific minor version. `latest` silently auto-upgrades through
+    # breaking changes — v6.0 introduced TRUSTED_PROXIES, django-vtasks, and
+    # Granian with no forward-compat shims for operators on `latest`.
+    # To upgrade: bump this tag, docker compose pull, docker compose up -d.
+    image: glitchtip/glitchtip:6.1@sha256:7e497103d3694e95fce232e83193cc2ef6865569314c66eb577b97c7c651008b
+    container_name: exchange-glitchtip
+    profiles: ["telemetry"]
+    restart: unless-stopped
+    # Resource ceiling: Glitchtip shares this 7.5GB box with Plex. Uncapped, a
+    # Granian/Django surge (or a boot-time migrate spike) can OOM the host and
+    # take Plex down — the exact failure the other services' limits prevent.
+    mem_limit: 640m
+    cpus: 1.0
+    # Hardening (audit 9-4): no privilege escalation, drop all Linux caps.
+    # read_only is intentionally omitted — glitchtip's web/worker entrypoints
+    # write to internal paths beyond a single data volume.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    # The image's default entrypoint runs migrations ONLY in Heroku or
+    # all_in_one mode (bin/start.sh). In a split web+worker deployment the
+    # plain `web` role serves without ever migrating, so a fresh Postgres
+    # volume boots with no schema ("relation users_user does not exist").
+    # Migrate (and create event partitions) before serving. Idempotent: a
+    # no-op once the schema is current. run-web.sh just execs granian.
+    command: sh -c "python manage.py migrate --no-input --skip-checks && python manage.py maintain_partitions && exec ./bin/run-web.sh"
+    # Gate the migrate-then-serve command on a ready DB + cache (audit 9-1) so
+    # first boot doesn't crash-loop before Postgres accepts connections.
+    depends_on:
+      glitchtip-db:
+        condition: service_healthy
+      glitchtip-redis:
+        condition: service_healthy
+    ports:
+      # Port changed from 8080 → 8000 in v6.0 (Granian replaces Gunicorn).
+      - "127.0.0.1:8100:8000"
+    # Readiness probe (telemetry is mandatory per §15 — a silently-dead
+    # Glitchtip drops crash reports with no signal). Glitchtip routes
+    # GET /_health/ (glitchtip/urls.py) for exactly this. The image ships no
+    # curl/wget, but it IS a Python app, so probe with the stdlib. The deploy
+    # gate (scripts/deploy-nas.sh) reads this status WARN-not-fail: rolling
+    # back app images over a telemetry blip — or during the DSN bootstrap
+    # window — would be worse than the warning.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/_health/', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      # First boot runs migrate + maintain_partitions (command above) before
+      # Granian ever listens — generous start_period so that window doesn't
+      # mark a working boot unhealthy.
+      start_period: 90s
+      retries: 3
+    environment:
+      SECRET_KEY: "${GLITCHTIP_SECRET_KEY}"
+      DATABASE_URL: "postgres://glitchtip:${GLITCHTIP_DB_PASSWORD}@glitchtip-db:5432/glitchtip"
+      # Cache + task broker. GlitchTip reads VALKEY_URL (then REDIS_URL),
+      # else defaults to host "redis" — which does not resolve here and
+      # breaks every cache write ("Name or service not known"). Point it at
+      # the glitchtip-redis service. Valkey speaks the redis protocol.
+      VALKEY_URL: "redis://glitchtip-redis:6379/0"
+      EMAIL_URL: "${GLITCHTIP_EMAIL_URL:-consolemail://}"
+      GLITCHTIP_DOMAIN: "${GLITCHTIP_DOMAIN}"
+      # NOT derived from GLITCHTIP_DOMAIN — that now carries an https://
+      # scheme (Glitchtip 6.x requires it), which would yield an invalid
+      # "noreply@https://host" address. Email is console-only by default.
+      DEFAULT_FROM_EMAIL: "${GLITCHTIP_FROM_EMAIL:-noreply@localhost}"
+      # TRUSTED_PROXIES: required in v6.0+ when Glitchtip sits behind a
+      # reverse proxy (Caddy, nginx, tailscale serve). Without this, Granian
+      # cannot resolve real client IPs from X-Forwarded-For headers.
+      # Covers common LAN private ranges + Tailscale CGNAT (100.64.0.0/10).
+      # Operators behind a different proxy subnet should extend this list.
+      TRUSTED_PROXIES: "${GLITCHTIP_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10}"
+    # (depends_on with service_healthy conditions is declared above, alongside
+    # the migrate-then-serve command — the old list-form here was a duplicate
+    # that YAML's last-key-wins would have silently dropped the gating from.)
+
+  glitchtip-db:
+    # Digest-pinned (audit 9-11 / 11-8) for reproducible builds. Resolve a new
+    # digest with: docker buildx imagetools inspect postgres:15
+    image: postgres:15@sha256:1b92e7a80c021647bf70f5d3eb66066a998e4f5cf43c07bb9dc9f729782cf88e
+    container_name: exchange-glitchtip-db
+    profiles: ["telemetry"]
+    restart: unless-stopped
+    # Resource ceiling (Plex co-tenancy): cap Postgres so autovacuum / the
+    # boot-time migrate + maintain_partitions pass can't balloon and starve the host.
+    mem_limit: 768m
+    cpus: 1.0
+    # Hardening (audit 9-4): no privilege escalation, drop all Linux caps.
+    # read_only omitted — the official postgres image writes to several internal
+    # paths beyond its data volume.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    # cap_add: the official postgres entrypoint runs as root to chown/chmod its
+    # data + socket dirs, then drops to the postgres uid via gosu. cap_drop: ALL
+    # without these crash-looped it 970x ("chmod: Operation not permitted" /
+    # "find: Permission denied"). CHOWN/FOWNER/DAC_OVERRIDE cover the dir prep;
+    # SETUID/SETGID cover the privilege drop. no-new-privileges still holds.
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    environment:
+      POSTGRES_USER: glitchtip
+      POSTGRES_PASSWORD: "${GLITCHTIP_DB_PASSWORD}"
+      POSTGRES_DB: glitchtip
+    volumes:
+      - glitchtip-pgdata:/var/lib/postgresql/data
+    # Readiness probe (audit 9-1) so the glitchtip web migrate step and the
+    # worker wait for an accepting Postgres instead of crash-looping on
+    # "the database system is starting up" during first boot.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U glitchtip -d glitchtip"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+  glitchtip-redis:
+    # Digest-pinned (audit 9-11 / 11-8) for reproducible builds. Resolve a new
+    # digest with: docker buildx imagetools inspect redis:7-alpine
+    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    container_name: exchange-glitchtip-redis
+    profiles: ["telemetry"]
+    restart: unless-stopped
+    # Resource ceiling (Plex co-tenancy): Valkey is a small cache/broker here;
+    # cap it so an unbounded keyspace can't grow into Plex's memory.
+    mem_limit: 256m
+    cpus: 0.5
+    # Hardening (audit 9-4): no privilege escalation, drop all Linux caps.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    # cap_add: redis-alpine's entrypoint chowns /data then setpriv-drops to the
+    # redis uid; CHOWN + SETUID/SETGID are required or it exits 127 ("setpriv:
+    # setresuid failed: Operation not permitted"). no-new-privileges still holds.
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    # Readiness probe (audit 9-1) so glitchtip web/worker can gate on it.
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 5
+
+  # Background task worker for retention sweeps and async event processing.
+  # v6.0+ uses django-vtasks (not Celery). The worker image is the same as the
+  # web image; SERVER_ROLE=worker isolates task consumption from the web process.
+  # run-celery-with-beat.sh was removed in v6.0 — ./bin/start.sh reads
+  # SERVER_ROLE and branches accordingly.
+  glitchtip-worker:
+    image: glitchtip/glitchtip:6.1@sha256:7e497103d3694e95fce232e83193cc2ef6865569314c66eb577b97c7c651008b
+    container_name: exchange-glitchtip-worker
+    profiles: ["telemetry"]
+    command: ./bin/start.sh
+    restart: unless-stopped
+    # Resource ceiling (Plex co-tenancy): cap the async task worker so a backlog
+    # sweep / event-ingest burst can't OOM the host.
+    mem_limit: 512m
+    cpus: 1.0
+    # Hardening (audit 9-4): no privilege escalation, drop all Linux caps.
+    # read_only omitted — same internal-write behavior as the glitchtip web role.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    # NO healthcheck, deliberately (decision, not omission): the worker role
+    # serves no HTTP, and django-vtasks (which replaced Celery in v6.0) ships
+    # no ping/inspect CLI. The only probe available would be "can python open
+    # a socket to valkey", which proves network reachability — not task
+    # consumption — and would report a wedged consumer as healthy (worse than
+    # no signal). Real worker failures present as process death → restart
+    # loop, so the deploy gate (scripts/deploy-nas.sh) checks this container's
+    # running-state instead and warns on restarting/exited.
+    environment:
+      SERVER_ROLE: worker
+      SECRET_KEY: "${GLITCHTIP_SECRET_KEY}"
+      DATABASE_URL: "postgres://glitchtip:${GLITCHTIP_DB_PASSWORD}@glitchtip-db:5432/glitchtip"
+      # Same Valkey instance as the web service — this is the task broker the
+      # worker consumes from. Without it the worker polls a non-existent
+      # default host and never processes ingest tasks (events never persist).
+      VALKEY_URL: "redis://glitchtip-redis:6379/0"
+      EMAIL_URL: "${GLITCHTIP_EMAIL_URL:-consolemail://}"
+      GLITCHTIP_DOMAIN: "${GLITCHTIP_DOMAIN}"
+      # NOT derived from GLITCHTIP_DOMAIN — that now carries an https://
+      # scheme (Glitchtip 6.x requires it), which would yield an invalid
+      # "noreply@https://host" address. Email is console-only by default.
+      DEFAULT_FROM_EMAIL: "${GLITCHTIP_FROM_EMAIL:-noreply@localhost}"
+      # CELERY_WORKER_AUTOSCALE was removed in v6.0 (Celery replaced by
+      # django-vtasks). It is intentionally absent here — setting it would
+      # be silently ignored at best or break worker startup at worst.
+      TRUSTED_PROXIES: "${GLITCHTIP_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10}"
+    # Gate on a healthy db + cache (audit 9-1) so the worker doesn't crash-loop
+    # consuming from a not-yet-ready broker on first boot.
+    depends_on:
+      glitchtip-db:
+        condition: service_healthy
+      glitchtip-redis:
+        condition: service_healthy
+
+volumes:
+  # Renamed from glitchtip-postgres to force a clean re-init of the Postgres
+  # role after GLITCHTIP_DB_PASSWORD was rotated to a URL-safe value. The old
+  # volume held no application tables; it is left orphaned (harmless) rather
+  # than deleted. Safe for fresh deployments — the name is arbitrary.
+  glitchtip-pgdata:
+  # Tailscale node identity (plan 006 Phase 4). Losing it re-registers the
+  # node (a new machine appears in the tailnet admin) — persist it.
+  tailscale-state:
