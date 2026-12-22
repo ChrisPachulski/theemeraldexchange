@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Samsung Tizen TV web app manifest. clients/tizen/package.sh copies this into
+  the .wgt and stamps @VERSION@ / @REQUIRED_VERSION@ / @PACKAGE_ID@. Rules and
+  the reasoning behind each line: clients/tizen/README.md.
+-->
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
+        id="https://emerald.example/tv" version="@VERSION@" viewmodes="maximized">
+    <tizen:application id="@PACKAGE_ID@.EmeraldExchange" package="@PACKAGE_ID@" required_version="@REQUIRED_VERSION@"/>
+    <content src="index.html"/>
+    <feature name="http://tizen.org/feature/screen.size.normal.1080.1920"/>
+    <icon src="icon.png"/>
+    <name>The Emerald Exchange</name>
+    <description>Self-hosted streaming for the household.</description>
+    <!-- The server address is entered on the TV at first run, so the origin
+         cannot be narrowed at build time. -->
+    <access origin="*" subdomains="true"/>
+    <tizen:privilege name="http://tizen.org/privilege/internet"/>
+    <!-- tizen.tvinputdevice.registerKey for the media keys (emerald-platform.js). -->
+    <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
+    <tizen:profile name="tv"/>
+    <tizen:setting screen-orientation="landscape" context-menu="disable" background-support="disable"
+                   encryption="disable" install-location="auto" hwkey-event="enable"/>
+</widget>
