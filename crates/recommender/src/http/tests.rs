@@ -209,10 +209,15 @@ async fn app(pairs: &[(&str, &str)]) -> App {
     all.extend_from_slice(pairs);
     let config = config(&all);
     let pool = crate::db::open(&config.db_path).await.unwrap();
+    let search = Arc::new(crate::search::Service::new(
+        pool.clone(),
+        config.model_dir.clone(),
+    ));
     let router = router(AppState {
         pool: pool.clone(),
         config: Arc::new(config),
         caches: Default::default(),
+        search,
     });
     App {
         _dir: dir,
@@ -779,10 +784,15 @@ async fn score_goldens() {
             ("RECOMMENDER_COLD_START_THRESHOLD", threshold.as_str()),
             ("RECOMMENDER_DEFAULT_RECIPE", recipe),
         ]);
+        let search = Arc::new(crate::search::Service::new(
+            a.pool.clone(),
+            cfg.model_dir.clone(),
+        ));
         let r = router(AppState {
             pool: a.pool.clone(),
             config: Arc::new(cfg),
             caches: Default::default(),
+            search,
         });
         let mut req =
             Request::post("/score").header("x-recommender-secret", sc["secret"].as_str().unwrap());
@@ -852,4 +862,78 @@ async fn score_goldens() {
         assert_eq!(gd, wd, "{name}: diag");
     }
     assert!(scored >= 25, "{scored}");
+}
+
+// POST /search: gated like /score, validated, and answering in the documented
+// shape. (The engine itself is tested in search/tests.rs.)
+#[tokio::test]
+async fn search_route_is_gated_validated_and_answers() {
+    let a = app(&[
+        ("RECOMMENDER_EVENT_SECRET", EVENT),
+        ("RECOMMENDER_INTERNAL_PRINCIPAL_MODE", "off"),
+    ])
+    .await;
+    sqlx::query(
+        "INSERT INTO titles (tmdb_id, kind, title, year, runtime, vote_count, vote_average,
+                             fetched_at, raw_json)
+         VALUES (1, 'movie', 'Lantern Street', 1994, 88, 900, 7.1, '2026-01-01',
+                 '{\"certification\":\"PG\"}')",
+    )
+    .execute(&a.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO title_genres VALUES (1, 'movie', 35)")
+        .execute(&a.pool)
+        .await
+        .unwrap();
+    let post = |secret: Option<&str>, body: &str| {
+        let mut req = Request::post("/search").header("content-type", "application/json");
+        if let Some(s) = secret {
+            req = req.header("x-recommender-secret", s);
+        }
+        req.body(HttpBody::from(body.to_string())).unwrap()
+    };
+    let (status, _) = a.send(post(None, r#"{"query":"comedy"}"#)).await;
+    assert_eq!(status, 401);
+    let (status, body) = a.send(post(Some(EVENT), r#"{"k":5}"#)).await;
+    assert_eq!(status, 422);
+    assert_eq!(body["detail"][0]["loc"], json!(["body", "query"]));
+    let (status, _) = a.send(post(Some(EVENT), r#"{"query":"x","k":0}"#)).await;
+    assert_eq!(status, 422);
+    let (status, _) = a
+        .send(post(Some(EVENT), r#"{"query":"x","members":"sam"}"#))
+        .await;
+    assert_eq!(status, 422);
+    // The product shape has no member table: a member needs a vouched cap.
+    let (status, body) = a
+        .send(post(Some(EVENT), r#"{"query":"comedy","member":"plex:1"}"#))
+        .await;
+    assert_eq!(status, 422, "{body}");
+
+    let (status, body) = a
+        .send(post(
+            Some(EVENT),
+            r#"{"query":"90s comedy under 90 minutes","member":"plex:1","caps":{"plex:1":"PG"},"k":3}"#,
+        ))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["results"][0],
+        json!({
+            "tmdb_id": 1, "kind": "movie", "title": "Lantern Street", "year": 1994,
+            "runtime": 88, "score": body["results"][0]["score"],
+            "why": ["comedy", "88 min", "1994", "rated PG"],
+        })
+    );
+    assert_eq!(body["parsed"]["year"], json!({ "min": 1990, "max": 1999 }));
+    assert_eq!(body["parsed"]["runtime"], json!({ "min": null, "max": 89 }));
+    assert_eq!(body["parsed"]["rating_cap"], "PG");
+    // A G cap is below the title's PG.
+    let (_, body) = a
+        .send(post(
+            Some(EVENT),
+            r#"{"query":"comedy","member":"plex:1","caps":{"plex:1":"G"}}"#,
+        ))
+        .await;
+    assert_eq!(body["results"], json!([]));
 }

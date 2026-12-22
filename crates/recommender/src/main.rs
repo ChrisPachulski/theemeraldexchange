@@ -9,6 +9,8 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 /// The compose service publishes this port; the address never changes.
 const LISTEN: ([u8; 4], u16) = ([0, 0, 0, 0], 8000);
+/// How often the search index checks whether the catalog moved.
+const SEARCH_REFRESH: std::time::Duration = std::time::Duration::from_secs(600);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -43,6 +45,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let caches = Arc::new(recommender::recipes::Caches::default());
     let _jobs = recommender::schedule::start(pool.clone(), config.clone(), caches.clone());
 
+    // Search answers from memory: build the index and load the encoder now,
+    // then follow the catalog (the nightly ingest and featurize move it).
+    let search = Arc::new(recommender::search::Service::new(
+        pool.clone(),
+        config.model_dir.clone(),
+    ));
+    let _search_refresh = {
+        let search = search.clone();
+        tokio::spawn(async move {
+            if let Err(e) = search.warm().await {
+                tracing::error!("search index failed to load: {e}");
+            }
+            let mut tick = tokio::time::interval(SEARCH_REFRESH);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                if let Err(e) = search.refresh().await {
+                    tracing::error!("search index refresh failed: {e}");
+                }
+            }
+        })
+    };
+
     let listener = tokio::net::TcpListener::bind(std::net::SocketAddr::from(LISTEN)).await?;
     tracing::info!("recommender listening on http://{}", listener.local_addr()?);
     axum::serve(
@@ -51,6 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             pool,
             config,
             caches,
+            search,
         }),
     )
     .with_graceful_shutdown(shutdown_signal())
@@ -113,6 +139,23 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
                 .ok_or("replay-eval needs EEX_OWNER_SUB (the household sub to replay)")?;
             Ok(recommender::replay_eval::run(&opts, owner).await?)
         }
+        ("search-eval", rest) => {
+            let (mut db, mut model) = (None, None);
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                match (flag.as_str(), it.next()) {
+                    ("--db", Some(v)) => db = Some(std::path::PathBuf::from(v)),
+                    ("--model", Some(v)) => model = Some(std::path::PathBuf::from(v)),
+                    _ => return Err("usage: eex-recommender search-eval --db PATH [--model DIR]".into()),
+                }
+            }
+            let env = |k: &str| std::env::var(k).ok();
+            let db = db
+                .or_else(|| env("RECOMMENDER_DB_PATH").map(Into::into))
+                .ok_or("search-eval needs --db PATH (or RECOMMENDER_DB_PATH)")?;
+            let model = model.unwrap_or_else(|| recommender::config::model_dir(env));
+            Ok(recommender::search::eval::run(&db, &model).await?)
+        }
         ("verify-embedding", [baseline]) => {
             // Reads only RECOMMENDER_MODEL_DIR: the image check runs without secrets.
             let model_dir = recommender::config::model_dir(|k| std::env::var(k).ok());
@@ -124,7 +167,8 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
         }
         _ => Err(format!(
             "unknown command {cmd:?}; usage: eex-recommender [featurize [--limit N] | \
-             ingest --mode M ... | optimize | replay-eval ... | verify-embedding <baseline.json>]"
+             ingest --mode M ... | optimize | replay-eval ... | search-eval --db PATH [--model DIR] | \
+             verify-embedding <baseline.json>]"
         )
         .into()),
     }

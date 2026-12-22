@@ -146,6 +146,24 @@ pub async fn open_snapshot(path: &std::path::Path) -> Result<SqlitePool> {
         .await?)
 }
 
+/// A catalog this process must not change (search-eval over a shared
+/// file): read-only, no migrations. Immutable when no WAL is pending, so not
+/// even a -shm file appears next to it.
+pub async fn open_read_only(path: &std::path::Path) -> Result<SqlitePool> {
+    if let Ok(pool) = open_snapshot(path).await {
+        return Ok(pool);
+    }
+    register_sqlite_vec();
+    let opts = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .busy_timeout(std::time::Duration::from_secs(5));
+    Ok(SqlitePoolOptions::new()
+        .max_connections(2)
+        .connect_with(opts)
+        .await?)
+}
+
 async fn migrate(
     pool: &SqlitePool,
     migrations: &[(i64, &str, &str)],
