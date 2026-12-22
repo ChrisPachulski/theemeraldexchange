@@ -19,6 +19,7 @@ pub mod replay_eval;
 pub mod retrieval;
 pub mod rng;
 pub mod schedule;
+pub mod serve;
 pub mod tmdb;
 
 #[derive(Debug, thiserror::Error)]

@@ -20,6 +20,7 @@ pub mod keyframes;
 pub mod langid;
 pub mod plan;
 pub mod routes;
+pub mod serve;
 pub mod session;
 mod subcache;
 mod subs_manifest;

@@ -17,6 +17,7 @@ pub mod proxy;
 pub mod ratings;
 pub mod recommender;
 pub mod routes;
+pub mod serve;
 pub mod stores;
 pub mod suggestions;
 pub mod syncplay;
@@ -87,7 +88,14 @@ impl AppState {
     pub fn new(pool: SqlitePool, config: Config) -> AppState {
         AppState {
             auth: AuthState::new(pool, config.auth.clone()),
-            spa_dir: config.auth.serve_spa.then(|| PathBuf::from("./dist")),
+            // EEX_SPA_DIR: where the built web app lives when it is not ./dist
+            // (the single program unpacks its embedded copy into the data dir).
+            spa_dir: config.auth.serve_spa.then(|| {
+                std::env::var("EEX_SPA_DIR")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .map_or_else(|| PathBuf::from("./dist"), PathBuf::from)
+            }),
             upstream: Upstream::default(),
             stores: Arc::new(stores::Stores::new(&config)),
             item_locks: Arc::default(),
