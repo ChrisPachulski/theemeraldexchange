@@ -3396,6 +3396,11 @@
           "source": "untyped",
           "description": "Radarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -3431,6 +3436,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -3636,6 +3646,11 @@
           "source": "untyped",
           "description": "Radarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -3671,6 +3686,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -4129,6 +4149,11 @@
           "source": "untyped",
           "description": "Radarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -4164,6 +4189,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -4214,6 +4244,11 @@
           "source": "untyped",
           "description": "Radarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -4249,6 +4284,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -4799,6 +4839,11 @@
           "source": "untyped",
           "description": "Radarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -4834,6 +4879,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -4884,6 +4934,11 @@
           "source": "untyped",
           "description": "Radarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -4919,6 +4974,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Radarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -5312,18 +5372,8 @@
         },
         "400": {
           "content_type": "application/json",
-          "schema": {
-            "properties": {
-              "error": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "error"
-            ],
-            "type": "object"
-          },
-          "source": "declared"
+          "source": "untyped",
+          "description": "SABnzbd's own refusal, relayed"
         },
         "401": {
           "content_type": "application/json",
@@ -5360,6 +5410,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "SABnzbd's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -6215,6 +6270,11 @@
           "source": "untyped",
           "description": "Sonarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -6250,6 +6310,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -6550,6 +6615,11 @@
           "source": "untyped",
           "description": "Sonarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -6585,6 +6655,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -6635,6 +6710,11 @@
           "source": "untyped",
           "description": "Sonarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -6670,6 +6750,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -7220,6 +7305,11 @@
           "source": "untyped",
           "description": "Sonarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -7255,6 +7345,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -7305,6 +7400,11 @@
           "source": "untyped",
           "description": "Sonarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -7340,6 +7440,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -7545,6 +7650,11 @@
           "source": "untyped",
           "description": "Sonarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -7580,6 +7690,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",
@@ -8046,6 +8161,11 @@
           "source": "untyped",
           "description": "Sonarr's JSON, relayed as-is"
         },
+        "400": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own refusal, relayed"
+        },
         "401": {
           "content_type": "application/json",
           "schema": {
@@ -8081,6 +8201,11 @@
             "type": "object"
           },
           "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "source": "untyped",
+          "description": "Sonarr's own not-found, relayed"
         },
         "500": {
           "content_type": "application/json",

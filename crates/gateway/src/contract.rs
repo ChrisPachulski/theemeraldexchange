@@ -80,6 +80,8 @@ fn admin(method: &str, path: &str) -> Op {
 /// passed through. Explicitly untyped.
 fn relay(o: Op, upstream: &str) -> Op {
     o.untyped(200, &format!("{upstream}'s JSON, relayed as-is"))
+        .untyped(400, &format!("{upstream}'s own refusal, relayed"))
+        .untyped(404, &format!("{upstream}'s own not-found, relayed"))
         .json(403, obj(&[("error", string()), ("reason?", string())]), DECLARED)
         .unspecified(502, "upstream failure envelope")
         .json(503, err(), DECLARED)
@@ -594,8 +596,7 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .tag("downloads")
             .sum("SABnzbd queue or history (`mode=queue|history`)")
             .gate("section:downloads")
-            .q("mode", enum_str(&["queue", "history"]))
-            .json(400, err(), DECLARED),
+            .q("mode", enum_str(&["queue", "history"])),
     ]);
     for (method, tail, sum) in [
         ("POST", "/{nzo}/pause", "Pause a queue item"),

@@ -2928,8 +2928,10 @@
         {
           "auth": "session",
           "errors": {
+            "400": "Bad request",
             "401": "unauthenticated",
             "403": "Forbidden",
+            "404": "Not found",
             "500": "Internal error",
             "502": "Upstream failure",
             "503": "Unavailable"
@@ -2981,8 +2983,10 @@
         {
           "auth": "session",
           "errors": {
+            "400": "Bad request",
             "401": "unauthenticated",
             "403": "Forbidden",
+            "404": "Not found",
             "500": "Internal error",
             "502": "Upstream failure",
             "503": "Unavailable"
@@ -3010,8 +3014,10 @@
         {
           "auth": "session",
           "errors": {
+            "400": "Bad request",
             "401": "unauthenticated",
             "403": "Forbidden",
+            "404": "Not found",
             "500": "Internal error",
             "502": "Upstream failure",
             "503": "Unavailable"
@@ -3063,8 +3069,10 @@
         {
           "auth": "session",
           "errors": {
+            "400": "Bad request",
             "401": "unauthenticated",
             "403": "Forbidden",
+            "404": "Not found",
             "500": "Internal error",
             "502": "Upstream failure",
             "503": "Unavailable"

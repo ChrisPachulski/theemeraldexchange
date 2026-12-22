@@ -23488,6 +23488,15 @@
             },
             "description": "Radarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -23531,6 +23540,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -23781,6 +23799,15 @@
             },
             "description": "Radarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -23824,6 +23851,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -24364,6 +24400,15 @@
             },
             "description": "Radarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -24407,6 +24452,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -24472,6 +24526,15 @@
             },
             "description": "Radarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -24515,6 +24578,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -25170,6 +25242,15 @@
             },
             "description": "Radarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -25213,6 +25294,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -25278,6 +25368,15 @@
             },
             "description": "Radarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -25321,6 +25420,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Radarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -25777,13 +25885,11 @@
           "400": {
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                },
-                "x-eex-schema-source": "declared"
+                "schema": {},
+                "x-eex-schema-source": "untyped"
               }
             },
-            "description": "Bad request"
+            "description": "SABnzbd's own refusal, relayed"
           },
           "401": {
             "content": {
@@ -25828,6 +25934,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "SABnzbd's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -26842,6 +26957,15 @@
             },
             "description": "Sonarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -26885,6 +27009,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -27246,6 +27379,15 @@
             },
             "description": "Sonarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -27289,6 +27431,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -27354,6 +27505,15 @@
             },
             "description": "Sonarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -27397,6 +27557,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -28052,6 +28221,15 @@
             },
             "description": "Sonarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -28095,6 +28273,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -28160,6 +28347,15 @@
             },
             "description": "Sonarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -28203,6 +28399,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -28453,6 +28658,15 @@
             },
             "description": "Sonarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -28496,6 +28710,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own not-found, relayed"
           },
           "500": {
             "content": {
@@ -29044,6 +29267,15 @@
             },
             "description": "Sonarr's JSON, relayed as-is"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own refusal, relayed"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -29087,6 +29319,15 @@
               }
             },
             "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "untyped"
+              }
+            },
+            "description": "Sonarr's own not-found, relayed"
           },
           "500": {
             "content": {
