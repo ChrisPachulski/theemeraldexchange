@@ -1,0 +1,1990 @@
+//! Members, subscriptions and purchases from the customers CSV, with the
+//! transactions CSV as a second opinion on renewal dates.
+
+use crate::bundle::Bundle;
+use crate::catalog::Catalog;
+use crate::csv::{CsvReader, Record};
+use crate::dates::{
+    self, DateProblem, OrderDecision, OrderEvidence, Resolved, clean_cell, fmt_utc, parse_ts,
+};
+use crate::ids::{SourceId, canon_id, stable_id};
+use crate::model::*;
+use crate::report::{Code, EntitlementTally, Entity, FileReport, MoveReport, Tally};
+use chrono::NaiveDate;
+use chrono_tz::Tz;
+use std::collections::HashMap;
+use std::io;
+
+/// Columns of the customers CSV the mover understands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(missing_docs)]
+pub enum Col {
+    CustomerId,
+    Email,
+    FirstName,
+    LastName,
+    Name,
+    ProductId,
+    ProductName,
+    Action,
+    ActionType,
+    Status,
+    Frequency,
+    Platform,
+    CouponCode,
+    PromotionCode,
+    EventCreatedAt,
+    CustomerCreatedAt,
+    ExpirationDate,
+    MarketingOptIn,
+    ProviderCustomerId,
+    /// Documented but unused (city, state, country, campaign, referrer, ...).
+    Other,
+}
+
+const NCOLS: usize = 20;
+
+/// Normalise a header cell: lower case, runs of other characters become `_`.
+pub fn norm_header(s: &str) -> String {
+    let mut out = String::new();
+    for ch in clean_cell(s).chars() {
+        if ch.is_alphanumeric() {
+            out.extend(ch.to_lowercase());
+        } else if !out.ends_with('_') && !out.is_empty() {
+            out.push('_');
+        }
+    }
+    out.trim_end_matches('_').to_string()
+}
+
+/// Map a customers-file header name to a column.
+pub fn customers_col(name: &str) -> Option<Col> {
+    Some(match norm_header(name).as_str() {
+        "customer_id" | "id" | "user_id" | "customerid" | "customer" | "vhx_id" | "ott_id"
+        | "member_id" | "subscriber_id" => Col::CustomerId,
+        "email" | "email_address" | "e_mail" | "customer_email" | "user_email" | "mail"
+        | "emailaddress" => Col::Email,
+        "first_name" | "firstname" | "given_name" | "first" => Col::FirstName,
+        "last_name" | "lastname" | "surname" | "family_name" | "last" => Col::LastName,
+        "name" | "full_name" | "customer_name" | "fullname" => Col::Name,
+        "product_id" | "productid" | "product" => Col::ProductId,
+        "product_name" | "productname" | "product_title" | "plan_name" => Col::ProductName,
+        "action" => Col::Action,
+        "action_type" | "type" | "purchase_type" => Col::ActionType,
+        "status" | "subscription_status" | "customer_status" => Col::Status,
+        "frequency"
+        | "subscription_frequency"
+        | "billing_frequency"
+        | "interval"
+        | "billing_interval"
+        | "billing_period"
+        | "plan_interval" => Col::Frequency,
+        "platform" | "billing_platform" | "source_platform" | "device" => Col::Platform,
+        "coupon_code" | "coupon" => Col::CouponCode,
+        "promotion_code" | "promo_code" | "promotion" | "promo" => Col::PromotionCode,
+        "event_created_at" | "event_date" => Col::EventCreatedAt,
+        "customer_created_at"
+        | "created_at"
+        | "created"
+        | "signup_date"
+        | "sign_up_date"
+        | "joined"
+        | "date_joined"
+        | "customer_since" => Col::CustomerCreatedAt,
+        "expiration_date" | "expires_at" | "expiration" | "expiry_date" | "expiry"
+        | "next_charge_date" | "next_billing_date" | "next_payment_date" | "renewal_date"
+        | "renews_at" | "next_due_date" | "next_charge" | "next_renewal" | "next_renewal_date"
+        | "current_period_end" | "expires" | "end_date" => Col::ExpirationDate,
+        "marketing_opt_in" | "marketing_optin" | "opt_in" | "optin" | "marketing"
+        | "email_opt_in" | "accepts_marketing" => Col::MarketingOptIn,
+        "stripe_customer_id"
+        | "stripe_id"
+        | "stripe_customer"
+        | "provider_customer_id"
+        | "payment_customer_id"
+        | "stripe_cus_id" => Col::ProviderCustomerId,
+        "city" | "state" | "country" | "campaign" | "referrer" | "coupon_code_id"
+        | "promotion_id" | "converted_to_paid" | "region" | "postal_code" | "zip" => Col::Other,
+        _ => return None,
+    })
+}
+
+/// Columns of the transactions CSV.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum TxCol {
+    UserId,
+    Email,
+    ProductId,
+    RenewsAt,
+    RefundedAt,
+}
+
+fn tx_col(name: &str) -> Option<TxCol> {
+    Some(match norm_header(name).as_str() {
+        "user_id" | "customer_id" | "userid" => TxCol::UserId,
+        "user_email" | "email" | "customer_email" => TxCol::Email,
+        "product_id" | "productid" => TxCol::ProductId,
+        "renews_at" | "renewal_date" | "next_renewal" | "next_charge_date" => TxCol::RenewsAt,
+        "refunded_at" => TxCol::RefundedAt,
+        _ => return None,
+    })
+}
+
+/// Score a header row as a customers header.
+pub fn customers_header_score(names: &[String]) -> usize {
+    names.iter().filter(|n| customers_col(n).is_some()).count()
+}
+
+fn tx_header_score(names: &[String]) -> usize {
+    names.iter().filter(|n| tx_col(n).is_some()).count()
+}
+
+/// Normalise an email address, or say why it is not one.
+///
+/// The rule: strip surrounding whitespace, invisible characters, quotes,
+/// angle brackets and a `mailto:` prefix, then lower-case. Nothing else:
+/// plus-tags and dots are kept.
+pub fn normalise_email(raw: &str) -> Result<String, Code> {
+    let mut s = clean_cell(raw);
+    if s.is_empty() {
+        return Err(Code::EmailMissing);
+    }
+    if let Some(x) = s.strip_prefix('<').and_then(|x| x.strip_suffix('>')) {
+        s = clean_cell(x);
+    }
+    if s.len() >= 7 && s[..7].eq_ignore_ascii_case("mailto:") {
+        s = clean_cell(&s[7..]);
+    }
+    let e = s.to_lowercase();
+    let Some((local, domain)) = e.split_once('@') else {
+        return Err(Code::EmailInvalid);
+    };
+    let bad_char = |c: char| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                '@' | ',' | ';' | '<' | '>' | '(' | ')' | '[' | ']' | '\\' | '"' | ':'
+            )
+    };
+    if local.is_empty()
+        || local.len() > 64
+        || e.len() > 254
+        || local.chars().any(bad_char)
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+    {
+        return Err(Code::EmailInvalid);
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2
+        || labels.iter().any(|l| {
+            l.is_empty()
+                || l.starts_with('-')
+                || l.ends_with('-')
+                || !l.chars().all(|c| c.is_alphanumeric() || c == '-')
+        })
+        || labels
+            .last()
+            .is_some_and(|t| t.len() < 2 || t.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Err(Code::EmailInvalid);
+    }
+    Ok(e)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Active,
+    Trialing,
+    Canceled,
+    Expired,
+    Paused,
+    Comped,
+    Refunded,
+    PastDue,
+    Unknown,
+}
+
+impl Status {
+    fn name(self) -> &'static str {
+        match self {
+            Status::Active => "active",
+            Status::Trialing => "trialing",
+            Status::Canceled => "canceled",
+            Status::Expired => "expired",
+            Status::Paused => "paused",
+            Status::Comped => "comped",
+            Status::Refunded => "refunded",
+            Status::PastDue => "past_due",
+            Status::Unknown => "unknown",
+        }
+    }
+}
+
+fn parse_status(raw: &str) -> Option<Status> {
+    Some(match norm_header(raw).as_str() {
+        "enabled" | "active" | "subscribed" | "paid" => Status::Active,
+        "free_trial" | "trial" | "trialing" | "in_trial" | "trialling" => Status::Trialing,
+        "canceled" | "cancelled" | "canceling" | "cancelling" => Status::Canceled,
+        "expired" | "ended" | "lapsed" | "disabled" | "inactive" => Status::Expired,
+        "paused" | "on_hold" => Status::Paused,
+        "comped" | "free" | "gift" | "gifted" | "complimentary" => Status::Comped,
+        "refunded" => Status::Refunded,
+        "past_due" | "unpaid" | "delinquent" => Status::PastDue,
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Freq {
+    Month,
+    Year,
+    Custom,
+    None,
+    Unknown,
+}
+
+fn parse_freq(raw: &str) -> Freq {
+    match norm_header(raw).as_str() {
+        "monthly" | "month" | "1_month" | "per_month" => Freq::Month,
+        "yearly" | "annual" | "annually" | "year" | "1_year" | "per_year" => Freq::Year,
+        "custom" => Freq::Custom,
+        "" | "null" | "none" | "nil" | "n_a" | "na" => Freq::None,
+        _ => Freq::Unknown,
+    }
+}
+
+fn parse_bool(raw: &str) -> Option<bool> {
+    match clean_cell(raw).to_ascii_lowercase().as_str() {
+        "true" | "t" | "yes" | "y" | "1" => Some(true),
+        "false" | "f" | "no" | "n" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn billing_platform(raw: &str) -> Option<&'static str> {
+    Some(match norm_header(raw).as_str() {
+        "web" | "stripe" | "website" | "browser" | "desktop" => "stripe",
+        "ios" | "iphone" | "ipad" | "tvos" | "apple_tv" | "appletv" | "apple" | "itunes"
+        | "macos" | "app_store" => "apple",
+        "android" | "android_tv" | "androidtv" | "google" | "google_play" | "googleplay" => {
+            "google"
+        }
+        "roku" => "roku",
+        "fire_tv" | "firetv" | "amazon" | "amazon_fire_tv" | "kindle" | "amazon_fire" => "amazon",
+        _ => return None,
+    })
+}
+
+fn valid_provider_id(s: &str) -> bool {
+    s.strip_prefix("cus_")
+        .is_some_and(|r| r.len() >= 6 && r.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Subscription,
+    Purchase,
+    Rental,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DateState {
+    Exact(i64),
+    Problem(DateProblem, Option<NaiveDate>),
+    Missing,
+}
+
+struct MemberAcc {
+    email: String,
+    ids: Vec<String>,
+    first: Option<String>,
+    last: Option<String>,
+    created: Option<i64>,
+    created_on: Option<NaiveDate>,
+    created_degraded: bool,
+    any_true: bool,
+    any_false: bool,
+    clean_rows: u32,
+    id_conflict: bool,
+    name_unreadable: bool,
+    field_conflict_reported: bool,
+    file: u16,
+    line: u64,
+}
+
+#[derive(PartialEq, Clone)]
+struct SubCore {
+    kind: Kind,
+    status: Status,
+    freq: Freq,
+    date: DateState,
+    platform: Option<String>,
+    provider: Option<String>,
+    coupon: Option<String>,
+}
+
+struct SubAcc {
+    member: u32,
+    product: Option<String>,
+    product_label: Option<String>,
+    core: SubCore,
+    flags: Vec<&'static str>,
+    conflict: bool,
+    damaged: bool,
+    file: u16,
+    line: u64,
+}
+
+#[derive(Default)]
+struct TxAgg {
+    max_exact: Option<i64>,
+    unusable: bool,
+}
+
+/// Settings for reading people.
+#[derive(Debug, Clone, Default)]
+pub struct PeopleOptions {
+    /// Zone for zone-less times in customers files.
+    pub customers_naive_tz: Option<Tz>,
+    /// Zone for zone-less times in transactions files.
+    pub transactions_naive_tz: Option<Tz>,
+    /// Export time.
+    pub as_of: Option<i64>,
+}
+
+/// Accumulates customers and transactions files.
+pub struct People {
+    tenant: String,
+    opts: PeopleOptions,
+    files: Vec<String>,
+    members: Vec<MemberAcc>,
+    by_email: HashMap<String, u32>,
+    by_id: HashMap<String, u32>,
+    subs: Vec<SubAcc>,
+    by_sub: HashMap<(u32, String), u32>,
+    tx: HashMap<String, TxAgg>,
+    t_members: Tally,
+    t_ent: EntitlementTally,
+}
+
+struct Columns {
+    idx: Vec<Vec<usize>>,
+    width: usize,
+}
+
+enum Cell<'a> {
+    Absent,
+    Val(&'a str),
+    Conflict,
+}
+
+impl Columns {
+    fn new(header: &[String], map: &dyn Fn(&str) -> Option<usize>) -> Self {
+        let mut idx = vec![Vec::new(); NCOLS];
+        for (i, h) in header.iter().enumerate() {
+            if let Some(c) = map(h) {
+                idx[c].push(i);
+            }
+        }
+        Columns {
+            idx,
+            width: header.len(),
+        }
+    }
+
+    fn has(&self, c: usize) -> bool {
+        !self.idx[c].is_empty()
+    }
+
+    fn get<'a>(&self, c: usize, fields: &'a [String]) -> Cell<'a> {
+        let mut found: Option<&'a str> = None;
+        let mut any = false;
+        for &i in &self.idx[c] {
+            let Some(f) = fields.get(i) else { continue };
+            any = true;
+            let v = clean_cell(f);
+            if v.is_empty() {
+                continue;
+            }
+            match found {
+                None => found = Some(v),
+                Some(prev) if prev == v => {}
+                Some(_) => return Cell::Conflict,
+            }
+        }
+        match (any, found) {
+            (false, _) => Cell::Absent,
+            (true, None) => Cell::Val(""),
+            (true, Some(v)) => Cell::Val(v),
+        }
+    }
+}
+
+const DATE_COLS: [Col; 3] = [
+    Col::EventCreatedAt,
+    Col::CustomerCreatedAt,
+    Col::ExpirationDate,
+];
+const CRITICAL: [Col; 10] = [
+    Col::CustomerId,
+    Col::Email,
+    Col::ProductId,
+    Col::Status,
+    Col::Frequency,
+    Col::ExpirationDate,
+    Col::Platform,
+    Col::ProviderCustomerId,
+    Col::Action,
+    Col::ActionType,
+];
+
+fn plausible(cols: &Columns, fields: &[String]) -> bool {
+    let val = |c: Col| match cols.get(c as usize, fields) {
+        Cell::Val(v) => Some(v),
+        _ => None,
+    };
+    match val(Col::Email) {
+        Some(v) if normalise_email(v).is_ok() => {}
+        _ => return false,
+    }
+    for c in [Col::CustomerId, Col::ProductId] {
+        if let Some(v) = val(c)
+            && matches!(canon_id(v), SourceId::Invalid)
+        {
+            return false;
+        }
+    }
+    for c in DATE_COLS {
+        if let Some(v) = val(c)
+            && !v.is_empty()
+            && parse_ts(v).is_err()
+        {
+            return false;
+        }
+    }
+    if let Some(v) = val(Col::Status)
+        && !v.is_empty()
+        && parse_status(v).is_none()
+    {
+        return false;
+    }
+    if let Some(v) = val(Col::Frequency)
+        && parse_freq(v) == Freq::Unknown
+    {
+        return false;
+    }
+    if let Some(v) = val(Col::MarketingOptIn)
+        && !v.is_empty()
+        && parse_bool(v).is_none()
+    {
+        return false;
+    }
+    if let Some(v) = val(Col::Platform)
+        && !v.is_empty()
+        && billing_platform(v).is_none()
+    {
+        return false;
+    }
+    true
+}
+
+struct Rows<R: io::Read> {
+    rd: CsvReader<R>,
+    peeked: Option<Record>,
+}
+
+impl<R: io::Read> Rows<R> {
+    fn next(&mut self) -> io::Result<Option<Record>> {
+        if let Some(r) = self.peeked.take() {
+            return Ok(Some(r));
+        }
+        self.rd.next_record()
+    }
+    fn peek(&mut self) -> io::Result<Option<&Record>> {
+        if self.peeked.is_none() {
+            self.peeked = self.rd.next_record()?;
+        }
+        Ok(self.peeked.as_ref())
+    }
+}
+
+fn delim_name(d: u8) -> String {
+    match d {
+        b',' => "comma".into(),
+        b';' => "semicolon".into(),
+        b'\t' => "tab".into(),
+        b'|' => "pipe".into(),
+        other => format!("0x{other:02x}"),
+    }
+}
+
+fn order_name(o: OrderDecision, ev: &OrderEvidence) -> Option<String> {
+    let name = match o {
+        OrderDecision::NotNeeded => return None,
+        OrderDecision::MonthFirst => "month_first",
+        OrderDecision::DayFirst => "day_first",
+        OrderDecision::Conflict => "conflict",
+        OrderDecision::Unresolved => "unresolved",
+    };
+    Some(format!(
+        "{name} (day-first evidence {}, month-first evidence {}, undecidable {})",
+        ev.day_first, ev.month_first, ev.ambiguous
+    ))
+}
+
+impl People {
+    /// New, for a tenant.
+    pub fn new(tenant: &str, opts: PeopleOptions) -> Self {
+        People {
+            tenant: tenant.to_string(),
+            opts,
+            files: Vec::new(),
+            members: Vec::new(),
+            by_email: HashMap::new(),
+            by_id: HashMap::new(),
+            subs: Vec::new(),
+            by_sub: HashMap::new(),
+            tx: HashMap::new(),
+            t_members: Tally::default(),
+            t_ent: EntitlementTally::default(),
+        }
+    }
+
+    /// First pass over a file: collect day/month evidence from date columns.
+    fn evidence(
+        bundle: &dyn Bundle,
+        name: &str,
+        score: &dyn Fn(&[String]) -> usize,
+        date_idx: &dyn Fn(&[String]) -> Vec<usize>,
+    ) -> io::Result<OrderEvidence> {
+        let mut rd = CsvReader::new(bundle.open(name)?, score)?;
+        let mut ev = OrderEvidence::default();
+        let Some(header) = rd.next_record()? else {
+            return Ok(ev);
+        };
+        let width = header.fields.len();
+        rd.set_expected(width);
+        let idx = date_idx(&header.fields);
+        while let Some(rec) = rd.next_record()? {
+            if rec.fields.len() != width {
+                continue;
+            }
+            for &i in &idx {
+                if let Ok(p) = parse_ts(&rec.fields[i]) {
+                    ev.add(&p);
+                }
+            }
+        }
+        Ok(ev)
+    }
+
+    /// Read a transactions file.
+    pub fn read_transactions(
+        &mut self,
+        bundle: &dyn Bundle,
+        name: &str,
+        rep: &mut MoveReport,
+    ) -> io::Result<()> {
+        let ev = Self::evidence(bundle, name, &tx_header_score, &|h| {
+            h.iter()
+                .enumerate()
+                .filter(|(_, n)| matches!(tx_col(n), Some(TxCol::RenewsAt | TxCol::RefundedAt)))
+                .map(|(i, _)| i)
+                .collect()
+        })?;
+        let order = ev.decide();
+        let mut rd = CsvReader::new(bundle.open(name)?, &tx_header_score)?;
+        let mut fr = FileReport {
+            name: name.to_string(),
+            kind: "transactions".into(),
+            date_order: order_name(order, &ev),
+            ..Default::default()
+        };
+        let Some(header) = rd.next_record()? else {
+            rep.files.push(fr);
+            return Ok(());
+        };
+        let width = header.fields.len();
+        rd.set_expected(width);
+        let cols = Columns::new(&header.fields, &|h| tx_col(h).map(|c| c as usize));
+        let usable = cols.has(TxCol::ProductId as usize)
+            && cols.has(TxCol::RenewsAt as usize)
+            && (cols.has(TxCol::UserId as usize) || cols.has(TxCol::Email as usize));
+        if !usable {
+            rep.add(
+                Entity::File,
+                Code::FileNoHeader,
+                None,
+                Some(name),
+                Some(header.line_start),
+                None,
+                "transactions file lacks user, product or renews_at columns; not used",
+            );
+        }
+        if order != OrderDecision::NotNeeded {
+            rep.add(
+                Entity::File,
+                Code::FileDateOrder,
+                None,
+                Some(name),
+                None,
+                None,
+                fr.date_order.clone().unwrap_or_default(),
+            );
+        }
+        let mut naive_seen = 0u64;
+        let mut bad_rows = 0u64;
+        while let Some(rec) = rd.next_record()? {
+            fr.rows += 1;
+            if !usable {
+                continue;
+            }
+            let get = |c: TxCol| match cols.get(c as usize, &rec.fields) {
+                Cell::Val(v) => v,
+                _ => "",
+            };
+            let damaged = rec.fields.len() != cols.width
+                || rec.stray_quote
+                || rec.unterminated
+                || (rec.no_final_newline && !rec.last_field_closed);
+            let pid = canon_id(get(TxCol::ProductId));
+            let mut keys: Vec<String> = Vec::new();
+            if let SourceId::Ok(pid) = &pid {
+                if let SourceId::Ok(uid) = canon_id(get(TxCol::UserId)) {
+                    keys.push(format!("i:{uid}|{pid}"));
+                }
+                if let Ok(em) = normalise_email(get(TxCol::Email)) {
+                    keys.push(format!("e:{em}|{pid}"));
+                }
+            }
+            let renews = get(TxCol::RenewsAt);
+            if renews.is_empty() && !damaged {
+                continue;
+            }
+            if keys.is_empty() {
+                bad_rows += 1;
+                continue;
+            }
+            if !get(TxCol::RefundedAt).is_empty() && !damaged {
+                continue;
+            }
+            let r = if damaged {
+                Resolved::Problem(DateProblem::Unparseable, None)
+            } else {
+                dates::resolve(renews, order, self.opts.transactions_naive_tz)
+            };
+            if let Ok(p) = parse_ts(renews)
+                && p.zone == dates::Zone::Naive
+            {
+                naive_seen += 1;
+            }
+            for k in keys {
+                let agg = self.tx.entry(k).or_default();
+                match r {
+                    Resolved::Exact(t) => {
+                        agg.max_exact = Some(agg.max_exact.map_or(t, |m| m.max(t)))
+                    }
+                    Resolved::Problem(..) => agg.unusable = true,
+                }
+            }
+            if r.exact().is_none() {
+                bad_rows += 1;
+            }
+        }
+        if bad_rows > 0 {
+            rep.add(
+                Entity::File,
+                Code::TxRowUnusable,
+                None,
+                Some(name),
+                None,
+                None,
+                format!("{bad_rows} rows"),
+            );
+        }
+        if naive_seen > 0 {
+            let (code, detail) = match self.opts.transactions_naive_tz {
+                Some(tz) => (
+                    Code::NaiveZoneApplied,
+                    format!("{naive_seen} values read as {tz}"),
+                ),
+                None => (
+                    Code::NaiveZoneMissing,
+                    format!("{naive_seen} values; give --transactions-naive-tz"),
+                ),
+            };
+            rep.add(Entity::File, code, None, Some(name), None, None, detail);
+        }
+        let st = rd.stats();
+        fr.encoding = Some(rd.encoding().name().into());
+        fr.delimiter = Some(delim_name(rd.delimiter()));
+        fr.physical_lines = st.physical_lines;
+        fr.blank_lines = st.blank_lines;
+        rep.files.push(fr);
+        Ok(())
+    }
+
+    /// Read a customers file.
+    pub fn read_customers(
+        &mut self,
+        bundle: &dyn Bundle,
+        name: &str,
+        catalog: &mut Catalog,
+        rep: &mut MoveReport,
+    ) -> io::Result<()> {
+        let ev = Self::evidence(bundle, name, &customers_header_score, &|h| {
+            h.iter()
+                .enumerate()
+                .filter(|(_, n)| customers_col(n).is_some_and(|c| DATE_COLS.contains(&c)))
+                .map(|(i, _)| i)
+                .collect()
+        })?;
+        let order = ev.decide();
+        let rd = CsvReader::new(bundle.open(name)?, &customers_header_score)?;
+        let mut rows = Rows { rd, peeked: None };
+        let file_no = self.files.len() as u16;
+        self.files.push(name.to_string());
+        let mut fr = FileReport {
+            name: name.to_string(),
+            kind: "customers".into(),
+            date_order: order_name(order, &ev),
+            ..Default::default()
+        };
+        let finish =
+            |rows: &Rows<Box<dyn io::Read + '_>>, mut fr: FileReport, rep: &mut MoveReport| {
+                let st = rows.rd.stats();
+                fr.encoding = Some(rows.rd.encoding().name().into());
+                fr.delimiter = Some(delim_name(rows.rd.delimiter()));
+                fr.physical_lines = st.physical_lines;
+                fr.blank_lines = st.blank_lines;
+                if rows.rd.encoding() != crate::csv::Encoding::Utf8 {
+                    rep.add(
+                        Entity::File,
+                        Code::FileEncoding,
+                        None,
+                        Some(&fr.name),
+                        None,
+                        None,
+                        rows.rd.encoding().name(),
+                    );
+                }
+                if rows.rd.delimiter() != b',' {
+                    rep.add(
+                        Entity::File,
+                        Code::FileDelimiter,
+                        None,
+                        Some(&fr.name),
+                        None,
+                        None,
+                        delim_name(rows.rd.delimiter()),
+                    );
+                }
+                rep.files.push(fr);
+            };
+        let Some(header) = rows.next()? else {
+            finish(&rows, fr, rep);
+            return Ok(());
+        };
+        let width = header.fields.len();
+        rows.rd.set_expected(width);
+        let cols = Columns::new(&header.fields, &|h| customers_col(h).map(|c| c as usize));
+        let header_norm: Vec<String> = header.fields.iter().map(|h| norm_header(h)).collect();
+        if !cols.has(Col::Email as usize) {
+            rep.add(
+                Entity::File,
+                Code::FileNoHeader,
+                None,
+                Some(name),
+                Some(header.line_start),
+                None,
+                header.fields.join("|"),
+            );
+            // The first row may itself be data; count it and every other row.
+            let mut n = 1u64;
+            while rows.next()?.is_some() {
+                n += 1;
+            }
+            fr.rows = n;
+            self.t_members.input += n;
+            self.t_members.not_moved += n;
+            self.t_ent.input_rows += n;
+            self.t_ent.not_moved += n;
+            finish(&rows, fr, rep);
+            return Ok(());
+        }
+        // Column-level notes.
+        for (c, label) in [
+            (Col::CustomerId, "customer_id"),
+            (Col::ProductId, "product_id"),
+            (Col::Status, "status"),
+            (Col::Frequency, "frequency"),
+            (Col::ExpirationDate, "expiration_date"),
+            (Col::Platform, "platform"),
+            (Col::MarketingOptIn, "marketing_opt_in"),
+            (Col::CustomerCreatedAt, "customer_created_at"),
+        ] {
+            if !cols.has(c as usize) {
+                rep.add(
+                    Entity::File,
+                    Code::ColumnMissing,
+                    None,
+                    Some(name),
+                    None,
+                    None,
+                    label,
+                );
+            }
+        }
+        for (ci, v) in cols.idx.iter().enumerate() {
+            if v.len() > 1 && ci != Col::Other as usize {
+                rep.add(
+                    Entity::File,
+                    Code::ColumnDuplicated,
+                    None,
+                    Some(name),
+                    None,
+                    None,
+                    header.fields[v[0]].clone(),
+                );
+            }
+        }
+        let unknown: Vec<&str> = header
+            .fields
+            .iter()
+            .filter(|h| customers_col(h).is_none() && !clean_cell(h).is_empty())
+            .map(|h| h.as_str())
+            .collect();
+        if !unknown.is_empty() {
+            rep.add(
+                Entity::File,
+                Code::ColumnUnknown,
+                None,
+                Some(name),
+                None,
+                None,
+                unknown.join(", "),
+            );
+        }
+        if order != OrderDecision::NotNeeded {
+            rep.add(
+                Entity::File,
+                Code::FileDateOrder,
+                None,
+                Some(name),
+                None,
+                None,
+                fr.date_order.clone().unwrap_or_default(),
+            );
+        }
+        let delim = rows.rd.delimiter() as char;
+        let mut trailing = 0u64;
+        let mut repeated_headers = 0u64;
+        let mut naive_dates = 0u64;
+        let mut degraded_created = 0u64;
+        while let Some(mut rec) = rows.next()? {
+            // A repeated header row.
+            if rec.fields.len() == width
+                && rec
+                    .fields
+                    .iter()
+                    .zip(&header_norm)
+                    .all(|(f, h)| norm_header(f) == *h)
+            {
+                repeated_headers += 1;
+                continue;
+            }
+            fr.rows += 1;
+            self.t_members.input += 1;
+            self.t_ent.input_rows += 1;
+            let mut damaged: Option<Code> = None;
+            let mut name_unreadable = false;
+            // Field count repairs.
+            if rec.fields.len() > width {
+                if rec.fields[width..].iter().all(|f| clean_cell(f).is_empty()) {
+                    rec.fields.truncate(width);
+                    trailing += 1;
+                } else {
+                    let extra = rec.fields.len() - width;
+                    let mut cands: Vec<Vec<String>> = Vec::new();
+                    for i in 0..width {
+                        let mut f: Vec<String> = rec.fields[..i].to_vec();
+                        f.push(rec.fields[i..=i + extra].join(&delim.to_string()));
+                        f.extend_from_slice(&rec.fields[i + extra + 1..]);
+                        if plausible(&cols, &f) {
+                            cands.push(f);
+                        }
+                    }
+                    let agree = !cands.is_empty()
+                        && CRITICAL.iter().chain([Col::ProductName].iter()).all(|c| {
+                            let first = match cols.get(*c as usize, &cands[0]) {
+                                Cell::Val(v) => Some(v),
+                                _ => None,
+                            };
+                            cands.iter().all(|cand| {
+                                let v = match cols.get(*c as usize, cand) {
+                                    Cell::Val(v) => Some(v),
+                                    _ => None,
+                                };
+                                v == first
+                            })
+                        });
+                    if agree {
+                        if cands.len() > 1 {
+                            name_unreadable = true;
+                        }
+                        rec.fields = cands.swap_remove(0);
+                        rep.add(
+                            Entity::Row,
+                            Code::RowFieldsRejoined,
+                            None,
+                            Some(name),
+                            Some(rec.line_start),
+                            None,
+                            if name_unreadable {
+                                "the split field is a name or other free text; names left empty"
+                            } else {
+                                ""
+                            },
+                        );
+                    } else {
+                        self.t_members.not_moved += 1;
+                        self.t_ent.not_moved += 1;
+                        rep.add(
+                            Entity::Row,
+                            Code::RowTooManyFields,
+                            None,
+                            Some(name),
+                            Some(rec.line_start),
+                            None,
+                            format!("{} fields, header has {width}", rec.fields.len()),
+                        );
+                        continue;
+                    }
+                }
+            } else if rec.fields.len() < width {
+                let n = rec.fields.len();
+                let mut joined = false;
+                if n >= 2
+                    && !rec.no_final_newline
+                    && let Some(next) = rows.peek()?
+                    && next.fields.len() >= 2
+                    && n + next.fields.len() - 1 == width
+                {
+                    let mut f = rec.fields.clone();
+                    let last = f.len() - 1;
+                    f[last] = format!("{}\n{}", f[last], next.fields[0]);
+                    f.extend_from_slice(&next.fields[1..]);
+                    if plausible(&cols, &f) {
+                        let next = rows.next()?.unwrap_or_default();
+                        rec.fields = f;
+                        rec.line_end = next.line_end;
+                        rec.no_final_newline = next.no_final_newline;
+                        rec.last_field_closed = next.last_field_closed;
+                        rec.stray_quote |= next.stray_quote;
+                        rec.non_utf8 |= next.non_utf8;
+                        joined = true;
+                        rep.add(
+                            Entity::Row,
+                            Code::RowLinesRejoined,
+                            None,
+                            Some(name),
+                            Some(rec.line_start),
+                            None,
+                            "",
+                        );
+                    }
+                }
+                if !joined {
+                    damaged = Some(Code::RowTooFewFields);
+                    rep.add(
+                        Entity::Row,
+                        Code::RowTooFewFields,
+                        None,
+                        Some(name),
+                        Some(rec.line_start),
+                        None,
+                        format!("{n} fields, header has {width}"),
+                    );
+                }
+            }
+            if rec.stray_quote || rec.unterminated {
+                damaged = Some(Code::RowStrayQuote);
+                rep.add(
+                    Entity::Row,
+                    Code::RowStrayQuote,
+                    None,
+                    Some(name),
+                    Some(rec.line_start),
+                    None,
+                    "",
+                );
+            }
+            if rec.no_final_newline && !rec.last_field_closed {
+                let last_ok = rec.fields.len() == width
+                    && rec.fields.last().is_some_and(|f| {
+                        parse_bool(f).is_some() && !f.trim().is_empty() && clean_cell(f).len() >= 4
+                    });
+                if !last_ok {
+                    damaged = Some(Code::RowTruncated);
+                    rep.add(
+                        Entity::Row,
+                        Code::RowTruncated,
+                        None,
+                        Some(name),
+                        Some(rec.line_start),
+                        None,
+                        "",
+                    );
+                }
+            }
+            if rec.non_utf8 {
+                rep.add(
+                    Entity::Row,
+                    Code::RowNonUtf8,
+                    None,
+                    Some(name),
+                    Some(rec.line_start),
+                    None,
+                    "",
+                );
+            }
+            let fields = &rec.fields;
+            let line = rec.line_start;
+            let mut conflict_cols = false;
+            let mut val = |c: Col| -> &str {
+                match cols.get(c as usize, fields) {
+                    Cell::Val(v) => v,
+                    Cell::Absent => "",
+                    Cell::Conflict => {
+                        if CRITICAL.contains(&c) {
+                            conflict_cols = true;
+                        }
+                        ""
+                    }
+                }
+            };
+            // --- member ---
+            let email = match normalise_email(val(Col::Email)) {
+                Ok(e) => e,
+                Err(code) => {
+                    self.t_members.not_moved += 1;
+                    self.t_ent.not_moved += 1;
+                    let shown = val(Col::Email).to_string();
+                    rep.add(Entity::Row, code, None, Some(name), Some(line), None, shown);
+                    continue;
+                }
+            };
+            let cid_raw = val(Col::CustomerId).to_string();
+            let cid = canon_id(&cid_raw);
+            let first = val(Col::FirstName).to_string();
+            let last = val(Col::LastName).to_string();
+            let full = val(Col::Name).to_string();
+            let created_raw = val(Col::CustomerCreatedAt).to_string();
+            let opt_raw = val(Col::MarketingOptIn).to_string();
+            let pid_raw = val(Col::ProductId).to_string();
+            let pname = val(Col::ProductName).to_string();
+            let action = format!("{} {}", val(Col::Action), val(Col::ActionType)).to_lowercase();
+            let status_raw = val(Col::Status).to_string();
+            let freq_raw = val(Col::Frequency).to_string();
+            let exp_raw = val(Col::ExpirationDate).to_string();
+            let platform_raw = val(Col::Platform).to_string();
+            let provider_raw = val(Col::ProviderCustomerId).to_string();
+            let promo = val(Col::PromotionCode).to_string();
+            let coupon = val(Col::CouponCode).to_string();
+            if conflict_cols {
+                damaged = Some(Code::RowColumnsDisagree);
+                rep.add(
+                    Entity::Row,
+                    Code::RowColumnsDisagree,
+                    None,
+                    Some(name),
+                    Some(line),
+                    Some(&email),
+                    "",
+                );
+            }
+            let (mut first, mut last) = (first, last);
+            if first.is_empty() && last.is_empty() && !full.is_empty() {
+                first = full;
+            }
+            if name_unreadable {
+                first.clear();
+                last.clear();
+            }
+            let created = if created_raw.is_empty() {
+                Resolved::Problem(DateProblem::Empty, None)
+            } else {
+                dates::resolve(&created_raw, order, self.opts.customers_naive_tz)
+            };
+            let midx = match self.by_email.get(&email) {
+                Some(&i) => {
+                    self.t_members.merged += 1;
+                    i
+                }
+                None => {
+                    let i = self.members.len() as u32;
+                    self.members.push(MemberAcc {
+                        email: email.clone(),
+                        ids: Vec::new(),
+                        first: None,
+                        last: None,
+                        created: None,
+                        created_on: None,
+                        created_degraded: false,
+                        any_true: false,
+                        any_false: false,
+                        clean_rows: 0,
+                        id_conflict: false,
+                        name_unreadable: false,
+                        field_conflict_reported: false,
+                        file: file_no,
+                        line,
+                    });
+                    self.by_email.insert(email.clone(), i);
+                    i
+                }
+            };
+            // Customer id bookkeeping.
+            match &cid {
+                SourceId::Ok(id) => {
+                    match self.by_id.get(id) {
+                        Some(&other) if other != midx => {
+                            for m in [other, midx] {
+                                self.members[m as usize].id_conflict = true;
+                            }
+                            rep.add(
+                                Entity::Member,
+                                Code::CustomerIdConflict,
+                                None,
+                                Some(name),
+                                Some(line),
+                                Some(&email),
+                                format!(
+                                    "customer id {id} also belongs to {}",
+                                    self.members[other as usize].email
+                                ),
+                            );
+                        }
+                        Some(_) => {}
+                        None => {
+                            self.by_id.insert(id.clone(), midx);
+                        }
+                    }
+                    let m = &mut self.members[midx as usize];
+                    if !m.ids.contains(id) {
+                        if !m.ids.is_empty() {
+                            rep.add(
+                                Entity::Member,
+                                Code::MemberMerged,
+                                None,
+                                Some(name),
+                                Some(line),
+                                Some(&email),
+                                format!("customer ids {} and {id}", m.ids.join(", ")),
+                            );
+                        }
+                        m.ids.push(id.clone());
+                    }
+                }
+                other => {
+                    if cols.has(Col::CustomerId as usize) {
+                        let why = match other {
+                            SourceId::Scientific => "scientific_notation",
+                            SourceId::Empty => "empty",
+                            _ => "invalid",
+                        };
+                        rep.add(
+                            Entity::Member,
+                            Code::CustomerIdUnusable,
+                            Some(why),
+                            Some(name),
+                            Some(line),
+                            Some(&email),
+                            cid_raw.clone(),
+                        );
+                    }
+                }
+            }
+            {
+                let m = &mut self.members[midx as usize];
+                if damaged.is_none() {
+                    m.clean_rows += 1;
+                }
+                if name_unreadable && m.first.is_none() && m.last.is_none() {
+                    m.name_unreadable = true;
+                }
+                let mut differ = false;
+                for (slot, v) in [(&mut m.first, &first), (&mut m.last, &last)] {
+                    if v.is_empty() {
+                        continue;
+                    }
+                    match slot {
+                        None => *slot = Some(v.clone()),
+                        Some(prev) if prev == v => {}
+                        Some(_) => differ = true,
+                    }
+                }
+                if !first.is_empty() || !last.is_empty() {
+                    m.name_unreadable = false;
+                }
+                match parse_bool(&opt_raw) {
+                    Some(true) => m.any_true = true,
+                    Some(false) => m.any_false = true,
+                    None => {}
+                }
+                match created {
+                    Resolved::Exact(t) => m.created = Some(m.created.map_or(t, |c| c.min(t))),
+                    Resolved::Problem(DateProblem::Empty, _) => {}
+                    Resolved::Problem(_, hint) => {
+                        m.created_degraded = true;
+                        degraded_created += 1;
+                        if m.created_on.is_none() {
+                            m.created_on = hint;
+                        }
+                    }
+                }
+                if differ && !m.field_conflict_reported {
+                    m.field_conflict_reported = true;
+                    rep.add(
+                        Entity::Member,
+                        Code::MemberFieldConflict,
+                        None,
+                        Some(name),
+                        Some(line),
+                        Some(&email),
+                        "name",
+                    );
+                }
+            }
+            // --- entitlement ---
+            let freq = parse_freq(&freq_raw);
+            let status = if status_raw.is_empty() {
+                None
+            } else {
+                parse_status(&status_raw)
+            };
+            let tokens: Vec<&str> = action
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let has = |needle: &[&str]| {
+                tokens
+                    .iter()
+                    .any(|t| needle.iter().any(|n| t.starts_with(n)))
+            };
+            let is_gift = tokens.iter().any(|t| {
+                matches!(
+                    *t,
+                    "gift" | "gifted" | "comp" | "comped" | "complimentary" | "free"
+                )
+            }) && !action.contains("free_trial")
+                && !action.contains("free trial");
+            let mut flags: Vec<&'static str> = Vec::new();
+            let mut st = status.unwrap_or(Status::Unknown);
+            let kind = match freq {
+                Freq::Month | Freq::Year => Some(Kind::Subscription),
+                Freq::Custom => {
+                    if !matches!(st, Status::Expired | Status::Refunded | Status::Canceled) {
+                        st = Status::Comped;
+                    }
+                    Some(Kind::Subscription)
+                }
+                Freq::Unknown => {
+                    flags.push("frequency_unknown");
+                    rep.add(
+                        Entity::Subscription,
+                        Code::FrequencyUnknown,
+                        None,
+                        Some(name),
+                        Some(line),
+                        Some(&email),
+                        freq_raw.clone(),
+                    );
+                    Some(Kind::Subscription)
+                }
+                Freq::None => {
+                    if has(&["rent"]) {
+                        Some(Kind::Rental)
+                    } else if has(&["purchas", "buy", "bought", "tvod"]) {
+                        Some(Kind::Purchase)
+                    } else if has(&["follow"]) {
+                        None
+                    } else if is_gift || st == Status::Comped {
+                        st = Status::Comped;
+                        Some(Kind::Subscription)
+                    } else if has(&["subscri", "svod"]) {
+                        flags.push("frequency_unknown");
+                        rep.add(
+                            Entity::Subscription,
+                            Code::FrequencyUnknown,
+                            None,
+                            Some(name),
+                            Some(line),
+                            Some(&email),
+                            "",
+                        );
+                        Some(Kind::Subscription)
+                    } else if status_raw.is_empty()
+                        && pid_raw.is_empty()
+                        && pname.is_empty()
+                        && exp_raw.is_empty()
+                    {
+                        None
+                    } else {
+                        flags.push("entitlement_kind_unknown");
+                        rep.add(
+                            Entity::Subscription,
+                            Code::KindUnknown,
+                            None,
+                            Some(name),
+                            Some(line),
+                            Some(&email),
+                            "",
+                        );
+                        st = Status::Unknown;
+                        Some(Kind::Subscription)
+                    }
+                }
+            };
+            if is_gift
+                && kind == Some(Kind::Subscription)
+                && matches!(st, Status::Active | Status::Trialing | Status::Unknown)
+                && status.is_some()
+            {
+                st = Status::Comped;
+            }
+            let Some(kind) = kind else {
+                self.t_ent.rows_without_entitlement += 1;
+                continue;
+            };
+            if kind == Kind::Subscription
+                && status.is_none()
+                && st == Status::Unknown
+                && !flags.contains(&"entitlement_kind_unknown")
+            {
+                flags.push("status_unknown");
+                rep.add(
+                    Entity::Subscription,
+                    Code::StatusUnknown,
+                    None,
+                    Some(name),
+                    Some(line),
+                    Some(&email),
+                    status_raw.clone(),
+                );
+            }
+            if let Some(code) = damaged {
+                flags.push(match code {
+                    Code::RowTruncated => "row_possibly_truncated",
+                    Code::RowTooFewFields => "row_too_few_fields",
+                    Code::RowStrayQuote => "row_stray_quote",
+                    _ => "row_duplicate_columns_disagree",
+                });
+            }
+            // Product.
+            let mut product: Option<String> = None;
+            match canon_id(&pid_raw) {
+                SourceId::Ok(id) => product = Some(id),
+                other => {
+                    if let Some(id) = catalog.product_by_name(&pname) {
+                        product = Some(id.to_string());
+                        if cols.has(Col::ProductId as usize) {
+                            rep.add(
+                                Entity::Subscription,
+                                Code::ProductIdUnusable,
+                                None,
+                                Some(name),
+                                Some(line),
+                                Some(&email),
+                                format!("{pid_raw} -> {pname}"),
+                            );
+                        }
+                    } else {
+                        let _ = other;
+                        flags.push("product_unknown");
+                        rep.add(
+                            Entity::Subscription,
+                            Code::ProductUnknown,
+                            None,
+                            Some(name),
+                            Some(line),
+                            Some(&email),
+                            format!("{pid_raw} {pname}"),
+                        );
+                    }
+                }
+            }
+            // Date.
+            let date = if damaged.is_some() {
+                if exp_raw.is_empty() {
+                    DateState::Missing
+                } else {
+                    DateState::Problem(DateProblem::Unparseable, None)
+                }
+            } else if exp_raw.is_empty() {
+                DateState::Missing
+            } else {
+                if let Ok(p) = parse_ts(&exp_raw)
+                    && p.zone == dates::Zone::Naive
+                    && p.precision == dates::Precision::Second
+                {
+                    naive_dates += 1;
+                }
+                match dates::resolve(&exp_raw, order, self.opts.customers_naive_tz) {
+                    Resolved::Exact(t) => DateState::Exact(t),
+                    Resolved::Problem(p, hint) => DateState::Problem(p, hint),
+                }
+            };
+            let platform = if platform_raw.is_empty() {
+                None
+            } else {
+                Some(platform_raw)
+            };
+            let provider = if provider_raw.is_empty() {
+                None
+            } else if valid_provider_id(&provider_raw) {
+                Some(provider_raw)
+            } else {
+                rep.add(
+                    Entity::Subscription,
+                    Code::ProviderIdInvalid,
+                    None,
+                    Some(name),
+                    Some(line),
+                    Some(&email),
+                    provider_raw,
+                );
+                None
+            };
+            let coupon = [promo, coupon].into_iter().find(|c| !c.is_empty());
+            let core = SubCore {
+                kind,
+                status: st,
+                freq,
+                date,
+                platform,
+                provider,
+                coupon,
+            };
+            let key_product = product
+                .clone()
+                .map(|p| format!("id:{p}"))
+                .unwrap_or_else(|| {
+                    format!("?:{}:{}", pid_raw.to_lowercase(), pname.to_lowercase())
+                });
+            let key = (midx, format!("{key_product}|{}", kind as u8));
+            if let Some(&si) = self.by_sub.get(&key) {
+                self.t_ent.rows_merged += 1;
+                let s = &mut self.subs[si as usize];
+                if damaged.is_some() {
+                    // A damaged row never overrides or taints a readable one;
+                    // it has its own report entry already.
+                } else if s.damaged {
+                    // A readable row replaces what a damaged row left behind.
+                    s.core = core;
+                    s.flags = flags;
+                    s.damaged = false;
+                    s.line = line;
+                    s.file = file_no;
+                } else if s.core == core && s.flags == flags {
+                    rep.add(
+                        Entity::Row,
+                        Code::DuplicateRow,
+                        None,
+                        Some(name),
+                        Some(line),
+                        Some(&email),
+                        "",
+                    );
+                } else {
+                    s.conflict = true;
+                    rep.add(
+                        Entity::Subscription,
+                        Code::ConflictingRows,
+                        None,
+                        Some(name),
+                        Some(line),
+                        Some(&email),
+                        format!("first seen at line {}", s.line),
+                    );
+                }
+                continue;
+            }
+            let si = self.subs.len() as u32;
+            self.by_sub.insert(key, si);
+            self.subs.push(SubAcc {
+                member: midx,
+                product,
+                product_label: if pname.is_empty() { None } else { Some(pname) },
+                core,
+                flags,
+                conflict: false,
+                damaged: damaged.is_some(),
+                file: file_no,
+                line,
+            });
+        }
+        if trailing > 0 {
+            rep.add(
+                Entity::File,
+                Code::TrailingDelimiters,
+                None,
+                Some(name),
+                None,
+                None,
+                format!("{trailing} rows"),
+            );
+        }
+        if repeated_headers > 0 {
+            rep.add(
+                Entity::File,
+                Code::HeaderRepeated,
+                None,
+                Some(name),
+                None,
+                None,
+                format!("{repeated_headers} rows"),
+            );
+        }
+        if naive_dates > 0 {
+            let (code, detail) = match self.opts.customers_naive_tz {
+                Some(tz) => (
+                    Code::NaiveZoneApplied,
+                    format!("{naive_dates} values read as {tz}"),
+                ),
+                None => (
+                    Code::NaiveZoneMissing,
+                    format!("{naive_dates} values; give --customers-naive-tz"),
+                ),
+            };
+            rep.add(Entity::File, code, None, Some(name), None, None, detail);
+        }
+        if degraded_created > 0 {
+            rep.add(
+                Entity::File,
+                Code::CreatedDateDegraded,
+                None,
+                Some(name),
+                None,
+                None,
+                format!("{degraded_created} rows"),
+            );
+        }
+        finish(&rows, fr, rep);
+        Ok(())
+    }
+
+    /// Finish: build members, subscriptions and purchases into the plan.
+    pub fn finish(
+        mut self,
+        catalog: &mut Catalog,
+        plan: &mut ImportPlan,
+        rep: &mut MoveReport,
+    ) -> (Tally, EntitlementTally) {
+        let tenant = self.tenant.clone();
+        // Member ids.
+        let mut member_ids: Vec<String> = Vec::with_capacity(self.members.len());
+        let mut member_status: Vec<u8> = vec![0; self.members.len()];
+        for m in &mut self.members {
+            m.ids.sort_by_key(|a| (a.len(), a.clone()));
+            let by_id = !m.id_conflict && !m.ids.is_empty();
+            member_ids.push(if by_id {
+                stable_id("mem", &tenant, "member", &m.ids[0])
+            } else {
+                stable_id("mem", &tenant, "member-email", &m.email)
+            });
+        }
+        // Subscriptions.
+        let subs = std::mem::take(&mut self.subs);
+        for s in subs {
+            let m = &self.members[s.member as usize];
+            let file = self.files[s.file as usize].clone();
+            let file = Some(file.as_str());
+            let email = m.email.clone();
+            let mid = member_ids[s.member as usize].clone();
+            let mut flags: Vec<String> = s.flags.iter().map(|f| f.to_string()).collect();
+            let c = &s.core;
+            // Transactions second opinion.
+            let mut tx_exact: Option<i64> = None;
+            let mut tx_unusable = false;
+            let mut tx_found = false;
+            if let Some(pid) = &s.product {
+                let mut keys: Vec<String> = m.ids.iter().map(|i| format!("i:{i}|{pid}")).collect();
+                keys.push(format!("e:{email}|{pid}"));
+                for k in keys {
+                    if let Some(a) = self.tx.get(&k) {
+                        tx_found = true;
+                        tx_unusable |= a.unusable;
+                        if let Some(t) = a.max_exact {
+                            match tx_exact {
+                                Some(prev) if prev != t => tx_unusable = true,
+                                _ => tx_exact = Some(t),
+                            }
+                        }
+                    }
+                }
+            }
+            let tx_good = if tx_found && !tx_unusable {
+                tx_exact
+            } else {
+                None
+            };
+            let mut date: Option<i64> = None;
+            let mut hint: Option<String> = None;
+            let entity = if c.kind == Kind::Subscription {
+                Entity::Subscription
+            } else {
+                Entity::Purchase
+            };
+            let date_matters = match c.kind {
+                Kind::Subscription => true,
+                Kind::Rental => true,
+                Kind::Purchase => false,
+            };
+            if s.conflict {
+                flags.push("conflicting_rows".into());
+            } else if date_matters {
+                match c.date {
+                    DateState::Exact(t) => match tx_good {
+                        Some(x) if x != t && c.kind == Kind::Subscription => {
+                            flags.push("date_conflicts_with_transactions".into());
+                            rep.add(
+                                entity,
+                                Code::DateConflictTransactions,
+                                None,
+                                file,
+                                Some(s.line),
+                                Some(&email),
+                                format!("{} vs {}", fmt_utc(t), fmt_utc(x)),
+                            );
+                        }
+                        _ => date = Some(t),
+                    },
+                    DateState::Problem(p, h) => {
+                        if let (Some(x), true) =
+                            (tx_good, c.kind == Kind::Subscription && s.flags.is_empty())
+                        {
+                            date = Some(x);
+                            rep.add(
+                                entity,
+                                Code::DateFromTransactions,
+                                Some(p.name()),
+                                file,
+                                Some(s.line),
+                                Some(&email),
+                                fmt_utc(x),
+                            );
+                        } else {
+                            hint = h.map(|d| d.to_string());
+                            flags.push(format!("date_{}", p.name()));
+                            rep.add(
+                                entity,
+                                Code::DateUnusable,
+                                Some(p.name()),
+                                file,
+                                Some(s.line),
+                                Some(&email),
+                                hint.clone().unwrap_or_default(),
+                            );
+                        }
+                    }
+                    DateState::Missing => {
+                        let needed = match c.kind {
+                            Kind::Rental => true,
+                            _ => matches!(
+                                c.status,
+                                Status::Active
+                                    | Status::Trialing
+                                    | Status::Canceled
+                                    | Status::PastDue
+                            ),
+                        };
+                        if let (Some(x), true) =
+                            (tx_good, c.kind == Kind::Subscription && s.flags.is_empty())
+                        {
+                            date = Some(x);
+                            rep.add(
+                                entity,
+                                Code::DateFromTransactions,
+                                Some("empty"),
+                                file,
+                                Some(s.line),
+                                Some(&email),
+                                fmt_utc(x),
+                            );
+                        } else if needed {
+                            flags.push("date_missing".into());
+                            rep.add(
+                                entity,
+                                Code::DateMissing,
+                                None,
+                                file,
+                                Some(s.line),
+                                Some(&email),
+                                "",
+                            );
+                        }
+                    }
+                }
+            }
+            // Product and plan.
+            let product_id = s
+                .product
+                .as_deref()
+                .map(|p| catalog.ensure_product(p, s.product_label.as_deref(), rep));
+            let source_platform = c.platform.clone();
+            let billing = c.platform.as_deref().and_then(billing_platform);
+            match c.kind {
+                Kind::Subscription => {
+                    let interval = match c.freq {
+                        Freq::Month => Some("month"),
+                        Freq::Year => Some("year"),
+                        Freq::Custom => Some("none"),
+                        _ if c.status == Status::Comped => Some("none"),
+                        _ => None,
+                    };
+                    let plan_id = match (&s.product, interval) {
+                        (Some(p), Some(i @ ("month" | "year"))) => Some(catalog.ensure_plan(p, i)),
+                        _ => None,
+                    };
+                    if billing.is_none() {
+                        rep.add(
+                            Entity::Subscription,
+                            Code::PlatformUnknown,
+                            None,
+                            file,
+                            Some(s.line),
+                            Some(&email),
+                            source_platform.clone().unwrap_or_default(),
+                        );
+                    }
+                    let renews = matches!(
+                        c.status,
+                        Status::Active | Status::Trialing | Status::PastDue
+                    );
+                    let next_renewal = if renews && flags.is_empty() {
+                        date
+                    } else {
+                        None
+                    };
+                    let access_until = if flags.iter().any(|f| {
+                        f.starts_with("date_") || f.starts_with("row_") || f == "conflicting_rows"
+                    }) {
+                        None
+                    } else {
+                        date
+                    };
+                    if let (Some(t), Some(as_of)) = (next_renewal, self.opts.as_of)
+                        && t < as_of
+                    {
+                        rep.add(
+                            Entity::Subscription,
+                            Code::RenewalInPast,
+                            None,
+                            file,
+                            Some(s.line),
+                            Some(&email),
+                            fmt_utc(t),
+                        );
+                    }
+                    let movable = billing == Some("stripe") && c.provider.is_some();
+                    if !movable && renews {
+                        self.t_ent.billing_not_movable += 1;
+                    }
+                    let rank = match c.status {
+                        Status::Active
+                        | Status::Trialing
+                        | Status::Comped
+                        | Status::Paused
+                        | Status::PastDue => 5,
+                        Status::Unknown => 4,
+                        Status::Canceled => 3,
+                        Status::Expired | Status::Refunded => 2,
+                    };
+                    let ms = &mut member_status[s.member as usize];
+                    *ms = (*ms).max(rank);
+                    self.t_ent.subscriptions_planned += 1;
+                    if !flags.is_empty() {
+                        self.t_ent.subscriptions_needing_human += 1;
+                    }
+                    if next_renewal.is_some() {
+                        self.t_ent.renewals_exact += 1;
+                    }
+                    let key = format!(
+                        "{}|{}",
+                        mid,
+                        s.product.clone().unwrap_or_else(|| format!(
+                            "?{}",
+                            s.product_label.clone().unwrap_or_default()
+                        ))
+                    );
+                    plan.subscriptions.push(PlanSubscription {
+                        id: stable_id("sub", &tenant, "subscription", &key),
+                        member_id: mid,
+                        member_email: email,
+                        plan_id,
+                        product_id,
+                        source_product_id: s.product.clone(),
+                        status: c.status.name().into(),
+                        interval: interval.map(str::to_string),
+                        next_renewal_at: next_renewal.map(fmt_utc),
+                        access_until: access_until.map(fmt_utc),
+                        date_hint: hint,
+                        billing_platform: billing.unwrap_or("unknown").into(),
+                        source_platform,
+                        billing_movable: movable,
+                        provider_customer_id: c.provider.clone(),
+                        coupon: c.coupon.clone(),
+                        needs_human: flags,
+                    });
+                }
+                Kind::Purchase | Kind::Rental => {
+                    let rental = c.kind == Kind::Rental;
+                    if matches!(c.status, Status::Refunded | Status::Expired) && !rental {
+                        self.t_ent.not_moved += 1;
+                        rep.add(
+                            Entity::Purchase,
+                            Code::RentalExpired,
+                            Some("revoked"),
+                            file,
+                            Some(s.line),
+                            Some(&email),
+                            c.status.name(),
+                        );
+                        continue;
+                    }
+                    if rental
+                        && let (Some(t), Some(as_of)) = (date, self.opts.as_of)
+                        && t <= as_of
+                    {
+                        self.t_ent.not_moved += 1;
+                        rep.add(
+                            Entity::Purchase,
+                            Code::RentalExpired,
+                            None,
+                            file,
+                            Some(s.line),
+                            Some(&email),
+                            fmt_utc(t),
+                        );
+                        continue;
+                    }
+                    let ms = &mut member_status[s.member as usize];
+                    *ms = (*ms).max(1);
+                    self.t_ent.purchases_planned += 1;
+                    let key = format!(
+                        "{}|{}|{}",
+                        mid,
+                        s.product.clone().unwrap_or_else(|| format!(
+                            "?{}",
+                            s.product_label.clone().unwrap_or_default()
+                        )),
+                        if rental { "rental" } else { "purchase" }
+                    );
+                    plan.purchases.push(PlanPurchase {
+                        id: stable_id("pur", &tenant, "purchase", &key),
+                        member_id: mid,
+                        member_email: email,
+                        product_id,
+                        source_product_id: s.product.clone(),
+                        kind: if rental { "rental" } else { "purchase" }.into(),
+                        expires_at: if rental && flags.is_empty() {
+                            date.map(fmt_utc)
+                        } else {
+                            None
+                        },
+                        date_hint: hint,
+                        coupon: c.coupon.clone(),
+                        needs_human: flags,
+                    });
+                }
+            }
+        }
+        // Members.
+        for (i, m) in self.members.iter().enumerate() {
+            let mut needs: Vec<String> = Vec::new();
+            let file = self.files[m.file as usize].as_str();
+            if m.clean_rows == 0 {
+                needs.push("only_seen_in_damaged_rows".into());
+            }
+            if m.id_conflict {
+                needs.push("customer_id_conflict".into());
+            }
+            if m.name_unreadable {
+                needs.push("name_unreadable".into());
+            }
+            if !m.any_true && !m.any_false {
+                rep.add(
+                    Entity::Member,
+                    Code::OptInUnknown,
+                    None,
+                    Some(file),
+                    Some(m.line),
+                    Some(&m.email),
+                    "",
+                );
+            } else if m.any_true && m.any_false {
+                rep.add(
+                    Entity::Member,
+                    Code::MemberFieldConflict,
+                    None,
+                    Some(file),
+                    Some(m.line),
+                    Some(&m.email),
+                    "marketing_opt_in",
+                );
+            }
+            let status = match member_status[i] {
+                5 => "subscribed",
+                4 => "unknown",
+                3 => "canceled",
+                2 => "lapsed",
+                1 => "buyer",
+                _ => "registered",
+            };
+            plan.members.push(PlanMember {
+                id: member_ids[i].clone(),
+                id_basis: if !m.id_conflict && !m.ids.is_empty() {
+                    "customer_id"
+                } else {
+                    "email"
+                }
+                .into(),
+                source_customer_ids: m.ids.clone(),
+                email: m.email.clone(),
+                first_name: m.first.clone(),
+                last_name: m.last.clone(),
+                created_at: m.created.map(fmt_utc),
+                created_on: if m.created.is_none() {
+                    m.created_on.map(|d| d.to_string())
+                } else {
+                    None
+                },
+                marketing_opt_in: m.any_true && !m.any_false,
+                status: status.into(),
+                needs_human: needs,
+            });
+        }
+        plan.members.sort_by(|a, b| a.email.cmp(&b.email));
+        plan.subscriptions.sort_by(|a, b| a.id.cmp(&b.id));
+        plan.purchases.sort_by(|a, b| a.id.cmp(&b.id));
+        self.t_members.planned = plan.members.len() as u64;
+        self.t_members.planned_needing_human = plan
+            .members
+            .iter()
+            .filter(|m| !m.needs_human.is_empty())
+            .count() as u64;
+        self.t_members.check();
+        let e = &mut self.t_ent;
+        e.balanced = e.input_rows
+            == e.subscriptions_planned
+                + e.purchases_planned
+                + e.rows_merged
+                + e.rows_without_entitlement
+                + e.not_moved;
+        (self.t_members, self.t_ent)
+    }
+}
