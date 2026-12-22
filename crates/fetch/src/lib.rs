@@ -48,7 +48,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use error::{Blocked, FetchError};
-pub use reqwest::{self, Body, Method, Response, StatusCode, Url, header};
+// Never re-export `reqwest` itself: a dependent crate without its own reqwest
+// dependency then cannot build a client at all.
+pub use reqwest::{
+    Body, Error as TransportError, IntoUrl, Method, Response, StatusCode, Url, header,
+};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 

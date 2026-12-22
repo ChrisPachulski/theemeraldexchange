@@ -277,9 +277,10 @@ pub(crate) async fn revoke_iptv_playlist_tokens(
         st.config.iptv_service_url,
         encode_uri_component(sub)
     );
-    let client = reqwest::Client::builder()
+    let client = emerald_fetch::InternalFetcher::builder()
+        .origin(&st.config.iptv_service_url)
         .timeout(IPTV_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .build()
         .map_err(|e| e.without_url().to_string())?;
     let mut req = client.post(url);

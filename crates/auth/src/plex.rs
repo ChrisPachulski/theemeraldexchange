@@ -16,8 +16,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use axum::http::header::{ACCEPT, RETRY_AFTER};
+use emerald_fetch::{InternalFetcher, Method, RequestBuilder, Response, StatusCode, Url};
 use regex::Regex;
-use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -127,7 +127,8 @@ pub struct PlexFriend {
 
 pub struct Plex {
     tv: String,
-    http: reqwest::Client,
+    /// plex.tv, and through [`Plex::pms`] the configured PMS.
+    http: InternalFetcher,
 }
 
 impl Default for Plex {
@@ -142,11 +143,16 @@ impl Plex {
         Plex {
             tv: tv.trim_end_matches('/').to_string(),
             // No redirects: X-Plex-Token must never follow one off-host.
-            http: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+            http: InternalFetcher::builder()
+                .origin(tv)
+                .no_redirects()
                 .build()
-                .expect("reqwest client builds"),
+                .expect("HTTP client builds"),
         }
+    }
+
+    fn pms(&self, config: &Config) -> InternalFetcher {
+        self.http.for_origin(&config.plex_server_url)
     }
 
     /// An /api/v2 request with the X-Plex-* headers.
@@ -173,7 +179,7 @@ impl Plex {
     }
 
     /// A legacy XML endpoint on plex.tv.
-    fn xml(&self, config: &Config, url: reqwest::Url, token: &str) -> Result<RequestBuilder> {
+    fn xml(&self, config: &Config, url: Url, token: &str) -> Result<RequestBuilder> {
         Ok(self
             .http
             .get(url)
@@ -183,8 +189,8 @@ impl Plex {
             .header(ACCEPT, "application/xml"))
     }
 
-    fn tv_url(&self, path: &str) -> reqwest::Url {
-        reqwest::Url::parse(&format!("{}{path}", self.tv)).expect("plex.tv base URL parses")
+    fn tv_url(&self, path: &str) -> Url {
+        Url::parse(&format!("{}{path}", self.tv)).expect("plex.tv base URL parses")
     }
 
     /// Poll a client-created PIN until it carries an authToken.
@@ -314,7 +320,7 @@ impl Plex {
     ) -> Result<Vec<PlexFriend>> {
         const OP: &str = "listLocalServerAccounts";
         let req = self
-            .http
+            .pms(config)
             .get(format!(
                 "{}/accounts",
                 config.plex_server_url.trim_end_matches('/')
@@ -338,7 +344,7 @@ impl Plex {
         token: &str,
         accept: &str,
     ) -> RequestBuilder {
-        self.http
+        self.pms(config)
             .get(format!(
                 "{}{path}",
                 config.plex_server_url.trim_end_matches('/')
@@ -365,7 +371,7 @@ fn client_id(config: &Config) -> Result<&str> {
         .ok_or(PlexError::NotConfigured)
 }
 
-/// The reqwest error is not logged: its Display carries the URL, and a PIN
+/// The fetch error is not logged: its Display carries the URL, and a PIN
 /// URL carries the PIN id.
 async fn send(req: RequestBuilder, timeout: Duration, op: &'static str) -> Result<Response> {
     req.timeout(timeout).send().await.map_err(|e| {
