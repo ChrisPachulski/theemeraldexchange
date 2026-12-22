@@ -12,7 +12,15 @@
 
 set -eu
 
-RAW="https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost"
+# The bundle comes from a RELEASE, never from main: a release's compose file
+# names every image by digest, while the template on main names images that
+# only the next release publishes. EMERALD_VERSION=vX.Y.Z installs that
+# release; the copy of this script inside a release defaults to its own.
+VERSION="${EMERALD_VERSION:-latest}"
+REPO_URL="https://github.com/ChrisPachulski/theemeraldexchange"
+if [ "$VERSION" = "latest" ]; then RAW="$REPO_URL/releases/latest/download"
+else RAW="$REPO_URL/releases/download/$VERSION"
+fi
 
 fetch() {
   # $1 url → $2 dest
@@ -27,7 +35,8 @@ docker compose version >/dev/null 2>&1 || { echo "ERROR: the docker compose plug
 
 echo "→ Fetching compose bundle"
 for f in docker-compose.yml tailscale-serve.json .env.example; do
-  [ -f "$f" ] || fetch "$RAW/$f" "$f"
+  # Release assets cannot start with a dot: .env.example is published as env.example.
+  [ -f "$f" ] || fetch "$RAW/${f#.}" "$f"
 done
 
 # From here every file written holds secrets: .env.tmp, which replaces .env,

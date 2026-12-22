@@ -32,7 +32,7 @@ base() {
   for b in sh sleep chown setpriv id cat; do
     local src; src=$(command -v "$b")
     cp -L "$src" "$r/bin/$b"
-    ldd "$src" 2>/dev/null | grep -o '/[^ ]*' | while read -r l; do
+    { ldd "$src" 2>/dev/null || true; } | { grep -o '/[^ ]*' || true; } | while read -r l; do
       mkdir -p "$r$(dirname "$l")"
       [ -e "$r$l" ] || cp -L "$l" "$r$l"
     done

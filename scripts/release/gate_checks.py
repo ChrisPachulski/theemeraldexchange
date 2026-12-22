@@ -807,8 +807,18 @@ def main() -> int:
     ap.add_argument("--check", action="append", choices=sorted(CHECKS), help="run only these (default: all)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--quiet-notes", action="store_true")
+    ap.add_argument("--print-bundle-images", action="store_true", help="print {image name: Dockerfile} for the bundle's first-party images and exit")
     args = ap.parse_args()
     tree = Path(args.tree).resolve()
+    if args.print_bundle_images:
+        out = {}
+        matrices = publish_matrix(tree)
+        for img in sorted(bundle_first_party(tree)):
+            df = next((wf["build"][img] for wf in matrices.values() if img in wf["build"]), None)
+            out[img] = df
+        json.dump(out, sys.stdout, indent=2)
+        print()
+        return 0 if all(out.values()) else 1
     if subprocess.run(["docker", "compose", "version"], capture_output=True).returncode != 0:
         print("gate_checks: `docker compose` is required to parse compose files", file=sys.stderr)
         return 2
