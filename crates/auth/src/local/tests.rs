@@ -307,3 +307,50 @@ async fn an_admin_subs_install_without_a_provider_can_use_local_invites() {
     );
     assert_eq!(try_login(&app, "sam", PASSWORD).await.status, 200);
 }
+
+#[tokio::test]
+async fn a_reset_replaces_the_owners_password_and_nothing_else() {
+    let (i, owner) = claimed_install().await;
+    let app = i.app();
+    let code = invite(&i, &owner).await;
+    assert_eq!(
+        try_signup(&app, Some(&code), "sam", PASSWORD).await.status,
+        200
+    );
+
+    // No name: the account that claimed the server.
+    let (name, fresh) = reset_password(&i.st.pool, None).await.unwrap().unwrap();
+    assert_eq!(name, "robin");
+    assert!(valid_password(&fresh));
+    let r = try_login(&app, "robin", &fresh).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(session_of(&i.st, &r).sub, owner, "same owner, same data");
+    assert_eq!(session_of(&i.st, &r).role, Role::Admin);
+    assert_eq!(try_login(&app, "sam", PASSWORD).await.status, 200);
+
+    // By name: that member, still a plain member, and the old one is dead.
+    let (_, fresh) = reset_password(&i.st.pool, Some(" Sam "))
+        .await
+        .unwrap()
+        .unwrap();
+    let r = try_login(&app, "sam", &fresh).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(session_of(&i.st, &r).role, Role::User);
+    assert_eq!(try_login(&app, "sam", PASSWORD).await.status, 401);
+}
+
+#[tokio::test]
+async fn a_reset_never_creates_an_account() {
+    let i = unclaimed().await;
+    assert!(reset_password(&i.st.pool, None).await.unwrap().is_none());
+    for name in ["nobody", "no", "bad name!"] {
+        assert!(
+            reset_password(&i.st.pool, Some(name))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(count(&i, "SELECT COUNT(*) FROM local_accounts").await, 0);
+    assert_eq!(count(&i, "SELECT COUNT(*) FROM members").await, 0);
+}

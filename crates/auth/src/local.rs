@@ -11,6 +11,9 @@
 //! until local accounts are on ([`enabled`]): an install with a provider
 //! configured and no local account keeps its sign-in surface unchanged.
 //!
+//! A forgotten password is replaced from the server machine only
+//! ([`reset_password`]): there is no HTTP route for it.
+//!
 //! Passwords work over plain http on a LAN address, which WebAuthn does not
 //! (the reason the passkey claim was removed). The cost is that the password
 //! crosses the LAN in the clear unless the server is behind TLS.
@@ -137,6 +140,55 @@ pub(crate) async fn insert_account(
 pub(crate) fn is_unique_violation(e: &sqlx::Error) -> bool {
     e.as_database_error()
         .is_some_and(|d| d.is_unique_violation())
+}
+
+/// Recovery for a forgotten password: give `username` (or, without one, the
+/// owner who claimed the server) a fresh random password and return
+/// `(username, password)`. None when there is no such account. Reached only
+/// by the `reset-password` command, so the proof is the same as the claim's:
+/// access to the server's own console. It never creates an account or changes
+/// a role, and existing sessions stay signed in.
+pub async fn reset_password(
+    pool: &sqlx::SqlitePool,
+    username: Option<&str>,
+) -> Result<Option<(String, String)>> {
+    let row: Option<(String, String)> = match username {
+        Some(raw) => {
+            let Some(name) = normalize_username(raw) else {
+                return Ok(None);
+            };
+            sqlx::query_as("SELECT sub, username FROM local_accounts WHERE username = ?")
+                .bind(name)
+                .fetch_optional(pool)
+                .await?
+        }
+        None => {
+            sqlx::query_as(
+                "SELECT a.sub, a.username FROM local_accounts a \
+                 JOIN server_state s ON s.key = ? AND s.value = a.sub",
+            )
+            .bind(crate::claim::MARKER)
+            .fetch_optional(pool)
+            .await?
+        }
+    };
+    let Some((sub, username)) = row else {
+        return Ok(None);
+    };
+    // 80 bits, in the claim code's alphabet and grouping.
+    let password = crate::claim::random_code::<16>()
+        .as_bytes()
+        .chunks(4)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join("-");
+    let hash = hash_password(password.clone()).await?;
+    sqlx::query("UPDATE local_accounts SET password_hash = ? WHERE sub = ?")
+        .bind(hash)
+        .bind(sub)
+        .execute(pool)
+        .await?;
+    Ok(Some((username, password)))
 }
 
 /// Local sign-in is offered when an account exists, or when no external
