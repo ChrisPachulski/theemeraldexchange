@@ -955,7 +955,7 @@ impl SessionManager {
     /// software route it ran at 0.47x realtime for The Polar Express and 0.56x
     /// for a 4K Profile 8 title, so every 4K DV title stalled every few seconds
     /// and held the household's only CPU slot (2026-11-23).
-    fn uses_full_hw_pipeline(
+    pub fn uses_full_hw_pipeline(
         &self,
         plan: &TranscodePlan,
         source_codec: Option<&str>,

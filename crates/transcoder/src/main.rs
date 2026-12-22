@@ -9,6 +9,12 @@ use transcoder::{AppState, build_router};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // `transcoder print-args`: print the ffmpeg argv for a grant-shaped JSON
+    // request on stdin and exit; the service is not started (see print_args.rs).
+    if std::env::args().nth(1).as_deref() == Some("print-args") {
+        return transcoder::print_args::run_stdio();
+    }
+
     // §15 telemetry: initialize Glitchtip BEFORE the tracing subscriber so the
     // sentry-tracing layer has a live client to forward to. The guard must live
     // for the whole of main (dropping it flushes + disables reporting), so we
