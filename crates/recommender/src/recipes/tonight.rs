@@ -291,6 +291,9 @@ fn nearest(affinity: &[f32], pos: &[usize]) -> [usize; 2] {
 #[derive(Default)]
 pub struct TasteCache {
     members: Mutex<HashMap<(String, Kind), Arc<Taste>>>,
+    /// One build at a time: concurrent cold requests must not each fit the
+    /// same model on a small box.
+    building: Mutex<()>,
     /// Counters for the tests and the diag block.
     pub builds: AtomicUsize,
     pub fits: AtomicUsize,
@@ -817,6 +820,15 @@ pub async fn rank(pool: &SqlitePool, caches: &Arc<Caches>, req: Request) -> Resu
     let work = tokio::task::spawn_blocking(move || {
         let empty = (HashSet::new(), HashSet::new());
         for (m, k, g) in stale_gens {
+            let _one = caches2.tonight.building.lock().unwrap();
+            let cat_id = Arc::as_ptr(&cats[&k]) as usize;
+            if caches2
+                .tonight
+                .get(&m, k)
+                .is_some_and(|t| t.catalog == cat_id && t.generation == g)
+            {
+                continue; // a concurrent request built it
+            }
             let (pos, neg) = sets
                 .get(&(m.clone(), k.as_str().to_string()))
                 .unwrap_or(&empty);

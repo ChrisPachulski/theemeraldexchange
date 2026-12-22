@@ -62,7 +62,13 @@ async fn rank(
         ));
     }
     let t0 = Instant::now();
-    let ranked = tonight::rank(&st.pool, &st.caches, req).await?;
+    // Detached: a first call builds the catalog and fits each member's model,
+    // which can outlast the gateway's patience. The work then still finishes
+    // and the next call is warm.
+    let (pool, caches) = (st.pool.clone(), st.caches.clone());
+    let ranked = tokio::spawn(async move { tonight::rank(&pool, &caches, req).await })
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))??;
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let mut diag = ranked.diag;
     diag["elapsed_ms"] = json!((elapsed_ms * 10.0).round() / 10.0);
