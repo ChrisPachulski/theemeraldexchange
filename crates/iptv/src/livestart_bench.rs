@@ -400,6 +400,11 @@ async fn cold(e: &Engine, plan: &Plan<'_>) -> Value {
     }
     let (url, slot, grant) = e.grant(plan.id).await;
     assert!(e.state.streams.live.get_active(plan.id, SUB).is_none());
+    // A picture check's capture may still be closing its connection.
+    let idle_by = Instant::now() + Duration::from_secs(30);
+    while e.state.streams.live_upstream_count() > 0 && Instant::now() < idle_by {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(
         e.state.streams.live_upstream_count(),
         0,
