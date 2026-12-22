@@ -59,7 +59,7 @@ pub const LOCKOUT_SECS: i64 = 10 * 60;
 /// The file beside server.db that holds the current code (mode 0600).
 pub const CODE_FILE: &str = "claim-code";
 
-const MARKER: &str = "owner_claimed_by";
+pub(crate) const MARKER: &str = "owner_claimed_by";
 const K_HASH: &str = "claim_code_hash";
 const K_EXPIRES: &str = "claim_code_expires_at";
 const K_FAILURES: &str = "claim_failures";
@@ -163,13 +163,18 @@ fn display_code(code: &str) -> String {
     format!("{}-{}", &code[..CODE_LEN / 2], &code[CODE_LEN / 2..])
 }
 
+/// `N` random characters of the code alphabet, 5 bits each.
+pub(crate) fn random_code<const N: usize>() -> String {
+    rand::random::<[u8; N]>()
+        .iter()
+        .map(|b| ALPHABET[(b & 31) as usize] as char)
+        .collect()
+}
+
 /// Replace the code on `conn` and reset the failure count. The caller
 /// publishes the returned plaintext after its transaction commits.
 async fn mint(conn: &mut SqliteConnection, now: i64) -> Result<String> {
-    let code: String = rand::random::<[u8; CODE_LEN]>()
-        .iter()
-        .map(|b| ALPHABET[(b & 31) as usize] as char)
-        .collect();
+    let code = random_code::<CODE_LEN>();
     set_state(conn, K_HASH, &hex(&hash_code(&code))).await?;
     set_state(conn, K_EXPIRES, &(now + CODE_TTL_SECS).to_string()).await?;
     set_state(conn, K_FAILURES, "0").await?;
