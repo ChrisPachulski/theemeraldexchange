@@ -1,0 +1,11 @@
+[package]
+name = "studio-billing"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Emerald Studio billing: subscriptions, rentals and an integer-cent ledger, driven by a payment-provider trait and a simulated clock."
+publish = false
+
+[dependencies]

@@ -1,0 +1,11 @@
+[package]
+name = "studio"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Emerald Studio: the multi-tenant streaming service businesses rent to sell their own films. A separate binary; the home product does not link it."
+publish = false
+
+[dependencies]
