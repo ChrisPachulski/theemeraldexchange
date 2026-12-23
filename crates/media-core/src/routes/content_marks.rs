@@ -4,6 +4,10 @@
 //! Skip or mute only: nothing here touches the film file or writes an altered
 //! copy. Marks are title-scoped and shared; what a person does with them is
 //! their gateway policy (`filters`). A help, not a guarantee.
+//!
+//! The scene detector's finds are suggestions: players are only ever sent
+//! `approved` marks, and a category reads as checked only once it is automatic
+//! ([`AUTO_CATEGORIES`]) or an admin has signed it off.
 
 use super::catalog::media_exists;
 use super::*;
@@ -23,6 +27,16 @@ const MAX_NOTE_CHARS: usize = 500;
 const MAX_LABEL_CHARS: usize = 64;
 
 const CATEGORIES: &[&str] = &["violence", "sex", "language", "flashing"];
+
+/// Detected categories that apply without an admin's review. Violence, sex and
+/// flashing stay out until the scene detector meets its target (98% of strong
+/// moments caught, under 2 wrong cuts per film); measured on real films it made
+/// 38 wrong cuts per film. Until then what it finds there is a suggestion.
+const AUTO_CATEGORIES: &[&str] = &["language"];
+
+fn is_auto(category: &str) -> bool {
+    AUTO_CATEGORIES.contains(&category)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct MarkInput {
@@ -63,6 +77,29 @@ pub struct ManualMark {
     pub start_ms: i64,
     pub end_ms: i64,
     pub action: String,
+}
+
+/// An admin's decision on one mark: approve, reject or adjust it.
+#[derive(Debug, Deserialize)]
+pub struct MarkPatch {
+    pub status: Option<String>,
+    pub start_ms: Option<i64>,
+    pub end_ms: Option<i64>,
+    pub level: Option<i64>,
+}
+
+/// An admin's sign-off: these categories have been gone through.
+#[derive(Debug, Deserialize)]
+pub struct SignOff {
+    pub media_kind: String,
+    pub media_id: i64,
+    pub categories: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReviewQuery {
+    pub media_kind: Option<String>,
+    pub media_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -198,6 +235,25 @@ pub(super) fn validate_report(r: &ReportInput) -> Option<&'static str> {
     None
 }
 
+/// Admin gate for these routes. 403, not `require_admin`'s 401: the gateway
+/// reads a media-core 401 as a broken principal and answers 502.
+fn admin_only(claims: Option<Extension<InternalClaims>>, state: &AppState) -> AppResult<()> {
+    let claims = claims.map(|Extension(c)| c);
+    require_admin(&claims, &state.config.principal_mode)
+        .map_err(|_| AppError::Forbidden("admin role required".into()))
+}
+
+/// A stored comma-separated category list.
+fn split_list(list: &str) -> Vec<&str> {
+    list.split(',').filter(|c| !c.is_empty()).collect()
+}
+
+/// True when two spans share at least half of the shorter one.
+fn half_overlap(a: (i64, i64), b: (i64, i64)) -> bool {
+    let shared = a.1.min(b.1) - a.0.max(b.0);
+    shared > 0 && shared * 2 >= (a.1 - a.0).min(b.1 - b.0)
+}
+
 /// 400 for a kind this feature does not cover, 404 for a title that is gone.
 async fn require_title(state: &AppState, kind: &str, id: i64) -> AppResult<()> {
     if !valid_kind(kind) {
@@ -228,26 +284,33 @@ struct AnalysisRow {
     duration_ms: i64,
     analysis_secs: Option<f64>,
     checked: String,
+    reviewed: String,
 }
 
-/// GET the marks of one title, ordered by start. Readable by any member: the
-/// player builds its cut plan from them. `analysis: null` means the title has
-/// not been checked, which is not the same as "nothing to skip".
+async fn load_analysis(state: &AppState, kind: &str, id: i64) -> AppResult<Option<AnalysisRow>> {
+    Ok(sqlx::query_as::<_, AnalysisRow>(
+        "SELECT analyzer_version, analyzed_at, duration_ms, analysis_secs, checked, reviewed \
+         FROM content_analysis WHERE media_kind = ? AND media_id = ?",
+    )
+    .bind(kind)
+    .bind(id)
+    .fetch_optional(&state.db.pool)
+    .await?)
+}
+
+/// GET the approved marks of one title, ordered by start. Readable by any
+/// member: the player builds its cut plan from them, so a suggestion nobody has
+/// approved is never in here. `analysis: null` means the title has not been
+/// checked, which is not the same as "nothing to skip"; `checked` leaves out a
+/// category whose finds still wait for an admin.
 pub(super) async fn get_content_marks(
     State(state): State<AppState>,
     Query(q): Query<MarksQuery>,
 ) -> AppResult<Json<Value>> {
-    let analysis = sqlx::query_as::<_, AnalysisRow>(
-        "SELECT analyzer_version, analyzed_at, duration_ms, analysis_secs, checked \
-         FROM content_analysis WHERE media_kind = ? AND media_id = ?",
-    )
-    .bind(&q.media_kind)
-    .bind(q.media_id)
-    .fetch_optional(&state.db.pool)
-    .await?;
+    let analysis = load_analysis(&state, &q.media_kind, q.media_id).await?;
     let rows = sqlx::query_as::<_, MarkRow>(
         "SELECT id, category, level, start_ms, end_ms, action, source, confidence \
-         FROM content_marks WHERE media_kind = ? AND media_id = ? \
+         FROM content_marks WHERE media_kind = ? AND media_id = ? AND status = 'approved' \
          ORDER BY start_ms, end_ms, id",
     )
     .bind(&q.media_kind)
@@ -271,27 +334,31 @@ pub(super) async fn get_content_marks(
         })
         .collect();
     let analysis = analysis.map(|a| {
+        let reviewed = split_list(&a.reviewed);
+        let mut checked = split_list(&a.checked);
+        checked.retain(|c| is_auto(c) || reviewed.contains(c));
         json!({
             "analyzer_version": a.analyzer_version,
             "analyzed_at": a.analyzed_at,
             "duration_ms": a.duration_ms,
             "analysis_secs": a.analysis_secs,
-            "checked": a.checked.split(',').filter(|c| !c.is_empty()).collect::<Vec<_>>(),
+            "checked": checked,
         })
     });
     Ok(Json(json!({ "analysis": analysis, "items": items })))
 }
 
-/// PUT the analyzer's marks document. Admin-only. Replaces every detected
-/// mark of the title and upserts its analysis row in one transaction; manual
-/// marks survive a re-analysis.
+/// PUT the analyzer's marks document. Admin-only. In one transaction: replaces
+/// the title's detected marks nobody has reviewed, and upserts its analysis row
+/// with the sign-offs cleared. Manual marks and an admin's decisions survive,
+/// and a new mark that finds a decided one again is dropped. `replaced` counts
+/// the marks stored.
 pub(super) async fn put_content_marks(
     State(state): State<AppState>,
     claims: Option<Extension<InternalClaims>>,
     Json(body): Json<MarksDocument>,
 ) -> AppResult<Json<Value>> {
-    let claims = claims.map(|Extension(c)| c);
-    require_admin(&claims, &state.config.principal_mode)?;
+    admin_only(claims, &state)?;
 
     if let Some(msg) = validate_document(&body) {
         return Err(AppError::BadRequest(msg.into()));
@@ -299,21 +366,36 @@ pub(super) async fn put_content_marks(
     require_title(&state, &body.media_kind, body.media_id).await?;
 
     let now = chrono::Utc::now().to_rfc3339();
-    let mut tx = state.db.pool.begin().await?;
+    let mut tx = state.db.pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
-        "DELETE FROM content_marks \
-         WHERE media_kind = ? AND media_id = ? AND source = 'detected'",
+        "DELETE FROM content_marks WHERE media_kind = ? AND media_id = ? \
+         AND source = 'detected' AND reviewed_at IS NULL",
     )
     .bind(&body.media_kind)
     .bind(body.media_id)
     .execute(&mut *tx)
     .await?;
+    let decided: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT category, start_ms, end_ms FROM content_marks \
+         WHERE media_kind = ? AND media_id = ? AND source = 'detected'",
+    )
+    .bind(&body.media_kind)
+    .bind(body.media_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut stored = 0usize;
     for m in &body.marks {
+        if decided.iter().any(|(category, start, end)| {
+            *category == m.category && half_overlap((*start, *end), (m.start_ms, m.end_ms))
+        }) {
+            continue;
+        }
+        stored += 1;
         sqlx::query(
             "INSERT INTO content_marks \
              (media_kind, media_id, category, level, start_ms, end_ms, action, source, \
-              confidence, detector, note, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'detected', ?, ?, ?, ?)",
+              confidence, detector, note, status, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'detected', ?, ?, ?, ?, ?)",
         )
         .bind(&body.media_kind)
         .bind(body.media_id)
@@ -325,6 +407,11 @@ pub(super) async fn put_content_marks(
         .bind(m.confidence)
         .bind(&m.detector)
         .bind(&m.note)
+        .bind(if is_auto(&m.category) {
+            "approved"
+        } else {
+            "suggested"
+        })
         .bind(&now)
         .execute(&mut *tx)
         .await?;
@@ -336,7 +423,7 @@ pub(super) async fn put_content_marks(
          ON CONFLICT(media_kind, media_id) DO UPDATE SET \
          analyzer_version = excluded.analyzer_version, analyzed_at = excluded.analyzed_at, \
          duration_ms = excluded.duration_ms, analysis_secs = excluded.analysis_secs, \
-         checked = excluded.checked",
+         checked = excluded.checked, reviewed = ''",
     )
     .bind(&body.media_kind)
     .bind(body.media_id)
@@ -349,7 +436,7 @@ pub(super) async fn put_content_marks(
     .await?;
     tx.commit().await?;
 
-    Ok(Json(json!({ "ok": true, "replaced": body.marks.len() })))
+    Ok(Json(json!({ "ok": true, "replaced": stored })))
 }
 
 /// POST one hand-placed mark. Admin-only; it outlives every re-analysis.
@@ -358,8 +445,7 @@ pub(super) async fn post_manual_mark(
     claims: Option<Extension<InternalClaims>>,
     Json(body): Json<ManualMark>,
 ) -> AppResult<Json<Value>> {
-    let claims = claims.map(|Extension(c)| c);
-    require_admin(&claims, &state.config.principal_mode)?;
+    admin_only(claims, &state)?;
 
     if let Some(msg) = validate_span(
         &body.category,
@@ -374,8 +460,9 @@ pub(super) async fn post_manual_mark(
 
     let id = sqlx::query(
         "INSERT INTO content_marks \
-         (media_kind, media_id, category, level, start_ms, end_ms, action, source, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', ?)",
+         (media_kind, media_id, category, level, start_ms, end_ms, action, source, status, \
+          created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', 'approved', ?)",
     )
     .bind(&body.media_kind)
     .bind(body.media_id)
@@ -392,14 +479,345 @@ pub(super) async fn post_manual_mark(
     Ok(Json(json!({ "ok": true, "id": id })))
 }
 
+/// A mark as the review screen sees it: every status, detector and note too.
+#[derive(sqlx::FromRow)]
+struct ReviewRow {
+    id: i64,
+    media_kind: String,
+    media_id: i64,
+    category: String,
+    level: i64,
+    start_ms: i64,
+    end_ms: i64,
+    action: String,
+    source: String,
+    confidence: Option<f64>,
+    detector: Option<String>,
+    note: Option<String>,
+    status: String,
+}
+
+impl ReviewRow {
+    fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "category": self.category,
+            "level": self.level,
+            "start_ms": self.start_ms,
+            "end_ms": self.end_ms,
+            "action": self.action,
+            "source": self.source,
+            "confidence": self.confidence,
+            "detector": self.detector,
+            "note": self.note,
+            "status": self.status,
+        })
+    }
+}
+
+const REVIEW_COLUMNS: &str = "id, media_kind, media_id, category, level, start_ms, end_ms, \
+                              action, source, confidence, detector, note, status";
+
+/// What a title is called in the review list ("Show S01E02 · Name" for an
+/// episode). `a` is the row that names the title.
+const TITLE_SQL: &str = "CASE a.media_kind \
+     WHEN 'movie' THEN (SELECT m.title FROM movies m WHERE m.id = a.media_id) \
+     ELSE (SELECT s.title || printf(' S%02dE%02d', e.season, e.episode) \
+                  || COALESCE(' · ' || e.title, '') \
+           FROM episodes e JOIN shows s ON s.id = e.show_id WHERE e.id = a.media_id) END";
+
+#[derive(sqlx::FromRow)]
+struct ReviewFilm {
+    media_kind: String,
+    media_id: i64,
+    title: String,
+    suggested: i64,
+    approved: i64,
+    rejected: i64,
+    checked: String,
+    reviewed: String,
+    analyzed_at: String,
+}
+
+impl ReviewFilm {
+    /// 0 has suggestions waiting, 1 only lacks a sign-off, 2 is done.
+    fn rank(&self) -> u8 {
+        let reviewed = split_list(&self.reviewed);
+        if self.suggested > 0 {
+            0
+        } else if split_list(&self.checked)
+            .iter()
+            .any(|c| !is_auto(c) && !reviewed.contains(c))
+        {
+            1
+        } else {
+            2
+        }
+    }
+}
+
+/// GET what an admin has to review. Admin-only. With `media_kind` + `media_id`:
+/// every mark of that title whatever its status, and the raw `checked` and
+/// `reviewed` in `analysis`. Without `media_id`: the analyzed titles, the ones
+/// still needing review first. `auto` names the categories that need none.
+pub(super) async fn get_content_marks_review(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Query(q): Query<ReviewQuery>,
+) -> AppResult<Json<Value>> {
+    admin_only(claims, &state)?;
+
+    let kind = q.media_kind.filter(|k| !k.is_empty());
+    if let Some(k) = &kind
+        && !valid_kind(k)
+    {
+        return Err(AppError::BadRequest(BAD_KIND.into()));
+    }
+
+    let Some(media_id) = q.media_id else {
+        let mut films = sqlx::query_as::<_, ReviewFilm>(sqlx::AssertSqlSafe(format!(
+            "SELECT * FROM (SELECT a.media_kind, a.media_id, {TITLE_SQL} AS title, \
+               COALESCE(SUM(c.status = 'suggested'), 0) AS suggested, \
+               COALESCE(SUM(c.status = 'approved'), 0) AS approved, \
+               COALESCE(SUM(c.status = 'rejected'), 0) AS rejected, \
+               a.checked, a.reviewed, a.analyzed_at \
+             FROM content_analysis a \
+             LEFT JOIN content_marks c ON c.media_kind = a.media_kind AND c.media_id = a.media_id \
+             WHERE (?1 IS NULL OR a.media_kind = ?1) \
+             GROUP BY a.media_kind, a.media_id) \
+             WHERE title IS NOT NULL \
+             ORDER BY analyzed_at DESC, media_kind, media_id"
+        )))
+        .bind(&kind)
+        .fetch_all(&state.db.pool)
+        .await?;
+        films.sort_by_key(ReviewFilm::rank);
+        let films: Vec<Value> = films
+            .iter()
+            .map(|f| {
+                json!({
+                    "media_kind": f.media_kind,
+                    "media_id": f.media_id,
+                    "title": f.title,
+                    "suggested": f.suggested,
+                    "approved": f.approved,
+                    "rejected": f.rejected,
+                    "checked": split_list(&f.checked),
+                    "reviewed": split_list(&f.reviewed),
+                    "analyzed_at": f.analyzed_at,
+                })
+            })
+            .collect();
+        return Ok(Json(json!({ "auto": AUTO_CATEGORIES, "films": films })));
+    };
+
+    let kind =
+        kind.ok_or_else(|| AppError::BadRequest("media_kind required with media_id".into()))?;
+    require_title(&state, &kind, media_id).await?;
+    let title: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {TITLE_SQL} FROM (SELECT ? AS media_kind, ? AS media_id) a"
+    )))
+    .bind(&kind)
+    .bind(media_id)
+    .fetch_one(&state.db.pool)
+    .await?;
+    let analysis = load_analysis(&state, &kind, media_id).await?;
+    let rows = sqlx::query_as::<_, ReviewRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {REVIEW_COLUMNS} FROM content_marks WHERE media_kind = ? AND media_id = ? \
+         ORDER BY start_ms, end_ms, id"
+    )))
+    .bind(&kind)
+    .bind(media_id)
+    .fetch_all(&state.db.pool)
+    .await?;
+    let analysis = analysis.map(|a| {
+        json!({
+            "analyzer_version": a.analyzer_version,
+            "analyzed_at": a.analyzed_at,
+            "duration_ms": a.duration_ms,
+            "analysis_secs": a.analysis_secs,
+            "checked": split_list(&a.checked),
+            "reviewed": split_list(&a.reviewed),
+        })
+    });
+    Ok(Json(json!({
+        "title": title,
+        "auto": AUTO_CATEGORIES,
+        "analysis": analysis,
+        "items": rows.iter().map(ReviewRow::to_json).collect::<Vec<_>>(),
+    })))
+}
+
+/// PUT one mark: approve, reject or adjust it. Admin-only; 404 when it is gone.
+/// Sending it back to `suggested` undoes the decision, and with it the
+/// category's sign-off, so a category never reads as checked with a suggestion
+/// waiting.
+pub(super) async fn put_content_mark(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Path(id): Path<i64>,
+    Json(patch): Json<MarkPatch>,
+) -> AppResult<Json<Value>> {
+    admin_only(claims, &state)?;
+
+    if let Some(s) = &patch.status
+        && !matches!(s.as_str(), "suggested" | "approved" | "rejected")
+    {
+        return Err(AppError::BadRequest(
+            "status must be 'suggested', 'approved' or 'rejected'".into(),
+        ));
+    }
+    let undecide = patch.status.as_deref() == Some("suggested");
+    if patch.status.is_none()
+        && patch.start_ms.is_none()
+        && patch.end_ms.is_none()
+        && patch.level.is_none()
+    {
+        return Err(AppError::BadRequest(
+            "one of status, start_ms, end_ms or level is required".into(),
+        ));
+    }
+
+    let mut tx = state.db.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut mark = sqlx::query_as::<_, ReviewRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {REVIEW_COLUMNS} FROM content_marks WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    mark.level = patch.level.unwrap_or(mark.level);
+    mark.start_ms = patch.start_ms.unwrap_or(mark.start_ms);
+    mark.end_ms = patch.end_ms.unwrap_or(mark.end_ms);
+    mark.status = patch.status.unwrap_or(mark.status);
+    if let Some(msg) = validate_span(
+        &mark.category,
+        mark.level,
+        mark.start_ms,
+        mark.end_ms,
+        &mark.action,
+    ) {
+        return Err(AppError::BadRequest(msg.into()));
+    }
+    if mark.source == "manual" && mark.status != "approved" {
+        return Err(AppError::BadRequest(
+            "a manual mark is always approved; delete it instead".into(),
+        ));
+    }
+
+    let reviewed_at = (!undecide).then(|| chrono::Utc::now().to_rfc3339());
+    sqlx::query(
+        "UPDATE content_marks SET status = ?, start_ms = ?, end_ms = ?, level = ?, \
+         reviewed_at = ? WHERE id = ?",
+    )
+    .bind(&mark.status)
+    .bind(mark.start_ms)
+    .bind(mark.end_ms)
+    .bind(mark.level)
+    .bind(reviewed_at)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    if mark.status == "suggested" {
+        let reviewed: Option<String> = sqlx::query_scalar(
+            "SELECT reviewed FROM content_analysis WHERE media_kind = ? AND media_id = ?",
+        )
+        .bind(&mark.media_kind)
+        .bind(mark.media_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let mut left = split_list(reviewed.as_deref().unwrap_or_default());
+        left.retain(|c| *c != mark.category);
+        set_reviewed(&mut tx, &mark.media_kind, mark.media_id, &left).await?;
+    }
+    tx.commit().await?;
+
+    Ok(Json(json!({ "ok": true, "mark": mark.to_json() })))
+}
+
+async fn set_reviewed(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    kind: &str,
+    id: i64,
+    reviewed: &[&str],
+) -> AppResult<()> {
+    sqlx::query("UPDATE content_analysis SET reviewed = ? WHERE media_kind = ? AND media_id = ?")
+        .bind(reviewed.join(","))
+        .bind(kind)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// POST a sign-off: an admin has gone through these categories of a title, so
+/// players may call them checked. Admin-only. 409 while any mark in them is
+/// still a suggestion, 400 for a category the analyzer did not look at.
+pub(super) async fn post_reviewed(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Json(body): Json<SignOff>,
+) -> AppResult<Json<Value>> {
+    admin_only(claims, &state)?;
+
+    if body.categories.is_empty() {
+        return Err(AppError::BadRequest(
+            "categories must name at least one".into(),
+        ));
+    }
+    require_title(&state, &body.media_kind, body.media_id).await?;
+
+    let mut tx = state.db.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT checked, reviewed FROM content_analysis WHERE media_kind = ? AND media_id = ?",
+    )
+    .bind(&body.media_kind)
+    .bind(body.media_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (checked, reviewed) = row.unwrap_or_default();
+    let checked = split_list(&checked);
+    if !body
+        .categories
+        .iter()
+        .all(|c| checked.contains(&c.as_str()))
+    {
+        return Err(AppError::BadRequest(
+            "this title was not checked for one of those categories".into(),
+        ));
+    }
+    let waiting: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT category FROM content_marks \
+         WHERE media_kind = ? AND media_id = ? AND status = 'suggested'",
+    )
+    .bind(&body.media_kind)
+    .bind(body.media_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    if waiting.iter().any(|c| body.categories.contains(c)) {
+        return Err(AppError::Conflict(
+            "suggestions in this category are still waiting for a decision".into(),
+        ));
+    }
+    let before = split_list(&reviewed);
+    let after: Vec<&str> = CATEGORIES
+        .iter()
+        .copied()
+        .filter(|c| before.contains(c) || body.categories.iter().any(|b| b == c))
+        .collect();
+    set_reviewed(&mut tx, &body.media_kind, body.media_id, &after).await?;
+    tx.commit().await?;
+
+    Ok(Json(json!({ "ok": true, "reviewed": after })))
+}
+
 /// DELETE one mark by id, detected or manual. Admin-only; 404 when it is gone.
 pub(super) async fn delete_content_mark(
     State(state): State<AppState>,
     claims: Option<Extension<InternalClaims>>,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    let claims = claims.map(|Extension(c)| c);
-    require_admin(&claims, &state.config.principal_mode)?;
+    admin_only(claims, &state)?;
 
     let res = sqlx::query("DELETE FROM content_marks WHERE id = ?")
         .bind(id)
@@ -487,8 +905,7 @@ pub(super) async fn get_content_reports(
     claims: Option<Extension<InternalClaims>>,
     Query(q): Query<ReportsQuery>,
 ) -> AppResult<Json<Value>> {
-    let claims = claims.map(|Extension(c)| c);
-    require_admin(&claims, &state.config.principal_mode)?;
+    admin_only(claims, &state)?;
 
     let kind = q.media_kind.filter(|k| !k.is_empty());
     if let Some(k) = &kind
@@ -696,6 +1113,390 @@ mod tests {
         })
     }
 
+    async fn call(
+        app: &axum::Router,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let uri = format!("/api/media{path}");
+        let request = if method == "GET" {
+            req("GET", uri)
+        } else {
+            json_req(method, uri, body.to_string())
+        };
+        let res = app.clone().oneshot(request).await.unwrap();
+        (res.status(), body_json(res).await)
+    }
+
+    fn put_doc(movie_id: i64, marks: &[(&str, i64, i64)]) -> Value {
+        let mut d = sample(movie_id);
+        d["marks"] = marks
+            .iter()
+            .map(|(category, start, end)| {
+                json!({ "category": category, "level": 3, "start_ms": start, "end_ms": end,
+                        "action": "skip" })
+            })
+            .collect();
+        d
+    }
+
+    async fn review(app: &axum::Router, movie_id: i64) -> Value {
+        let path = format!("/content-marks/review?media_kind=movie&media_id={movie_id}");
+        let (status, v) = call(app, "GET", &path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        v
+    }
+
+    /// `(category, start_ms, status)` of every mark an admin sees.
+    async fn statuses(app: &axum::Router, movie_id: i64) -> Vec<(String, i64, String)> {
+        review(app, movie_id).await["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                let text = |k: &str| m[k].as_str().unwrap().to_string();
+                (
+                    text("category"),
+                    m["start_ms"].as_i64().unwrap(),
+                    text("status"),
+                )
+            })
+            .collect()
+    }
+
+    /// The id of the mark starting at `start_ms`.
+    async fn id_at(app: &axum::Router, movie_id: i64, start_ms: i64) -> i64 {
+        review(app, movie_id).await["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["start_ms"] == start_ms)
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    }
+
+    async fn approve_all(app: &axum::Router, movie_id: i64) {
+        for m in review(app, movie_id).await["items"].as_array().unwrap() {
+            if m["status"] == "suggested" {
+                let path = format!("/content-marks/{}", m["id"]);
+                let (status, _) = call(app, "PUT", &path, json!({ "status": "approved" })).await;
+                assert_eq!(status, StatusCode::OK);
+            }
+        }
+        let body = json!({ "media_kind": "movie", "media_id": movie_id,
+                           "categories": ["violence", "sex", "flashing"] });
+        let (status, _) = call(app, "POST", "/content-marks/reviewed", body).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[test]
+    fn half_overlap_is_of_the_shorter_span() {
+        assert!(half_overlap((0, 10), (5, 15)));
+        assert!(!half_overlap((0, 10), (6, 16)));
+        assert!(half_overlap((0, 100), (40, 44)));
+        assert!(half_overlap((40, 44), (0, 100)));
+        assert!(!half_overlap((0, 10), (10, 20)));
+        assert!(!half_overlap((0, 10), (30, 40)));
+        assert!(half_overlap((0, 1), (0, 1)));
+    }
+
+    #[tokio::test]
+    async fn only_approved_marks_and_reviewed_categories_reach_a_player() {
+        let state = test_state().await;
+        let movie_id = seed_movie(&state, "/lib/review.mp4").await;
+        let app = crate::build_router(state);
+        let get = format!("/content-marks?media_kind=movie&media_id={movie_id}");
+        let doc = put_doc(
+            movie_id,
+            &[
+                ("violence", 1_000, 5_000),
+                ("violence", 20_000, 25_000),
+                ("sex", 40_000, 50_000),
+                ("language", 60_000, 60_400),
+            ],
+        );
+        assert_eq!(
+            call(&app, "PUT", "/content-marks", doc).await.0,
+            StatusCode::OK
+        );
+
+        let (_, seen) = call(&app, "GET", &get, Value::Null).await;
+        assert_eq!(seen["items"].as_array().unwrap().len(), 1);
+        assert_eq!(seen["analysis"]["checked"], json!(["language"]));
+
+        // The admin sees everything, with the raw lists.
+        let v = review(&app, movie_id).await;
+        assert_eq!(
+            v["analysis"]["checked"],
+            json!(["violence", "sex", "language", "flashing"])
+        );
+        assert_eq!(v["analysis"]["reviewed"], json!([]));
+        assert!(v["title"].is_string());
+        for key in ["status", "detector", "note", "confidence"] {
+            assert!(v["items"][0].as_object().unwrap().contains_key(key));
+        }
+
+        let first = id_at(&app, movie_id, 1_000).await;
+        let second = id_at(&app, movie_id, 20_000).await;
+        let mark = |id: i64| format!("/content-marks/{id}");
+        let sign_off = |categories: Value| json!({ "media_kind": "movie", "media_id": movie_id, "categories": categories });
+
+        // Approve with an adjustment, reject the other: only the first plays.
+        let patch = json!({ "status": "approved", "start_ms": 1_500, "end_ms": 4_000, "level": 2 });
+        let (status, v) = call(&app, "PUT", &mark(first), patch).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["mark"]["status"], "approved");
+        // One suggestion is still waiting: no sign-off yet.
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/content-marks/reviewed",
+            sign_off(json!(["violence"])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = call(&app, "PUT", &mark(second), json!({ "status": "rejected" })).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, seen) = call(&app, "GET", &get, Value::Null).await;
+        let items = seen["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["start_ms"], 1_500);
+        assert_eq!(items[0]["end_ms"], 4_000);
+        assert_eq!(items[0]["level"], 2);
+        // Decided but not signed off is still "not checked".
+        assert_eq!(seen["analysis"]["checked"], json!(["language"]));
+
+        // One refused category refuses the lot.
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/content-marks/reviewed",
+            sign_off(json!(["violence", "sex"])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            review(&app, movie_id).await["analysis"]["reviewed"],
+            json!([])
+        );
+        let (status, v) = call(
+            &app,
+            "POST",
+            "/content-marks/reviewed",
+            sign_off(json!(["flashing", "violence"])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["reviewed"], json!(["violence", "flashing"]));
+        let (_, seen) = call(&app, "GET", &get, Value::Null).await;
+        assert_eq!(
+            seen["analysis"]["checked"],
+            json!(["violence", "language", "flashing"])
+        );
+
+        // Undoing a decision takes the sign-off back with it.
+        let (status, _) = call(&app, "PUT", &mark(second), json!({ "status": "suggested" })).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, seen) = call(&app, "GET", &get, Value::Null).await;
+        assert_eq!(seen["analysis"]["checked"], json!(["language", "flashing"]));
+    }
+
+    #[tokio::test]
+    async fn reanalysis_keeps_decisions_and_clears_sign_offs() {
+        let state = test_state().await;
+        let movie_id = seed_movie(&state, "/lib/again.mp4").await;
+        let app = crate::build_router(state);
+        let first = put_doc(
+            movie_id,
+            &[
+                ("violence", 10_000, 20_000),
+                ("violence", 30_000, 40_000),
+                ("violence", 50_000, 60_000),
+                ("language", 70_000, 70_400),
+            ],
+        );
+        call(&app, "PUT", "/content-marks", first).await;
+        for (start, status) in [(10_000, "approved"), (30_000, "rejected")] {
+            let path = format!("/content-marks/{}", id_at(&app, movie_id, start).await);
+            call(&app, "PUT", &path, json!({ "status": status })).await;
+        }
+        let body = json!({ "media_kind": "movie", "media_id": movie_id, "categories": ["sex"] });
+        assert_eq!(
+            call(&app, "POST", "/content-marks/reviewed", body).await.0,
+            StatusCode::OK
+        );
+
+        let again = put_doc(
+            movie_id,
+            &[
+                // Found again, and found again shifted by just half: dropped.
+                ("violence", 10_500, 20_500),
+                ("violence", 35_000, 45_000),
+                // Less than half shared, and another category: new suggestions.
+                ("violence", 16_000, 26_000),
+                ("sex", 30_000, 40_000),
+                // The undecided one and the automatic one are replaced.
+                ("violence", 51_000, 61_000),
+                ("language", 71_000, 71_400),
+            ],
+        );
+        let (status, v) = call(&app, "PUT", "/content-marks", again).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["replaced"], 4);
+        let row = |c: &str, start: i64, s: &str| (c.to_string(), start, s.to_string());
+        assert_eq!(
+            statuses(&app, movie_id).await,
+            [
+                row("violence", 10_000, "approved"),
+                row("violence", 16_000, "suggested"),
+                row("violence", 30_000, "rejected"),
+                row("sex", 30_000, "suggested"),
+                row("violence", 51_000, "suggested"),
+                row("language", 71_000, "approved"),
+            ]
+        );
+        assert_eq!(
+            review(&app, movie_id).await["analysis"]["reviewed"],
+            json!([])
+        );
+        // The approved scene keeps applying although its sign-off is gone.
+        let get = format!("/content-marks?media_kind=movie&media_id={movie_id}");
+        let (_, seen) = call(&app, "GET", &get, Value::Null).await;
+        assert_eq!(seen["items"].as_array().unwrap().len(), 2);
+        assert_eq!(seen["analysis"]["checked"], json!(["language"]));
+    }
+
+    #[tokio::test]
+    async fn review_edits_are_validated_and_the_film_list_puts_work_first() {
+        let state = test_state().await;
+        let done = seed_movie(&state, "/lib/done.mp4").await;
+        let unsigned = seed_movie(&state, "/lib/unsigned.mp4").await;
+        let waiting = seed_movie(&state, "/lib/waiting.mp4").await;
+        let app = crate::build_router(state);
+        call(
+            &app,
+            "PUT",
+            "/content-marks",
+            put_doc(waiting, &[("violence", 0, 9_000)]),
+        )
+        .await;
+        call(&app, "PUT", "/content-marks", put_doc(unsigned, &[])).await;
+        call(
+            &app,
+            "PUT",
+            "/content-marks",
+            put_doc(done, &[("sex", 0, 9_000)]),
+        )
+        .await;
+        approve_all(&app, done).await;
+
+        let (status, v) = call(&app, "GET", "/content-marks/review", Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let films = v["films"].as_array().unwrap();
+        let ids: Vec<i64> = films
+            .iter()
+            .map(|f| f["media_id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, [waiting, unsigned, done]);
+        assert_eq!(films[0]["suggested"], 1);
+        assert_eq!(films[2]["approved"], 1);
+        assert_eq!(films[2]["reviewed"], json!(["violence", "sex", "flashing"]));
+        assert!(films[0]["title"].is_string() && films[0]["analyzed_at"].is_string());
+        let (_, v) = call(
+            &app,
+            "GET",
+            "/content-marks/review?media_kind=episode",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(v, json!({ "auto": ["language"], "films": [] }));
+
+        let id = id_at(&app, waiting, 0).await;
+        let path = format!("/content-marks/{id}");
+        for bad in [
+            json!({}),
+            json!({ "status": "maybe" }),
+            json!({ "level": 4 }),
+            json!({ "start_ms": 9_000 }),
+            json!({ "end_ms": 0 }),
+        ] {
+            let (status, _) = call(&app, "PUT", &path, bad.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        assert_eq!(
+            statuses(&app, waiting).await,
+            [("violence".to_string(), 0, "suggested".to_string())]
+        );
+        let (status, _) = call(&app, "PUT", "/content-marks/9999", json!({ "level": 1 })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // A manual mark is approved by nature.
+        let manual = json!({ "media_kind": "movie", "media_id": waiting, "category": "sex",
+                             "level": 2, "start_ms": 100, "end_ms": 900, "action": "skip" });
+        let (_, v) = call(&app, "POST", "/content-marks/manual", manual).await;
+        let path = format!("/content-marks/{}", v["id"]);
+        let (status, _) = call(&app, "PUT", &path, json!({ "status": "rejected" })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = call(&app, "PUT", &path, json!({ "end_ms": 950 })).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Sign-off: only categories the analyzer looked at, of a known title.
+        let mut narrow = put_doc(unsigned, &[]);
+        narrow["checked"] = json!(["violence"]);
+        call(&app, "PUT", "/content-marks", narrow).await;
+        for (id, categories, want) in [
+            (unsigned, json!(["sex"]), StatusCode::BAD_REQUEST),
+            (unsigned, json!(["gore"]), StatusCode::BAD_REQUEST),
+            (unsigned, json!([]), StatusCode::BAD_REQUEST),
+            (9999, json!(["violence"]), StatusCode::NOT_FOUND),
+            (unsigned, json!(["violence"]), StatusCode::OK),
+        ] {
+            let body = json!({ "media_kind": "movie", "media_id": id, "categories": categories });
+            let (status, _) = call(&app, "POST", "/content-marks/reviewed", body).await;
+            assert_eq!(status, want, "{categories}");
+        }
+        for (path, want) in [
+            ("?media_id=1", StatusCode::BAD_REQUEST),
+            ("?media_kind=track", StatusCode::BAD_REQUEST),
+            ("?media_kind=movie&media_id=9999", StatusCode::NOT_FOUND),
+        ] {
+            let path = format!("/content-marks/review{path}");
+            assert_eq!(call(&app, "GET", &path, Value::Null).await.0, want);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_episode_is_listed_under_its_show() {
+        let state = test_state().await;
+        let file_id = seed_media_file(&state, "/lib/ep.mp4").await;
+        let show: i64 = sqlx::query_scalar(
+            "INSERT INTO shows (title, added_at) VALUES ('Test Show', '2026-01-01') RETURNING id",
+        )
+        .fetch_one(&state.db.pool)
+        .await
+        .unwrap();
+        let episode: i64 = sqlx::query_scalar(
+            "INSERT INTO episodes (show_id, season, episode, title, file_id) \
+             VALUES (?, 1, 2, 'Two', ?) RETURNING id",
+        )
+        .bind(show)
+        .bind(file_id)
+        .fetch_one(&state.db.pool)
+        .await
+        .unwrap();
+        let app = crate::build_router(state);
+        let mut doc = put_doc(episode, &[]);
+        doc["media_kind"] = json!("episode");
+        call(&app, "PUT", "/content-marks", doc).await;
+        let (_, v) = call(&app, "GET", "/content-marks/review", Value::Null).await;
+        assert_eq!(v["films"][0]["title"], "Test Show S01E02 · Two");
+        let path = format!("/content-marks/review?media_kind=episode&media_id={episode}");
+        let (_, v) = call(&app, "GET", &path, Value::Null).await;
+        assert_eq!(v["title"], "Test Show S01E02 · Two");
+    }
+
     #[tokio::test]
     async fn marks_round_trip_and_manual_marks_survive_reanalysis() {
         let state = test_state().await;
@@ -721,6 +1522,14 @@ mod tests {
             .unwrap();
         assert_eq!(put.status(), StatusCode::OK);
         assert_eq!(body_json(put).await, json!({ "ok": true, "replaced": 2 }));
+
+        // Swearing applies by itself; the violent scene waits for an admin.
+        let v = get().await;
+        assert_eq!(v["analysis"]["checked"], json!(["language"]));
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["category"], "language");
+        approve_all(&app, movie_id).await;
 
         let v = get().await;
         assert_eq!(v["analysis"]["analyzer_version"], "0.1.0");
@@ -779,7 +1588,8 @@ mod tests {
         assert_eq!(manual["ok"], true);
         let manual_id = manual["id"].as_i64().unwrap();
 
-        // A re-analysis replaces the detected marks and keeps the manual one.
+        // A re-analysis replaces the detected marks nobody decided on and keeps
+        // the manual one and the approved one.
         let mut again = sample(movie_id);
         again["analyzer_version"] = json!("0.2.0");
         again["marks"] = json!([{ "category": "flashing", "level": 3, "start_ms": 500_000,
@@ -793,7 +1603,7 @@ mod tests {
         assert_eq!(items[0]["id"], manual_id);
         assert_eq!(items[0]["source"], "manual");
         assert_eq!(items[0]["confidence"], Value::Null);
-        assert_eq!(items[1]["category"], "flashing");
+        assert_eq!(items[1]["category"], "violence");
         assert_eq!(items[1]["source"], "detected");
 
         // An analysis that finds nothing still records that the film was checked.
@@ -803,7 +1613,7 @@ mod tests {
         assert_eq!(body_json(put).await, json!({ "ok": true, "replaced": 0 }));
         let v = get().await;
         assert!(v["analysis"].is_object());
-        assert_eq!(v["items"].as_array().unwrap().len(), 1);
+        assert_eq!(v["items"].as_array().unwrap().len(), 2);
 
         let del = |id: i64| {
             app.clone()
@@ -814,7 +1624,7 @@ mod tests {
             del(manual_id).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
-        assert_eq!(get().await["items"].as_array().unwrap().len(), 0);
+        assert_eq!(get().await["items"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -884,7 +1694,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "GET",
-                format!("/api/media/content-marks?media_kind=movie&media_id={movie_id}"),
+                format!("/api/media/content-marks/review?media_kind=movie&media_id={movie_id}"),
             ))
             .await
             .unwrap();
@@ -918,23 +1728,30 @@ mod tests {
         };
         let marks_uri = format!("/content-marks?media_kind=movie&media_id={movie_id}");
 
-        // A member may not write marks, place one, or delete one.
-        let denied = [
-            send("PUT", "/content-marks".into(), &ann, Some(sample(movie_id))),
-            send(
-                "POST",
-                "/content-marks/manual".into(),
-                &ann,
-                Some(
-                    json!({ "media_kind": "movie", "media_id": movie_id, "category": "sex",
-                             "level": 1, "start_ms": 0, "end_ms": 9, "action": "skip" }),
-                ),
+        // Every admin route refuses a member with a 403 (a 401 would reach the
+        // browser as the gateway's 502 for a broken principal).
+        let manual = json!({ "media_kind": "movie", "media_id": movie_id, "category": "sex",
+                             "level": 1, "start_ms": 0, "end_ms": 9, "action": "skip" });
+        let sign_off = json!({ "media_kind": "movie", "media_id": movie_id,
+                               "categories": ["violence"] });
+        let one = format!("?media_kind=movie&media_id={movie_id}");
+        for (method, path, body) in [
+            ("PUT", "/content-marks".to_string(), Some(sample(movie_id))),
+            ("POST", "/content-marks/manual".into(), Some(manual)),
+            ("DELETE", "/content-marks/1".into(), None),
+            (
+                "PUT",
+                "/content-marks/1".into(),
+                Some(json!({ "status": "approved" })),
             ),
-            send("DELETE", "/content-marks/1".into(), &ann, None),
-            send("GET", "/content-reports".into(), &ann, None),
-        ];
-        for d in denied {
-            assert_eq!(d.await.unwrap().status(), StatusCode::UNAUTHORIZED);
+            ("POST", "/content-marks/reviewed".into(), Some(sign_off)),
+            ("GET", "/content-marks/review".into(), None),
+            ("GET", format!("/content-marks/review{one}"), None),
+            ("GET", "/content-reports".into(), None),
+            ("GET", format!("/content-reports{one}"), None),
+        ] {
+            let res = send(method, path.clone(), &ann, body).await.unwrap();
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{method} {path}");
         }
 
         let put = send(
@@ -944,10 +1761,15 @@ mod tests {
             Some(sample(movie_id)),
         );
         assert_eq!(put.await.unwrap().status(), StatusCode::OK);
-        // Any member reads the marks.
-        let got = send("GET", marks_uri, &ann, None).await.unwrap();
+        // A member reads the marks: the automatic one, never the suggestion nor
+        // that one was found.
+        let got = send("GET", marks_uri.clone(), &ann, None).await.unwrap();
         assert_eq!(got.status(), StatusCode::OK);
-        assert_eq!(body_json(got).await["items"].as_array().unwrap().len(), 2);
+        let v = body_json(got).await;
+        assert_eq!(v["items"].as_array().unwrap().len(), 1);
+        assert_eq!(v["items"][0]["category"], "language");
+        assert_eq!(v["analysis"]["checked"], json!(["language"]));
+        assert!(!v.to_string().contains("suggested"));
 
         let report = |token: &str, id: i64, kind: &str, category: Option<&str>| {
             let mut body = json!({ "media_kind": "movie", "media_id": id, "kind": kind,

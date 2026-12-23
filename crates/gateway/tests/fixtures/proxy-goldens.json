@@ -1047,6 +1047,296 @@
       "state": null
     },
     {
+      "name": "media-core refuses a member on the content-marks review routes",
+      "env": {},
+      "unset": [],
+      "policies": {},
+      "upstream": [
+        {
+          "method": "GET",
+          "path": "/mc/api/media/content-marks/review",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden: admin role required\"}"
+        },
+        {
+          "method": "PUT",
+          "path": "/mc/api/media/content-marks/3",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden: admin role required\"}"
+        },
+        {
+          "method": "POST",
+          "path": "/mc/api/media/content-marks/reviewed",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden: admin role required\"}"
+        }
+      ],
+      "seed_sql": [],
+      "state_sql": [],
+      "steps": [
+        {
+          "name": "alice GET /api/media/content-marks/review",
+          "as": "alice",
+          "path": "/api/media/content-marks/review",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden: admin role required\"}",
+          "body_len": 42,
+          "body_sum": 3911,
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/mc/api/media/content-marks/review",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "alice GET /api/media/content-marks/review?media_kind=movie&media_id=7",
+          "as": "alice",
+          "path": "/api/media/content-marks/review?media_kind=movie&media_id=7",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden: admin role required\"}",
+          "body_len": 42,
+          "body_sum": 3911,
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/mc/api/media/content-marks/review",
+              "query": "media_kind=movie&media_id=7",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "alice PUT /api/media/content-marks/3",
+          "as": "alice",
+          "method": "PUT",
+          "path": "/api/media/content-marks/3",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"status\":\"approved\"}",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden: admin role required\"}",
+          "body_len": 42,
+          "body_sum": 3911,
+          "calls": [
+            {
+              "method": "PUT",
+              "path": "/mc/api/media/content-marks/3",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {
+                "content-type": "application/json"
+              },
+              "body": "{\"status\":\"approved\"}"
+            }
+          ]
+        },
+        {
+          "name": "alice POST /api/media/content-marks/reviewed",
+          "as": "alice",
+          "method": "POST",
+          "path": "/api/media/content-marks/reviewed",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"media_kind\":\"movie\",\"media_id\":7,\"categories\":[\"violence\"]}",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden: admin role required\"}",
+          "body_len": 42,
+          "body_sum": 3911,
+          "calls": [
+            {
+              "method": "POST",
+              "path": "/mc/api/media/content-marks/reviewed",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {
+                "content-type": "application/json"
+              },
+              "body": "{\"media_kind\":\"movie\",\"media_id\":7,\"categories\":[\"violence\"]}"
+            }
+          ]
+        }
+      ],
+      "state": null
+    },
+    {
+      "name": "media forwards an admin's content-marks review",
+      "env": {},
+      "unset": [],
+      "policies": {},
+      "upstream": [
+        {
+          "method": "GET",
+          "path": "/mc/api/media/content-marks/review",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"films\":[]}"
+        },
+        {
+          "method": "PUT",
+          "path": "/mc/api/media/content-marks/3",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"ok\":true}"
+        },
+        {
+          "method": "POST",
+          "path": "/mc/api/media/content-marks/reviewed",
+          "status": 409,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"conflict: suggestions in this category are still waiting for a decision\"}"
+        }
+      ],
+      "seed_sql": [],
+      "state_sql": [],
+      "steps": [
+        {
+          "name": "admin GET /api/media/content-marks/review",
+          "as": "admin",
+          "path": "/api/media/content-marks/review",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"films\":[]}",
+          "body_len": 12,
+          "body_sum": 1097,
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/mc/api/media/content-marks/review",
+              "query": "",
+              "principal": {
+                "sub": "local:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "role": "admin",
+                "auth_mode": "local"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "admin PUT /api/media/content-marks/3",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/media/content-marks/3",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"status\":\"approved\"}",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"ok\":true}",
+          "body_len": 11,
+          "body_sum": 1040,
+          "calls": [
+            {
+              "method": "PUT",
+              "path": "/mc/api/media/content-marks/3",
+              "query": "",
+              "principal": {
+                "sub": "local:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "role": "admin",
+                "auth_mode": "local"
+              },
+              "headers": {
+                "content-type": "application/json"
+              },
+              "body": "{\"status\":\"approved\"}"
+            }
+          ]
+        },
+        {
+          "name": "admin POST /api/media/content-marks/reviewed",
+          "as": "admin",
+          "method": "POST",
+          "path": "/api/media/content-marks/reviewed",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"media_kind\":\"movie\",\"media_id\":7,\"categories\":[\"violence\"]}",
+          "status": 409,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"conflict: suggestions in this category are still waiting for a decision\"}",
+          "body_len": 83,
+          "body_sum": 7841,
+          "calls": [
+            {
+              "method": "POST",
+              "path": "/mc/api/media/content-marks/reviewed",
+              "query": "",
+              "principal": {
+                "sub": "local:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "role": "admin",
+                "auth_mode": "local"
+              },
+              "headers": {
+                "content-type": "application/json"
+              },
+              "body": "{\"media_kind\":\"movie\",\"media_id\":7,\"categories\":[\"violence\"]}"
+            }
+          ]
+        }
+      ],
+      "state": null
+    },
+    {
       "name": "media rating gate with radarr down and no media.db identity",
       "env": {},
       "unset": [],
