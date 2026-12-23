@@ -18,6 +18,7 @@ path = "src/lib.rs"
 
 [dependencies]
 emerald-contracts = { path = "../emerald-contracts" }
+room-correction = { path = "../room-correction" }
 axum = { version = "0.8", features = ["json", "query", "macros"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "fs", "signal", "net", "time"] }
 tower = "0.5"
@@ -36,6 +37,7 @@ croner = "4"
 walkdir = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 sha2.workspace = true
+base64.workspace = true
 # Photo scan: EXIF taken-at/dimensions without spawning ffprobe per image.
 kamadak-exif = "0.6"
 # Podcast RSS parsing (pull parser; serde mode fights itunes: namespaces).

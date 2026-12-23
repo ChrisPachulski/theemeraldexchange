@@ -13,15 +13,20 @@
 //! - `/youtube/...`: the session; an unrated catalog, hidden from any cap.
 //! - everything else: the session.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, post};
+use futures_util::TryStreamExt as _;
+use media_core::playback_budget::ROOM_TTFB;
+use media_core::routes::CAPTURE_BODY_LIMIT;
 use serde_json::{Map, Value, json};
 
 use super::{MEDIA_TTFB, Proxy, copy, principal, query_without_token, req_id, token_caller};
@@ -47,6 +52,24 @@ pub(super) const FORWARD_RESPONSE: &[&str] = &[
     "cache-control",
     "x-accel-buffering",
 ];
+
+/// `/room/sessions/<id>/<call>`: the call. Digits only, so an encoded or
+/// nested path never earns the larger body limit.
+fn room_call(subpath: &str) -> Option<&str> {
+    let (id, call) = subpath.strip_prefix("/room/sessions/")?.split_once('/')?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(call)
+}
+
+/// A phone's recording for room correction: megabytes of WAV, exempt from the
+/// control-body limit.
+pub(crate) fn is_room_capture(method: &Method, path: &str) -> bool {
+    *method == Method::POST
+        && path.strip_prefix("/api/media").and_then(room_call) == Some("captures")
+}
+
+fn too_large() -> Response {
+    err(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large")
+}
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -194,6 +217,15 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
     }
     copy(&parts.headers, &mut headers, FORWARD_REQUEST);
 
+    if is_room_capture(&parts.method, parts.uri.path()) {
+        return forward_recording(&st, &parts.headers, &url, headers, body).await;
+    }
+    // Encoding the test programme or a solve takes longer than a library call.
+    let ttfb = match room_call(subpath) {
+        Some("signal.m4a" | "solve") => ROOM_TTFB,
+        _ => MEDIA_TTFB,
+    };
+
     let has_body = !matches!(parts.method, Method::GET | Method::HEAD);
     let mut forwarded = None;
     let mut watched = None;
@@ -220,14 +252,7 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
 
     let res = match st
         .proxy
-        .send(
-            "media-core",
-            parts.method,
-            &url,
-            headers,
-            forwarded,
-            MEDIA_TTFB,
-        )
+        .send("media-core", parts.method, &url, headers, forwarded, ttfb)
         .await
     {
         Ok(res) => res,
@@ -256,6 +281,52 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
         );
     }
     super::respond(res, Some(FORWARD_RESPONSE))
+}
+
+/// Stream a room recording to media-core, up to [`CAPTURE_BODY_LIMIT`]. The
+/// caller has been authenticated before the first body byte is read.
+async fn forward_recording(
+    st: &AppState,
+    request: &HeaderMap,
+    url: &str,
+    mut headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let declared = request
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
+    if declared.is_some_and(|n| n > CAPTURE_BODY_LIMIT) {
+        return too_large();
+    }
+    copy(request, &mut headers, &["content-type"]);
+    let over = Arc::new(AtomicBool::new(false));
+    let seen = over.clone();
+    let stream = Body::new(http_body_util::Limited::new(body, CAPTURE_BODY_LIMIT))
+        .into_data_stream()
+        .inspect_err(move |e| {
+            let limit = std::error::Error::source(e)
+                .is_some_and(|e| e.is::<http_body_util::LengthLimitError>());
+            seen.fetch_or(limit, Ordering::Relaxed);
+        });
+    let sent = st
+        .proxy
+        .send(
+            "media-core",
+            Method::POST,
+            url,
+            headers,
+            Some(reqwest::Body::wrap_stream(stream)),
+            ROOM_TTFB,
+        )
+        .await;
+    match sent {
+        _ if over.load(Ordering::Relaxed) => too_large(),
+        Ok(res) if res.status() == StatusCode::UNAUTHORIZED => {
+            err(StatusCode::BAD_GATEWAY, "media_core_auth_failed")
+        }
+        Ok(res) => super::respond(res, Some(FORWARD_RESPONSE)),
+        Err(res) => res,
+    }
 }
 
 // --- the watched signal (services/localMediaWatchSignal.ts, watchSignal.ts) ---
@@ -379,6 +450,7 @@ struct Caps {
     alt_audio: bool,
     dolby_vision: bool,
     max_bitrate: Option<f64>,
+    room_profile: Option<String>,
 }
 
 impl Caps {
@@ -408,6 +480,11 @@ impl Caps {
             max_bitrate: number("max_bitrate")
                 .filter(|n| n.is_finite() && *n > 0.0)
                 .map(f64::floor),
+            // Any id media-core does not know is answered as unknown.
+            room_profile: r
+                .get("room_profile")
+                .filter(|v| !v.is_null())
+                .map(crate::tmdb::js_string),
         }
     }
 
@@ -424,6 +501,11 @@ impl Caps {
         });
         if let Some(m) = self.max_bitrate {
             b["max_bitrate"] = num(m);
+        }
+        if let Some(id) = &self.room_profile {
+            b["room_profile"] = json!(id);
+            // Whether a surround profile fits depends on the player.
+            b["native_hls"] = json!(self.native_hls);
         }
         b
     }
@@ -468,6 +550,9 @@ impl Caps {
             }
             if force_transcode {
                 q.append_pair("force_transcode", "true");
+            }
+            if let Some(id) = &self.room_profile {
+                q.append_pair("room_profile", id);
             }
         }
         url.query().unwrap_or_default().to_string()
@@ -569,12 +654,15 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
     if grant.get("directPlay").is_some_and(truthy) && !force_hls {
         let rid = media_token::resource_id(&kind, &id);
         let token = media_token::sign(secret, &actor.session.sub, &rid, media_token::DIRECT, ttl);
-        return Json(json!({
-            "delivery": "progressive",
-            "url": format!("/api/media/stream/{kind}/{id}?t={token}"),
-            "durationSecs": duration_secs,
-        }))
-        .into_response();
+        return played(
+            &caps,
+            &grant,
+            json!({
+                "delivery": "progressive",
+                "url": format!("/api/media/stream/{kind}/{id}?t={token}"),
+                "durationSecs": duration_secs,
+            }),
+        );
     }
 
     // 2b. A transcoder session, started by media-core's handoff.
@@ -663,7 +751,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         }
     }
 
-    Json(json!({
+    let answer = json!({
         "delivery": "hls",
         "url": with_token(text(&handoff, "masterUrl").unwrap_or(manifest)),
         "heartbeatUrl": text(&handoff, "heartbeatUrl").map_or(Value::Null, |h| Value::String(with_token(h))),
@@ -672,8 +760,20 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         "durationSecs": duration_secs,
         "subtitle": subtitle,
         "trickplayUrl": trickplay,
-    }))
-    .into_response()
+    });
+    played(&caps, &handoff, answer)
+}
+
+/// The playback answer. A client that named a room profile also learns what
+/// became of it, from the media-core reply that decided the delivery.
+fn played(caps: &Caps, decided: &Value, mut answer: Value) -> Response {
+    if caps.room_profile.is_some() {
+        answer["room_correction"] = decided
+            .get("room_correction")
+            .cloned()
+            .unwrap_or_else(|| json!("unavailable"));
+    }
+    Json(answer).into_response()
 }
 
 /// Poll the manifest until it lists a segment (`.ts` or fMP4 `.m4s`), within

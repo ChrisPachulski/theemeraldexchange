@@ -8,7 +8,7 @@
 //! consume the type.
 
 use axum::Json;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -42,6 +42,7 @@ mod photos;
 mod playlists;
 mod podcasts;
 mod refresh;
+mod room;
 mod scan;
 mod stores;
 mod stream;
@@ -54,6 +55,10 @@ mod youtube;
 
 pub use markers::{MarkerQuery, MarkerUpsert};
 pub use podcasts::PodcastAddBody;
+pub use room::CAPTURE_BODY_LIMIT;
+pub(crate) use room::{
+    clear_programmes as clear_room_programmes, purge_expired as purge_room_sessions,
+};
 pub use stores::{ListItemBody, ListItemQuery, NameBody, ReorderBody};
 pub use subtitles::{SubtitleFileQuery, SubtitleLangBody};
 pub use watch::{WatchQuery, WatchUpsert};
@@ -83,6 +88,10 @@ use self::podcasts::{
     add_podcast, delete_podcast, list_podcast_episodes, list_podcasts, refresh_podcast_route,
 };
 use self::refresh::refresh_title;
+use self::room::{
+    create_room_session, delete_room_profile, delete_room_session, list_room_profiles,
+    list_room_sessions, post_room_capture, room_signal, solve_room_session,
+};
 use self::scan::{scan_status, trigger_scan};
 use self::stream::{play_grant, stream_file};
 use self::subtitles::{
@@ -190,6 +199,19 @@ pub fn router(state: AppState) -> Router {
         .route("/match/{kind}/{id}", post(fix_match))
         .route("/duplicates", get(list_duplicates))
         .route("/language-checks", get(list_language_checks))
+        .route(
+            "/room/sessions",
+            get(list_room_sessions).post(create_room_session),
+        )
+        .route(
+            "/room/sessions/{id}",
+            axum::routing::delete(delete_room_session),
+        )
+        .route("/room/profiles", get(list_room_profiles))
+        .route(
+            "/room/profiles/{id}",
+            axum::routing::delete(delete_room_profile),
+        )
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             API_REQUEST_TIMEOUT,
@@ -197,8 +219,23 @@ pub fn router(state: AppState) -> Router {
 
     let stream_api = Router::new().route("/stream/{kind}/{id}", get(stream_file));
 
+    // Room correction's slow calls: a recording uploaded over Wi-Fi, five
+    // minutes of sound to encode, a solve. The timeout only bounds a stuck one.
+    let room_api = Router::new()
+        .route("/room/sessions/{id}/signal.m4a", get(room_signal))
+        .route(
+            "/room/sessions/{id}/captures",
+            post(post_room_capture).layer(DefaultBodyLimit::max(CAPTURE_BODY_LIMIT)),
+        )
+        .route("/room/sessions/{id}/solve", post(solve_room_session))
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            crate::playback_budget::ROOM_REQUEST_TIMEOUT,
+        ));
+
     let api = timed_api
         .merge(stream_api)
+        .merge(room_api)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             principal_layer,

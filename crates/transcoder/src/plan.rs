@@ -25,8 +25,11 @@
 //! invocation. No real transcode happens here.
 
 use media_core::capability::{ClientCaps, decide, over_bitrate_cap};
+pub use media_core::models::preferred_audio_index;
 use media_core::models::{AudioTrack, MediaFileRow, SubtitleTrack};
-use serde::Serialize;
+use media_core::room::{RoomMatrix, aac_kbps, client_fits, track_fits};
+use serde::{Serialize, Serializer};
+use std::sync::Arc;
 
 /// Target H.264 height once we re-encode. The capability matrix only ever
 /// down-scales to 1080p in v1 (§4.3); 4K passthrough requires an HEVC-capable
@@ -100,6 +103,20 @@ pub enum AudioOp {
     Copy,
     /// `-c:a aac -b:a <kbps>k`.
     EncodeAac { bitrate_kbps: u32 },
+    /// Decode, play through a room-correction profile's filters, encode to AAC
+    /// with one channel per speaker of the profile. See [`apply_room`].
+    RoomCorrected {
+        /// Channel count of the source track, which picks its channel mapping.
+        source_channels: i64,
+        bitrate_kbps: u32,
+        #[serde(serialize_with = "room_digest")]
+        room: Arc<RoomMatrix>,
+    },
+}
+
+/// The plan is echoed in the grant response; megabytes of filters are not.
+fn room_digest<S: Serializer>(room: &Arc<RoomMatrix>, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(room.digest())
 }
 
 /// What to do with subtitles.
@@ -195,6 +212,37 @@ impl TranscodePlan {
     /// True iff the file can be sent as-is (no ffmpeg).
     pub fn is_direct_play(&self) -> bool {
         matches!(self, TranscodePlan::DirectPlay { .. })
+    }
+
+    /// Whether the track that plays first goes through a room-correction
+    /// profile: what the client is told it hears.
+    pub fn plays_corrected(&self) -> bool {
+        matches!(
+            self,
+            TranscodePlan::Transcode {
+                audio: AudioOp::RoomCorrected { .. },
+                ..
+            }
+        )
+    }
+
+    /// The room-correction filters any of the plan's audio plays through.
+    pub fn room(&self) -> Option<&Arc<RoomMatrix>> {
+        let TranscodePlan::Transcode {
+            audio,
+            extra_audio,
+            alt_audio,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        std::iter::once(audio)
+            .chain(extra_audio.iter().chain(alt_audio).map(|(_, op)| op))
+            .find_map(|op| match op {
+                AudioOp::RoomCorrected { room, .. } => Some(room),
+                _ => None,
+            })
     }
 
     /// True iff the plan RE-ENCODES the video stream (libx264/HW H.264) — the
@@ -578,26 +626,6 @@ fn plan_transcode_ops_with(
     }
 }
 
-/// True for a BCP-47 / ISO-639 English audio language tag ("en", "eng",
-/// "en-US", or the bare word "english"). Tag-only, like the client's
-/// `AudioPreference.isEnglish`, so "bn"/"Bengali" never reads as English.
-fn is_english_lang(tag: &str) -> bool {
-    let t = tag.trim().to_ascii_lowercase();
-    t == "en" || t == "eng" || t == "english" || t.starts_with("en-") || t.starts_with("en_")
-}
-
-/// Audio-relative index (`-map 0:a:<n>`) of the track to play: the first
-/// English-tagged audio track, else 0 (the file's first audio). Some releases
-/// flag a foreign track DEFAULT (e.g. Italian on "Hoppers"), so `0:a:0` blindly
-/// played the wrong language; this forces English — the same default-to-English
-/// correction Plex/Jellyfin apply, and the client's `AudioPreference` mirrors.
-pub fn preferred_audio_index(file: &MediaFileRow) -> usize {
-    file.audio_tracks()
-        .iter()
-        .position(|t| t.language.as_deref().map(is_english_lang).unwrap_or(false))
-        .unwrap_or(0)
-}
-
 /// Audio op: copy only when the chosen track (see [`preferred_audio_index`]) is
 /// a codec the CLIENT advertised AND (for AAC) within the client's appendable
 /// channel count; otherwise re-encode to AAC (the args builder downmixes to
@@ -762,6 +790,43 @@ pub fn reencode_late_packet_configured_audio(
     changed
 }
 
+/// Play every audio track of `plan` through `room`, so switching language keeps
+/// the correction. A track with no usable channel count keeps its op, and a
+/// profile with more speakers than the client accepts leaves the plan alone:
+/// both play the original sound.
+pub fn apply_room(
+    plan: &mut TranscodePlan,
+    file: &MediaFileRow,
+    caps: &ClientCaps,
+    room: &Arc<RoomMatrix>,
+) {
+    let TranscodePlan::Transcode {
+        audio,
+        audio_index,
+        extra_audio,
+        alt_audio,
+        ..
+    } = plan
+    else {
+        return;
+    };
+    if !client_fits(room.layout(), caps) {
+        return;
+    }
+    let tracks = file.audio_tracks();
+    let primary = std::iter::once((*audio_index, audio));
+    let others = extra_audio.iter_mut().chain(alt_audio);
+    for (index, op) in primary.chain(others.map(|(i, op)| (*i, op))) {
+        if let Some(track) = tracks.get(index).filter(|t| track_fits(t)) {
+            *op = AudioOp::RoomCorrected {
+                source_channels: track.channels.unwrap_or(2),
+                bitrate_kbps: aac_kbps(room.layout()),
+                room: room.clone(),
+            };
+        }
+    }
+}
+
 /// The ADDITIONAL audio tracks to mux after the primary (English-preferred) one,
 /// as `(audio-relative index, per-track op)` in menu order. Empty unless the
 /// client is a `native_hls` player (AVPlayer exposes in-band alt-audio) AND the
@@ -808,6 +873,7 @@ fn other_audio_tracks(file: &MediaFileRow, caps: &ClientCaps) -> Vec<(usize, Aud
 mod tests {
     use super::*;
     use media_core::models::{AudioTrack, SubtitleTrack};
+    use media_core::room::{FilterMatrix, Layout};
 
     fn caps_h264_1080_sdr() -> ClientCaps {
         ClientCaps {
@@ -2485,5 +2551,116 @@ mod tests {
             TranscodePlan::Transcode { video, .. } => assert_eq!(video, VideoOp::Copy),
             other => panic!("expected copy-remux, got {other:?}"),
         }
+    }
+
+    fn room(layout: Layout) -> Arc<RoomMatrix> {
+        let m = FilterMatrix::identity(layout.channels(), 8);
+        Arc::new(RoomMatrix::new(layout, &m).unwrap())
+    }
+
+    fn surround_film() -> MediaFileRow {
+        let track = |index, codec: &str, channels, language: &str| AudioTrack {
+            index,
+            codec: Some(codec.into()),
+            channels,
+            language: Some(language.into()),
+            title: None,
+        };
+        file(
+            Some("mp4"),
+            Some("h264"),
+            Some(1080),
+            None,
+            vec![
+                track(1, "ac3", Some(6), "ita"),
+                track(2, "aac", Some(2), "eng"),
+                track(3, "aac", None, "fra"),
+            ],
+            Vec::new(),
+        )
+    }
+
+    fn ops(plan: &TranscodePlan) -> Vec<(usize, Option<i64>)> {
+        let TranscodePlan::Transcode {
+            audio,
+            audio_index,
+            extra_audio,
+            alt_audio,
+            ..
+        } = plan
+        else {
+            panic!("direct play");
+        };
+        std::iter::once((*audio_index, audio))
+            .chain(extra_audio.iter().chain(alt_audio).map(|(i, op)| (*i, op)))
+            .map(|(i, op)| match op {
+                AudioOp::RoomCorrected {
+                    source_channels, ..
+                } => (i, Some(*source_channels)),
+                _ => (i, None),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_room_profile_corrects_every_language_and_copies_the_video() {
+        let film = surround_film();
+        let native = ClientCaps {
+            native_hls: true,
+            ..caps_h264_1080_sdr()
+        };
+        let web = ClientCaps {
+            alt_audio: true,
+            ..caps_h264_1080_sdr()
+        };
+        for (caps, layout) in [
+            (&native, Layout::Surround51),
+            (&native, Layout::Stereo),
+            (&web, Layout::Stereo),
+        ] {
+            let mut plan = plan_transcode_forced(&film, caps);
+            apply_room(&mut plan, &film, caps, &room(layout));
+            // English first; the track of unknown shape keeps the original sound.
+            assert_eq!(ops(&plan), [(1, Some(2)), (0, Some(6)), (2, None)]);
+            assert!(matches!(
+                plan,
+                TranscodePlan::Transcode {
+                    video: VideoOp::Copy,
+                    ..
+                }
+            ));
+            assert!(plan.room().is_some());
+        }
+    }
+
+    #[test]
+    fn a_surround_profile_leaves_a_stereo_only_client_the_original() {
+        let film = surround_film();
+        let caps = caps_h264_1080_sdr();
+        let before = plan_transcode_forced(&film, &caps);
+        let mut plan = before.clone();
+        apply_room(&mut plan, &film, &caps, &room(Layout::Surround51));
+        assert_eq!(plan, before);
+    }
+
+    #[test]
+    fn plans_differ_by_filters_and_never_print_them() {
+        let film = surround_film();
+        let caps = caps_h264_1080_sdr();
+        let original = plan_transcode_forced(&film, &caps);
+        let with = |room: &Arc<RoomMatrix>| {
+            let mut plan = original.clone();
+            apply_room(&mut plan, &film, &caps, room);
+            plan
+        };
+        let mut other = FilterMatrix::identity(2, 8);
+        other.data[0] = 0.5;
+        let other = Arc::new(RoomMatrix::new(Layout::Stereo, &other).unwrap());
+        let one = with(&room(Layout::Stereo));
+        assert_eq!(one, with(&room(Layout::Stereo)), "same filters coalesce");
+        assert_ne!(one, with(&other));
+        assert_ne!(one, original);
+        let json = serde_json::to_string(&one).unwrap();
+        assert!(json.len() < 1000, "{json}");
     }
 }

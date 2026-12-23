@@ -72,6 +72,7 @@ pub(super) async fn test_state_enforce(secret: &str) -> AppState {
         artwork_dir: std::path::PathBuf::from("./data/artwork"),
         images_dir: std::path::PathBuf::from("./data/images"),
         themes_dir: std::path::PathBuf::from("./data/themes"),
+        room_dir: std::path::PathBuf::from("./data/room"),
         image_cache_bytes: crate::config::DEFAULT_IMAGE_CACHE_MB * 1024 * 1024,
         tmdb_image_base: DEAD_ORIGIN.into(),
     });

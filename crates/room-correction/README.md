@@ -37,21 +37,50 @@ own room correction must be off.
 
 | Call | Body | Answer |
 |---|---|---|
-| `POST /room/sessions` | `{"name", "layout": "2.0"\|"5.1"\|"7.1", "verify_profile"?: id}` | `{"id", "layout", "period_seconds", "record_seconds", "signal_url"}` |
-| `GET /room/sessions/{id}/signal.m4a` | | the test programme; run through the profile when `verify_profile` was given |
-| `POST /room/sessions/{id}/captures?seat=1&spot=1` | `audio/wav` | `{"seat", "spot", "accepted", "problem"?: "clipped"\|"too_quiet"\|"too_short"\|"no_test_sound"\|"missing_speaker", "speakers": [{"channel", "snr_db"}]}`; the same seat and spot replaces the earlier one |
+| `POST /room/sessions` | `{"name", "layout": "2.0"\|"5.1"\|"7.1", "verify_profile"?: id}` | a session |
+| `GET /room/sessions` | | `{"sessions": [session]}`, newest first, unexpired only |
+| `DELETE /room/sessions/{id}` | | 204 |
+| `GET /room/sessions/{id}/signal.m4a` | | the test programme, with byte ranges; run through the profile when `verify_profile` was given |
+| `POST /room/sessions/{id}/captures?seat=1&spot=1` | `audio/wav`, 48 kHz mono, up to 24 MiB | `{"seat", "spot", "accepted", "problem"?: "clipped"\|"too_quiet"\|"too_short"\|"no_test_sound"\|"missing_speaker", "speakers": [{"channel", "snr_db"}]}` |
 | `POST /room/sessions/{id}/solve` | | a profile (or, for a verify session, the profile with `measured_after_db` filled in) |
-| `GET /room/profiles` | | `{"profiles": [profile]}` |
+| `GET /room/profiles` | | `{"profiles": [profile]}`, newest first |
 | `DELETE /room/profiles/{id}` | | 204 |
+
+A session: `{"id", "name", "layout", "period_seconds", "record_seconds", "signal_url",
+"verify_profile": id|null}`. It ends, with its captures, a day after it was made.
 
 A profile: `{"id", "name", "layout", "created_at", "corrects": bool, "seats": [{"seat",
 "before_db", "predicted_after_db", "measured_after_db": number|null}], "curve": {"hz": [],
 "before_db": [], "predicted_after_db": []}}`. `*_db` for a seat is bass unevenness as defined below.
 
-Playback: add `room_profile=<id>` to `GET /stream/{kind}/{id}` or `"room_profile": id` to the
-`/play/{kind}/{id}/grant` body. Absent means the original sound, with a request identical to
-today's. An unknown profile, or a track the profile does not fit, plays the original sound.
-Servers that support this add `"room_correction": true` to `/api/limits`.
+- Ids are JSON strings. `speakers[].channel` is a name: FL, FR, FC, LFE, SL, SR, BL, BR.
+- Every signed-in member sees all sessions and profiles and can play the test programme. Only the
+  maker or an admin adds captures, solves, verifies or deletes.
+- `seat` and `spot` go from 1 to 64. An accepted recording replaces the earlier one for its seat and
+  spot; a refused one leaves it.
+- A solve can take longer than a proxy waits. It goes on regardless: ask again for the result. More
+  captures and another solve update the session's profile.
+- 503 `feature_disabled` for the test programme means the server has no ffmpeg.
+
+Playback: add `"room_profile": id` to the body of the gateway's `POST /playback/{kind}/{id}`, or in
+media-core `room_profile=<id>` to `GET /stream/{kind}/{id}` and `"room_profile": id` to the
+`/play/{kind}/{id}/grant` body. Absent means the original sound, with a request and an answer
+identical to today's. When a request names a profile, its answer says what plays, in
+`"room_correction"`:
+
+| Value | Meaning |
+|---|---|
+| `applied` | the sound plays through the profile |
+| `unknown_profile` | no such profile; the original plays |
+| `unsuitable_track` | the track that plays has no known channel count, or the client cannot play every speaker of the profile; the original plays |
+| `unavailable` | the profile corrects nothing, or this server cannot apply it now; the original plays |
+
+A 5.1 or 7.1 profile needs `native_hls`, or `aac_max_channels` of at least 6 or 8. A profile's
+speakers are designed together, so its outputs are never folded down. Tracks with other layouts
+than the profile's are mapped to it, with the fold-down gains playback has without correction.
+Every language of the film that can be corrected is.
+
+Servers that support this add `"roomCorrection": true` to `/api/limits`.
 
 ## The measure
 

@@ -1347,6 +1347,13 @@ impl SessionManager {
             .await
             .map_err(|e| StartError::Io(e.to_string()))?;
 
+        if let Some(room) = opts.plan.room() {
+            let wav = dir.join(crate::args::ROOM_IMPULSES_NAME);
+            tokio::fs::write(wav, room.impulse_wav())
+                .await
+                .map_err(|e| StartError::Io(e.to_string()))?;
+        }
+
         // Kick the one-shot sidecar subtitle extraction (best-effort, detached):
         // a SEPARATE short ffmpeg pass writes a complete subtitles.vtt beside the
         // segments without -re/HLS, so it never delays the live stream's first

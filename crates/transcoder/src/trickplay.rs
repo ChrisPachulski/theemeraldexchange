@@ -440,10 +440,12 @@ pub(crate) fn audio_renditions_args(
         "-i".into(),
         input.into(),
     ]);
+    let slots: Vec<_> = tracks.iter().map(|(i, op)| (*i, op)).collect();
+    crate::args::push_room_filters(&mut a, session_dir, &slots);
     for (audio_index, op) in tracks {
         a.extend([
             "-map".into(),
-            format!("0:a:{audio_index}?"),
+            crate::args::audio_map(*audio_index, op),
             "-vn".into(),
             "-sn".into(),
         ]);
@@ -457,6 +459,12 @@ pub(crate) fn audio_renditions_args(
                 a.push("aac".into());
                 a.push("-ac".into());
                 a.push("2".into());
+                a.push("-b:a".into());
+                a.push(format!("{bitrate_kbps}k"));
+            }
+            crate::plan::AudioOp::RoomCorrected { bitrate_kbps, .. } => {
+                a.push("-c:a".into());
+                a.push("aac".into());
                 a.push("-b:a".into());
                 a.push(format!("{bitrate_kbps}k"));
             }
@@ -962,5 +970,36 @@ mod tests {
             "-hide_banner -loglevel error -nostdin -i /s/thumb_00003.ts -frames:v 1 \
              -c:v mjpeg -q:v 5 -f mjpeg -y /s/thumb_00003.jpg.1.partial"
         );
+    }
+
+    #[test]
+    fn corrected_renditions_share_one_impulse_input_and_leave_others_alone() {
+        use crate::plan::AudioOp;
+        use media_core::room::{FilterMatrix, Layout, RoomMatrix};
+        let room = RoomMatrix::new(Layout::Stereo, &FilterMatrix::identity(2, 8)).unwrap();
+        let corrected = AudioOp::RoomCorrected {
+            source_channels: 6,
+            bitrate_kbps: 256,
+            room: std::sync::Arc::new(room),
+        };
+        let tracks = [
+            (0, corrected.clone()),
+            (1, AudioOp::Copy),
+            (2, corrected.clone()),
+        ];
+        let args = audio_renditions_args("/m.mkv", "/s", &tracks, 9, 30);
+        let j = args.join(" ");
+        assert!(
+            j.starts_with(
+                "-hide_banner -loglevel warning -nostdin -ss 9 -fflags +genpts -i /m.mkv \
+                 -i /s/room.wav -filter_complex [0:a:0]aresample"
+            ),
+            "{j}"
+        );
+        assert_eq!(j.matches("room.wav").count(), 1);
+        for map in ["-map [room0] ", "-map 0:a:1? ", "-map [room2] "] {
+            assert!(j.contains(map), "{map}: {j}");
+        }
+        assert!(j.contains("-c:a aac -b:a 256k -output_ts_offset 30"), "{j}");
     }
 }
