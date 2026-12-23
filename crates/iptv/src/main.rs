@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .map(|r| dvr::spawn_scheduler(pool.clone(), r, dvr::TICK_EVERY));
     // Ad breaks in finished recordings: a catch-up pass now, then after each
-    // recording (DVR on and AD_DETECT not 0; None otherwise).
+    // recording (DVR on and AD_DETECT=1; None otherwise).
     let ads = ad_detect::spawn(&state);
     let _backup = backup::spawn(pool.clone(), config.clone());
 

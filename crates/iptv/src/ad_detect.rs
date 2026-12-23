@@ -10,7 +10,7 @@
 //! Cost control (the NAS has six threads and also runs Plex): one recording
 //! at a time, the ffmpeg child at nice 19 with two decode threads, stopped
 //! (SIGSTOP) while a recording or live stream runs, a wall-clock limit, and
-//! `AD_DETECT=0` turns it off. Nothing but features is held in memory.
+//! Off unless `AD_DETECT=1`. Nothing but features is held in memory.
 //!
 //! When it runs: on a recording reaching `completed`, and at boot for every
 //! completed recording with no `recording_ad_state` row at the current
@@ -452,11 +452,11 @@ pub fn spawn_worker(
     Worker { task, cancel }
 }
 
-/// The detector for this service, or None when DVR is off or `AD_DETECT=0`.
+/// The detector for this service, or None when DVR is off or `AD_DETECT` is not 1.
 pub fn spawn(state: &AppState) -> Option<Worker> {
     let recorder = state.dvr.clone()?;
     if !state.config.ad_detect {
-        tracing::info!("ad detection off (AD_DETECT=0)");
+        tracing::info!("ad detection off (AD_DETECT is not 1)");
         return None;
     }
     let remux = state.streams.live.remux.clone();

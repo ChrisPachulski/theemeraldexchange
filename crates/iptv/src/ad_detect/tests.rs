@@ -840,15 +840,15 @@ async fn finishing_a_recording_wakes_the_detector() {
 fn the_env_switch_limit_and_threshold_are_read_with_safe_defaults() {
     use crate::config::{Config, test_config};
     let c = test_config(&[]);
-    assert!(c.ad_detect);
+    assert!(!c.ad_detect);
     assert_eq!(c.ad_detect_timeout_secs, 7200);
     assert_eq!(c.ad_detect_min_confidence, 0.8);
     let c = test_config(&[
-        ("AD_DETECT", "0"),
+        ("AD_DETECT", "1"),
         ("AD_DETECT_TIMEOUT_SECS", "600"),
         ("AD_DETECT_MIN_CONFIDENCE", "0.9"),
     ]);
-    assert!(!c.ad_detect);
+    assert!(c.ad_detect);
     assert_eq!(
         (c.ad_detect_timeout_secs, c.ad_detect_min_confidence),
         (600, 0.9)

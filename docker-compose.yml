@@ -459,6 +459,9 @@ services:
       # backend and iptv; unset keeps it off. Recordings go to /data/recordings
       # (the image's DVR_DIR), on the iptv data volume.
       DVR_ENABLED: "${DVR_ENABLED:-}"
+      # Ad breaks in finished recordings (src/ad_detect.rs): AD_DETECT=1 marks them
+      # for the Skip Ads button. Off until it has been scored on real recordings.
+      AD_DETECT: "${AD_DETECT:-}"
       RUST_LOG: "${IPTV_LOG:-iptv=info}"
 
   # ── transcoder (M4) — Rust HLS transcode service ──────────────────────────

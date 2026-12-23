@@ -61,8 +61,9 @@ pub struct Config {
     pub iptv_disabled: bool,
     pub dvr_enabled: bool,
     pub dvr_dir: String,
-    /// Ad break detection on finished recordings (`AD_DETECT=0` turns it off;
-    /// it only ever runs with DVR on).
+    /// Ad break detection on finished recordings (`AD_DETECT=1` turns it on;
+    /// off until it has been scored on real recordings, and it only ever runs
+    /// with DVR on).
     pub ad_detect: bool,
     /// Wall-clock limit on one recording's decode, not counting time paused.
     pub ad_detect_timeout_secs: u64,
@@ -177,7 +178,7 @@ impl Config {
             iptv_disabled: flag("IPTV_DISABLED"),
             dvr_enabled: flag("DVR_ENABLED"),
             dvr_dir: raw("DVR_DIR", "./data/recordings"),
-            ad_detect: get("AD_DETECT").as_deref() != Some("0"),
+            ad_detect: flag("AD_DETECT"),
             ad_detect_timeout_secs: pos("AD_DETECT_TIMEOUT_SECS", 7200)?,
             ad_detect_min_confidence: match opt("AD_DETECT_MIN_CONFIDENCE") {
                 None => 0.8,
