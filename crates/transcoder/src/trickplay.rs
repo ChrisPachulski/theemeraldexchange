@@ -156,11 +156,8 @@ pub(crate) struct AudioRendition {
 /// lets AVPlayer pick it by system-language preference; `DEFAULT` marks the
 /// primary; `URI` is present only for a separately-segmented rendition.
 pub(crate) fn audio_media_tag(rendition: &AudioRendition) -> String {
-    let language = rendition
-        .language
-        .as_deref()
-        .map(crate::subs_manifest::quoted);
-    let language_attr = match &language {
+    use crate::subs_manifest::quoted;
+    let language_attr = match rendition.language.as_deref().map(quoted) {
         Some(l) if !l.is_empty() => format!("LANGUAGE=\"{l}\","),
         _ => String::new(),
     };
@@ -171,7 +168,7 @@ pub(crate) fn audio_media_tag(rendition: &AudioRendition) -> String {
     };
     format!(
         "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"{AUDIO_GROUP_ID}\",NAME=\"{name}\",{language_attr}AUTOSELECT=YES,DEFAULT={default}{uri_attr}\n",
-        name = match crate::subs_manifest::quoted(&rendition.name) {
+        name = match quoted(&rendition.name) {
             n if n.is_empty() => "Audio".to_string(),
             n => n,
         },

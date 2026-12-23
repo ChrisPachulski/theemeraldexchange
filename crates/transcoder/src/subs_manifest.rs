@@ -27,10 +27,8 @@ use crate::plan::SidecarSubtitle;
 /// [`subs_playlist`], served by `routes::session_segment`).
 pub(crate) const SUBS_PLAYLIST_NAME: &str = "subs.m3u8";
 
-/// `value` as it may stand inside a quoted playlist attribute. Language tags and
-/// titles come from the media file, and a quote or line break in one would end
-/// the attribute and let the file write its own playlist lines (a rendition URI
-/// on another host, say). RFC 8216 has no escape, so those characters go.
+/// `value` as it may stand inside a quoted playlist attribute, which has no
+/// escape for a quote or a line break.
 pub(crate) fn quoted(value: &str) -> String {
     let kept: String = value
         .chars()
@@ -149,5 +147,25 @@ mod tests {
         assert!(subs_playlist(0.0).is_none());
         assert!(subs_playlist(-3.0).is_none());
         assert!(subs_playlist(f64::NAN).is_none());
+    }
+
+    #[test]
+    fn a_track_name_stays_inside_its_attribute() {
+        let name = "The \"Director's\"\ncut";
+        let subs = SidecarSubtitle {
+            source_index: 2,
+            language: Some(name.into()),
+            forced: false,
+        };
+        let audio = crate::trickplay::AudioRendition {
+            name: name.into(),
+            language: Some(name.into()),
+            is_default: true,
+            uri: None,
+        };
+        for line in [media_tag(&subs), crate::trickplay::audio_media_tag(&audio)] {
+            assert!(line.contains("NAME=\"The Director's cut\""), "{line}");
+            assert_eq!(line.matches('\n').count(), 1, "{line}");
+        }
     }
 }
