@@ -2214,6 +2214,7 @@ dependencies = [
  "emerald-contracts",
  "emerald-fetch",
  "fast_image_resize",
+ "flate2",
  "http-body",
  "image",
  "kamadak-exif",
@@ -4406,7 +4407,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tower",
- "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
 ]

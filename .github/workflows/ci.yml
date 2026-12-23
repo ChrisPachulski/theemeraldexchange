@@ -481,5 +481,8 @@ jobs:
       - name: Foreign dub reject test
         run: scripts/test-reject-foreign-dubs.sh
 
+      - name: Matcher export and score test
+        run: scripts/test-matcher-export.sh
+
       - name: Exposure monitor test
         run: scripts/test-exposure-monitor.sh

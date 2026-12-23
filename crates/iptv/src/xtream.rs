@@ -750,6 +750,16 @@ pub(crate) fn test_public(base: &str) {
     emerald_fetch::test_seams::treat_url_as_public(base);
 }
 
+/// Take a loopback port off the public list. The list outlives the server
+/// that registered a port, and the system hands freed ports out again: a test
+/// calls this for every port it has just been given, so a port a finished
+/// test called public is private again when another test's internal server
+/// gets it.
+#[cfg(test)]
+pub(crate) fn test_private(base: &str) {
+    emerald_fetch::test_seams::treat_url_as_private(base);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

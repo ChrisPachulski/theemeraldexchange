@@ -85,6 +85,8 @@ const FLAGS: &[&str] = &[
     "show_streams",
     "show_chapters",
     "show_frames",
+    "copyts",
+    "start_at_zero",
 ];
 
 /// Options followed by one value, without their `:stream` suffix. None of
@@ -102,6 +104,7 @@ const VALUED: &[&str] = &[
     "bufsize",
     "c",
     "compression_level",
+    "copypriorss",
     "copytb",
     "dts_delta_threshold",
     "f",

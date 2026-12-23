@@ -98,6 +98,16 @@ new titles.
 </details>
 
 <details>
+<summary><strong>Second reading</strong>: file names the scanner could not place are listed before anything changes</summary>
+
+**Second reading.** `MEDIA_SECOND_READING` is `off`, `dry-run` (the default) or `on`. media-core
+reads a file name a second way to number episodes it had filed without a number and to search
+TMDB once more for films and shows it could not match. With `dry-run` nothing changes and an
+admin can read what would change at `GET /api/media/second-reading`; `on` applies it; `off`
+skips it. A title an admin fixed by hand is never touched.
+</details>
+
+<details>
 <summary><strong>Platforms</strong>: Linux, macOS and Windows, amd64 and arm64</summary>
 
 **Platforms.** Images are multi-arch (linux/amd64 + linux/arm64) and boot-verified on both

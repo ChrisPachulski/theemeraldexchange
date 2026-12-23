@@ -73,6 +73,8 @@ impl AppState {
             http: emerald_fetch::InternalFetcher::builder()
                 .origin(&config.recommender_url)
                 .timeout(MIRROR_TIMEOUT)
+                // Never take the recommender secret to wherever a redirect points.
+                .no_redirects()
                 .build()
                 .expect("HTTP client builds"),
             // A read, not an indexer budget: a literal 10 req/s per caller.

@@ -177,6 +177,66 @@ pub(crate) const HLS_SEGMENT_SECS: u32 = 2;
 /// unaffected (hls.js rebases on the first fragment's PTS).
 pub(crate) const ALT_AUDIO_TS_OFFSET_SECS: u32 = 30;
 
+/// How far before its keyframe a copy-remux resume seeks.
+///
+/// `-ss <keyframe time>` does not start a stream copy on that keyframe. The
+/// demuxer is sent to the nearest keyframe at or before the seek point, and
+/// for a video with B-frames in a container that seeks by DTS (Matroska,
+/// MPEG-TS) ffmpeg first moves the seek point 3/23 s earlier, so it lands a
+/// whole GOP before; everything from there on is then copied, while re-encoded
+/// audio is cut at the seek point itself, which leaves the first segment with
+/// video and no audio. Rounding the time up to a whole second, as the session
+/// used to, only hid that for keyframes on whole seconds.
+///
+/// So the seek point goes this far BEFORE the keyframe and `-copypriorss 0`
+/// drops what the demuxer returns ahead of it: wherever the container lands,
+/// the first packet copied is the first keyframe at or after the seek point
+/// (the intended one), and audio, copied or re-encoded, starts within this
+/// much of it. Measured with ffmpeg 6.1 on Matroska, MP4, MOV, WebM and
+/// MPEG-TS, H.264 with B-frames, HEVC and MPEG-2. Larger than the rounding of
+/// a millisecond timebase, far smaller than a frame.
+pub(crate) const COPY_SEEK_BACKOFF_SECS: f64 = 0.002;
+
+fn keyframe_seek(keyframe_secs: Option<f64>) -> Option<f64> {
+    keyframe_secs
+        .map(|k| k - COPY_SEEK_BACKOFF_SECS)
+        .filter(|s| s.is_finite() && *s > 0.0)
+}
+
+/// The `-ss` value of a session's main child, `None` at the start of the
+/// title. A separate audio pass has to seek to the same value: the player
+/// lines the two up by timestamp, and each counts from its own `-ss`.
+pub(crate) fn input_seek(
+    start_secs: u64,
+    start_millis: u32,
+    keyframe_secs: Option<f64>,
+) -> Option<String> {
+    if let Some(seek) = keyframe_seek(keyframe_secs) {
+        return Some(format!("{seek:.3}"));
+    }
+    match (start_secs, start_millis) {
+        (0, 0) => None,
+        (secs, 0) => Some(secs.to_string()),
+        (secs, millis) => Some(format!("{secs}.{millis:03}")),
+    }
+}
+
+/// Bitstream filter for a copied video whose packets can arrive untimed.
+///
+/// libavformat drops the timestamp of a Matroska block that lies before zero,
+/// so a file with a negative start hands ffmpeg its first video packets with
+/// neither PTS nor DTS. ffmpeg fills in a DTS when it copies (the previous one
+/// plus the frame duration) but no PTS, and the MPEG-TS and MP4 muxers refuse
+/// a first packet without one: ffmpeg exits before it has written anything.
+/// This gives such a packet its DTS as PTS and leaves every timed packet as it
+/// is. Those frames are then presented in decode order (B-frames a few frames
+/// out of place until the timestamps start), which a viewer barely notices
+/// and is the price of not dropping the whole first GOP.
+///
+/// Only used on the retry of a spawn the muxer refused: on a healthy HEVC
+/// copy ffmpeg 6.1 rounds a few DTS differently with the filter in the chain.
+pub(crate) const FILL_MISSING_VIDEO_TS: &str = r"setts=pts=if(eq(PTS\,NOPTS)\,DTS\,PTS)";
+
 /// Is this media kind a LIVE source (an unbounded stream with no EOF)?
 ///
 /// Live streams must keep `omit_endlist`: ffmpeg only "ends" a live remux when
@@ -191,12 +251,40 @@ pub(crate) const ALT_AUDIO_TS_OFFSET_SECS: u32 = 30;
 /// correct live semantics; anything unrecognized is treated as FINITE — the
 /// failure mode of a mislabeled live stream (premature ENDLIST on upstream
 /// death) is more recoverable than every movie ending in a livelocked player.
-fn is_live_media_kind(kind: &str) -> bool {
+pub(crate) fn is_live_media_kind(kind: &str) -> bool {
     matches!(
         kind.trim().to_ascii_lowercase().as_str(),
         "live" | "iptv" | "channel"
     )
 }
+
+/// Audio filter on every AAC re-encode: start the encoded track at output
+/// time 0, padding silence up to the source track's first packet.
+///
+/// A track that begins after the video (a commentary or dub that starts 3 s
+/// in) otherwise leaves the first HLS segments with video packets only.
+/// hls.js sizes its MediaSource from the first segment, builds a video-only
+/// SourceBuffer, and dies with a fatal `bufferAppendError` when audio turns
+/// up in a later segment. `first_pts=0` makes libswresample insert the missing
+/// lead-in (and trim anything before 0); with no `async` it does nothing after
+/// the first frame, so a track that already starts at 0 is untouched. After
+/// an input `-ss` ffmpeg rebases timestamps to 0, so a resume needs no other
+/// value. Stream copies cannot be padded and are not covered.
+pub const AUDIO_START_PAD_FILTER: &str = "aresample=first_pts=0";
+
+/// True for the ffmpeg stderr lines that mean the SOURCE is damaged (as
+/// opposed to a bad argv or a dead disk): the copy-remux child prints one
+/// and exits at the first packet its bitstream filter cannot parse.
+pub fn is_damage_stderr_line(line: &str) -> bool {
+    line.contains("Invalid data found when processing input")
+        || line.contains("Error applying bitstream filters")
+}
+
+/// ffmpeg's exit status for `AVERROR_INVALIDDATA` (its low byte): how a
+/// copy-remux child that died on a damaged packet exits on ffmpeg 6.x.
+/// ffmpeg 5.1 exits 1 for every error, so the stderr line
+/// ([`is_damage_stderr_line`]) is the signal that works on both.
+pub const FFMPEG_EXIT_INVALID_DATA: i32 = 183;
 
 /// Everything [`ffmpeg_args_for`] needs to assemble one ffmpeg invocation.
 #[derive(Clone, Copy)]
@@ -212,6 +300,14 @@ pub struct ArgSpec<'a> {
     pub session_dir: &'a str,
     /// Seek offset for resume/seek (`-ss`); 0 for a fresh start.
     pub start_secs: u64,
+    /// Source time (seconds) of the keyframe a copy-remux resume must start
+    /// on; `None` for everything else. When set it replaces `start_secs` as
+    /// the seek (see [`COPY_SEEK_BACKOFF_SECS`]).
+    pub keyframe_secs: Option<f64>,
+    /// Give copied video packets that reach the muxer without a timestamp one
+    /// (see [`FILL_MISSING_VIDEO_TS`]). Off unless a first attempt died
+    /// having written only an empty segment.
+    pub fill_missing_ts: bool,
     /// Selected HW encoder family.
     pub encoder: HwEncoder,
     /// Full-hardware VAAPI decode (see [`ffmpeg_args_hw`] docs).
@@ -241,6 +337,15 @@ pub struct ArgSpec<'a> {
     /// a video re-encode's peak (see [`h264_rate_control`]); `None` (every
     /// client that sends no cap) leaves the ladder exactly as it was.
     pub client_max_kbps: Option<u32>,
+    /// The source picture is KNOWN to have an odd width or height (probed at
+    /// spawn for a video re-encode). Only then does an unscaled re-encode get
+    /// the even-dimension handling (see [`EVEN_CROP_FILTER`]); `false`, which
+    /// includes "not probed", leaves every argv exactly as it was.
+    pub source_odd_size: bool,
+    /// Milliseconds added to `start_secs`. Only a damage repair sets it: the
+    /// re-encode must pick the film up exactly where the kept segments end, or
+    /// everything timed against the playlist (subtitles) is off after it.
+    pub start_millis: u32,
 }
 
 /// Build the ffmpeg argument vector for a transcode plan (software-decode path).
@@ -284,6 +389,8 @@ pub fn ffmpeg_args_hw(
         input,
         session_dir,
         start_secs,
+        keyframe_secs: None,
+        fill_missing_ts: false,
         encoder,
         hw_decode,
         source_codec: None,
@@ -291,6 +398,8 @@ pub fn ffmpeg_args_hw(
         start_number: 0,
         source_avg_kbps: None,
         client_max_kbps: None,
+        source_odd_size: false,
+        start_millis: 0,
     })
 }
 
@@ -305,6 +414,8 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         input,
         session_dir,
         start_secs,
+        keyframe_secs,
+        fill_missing_ts,
         encoder,
         hw_decode,
         source_codec,
@@ -312,6 +423,8 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         start_number,
         source_avg_kbps,
         client_max_kbps,
+        source_odd_size,
+        start_millis,
     } = *spec;
     let (video, audio, subtitle, segment_format, audio_index, extra_audio, alt_audio) = match plan {
         TranscodePlan::DirectPlay { .. } => return Vec::new(),
@@ -458,10 +571,11 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         push(&mut a, "vulkan");
     }
 
-    // Seek BEFORE input for fast keyframe seek (§4.2). Omit at 0.
-    if start_secs > 0 {
+    // Seek BEFORE input for fast keyframe seek (§4.2). Omit at 0. A copy-remux
+    // resume seeks just short of its keyframe (see COPY_SEEK_BACKOFF_SECS).
+    if let Some(seek) = input_seek(start_secs, start_millis, keyframe_secs) {
         push(&mut a, "-ss");
-        a.push(start_secs.to_string());
+        a.push(seek);
     }
 
     // Real-time input pacing (`-re`) is for LIVE sources ONLY. A live remux
@@ -491,8 +605,18 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     // — not blindly `0:a:0`, which played a DEFAULT-flagged foreign track.
     push(&mut a, "-map");
     push(&mut a, "0:v:0");
-    push(&mut a, "-map");
-    a.push(format!("0:a:{audio_index}?"));
+    // A padded track (see `plan::pad_short_audio`) is left out entirely when
+    // the session starts at or after its last second: there is nothing left
+    // to decode, and an output that gains audio a segment late is worse than
+    // a video-only one. In-band extra tracks keep the map so their output
+    // stream numbers do not shift.
+    let audio_already_over = extra_audio.is_empty()
+        && matches!(audio, AudioOp::EncodeAacPadded { audio_end_secs, .. }
+            if start_secs >= u64::from(*audio_end_secs));
+    if !audio_already_over {
+        push(&mut a, "-map");
+        a.push(format!("0:a:{audio_index}?"));
+    }
     // Native (AVPlayer) clients also get the remaining audio tracks muxed in for
     // in-band language switching; the primary above stays first, so it's default.
     // Empty for browser/MSE (single track) — the single-audio path below is then
@@ -503,6 +627,10 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     }
 
     // ── Video ────────────────────────────────────────────────────────────
+    if fill_missing_ts && matches!(video, VideoOp::Copy | VideoOp::CopyDolbyVision(_)) {
+        push(&mut a, "-bsf:v");
+        push(&mut a, FILL_MISSING_VIDEO_TS);
+    }
     match video {
         VideoOp::Copy => {
             push(&mut a, "-c:v");
@@ -600,11 +728,24 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                 // AV1/VP9 HDR: CPU-decoded frames are hwuploaded to Vulkan for
                 // libplacebo (tone-map + scale), then hwmapped to a VAAPI surface
                 // for h264_vaapi. No trailing hwupload (already a GPU surface).
-                Some(build_cpu_vulkan_tonemap_filter(*scale_to_height))
+                Some(build_cpu_vulkan_tonemap_filter(
+                    *scale_to_height,
+                    source_odd_size,
+                ))
             } else if full_hw {
-                Some(build_vaapi_hw_filter(*scale_to_height, *tone_map))
+                Some(build_vaapi_hw_filter(
+                    *scale_to_height,
+                    *tone_map,
+                    source_odd_size,
+                ))
             } else {
-                build_video_filter(*scale_to_height, *tone_map, *burn_subtitle_index, input)
+                build_video_filter(
+                    *scale_to_height,
+                    *tone_map,
+                    *burn_subtitle_index,
+                    input,
+                    source_odd_size,
+                )
             };
 
             // VAAPI/QSV software-decode path: the CPU-decoded (and CPU-scaled/
@@ -666,7 +807,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
             push(&mut a, "-force_key_frames");
             a.push(format!("expr:gte(t,n_forced*{HLS_SEGMENT_SECS})"));
             push(&mut a, "-vf");
-            a.push(build_vaapi_dv_filter(*scale_to_height));
+            a.push(build_vaapi_dv_filter(*scale_to_height, source_odd_size));
         }
         VideoOp::EncodeDolbyVision {
             scale_to_height,
@@ -713,6 +854,8 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
             );
             if let Some(h) = scale_to_height {
                 vf.push_str(&format!(",scale=-2:{h}"));
+            } else if source_odd_size {
+                vf.push_str(&format!(",{EVEN_CROP_FILTER}"));
             }
             push(&mut a, "-vf");
             a.push(vf);
@@ -748,6 +891,24 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                 push(&mut a, "2");
                 push(&mut a, "-b:a");
                 a.push(format!("{bitrate_kbps}k"));
+                push(&mut a, "-af");
+                push(&mut a, AUDIO_START_PAD_FILTER);
+            }
+            AudioOp::EncodeAacPadded { .. } if audio_already_over => {}
+            AudioOp::EncodeAacPadded {
+                bitrate_kbps,
+                channels,
+                pad_to_secs,
+                ..
+            } => {
+                push(&mut a, "-c:a");
+                push(&mut a, "aac");
+                push(&mut a, "-ac");
+                a.push(channels.to_string());
+                push(&mut a, "-b:a");
+                a.push(format!("{bitrate_kbps}k"));
+                push(&mut a, "-af");
+                a.push(padded_audio_filter(*pad_to_secs, start_secs));
             }
         }
     } else {
@@ -774,6 +935,23 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                     push(&mut a, "2");
                     a.push(format!("-b:a:{i}"));
                     a.push(format!("{bitrate_kbps}k"));
+                    a.push(format!("-filter:a:{i}"));
+                    push(&mut a, AUDIO_START_PAD_FILTER);
+                }
+                AudioOp::EncodeAacPadded {
+                    bitrate_kbps,
+                    channels,
+                    pad_to_secs,
+                    ..
+                } => {
+                    a.push(format!("-c:a:{i}"));
+                    push(&mut a, "aac");
+                    a.push(format!("-ac:a:{i}"));
+                    a.push(channels.to_string());
+                    a.push(format!("-b:a:{i}"));
+                    a.push(format!("{bitrate_kbps}k"));
+                    a.push(format!("-filter:a:{i}"));
+                    a.push(padded_audio_filter(*pad_to_secs, start_secs));
                 }
             }
         }
@@ -794,6 +972,13 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     if !alt_audio.is_empty() {
         push(&mut a, "-output_ts_offset");
         a.push(ALT_AUDIO_TS_OFFSET_SECS.to_string());
+    }
+
+    // Copy-remux resume: copy nothing that precedes the seek point, so the
+    // video starts on the keyframe just after it (see COPY_SEEK_BACKOFF_SECS).
+    if keyframe_seek(keyframe_secs).is_some() {
+        push(&mut a, "-copypriorss");
+        push(&mut a, "0");
     }
 
     // ── HLS muxer (§4.2; mirrors iptvRemux.ts) ──────────────────────────────
@@ -894,6 +1079,32 @@ pub fn sidecar_vtt_args(input: &str, source_index: i64, out_path: &str) -> Vec<S
     a
 }
 
+/// Audio filter for a padded re-encode: the lead-in padding every AAC
+/// re-encode gets ([`AUDIO_START_PAD_FILTER`]), then `apad` extending the
+/// track with silence until `pad_to_secs` of SOURCE time. ffmpeg rebases
+/// timestamps to 0 after an input `-ss`, so `apad` gets what remains after
+/// `start_secs` (nothing when none remains). `whole_dur` is a minimum total
+/// length, so a track that is already long enough passes through untouched.
+fn padded_audio_filter(pad_to_secs: u32, start_secs: u64) -> String {
+    let remaining = u64::from(pad_to_secs).saturating_sub(start_secs);
+    if remaining > 0 {
+        format!("{AUDIO_START_PAD_FILTER},apad=whole_dur={remaining}")
+    } else {
+        AUDIO_START_PAD_FILTER.to_string()
+    }
+}
+
+/// Even output width and height as filter expressions of the input size.
+const EVEN_SIZE_ARGS: &str = "w=trunc(iw/2)*2:h=trunc(ih/2)*2";
+
+/// Guard for an unscaled re-encode of a source KNOWN to have an odd width or
+/// height. Every H.264 encoder here writes 4:2:0, which has no odd
+/// dimensions: libx264 refuses an 853x479 picture outright ("width not
+/// divisible by 2"), the session is respawned to the restart cap and the
+/// manifest answers 404. The crop cuts the odd last column and/or row from
+/// CPU frames; nothing is resampled or stretched.
+const EVEN_CROP_FILTER: &str = "crop=trunc(iw/2)*2:trunc(ih/2)*2";
+
 /// Compose the `-vf` filtergraph from scale / tone-map / burn-in. Returns
 /// `None` when no filter is needed (e.g. an encode driven solely by an audio
 /// or container change).
@@ -902,8 +1113,14 @@ fn build_video_filter(
     tone_map: bool,
     burn_subtitle_index: Option<i64>,
     input: &str,
+    source_odd_size: bool,
 ) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
+    if source_odd_size && scale_to_height.is_none() {
+        // First, so every later link sees an encoder-legal size. A scaled
+        // re-encode needs nothing: `scale=-2:h` already yields an even width.
+        parts.push(EVEN_CROP_FILTER.to_string());
+    }
     if tone_map {
         // HDR → SDR BT.709 tone-map (§8). zscale+tonemap is the standard chain.
         parts.push(
@@ -947,11 +1164,16 @@ fn build_video_filter(
 /// implemented"), unlike HEVC/H264 which take the faster VAAPI-decode route in
 /// [`build_vaapi_hw_filter`]. `format=p010` normalizes the 10-bit input the
 /// Vulkan upload expects.
-fn build_cpu_vulkan_tonemap_filter(scale_to_height: Option<i64>) -> String {
+fn build_cpu_vulkan_tonemap_filter(scale_to_height: Option<i64>, source_odd_size: bool) -> String {
     let placebo = "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12";
     match scale_to_height {
         Some(h) => format!(
             "format=p010,hwupload=derive_device=vulkan,{placebo}:w=-2:h={h},hwmap=derive_device=vaapi"
+        ),
+        // GPU surfaces cannot take the CPU crop: libplacebo rounds the size
+        // (at most one pixel each way). Only for a source known to be odd.
+        None if source_odd_size => format!(
+            "format=p010,hwupload=derive_device=vulkan,{placebo}:{EVEN_SIZE_ARGS},hwmap=derive_device=vaapi"
         ),
         None => {
             format!("format=p010,hwupload=derive_device=vulkan,{placebo},hwmap=derive_device=vaapi")
@@ -1003,17 +1225,24 @@ fn push_vaapi_h264_quality(a: &mut Vec<String>) {
 /// same frame without `apply_dolbyvision` came out green and magenta.
 /// Measured 2.6x realtime on the NAS for a 3840x1608 P5 source scaled to 1080p,
 /// against 0.47x for the CPU-decode + libx264 path (2026-11-23).
-fn build_vaapi_dv_filter(scale_to_height: Option<i64>) -> String {
+fn build_vaapi_dv_filter(scale_to_height: Option<i64>, source_odd_size: bool) -> String {
     let placebo = "libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12";
     match scale_to_height {
         Some(h) => {
             format!("hwmap=derive_device=vulkan,{placebo}:w=-2:h={h},hwmap=derive_device=vaapi")
         }
+        None if source_odd_size => format!(
+            "hwmap=derive_device=vulkan,{placebo}:{EVEN_SIZE_ARGS},hwmap=derive_device=vaapi"
+        ),
         None => format!("hwmap=derive_device=vulkan,{placebo},hwmap=derive_device=vaapi"),
     }
 }
 
-fn build_vaapi_hw_filter(scale_to_height: Option<i64>, tone_map: bool) -> String {
+fn build_vaapi_hw_filter(
+    scale_to_height: Option<i64>,
+    tone_map: bool,
+    source_odd_size: bool,
+) -> String {
     // HDR->SDR: libplacebo on Vulkan, NOT tonemap_vaapi. tonemap_vaapi errors
     // "No mastering display data from input" -> "Invalid argument" on HDR10 lacking
     // that side-data (x265 rips) and crash-loops the session; libplacebo tone-maps
@@ -1029,12 +1258,17 @@ fn build_vaapi_hw_filter(scale_to_height: Option<i64>, tone_map: bool) -> String
             Some(h) => {
                 format!("hwmap=derive_device=vulkan,{placebo}:w=-2:h={h},hwmap=derive_device=vaapi")
             }
+            None if source_odd_size => format!(
+                "hwmap=derive_device=vulkan,{placebo}:{EVEN_SIZE_ARGS},hwmap=derive_device=vaapi"
+            ),
             None => format!("hwmap=derive_device=vulkan,{placebo},hwmap=derive_device=vaapi"),
         };
     }
     // Non-HDR: pure VAAPI scale/format pass (fast, no Vulkan interop needed).
     match scale_to_height {
         Some(h) => format!("scale_vaapi=w=-2:h={h}:format=nv12"),
+        // As with libplacebo above: the GPU scaler rounds the size.
+        None if source_odd_size => format!("scale_vaapi={EVEN_SIZE_ARGS}:format=nv12"),
         None => "scale_vaapi=format=nv12".to_string(),
     }
 }
@@ -1230,6 +1464,8 @@ mod tests {
             input: "/lib/polar.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Vaapi,
             hw_decode: true,
             source_codec: Some(source_codec),
@@ -1237,6 +1473,8 @@ mod tests {
             start_number: 0,
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
+            start_millis: 0,
         })
     }
 
@@ -1386,10 +1624,14 @@ mod tests {
         let args = ffmpeg_args_for(&ArgSpec {
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
+            start_millis: 0,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 120,
+            keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -1469,6 +1711,46 @@ mod tests {
     }
 
     #[test]
+    fn reencoded_audio_is_padded_back_to_the_start() {
+        // Rig case a-audio-starts-late-mkv: AC-3 whose first packet is at 3 s
+        // left segment 0 video-only, so hls.js built a video-only SourceBuffer
+        // and died on the first segment that had audio. Every AAC re-encode
+        // pads its lead-in; a stream copy cannot take a filter and gets none.
+        let plan = transcode(
+            VideoOp::Copy,
+            AudioOp::EncodeAac { bitrate_kbps: 192 },
+            SubtitleOp::None,
+        );
+        let j = ffmpeg_args(&plan, "/in.mkv", "/tmp/s", 0, HwEncoder::Cpu).join(" ");
+        assert!(
+            j.contains("-c:a aac -ac 2 -b:a 192k -af aresample=first_pts=0 "),
+            "{j}"
+        );
+
+        let copy = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
+        let j = ffmpeg_args(&copy, "/in.mkv", "/tmp/s", 0, HwEncoder::Cpu).join(" ");
+        assert!(!j.contains("aresample"), "{j}");
+    }
+
+    #[test]
+    fn each_reencoded_in_band_track_is_padded_on_its_own_stream() {
+        // Native multi-track output: the filter is per OUTPUT audio stream, so
+        // a copied track beside a re-encoded one is left alone.
+        let mut plan = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
+        if let TranscodePlan::Transcode { extra_audio, .. } = &mut plan {
+            extra_audio.push((1, AudioOp::EncodeAac { bitrate_kbps: 256 }));
+        }
+        let j = ffmpeg_args(&plan, "/in.mkv", "/tmp/s", 0, HwEncoder::Cpu).join(" ");
+        assert!(
+            j.contains(
+                "-c:a:0 copy -c:a:1 aac -ac:a:1 2 -b:a:1 256k -filter:a:1 aresample=first_pts=0 "
+            ),
+            "{j}"
+        );
+        assert!(!j.contains("-filter:a:0"), "{j}");
+    }
+
+    #[test]
     fn reencode_forces_keyframes_at_segment_boundary() {
         // A re-encode MUST force keyframes at the HLS segment cadence (== -hls_time)
         // so the first segment closes promptly under -re. Otherwise the encoder's
@@ -1500,6 +1782,83 @@ mod tests {
             );
             // The keyframe cadence and the segment length must be the same value.
             assert!(j.contains(&format!("-hls_time {HLS_SEGMENT_SECS}")), "{j}");
+        }
+    }
+
+    fn padded_plan() -> TranscodePlan {
+        transcode(
+            VideoOp::Copy,
+            AudioOp::EncodeAacPadded {
+                bitrate_kbps: 192,
+                channels: 2,
+                audio_end_secs: 3,
+                pad_to_secs: 8,
+            },
+            SubtitleOp::None,
+        )
+    }
+
+    #[test]
+    fn short_audio_is_padded_with_silence_to_the_video_end() {
+        // Rig case a-audio-shorter-mkv (8 s video, 3 s audio).
+        let j = ffmpeg_args(&padded_plan(), "/in.mkv", "/tmp/s", 0, HwEncoder::Cpu).join(" ");
+        assert!(
+            j.contains(
+                "-map 0:v:0 -map 0:a:0? -c:v copy -c:a aac -ac 2 -b:a 192k -af aresample=first_pts=0,apad=whole_dur=8 "
+            ),
+            "{j}"
+        );
+        // A resume inside the track pads what is left of the video.
+        let j = ffmpeg_args(&padded_plan(), "/in.mkv", "/tmp/s", 2, HwEncoder::Cpu).join(" ");
+        assert!(
+            j.contains("-af aresample=first_pts=0,apad=whole_dur=6 "),
+            "{j}"
+        );
+        // A surround pad keeps the channel count the plan carries.
+        let six = transcode(
+            VideoOp::Copy,
+            AudioOp::EncodeAacPadded {
+                bitrate_kbps: 384,
+                channels: 6,
+                audio_end_secs: 3,
+                pad_to_secs: 8,
+            },
+            SubtitleOp::None,
+        );
+        let j = ffmpeg_args(&six, "/in.mkv", "/tmp/s", 0, HwEncoder::Cpu).join(" ");
+        assert!(j.contains("-c:a aac -ac 6 -b:a 384k -af "), "{j}");
+    }
+
+    #[test]
+    fn short_audio_is_dropped_when_the_session_starts_after_it_ended() {
+        // Nothing left to decode: a video-only output, as the copy gave before.
+        for start in [3, 5] {
+            let j =
+                ffmpeg_args(&padded_plan(), "/in.mkv", "/tmp/s", start, HwEncoder::Cpu).join(" ");
+            assert!(j.contains("-map 0:v:0 -c:v copy -f hls "), "{j}");
+            assert!(!j.contains("0:a:"), "{j}");
+            assert!(!j.contains("apad"), "{j}");
+        }
+    }
+
+    #[test]
+    fn damage_is_recognised_from_ffmpeg_stderr() {
+        // Lines captured from ffmpeg 6.1.1 and 5.1.9 on the rig's corrupt
+        // fixtures. 5.1 prints the muxer's line too, then the last one, and
+        // exits 1 instead of 183.
+        for line in [
+            "av_interleaved_write_frame(): Invalid data found when processing input",
+            "[mpegts @ 0x56431312ef00] Error applying bitstream filters to an output packet for stream #0: Invalid data found when processing input",
+            "[aost#0:1/copy @ 0x56431312e880] Error submitting a packet to the muxer: Invalid data found when processing input",
+        ] {
+            assert!(is_damage_stderr_line(line), "{line}");
+        }
+        for line in [
+            "[libx264 @ 0x1] width not divisible by 2 (853x479)",
+            "/lib/a.mkv: No such file or directory",
+            "[hls @ 0x1] Non-monotonic DTS in output stream 0:0",
+        ] {
+            assert!(!is_damage_stderr_line(line), "{line}");
         }
     }
 
@@ -1648,6 +2007,279 @@ mod tests {
         );
     }
 
+    /// Full argv of one re-encode of `/in.mkv`.
+    fn argv_of(
+        plan: &TranscodePlan,
+        encoder: HwEncoder,
+        hw_decode: bool,
+        codec: &str,
+        source_odd_size: bool,
+    ) -> Vec<String> {
+        ffmpeg_args_for(&ArgSpec {
+            plan,
+            input: "/in.mkv",
+            session_dir: "/tmp/s",
+            start_secs: 0,
+            keyframe_secs: None,
+            encoder,
+            hw_decode,
+            source_codec: Some(codec),
+            media_kind: "movie",
+            start_number: 0,
+            source_avg_kbps: None,
+            client_max_kbps: None,
+            source_odd_size,
+            fill_missing_ts: false,
+            start_millis: 0,
+        })
+    }
+
+    fn vf_in(args: &[String]) -> String {
+        let i = args.iter().position(|s| s == "-vf").expect("missing -vf");
+        args[i + 1].clone()
+    }
+
+    fn h264_encode(scale: Option<i64>, tone_map: bool) -> TranscodePlan {
+        transcode(
+            VideoOp::EncodeH264 {
+                scale_to_height: scale,
+                tone_map,
+                burn_subtitle_index: None,
+                source_height: Some(480),
+            },
+            AudioOp::Copy,
+            SubtitleOp::None,
+        )
+    }
+
+    fn dv_encode(scale: Option<i64>) -> TranscodePlan {
+        transcode(
+            VideoOp::EncodeDolbyVision {
+                scale_to_height: scale,
+                source_height: Some(1608),
+            },
+            AudioOp::Copy,
+            SubtitleOp::None,
+        )
+    }
+
+    const PLACEBO_HDR: &str = "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12";
+    const PLACEBO_DV: &str = "libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12";
+    const EVEN: &str = "w=trunc(iw/2)*2:h=trunc(ih/2)*2";
+    const CROP: &str = "crop=trunc(iw/2)*2:trunc(ih/2)*2";
+
+    /// Every unscaled re-encode route in `ffmpeg_args_for`, with the `-vf`
+    /// that `main` produced for it before the odd-size handling existed
+    /// (ba5d742a), and the one a source known to be odd gets.
+    #[allow(clippy::type_complexity)]
+    fn unscaled_routes() -> Vec<(
+        &'static str,
+        TranscodePlan,
+        HwEncoder,
+        bool,
+        &'static str,
+        String,
+        String,
+    )> {
+        let tonemap_cpu =
+            "zscale=t=linear:npl=100,tonemap=hable,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
+        let dv_sw = "format=p010le,hwupload,libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,hwdownload,format=yuv420p";
+        let h = |tm| h264_encode(None, tm);
+        vec![
+            (
+                "libx264",
+                h(false),
+                HwEncoder::Cpu,
+                false,
+                "h264",
+                "format=yuv420p".into(),
+                format!("{CROP},format=yuv420p"),
+            ),
+            (
+                "libx264 hdr",
+                h(true),
+                HwEncoder::Cpu,
+                false,
+                "hevc",
+                tonemap_cpu.into(),
+                format!("{CROP},{tonemap_cpu}"),
+            ),
+            (
+                "nvenc",
+                h(false),
+                HwEncoder::Nvenc,
+                false,
+                "h264",
+                "format=yuv420p".into(),
+                format!("{CROP},format=yuv420p"),
+            ),
+            (
+                "videotoolbox",
+                h(false),
+                HwEncoder::VideoToolbox,
+                false,
+                "h264",
+                "format=yuv420p".into(),
+                format!("{CROP},format=yuv420p"),
+            ),
+            (
+                "qsv upload",
+                h(false),
+                HwEncoder::Qsv,
+                false,
+                "h264",
+                "format=nv12,hwupload=extra_hw_frames=64".into(),
+                format!("{CROP},format=nv12,hwupload=extra_hw_frames=64"),
+            ),
+            (
+                "qsv upload hdr",
+                h(true),
+                HwEncoder::Qsv,
+                false,
+                "hevc",
+                format!("{tonemap_cpu},format=nv12,hwupload=extra_hw_frames=64"),
+                format!("{CROP},{tonemap_cpu},format=nv12,hwupload=extra_hw_frames=64"),
+            ),
+            (
+                "vaapi upload",
+                h(false),
+                HwEncoder::Vaapi,
+                false,
+                "h264",
+                "format=nv12,hwupload".into(),
+                format!("{CROP},format=nv12,hwupload"),
+            ),
+            (
+                "vaapi full-hw",
+                h(false),
+                HwEncoder::Vaapi,
+                true,
+                "h264",
+                "scale_vaapi=format=nv12".into(),
+                format!("scale_vaapi={EVEN}:format=nv12"),
+            ),
+            (
+                "vaapi full-hw hdr",
+                h(true),
+                HwEncoder::Vaapi,
+                true,
+                "hevc",
+                format!("hwmap=derive_device=vulkan,{PLACEBO_HDR},hwmap=derive_device=vaapi"),
+                format!(
+                    "hwmap=derive_device=vulkan,{PLACEBO_HDR}:{EVEN},hwmap=derive_device=vaapi"
+                ),
+            ),
+            (
+                "vaapi av1 hdr",
+                h(true),
+                HwEncoder::Vaapi,
+                true,
+                "av1",
+                format!(
+                    "format=p010,hwupload=derive_device=vulkan,{PLACEBO_HDR},hwmap=derive_device=vaapi"
+                ),
+                format!(
+                    "format=p010,hwupload=derive_device=vulkan,{PLACEBO_HDR}:{EVEN},hwmap=derive_device=vaapi"
+                ),
+            ),
+            (
+                "dolby vision full-hw",
+                dv_encode(None),
+                HwEncoder::Vaapi,
+                true,
+                "hevc",
+                format!("hwmap=derive_device=vulkan,{PLACEBO_DV},hwmap=derive_device=vaapi"),
+                format!("hwmap=derive_device=vulkan,{PLACEBO_DV}:{EVEN},hwmap=derive_device=vaapi"),
+            ),
+            (
+                "dolby vision software",
+                dv_encode(None),
+                HwEncoder::Cpu,
+                false,
+                "hevc",
+                dv_sw.into(),
+                format!("{dv_sw},{CROP}"),
+            ),
+        ]
+    }
+
+    #[test]
+    fn an_even_source_keeps_the_argv_main_produced_on_every_encoder_path() {
+        // The owner's NAS runs the VAAPI and libplacebo routes and nothing
+        // here can execute them: a source not known to be odd must get the
+        // filtergraph it always got, byte for byte.
+        for (name, plan, encoder, hw_decode, codec, on_main, _) in unscaled_routes() {
+            let args = argv_of(&plan, encoder, hw_decode, codec, false);
+            assert_eq!(vf_in(&args), on_main, "{name}");
+            let j = args.join(" ");
+            assert!(!j.contains("trunc("), "{name}: {j}");
+            assert!(!j.contains("crop="), "{name}: {j}");
+        }
+        // The flag-less wrappers every older call site uses are "even" too.
+        let plan = h264_encode(None, false);
+        assert_eq!(
+            ffmpeg_args_hw(&plan, "/in.mkv", "/tmp/s", 0, HwEncoder::Vaapi, true),
+            argv_of(&plan, HwEncoder::Vaapi, true, "h264", false)
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_source_known_to_be_odd_gets_even_dimensions_on_every_encoder_path() {
+        // Rig case v-h264-odd-853x479-yuv444-mkv: `-vf format=yuv420p` alone
+        // handed libx264 an 853x479 picture, which it refuses.
+        for (name, plan, encoder, hw_decode, codec, _, when_odd) in unscaled_routes() {
+            let even = argv_of(&plan, encoder, hw_decode, codec, false);
+            let odd = argv_of(&plan, encoder, hw_decode, codec, true);
+            assert_eq!(vf_in(&odd), when_odd, "{name}");
+            // Nothing but the filtergraph changes.
+            let vf = odd.iter().position(|s| s == "-vf").unwrap() + 1;
+            let mut odd_with_even_vf = odd.clone();
+            odd_with_even_vf[vf] = vf_in(&even);
+            assert_eq!(odd_with_even_vf, even, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_scaled_reencode_is_the_same_for_odd_and_even_sources() {
+        // `scale=-2:h` / `w=-2:h=` already produce an even size.
+        let routes = [
+            (h264_encode(Some(720), false), HwEncoder::Cpu, false, "h264"),
+            (h264_encode(Some(720), true), HwEncoder::Cpu, false, "hevc"),
+            (h264_encode(Some(720), false), HwEncoder::Qsv, false, "h264"),
+            (
+                h264_encode(Some(720), false),
+                HwEncoder::Vaapi,
+                false,
+                "h264",
+            ),
+            (
+                h264_encode(Some(720), false),
+                HwEncoder::Vaapi,
+                true,
+                "h264",
+            ),
+            (h264_encode(Some(720), true), HwEncoder::Vaapi, true, "hevc"),
+            (h264_encode(Some(720), true), HwEncoder::Vaapi, true, "av1"),
+            (dv_encode(Some(1080)), HwEncoder::Vaapi, true, "hevc"),
+            (dv_encode(Some(1080)), HwEncoder::Cpu, false, "hevc"),
+        ];
+        for (plan, encoder, hw_decode, codec) in routes {
+            assert_eq!(
+                argv_of(&plan, encoder, hw_decode, codec, true),
+                argv_of(&plan, encoder, hw_decode, codec, false),
+                "{encoder:?} hw_decode={hw_decode} {codec}"
+            );
+        }
+        // A copy never looks at the flag.
+        let copy = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
+        assert_eq!(
+            argv_of(&copy, HwEncoder::Vaapi, true, "h264", true),
+            argv_of(&copy, HwEncoder::Vaapi, true, "h264", false)
+        );
+    }
+
     #[test]
     fn tone_map_and_scale_compose_in_order() {
         let plan = transcode(
@@ -1729,7 +2361,7 @@ mod tests {
             "a, b; [c]=d\n",
         ] {
             let path = format!("/lib/{name}.mkv");
-            let filter = build_video_filter(None, false, Some(2), &path).unwrap();
+            let filter = build_video_filter(None, false, Some(2), &path, false).unwrap();
             let spec = filter.strip_prefix("subtitles=").unwrap();
             let (options, used) = token(spec, "[],;");
             assert_eq!(used, spec.len(), "the name ended the filter: {filter}");
@@ -2066,6 +2698,8 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2073,6 +2707,8 @@ mod tests {
             start_number: 0,
             source_avg_kbps: Some(4_000),
             client_max_kbps: None,
+            source_odd_size: false,
+            start_millis: 0,
         })
         .join(" ");
         assert!(j.contains("-b:v 3600k"), "source cap must apply: {j}");
@@ -2083,6 +2719,8 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2090,6 +2728,8 @@ mod tests {
             start_number: 0,
             source_avg_kbps: Some(40_000),
             client_max_kbps: None,
+            source_odd_size: false,
+            start_millis: 0,
         })
         .join(" ");
         assert!(j.contains("-b:v 10000k"), "rich source keeps ladder: {j}");
@@ -2147,6 +2787,8 @@ mod tests {
                 input: "/in.mkv",
                 session_dir: "/tmp/s",
                 start_secs: 0,
+                keyframe_secs: None,
+                fill_missing_ts: false,
                 encoder: HwEncoder::Cpu,
                 hw_decode: false,
                 source_codec: None,
@@ -2154,6 +2796,8 @@ mod tests {
                 start_number: 0,
                 source_avg_kbps: None,
                 client_max_kbps: Some(4_000),
+                source_odd_size: false,
+                start_millis: 0,
             })
             .join(" ");
             assert!(
@@ -2284,10 +2928,14 @@ mod tests {
         ffmpeg_args_for(&ArgSpec {
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
+            start_millis: 0,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2302,10 +2950,14 @@ mod tests {
         let spec = |n: u64| ArgSpec {
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
+            start_millis: 0,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Cpu,
             hw_decode: false,
             source_codec: None,
@@ -2325,6 +2977,92 @@ mod tests {
         // It must be a muxer (output) option: after -i.
         let i = args.iter().position(|s| s == "-i").unwrap();
         assert!(pos > i, "-start_number is an output option");
+    }
+
+    // Rig finding 1 (seek-h264-mkv-at-5, seek-ac3-51-mkv-at-5): `-ss 4` for
+    // the keyframe at 4 s copied the video from the keyframe at 2 s.
+    #[test]
+    fn copy_resume_seeks_short_of_its_keyframe_and_copies_nothing_before_it() {
+        let plan = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
+        let spec = |keyframe_secs: Option<f64>| ArgSpec {
+            plan: &plan,
+            input: "/in.mkv",
+            session_dir: "/tmp/s",
+            start_secs: 4,
+            start_millis: 0,
+            keyframe_secs,
+            encoder: HwEncoder::Cpu,
+            hw_decode: false,
+            source_codec: None,
+            media_kind: "movie",
+            start_number: 2,
+            source_avg_kbps: None,
+            client_max_kbps: None,
+            source_odd_size: false,
+            fill_missing_ts: false,
+        };
+        let args = ffmpeg_args_for(&spec(Some(4.0)));
+        let i = args.iter().position(|s| s == "-i").unwrap();
+        let ss = args.iter().position(|s| s == "-ss").expect("-ss");
+        assert_eq!(args[ss + 1], "3.998", "{args:?}");
+        assert!(ss < i, "-ss is an input option");
+        assert_eq!(args.iter().filter(|s| *s == "-ss").count(), 1, "{args:?}");
+        let prior = args
+            .iter()
+            .position(|s| s == "-copypriorss")
+            .expect("-copypriorss");
+        assert_eq!(args[prior + 1], "0", "{args:?}");
+        assert!(prior > i, "-copypriorss is an output option");
+        // A ragged keyframe keeps its fraction.
+        let args = ffmpeg_args_for(&spec(Some(11.511)));
+        assert_eq!(
+            args[args.iter().position(|s| s == "-ss").unwrap() + 1],
+            "11.509"
+        );
+        // Everything else keeps the whole-second seek and the default copy.
+        let args = ffmpeg_args_for(&spec(None));
+        assert_eq!(args[args.iter().position(|s| s == "-ss").unwrap() + 1], "4");
+        assert!(!args.iter().any(|s| s == "-copypriorss"), "{args:?}");
+    }
+
+    // Rig finding 5 (t-negative-audio-start-mkv): the retry of a copy that
+    // died on untimed packets fills their timestamps in; nothing else does.
+    #[test]
+    fn missing_video_timestamps_are_filled_only_on_request_and_only_for_a_copy() {
+        let copy = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
+        let encode = encode(None, false, None);
+        let args = |plan: &TranscodePlan, fill_missing_ts: bool| {
+            ffmpeg_args_for(&ArgSpec {
+                plan,
+                input: "/in.mkv",
+                session_dir: "/tmp/s",
+                start_secs: 0,
+                start_millis: 0,
+                fill_missing_ts,
+                encoder: HwEncoder::Cpu,
+                hw_decode: false,
+                source_codec: None,
+                media_kind: "movie",
+                start_number: 0,
+                source_avg_kbps: None,
+                client_max_kbps: None,
+                keyframe_secs: None,
+                source_odd_size: false,
+            })
+        };
+        let filled = args(&copy, true);
+        let bsf = filled.iter().position(|s| s == "-bsf:v").expect("-bsf:v");
+        assert_eq!(filled[bsf + 1], r"setts=pts=if(eq(PTS\,NOPTS)\,DTS\,PTS)");
+        let i = filled.iter().position(|s| s == "-i").unwrap();
+        assert!(bsf > i, "-bsf:v is an output option");
+        // Without the request the argv is the proven one.
+        let plain = args(&copy, false);
+        assert!(!plain.iter().any(|s| s == "-bsf:v"), "{plain:?}");
+        let mut expect = filled.clone();
+        expect.drain(bsf..bsf + 2);
+        assert_eq!(plain, expect);
+        // An encoder stamps its own packets.
+        assert!(!args(&encode, true).iter().any(|s| s == "-bsf:v"));
     }
 
     #[test]
@@ -2479,6 +3217,8 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Vaapi,
             hw_decode: true,
             source_codec: Some("av1"),
@@ -2486,6 +3226,8 @@ mod tests {
             start_number: 0,
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
+            start_millis: 0,
         });
         let j = args.join(" ");
         let vf_idx = args.iter().position(|s| s == "-vf").expect("missing -vf");
@@ -2515,6 +3257,8 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Vaapi,
             hw_decode: false,
             source_codec: Some("av1"),
@@ -2522,6 +3266,8 @@ mod tests {
             start_number: 0,
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
+            start_millis: 0,
         });
         let joined = args.join(" ");
         let vf = args
@@ -2555,6 +3301,8 @@ mod tests {
             input: "/in.mkv",
             session_dir: "/tmp/s",
             start_secs: 0,
+            keyframe_secs: None,
+            fill_missing_ts: false,
             encoder: HwEncoder::Vaapi,
             hw_decode: true,
             source_codec: Some("hevc"),
@@ -2562,6 +3310,8 @@ mod tests {
             start_number: 0,
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
+            start_millis: 0,
         });
         let j = args.join(" ");
         assert!(j.contains("-hwaccel vaapi"), "hevc keeps VAAPI decode: {j}");

@@ -4,7 +4,10 @@ use super::*;
 
 /// Longer-lived client than [`transcoder_http`]: an OpenSubtitles search +
 /// download is three sequential internet round-trips, not a LAN hop.
-/// Scoped to the configured API base.
+/// Scoped to the configured API base, which matters twice: OpenSubtitles
+/// answers a search whose parameters are not in alphabetical order (an
+/// episode's) with a 301 to the same URL sorted, so redirects have to be
+/// followed, and Api-Key must not follow one to another origin.
 pub(super) fn subtitles_http(base: &str) -> emerald_fetch::InternalFetcher {
     static CLIENT: std::sync::OnceLock<emerald_fetch::InternalFetcher> = std::sync::OnceLock::new();
     CLIENT
@@ -458,6 +461,41 @@ mod tests {
             config: Arc::new(config),
             ..state
         }
+    }
+
+    #[tokio::test]
+    async fn the_api_key_never_goes_to_another_origin() {
+        let (url, caught) = redirect_trap().await;
+        let refused = subtitles_http(&url)
+            .get(&url)
+            .header("Api-Key", "secret")
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(*caught.lock().unwrap(), Vec::<String>::new());
+        assert!(refused.is_blocked(), "{refused}");
+    }
+
+    /// What api.opensubtitles.com does to an episode search.
+    #[tokio::test]
+    async fn a_redirect_to_the_same_search_with_sorted_parameters_is_followed() {
+        use axum::http::{HeaderMap, Uri, header::LOCATION};
+        let app = Router::new().fallback(|uri: Uri, headers: HeaderMap| async move {
+            if uri.query() == Some("b=1&a=2") {
+                return (StatusCode::MOVED_PERMANENTLY, [(LOCATION, "/s?a=2&b=1")]).into_response();
+            }
+            format!("{uri} {}", headers["api-key"].to_str().unwrap()).into_response()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/s?b=1&a=2", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let resp = subtitles_http(&url)
+            .get(&url)
+            .header("Api-Key", "secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.text().await.unwrap(), "/s?a=2&b=1 secret");
     }
 
     #[tokio::test]

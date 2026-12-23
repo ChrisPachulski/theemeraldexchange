@@ -30,6 +30,15 @@ pub fn treat_url_as_public(base: &str) {
     treat_as_public(SocketAddr::new(ip, url.port_or_known_default().unwrap()));
 }
 
+/// Undo [`treat_url_as_public`]: the list outlives the server that registered a
+/// port, and the system hands freed ports out again.
+pub fn treat_url_as_private(base: &str) {
+    let port = crate::Url::parse(base)
+        .expect("test base URL parses")
+        .port_or_known_default();
+    PUBLIC.write().unwrap().retain(|(_, p)| *p != port);
+}
+
 /// Treat every port of `ip` as public, including as a DNS answer (which has
 /// no port to match). For scripted-resolver tests.
 pub fn treat_ip_as_public(ip: IpAddr) {

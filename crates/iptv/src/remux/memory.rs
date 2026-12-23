@@ -42,8 +42,17 @@ fn room_at(dir: &Path, workers: u64) -> bool {
     available >= RESERVE + workers * PER_DECODER
 }
 
+/// The container's cgroup v2 directory.
+#[cfg(not(test))]
+const CGROUP: &str = "/sys/fs/cgroup";
+/// Tests run as if there were no controller: the memory limit of whatever
+/// machine runs them must not decide whether a capture is admitted
+/// (`room_at` has its own fixtures below).
+#[cfg(test)]
+const CGROUP: &str = "/nonexistent/no-cgroup-in-tests";
+
 pub(crate) fn room_for(workers: u64) -> bool {
-    room_at(Path::new("/sys/fs/cgroup"), workers)
+    room_at(Path::new(CGROUP), workers)
 }
 
 pub(super) async fn under_pressure() {

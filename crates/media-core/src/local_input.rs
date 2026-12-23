@@ -39,7 +39,7 @@ mod tests {
             let out = dir.path().join(format!("a.{ext}"));
             let made = Command::new("ffmpeg")
                 .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
-                .args(["color=c=black:s=64x64:d=0.2", "-c:v", "mpeg4"])
+                .args(["testsrc=s=320x240:d=2", "-c:v", "mpeg4"])
                 .arg(&out)
                 .status()
                 .unwrap();
@@ -48,5 +48,46 @@ mod tests {
         let text = dir.path().join("b.mkv");
         std::fs::write(&text, "ffconcat version 1.0\nfile a.mkv\n").unwrap();
         assert!(!opens(&text));
+    }
+
+    /// Every launch that reads a file from disk states [`LOCAL_INPUT`].
+    #[test]
+    fn every_local_input_states_its_options() {
+        for (name, text, inputs) in [
+            ("probe", include_str!("probe.rs"), 1),
+            ("dup_gate", include_str!("dup_gate.rs"), 1),
+            ("args", include_str!("../../transcoder/src/args.rs"), 2),
+            (
+                "trickplay",
+                include_str!("../../transcoder/src/trickplay.rs"),
+                3,
+            ),
+            ("dovi", include_str!("../../transcoder/src/dovi.rs"), 1),
+            ("routes", include_str!("../../transcoder/src/routes.rs"), 4),
+            (
+                "session",
+                include_str!("../../transcoder/src/session.rs"),
+                2,
+            ),
+            (
+                "keyframes",
+                include_str!("../../transcoder/src/keyframes.rs"),
+                2,
+            ),
+            ("langid", include_str!("../../transcoder/src/langid.rs"), 2),
+            ("trailer", include_str!("../../gateway/src/trailer.rs"), 2),
+            (
+                "picture",
+                include_str!("../../iptv/src/remux/picture.rs"),
+                1,
+            ),
+        ] {
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+            assert_eq!(
+                code.matches("local_input::LOCAL_INPUT").count(),
+                inputs,
+                "{name}"
+            );
+        }
     }
 }

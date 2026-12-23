@@ -12,7 +12,7 @@
 //! a classic v3 key rides the `api_key` query param, and all logged reqwest
 //! errors are URL-stripped so the key never leaks into logs either way.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +20,10 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::config::SecondReading;
+use crate::runtime_evidence;
 use crate::show_match::{self, Candidate, ShowEvidence};
+use crate::{filename, release_name};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TmdbMatch {
@@ -71,6 +74,44 @@ pub struct TmdbClient {
     /// Every TMDB request this client has sent, and how many were searches
     /// (`/search/...`); shared by clones. [`TmdbClient::request_counts`].
     requests: Arc<(AtomicUsize, AtomicUsize)>,
+    /// Whether a film or show the first search misses is searched once more
+    /// under the path parser's title, and whether that answer is used
+    /// ([`Self::with_second_reading`]). `Off` unless set.
+    second_reading: SecondReading,
+}
+
+/// A film search and, when the first found nothing, the one under the path
+/// parser's title ([`TmdbClient::search_movie_at`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilmSearch {
+    /// The search under the scanner's own title and year.
+    pub first: TmdbFetch<TmdbMatch>,
+    /// The title and year searched second, and the outcome. `None` when no
+    /// second search ran.
+    pub second: Option<(String, Option<i64>, TmdbFetch<TmdbMatch>)>,
+}
+
+/// A show pick and, when the first found nothing, the one under the path
+/// parser's name ([`TmdbClient::search_show_with`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShowSearch {
+    /// The match to store: the first pick's, or under
+    /// [`SecondReading::On`] the second's.
+    pub picked: Option<TmdbMatch>,
+    /// Under [`SecondReading::DryRun`], the name picked second and the
+    /// series it found (unenriched), which is not stored.
+    pub proposed: Option<(String, TmdbMatch)>,
+}
+
+/// A film search picked both ways ([`TmdbClient::match_movie_both`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilmPick {
+    /// The match without the file's length: the first title-tied candidate,
+    /// enriched.
+    pub plain: TmdbFetch<TmdbMatch>,
+    /// The candidate the file's length picks instead ([`TmdbClient::pick_film`]),
+    /// when it is another one. Unenriched.
+    pub by_runtime: Option<TmdbMatch>,
 }
 
 /// What one library scan has already asked TMDB and read from show folders,
@@ -84,6 +125,11 @@ struct ScanCache {
     json: HashMap<String, TmdbFetch<serde_json::Value>>,
     evidence: HashMap<PathBuf, ShowEvidence>,
     shows: HashMap<String, Option<TmdbMatch>>,
+    /// The series this scan gave a show that had no match
+    /// ([`TmdbClient::note_new_show`]).
+    new_shows: std::collections::HashSet<i64>,
+    /// Beside `shows`, by the same key: what a dry run's second pick found.
+    proposed_shows: HashMap<String, (String, TmdbMatch)>,
     /// Season listings by `(series, season)`, kept parsed: a
     /// `/tv/{id}/season/{n}` document is mostly its episodes' crew and guest
     /// stars (84 % of 105 MB over the live library), and a whole library's
@@ -95,6 +141,10 @@ struct ScanCache {
 /// At most this many title-tied search results are weighed for one show
 /// (each costs a details request); TMDB's order decides which.
 const MAX_SHOW_POOL: usize = 8;
+
+/// At most this many same-name film candidates have their runtime read for
+/// one file (each costs a details request); TMDB's order decides which.
+const MAX_FILM_POOL: usize = 4;
 
 const API_BASE: &str = "https://api.themoviedb.org/3";
 
@@ -113,6 +163,77 @@ pub enum TmdbFetch<T> {
     Found(T),
     DefinitiveMiss,
     Transient,
+}
+
+/// The title and year the path parser ([`release_name::parse_path`]) reads
+/// for the film file at `path`, when it reads a film whose title is not
+/// `searched` (compared as [`filename::normalize_show_name`] keys): the
+/// second search of [`TmdbClient::search_movie_at`]. `None` for the same
+/// title, an empty one, a path it reads as an episode, or a title the path
+/// does not bear out ([`film_title_fits_path`]).
+fn reparsed_film(path: &str, searched: &str) -> Option<(String, Option<i64>)> {
+    let read = release_name::parse_path(path);
+    let title = read.title.trim();
+    let key = filename::normalize_show_name(title);
+    (read.kind == release_name::ReleaseKind::Movie
+        && !key.is_empty()
+        && key != filename::normalize_show_name(searched)
+        && film_title_fits_path(path, title))
+    .then(|| (title.to_string(), read.year))
+}
+
+/// The lowercase words of `text` (runs of letters and digits).
+fn plain_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Whether `title`, read for the film file at `path`, is worth a search of
+/// its own: it must share a word with the file's or its folder's name once
+/// any site name is taken out of them. So not a word of a site name
+/// ("www.site.org - Film.2011.mkv" read as "org": any film called "Org"
+/// would take the file), and not a title that is none of this file's words
+/// at all, whatever it was read from.
+fn film_title_fits_path(path: &str, title: &str) -> bool {
+    static SITE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let site = SITE.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?i)\b(?:www\.[a-z0-9-]+(?:\.[a-z]{2,6})+",
+            r"|[a-z0-9-]+\.(?:com|org|net|info|biz|io|tv|cc|me|to|ws|eu|ru|fr|de|uk|club|site|xyz))",
+            r"(?:[^a-z0-9.]|$)",
+        ))
+        .expect("site name regex")
+    });
+    let mut parts = path.rsplit(['/', '\\']);
+    let own: Vec<String> = [parts.next(), parts.next()]
+        .into_iter()
+        .flatten()
+        .flat_map(|name| plain_words(&site.replace_all(name, " ")))
+        .collect();
+    plain_words(title).iter().any(|w| own.contains(w))
+}
+
+/// The show name the path parser reads for the episode file at `file`, when
+/// it reads an episode of a show not named `searched` (compared as
+/// [`filename::normalize_show_name`] keys): the second pick of
+/// [`TmdbClient::match_show_with`]. Its year rides in Sonarr's folder style
+/// ("Name (2018)"), which the show search reads as the year hint.
+fn reparsed_show(file: &Path, searched: &str) -> Option<String> {
+    let read = release_name::parse_path(file.to_str()?);
+    let title = read.title.trim();
+    let key = filename::normalize_show_name(title);
+    if read.kind != release_name::ReleaseKind::Episode
+        || key.is_empty()
+        || key == filename::normalize_show_name(searched)
+    {
+        return None;
+    }
+    Some(match read.year {
+        Some(year) => format!("{title} ({year})"),
+        None => title.to_string(),
+    })
 }
 
 /// Split a non-success HTTP status into the definitive/transient buckets the
@@ -352,7 +473,10 @@ fn parse_search_response(
 /// matches the hint beats a non-matching one, instead of the tie silently
 /// falling to TMDB's popularity ordering (which bound UK rips to the US show).
 /// With no hint, or when neither ties-candidate matches, the earliest (most
-/// popular) result still wins, exactly as before.
+/// popular) result still wins, exactly as before. The first of
+/// [`search_pool`], which production reads whole; only the unit tests pick
+/// through this.
+#[cfg(test)]
 fn parse_search_response_scored(
     doc: &serde_json::Value,
     is_movie: bool,
@@ -525,6 +649,9 @@ impl TmdbClient {
         let client = emerald_fetch::InternalFetcher::builder()
             .origin(&base)
             .timeout(Duration::from_secs(5))
+            // Never take the key to wherever a redirect points: a v3 key would
+            // travel in the Referer.
+            .no_redirects()
             .build()
             .expect("HTTP client (TLS init)");
         Self {
@@ -533,7 +660,22 @@ impl TmdbClient {
             client,
             scan_cache: Arc::default(),
             requests: Arc::default(),
+            second_reading: SecondReading::Off,
         }
+    }
+
+    /// This client with the second reading set to `mode`
+    /// (`MEDIA_SECOND_READING`; the server sets it once at startup). A
+    /// client it was never set on makes no second search.
+    pub fn with_second_reading(mut self, mode: SecondReading) -> Self {
+        self.second_reading = mode;
+        self
+    }
+
+    /// The mode set by [`Self::with_second_reading`]; the scanner reads its
+    /// own part of the second reading from it too.
+    pub fn second_reading(&self) -> SecondReading {
+        self.second_reading
     }
 
     /// `(requests, searches)` this client (and its clones) has sent so far;
@@ -595,10 +737,10 @@ impl TmdbClient {
         want_year: Option<i64>,
         is_movie: bool,
         country_hint: Option<&str>,
-    ) -> Result<Option<TmdbMatch>, String> {
+    ) -> Result<Vec<TmdbMatch>, String> {
         let api_key = match self.api_key.as_deref() {
             Some(k) => k,
-            None => return Ok(None),
+            None => return Ok(Vec::new()),
         };
 
         let mut query: Vec<(&str, String)> = vec![("query", title.to_string())];
@@ -644,13 +786,75 @@ impl TmdbClient {
             .json::<serde_json::Value>()
             .await
             .map_err(|e| format!("json: {}", e.without_url()))?;
-        Ok(parse_search_response_scored(
-            &doc,
-            is_movie,
-            title,
-            want_year,
-            country_hint,
-        ))
+        Ok(search_pool(&doc, is_movie, title, want_year, country_hint))
+    }
+
+    /// The film a file of `duration_secs` is, out of a search's title-tied
+    /// candidates (`pool`, TMDB's order, never empty): the first, unless
+    /// several are named exactly alike (a film and its remakes) and their
+    /// TMDB runtimes tell them apart ([`runtime_evidence::better_film`]).
+    ///
+    /// Request budget: nothing without a duration or a same-name tie. With
+    /// one, `/movie/{id}` for the first pick; only when its runtime rules it
+    /// out, one more for each other same-name candidate, at most
+    /// [`MAX_FILM_POOL`] in all. A details request that fails leaves that
+    /// candidate's runtime unknown, which never moves the pick.
+    async fn pick_film(&self, pool: Vec<TmdbMatch>, duration_secs: Option<i64>) -> TmdbMatch {
+        let mut pool = pool.into_iter();
+        let first = pool.next().expect("pick_film needs a candidate");
+        let Some(secs) = duration_secs.filter(|d| *d > 0) else {
+            return first;
+        };
+        let name: BTreeSet<String> = title_tokens(&first.title).into_iter().collect();
+        let rivals: Vec<TmdbMatch> = pool
+            .filter(|m| {
+                !name.is_empty()
+                    && title_tokens(&m.title).into_iter().collect::<BTreeSet<_>>() == name
+            })
+            .take(MAX_FILM_POOL - 1)
+            .collect();
+        if rivals.is_empty() {
+            return first;
+        }
+        let mut tied = vec![(first.tmdb_id, self.movie_runtime(first.tmdb_id).await)];
+        // The first pick stands unless its own runtime rules it out.
+        if tied[0]
+            .1
+            .is_none_or(|r| runtime_evidence::film_fits(secs, r))
+        {
+            return first;
+        }
+        for m in &rivals {
+            tied.push((m.tmdb_id, self.movie_runtime(m.tmdb_id).await));
+        }
+        match runtime_evidence::better_film(&tied, secs) {
+            Some(id) => {
+                tracing::info!(
+                    target: "media_core::tmdb",
+                    title = %first.title,
+                    from = first.tmdb_id,
+                    to = id,
+                    file_secs = secs,
+                    "film picked by runtime among same-name candidates"
+                );
+                rivals
+                    .into_iter()
+                    .find(|m| m.tmdb_id == id)
+                    .unwrap_or(first)
+            }
+            None => first,
+        }
+    }
+
+    /// TMDB's `runtime` (minutes) of a film; `None` when it lists none or the
+    /// request failed. Not cached: a film file is matched once per scan.
+    async fn movie_runtime(&self, id: i64) -> Option<i64> {
+        match self.get_json(&format!("/movie/{id}"), &[]).await {
+            TmdbFetch::Found(doc) => doc
+                .get("runtime")
+                .and_then(runtime_evidence::listed_minutes),
+            TmdbFetch::DefinitiveMiss | TmdbFetch::Transient => None,
+        }
     }
 
     /// Fetch external ids (`imdb_id`, `tvdb_id`) for a TMDB title via
@@ -942,6 +1146,25 @@ impl TmdbClient {
         if let Ok(mut cache) = self.scan_cache.lock() {
             *cache = ScanCache::default();
         }
+    }
+
+    /// Note that this scan matched a show that had no match to series
+    /// `tmdb_id`. Until the next [`Self::begin_scan`] the show is still
+    /// being matched for the first time ([`Self::is_new_show`]): its later
+    /// files and the post-scan re-match weigh the whole folder, which the
+    /// first file could not.
+    pub(crate) fn note_new_show(&self, tmdb_id: i64) {
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.new_shows.insert(tmdb_id);
+        }
+    }
+
+    /// `true` when this scan first matched a show to series `tmdb_id`
+    /// ([`Self::note_new_show`]).
+    pub(crate) fn is_new_show(&self, tmdb_id: i64) -> bool {
+        self.scan_cache
+            .lock()
+            .is_ok_and(|cache| cache.new_shows.contains(&tmdb_id))
     }
 
     /// A copy for one title's refresh: the same HTTP pool, credential and
@@ -1251,6 +1474,48 @@ impl TmdbClient {
             TmdbFetch::DefinitiveMiss => TmdbFetch::DefinitiveMiss,
             TmdbFetch::Transient => TmdbFetch::Transient,
         }
+    }
+
+    /// Every episode of series `id` with its name and overview, specials
+    /// included, for a subtitle text to be matched against
+    /// ([`crate::episode_text`]): `/tv/{id}` for the season numbers, then one
+    /// `/tv/{id}/season/{n}` each, at most `max_seasons` (a series with more
+    /// is `DefinitiveMiss`: not worth the requests). Not cached and not kept:
+    /// the overviews of a whole library do not belong in the scan cache.
+    /// `Transient` when any request fails, so a partial listing is never
+    /// judged against.
+    pub(crate) async fn episode_texts(
+        &self,
+        id: i64,
+        max_seasons: usize,
+    ) -> TmdbFetch<Vec<crate::episode_text::EpisodeText>> {
+        let doc = match self.get_json(&format!("/tv/{id}"), &[]).await {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let seasons: Vec<i64> = doc
+            .get("seasons")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.get("season_number")?.as_i64())
+            .collect();
+        if seasons.len() > max_seasons {
+            return TmdbFetch::DefinitiveMiss;
+        }
+        let mut episodes = Vec::new();
+        for season in seasons {
+            match self
+                .get_json(&format!("/tv/{id}/season/{season}"), &[])
+                .await
+            {
+                TmdbFetch::Found(doc) => episodes.extend(crate::episode_text::season_texts(&doc)),
+                TmdbFetch::DefinitiveMiss => {}
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            }
+        }
+        TmdbFetch::Found(episodes)
     }
 
     /// `/tv/{id}?append_to_response=external_ids`, cached per scan.
@@ -1599,8 +1864,44 @@ impl TmdbClient {
         stored: Option<i64>,
         siblings: &[i64],
     ) -> Option<TmdbMatch> {
+        self.match_show_with(title, file, stored, siblings, None)
+            .await
+    }
+
+    /// [`Self::match_show_at`] with the median probed duration of the
+    /// folder's regular episodes, when the scanner has one
+    /// ([`ShowEvidence::median_runtime_secs`]): the last tie-break between
+    /// same-name series.
+    pub async fn match_show_with(
+        &self,
+        title: &str,
+        file: &Path,
+        stored: Option<i64>,
+        siblings: &[i64],
+        median_runtime_secs: Option<i64>,
+    ) -> Option<TmdbMatch> {
+        self.search_show_with(title, file, stored, siblings, median_runtime_secs)
+            .await
+            .picked
+    }
+
+    /// The series the folder's median episode runtime picks for a show
+    /// that holds match `stored`: [`Self::pick_show`] with the runtime in
+    /// the evidence, for a dry run to set beside the pick made without it.
+    /// Unenriched; `None` on no match or a failure. Decided once per scan
+    /// per (title, folder, stored, siblings), apart from
+    /// [`Self::search_show_with`]'s own picks, and from the candidate
+    /// documents the scan has already fetched where it has.
+    pub(crate) async fn pick_show_by_runtime(
+        &self,
+        title: &str,
+        file: &Path,
+        stored: Option<i64>,
+        siblings: &[i64],
+        median_runtime_secs: i64,
+    ) -> Option<TmdbMatch> {
         let folder = show_match::show_folder(file);
-        let key = format!("{title}\u{0}{folder:?}\u{0}{stored:?}\u{0}{siblings:?}");
+        let key = format!("{title}\u{0}{folder:?}\u{0}{stored:?}\u{0}{siblings:?}\u{0}runtime");
         let hit = self
             .scan_cache
             .lock()
@@ -1609,17 +1910,12 @@ impl TmdbClient {
         if let Some(hit) = hit {
             return hit;
         }
-        let ev = self.evidence_for_file(file).await;
+        let mut ev = self.evidence_for_file(file).await;
+        ev.median_runtime_secs = Some(median_runtime_secs);
         let picked = match self.pick_show(title, &ev, stored, siblings).await {
-            TmdbFetch::Found(m) => Some(self.enrich("tv", m).await),
+            TmdbFetch::Found(m) => Some(m),
             TmdbFetch::DefinitiveMiss => None,
-            TmdbFetch::Transient => {
-                tracing::warn!(
-                    target: "media_core::tmdb",
-                    "show pick for {title:?} failed transiently"
-                );
-                return None;
-            }
+            TmdbFetch::Transient => return None,
         };
         if let Ok(mut cache) = self.scan_cache.lock() {
             cache.shows.insert(key, picked.clone());
@@ -1627,11 +1923,215 @@ impl TmdbClient {
         picked
     }
 
+    /// [`Self::match_show_with`], and what a dry run's second pick found.
+    ///
+    /// The second pick: nothing under the name the scanner chose, for a
+    /// show with no match to keep, in a folder no other row has matched
+    /// (there the folder's own candidates were just weighed and ruled out),
+    /// is picked once more under the path parser's name, when it has
+    /// another. Never under [`SecondReading::Off`]. Under `On` its answer
+    /// is the match; under `DryRun` the first pick's miss stands and the
+    /// answer is only reported. Either way it is kept under this pick's own
+    /// key, so it is one more pick per unmatched show folder per scan: the
+    /// whole cost of a dry run for shows.
+    pub async fn search_show_with(
+        &self,
+        title: &str,
+        file: &Path,
+        stored: Option<i64>,
+        siblings: &[i64],
+        median_runtime_secs: Option<i64>,
+    ) -> ShowSearch {
+        let folder = show_match::show_folder(file);
+        let key = format!("{title}\u{0}{folder:?}\u{0}{stored:?}\u{0}{siblings:?}");
+        let hit = self.scan_cache.lock().ok().and_then(|c| {
+            let picked = c.shows.get(&key).cloned()?;
+            Some(ShowSearch {
+                picked,
+                proposed: c.proposed_shows.get(&key).cloned(),
+            })
+        });
+        if let Some(hit) = hit {
+            return hit;
+        }
+        let mut ev = self.evidence_for_file(file).await;
+        ev.median_runtime_secs = median_runtime_secs;
+        let mut outcome = self.pick_show(title, &ev, stored, siblings).await;
+        let mut proposed = None;
+        if self.second_reading != SecondReading::Off
+            && outcome == TmdbFetch::DefinitiveMiss
+            && stored.is_none()
+            && siblings.is_empty()
+            && let Some(other) = reparsed_show(file, title)
+        {
+            let second = self.pick_show(&other, &ev, None, siblings).await;
+            if let TmdbFetch::Found(m) = &second {
+                tracing::info!(
+                    target: "media_core::tmdb",
+                    searched = %title,
+                    reparsed = %other,
+                    tmdb_id = m.tmdb_id,
+                    applied = self.second_reading == SecondReading::On,
+                    "show matched under the path parser's name"
+                );
+            }
+            match (self.second_reading, second) {
+                (SecondReading::On, second) => outcome = second,
+                (_, TmdbFetch::Found(m)) => proposed = Some((other, m)),
+                // A second pick that failed says nothing: asked again next scan.
+                (_, TmdbFetch::Transient) => outcome = TmdbFetch::Transient,
+                (_, TmdbFetch::DefinitiveMiss) => {}
+            }
+        }
+        let picked = match outcome {
+            TmdbFetch::Found(m) => Some(self.enrich("tv", m).await),
+            TmdbFetch::DefinitiveMiss => None,
+            TmdbFetch::Transient => {
+                tracing::warn!(
+                    target: "media_core::tmdb",
+                    "show pick for {title:?} failed transiently"
+                );
+                return ShowSearch {
+                    picked: None,
+                    proposed: None,
+                };
+            }
+        };
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.shows.insert(key.clone(), picked.clone());
+            if let Some(proposed) = &proposed {
+                cache.proposed_shows.insert(key, proposed.clone());
+            }
+        }
+        ShowSearch { picked, proposed }
+    }
+
     /// Search TMDB for a movie. Returns `None` if no key, no match, or any
     /// error (logged). On a hit, also fetches `imdb_id`.
-    pub async fn match_movie(&self, title: &str, year: Option<i64>) -> Option<TmdbMatch> {
-        self.match_with(&self.search_movie_url(), "movie", title, year, true, None)
+    ///
+    /// `duration_secs` is the file's probed duration, when known: it chooses
+    /// between same-name films whose runtimes differ ([`Self::pick_film`]).
+    pub async fn match_movie(
+        &self,
+        title: &str,
+        year: Option<i64>,
+        duration_secs: Option<i64>,
+    ) -> Option<TmdbMatch> {
+        match self.match_movie_outcome(title, year, duration_secs).await {
+            TmdbFetch::Found(m) => Some(m),
+            TmdbFetch::DefinitiveMiss | TmdbFetch::Transient => None,
+        }
+    }
+
+    /// [`Self::match_movie_outcome`] for the film file at `path`, which the
+    /// scanner read as `title` and `year`. When that search completes and
+    /// finds nothing (a definitive miss, never a transient failure), the
+    /// film is searched once more under the title and year the path parser
+    /// reads ([`reparsed_film`]), if it reads another title. A film the
+    /// first search matches costs nothing more, and under
+    /// [`SecondReading::Off`] nothing is searched twice.
+    ///
+    /// Both outcomes are returned; which one is stored is the caller's
+    /// ([`Self::match_movie_at`] for `On`). The caller's negative cache
+    /// covers both: it runs this only when a search is due. Never call it
+    /// for a film an admin bound.
+    pub async fn search_movie_at(
+        &self,
+        path: &str,
+        title: &str,
+        year: Option<i64>,
+        duration_secs: Option<i64>,
+    ) -> FilmSearch {
+        let first = self.match_movie_outcome(title, year, duration_secs).await;
+        let second = match first {
+            TmdbFetch::DefinitiveMiss => self.search_movie_second(path, title, duration_secs).await,
+            _ => None,
+        };
+        FilmSearch { first, second }
+    }
+
+    /// The second half of [`Self::search_movie_at`], for a film whose first
+    /// search (under `title`) was a definitive miss: the title and year the
+    /// path parser reads, and the search under them. `None` under
+    /// [`SecondReading::Off`] or when it reads no other title.
+    pub(crate) async fn search_movie_second(
+        &self,
+        path: &str,
+        title: &str,
+        duration_secs: Option<i64>,
+    ) -> Option<(String, Option<i64>, TmdbFetch<TmdbMatch>)> {
+        if self.second_reading == SecondReading::Off {
+            return None;
+        }
+        let (other, other_year) = reparsed_film(path, title)?;
+        let second = self
+            .match_movie_outcome(&other, other_year, duration_secs)
+            .await;
+        if let TmdbFetch::Found(m) = &second {
+            tracing::info!(
+                target: "media_core::tmdb",
+                searched = %title,
+                reparsed = %other,
+                tmdb_id = m.tmdb_id,
+                applied = self.second_reading == SecondReading::On,
+                "film matched under the path parser's title"
+            );
+        }
+        Some((other, other_year, second))
+    }
+
+    /// A film search picked with and without the file's length, for a film
+    /// that already has a match: the scan keeps or lists the runtime's pick
+    /// by the second reading's mode. One search, the details requests
+    /// [`Self::pick_film`] makes, and one enrichment (of the plain pick):
+    /// what [`Self::match_movie_outcome`] spends.
+    pub(crate) async fn match_movie_both(
+        &self,
+        title: &str,
+        year: Option<i64>,
+        duration_secs: Option<i64>,
+    ) -> FilmPick {
+        let pool = match self
+            .title_tied(&self.search_movie_url(), title, year, true, None)
             .await
+        {
+            TmdbFetch::Found(pool) => pool,
+            TmdbFetch::DefinitiveMiss => {
+                return FilmPick {
+                    plain: TmdbFetch::DefinitiveMiss,
+                    by_runtime: None,
+                };
+            }
+            TmdbFetch::Transient => {
+                return FilmPick {
+                    plain: TmdbFetch::Transient,
+                    by_runtime: None,
+                };
+            }
+        };
+        let first = pool[0].clone();
+        let weighed = self.pick_film(pool, duration_secs).await;
+        FilmPick {
+            by_runtime: (weighed.tmdb_id != first.tmdb_id).then_some(weighed),
+            plain: TmdbFetch::Found(self.enrich("movie", first).await),
+        }
+    }
+
+    /// The match [`Self::search_movie_at`] gives the film: the second
+    /// search's outcome when one ran and the second reading is
+    /// [`SecondReading::On`], else the first's.
+    pub async fn match_movie_at(
+        &self,
+        path: &str,
+        title: &str,
+        year: Option<i64>,
+        duration_secs: Option<i64>,
+    ) -> TmdbFetch<TmdbMatch> {
+        let search = self.search_movie_at(path, title, year, duration_secs).await;
+        match search.second {
+            Some((_, _, second)) if self.second_reading == SecondReading::On => second,
+            _ => search.first,
+        }
     }
 
     /// Search TMDB for a TV show. Returns `None` if no key, no match, or any
@@ -1645,7 +2145,6 @@ impl TmdbClient {
             "tv",
             &title,
             year,
-            false,
             country.as_deref(),
         )
         .await
@@ -1660,9 +2159,17 @@ impl TmdbClient {
         &self,
         title: &str,
         year: Option<i64>,
+        duration_secs: Option<i64>,
     ) -> TmdbFetch<TmdbMatch> {
-        self.match_with_outcome(&self.search_movie_url(), "movie", title, year, true, None)
-            .await
+        self.match_with_outcome(
+            &self.search_movie_url(),
+            "movie",
+            title,
+            year,
+            None,
+            duration_secs,
+        )
+        .await
     }
 
     async fn match_with(
@@ -1671,11 +2178,10 @@ impl TmdbClient {
         kind: &str,
         title: &str,
         year: Option<i64>,
-        is_movie: bool,
         country_hint: Option<&str>,
     ) -> Option<TmdbMatch> {
         match self
-            .match_with_outcome(url, kind, title, year, is_movie, country_hint)
+            .match_with_outcome(url, kind, title, year, country_hint, None)
             .await
         {
             TmdbFetch::Found(m) => Some(m),
@@ -1689,9 +2195,38 @@ impl TmdbClient {
         kind: &str,
         title: &str,
         year: Option<i64>,
+        country_hint: Option<&str>,
+        duration_secs: Option<i64>,
+    ) -> TmdbFetch<TmdbMatch> {
+        let is_movie = kind == "movie";
+        let found = match self
+            .title_tied(url, title, year, is_movie, country_hint)
+            .await
+        {
+            TmdbFetch::Found(found) => found,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        // Same-name films are told apart by the file's length; anything else
+        // takes the first of the title-tied candidates, as before.
+        let found = if is_movie {
+            self.pick_film(found, duration_secs).await
+        } else {
+            found.into_iter().next().expect("non-empty pool")
+        };
+        TmdbFetch::Found(self.enrich(kind, found).await)
+    }
+
+    /// The title-tied candidates of a search, never empty when `Found`:
+    /// the search with `year`, then without it when that finds nothing.
+    async fn title_tied(
+        &self,
+        url: &str,
+        title: &str,
+        year: Option<i64>,
         is_movie: bool,
         country_hint: Option<&str>,
-    ) -> TmdbFetch<TmdbMatch> {
+    ) -> TmdbFetch<Vec<TmdbMatch>> {
         // No credential is a TRANSIENT state, not a definitive no-results: a
         // keyless deploy window must never stamp a match negcache and suppress a
         // title once the key returns. (search() collapses keyless to Ok(None),
@@ -1717,8 +2252,8 @@ impl TmdbClient {
         // the request constraint; year_compatible (±1) still rejects a
         // wrong-era candidate, so a remake can never fall back to the original.
         let found = match first {
-            Some(m) => Some(m),
-            None if year.is_some() => match self
+            pool if !pool.is_empty() => pool,
+            _ if year.is_some() => match self
                 .search(url, title, None, year, is_movie, country_hint)
                 .await
             {
@@ -1731,15 +2266,14 @@ impl TmdbClient {
                     return TmdbFetch::Transient;
                 }
             },
-            None => None,
+            _ => Vec::new(),
         };
         // Both searches completed but returned no acceptable candidate: a
         // definitive no-results, safe for the caller to negcache.
-        let found = match found {
-            Some(m) => m,
-            None => return TmdbFetch::DefinitiveMiss,
-        };
-        TmdbFetch::Found(self.enrich(kind, found).await)
+        if found.is_empty() {
+            return TmdbFetch::DefinitiveMiss;
+        }
+        TmdbFetch::Found(found)
     }
 
     /// Fill a search hit's `imdb_id`/`tvdb_id` (`/external_ids`) and US
@@ -1801,8 +2335,317 @@ mod tests {
     #[tokio::test]
     async fn no_api_key_yields_none() {
         let client = TmdbClient::new(None);
-        assert_eq!(client.match_movie("Interstellar", Some(2014)).await, None);
+        assert_eq!(
+            client.match_movie("Interstellar", Some(2014), None).await,
+            None
+        );
         assert_eq!(client.match_show("Severance", None).await, None);
+    }
+
+    /// A TMDB stub answering `/search/movie` and `/movie/{id}` from
+    /// `tests/fixtures/tmdb-film-runtime.json`; 404 for anything else
+    /// (external ids, release dates).
+    fn film_stub() -> stub::StubServer {
+        let fx: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/tmdb-film-runtime.json"))
+                .expect("film runtime fixture parses");
+        stub::StubServer::start(move |raw| {
+            let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
+            let hit = if path == "/3/search/movie" {
+                let q = query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("query="))
+                    .unwrap_or("")
+                    .replace(['+'], " ")
+                    .replace("%20", " ");
+                fx["search"].get(&q).cloned()
+            } else if let Some(id) = path.strip_prefix("/3/movie/") {
+                fx["movie"].get(id).cloned()
+            } else {
+                None
+            };
+            match hit {
+                Some(doc) => (200, doc.to_string()),
+                None => (404, "{}".to_string()),
+            }
+        })
+    }
+
+    /// Requests for a film's details document itself (`/movie/{id}`, not its
+    /// `/external_ids` or `/release_dates`).
+    fn detail_hits(stub: &stub::StubServer) -> Vec<String> {
+        stub.hits()
+            .into_iter()
+            .filter_map(|p| {
+                let path = p.split('?').next()?.strip_prefix("/3/movie/")?.to_string();
+                (!path.contains('/')).then_some(path)
+            })
+            .collect()
+    }
+
+    /// [`film_stub`], except that a search for a title the fixture lacks
+    /// completes with no results (TMDB's answer for a title it does not
+    /// carry) and `/search/tv` knows one series, "Glass Harbor".
+    fn reparse_stub() -> stub::StubServer {
+        let fx: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/tmdb-film-runtime.json"))
+                .expect("film runtime fixture parses");
+        stub::StubServer::start(move |raw| {
+            let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
+            let q = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("query="))
+                .unwrap_or("")
+                .replace(['+'], " ")
+                .replace("%20", " ");
+            let none = || r#"{"results":[]}"#.to_string();
+            match path {
+                "/3/search/movie" => (200, fx["search"].get(&q).map_or_else(none, |d| d.to_string())),
+                "/3/search/tv" if q == "Glass Harbor" => (
+                    200,
+                    r#"{"results":[{"id":4242,"name":"Glass Harbor","first_air_date":"2019-03-01"}]}"#
+                        .to_string(),
+                ),
+                "/3/search/tv" => (200, none()),
+                _ => (404, "{}".to_string()),
+            }
+        })
+    }
+
+    const NOISY_FILM: &str =
+        "/films/Interstellar (2014)/Interstellar.TRUEFRENCH.DVDRip.XviD-GRP.avi";
+
+    #[tokio::test]
+    async fn a_film_the_first_search_matches_is_not_searched_again() {
+        let stub = reparse_stub();
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone())
+            .with_second_reading(SecondReading::On);
+        // The path parser reads another title here ("Interstellar"); a
+        // search that matched never asks it.
+        let got = c.match_movie_at(NOISY_FILM, "Aladdin", None, None).await;
+        assert!(matches!(got, TmdbFetch::Found(m) if m.tmdb_id == 812));
+        assert_eq!(stub.hit_count_containing("/search/movie"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_film_the_search_misses_is_searched_once_under_the_reparsed_title() {
+        let stub = reparse_stub();
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone())
+            .with_second_reading(SecondReading::On);
+        // The name's "TRUEFRENCH" stays in the old title; the path parser
+        // reads "Interstellar" and the folder's 2014.
+        let got = c
+            .match_movie_at(NOISY_FILM, "Interstellar TRUEFRENCH", None, None)
+            .await;
+        assert!(matches!(got, TmdbFetch::Found(m) if m.tmdb_id == 157336));
+        assert_eq!(stub.hit_count_containing("/search/movie"), 2);
+    }
+
+    #[tokio::test]
+    async fn a_film_with_no_other_reading_or_no_match_is_one_definitive_miss() {
+        let stub = reparse_stub();
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone())
+            .with_second_reading(SecondReading::On);
+        // The path parser reads the title that was searched: nothing more.
+        let same = "/films/Tallow Street (2011)/Tallow Street (2011).mkv";
+        let got = c.match_movie_at(same, "Tallow Street", None, None).await;
+        assert_eq!(got, TmdbFetch::DefinitiveMiss);
+        assert_eq!(stub.hit_count_containing("/search/movie"), 1);
+        // Another title that matches nothing either: the second search (with
+        // the folder's year, then without) and still a definitive miss.
+        let other = "/films/Tallow Street (2011)/Tallow.Street.TRUEFRENCH.DVDRip.XviD-GRP.avi";
+        let got = c
+            .match_movie_at(other, "Tallow Street TRUEFRENCH", None, None)
+            .await;
+        assert_eq!(got, TmdbFetch::DefinitiveMiss);
+        assert_eq!(stub.hit_count_containing("/search/movie"), 1 + 3);
+    }
+
+    #[tokio::test]
+    async fn a_failed_film_search_is_not_followed_by_a_second() {
+        let stub = stub::StubServer::start(|_| (502, "{}".to_string()));
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone())
+            .with_second_reading(SecondReading::On);
+        let got = c
+            .match_movie_at(NOISY_FILM, "Interstellar TRUEFRENCH", None, None)
+            .await;
+        assert_eq!(got, TmdbFetch::Transient);
+        assert_eq!(stub.hit_count_containing("/search/movie"), 1);
+        // Keyless: no request at all.
+        let keyless =
+            TmdbClient::with_base(None, stub.base.clone()).with_second_reading(SecondReading::On);
+        let got = keyless
+            .match_movie_at(NOISY_FILM, "Interstellar TRUEFRENCH", None, None)
+            .await;
+        assert_eq!(got, TmdbFetch::Transient);
+        assert_eq!(stub.hit_count_containing("/search/movie"), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unmatched_show_is_picked_once_under_the_reparsed_name() {
+        let stub = reparse_stub();
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone())
+            .with_second_reading(SecondReading::On);
+        let file = Path::new("/nowhere/tv/GH/Season 1/Glass.Harbor.S01E02.1080p.WEB.x264-GRP.mkv");
+        // "GH" finds nothing; the file's own name reads "Glass Harbor".
+        let got = c.match_show_at("GH", file, None, &[]).await;
+        assert_eq!(got.map(|m| m.tmdb_id), Some(4242));
+        assert_eq!(stub.hit_count_containing("/search/tv"), 2);
+        // Decided once per scan: the folder's next file asks nothing.
+        let got = c.match_show_at("GH", file, None, &[]).await;
+        assert_eq!(got.map(|m| m.tmdb_id), Some(4242));
+        assert_eq!(stub.hit_count_containing("/search/tv"), 2);
+    }
+
+    #[tokio::test]
+    async fn a_show_with_a_match_or_matched_neighbours_is_not_picked_again() {
+        let stub = reparse_stub();
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone())
+            .with_second_reading(SecondReading::On);
+        let file = Path::new("/nowhere/tv/GH/Season 1/Glass.Harbor.S01E02.1080p.WEB.x264-GRP.mkv");
+        // A name the first search matches: one search.
+        let got = c.match_show_at("Glass Harbor", file, None, &[]).await;
+        assert_eq!(got.map(|m| m.tmdb_id), Some(4242));
+        assert_eq!(stub.hit_count_containing("/search/tv"), 1);
+        // A row that holds a match, or a folder other rows matched: the miss
+        // stands, with no search under another name.
+        for (stored, siblings) in [(Some(9), &[][..]), (None, &[9][..])] {
+            let got = c.match_show_at("GH", file, stored, siblings).await;
+            assert_ne!(got.map(|m| m.tmdb_id), Some(4242));
+            assert_eq!(stub.hit_count_containing("Glass"), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn off_searches_nothing_twice() {
+        let stub = reparse_stub();
+        // A client the mode was never set on is `off`.
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        assert_eq!(c.second_reading(), SecondReading::Off);
+        let search = c
+            .search_movie_at(NOISY_FILM, "Interstellar TRUEFRENCH", None, None)
+            .await;
+        assert_eq!(search.first, TmdbFetch::DefinitiveMiss);
+        assert_eq!(search.second, None);
+        assert_eq!(stub.hit_count_containing("/search/movie"), 1);
+        let file = Path::new("/nowhere/tv/GH/Season 1/Glass.Harbor.S01E02.1080p.WEB.x264-GRP.mkv");
+        let search = c.search_show_with("GH", file, None, &[], None).await;
+        assert_eq!((search.picked, search.proposed), (None, None));
+        assert_eq!(stub.hit_count_containing("/search/tv"), 1);
+        assert_eq!(stub.hit_count_containing("Glass"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_reports_the_second_search_and_keeps_the_first_outcome() {
+        let stub = reparse_stub();
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone())
+            .with_second_reading(SecondReading::DryRun);
+        let search = c
+            .search_movie_at(NOISY_FILM, "Interstellar TRUEFRENCH", None, None)
+            .await;
+        assert_eq!(search.first, TmdbFetch::DefinitiveMiss);
+        let (title, year, second) = search.second.expect("a second search ran");
+        assert_eq!((title.as_str(), year), ("Interstellar", Some(2014)));
+        assert!(matches!(second, TmdbFetch::Found(m) if m.tmdb_id == 157336));
+        // What the scan stores is the first search's miss.
+        let got = c
+            .match_movie_at(NOISY_FILM, "Interstellar TRUEFRENCH", None, None)
+            .await;
+        assert_eq!(got, TmdbFetch::DefinitiveMiss);
+
+        let file = Path::new("/nowhere/tv/GH/Season 1/Glass.Harbor.S01E02.1080p.WEB.x264-GRP.mkv");
+        for _ in 0..2 {
+            let search = c.search_show_with("GH", file, None, &[], None).await;
+            assert_eq!(search.picked, None);
+            let (name, m) = search.proposed.expect("a second pick ran");
+            assert_eq!((name.as_str(), m.tmdb_id), ("Glass Harbor", 4242));
+        }
+        // Once per show folder per scan, like the first pick.
+        assert_eq!(stub.hit_count_containing("/search/tv"), 2);
+        assert_eq!(c.match_show_at("GH", file, None, &[]).await, None);
+    }
+
+    #[test]
+    fn a_reparsed_film_title_the_path_does_not_bear_out_is_not_searched() {
+        let site = "/films/www.site.org - Tallow.Street.2011.MULTi.1080p.BluRay.x264-GRP.mkv";
+        // One word out of a site name.
+        for word in ["org", "site", "www", "Org"] {
+            assert!(!film_title_fits_path(site, word), "{word}");
+        }
+        let foldered = "/films/[lantern-films.net] Tallow Street (2011)/ts.mkv";
+        assert!(!film_title_fits_path(foldered, "lantern-films"));
+        assert!(!film_title_fits_path(foldered, "net"));
+        // The film's own words, beside a site name or not.
+        assert!(film_title_fits_path(site, "Tallow Street"));
+        assert!(film_title_fits_path(foldered, "Tallow Street"));
+        assert!(film_title_fits_path(
+            "/films/Org (2011)/Org.2011.mkv",
+            "Org"
+        ));
+        assert!(film_title_fits_path(NOISY_FILM, "Interstellar"));
+        // No word of the file's or the folder's name.
+        assert!(!film_title_fits_path(site, "Marrow Lane"));
+        assert!(!film_title_fits_path(
+            "/films/Tallow Street (2011)/ts.mkv",
+            "Films"
+        ));
+        // Whatever the path parser makes of the site-named file, the second
+        // search is never for a word of the site.
+        if let Some((title, _)) = reparsed_film(site, "www site org Tallow Street") {
+            assert!(
+                plain_words(&title)
+                    .iter()
+                    .any(|w| w == "tallow" || w == "street")
+            );
+        }
+    }
+
+    // "Aladdin.mkv" with no year ties the 1992 and 2019 films; TMDB's order
+    // gave it to 1992 whatever the file was.
+    #[tokio::test]
+    async fn a_same_name_film_is_picked_by_the_files_runtime() {
+        let stub = film_stub();
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        // A 2 h 8 min file is the 2019 film: 1992's 90 minutes rule it out.
+        let got = c.match_movie("Aladdin", None, Some(128 * 60 + 12)).await;
+        assert_eq!(got.map(|m| m.tmdb_id), Some(420817));
+        // Only the two same-name films were read, not the sequel the search
+        // also tied by word subset.
+        assert_eq!(detail_hits(&stub), ["812", "420817"]);
+        // The Lion King, 1 h 58 min: the 2019 film again.
+        let got = c.match_movie("The Lion King", None, Some(118 * 60)).await;
+        assert_eq!(got.map(|m| m.tmdb_id), Some(420818));
+    }
+
+    #[tokio::test]
+    async fn a_film_whose_first_pick_fits_costs_one_details_request() {
+        let stub = film_stub();
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        // 1 h 30 min: the first pick (1992) fits, the remake is never read.
+        let got = c.match_movie("Aladdin", None, Some(90 * 60 + 20)).await;
+        assert_eq!(got.map(|m| m.tmdb_id), Some(812));
+        assert_eq!(detail_hits(&stub), ["812"]);
+    }
+
+    #[tokio::test]
+    async fn runtime_that_decides_nothing_keeps_the_first_pick_and_its_budget() {
+        let stub = film_stub();
+        let c = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        // No probed duration: exactly as before, no details request.
+        let got = c.match_movie("Aladdin", None, None).await;
+        assert_eq!(got.map(|m| m.tmdb_id), Some(812));
+        // No same-name rival ("Interstellar: Nolan's Odyssey" is another
+        // name): no details request, even for a file of the wrong length.
+        let got = c.match_movie("Interstellar", None, Some(74 * 60)).await;
+        assert_eq!(got.map(|m| m.tmdb_id), Some(157336));
+        assert_eq!(detail_hits(&stub), [] as [&str; 0]);
+        // A 45-minute file fits neither Aladdin: the first pick stands.
+        let got = c.match_movie("Aladdin", None, Some(45 * 60)).await;
+        assert_eq!(got.map(|m| m.tmdb_id), Some(812));
+        // TMDB lists no runtime for the first pick: it cannot be ruled out.
+        let got = c.match_movie("Stub", None, Some(128 * 60)).await;
+        assert_eq!(got.map(|m| m.tmdb_id), Some(9001));
+        assert_eq!(detail_hits(&stub), ["812", "420817", "9001"]);
     }
 
     // Regression: a scene episode release ("The American Experiment 2026") was
@@ -2420,6 +3263,17 @@ mod tests {
         assert_eq!(c.movie_content_rating(1).await, TmdbFetch::Transient);
         assert_eq!(c.movie_content_rating(2).await, TmdbFetch::DefinitiveMiss);
         assert_eq!(c.movie_content_rating(3).await, TmdbFetch::DefinitiveMiss);
+    }
+
+    #[tokio::test]
+    async fn neither_kind_of_key_goes_to_a_redirect() {
+        // A v3 key would travel in the Referer (the URL before the redirect).
+        for key in ["v3-key", "eyJ.v4.token"] {
+            let (base, caught) = crate::routes::testsupport::redirect_trap().await;
+            let c = TmdbClient::with_base(Some(key.into()), base);
+            assert_eq!(c.movie_content_rating(1).await, TmdbFetch::Transient);
+            assert_eq!(*caught.lock().unwrap(), Vec::<String>::new());
+        }
     }
 
     #[tokio::test]

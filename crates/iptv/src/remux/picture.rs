@@ -2,6 +2,7 @@
 
 use super::{Plan, Remux, memory};
 use media_core::launch::{self, Tool};
+use std::ffi::OsString;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -144,6 +145,62 @@ async fn sample(remux: &Remux, plan: &Plan, after: &mut Option<u64>) -> Option<S
             if !status.success() { return None; }
             parse(&frames, &clocks)
         }
+        _ = memory::under_pressure() => None,
+        _ = tokio::time::sleep(SAMPLE_TIMEOUT) => None,
+    }
+}
+
+/// ffmpeg's arguments to decode one frame of the local segment `file`.
+pub(super) fn decode_args(file: &std::path::Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = ["-v", "quiet", "-nostdin"].map(Into::into).into();
+    a.extend(media_core::local_input::LOCAL_INPUT.map(OsString::from));
+    a.extend(["-threads", "1", "-i"].map(OsString::from));
+    a.push(launch::file_operand(file));
+    a.extend(
+        [
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-f",
+            "framecrc",
+            "pipe:1",
+        ]
+        .map(OsString::from),
+    );
+    a
+}
+
+/// Whether a closed segment of a video-copy session still holds a picture an
+/// H.264 decoder can produce: one frame, one thread, no provider connection.
+/// A provider that changes codec on the open connection leaves ffmpeg copying
+/// the new bitstream under the old H.264 label, in segments no player can
+/// decode. `None` when the check could not run, which is never a verdict.
+pub(super) async fn decodes(remux: &Remux, plan: &Plan, sequence: u64) -> Option<bool> {
+    let file = plan.dir.join(format!("seg_{sequence:05}.ts"));
+    let run = async {
+        let _permit = remux.0.picture_slot.acquire().await.ok()?;
+        if !memory::room_for(1) || !tokio::fs::try_exists(&file).await.ok()? {
+            return None;
+        }
+        let mut child = launch::command(Tool::Ffmpeg, &remux.0.ffmpeg, &decode_args(&file))
+            .ok()?
+            .current_dir(&plan.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        let (rows, _) = tokio::try_join!(bounded(child.stdout.take()?), child.wait()).ok()?;
+        // framecrc prints "#" headers, then one "stream, dts, ..." row a frame.
+        Some(
+            rows.split(|&b| b == b'\n')
+                .any(|row| row.starts_with(b"0,")),
+        )
+    };
+    tokio::select! {
+        verdict = run => verdict,
         _ = memory::under_pressure() => None,
         _ = tokio::time::sleep(SAMPLE_TIMEOUT) => None,
     }

@@ -13,6 +13,8 @@ pub(super) fn transcoder_http(transcoder_url: &str) -> emerald_fetch::InternalFe
         .get_or_init(|| {
             emerald_fetch::InternalFetcher::builder()
                 .timeout(std::time::Duration::from_secs(5))
+                // Never take the principal to wherever a redirect points.
+                .no_redirects()
                 .build()
                 .expect("HTTP client (TLS init)")
         })
@@ -199,6 +201,9 @@ impl StreamCapsQuery {
             native_hls: self.native_hls,
             alt_audio: self.alt_audio,
             dolby_vision: self.dolby_vision,
+            // Settled by the grant. A request that reaches the handoff wants a
+            // conversion, so the ordinary profile decides it.
+            original_file: false,
         }
     }
 }
@@ -536,6 +541,20 @@ mod tests {
     use axum::routing::post;
     use std::sync::Arc;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn the_transcoder_client_never_takes_its_principal_to_a_redirect() {
+        let (url, caught) = redirect_trap().await;
+        let resp = transcoder_http(&url)
+            .post(&url)
+            .bearer_auth("principal")
+            .json(&json!({ "path": "/lib/a.mkv" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(*caught.lock().unwrap(), Vec::<String>::new());
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+    }
 
     #[tokio::test]
     async fn play_grant_track_is_always_direct_play() {

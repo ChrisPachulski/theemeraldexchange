@@ -59,8 +59,11 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
                         HwEncoder::Vaapi,
                         HwEncoder::Qsv,
                     ] {
-                        for (hw_decode, media_kind) in [(false, v), (true, "live"), (true, "movie")]
-                        {
+                        for (hw_decode, media_kind, resumed) in [
+                            (false, v, false),
+                            (true, "live", false),
+                            (true, "movie", true),
+                        ] {
                             out.push(ffmpeg(
                                 "transcoder session",
                                 args::ffmpeg_args_for(&args::ArgSpec {
@@ -73,6 +76,10 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
                                     source_codec: Some(codec),
                                     media_kind,
                                     start_number: 3,
+                                    keyframe_secs: resumed.then_some(6.5),
+                                    fill_missing_ts: resumed,
+                                    source_odd_size: resumed,
+                                    start_millis: if resumed { 250 } else { 0 },
                                     source_avg_kbps: Some(9000),
                                     client_max_kbps: Some(4000),
                                 }),
@@ -93,6 +100,12 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
         for op in [
             plan::AudioOp::Copy,
             plan::AudioOp::EncodeAac { bitrate_kbps: 192 },
+            plan::AudioOp::EncodeAacPadded {
+                bitrate_kbps: 192,
+                channels: 2,
+                audio_end_secs: 30,
+                pad_to_secs: 60,
+            },
         ] {
             out.push(ffmpeg(
                 "transcoder audio rendition",
@@ -100,7 +113,13 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
             ));
             out.push(ffmpeg(
                 "transcoder audio renditions",
-                trickplay::audio_renditions_args(&input, &dir, &[(1, op.clone()), (2, op)], 7, 10),
+                trickplay::audio_renditions_args(
+                    &input,
+                    &dir,
+                    &[(1, op.clone()), (2, op)],
+                    Some("7".into()),
+                    10,
+                ),
             ));
         }
         out.push(ffprobe(
@@ -109,6 +128,29 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect(),
+        ));
+        out.push(ffprobe(
+            "transcoder start time probe",
+            keyframes::start_time_args(std::path::Path::new(&input))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect(),
+        ));
+        out.push(ffprobe(
+            "transcoder stream ends probe",
+            routes::stream_ends_args(&input),
+        ));
+        out.push(ffprobe(
+            "transcoder audio end probe",
+            routes::audio_packet_args(&input, 1, 100.5, 200.0),
+        ));
+        out.push(ffprobe(
+            "transcoder picture size probe",
+            session::picture_size_args(&input),
+        ));
+        out.push(ffmpeg(
+            "transcoder copy start probe",
+            session::copy_start_args(&input, 7),
         ));
         out.push(ffprobe(
             "transcoder dolby vision record probe",
