@@ -987,11 +987,13 @@ async fn the_xtream_paths_feed_the_same_streams_without_taking_a_tuner() {
     assert_eq!(ts::analyze(b.packets()).cc_errors, 0);
 
     let truth = rig.handle.ground_truth();
-    let via: Vec<(String, Option<usize>)> = truth
+    let mut via: Vec<(String, Option<usize>)> = truth
         .intervals()
         .iter()
         .map(|i| (i.via.clone(), i.tuner))
         .collect();
+    // Three sockets close at once; the order they are logged in is not defined.
+    via.sort();
     assert_eq!(
         via,
         [
