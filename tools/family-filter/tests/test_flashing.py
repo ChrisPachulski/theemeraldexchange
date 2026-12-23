@@ -118,7 +118,8 @@ class RedFlashTest(unittest.TestCase):
 
 
 def run_tight(frames, fps):
-    det = flashing.FlashDetector(fps, tight=True)
+    """The detector as v2 uses it."""
+    det = flashing.FlashDetector(fps, tight=True, together=True)
     for f in frames:
         det.push(f)
     return det.finish()
@@ -173,6 +174,57 @@ class TightBoundsTest(unittest.TestCase):
             for a, b in zip(v1, v2):
                 self.assertGreaterEqual(b.start_ms, a.start_ms)
                 self.assertLessEqual(b.end_ms, a.end_ms)
+
+
+class TogetherTest(unittest.TestCase):
+    """v2: cells must flash in step. Moving texture is not a flash, however busy."""
+
+    @staticmethod
+    def texture(seconds, fps, seed=0):
+        """High-contrast blobs drifting quickly, like smoke or a marching crowd."""
+        rng = np.random.default_rng(seed)
+        big = rng.random((40, 200))
+        for _ in range(2):
+            big = (big + np.roll(big, 1, 0) + np.roll(big, 1, 1) + np.roll(big, -1, 1)) / 4
+        big = np.clip((big - 0.5) * 6 + 0.5, 0, 1)
+        n = int(seconds * fps)
+        out = np.empty((n, 36, 64, 3), np.uint8)
+        for i in range(n):
+            out[i] = (np.roll(big, -i, axis=1)[2:38, :64, None] * 200 + 20).astype(np.uint8)
+        return out
+
+    def test_moving_texture_fools_v1_but_not_v2(self):
+        frames = self.texture(5, 24)
+        self.assertEqual(worst(frames, 24), 3)
+        self.assertEqual([e for e in run_tight(frames, 24) if e.level == 3], [])
+
+    def test_a_real_flash_over_moving_texture_is_still_found(self):
+        for hz, region in ((5, None), (8, None), (6, (20, 10, 34, 22))):
+            frames = self.texture(6, 24)
+            on = np.array([int((i - 48) * 2 * hz / 24) % 2 == 1 for i in range(48, 96)])
+            part = (slice(None), slice(None)) if region is None else (slice(region[1], region[3]),
+                                                                      slice(region[0], region[2]))
+            for i, lit in zip(range(48, 96), on):
+                dim = frames[i][part] // 2
+                frames[i][part] = dim + (110 if lit else 0)
+            ev = [e for e in run_tight(frames, 24) if e.level == 3]
+            self.assertEqual(len(ev), 1, (hz, region))
+            self.assertLessEqual(ev[0].start_ms, 2300)
+            self.assertGreaterEqual(ev[0].end_ms, 3700)
+
+    def test_a_reversing_checkerboard_is_still_found(self):
+        yy, xx = np.mgrid[0:36, 0:64]
+        a = np.repeat((((yy // 4 + xx // 4) % 2) * 200 + 20).astype(np.uint8)[..., None], 3, axis=2)
+        frames = np.stack([a if (i // 3) % 2 == 0 else 240 - a for i in range(90)])
+        self.assertEqual(max(e.level for e in run_tight(frames, 30)), 3)
+
+    def test_same_verdicts_as_v1_on_plain_flashes(self):
+        for a, b in ((BLACK, WHITE), (RED, BLACK)):
+            for hz in (2, 3, 5):
+                for region in (None, (10, 6, 34, 30), (30, 15, 35, 19)):
+                    frames = helpers.alternate(3, FPS, hz, a, b, region=region, base=GREY)
+                    self.assertEqual(worst(frames), max((e.level for e in run_tight(frames, FPS)), default=0),
+                                     (hz, region, a))
 
 
 class MarksTest(unittest.TestCase):

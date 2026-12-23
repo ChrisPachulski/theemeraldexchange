@@ -85,9 +85,40 @@ class TranscriptMarksTest(unittest.TestCase):
         self.assertEqual(speech.marks_from_transcript([seg, {"logprob": 0, "text": "", "words": []}], self.AUDIO), [])
 
 
+class ConfirmedHitsTest(unittest.TestCase):
+    def seg(self, *words, at=1000):
+        return {"logprob": -0.2, "text": "", "words": [word(" " + w, at + 400 * i, at + 400 * i + 300)
+                                                       for i, w in enumerate(words)]}
+
+    def terms(self, plain, primed):
+        return [h.term for h, _ in speech.confirmed_hits(plain, primed)]
+
+    def test_a_word_only_the_primed_pass_heard_needs_its_surroundings_to_agree(self):
+        plain = [self.seg("Get", "your", "got", "hands", "off", "me")]
+        self.assertEqual(self.terms(plain, [self.seg("Get", "your", "goddamn", "hands", "off", "me")]), ["goddamn"])
+
+    def test_the_prompt_repeated_over_ordinary_speech_is_not_believed(self):
+        plain = [self.seg("because", "they", "are", "going", "to", "advocate", "for", "you", "there")]
+        primed = [self.seg("God", "damn", "it,", "you", "son", "of", "a", "bitch.")]
+        self.assertEqual(self.terms(plain, primed), [])
+        self.assertEqual(self.terms([], primed), [])
+
+    def test_plain_hits_always_count_and_are_not_doubled(self):
+        both = [self.seg("Oh", "shit,", "run")]
+        self.assertEqual(self.terms(both, both), ["shit"])
+        self.assertEqual(self.terms(both, []), ["shit"])
+
+    def test_a_lone_exclamation_needs_something_said_there(self):
+        self.assertEqual(self.terms([self.seg("Shoot!")], [self.seg("Shit!")]), ["shit"])
+        self.assertEqual(self.terms([], [self.seg("Shit!")]), [])
+
+
 class FakeAligner:
-    def __init__(self, words):
-        self.words, self.calls = words, []
+    def __init__(self, words, heard=()):
+        self.words, self.calls, self.heard = words, [], heard
+
+    def transcribe(self, audio):
+        return [{"text": "", "logprob": -0.2, "words": list(self.heard)}]
 
     def align(self, audio, start_ms, end_ms, text):
         self.calls.append((start_ms, end_ms, text))
@@ -102,7 +133,7 @@ class SubtitleMarksTest(unittest.TestCase):
         al = FakeAligner([word(" Oh", 1000, 1300), word(" shit,", 1400, 1900), word(" run!", 2000, 2500)])
         marks, stats = speech.marks_from_subtitles(self.CUES, self.AUDIO, al, 6000)
         self.assertEqual(len(al.calls), 1)                   # only the cue with a listed word
-        self.assertEqual(stats, {"aligned": 1, "whole_cue": 0})
+        self.assertEqual(stats, {"aligned": 1, "searched": 0, "whole_cue": 0})
         self.assertTrue(1300 <= marks[0]["start_ms"] <= 1400 and 1900 <= marks[0]["end_ms"] <= 2110, marks)
 
     def test_an_unsure_alignment_mutes_the_whole_cue(self):
@@ -111,6 +142,13 @@ class SubtitleMarksTest(unittest.TestCase):
             marks, stats = speech.marks_from_subtitles(self.CUES, self.AUDIO, FakeAligner(words), 6000)
             self.assertEqual((marks[0]["start_ms"], marks[0]["end_ms"]), (900, 3000))
             self.assertEqual(stats["whole_cue"], 1)
+
+    def test_a_subtitle_out_of_step_is_found_by_searching(self):
+        cue = [language.Cue(0, 9000, 9900, "Oh shit, run!")]
+        heard = [word(" Oh", 0, 300), word(" shit,", 400, 900)]      # times count from 8 s before the cue
+        marks, stats = speech.marks_from_subtitles(cue, self.AUDIO, FakeAligner([], heard), 20000)
+        self.assertEqual(stats, {"aligned": 0, "searched": 1, "whole_cue": 0})
+        self.assertTrue(1300 <= marks[0]["start_ms"] <= 1400 and 1900 <= marks[0]["end_ms"] <= 2110, marks)
 
     def test_two_of_the_same_word_get_their_own_times(self):
         cue = [language.Cue(0, 900, 3000, "Shit, shit.")]

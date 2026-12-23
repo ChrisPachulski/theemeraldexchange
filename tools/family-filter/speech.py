@@ -8,17 +8,24 @@ Two ways in, both ending in one `mute` mark per word:
   around the cue. Only those cues are processed, so this is quick;
 * without subtitles, the whole soundtrack is transcribed (Whisper small.en
   through faster-whisper) and the same word list runs over the transcript.
+  It is transcribed twice: plainly, and primed with swearing. Primed, the model
+  writes down words it otherwise softens or drops, but over unclear sound it
+  also invents them, so a word heard only by the primed pass counts only where
+  the words around it agree with the plain pass.
 
 Each mute covers the whole word: the model's word times are padded by their
 measured error, then each edge moves outward to the quietest nearby moment of
-the audio. When a subtitle word cannot be found in the audio with reasonable
-certainty, the whole cue is muted instead.
+the audio. When a subtitle word does not fit the audio around its cue, a wider
+stretch is transcribed to look for it (subtitles are often seconds out of
+step); if it is still not found, the whole cue is muted instead.
 
 Whisper mishears, skips quiet or shouted speech, and is English only.
 A help, not a guarantee.
 """
 from __future__ import annotations
 
+import bisect
+import re
 import subprocess
 from typing import Iterable, Optional, Sequence
 
@@ -38,7 +45,9 @@ PROMPT = "Uncensored, word for word: What the fuck? Holy shit! You son of a bitc
 START_PAD, START_REACH = 60, 260
 END_PAD, END_REACH = 110, 320
 SLACK_MS = 1500          # audio looked at either side of a subtitle cue
+SEARCH_MS = 8000         # how far out of step a subtitle may be and still be put right
 MIN_WORD_PROB = 0.05     # below this an aligned subtitle word is not trusted
+CONTEXT_MS = 3000        # words this near a primed-only swear word must agree with the plain pass
 GOOD_LOGPROB = -1.0      # typical transcript segment below this: not usable English speech
 
 SPEECH_DETECTOR = "speech-lexicon"
@@ -137,6 +146,10 @@ class Speech:
             out.append({"text": s.text, "logprob": float(s.avg_logprob), "words": words})
         return out
 
+    def listen(self, audio: np.ndarray) -> tuple[list[dict], list[dict]]:
+        """The plain and the primed transcript, for confirmed_hits()."""
+        return self.transcribe(audio, prompt=None), self.transcribe(audio)
+
     def align(self, audio: np.ndarray, start_ms: int, end_ms: int, text: str) -> list[dict]:
         """Word times for `text`, spoken somewhere in [start_ms, end_ms] (30 s at most)."""
         end_ms = min(end_ms, start_ms + 30000)
@@ -173,29 +186,66 @@ def hit_words(hit: language.Hit, ranges, words) -> list[dict]:
     return [w for w, (a, b) in zip(words, ranges) if a < hit.end and b > hit.start]
 
 
-def marks_from_transcript(segments: Iterable[dict], audio: np.ndarray, duration_ms: int = 0) -> list[dict]:
-    out = []
+def _segment_hits(segments: Iterable[dict]):
     for i, seg in enumerate(segments):
-        if not seg["words"]:
+        if seg["words"]:
+            cue, ranges = words_to_cue(seg["words"], i)
+            for hit in language.find_hits(cue):
+                ws = hit_words(hit, ranges, seg["words"])
+                if ws:
+                    yield seg, hit, ws
+
+
+def _plain(word: str) -> str:
+    return re.sub(r"[^a-z']", "", word.lower())
+
+
+def confirmed_hits(plain: Sequence[dict], primed: Sequence[dict]) -> list[tuple[language.Hit, list[dict]]]:
+    """Listed words with their timed words: all from the plain transcript, and those from the
+    primed one that the plain one bears out."""
+    out = [(hit, ws) for _, hit, ws in _segment_hits(plain)]
+    heard = [w for seg in plain for w in seg["words"]]
+    starts = [w["start_ms"] for w in heard]
+    for seg, hit, ws in _segment_hits(primed):
+        s, e = ws[0]["start_ms"], ws[-1]["end_ms"]
+        if any(a[0]["start_ms"] < e and a[-1]["end_ms"] > s for _, a in out):
             continue
-        cue, ranges = words_to_cue(seg["words"], i)
-        for hit in language.find_hits(cue):
-            ws = hit_words(hit, ranges, seg["words"])
-            if not ws:
-                continue
-            s, e = quiet_edges(audio, ws[0]["start_ms"], ws[-1]["end_ms"], duration_ms)
+        near = [w for w in seg["words"] if w not in ws and w["end_ms"] > s - CONTEXT_MS and w["start_ms"] < e + CONTEXT_MS]
+        i, j = bisect.bisect_left(starts, s - CONTEXT_MS - 700), bisect.bisect_right(starts, e + CONTEXT_MS + 700)
+        around = heard[i:j]
+        agree = sum(any(_plain(w["word"]) == _plain(v["word"]) and abs(w["start_ms"] - v["start_ms"]) < 700
+                        for v in around) for w in near)
+        if len(near) >= 2:
+            good = agree >= 2 and 2 * agree >= len(near)
+        else:                           # an exclamation on its own: something was said there, and clearly
+            good = (min(w["prob"] for w in ws) >= 0.5
+                    and any(v["start_ms"] < e and v["end_ms"] > s for v in around))
+        if good:
+            out.append((hit, ws))
+    return sorted(out, key=lambda x: x[1][0]["start_ms"])
+
+
+def marks_from_hits(hits: Iterable[tuple[language.Hit, list[dict]]], audio: np.ndarray,
+                    duration_ms: int = 0) -> list[dict]:
+    out = []
+    for hit, ws in hits:
+        s, e = quiet_edges(audio, ws[0]["start_ms"], ws[-1]["end_ms"], duration_ms)
+        if e > s:
             prob = min(w["prob"] for w in ws)
-            if e > s:
-                out.append(spans.make_mark("language", hit.level, s, e, "mute",
-                                           hit.confidence * (0.5 + 0.5 * prob), SPEECH_DETECTOR,
-                                           language.mask(hit.term)))
+            out.append(spans.make_mark("language", hit.level, s, e, "mute", hit.confidence * (0.5 + 0.5 * prob),
+                                       SPEECH_DETECTOR, language.mask(hit.term)))
     return sorted(out, key=lambda m: (m["start_ms"], m["end_ms"]))
+
+
+def marks_from_transcript(segments: Iterable[dict], audio: np.ndarray, duration_ms: int = 0) -> list[dict]:
+    return marks_from_hits(((h, ws) for _, h, ws in _segment_hits(segments)), audio, duration_ms)
 
 
 def marks_from_subtitles(cues: Sequence[language.Cue], audio: np.ndarray, aligner,
                          duration_ms: int = 0) -> tuple[list[dict], dict]:
-    """`aligner` has align(audio, start_ms, end_ms, text). Returns marks and counts."""
-    out, stats = [], {"aligned": 0, "whole_cue": 0}
+    """`aligner` has align(audio, start_ms, end_ms, text) and transcribe(audio).
+    Returns marks and counts."""
+    out, stats = [], {"aligned": 0, "searched": 0, "whole_cue": 0}
     total_ms = len(audio) * 1000 // RATE
     for cue in cues:
         hits = language.find_hits(cue)
@@ -204,7 +254,8 @@ def marks_from_subtitles(cues: Sequence[language.Cue], audio: np.ndarray, aligne
         lo, hi = max(0, cue.start_ms - SLACK_MS), min(total_ms, cue.end_ms + SLACK_MS)
         words = aligner.align(audio, lo, hi, cue.text) if hi - lo > 200 else []
         ranges = _locate(words, cue.text)
-        for hit in hits:
+        nearby = None
+        for k, hit in enumerate(hits):
             ws = hit_words(hit, ranges, words)
             good = (ws and min(w["prob"] for w in ws) >= MIN_WORD_PROB
                     and 60 <= ws[-1]["end_ms"] - ws[0]["start_ms"] <= 1200 * len(ws))
@@ -213,13 +264,38 @@ def marks_from_subtitles(cues: Sequence[language.Cue], audio: np.ndarray, aligne
                 stats["aligned"] += 1
                 det, conf = ALIGNED_DETECTOR, hit.confidence
             else:
-                s, e = cue.start_ms, min(cue.end_ms, duration_ms or cue.end_ms)
-                stats["whole_cue"] += 1
-                det, conf = language.DETECTOR, hit.confidence
+                if nearby is None:
+                    nearby = _search(audio, cue, aligner)
+                same = [h.term for h in hits[:k]].count(hit.term)       # the n-th of its kind
+                found = [w for term, w in nearby if term == hit.term][same:same + 1]
+                if found:
+                    s, e = quiet_edges(audio, *found[0], duration_ms)
+                    stats["searched"] += 1
+                    det, conf = ALIGNED_DETECTOR, hit.confidence * 0.9
+                else:
+                    s, e = cue.start_ms, min(cue.end_ms, duration_ms or cue.end_ms)
+                    stats["whole_cue"] += 1
+                    det, conf = language.DETECTOR, hit.confidence * 0.8
             if e > s:
                 out.append(spans.make_mark("language", hit.level, s, e, "mute", conf, det,
                                            language.mask(hit.term)))
     return sorted(out, key=lambda m: (m["start_ms"], m["end_ms"])), stats
+
+
+def _search(audio: np.ndarray, cue: language.Cue, aligner) -> list[tuple[str, tuple[int, int]]]:
+    """(term, (start, end)) of the listed words heard within SEARCH_MS of the cue, nearest first."""
+    lo = max(0, cue.start_ms - SEARCH_MS)
+    out = []
+    for seg in aligner.transcribe(audio[lo * RATE // 1000:(cue.end_ms + SEARCH_MS) * RATE // 1000]):
+        if not seg["words"]:
+            continue
+        c, ranges = words_to_cue(seg["words"])
+        for hit in language.find_hits(c):
+            ws = hit_words(hit, ranges, seg["words"])
+            if ws:
+                out.append((hit.term, (lo + ws[0]["start_ms"], lo + ws[-1]["end_ms"])))
+    middle = (cue.start_ms + cue.end_ms) / 2
+    return sorted(out, key=lambda x: abs((x[1][0] + x[1][1]) / 2 - middle))
 
 
 def _locate(words: Sequence[dict], text: str) -> list[tuple[int, int]]:

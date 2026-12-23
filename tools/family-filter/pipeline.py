@@ -132,7 +132,8 @@ def language_pass(film: str, info: media.MediaInfo, subs: Optional[str], subs_la
             notes.append("language: no English soundtrack to time the words by, whole subtitle cues are muted")
             return language.marks_from_cues(cues, None, info.duration_ms)
         marks, counts = speech.marks_from_subtitles(cues, audio, recogniser(), info.duration_ms)
-        notes.append(f"language: {counts['aligned']} words timed on the soundtrack, "
+        notes.append(f"language: {counts['aligned']} words timed on the soundtrack, {counts['searched']} found "
+                     f"by searching around their cue, "
                      f"{counts['whole_cue']} muted by whole cue")
         return marks
     if audio is None:
@@ -141,12 +142,12 @@ def language_pass(film: str, info: media.MediaInfo, subs: Optional[str], subs_la
     if foreign:
         notes.append(f"language: NOT CHECKED, no subtitles and the soundtrack is tagged {track['language']}")
         return None
-    segments = recogniser().transcribe(audio)
+    segments, primed = recogniser().listen(audio)
     if not speech.usable(segments):
         notes.append("language: NOT CHECKED, the soundtrack could not be transcribed as English")
         return None
     notes.append(f"language: transcribed, {sum(len(s['words']) for s in segments)} words")
-    return speech.marks_from_transcript(segments, audio, info.duration_ms)
+    return speech.marks_from_hits(speech.confirmed_hits(segments, primed), audio, info.duration_ms)
 
 
 # ---------------------------------------------------------------------- all
@@ -185,7 +186,7 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
             t0 = time.monotonic()
             fps = min(info.fps, max_fps)
             net = shots_net.ShotNet(fps, model_root, workers=threads)
-            flash = flashing.FlashDetector(fps, cell_px=flashing.REF_W / 64, tight=True) \
+            flash = flashing.FlashDetector(fps, cell_px=flashing.REF_W / 64, tight=True, together=True) \
                 if "flashing" in detectors else None
             for grid, tiny in decode(film, info, fps, stills, threads):
                 net.push(tiny)

@@ -83,6 +83,38 @@ def _max_block_sum(mask: np.ndarray, bw: int, bh: int) -> int:
     return int(s.max())
 
 
+def in_step(states: np.ndarray, cells: np.ndarray, agree: float = 0.5) -> tuple[np.ndarray, int]:
+    """Which of `cells` switch together, and how often they do (v2).
+
+    states: (frames, h, w), each cell's current side of its last 10 % change: +1 bright, -1 dark.
+    The definition limits the area of flashes occurring *concurrently*. A patch of moving
+    texture (smoke, waves, marching men, film grain) has cells that each change several times
+    a second, but every one at its own moment. In a flash they share one rhythm: the states
+    follow a common signal, or its exact opposite where a pattern reverses.
+    Returns (cells that follow the common signal, number of times that signal switches).
+    """
+    x = states[:, cells].astype(np.float32)
+    x -= x.mean(axis=0)
+    norm = np.sqrt((x ** 2).sum(axis=0))
+    ok = norm > 0
+    x[:, ok] /= norm[ok]
+    common = np.linalg.eigh(x @ x.T)[1][:, -1]          # strongest shared signal over time
+    corr = common @ x
+    follow = np.abs(corr) >= agree
+    out = np.zeros_like(cells)
+    out[cells] = follow
+    if not follow.any():
+        return out, 0
+    m = (states[:, cells][:, follow] * np.sign(corr[follow])).mean(axis=1)
+    side, switches = 0, 0
+    for v in m:
+        now = 1 if v >= 0.5 else -1 if v <= -0.5 else side
+        if side and now != side:
+            switches += 1
+        side = now
+    return out, switches
+
+
 @dataclass
 class FlashEvent:
     start_ms: int
@@ -97,12 +129,14 @@ class FlashEvent:
 class FlashDetector:
     """Streaming detector: push every frame in order, then finish()."""
 
-    def __init__(self, fps: float, cell_px: float = 16.0, tight: bool = False):
+    def __init__(self, fps: float, cell_px: float = 16.0, tight: bool = False, together: bool = False):
         """tight: bound each episode by the first and last flash transitions that
         make up the failure (v2). Otherwise it covers the whole one-second
-        counting windows, up to a second too wide on each side (v1)."""
+        counting windows, up to a second too wide on each side (v1).
+        together: the flashing area must switch in step, see in_step() (v2)."""
         self.fps = float(fps)
         self.tight = tight
+        self.together = together
         # tripped frame -> [(earlier frame, how many of the tripping cells changed then)]
         self._changes: dict[int, list[tuple[int, int]]] = {}
         self.window = max(1, int(round(self.fps)))         # frames in one second
@@ -129,6 +163,8 @@ class FlashDetector:
         self._red_state = self._is_red(lin)
         self._other_lin = lin
         self._red_lin = lin.copy()
+        if self.together:       # one frame more than the window: the state before its first change
+            self._states = [np.zeros((self.window + 1, h, w), dtype=np.int8) for _ in range(2)]
 
     @staticmethod
     def _is_red(lin: np.ndarray) -> np.ndarray:
@@ -184,6 +220,10 @@ class FlashDetector:
         self._rcount -= self._rring[slot]
         self._rring[slot] = rtrans
 
+        if self.together:
+            for hist, now in zip(self._states, (self._dir, np.where(self._red_state, 1, -1))):
+                hist[self._n % (self.window + 1)] = now
+
         level, kind, share = 0, 0, 0.0
         for bit, count, ring in ((1, self._count, self._ring), (2, self._rcount, self._rring)):
             peak = int(count.max())
@@ -192,6 +232,14 @@ class FlashDetector:
             fail_area = _max_block_sum(count >= self.fail_transitions, self.block_w, self.block_h) \
                 if peak >= self.fail_transitions else 0
             near_area = _max_block_sum(count >= self.near_transitions, self.block_w, self.block_h)
+            if self.together and near_area > self.area_limit:
+                first = (self._n + 1) % (self.window + 1)
+                history = np.roll(self._states[bit - 1], -first, axis=0)
+                step, switches = in_step(history, count >= self.near_transitions)
+                near_area = _max_block_sum(step, self.block_w, self.block_h) \
+                    if switches >= self.near_transitions else 0
+                fail_area = _max_block_sum(step & (count >= self.fail_transitions), self.block_w, self.block_h) \
+                    if switches >= self.fail_transitions else 0
             lv = 0
             if fail_area > self.area_limit:
                 lv = 3
