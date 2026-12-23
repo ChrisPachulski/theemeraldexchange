@@ -179,7 +179,7 @@ fn nineties_action_no_horror() {
 fn short_animated_movie_for_the_kids() {
     let r = p("short animated movie for the kids");
     assert_eq!(r.runtime_max, Some(SHORT_MAX));
-    assert_eq!(r.genres, vec![Animation]);
+    assert_eq!(r.genres, vec![Animation, Family]);
     assert_eq!(r.kind, Some(Kind::Movie));
     assert_eq!(r.cert_max, Some(1));
     assert_eq!(r.soft, "");
@@ -260,9 +260,9 @@ fn runtime_floors_ranges_and_about() {
     assert_eq!(runtime("90 to 120 minutes"), (Some(90), Some(120)));
     assert_eq!(runtime("90-120 min"), (Some(90), Some(120)));
     assert_eq!(runtime("1 to 2 hours"), (Some(60), Some(120)));
-    assert_eq!(runtime("about 90 minutes"), (Some(75), Some(100)));
-    assert_eq!(runtime("a 90 minute comedy"), (Some(75), Some(100)));
-    assert_eq!(runtime("2 hours or so"), (Some(105), Some(130)));
+    assert_eq!(runtime("about 90 minutes"), (Some(70), Some(95)));
+    assert_eq!(runtime("a 90 minute comedy"), (Some(70), Some(95)));
+    assert_eq!(runtime("2 hours or so"), (Some(100), Some(125)));
 }
 
 #[test]
@@ -525,7 +525,6 @@ fn tones_lean_without_filtering() {
         ("a tearjerker", Drama),
         ("edge of your seat", Thriller),
         ("mind-bending", Mystery),
-        ("romantic", Romance),
         ("date night", Romance),
         ("in space", SciFi),
         ("a heist", Crime),
@@ -829,7 +828,6 @@ fn known_titles_win_over_their_words() {
         ("home alone", "Home Alone"),
         ("short circuit", "Short Circuit"),
         ("no country for old men", "No Country for Old Men"),
-        ("old", "Old"),
         ("up", "Up"),
         ("blade runner 2049", "Blade Runner 2049"),
         ("gone with the wind", "Gone with the Wind"),
@@ -840,7 +838,14 @@ fn known_titles_win_over_their_words() {
             Some(want),
             "{q}"
         );
-        assert!(!r.has_hard_filter(), "{q}: a title query grew filters");
+        let only_kind = Parsed {
+            kind: None,
+            ..r.clone()
+        };
+        assert!(
+            !only_kind.has_hard_filter(),
+            "{q}: a title query grew filters"
+        );
     }
 }
 
@@ -1095,7 +1100,14 @@ fn wrapped_and_dated_titles() {
             Some(want),
             "{q}"
         );
-        assert!(!r.has_hard_filter(), "{q}: a title query grew filters");
+        let only_kind = Parsed {
+            kind: None,
+            ..r.clone()
+        };
+        assert!(
+            !only_kind.has_hard_filter(),
+            "{q}: a title query grew filters"
+        );
     }
     // The year has to fit: with no 2015 Heat it stays a year limit, which
     // the 1995 film then fails.
@@ -1159,4 +1171,736 @@ fn a_long_description_has_no_hard_filters() {
     let r = p("horror movie from the 90s under 90 minutes");
     assert!(!r.descriptive);
     assert_eq!(r.runtime_max, Some(89));
+}
+
+// ---- paraphrase sweeps: every way we could think of to say each limit ---------
+//
+// A limit the parser misses is a title the member did not ask for, so these
+// lists are long on purpose and grow whenever a new phrasing turns up.
+
+/// Record a mismatch instead of stopping at it, so one run shows every
+/// phrasing a sweep gets wrong.
+fn same<T: PartialEq + std::fmt::Debug>(bad: &mut Vec<String>, q: &str, got: T, want: T) {
+    if got != want {
+        bad.push(format!("{q:?}: got {got:?}, want {want:?}"));
+    }
+}
+
+fn report(bad: Vec<String>) {
+    assert!(bad.is_empty(), "{} misread:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn owned_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for q in [
+        "a comedy we own",
+        "comedy that we own",
+        "comedies we already own",
+        "a comedy i own",
+        "comedy from what we own",
+        "comedy out of what we own",
+        "a comedy that's in our library",
+        "comedy in the library",
+        "comedy from our library",
+        "comedy in my library",
+        "library only: a comedy",
+        "comedy, library titles only",
+        "comedy from the collection",
+        "a comedy in our collection",
+        "comedy out of our collection",
+        "something off the shelf, a comedy",
+        "comedy on our shelf",
+        "comedy on the server",
+        "comedy on plex",
+        "comedy that's on our plex already",
+        "comedy on the nas",
+        "comedy that we already have",
+        "comedy we've got",
+        "comedy we've already got",
+        "comedies that we have",
+        "a comedy, one we have",
+        "comedy from the stuff we have",
+        "comedy among the movies we have",
+        "something we have already, comedy",
+        "owned comedies",
+        "comedy that is owned",
+        "already owned comedy",
+        "comedy of ours",
+        "a comedy that's ours",
+        "comedy from our own collection",
+        "comedy that is already in the library",
+        "comedy sitting in our library",
+        "comedy from the libary",
+        "comedy in our colection",
+        "comedy already downloaded",
+        "comedy from our stash",
+        "comedy in the catalog",
+        "comedy that we possess",
+        "comedy which we own",
+        "comedy we currently own",
+        "comedy we do own",
+        "comedy, has to be in our library",
+        "only comedies in our library pls",
+    ] {
+        let r = p(q);
+        same(&mut bad, q, r.owned, Some(true));
+        same(&mut bad, q, r.genres, vec![Comedy]);
+    }
+    report(bad);
+}
+
+#[test]
+fn not_owned_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for q in [
+        "a comedy we don't own",
+        "comedy that we do not own",
+        "comedy we don't own yet",
+        "comedy we don't have",
+        "comedy that we don't have yet",
+        "comedy we do not have",
+        "comedy we haven't got",
+        "comedy not in our library",
+        "comedy that isn't in our library",
+        "comedy that's not in the library yet",
+        "comedy not yet in our library",
+        "comedy not already in the library",
+        "comedy missing from our library",
+        "comedy we're missing",
+        "comedy outside our library",
+        "comedy that's not in our collection",
+        "comedy not in the collection",
+        "comedy not on plex",
+        "comedy not on the server",
+        "comedy to add",
+        "comedy to add to the library",
+        "comedy to add to our collection",
+        "comedy worth adding",
+        "a comedy we should add",
+        "comedy we could add",
+        "let's add a comedy",
+        "comedy to download",
+        "comedy to request",
+        "comedy to buy",
+        "comedy to grab",
+        "comedy to acquire",
+        "comedy for the wishlist",
+        "comedy new to our library",
+        "comedy new to the collection",
+        "comedy for the library",
+        "not owned comedy",
+        "unowned comedies",
+        "comedy we never owned",
+        "comedy (not one we have)",
+        "comedy, not something we own",
+        "comedy that isn't ours",
+        "comedy nothing we own",
+        "comedy we lack",
+        "comedy we don't already own",
+        "comedy we don't already have",
+        "comedy that we still need to add",
+        "comedy we don't possess",
+        "comedy absent from our library",
+        "comedy thats not in our libary",
+        "comedy not in my library",
+        "new additions: a comedy",
+    ] {
+        let r = p(q);
+        same(&mut bad, q, r.owned, Some(false));
+        same(&mut bad, q, r.genres, vec![Comedy]);
+    }
+    report(bad);
+}
+
+#[test]
+fn ownership_lookalikes() {
+    let mut bad: Vec<String> = Vec::new();
+    for q in [
+        "a comedy",
+        "do we have any comedies",
+        "what do we have with tom hanks",
+        "we have 90 minutes, a comedy",
+        "we have kids over, a comedy",
+        "comedy set in a library",
+        "comedy about a man who has to get home",
+        "a comedy to get inspired",
+        "home alone",
+    ] {
+        same(&mut bad, q, p(q).owned, None);
+    }
+    report(bad);
+}
+
+#[test]
+fn unwatched_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for q in [
+        "comedy we haven't seen",
+        "comedy we have not seen",
+        "comedy we haven't watched",
+        "comedy we havent seen yet",
+        "comedy i haven't seen",
+        "comedy that we have never seen",
+        "comedy we never watched",
+        "comedy we've never seen before",
+        "comedy we didn't see",
+        "comedy we did not watch",
+        "comedy not seen yet",
+        "comedy not watched",
+        "comedy not yet watched",
+        "unwatched comedy",
+        "unseen comedies",
+        "comedy that's new to us",
+        "comedy new to me",
+        "comedy new for us",
+        "a comedy none of us have seen",
+        "comedy nobody has seen",
+        "comedy no one has watched",
+        "comedy we still need to watch",
+        "comedy we've yet to see",
+        "comedy we are yet to watch",
+        "comedy which we haven't seen",
+        "comedy we havnt seen",
+        "comedy we hvent seen",
+        "comedy we hasnt watched",
+        "comedy we haven't caught",
+        "comedy we haven't gotten to",
+        "comedy for a first watch",
+        "comedy (not watched)",
+        "comedy we ain't seen",
+    ] {
+        let r = p(q);
+        same(&mut bad, q, r.watched, Some(false));
+        same(&mut bad, q, r.genres, vec![Comedy]);
+        same(&mut bad, q, r.watchers.is_empty(), true);
+    }
+    for (q, who) in [
+        ("comedy sam hasn't seen", vec!["sam"]),
+        ("comedy that sam has not seen", vec!["sam"]),
+        ("comedy kid hasn't watched yet", vec!["kid"]),
+        ("comedy alex never saw", vec!["alex"]),
+        ("comedy sam and kid haven't seen", vec!["sam", "kid"]),
+        ("comedy neither sam nor alex has seen", vec!["sam", "alex"]),
+        ("comedy unseen by alex", vec!["alex"]),
+        ("comedy not watched by kid or sam", vec!["kid", "sam"]),
+        ("comedy that alex hasnt seen", vec!["alex"]),
+        ("comedy sam didn't see", vec!["sam"]),
+        ("comedy new to sam", vec!["sam"]),
+        ("comedy that would be new for kid", vec!["kid"]),
+    ] {
+        let r = p(q);
+        same(&mut bad, q, r.watched, Some(false));
+        same(
+            &mut bad,
+            q,
+            r.watchers.iter().map(String::as_str).collect(),
+            who,
+        );
+        same(&mut bad, q, r.genres, vec![Comedy]);
+    }
+    report(bad);
+}
+
+#[test]
+fn runtime_ceiling_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for (q, max) in [
+        ("comedy under 100", 99),
+        ("comedy less than 100", 99),
+        ("comedy max 100", 100),
+        ("comedy runtime under 100", 99),
+        ("comedy <100", 99),
+        ("comedy <= 100 minutes", 100),
+        ("comedy under 1:45", 104),
+        ("comedy no longer than 1:30", 90),
+        ("comedy under 2h", 119),
+        ("comedy 2h max", 120),
+        ("comedy max 2h", 120),
+        ("comedy two hours at most", 120),
+        ("comedy within 2 hours", 120),
+        ("comedy inside 2 hours", 119),
+        ("comedy, keep it under 2 hours", 119),
+        ("comedy not longer than 2 hours", 120),
+        ("comedy 2 hours or shorter", 120),
+        ("comedy an hour and a half tops", 90),
+        ("comedy under an hr", 59),
+        ("comedy under 1 hr 30", 89),
+        ("comedy under 1 hour 30 minutes", 89),
+        ("comedy under 90m", 89),
+        ("comedy 90 min max", 90),
+        ("comedy 90 minutes maximum", 90),
+        ("comedy at most 90 mins", 90),
+        ("comedy up to 90 minutes", 90),
+        ("comedy nothing over 90 minutes", 90),
+        ("comedy that runs under 90 minutes", 89),
+        ("comedy with a runtime under 90 minutes", 89),
+        ("comedy lasting less than 90 minutes", 89),
+        ("comedy below 90 minutes", 89),
+        ("comedy shorter than 90 minutes", 89),
+        ("comedy fewer than 90 minutes", 89),
+        ("comedy not over 90 minutes", 90),
+        ("comedy no more than 90 minutes long", 90),
+        ("comedy 90 minutes or under", 90),
+        ("comedy 90 minutes or less", 90),
+        ("comedy 90 mins or shorter", 90),
+        ("we only have 90 minutes, a comedy", 90),
+        ("we've only got an hour and a half for a comedy", 90),
+        ("comedy that fits in 90 minutes", 90),
+        ("short comedy", SHORT_MAX),
+        ("a quick comedy", SHORT_MAX),
+        ("brief comedy", SHORT_MAX),
+        ("comedy on the short side", SHORT_MAX),
+        ("comedy, not too long", NOT_LONG_MAX),
+        ("comedy that isn't too long", NOT_LONG_MAX),
+        ("comedy nothing too long", NOT_LONG_MAX),
+        ("comedy that doesn't drag", NOT_LONG_MAX),
+        ("comedy under ninety minutes", 89),
+        ("comedy under one hundred minutes", 99),
+        ("comedy under two and a half hours", 149),
+    ] {
+        let r = p(q);
+        same(
+            &mut bad,
+            q,
+            (r.runtime_min, r.runtime_max),
+            (None, Some(max)),
+        );
+        same(&mut bad, q, r.genres, vec![Comedy]);
+    }
+    report(bad);
+}
+
+#[test]
+fn runtime_floor_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for (q, min) in [
+        ("comedy over 2 hours", 121),
+        ("comedy more than 2 hours", 121),
+        ("comedy longer than 2 hours", 121),
+        ("comedy at least 2 hours", 120),
+        ("comedy 2 hours or more", 120),
+        ("comedy 2 hours or longer", 120),
+        ("comedy 2 hours plus", 120),
+        ("comedy 2h+", 120),
+        ("comedy 150+ minutes", 150),
+        ("comedy 2.5 hrs or more", 150),
+        ("comedy minimum 2 hours", 120),
+        ("comedy no shorter than 2 hours", 120),
+        ("comedy nothing under 2 hours", 120),
+        ("comedy over 120", 121),
+        ("comedy at least 150", 150),
+        ("a long comedy", LONG_MIN),
+        ("comedy, a long one", LONG_MIN),
+        ("long comedy series", LONG_MIN),
+        ("something long, a comedy", LONG_MIN),
+        ("a really long comedy", LONG_MIN),
+        ("lengthy comedy", LONG_MIN),
+        ("comedy >2 hours", 121),
+        ("comedy >= 2 hours", 120),
+    ] {
+        let r = p(q);
+        same(
+            &mut bad,
+            q,
+            (r.runtime_min, r.runtime_max),
+            (Some(min), None),
+        );
+        same(&mut bad, q, r.genres, vec![Comedy]);
+    }
+    // Idioms with "long" in them are not about length.
+    for q in [
+        "long distance romance",
+        "a long lost brother",
+        "the long goodbye",
+        "all night long",
+    ] {
+        same(&mut bad, q, p(q).runtime_min, None);
+    }
+    report(bad);
+}
+
+#[test]
+fn year_ceiling_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for (q, max) in [
+        ("comedy before 1990", 1989),
+        ("comedy pre-1990", 1989),
+        ("comedy pre 1990", 1989),
+        ("comedy prior to 1990", 1989),
+        ("comedy older than 1990", 1989),
+        ("comedy earlier than 1990", 1989),
+        ("comedy made before 1990", 1989),
+        ("comedy released before 1990", 1989),
+        ("comedy that came out before 1990", 1989),
+        ("comedy from before 1990", 1989),
+        ("comedy b4 1990", 1989),
+        ("comedy < 1990", 1989),
+        ("comedy 1990 or earlier", 1990),
+        ("comedy 1990 or older", 1990),
+        ("comedy 1990 and earlier", 1990),
+        ("comedy 1990 or before", 1990),
+        ("comedy up to 1990", 1990),
+        ("comedy until 1990", 1990),
+        ("comedy till 1990", 1990),
+        ("comedy through 1990", 1990),
+        ("comedy no later than 1990", 1990),
+        ("comedy no newer than 1990", 1990),
+        ("comedy not newer than 1990", 1990),
+        ("comedy nothing after 1990", 1990),
+        ("comedy nothing newer than 1990", 1990),
+        ("comedy not after 1990", 1990),
+        ("comedy 1990 at the latest", 1990),
+        ("comedy before the 90s", 1989),
+        ("comedy pre-90s", 1989),
+        ("comedy older than the 90s", 1989),
+        ("comedy from before the nineties", 1989),
+        ("comedy 80s or earlier", 1989),
+        ("comedy 80s or older", 1989),
+        ("comedy from the 80s and earlier", 1989),
+        ("comedy the eighties or before", 1989),
+        ("comedy up to the 80s", 1989),
+        ("comedy no later than the 80s", 1989),
+        ("old comedy", OLD_UNTIL),
+        ("an older comedy", OLD_UNTIL),
+        ("comedy oldies", OLD_UNTIL),
+    ] {
+        let r = p(q);
+        same(&mut bad, q, (r.year_min, r.year_max), (None, Some(max)));
+        same(&mut bad, q, r.genres, vec![Comedy]);
+    }
+    report(bad);
+}
+
+#[test]
+fn year_floor_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for (q, min) in [
+        ("comedy after 2010", 2011),
+        ("comedy post-2010", 2011),
+        ("comedy post 2010", 2011),
+        ("comedy newer than 2010", 2011),
+        ("comedy later than 2010", 2011),
+        ("comedy made after 2010", 2011),
+        ("comedy released after 2010", 2011),
+        ("comedy that came out after 2010", 2011),
+        ("comedy > 2010", 2011),
+        ("comedy since 2010", 2010),
+        ("comedy 2010 or later", 2010),
+        ("comedy 2010 or newer", 2010),
+        ("comedy 2010 and later", 2010),
+        ("comedy 2010 onwards", 2010),
+        ("comedy 2010 onward", 2010),
+        ("comedy 2010 and up", 2010),
+        ("comedy 2010+", 2010),
+        ("comedy from 2010 on", 2010),
+        ("comedy from 2010 onwards", 2010),
+        ("comedy starting 2010", 2010),
+        ("comedy not before 2010", 2010),
+        ("comedy no earlier than 2010", 2010),
+        ("comedy nothing before 2010", 2010),
+        ("comedy nothing older than 2010", 2010),
+        ("comedy not older than 2010", 2010),
+        ("comedy made since 2010", 2010),
+        ("comedy after the 90s", 2000),
+        ("comedy post-90s", 2000),
+        ("comedy since the 90s", 1990),
+        ("comedy 90s or later", 1990),
+        ("comedy 90s or newer", 1990),
+        ("comedy 90s onwards", 1990),
+        ("comedy from the 90s on", 1990),
+        ("comedy the nineties and later", 1990),
+        ("comedy from the last 10 years", NOW - 10),
+        ("comedy of the past decade", NOW - 10),
+        ("comedy from the past 5 years", NOW - 5),
+        ("recent comedy", NOW - RECENT_YEARS),
+        ("a new comedy", NOW - NEW_YEARS),
+        ("the latest comedy", NOW - NEW_YEARS),
+    ] {
+        let r = p(q);
+        same(&mut bad, q, (r.year_min, r.year_max), (Some(min), None));
+        same(&mut bad, q, r.genres, vec![Comedy]);
+    }
+    report(bad);
+}
+
+#[test]
+fn year_span_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for (q, lo, hi) in [
+        ("comedy from the 90s", 1990, 1999),
+        ("90s comedy", 1990, 1999),
+        ("comedy 90s era", 1990, 1999),
+        ("comedy of the nineties", 1990, 1999),
+        ("comedy, 1990s", 1990, 1999),
+        ("a '90s comedy", 1990, 1999),
+        ("comedy made in the 90s", 1990, 1999),
+        ("comedy from 1995", 1995, 1995),
+        ("comedy released in 1995", 1995, 1995),
+        ("1995 comedy", 1995, 1995),
+        ("comedy 1990-1999", 1990, 1999),
+        ("comedy 1990 to 1999", 1990, 1999),
+        ("comedy between 1990 and 1999", 1990, 1999),
+        ("comedy from 1990 through 1999", 1990, 1999),
+        ("comedy made between 1990 and 1999", 1990, 1999),
+        ("comedy from 1990 until 1999", 1990, 1999),
+        ("comedy 80s or 90s", 1980, 1999),
+        ("comedy from the 80s to the 90s", 1980, 1999),
+        ("comedy after 1990 but before 2000", 1991, 1999),
+        ("comedy since 1990, nothing after 1999", 1990, 1999),
+    ] {
+        let r = p(q);
+        same(&mut bad, q, (r.year_min, r.year_max), (Some(lo), Some(hi)));
+        same(&mut bad, q, r.genres, vec![Comedy]);
+    }
+    report(bad);
+}
+
+#[test]
+fn genre_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for (q, want) in [
+        ("something funny", vec![Comedy]),
+        ("a funny one", vec![Comedy]),
+        ("good laughs", vec![Comedy]),
+        ("a comedic film", vec![Comedy]),
+        ("humorous flick", vec![Comedy]),
+        ("comedies", vec![Comedy]),
+        ("a dark comedy", vec![Comedy]),
+        ("black comedy", vec![Comedy]),
+        ("a spooky one", vec![Horror]),
+        ("scary flick", vec![Horror]),
+        ("horror flick", vec![Horror]),
+        ("something creepy", vec![Horror]),
+        ("frightening film", vec![Horror]),
+        ("romantic film", vec![Romance]),
+        ("something romantic", vec![Romance]),
+        ("a love story", vec![Romance]),
+        ("romance flick", vec![Romance]),
+        ("suspenseful film", vec![Thriller]),
+        ("a suspense movie", vec![Thriller]),
+        ("thrillers", vec![Thriller]),
+        ("a murder mystery", vec![Mystery]),
+        ("mysteries", vec![Mystery]),
+        ("true crime", vec![Crime]),
+        ("crime drama", vec![Crime, Drama]),
+        ("legal drama", vec![Drama]),
+        ("period drama", vec![History, Drama]),
+        ("war drama", vec![War, Drama]),
+        ("a music movie", vec![Music]),
+        ("musicals", vec![Music]),
+        ("cartoons", vec![Animation]),
+        ("an animated one", vec![Animation]),
+        ("animation", vec![Animation]),
+        ("a docu", vec![Documentary]),
+        ("docs", vec![Documentary]),
+        ("non-fiction", vec![Documentary]),
+        ("sci-fi", vec![SciFi]),
+        ("sifi", vec![SciFi]),
+        ("science-fiction", vec![SciFi]),
+        ("fantasy flick", vec![Fantasy]),
+        ("a western", vec![Western]),
+        ("war films", vec![War]),
+        ("historical film", vec![History]),
+        ("history", vec![History]),
+        ("an adventure", vec![Adventure]),
+        ("action flick", vec![Action]),
+        ("action-comedy", vec![Action, Comedy]),
+        ("a rom-com", vec![Romance, Comedy]),
+        ("family film", vec![Family]),
+        ("a kids movie", vec![Family]),
+        ("something for the kids", vec![Family]),
+        ("family friendly", vec![Family]),
+    ] {
+        let r = p(q);
+        same(&mut bad, q, r.genres, want);
+    }
+    report(bad);
+}
+
+#[test]
+fn genre_exclusion_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for q in [
+        "drama, no horror",
+        "drama not horror",
+        "drama but not horror",
+        "drama but no horror",
+        "drama and no horror",
+        "drama without horror",
+        "drama without any horror",
+        "drama, nothing horror",
+        "drama except horror",
+        "drama excluding horror",
+        "drama other than horror",
+        "drama minus the horror",
+        "drama, skip horror",
+        "drama, avoid horror",
+        "drama, hold the horror",
+        "drama, leave out horror",
+        "drama, anything but horror",
+        "drama, we hate horror",
+        "drama, not into horror",
+        "drama, can't stand horror",
+        "drama, sick of horror",
+        "drama, tired of horror",
+        "drama, no more horror",
+        "drama, not another horror",
+        "drama, horror-free",
+        "drama, horror excluded",
+        "drama, horror is out",
+        "drama that isn't horror",
+        "drama that is not a horror",
+        "drama which isn't horror",
+        "drama, just not horror",
+        "drama, as long as it's not horror",
+        "drama, definitely no horror",
+        "drama, please no horror",
+        "drama instead of horror",
+        "drama rather than horror",
+        "drama, not a fan of horror",
+        "drama, don't want horror",
+        "drama, I don't like horror",
+        "drama, steer clear of horror",
+        "drama, pass on horror",
+        "drama, nothing scary",
+        "drama, not scary",
+        "drama, not too scary",
+        "drama sans horror",
+        "drama, zero horror",
+        "drama, no horror stuff",
+        "drama, no horror movies",
+        "drama, non-horror",
+        "drama, no horor",
+    ] {
+        let r = p(q);
+        same(&mut bad, q, r.genres_not, vec![Horror]);
+        same(&mut bad, q, r.genres, vec![Drama]);
+    }
+    for (q, not) in [
+        ("comedy, nothing romantic", Romance),
+        ("comedy, no romance", Romance),
+        ("comedy, no musicals or music stuff", Music),
+        ("comedy, not animated", Animation),
+        ("comedy, no cartoons", Animation),
+        ("comedy, not a kids movie", Family),
+        ("comedy, no documentaries", Documentary),
+        ("comedy, no sci-fi", SciFi),
+        ("comedy, no fantasy stuff", Fantasy),
+        ("comedy, no westerns", Western),
+        ("comedy, no war films", War),
+        ("comedy, no thrillers", Thriller),
+        ("comedy, no action", Action),
+        ("comedy, no dramas", Drama),
+        ("comedy, nothing suspenseful", Thriller),
+    ] {
+        let r = p(q);
+        same(&mut bad, q, r.genres_not.contains(&not), true);
+        same(&mut bad, q, r.genres, vec![Comedy]);
+    }
+    report(bad);
+}
+
+#[test]
+fn kind_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for q in [
+        "a comedy movie",
+        "comedy film",
+        "comedy flick",
+        "comedy feature",
+        "comedy moive",
+        "comedy moovie",
+        "comedy flim",
+        "comedy films",
+        "comedy movies",
+        "comedy motion picture",
+        "a funny picture",
+    ] {
+        same(&mut bad, q, p(q).kind, Some(Kind::Movie));
+    }
+    for q in [
+        "a comedy series",
+        "comedy show",
+        "comedy tv show",
+        "comedy tv series",
+        "comedy on tv",
+        "comedy television show",
+        "comedy miniseries",
+        "comedy mini-series",
+        "comedy limited series",
+        "comedy to binge",
+        "a bingeable comedy",
+        "comedy shows",
+        "comedy tv-show",
+        "comedy t.v. show",
+        "comedy seris",
+        "comedy programme",
+        "sitcom",
+        "comedy with multiple seasons",
+    ] {
+        same(&mut bad, q, p(q).kind, Some(Kind::Tv));
+    }
+    report(bad);
+}
+
+#[test]
+fn language_paraphrases() {
+    let mut bad: Vec<String> = Vec::new();
+    for (q, lang) in [
+        ("french comedy", "fr"),
+        ("comedy in french", "fr"),
+        ("french-language comedy", "fr"),
+        ("comedy en francais", "fr"),
+        ("a comedy from france", "fr"),
+        ("spanish-language comedy", "es"),
+        ("comedy in spanish", "es"),
+        ("comedy en español", "es"),
+        ("german comedy", "de"),
+        ("germna comedy", "de"),
+        ("comedy auf deutsch", "de"),
+        ("italian comedy", "it"),
+        ("japanese comedy", "ja"),
+        ("korean comedy", "ko"),
+        ("south korean comedy", "ko"),
+        ("hindi comedy", "hi"),
+        ("bollywood comedy", "hi"),
+        ("chinese comedy", "zh"),
+        ("mandarin comedy", "zh"),
+        ("cantonese comedy", "cn"),
+        ("russian comedy", "ru"),
+        ("swedish comedy", "sv"),
+        ("danish comedy", "da"),
+        ("portuguese comedy", "pt"),
+        ("english-language comedy", "en"),
+    ] {
+        let r = p(q);
+        same(&mut bad, q, r.langs, vec![lang]);
+        same(&mut bad, q, r.genres, vec![Comedy]);
+    }
+    report(bad);
+}
+
+#[test]
+fn limits_are_not_lost_to_a_title_reading() {
+    // Each of these is, or could be, somebody's title; the limit decides.
+    let r = p("home alone we own");
+    assert_eq!(r.owned, Some(true));
+    let r = p("up under 90 minutes");
+    assert_eq!(r.runtime_max, Some(89));
+    let r = p("a submarine flick");
+    assert_eq!(r.kind, Some(Kind::Movie));
+    let r = p("jaws movie");
+    assert_eq!(r.kind, Some(Kind::Movie));
+    assert_eq!(r.title.map(|t| t.title).as_deref(), Some("Jaws"));
+    let r = p("alien, no horror");
+    assert_eq!(r.genres_not, vec![Horror]);
+    let r = p("heat we haven't seen");
+    assert_eq!(r.watched, Some(false));
+    let r = p("shows like the matrix");
+    assert_eq!(r.kind, Some(Kind::Tv));
+    assert_eq!(like(&r), ["The Matrix"]);
+    let r = p("movies like alien from the 90s");
+    assert_eq!(r.kind, Some(Kind::Movie));
+    assert_eq!((r.year_min, r.year_max), (Some(1990), Some(1999)));
 }

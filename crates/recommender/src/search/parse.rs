@@ -257,16 +257,78 @@ pub mod defaults {
     /// "long movie".
     pub const LONG_MIN: u32 = 150;
     /// "recent": this many years back, inclusive.
-    pub const RECENT_YEARS: i32 = 5;
+    pub const RECENT_YEARS: i32 = 3;
     /// "new", "latest".
-    pub const NEW_YEARS: i32 = 2;
+    pub const NEW_YEARS: i32 = 1;
     /// "modern".
     pub const MODERN_FROM: i32 = 2010;
     /// "old", "older".
-    pub const OLD_UNTIL: i32 = 1989;
+    pub const OLD_UNTIL: i32 = 1979;
     /// "golden age", "vintage".
     pub const VINTAGE_UNTIL: i32 = 1969;
 }
+
+/// What follows a year or decade to open it downward or upward.
+const YEAR_OR_EARLIER: &[&str] = &[
+    "or earlier",
+    "or older",
+    "or before",
+    "and earlier",
+    "and older",
+    "and before",
+    "or prior",
+    "and prior",
+    "at the latest",
+    "at latest",
+    "or sooner",
+    "and back",
+    "and backwards",
+    "or less",
+    "max",
+    "tops",
+    "at most",
+    "and under",
+    "or under",
+    "and below",
+    "or below",
+    "backwards",
+    "and further back",
+];
+const YEAR_OR_LATER: &[&str] = &[
+    "or later",
+    "or newer",
+    "or after",
+    "and later",
+    "and newer",
+    "and after",
+    "onwards",
+    "onward",
+    "and up",
+    "and on",
+    "and beyond",
+    "or more recent",
+    "and more recent",
+    "or more",
+    "at least",
+    "at the earliest",
+    "on",
+    "and upwards",
+    "upwards",
+    "plus",
+    "to now",
+    "to today",
+    "to present",
+    "to the present",
+    "until now",
+    "til now",
+    "till now",
+    "and since",
+    "forward",
+    "and forward",
+    "going forward",
+    "and above",
+    "or above",
+];
 
 enum Entry {
     Concept(&'static Concept),
@@ -346,6 +408,8 @@ struct Parser<'a> {
     seen: Vec<bool>,
     /// The seen words that are moods, not themes.
     mood: Vec<bool>,
+    /// Tokens matched, un-negated, as part of a multi-word lexicon phrase.
+    in_phrase: Vec<bool>,
     cat: &'a dyn Catalog,
     now_year: i32,
     /// Folded household member names.
@@ -377,14 +441,29 @@ pub fn parse(query: &str, cat: &dyn Catalog, ctx: &Context) -> Parsed {
     if words.len() > DESCRIPTIVE_WORDS {
         return describe(query, cat, out);
     }
+    // Limits no title is made of ("we own", "under 90 minutes", "not seen")
+    // mean the request is an ask, whatever its other words spell.
+    let limited = out.owned.is_some()
+        || out.watched.is_some()
+        || out.runtime_min.is_some()
+        || out.runtime_max.is_some()
+        || out.cert_min.is_some()
+        || out.cert_max.is_some()
+        || !out.langs.is_empty()
+        || !out.langs_not.is_empty()
+        || !out.genres_not.is_empty()
+        || out.year_min != out.year_max;
     if out.like.is_empty()
         && out.people.is_empty()
+        && !limited
         && let Some((title, soft)) = named_title(&words, cat, &out)
     {
         // The request is a catalog title, maybe with "find ..." around it or
         // a year after it. A title query has no filters: "Scary Movie" and
         // "Home Alone" are titles first.
         return Parsed {
+            // "carnival of souls movie": the noun still holds if it fits.
+            kind: out.kind.filter(|&k| k == title.kind),
             title: Some(title),
             words: soft.clone(),
             soft,
@@ -448,7 +527,11 @@ fn named_title(
             return t.votes >= 2000 && !understood;
         }
         if span.len() >= 2 {
-            return !filters_only || t.votes >= 150;
+            return if filters_only {
+                t.votes >= 500
+            } else {
+                !general.has_hard_filter() || general.genres.is_empty() || t.votes >= 150
+            };
         }
         let rare = cat.word_df(&span[0]) < 50;
         dated || t.votes >= 2000 || (!understood && (rare || !wrapped))
@@ -693,9 +776,29 @@ const NEW_PLACES: &[&str] = &[
 
 impl<'a> Parser<'a> {
     fn new(query: &str, cat: &'a dyn Catalog, ctx: &Context) -> Self {
-        let folded = text::fold(query)
+        let mut folded = text::fold(query)
+            .replace("<=", " at most ")
+            .replace(">=", " at least ")
             .replace('<', " under ")
-            .replace('>', " over ");
+            .replace('>', " over ")
+            .replace('≤', " at most ")
+            .replace('≥', " at least ")
+            .replace('~', " about ")
+            .replace(" b4 ", " before ");
+        // "1:45" is a duration and "90+" a floor; both lose their sign to the
+        // tokenizer unless spelled out first.
+        let raw: Vec<char> = folded.chars().collect();
+        let mut spelled = String::with_capacity(folded.len());
+        for (i, &c) in raw.iter().enumerate() {
+            let digit_before = i > 0 && raw[i - 1].is_ascii_digit();
+            let digit_after = raw.get(i + 1).is_some_and(char::is_ascii_digit);
+            match c {
+                ':' if digit_before && digit_after => spelled.push('h'),
+                '+' if i > 0 && raw[i - 1].is_alphanumeric() => spelled.push_str(" plus "),
+                _ => spelled.push(c),
+            }
+        }
+        folded = spelled;
         let mut toks: Vec<String> = Vec::new();
         let mut glued = Vec::new();
         // 0 separator, 1 letters, 2 digits.
@@ -746,7 +849,6 @@ impl<'a> Parser<'a> {
             "library",
             "watched",
             "between",
-            "starring",
             "rated",
             "recommend",
         ];
@@ -769,6 +871,7 @@ impl<'a> Parser<'a> {
             used: vec![false; n],
             seen: vec![false; n],
             mood: vec![false; n],
+            in_phrase: vec![false; n],
             cat,
             now_year: ctx.now_year,
             members: ctx.members.iter().map(|m| text::fold(m)).collect(),
@@ -794,13 +897,17 @@ impl<'a> Parser<'a> {
         }
         self.anchors();
         self.membership();
+        self.ownership();
         self.certification();
         self.decades();
         self.runtime();
+        self.runtime_leftovers();
         self.years();
         self.recency();
         self.people();
+        self.postfix_negations();
         self.concepts();
+        self.sweep_genres();
         self.finish();
     }
 
@@ -934,7 +1041,14 @@ impl<'a> Parser<'a> {
                     end += 1 + len;
                 }
                 end += self.at_any(end, TAILS).unwrap_or(0);
-                self.take(i, end - i);
+                // "shows like X" still says shows: leave the noun for its
+                // own match.
+                let noun = matches!(
+                    self.tok(i),
+                    "movies" | "movie" | "films" | "film" | "shows" | "show"
+                );
+                let from = i + usize::from(noun);
+                self.take(from, end - from);
             }
             i = end.max(i + 1);
         }
@@ -1014,7 +1128,8 @@ impl<'a> Parser<'a> {
             "we", "i", "that", "which", "weve", "ive", "the", "kids", "family", "of", "us", "none",
             "nobody", "noone", "one", "no", "any", "anyone", "ones", "stuff", "things", "titles",
             "something", "anything", "and", "but", "ours", "they", "theyve", "both", "nor", "or",
-            "neither", "either", "all", "me", "myself", "ourselves", "you", "he", "she",
+            "neither", "either", "all", "me", "myself", "ourselves", "you", "he", "she", "has",
+            "have", "had", "ever", "still", "would", "be", "is", "thats", "who",
         ];
         #[rustfmt::skip]
         const NOT_OWNED: &[&str] = &[
@@ -1077,6 +1192,30 @@ impl<'a> Parser<'a> {
         const BETWEEN: &[&str] = &["yet", "ever", "already", "all", "both", "actually", "even"];
         const SEE: &[&str] = &["seen", "watched", "watch", "see", "caught", "viewed", "saw"];
 
+        // "new to sam", "new for kid".
+        for i in 0..self.toks.len() {
+            if self
+                .at_any(i, &["new to", "new for", "fresh to", "fresh for"])
+                .is_some()
+                && self.free(i + 2)
+                && self.members.iter().any(|m| m == self.tok(i + 2))
+            {
+                let mut end = i + 2;
+                while self.free(end)
+                    && (self.members.iter().any(|m| m == self.tok(end))
+                        || matches!(self.tok(end), "and" | "or"))
+                {
+                    let t = self.tok(end).to_string();
+                    if self.members.contains(&t) && !self.out.watchers.contains(&t) {
+                        self.out.watchers.push(t);
+                    }
+                    end += 1;
+                }
+                self.take(i, end - i);
+                self.take_subject(i, SUBJECT);
+                self.out.watched = Some(false);
+            }
+        }
         // Whole phrases first: "new to me (not watched)" must not lose its
         // "me" to the negation that follows it.
         while let Some((i, n)) = self.find_any(UNWATCHED) {
@@ -1150,6 +1289,20 @@ impl<'a> Parser<'a> {
         }
         for (table, value) in [(NOT_OWNED, false), (OWNED, true)] {
             while let Some((i, n)) = self.find_any(table) {
+                // "not already in the library", "new to our collection":
+                // a denial just before the phrase turns it around.
+                const DENIAL: &[&str] = &[
+                    "not", "isnt", "arent", "never", "nothing", "absent", "missing", "new", "no",
+                    "without", "outside", "beyond", "dont", "doesnt", "wasnt", "non",
+                ];
+                let denied = (i.saturating_sub(4)..i)
+                    .rev()
+                    .take_while(|&k| self.free(k))
+                    .find(|&k| DENIAL.contains(&self.tok(k)));
+                let (i, n, value) = match denied {
+                    Some(k) if value => (k, i + n - k, false),
+                    _ => (i, n, value),
+                };
                 self.take(i, n);
                 let mut end = i + n;
                 while matches!(self.tok(end), "yet" | "already" | "currently") {
@@ -1398,6 +1551,17 @@ impl<'a> Parser<'a> {
                 end = n2.0 + n2.1;
             }
             // "from the 80s" is the decade; "since the 80s" is open-ended.
+            // "80s or earlier", "90s onwards".
+            let (decade_lo, decade_hi) = (lo, hi);
+            let after = if let Some(k) = self.at_any(end, YEAR_OR_EARLIER) {
+                end += k;
+                Some(Cmp::Max)
+            } else if let Some(k) = self.at_any(end, YEAR_OR_LATER) {
+                end += k;
+                Some(Cmp::Min)
+            } else {
+                None
+            };
             let bound = self
                 .bound_before(start)
                 .filter(|&(k, _)| !(k == 1 && self.tok(start - 1) == "from"));
@@ -1419,6 +1583,11 @@ impl<'a> Parser<'a> {
                     (None, Some(hi))
                 }
                 _ => (Some(lo), Some(hi)),
+            };
+            let (lo, hi) = match after {
+                Some(Cmp::Max) => (None, Some(decade_hi)),
+                Some(_) => (Some(decade_lo), None),
+                None => (lo, hi),
             };
             start -= self
                 .before_any(
@@ -1471,7 +1640,25 @@ impl<'a> Parser<'a> {
             ("released after", Cmp::Above), ("made since", Cmp::Min), ("released since", Cmp::Min),
             ("nothing after", Cmp::Max), ("nothing before", Cmp::Min),
             ("nothing newer than", Cmp::Max), ("nothing older than", Cmp::Min),
-            ("came out before", Cmp::Below), ("came out after", Cmp::Above),
+            ("came out before", Cmp::Below), ("b4", Cmp::Below), ("befor", Cmp::Below),
+            ("bfore", Cmp::Below), ("preceding", Cmp::Below), ("predating", Cmp::Below),
+            ("that predate", Cmp::Below), ("under", Cmp::Below), ("below", Cmp::Below),
+            ("out before", Cmp::Below), ("from before", Cmp::Below), ("dated before", Cmp::Below),
+            ("anything before", Cmp::Below), ("something before", Cmp::Below),
+            ("no newer than", Cmp::Max), ("not newer than", Cmp::Max), ("at most", Cmp::Max),
+            ("max", Cmp::Max), ("no more recent than", Cmp::Max), ("not later than", Cmp::Max),
+            ("nothing later than", Cmp::Max), ("nothing past", Cmp::Max), ("not past", Cmp::Max),
+            ("til", Cmp::Max), ("till", Cmp::Max), ("ending", Cmp::Max), ("ending in", Cmp::Max),
+            ("by", Cmp::Max), ("as late as", Cmp::Max), ("stopping at", Cmp::Max),
+            ("over", Cmp::Above), ("above", Cmp::Above), ("past", Cmp::Above),
+            ("from after", Cmp::Above), ("out after", Cmp::Above), ("anything after", Cmp::Above),
+            ("something after", Cmp::Above), ("more recent than", Cmp::Above),
+            ("aftr", Cmp::Above), ("afer", Cmp::Above), ("following", Cmp::Above),
+            ("not older than", Cmp::Min), ("no older than", Cmp::Min), ("at least", Cmp::Min),
+            ("min", Cmp::Min), ("sinse", Cmp::Min), ("sicne", Cmp::Min), ("beginning", Cmp::Min),
+            ("beginning in", Cmp::Min), ("starting in", Cmp::Min), ("starting with", Cmp::Min),
+            ("as early as", Cmp::Min), ("made from", Cmp::Min), ("dating from", Cmp::Min),
+            ("as of", Cmp::Min), ("nothing earlier than", Cmp::Min), ("came out after", Cmp::Above),
         ];
         TABLE
             .iter()
@@ -1579,34 +1766,10 @@ impl<'a> Parser<'a> {
                     None => (Some(y), Some(y)),
                 };
                 let (mut lo, mut hi) = (lo, hi);
-                if let Some(k) = self.at_any(
-                    end,
-                    &[
-                        "or later",
-                        "or newer",
-                        "onwards",
-                        "onward",
-                        "and later",
-                        "and newer",
-                        "or after",
-                        "and after",
-                        "and up",
-                        "on",
-                    ],
-                ) {
+                if let Some(k) = self.at_any(end, YEAR_OR_LATER) {
                     end += k;
                     (lo, hi) = (Some(y), None);
-                } else if let Some(k) = self.at_any(
-                    end,
-                    &[
-                        "or earlier",
-                        "or older",
-                        "or before",
-                        "and earlier",
-                        "and older",
-                        "and before",
-                    ],
-                ) {
+                } else if let Some(k) = self.at_any(end, YEAR_OR_EARLIER) {
                     end += k;
                     (lo, hi) = (None, Some(y));
                 }
@@ -1914,8 +2077,12 @@ impl<'a> Parser<'a> {
                     if self.is_minute(j + and + n) {
                         mins += m;
                         j += and + n + 1;
-                    } else if and == 0 && (self.glued[j] || self.tok(j - 1) == "h") {
-                        // "2h30".
+                    } else if and == 0
+                        && (self.glued[j]
+                            || self.tok(j - 1) == "h"
+                            || (m >= 5.0 && m % 5.0 == 0.0 && self.tok(j + n) != "s"))
+                    {
+                        // "2h30", "1 hr 30".
                         mins += m;
                         j += n;
                     }
@@ -2009,6 +2176,18 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
+            // "150+ minutes": the plus sits between the number and its unit.
+            if let Some((v, k)) = self.number_at(i, false)
+                && self.tok(i + k) == "plus"
+                && (self.is_minute(i + k + 1) || self.is_hour(i + k + 1))
+            {
+                let mins = if self.is_hour(i + k + 1) { v * 60.0 } else { v };
+                let lo = mins.round() as u32;
+                self.out.runtime_min = Some(self.out.runtime_min.map_or(lo, |m| m.max(lo)));
+                self.take(i, k + 2);
+                i += k + 2;
+                continue;
+            }
             let Some((mins, n)) = self.duration_at(i) else {
                 i += 1;
                 continue;
@@ -2047,7 +2226,7 @@ impl<'a> Parser<'a> {
                 Cmp::Max => (None, Some(m)),
                 Cmp::Above => (Some(m + 1), None),
                 Cmp::Min => (Some(m), None),
-                Cmp::About => (Some(m.saturating_sub(15)), Some(m + 10)),
+                Cmp::About => (Some(m.saturating_sub(20)), Some(m + 5)),
             };
             if let Some(lo) = lo {
                 self.out.runtime_min = Some(self.out.runtime_min.map_or(lo, |v| v.max(lo)));
@@ -2124,6 +2303,392 @@ impl<'a> Parser<'a> {
                 if !explicit {
                     self.out.runtime_min = Some(LONG_MIN);
                 }
+            }
+        }
+    }
+
+    /// What the unit-bound rules leave: "under 100" and "runtime 95 max"
+    /// with no unit (a count in film range is minutes), and a bare "long".
+    fn runtime_leftovers(&mut self) {
+        use defaults::*;
+        const UPPER: &[&str] = &[
+            "under",
+            "less than",
+            "below",
+            "shorter than",
+            "at most",
+            "max",
+            "maximum",
+            "no more than",
+            "no longer than",
+            "up to",
+            "within",
+            "runtime under",
+            "runtime below",
+            "runtime of at most",
+            "runtime max",
+            "not over",
+            "nothing over",
+            "tops",
+        ];
+        const LOWER: &[&str] = &[
+            "over",
+            "more than",
+            "longer than",
+            "at least",
+            "minimum",
+            "no less than",
+            "runtime over",
+            "runtime above",
+            "nothing under",
+        ];
+        const NOT_MINUTES: &[&str] = &[
+            "years", "year", "yrs", "s", "k", "percent", "votes", "stars", "seasons", "episodes",
+            "people", "kids", "dollars", "bucks", "titles", "movies", "films", "shows", "results",
+            "options", "picks",
+        ];
+        if self.out.runtime_min.is_none() && self.out.runtime_max.is_none() {
+            for i in 0..self.toks.len() {
+                let (n, upper) = match (self.at_any(i, UPPER), self.at_any(i, LOWER)) {
+                    (Some(n), _) => (n, true),
+                    (None, Some(n)) => (n, false),
+                    _ => continue,
+                };
+                let j = i + n;
+                let Ok(v) = self.tok(j).parse::<u32>() else {
+                    continue;
+                };
+                if !self.free(j)
+                    || !(30..=300).contains(&v)
+                    || NOT_MINUTES.contains(&self.tok(j + 1))
+                {
+                    continue;
+                }
+                // Strict words keep their strictness: "under 100" is < 100.
+                let strict = matches!(
+                    self.tok(i),
+                    "under" | "less" | "below" | "shorter" | "over" | "more" | "longer"
+                ) || matches!(self.tok(i + 1), "under" | "below" | "over" | "above");
+                if upper {
+                    self.out.runtime_max = Some(v - u32::from(strict));
+                } else {
+                    self.out.runtime_min = Some(v + u32::from(strict));
+                }
+                self.take(i, n + 1);
+                break;
+            }
+        }
+        // "a long comedy", "long tv show": any free "long" that is not part
+        // of another idiom.
+        const LONG_IDIOMS: &[&str] = &[
+            "distance", "lost", "time", "ago", "term", "way", "live", "island", "shot", "weekend",
+            "before", "enough", "as", "story", "road", "night", "day", "haul", "con", "walk",
+            "goodbye", "kiss", "journey", "trip", "run", "game", "arm", "hair", "john", "beach",
+        ];
+        for i in 0..self.toks.len() {
+            if self.free(i)
+                && matches!(self.tok(i), "long" | "longish" | "longer")
+                && !LONG_IDIOMS.contains(&self.tok(i + 1))
+                && !(i > 0
+                    && matches!(
+                        self.tok(i - 1),
+                        "how"
+                            | "so"
+                            | "as"
+                            | "all"
+                            | "life"
+                            | "year"
+                            | "week"
+                            | "day"
+                            | "night"
+                            | "month"
+                            | "feature"
+                    ))
+                && !(self.tok(i) == "longer" && !self.out.like.is_empty())
+            {
+                self.take(i, 1);
+                if self.out.runtime_min.is_none() && self.out.runtime_max.is_none() {
+                    self.out.runtime_min = Some(LONG_MIN);
+                }
+            }
+        }
+    }
+
+    // ---- ownership, by pattern --------------------------------------------
+
+    /// Ownership phrasings the phrase tables miss. The cues are few (a word
+    /// for the library, "own", "have/got" after "we", a verb of acquiring)
+    /// and what decides between owned and not is a negation or an acquiring
+    /// verb just before them.
+    fn ownership(&mut self) {
+        #[rustfmt::skip]
+        const LIBRARY: &[&str] = &[
+            "library", "libary", "librairy", "libray", "libraries", "collection", "colection",
+            "collections", "shelf", "shelves", "server", "plex", "nas", "catalog", "catalogue",
+            "stash", "archive", "jellyfin", "emby", "lib", "harddrive",
+        ];
+        #[rustfmt::skip]
+        const NEGATION: &[&str] = &[
+            "not", "dont", "doesnt", "isnt", "arent", "never", "havent", "hasnt", "aint", "no",
+            "without", "missing", "lack", "lacking", "outside", "beyond", "absent", "non",
+            "wont", "cant", "nothing", "neither", "nor", "yet", "exclude", "excluding", "except",
+            "skip", "skipping", "ignore", "ignoring", "minus",
+        ];
+        #[rustfmt::skip]
+        const ACQUIRE: &[&str] = &[
+            "add", "adding", "addition", "additions", "buy", "buying", "download", "downloading",
+            "request", "requesting", "grab", "grabbing", "acquire", "acquiring", "order",
+            "purchase", "purchasing", "obtain", "import", "importing", "wishlist", "rip",
+            "ripping", "rent", "renting", "expand", "expanding", "grow", "growing", "fill",
+            "filling", "round", "rounding",
+        ];
+        const SUBJECT: &[&str] = &[
+            "we",
+            "i",
+            "weve",
+            "ive",
+            "that",
+            "which",
+            "what",
+            "whatever",
+            "stuff",
+            "things",
+            "ones",
+            "one",
+            "something",
+            "anything",
+            "already",
+            "currently",
+            "do",
+            "actually",
+            "still",
+            "the",
+            "of",
+            "from",
+            "out",
+            "only",
+            "just",
+            "titles",
+            "movies",
+            "films",
+            "shows",
+            "is",
+            "are",
+            "its",
+            "thats",
+            "to",
+            "our",
+            "my",
+            "in",
+            "on",
+            "new",
+            "for",
+            "into",
+            "worth",
+            "should",
+            "could",
+            "lets",
+            "wanna",
+            "want",
+            "need",
+            "gonna",
+            "can",
+            "might",
+            "must",
+            "it",
+            "them",
+            "some",
+            "any",
+            "yet",
+            "be",
+            "been",
+            "already",
+        ];
+        let mut i = 0;
+        while i < self.toks.len() {
+            if !self.free(i) {
+                i += 1;
+                continue;
+            }
+            let t = self.tok(i).to_string();
+            let prev = if i > 0 {
+                self.tok(i - 1).to_string()
+            } else {
+                String::new()
+            };
+            // The words leading up to the cue, back to the previous clause.
+            let from = (0..i)
+                .rev()
+                .take(6)
+                .take_while(|&k| self.free(k) || self.used[k])
+                .last()
+                .unwrap_or(i);
+            let before: Vec<&str> = (from..i)
+                .filter(|&k| self.free(k))
+                .map(|k| self.tok(k))
+                .collect();
+            let negated = before.iter().any(|w| NEGATION.contains(w));
+            let acquiring = before.iter().any(|w| ACQUIRE.contains(w));
+            let verdict: Option<bool> = if LIBRARY.contains(&t.as_str()) {
+                // "set in a library" is a place in the story.
+                if matches!(prev.as_str(), "a" | "an" | "public" | "school" | "old") {
+                    None
+                } else {
+                    let new_to = before
+                        .windows(2)
+                        .any(|w| w == ["new", "to"] || w == ["new", "for"]);
+                    let for_it = prev == "for"
+                        || (prev == "the" || prev == "our")
+                            && before.iter().rev().nth(1) == Some(&"for");
+                    Some(!(negated || acquiring || new_to || for_it))
+                }
+            } else if matches!(t.as_str(), "own" | "owned" | "owns" | "owning" | "possess") {
+                Some(!negated)
+            } else if matches!(t.as_str(), "unowned" | "wishlist")
+                || ACQUIRE.contains(&t.as_str())
+                    && (matches!(
+                        prev.as_str(),
+                        "to" | "worth"
+                            | "should"
+                            | "could"
+                            | "lets"
+                            | "wanna"
+                            | "can"
+                            | "might"
+                            | "must"
+                            | "new"
+                            | "possible"
+                            | "potential"
+                            | "future"
+                    ) || matches!(self.tok(i + 1), "it" | "them" | "next" | "later" | "to"))
+            {
+                Some(false)
+            } else if matches!(t.as_str(), "have" | "got" | "hold")
+                && matches!(
+                    prev.as_str(),
+                    "we" | "i"
+                        | "weve"
+                        | "ive"
+                        | "already"
+                        | "currently"
+                        | "dont"
+                        | "not"
+                        | "havent"
+                        | "yet"
+                        | "still"
+                )
+            {
+                let next = self.tok(i + 1);
+                let question = before
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .is_some_and(|w| matches!(*w, "do" | "does" | "did"))
+                    || before.first() == Some(&"what") && before.contains(&"do");
+                let other_object = matches!(
+                    next,
+                    "to" | "a"
+                        | "an"
+                        | "any"
+                        | "some"
+                        | "kids"
+                        | "time"
+                        | "seen"
+                        | "watched"
+                        | "not"
+                        | "no"
+                        | "about"
+                        | "around"
+                        | "only"
+                        | "enough"
+                        | "guests"
+                        | "company"
+                ) || next.as_bytes().first().is_some_and(u8::is_ascii_digit);
+                if negated {
+                    Some(false)
+                } else if question || other_object {
+                    None
+                } else {
+                    let pointed = before.iter().any(|w| {
+                        matches!(
+                            *w,
+                            "that"
+                                | "which"
+                                | "what"
+                                | "whatever"
+                                | "stuff"
+                                | "ones"
+                                | "one"
+                                | "something"
+                                | "anything"
+                                | "already"
+                                | "movies"
+                                | "films"
+                                | "shows"
+                                | "titles"
+                                | "things"
+                        )
+                    });
+                    let closing = !self.free(i + 1)
+                        || matches!(
+                            next,
+                            "" | "already"
+                                | "here"
+                                | "pls"
+                                | "please"
+                                | "lol"
+                                | "on"
+                                | "in"
+                                | "at"
+                                | "now"
+                        );
+                    (pointed || closing).then_some(true)
+                }
+            } else if t == "missing"
+                && matches!(
+                    prev.as_str(),
+                    "were" | "are" | "is" | "we" | "still" | "thats" | "its"
+                )
+            {
+                Some(false)
+            } else if t == "ours" {
+                Some(!negated)
+            } else {
+                None
+            };
+            if let Some(owned) = verdict {
+                // Take the cue with the words that belong to it.
+                let mut start = i;
+                while start > from
+                    && self.free(start - 1)
+                    && (SUBJECT.contains(&self.tok(start - 1))
+                        || NEGATION.contains(&self.tok(start - 1))
+                        || ACQUIRE.contains(&self.tok(start - 1)))
+                {
+                    start -= 1;
+                }
+                let mut end = i + 1;
+                while matches!(
+                    self.tok(end),
+                    "already"
+                        | "yet"
+                        | "currently"
+                        | "only"
+                        | "pls"
+                        | "please"
+                        | "lol"
+                        | "right"
+                        | "now"
+                        | "atm"
+                ) && self.free(end)
+                {
+                    end += 1;
+                }
+                self.take(start, end - start);
+                self.out.owned.get_or_insert(owned);
+                i = end;
+            } else {
+                i += 1;
             }
         }
     }
@@ -2215,6 +2780,24 @@ impl<'a> Parser<'a> {
     fn concepts(&mut self) {
         #[rustfmt::skip]
         const HARD_NEG: &[&str] = &[
+            "hold the", "leave out", "leave out the", "leaving out", "lay off the", "lay off",
+            "steer clear of", "stay away from", "pass on", "pass on the", "spare me the",
+            "spare us the", "not another", "no more of that", "none of that", "none of those",
+            "as long as its not", "as long as it isnt", "provided its not", "just not",
+            "just no", "but no", "and no", "plus no", "with no", "also no", "definitely no",
+            "definitely not", "absolutely no", "please no", "sans", "kein", "keine", "ban",
+            "ditch the", "ditch", "drop the", "lose the", "nix the", "nix", "forget", "forget the",
+            "fed up with", "bored of", "done with", "over the", "had enough of", "cant do",
+            "wont watch", "wont do", "refuse to watch", "not keen on", "not a fan of",
+            "not fans of", "no fan of", "dislike", "dislikes", "loathe", "despise", "allergic to",
+            "instead of", "rather than", "as opposed to", "unlike", "not counting",
+            "leaving aside", "barring", "bar", "save for", "apart from", "aside from", "outside of",
+            "thats not a", "thats not an", "which isnt", "which isnt a", "which is not",
+            "that is not", "that is not a", "that are not", "that arent", "isnt a", "isnt an",
+            "not one of those", "nothing in the way of", "no such thing as", "not looking for",
+            "dont need", "dont give me", "dont show me", "dont show", "dont suggest", "no way",
+            "anything thats not", "anything not", "something thats not", "something not",
+            "something that isnt", "anything that isnt", "nothing resembling", "nope to",
             "anything but", "nothing too", "not too", "not so", "not very", "not overly",
             "not super", "not really", "not a", "not an", "not any", "no more", "dont want",
             "do not want", "dont like", "do not like", "not into", "not in the mood for",
@@ -2390,6 +2973,11 @@ impl<'a> Parser<'a> {
                         n
                     };
                     advance = n;
+                    if neg.is_none() && n > 1 {
+                        for k in i..i + n {
+                            self.in_phrase[k] = true;
+                        }
+                    }
                     if c.keep && neg.is_none() {
                         for k in i..i + n {
                             self.seen[k] = true;
@@ -2401,6 +2989,89 @@ impl<'a> Parser<'a> {
                 }
             }
             i += advance;
+        }
+    }
+
+    /// "horror-free", "musicals excluded", "westerns are out": the negation
+    /// follows its genre. Rewritten in place to the prefix form the main pass
+    /// reads, so both share one set of rules.
+    fn postfix_negations(&mut self) {
+        const AFTER: &[&str] = &[
+            "free",
+            "excluded",
+            "less",
+            "not allowed",
+            "are out",
+            "is out",
+            "is off the table",
+            "are off the table",
+            "need not apply",
+            "not welcome",
+            "is a no",
+            "are a no",
+            "is banned",
+            "are banned",
+            "is a no go",
+            "are a no go",
+            "is not ok",
+            "not wanted",
+            "is out of the question",
+            "are out of the question",
+            "can stay home",
+            "off limits",
+            "is off limits",
+            "are off limits",
+            "excepted",
+            "aside",
+        ];
+        for i in 1..self.toks.len() {
+            let Some(n) = self.at_any(i, AFTER) else {
+                continue;
+            };
+            // Only after a word the lexicon knows as a stated genre.
+            let genre = self.free(i - 1)
+                && phrase_table().get(self.tok(i - 1)).is_some_and(|v| {
+                    v.iter().any(|(toks, e)| {
+                        toks.len() == 1 && matches!(e, Entry::Concept(c) if !c.avoid.is_empty())
+                    })
+                });
+            if !genre {
+                continue;
+            }
+            // "<genre> free" -> "no <genre>".
+            let word = std::mem::replace(&mut self.toks[i - 1], "no".to_string());
+            self.toks[i] = word;
+            self.glued[i] = false;
+            self.take(i + 1, n - 1);
+        }
+    }
+
+    /// Genre words inside a longer phrase still state their genre: "dark
+    /// comedy" is a comedy, "murder mystery" a mystery, "true crime" crime.
+    /// The phrase keeps its own meaning; this adds the hard part back.
+    fn sweep_genres(&mut self) {
+        #[rustfmt::skip]
+        const GENRE_WORDS: &[(&str, Genre)] = &[
+            ("comedy", Genre::Comedy), ("comedies", Genre::Comedy), ("drama", Genre::Drama),
+            ("dramas", Genre::Drama), ("horror", Genre::Horror), ("thriller", Genre::Thriller),
+            ("thrillers", Genre::Thriller), ("mystery", Genre::Mystery),
+            ("mysteries", Genre::Mystery), ("crime", Genre::Crime), ("western", Genre::Western),
+            ("westerns", Genre::Western), ("fantasy", Genre::Fantasy),
+            ("romance", Genre::Romance), ("documentary", Genre::Documentary),
+            ("documentaries", Genre::Documentary), ("musical", Genre::Music),
+            ("musicals", Genre::Music), ("animated", Genre::Animation),
+            ("animation", Genre::Animation), ("adventure", Genre::Adventure),
+            ("action", Genre::Action), ("war", Genre::War),
+        ];
+        for i in 0..self.toks.len() {
+            if !self.in_phrase[i] {
+                continue;
+            }
+            if let Some(&(_, g)) = GENRE_WORDS.iter().find(|(w, _)| *w == self.toks[i])
+                && !self.out.genres_not.contains(&g)
+            {
+                push_unique(&mut self.out.genres, g);
+            }
         }
     }
 
