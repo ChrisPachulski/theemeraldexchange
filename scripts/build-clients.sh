@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build every TV / Cast client artifact that can be built on this machine.
+# Build every TV, phone and Cast client artifact that can be built on this machine.
 #
 #   scripts/build-clients.sh [web-assets-dir]      (default: dist-tv)
 #
@@ -16,7 +16,8 @@
 #
 # Env (all optional): EMERALD_SERVER_URL, TIZEN_REQUIRED_VERSION,
 #   TIZEN_PACKAGE_ID, WEBOS_APP_ID, WEBOS_PACKAGER, ANDROID_HOME /
-#   ANDROID_SDK_ROOT, ANDROID_APPLICATION_ID, GRADLE (path to gradle),
+#   ANDROID_SDK_ROOT, ANDROID_APPLICATION_ID, ANDROID_PHONE_APPLICATION_ID,
+#   GRADLE (path to gradle),
 #   EMERALD_CLIENTS_BUILD_DIR (output directory, default clients/build).
 set -u
 
@@ -95,6 +96,20 @@ else
   else
     fail androidtv "Gradle build failed, see $logs/androidtv.log"
   fi
+fi
+
+# --- Android phone (native, no web assets) ------------------------------------
+if [ -z "$android_sdk" ] || [ ! -d "$android_sdk/platforms" ]; then
+  skip android "no Android SDK (set ANDROID_HOME; see clients/android/README.md). Not compiled."
+elif [ -z "$gradle_bin" ]; then
+  skip android "no Gradle found (set GRADLE). Not compiled."
+elif (cd "$root/clients/android" && ANDROID_HOME="$android_sdk" "$gradle_bin" --no-daemon --max-workers=2 -q \
+       ${ANDROID_PHONE_APPLICATION_ID:+-PemeraldPhoneApplicationId="$ANDROID_PHONE_APPLICATION_ID"} \
+       :app:assembleDebug) >"$logs/android.log" 2>&1 \
+     && cp "$root/clients/android/app/build/outputs/apk/debug/app-debug.apk" "$build/emerald-android-debug.apk"; then
+  pass android "$build/emerald-android-debug.apk" "phone, debug-signed"
+else
+  fail android "Gradle build failed, see $logs/android.log"
 fi
 
 # --- Chromecast receiver -----------------------------------------------------

@@ -224,3 +224,9 @@ file, where the GPL binaries are conveyed with the server images and the source
 offer below applies; and **Path A**, an LGPL rebuild of FFmpeg without
 `--enable-gpl`, which is the only form that could ship inside an iOS application
 bundle. This document covers Path B only.
+
+## Space Grotesk (Android phone app)
+
+`clients/android` bundles the Space Grotesk typeface, copyright 2020 The Space
+Grotesk Project Authors, under the SIL Open Font License 1.1. The licence text
+ships inside the APK (`assets/licenses/space-grotesk-OFL.txt`).

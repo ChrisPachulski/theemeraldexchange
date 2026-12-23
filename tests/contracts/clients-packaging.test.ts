@@ -344,16 +344,17 @@ describe('scripts/build-clients.sh', () => {
   const script = join(root, 'scripts/build-clients.sh')
 
   it('prints one PASS/SKIP/FAIL line per platform with artifact path and size', () => {
-    // No Android SDK in this environment variable set: that platform must SKIP, not FAIL.
+    // No Android SDK in this environment variable set: both Android apps must SKIP, not FAIL.
     const r = run(script, [assets], { ANDROID_HOME: '', ANDROID_SDK_ROOT: '', WEBOS_PACKAGER: 'direct' })
     expect(r.status, r.stdout + r.stderr).toBe(0)
     const lines = r.stdout.trim().split('\n')
-    expect(lines).toHaveLength(4)
+    expect(lines).toHaveLength(5)
     expect(lines[0]).toMatch(/^PASS {2}tizen +\S+emerald-tizen-unsigned\.wgt {2}\d+ bytes/)
     expect(lines[1]).toMatch(/^PASS {2}webos +\S+_all\.ipk {2}\d+ bytes {2}\[built directly with ar \+ tar/)
     expect(lines[2]).toMatch(/^SKIP {2}androidtv +no Android SDK.*Not compiled\.$/)
-    expect(lines[3]).toMatch(/^PASS {2}chromecast +\S+emerald-chromecast-receiver\.tar\.gz {2}\d+ bytes/)
-    const tar = lines[3].split(/\s+/)[2]
+    expect(lines[3]).toMatch(/^SKIP {2}android +no Android SDK.*Not compiled\.$/)
+    expect(lines[4]).toMatch(/^PASS {2}chromecast +\S+emerald-chromecast-receiver\.tar\.gz {2}\d+ bytes/)
+    const tar = lines[4].split(/\s+/)[2]
     const names = execFileSync('tar', ['-tzf', tar], { encoding: 'utf8' })
     for (const f of ['index.html', 'receiver.js', 'receiver-core.js']) expect(names).toContain(f)
   }, 60_000)
