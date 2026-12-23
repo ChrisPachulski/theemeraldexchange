@@ -10,6 +10,13 @@ per-feature release; the current package version is 0.9.0.
 
 ### Added
 
+- `POST /api/media/playback/{kind}/{id}` takes `original_file: true` from a
+  client that opens the original file itself. It is granted the file as it is,
+  whatever the container, sound or Dolby Vision, within its `max_bitrate`.
+  Browsers do not send it and keep the same decisions.
+- `ORIGINAL_DECODERS=dts,truehd,dolbyVision7` lets the Apple apps decode those
+  formats on the device (`originalDecoders` on `/api/limits`). Unset, the server
+  converts them as before.
 - Web app-wide Search (`#/search`, a Search entry in the nav and on Home, and
   the `/` key from anywhere): one query reaches the library's movies and TV
   shows, episodes by title, live channels and guide programmes, and titles

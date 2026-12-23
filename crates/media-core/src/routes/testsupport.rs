@@ -11,6 +11,42 @@ use std::sync::Arc;
 /// Loopback port nothing listens on: tests never reach image.tmdb.org.
 pub(crate) const DEAD_ORIGIN: &str = "http://127.0.0.1:9";
 
+/// Two servers. The first sends every request on (307, so with its body) to
+/// the second, a different origin, which writes down whatever reaches it and
+/// sends it on once more to itself: reqwest takes Authorization off at the
+/// first of those steps and puts it back at the second.
+pub(crate) async fn redirect_trap() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::http::{HeaderMap, Uri, header::LOCATION};
+    async fn serve(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+    let caught = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = caught.clone();
+    let elsewhere = serve(
+        Router::new().fallback(move |uri: Uri, headers: HeaderMap| async move {
+            let mut seen = seen.lock().unwrap();
+            seen.push(format!("{uri} {headers:?}"));
+            if seen.len() == 1 {
+                (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, "/again")]).into_response()
+            } else {
+                Json(json!({})).into_response()
+            }
+        }),
+    )
+    .await;
+    let first = serve(Router::new().fallback(move || async move {
+        (
+            StatusCode::TEMPORARY_REDIRECT,
+            [(LOCATION, format!("{elsewhere}/caught"))],
+        )
+    }))
+    .await;
+    (first, caught)
+}
+
 pub(super) async fn test_state() -> AppState {
     // Off-mode: no principal secret/mode wired → principal_layer skips
     // auth, so handlers fall back to the `?sub=` query param. Subtitle

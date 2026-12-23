@@ -272,6 +272,10 @@ struct Caps {
     native_hls: bool,
     alt_audio: bool,
     dolby_vision: bool,
+    /// The client plays the original file itself (see media-core's
+    /// `ClientCaps::original_file`). Part of the grant only, never of the
+    /// transcoder handoff.
+    original_file: bool,
     max_bitrate: Option<f64>,
 }
 
@@ -299,6 +303,7 @@ impl Caps {
             native_hls: flag("native_hls"),
             alt_audio: flag("alt_audio"),
             dolby_vision: flag("dolby_vision"),
+            original_file: flag("original_file"),
             max_bitrate: number("max_bitrate")
                 .filter(|n| n.is_finite() && *n > 0.0)
                 .map(f64::floor),
@@ -316,6 +321,9 @@ impl Caps {
             "hls_fmp4_hevc": self.hls_fmp4_hevc,
             "dolby_vision": self.dolby_vision,
         });
+        if self.original_file {
+            b["original_file"] = Value::Bool(true);
+        }
         if let Some(m) = self.max_bitrate {
             b["max_bitrate"] = num(m);
         }
@@ -621,4 +629,24 @@ pub async fn erase_watch_state(st: &AppState, sub: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod original_file_tests {
+    use super::*;
+
+    fn caps(body: &str) -> Caps {
+        let v: Value = serde_json::from_str(body).expect("json");
+        Caps::from_request(v.as_object().expect("object"))
+    }
+
+    /// Reaches the grant, and only when asked for: media-core predating the field
+    /// must see the same body as before.
+    #[test]
+    fn original_file_is_forwarded_to_the_grant_only() {
+        let on = caps(r#"{"original_file":true}"#);
+        assert_eq!(on.grant_body()["original_file"], Value::Bool(true));
+        assert!(!on.query(None, true).contains("original_file"));
+        assert!(caps("{}").grant_body().get("original_file").is_none());
+    }
 }

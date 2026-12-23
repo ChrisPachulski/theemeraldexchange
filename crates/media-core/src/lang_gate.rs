@@ -354,6 +354,8 @@ impl Transcoder {
             server_id: config.server_id.clone(),
             http: reqwest::Client::builder()
                 .timeout(REQUEST_TIMEOUT)
+                // Never take the principal to wherever a redirect points.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_default(),
         })
@@ -994,6 +996,18 @@ mod tests {
             server_id: String::new(),
             http: reqwest::Client::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn the_principal_never_goes_to_a_redirect() {
+        let (url, caught) = crate::routes::testsupport::redirect_trap().await;
+        let mut config = Config::from_env().unwrap();
+        config.transcoder_url = Some(url);
+        config.internal_principal_secret = Some("p".repeat(40));
+        let transcoder = Transcoder::from_config(&config).unwrap();
+        let answer = transcoder.identify("/lib/a.mkv").await;
+        assert_eq!(*caught.lock().unwrap(), Vec::<String>::new());
+        assert_eq!(answer, Err(Unavailable("status 307: ".into())));
     }
 
     async fn seed_file(db: &Db, path: &std::path::Path, size: i64) -> i64 {

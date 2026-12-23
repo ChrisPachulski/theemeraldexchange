@@ -149,6 +149,52 @@ async fn sample(remux: &Remux, plan: &Plan, after: &mut Option<u64>) -> Option<S
     }
 }
 
+/// Whether a closed segment of a video-copy session still holds a picture an
+/// H.264 decoder can produce: one frame, one thread, no provider connection.
+/// A provider that changes codec on the open connection leaves ffmpeg copying
+/// the new bitstream under the old H.264 label, in segments no player can
+/// decode. `None` when the check could not run, which is never a verdict.
+pub(super) async fn decodes(remux: &Remux, plan: &Plan, sequence: u64) -> Option<bool> {
+    let file = plan.dir.join(format!("seg_{sequence:05}.ts"));
+    let run = async {
+        let _permit = remux.0.picture_slot.acquire().await.ok()?;
+        if !memory::room_for(1) || !tokio::fs::try_exists(&file).await.ok()? {
+            return None;
+        }
+        let mut child = Command::new(&remux.0.ffmpeg)
+            .args(["-v", "quiet", "-nostdin", "-protocol_whitelist", "file"])
+            .args(["-threads", "1", "-i"])
+            .arg(&file)
+            .args([
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-f",
+                "framecrc",
+                "pipe:1",
+            ])
+            .current_dir(&plan.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        let (rows, _) = tokio::try_join!(bounded(child.stdout.take()?), child.wait()).ok()?;
+        // framecrc prints "#" headers, then one "stream, dts, ..." row a frame.
+        Some(
+            rows.split(|&b| b == b'\n')
+                .any(|row| row.starts_with(b"0,")),
+        )
+    };
+    tokio::select! {
+        verdict = run => verdict,
+        _ = memory::under_pressure() => None,
+        _ = tokio::time::sleep(SAMPLE_TIMEOUT) => None,
+    }
+}
+
 /// Polled alongside the current FFmpeg child. Dropping this future cancels
 /// an outstanding probe. A new child starts with no picture evidence.
 pub(super) async fn watch(remux: &Remux, plan: &Plan, resumed: bool, static_picture: &AtomicBool) {

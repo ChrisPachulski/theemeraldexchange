@@ -329,6 +329,21 @@ async fn limits_flags_follow_the_config() {
     )
     .await;
     assert_eq!(b["themeMusicEnabled"], json!(false));
+    // Decoders are off, and absent, unless named; unknown names are dropped.
+    let b = limits_body(&[], false).await;
+    assert!(b.get("originalDecoders").is_none());
+    let b = limits_body(
+        &[(
+            "ORIGINAL_DECODERS",
+            " DolbyVision7, dts,dtsunpublished,other",
+        )],
+        false,
+    )
+    .await;
+    assert_eq!(
+        b["originalDecoders"],
+        json!(["dts", "dtsUnpublished", "dolbyVision7"])
+    );
     // DVR needs IPTV.
     let b = limits_body(&[("DVR_ENABLED", "1"), ("IPTV_DISABLED", "1")], false).await;
     assert_eq!(
