@@ -2,7 +2,11 @@
 """Family-filter analyzer: read a film (and its subtitles), write a marks document.
 
     analyze.py FILM [--subs FILE] --media-kind movie --media-id N -o marks.json
-               [--detectors flashing,language,visual] [--shots-out shots.json]
+               [--analyzer v2] [--detectors flashing,language,visual] [--shots-out shots.json]
+
+--analyzer v1 (the default, and the comparison baseline) is the first version.
+v2 adds word-level timing and transcription, sound, and fitted shot-level
+picture detection; it needs the model files (model_files.py) and more time.
 
 The film is only ever read. The output is the body for PUT /content-marks
 (see upload.py). Marks are suggestions to skip or mute; nothing is cut out of
@@ -141,13 +145,17 @@ def main(argv=None) -> int:
     ap.add_argument("--media-kind", required=True, help="media-core kind, e.g. movie")
     ap.add_argument("--media-id", required=True, type=int)
     ap.add_argument("-o", "--out", required=True, help="marks document to write")
-    ap.add_argument("--detectors", default="flashing,language",
-                    help="comma list of flashing,language,visual (default flashing,language)")
+    ap.add_argument("--analyzer", choices=("v1", "v2"), default="v1",
+                    help="v1: subtitle words and the CLIP baseline (default); v2: see pipeline.py")
+    ap.add_argument("--detectors", default=None,
+                    help="comma list of flashing,language,visual (default: flashing,language; all three with v2)")
     ap.add_argument("--shots-out", help="also write the cut list (JSON list of ms)")
     ap.add_argument("--shots-in", help="reuse a cut list instead of detecting cuts")
     ap.add_argument("--word-timing", choices=("cue", "estimate"), default="cue",
                     help="mute the whole subtitle cue (default) or an estimated word span")
     ap.add_argument("--word-times", help="JSON word timeline from a forced aligner / speech model")
+    ap.add_argument("--models", help="v2 model root (default: $FAMILY_FILTER_MODELS or cache)")
+    ap.add_argument("--threads", type=int, default=2, help="v2: processor threads for decoding and each model")
     ap.add_argument("--visual-detector", default="clip-zs", choices=("clip-zs", "test-double"))
     ap.add_argument("--visual-fps", type=float, default=2.0)
     ap.add_argument("--model-dir", help="CLIP model directory (default: $FAMILY_FILTER_MODEL_DIR or cache)")
@@ -156,7 +164,8 @@ def main(argv=None) -> int:
     ap.add_argument("-q", "--quiet", action="store_true")
     args = ap.parse_args(argv)
 
-    detectors = tuple(d.strip() for d in args.detectors.split(",") if d.strip())
+    wanted = args.detectors or ("flashing,language,visual" if args.analyzer == "v2" else "flashing,language")
+    detectors = tuple(d.strip() for d in wanted.split(",") if d.strip())
     unknown = [d for d in detectors if d not in ALL_DETECTORS]
     if unknown:
         ap.error(f"unknown detector(s): {', '.join(unknown)}")
@@ -164,11 +173,23 @@ def main(argv=None) -> int:
         ap.error(f"no such film file: {args.film}")
     if os.path.abspath(args.out) == os.path.abspath(args.film):
         ap.error("refusing to write the marks document over the film")
+    if args.analyzer == "v2":
+        v1_only = {"--word-timing": args.word_timing != "cue", "--word-times": args.word_times,
+                   "--shots-in": args.shots_in, "--visual-detector": args.visual_detector != "clip-zs",
+                   "--visual-fps": args.visual_fps != 2.0, "--model-dir": args.model_dir}
+        if any(v1_only.values()):
+            ap.error("only for --analyzer v1: " + ", ".join(k for k, v in v1_only.items() if v))
     try:
-        doc, cuts, stats = analyze(
-            args.film, args.media_kind, args.media_id, detectors, args.subs, args.word_timing,
-            args.word_times, args.shots_in, args.visual_detector, args.visual_fps, args.model_dir,
-            args.max_fps, args.subs_language, args.quiet)
+        if args.analyzer == "v2":
+            import pipeline
+            doc, cuts, stats = pipeline.analyze(
+                args.film, args.media_kind, args.media_id, detectors, args.subs, args.subs_language,
+                args.models, args.max_fps, args.threads, lambda msg: _log(args.quiet, msg))
+        else:
+            doc, cuts, stats = analyze(
+                args.film, args.media_kind, args.media_id, detectors, args.subs, args.word_timing,
+                args.word_times, args.shots_in, args.visual_detector, args.visual_fps, args.model_dir,
+                args.max_fps, args.subs_language, args.quiet)
     except (media.MediaError, FileNotFoundError, ImportError) as e:
         print(f"analyze: {e}", file=sys.stderr)
         return 2
