@@ -86,6 +86,16 @@ describe.each(['docker-compose.yml', 'selfhost/docker-compose.yml'])('%s heals u
   })
 })
 
+describe('outside names do not go through Docker’s DNS either', () => {
+  const all = services('docker-compose.yml')
+  // Everything that looks up a name outside the stack: the gateway (TMDB,
+  // Plex, *arr), iptv (the provider), media-core and the recommender (TMDB),
+  // the transcoder (remote inputs) and cloudflared (Cloudflare's edge).
+  it.each(['backend', 'recommender', 'media-core', 'iptv', 'transcoder', 'cloudflared'])('%s mounts the host resolver list', (name) => {
+    expect(all.get(name)).toContain('- "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"')
+  })
+})
+
 describe('the tunnel reaches the gateway through its socket only', () => {
   const all = services('docker-compose.yml')
   const backend = all.get('backend') ?? ''

@@ -22,6 +22,15 @@
 #      (127.0.0.11) is served by dockerd itself: on 2026-12-05 dockerd died,
 #      the containers ran on, and every sibling lookup failed for six hours.
 #      A hosts file needs no daemon.
+#   1b. Outside names (the IPTV provider, TMDB, Cloudflare's edge) resolve
+#      through the HOST's resolver list, mounted read-only over
+#      /etc/resolv.conf. Left to itself Docker points resolv.conf at the same
+#      embedded DNS, so with dockerd dead nothing could look up a provider
+#      or the edge either. EEX_RESOLV_CONF names another file when the
+#      host's lists only a loopback address (a resolver on the NAS itself):
+#      a container cannot reach the host's 127.0.0.1. The file is read at
+#      container start; after changing the NAS's DNS servers, restart the
+#      stack.
 #   2. No `network_mode: service:` / `container:`. A container that joins
 #      another's network namespace is left in a dead namespace whenever the
 #      other one restarts, and must not start before it. Without the sharing
@@ -30,8 +39,9 @@
 #      `unless-stopped` leaves every container stopped that an init script's
 #      "stop" had stopped first; `always` starts them.
 # A NEW SERVICE needs: an address below, a line in &service-hosts, the
-# `extra_hosts: *service-hosts` key and `restart: always`.
-# tests/contracts/composeSelfHealing.test.ts enforces all three.
+# `extra_hosts: *service-hosts` key, `restart: always`, and the resolv.conf
+# mount if it talks to anything outside.
+# tests/contracts/composeSelfHealing.test.ts enforces these.
 #
 # EEX_NET_PREFIX moves the project network if 172.31.251.0/24 is taken on the
 # host (first three octets, e.g. 10.89.7). Changing it needs `compose down`
@@ -101,6 +111,8 @@ services:
     ports:
       - "127.0.0.1:3001:3001"
     volumes:
+      # The host's resolver list, not Docker's DNS (rule 1b at the top).
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
       # The CI-built image carries an exec-fail stub at this path (the resolver's
       # repo is private); the owner deploy rsyncs the real x86_64 binary to
       # ./bin and mounts it over the stub. Self-host installs keep the stub and
@@ -297,6 +309,8 @@ services:
     ports:
       - "127.0.0.1:8001:8000"
     volumes:
+      # The host's resolver list, not Docker's DNS (rule 1b at the top).
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
       # The SQLite DB lives here so the catalog survives image swaps.
       - "/mnt/user/appdata/exchange-backend/recommender-db:/data"
     environment:
@@ -384,6 +398,8 @@ services:
     ports:
       - "127.0.0.1:8002:8002"
     volumes:
+      # The host's resolver list, not Docker's DNS (rule 1b at the top).
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
       # media.db + scan state survive rebuilds here.
       - "/mnt/user/appdata/exchange-backend/media-core-db:/data"
       # Media library, READ-ONLY. Point MEDIA_LIBRARY_HOST_PATH at the NAS
@@ -474,6 +490,8 @@ services:
     ports:
       - "127.0.0.1:8004:8004"
     volumes:
+      # The host's resolver list, not Docker's DNS (rule 1b at the top).
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
       # iptv.db (+ -wal/-shm), DVR recordings (DVR_DIR=/data/recordings) and the
       # nightly iptv.db snapshots (DB_BACKUP_DIR=/data/backups). uid 10004.
       - "/mnt/user/appdata/exchange-backend/iptv:/data"
@@ -584,6 +602,8 @@ services:
     ports:
       - "127.0.0.1:8003:8003"
     volumes:
+      # The host's resolver list, not Docker's DNS (rule 1b at the top).
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
       # Media library, READ-ONLY — SAME source as media-core so the input
       # paths media-core reports resolve identically inside this container.
       - "${MEDIA_LIBRARY_HOST_PATH:-/mnt/user/appdata/exchange-backend/media-test}:/media:ro"
@@ -693,6 +713,8 @@ services:
     networks:
       - tunnel-egress
     volumes:
+      # The host's resolver list, not Docker's DNS (rule 1b at the top).
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
       - tunnel-sock:/run/eex-tunnel:ro
     command: tunnel --no-autoupdate run
     environment:
@@ -716,8 +738,10 @@ services:
   #
   # Userspace networking (container default): no /dev/net/tun, no
   # NET_ADMIN — the same cap_drop ALL hardening as every other sidecar.
-  # Shares the backend netns so its 127.0.0.1:3001 proxy target is the
-  # backend listener (same pattern + same recreate caveat as cloudflared).
+  # On the project network like any sibling; deploy/tailscale-serve.json
+  # proxies to http://backend:3001 (a hosts-file name, rule 1 at the top).
+  # It reaches the gateway's TCP port, where client-address headers are
+  # never believed.
   tailscale:
     image: tailscale/tailscale:v1.94.1@sha256:21df0b5a84efa35c0a507f4dd2340e1b1295683634a28968707354d5bd991d9c
     container_name: exchange-tailscale
