@@ -420,11 +420,13 @@ Poll and command operations require membership in the relevant group.
 
 ## /api/search
 
-[`crates/gateway/src/plain_search.rs`](../crates/gateway/src/plain_search.rs)
+[`crates/gateway/src/plain_search.rs`](../crates/gateway/src/plain_search.rs),
+[`crates/gateway/src/moments.rs`](../crates/gateway/src/moments.rs)
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | POST | `/api/search/plain` | session | Plain-language title search: `{query}` to `{scope, parsed, results}`, answered by the local recommender. Only with `PLAIN_SEARCH_ENABLED=1` and `USE_LOCAL_RECOMMENDER=1` (`/api/limits` says `plainSearchEnabled`). The member and their rating cap come from the session, never the body. "we", "us" and "our" mean every member whose access is not revoked, under the strictest cap among them. 503 `plain_search_disabled` / `plain_search_not_ready`, 502 `plain_search_unavailable`: the app then shows its title search alone. |
+| POST | `/api/search/moments` | session | A remembered line of dialogue: `{query}` to `{moments: [{kind, id, title, year, season, episode, episodeTitle, line, startSecs, exact}]}`, best first, at most 8; `kind` and `id` are the player's, `startSecs` is shortly before the line. Only with `MOMENTS_ENABLED=1` and media-core (`/api/limits` says `momentsEnabled`). Every moment passes the member's rating cap as its playback grant would; one that does not is left out without a trace. 503 `moments_disabled`, 502 `moments_unavailable`. |
 
 ## /api/telemetry
 

@@ -89,6 +89,17 @@ The [self-host bundle](selfhost/docker-compose.yml) publishes the gateway for LA
   enforcement. [The recommender](crates/recommender/src/http.rs) also checks
   a dedicated event secret on its write endpoints.
 
+### Remembered lines
+
+With `MOMENTS_ENABLED=1`, media-core walks the library in the background and
+indexes its text subtitles: files beside the video, downloaded ones, and
+embedded tracks that [the transcoder](crates/transcoder/src/subtext.rs) copies
+out with FFmpeg while nothing is transcoding. No audio is decoded. [The gateway
+route](crates/gateway/src/moments.rs) passes each match through the same
+rating gate as its playback grant. media-core's own search route takes only the
+gateway's service principal and the media proxy refuses it, because a line is
+a title's content.
+
 ### Playback and health
 
 A movie or episode playback request first goes to media-core. Compatible
@@ -111,6 +122,7 @@ Physical client playback and live provider availability require separate checks.
 | --- | --- | --- | --- |
 | `server.db` | `SERVER_DB_PATH` | gateway / auth | Server ID, members, invites, paired devices and revocations. The gateway also maintains [file-backed user stores](crates/gateway/src/stores.rs). |
 | `media.db` | `MEDIA_DB_PATH` | media-core | Library metadata and watch state. The gateway shares the live database for reads and [verified snapshots](crates/gateway/src/backup.rs). |
+| `moments.db` | beside `MEDIA_DB_PATH` | media-core | Only with `MOMENTS_ENABLED=1`: the library's spoken lines and their times, read from text subtitles, with an FTS index ([`crates/media-core/src/moments`](crates/media-core/src/moments/mod.rs)). A file of its own because it outweighs `media.db`. Rebuilt from the subtitles, so not backed up. |
 | `iptv.db` | `IPTV_DB_PATH`, `/data/iptv.db` in the iptv image (`crates/iptv/Dockerfile`) | iptv service (sole reader and writer) | Xtream catalog + EPG, favorites, watch history, playlist tokens, feed checks, DVR schedule (`crates/iptv/migrations`); snapshotted nightly to `/data/backups` (`crates/iptv/src/backup.rs`) |
 | recommender sqlite-vec DB | `RECOMMENDER_DB_PATH`, default `./data/exchange.db` (`crates/recommender/src/config.rs`); `/data/exchange.db` in both composes | recommender | SQLite with `sqlite-vec` statically linked and registered on every connection (`crates/recommender/src/db.rs`); the `title_vec` `vec0` virtual table holds title embeddings (`crates/recommender/src/db.rs`); migrations in `crates/recommender/migrations` |
 | transcoder scratch | `TRANSCODER_TMP_DIR` = `/scratch`, backed by a durable disk bind mount (owner) or a named volume `transcoder-scratch` (self-host), **not** a RAM tmpfs, VOD sessions retain every HLS segment for full-title seek | transcoder | idle sessions are reaped 30s after the last heartbeat; also swept on boot |
