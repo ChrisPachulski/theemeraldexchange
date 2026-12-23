@@ -49,7 +49,8 @@ const SECRETS = {
   INTERNAL_PRINCIPAL_SECRET: 'sim-internal-principal-secret-placeholder-zz-0004',
 }
 // Throwaway owner-bootstrap subs (admin via ADMIN_SUBS; no members row needed).
-const SUBS = ['local:01JSM000000000000000000001', 'local:01JSM000000000000000000002', 'local:01JSM000000000000000000003']
+const SUBS = ['local:01JSM000000000000000000001', 'local:01JSM000000000000000000002', 'local:01JSM000000000000000000003',
+  'local:01JSM000000000000000000004'] // the 4th is the v2 executor's probe member: it only ever asks, it never watches
 
 function b64u(b) { return Buffer.from(b).toString('base64url') }
 /** JWE compact, alg dir / enc A256GCM: the session cookie format (see tests/e2e/helpers/session.ts). */
@@ -65,7 +66,7 @@ function mintSession(sub) {
   return `${hdr}..${b64u(iv)}.${b64u(ct)}.${b64u(c.getAuthTag())}`
 }
 
-async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck, diskFull, era = detectEra(repo) }) {
+async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck, diskFull, era = detectEra(repo), v2 = null }) {
   const bins = findBins(repo)
   const P = era.proc // logical service -> the process that plays it at this commit
   const isNode = (proc) => era.node && proc === 'gateway'
@@ -140,7 +141,10 @@ async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck,
       RECOMMENDER_URL: 'http://127.0.0.1:9',
     },
   }
-  if (era.node) Object.assign(envs.gateway, nodeServerEnv({ era, envs, repo, spaDir, front }))
+  // generator 2: the provider account allows `maxConns` connections and the server is told the same; an optional fast refresh schedule
+  const v2env = v2 ? { IPTV_MAX_UPSTREAM_CONNECTIONS: String(v2.maxConns || 2), IPTV_MAX_CONCURRENT_STREAMS: '8', ...(v2.syncCron ? { IPTV_SYNC_CRON: v2.syncCron } : {}) } : {}
+  Object.assign(envs.iptv, v2env)
+  if (era.node) Object.assign(envs.gateway, nodeServerEnv({ era, envs, repo, spaDir, front }), era.hybrid ? {} : v2env)
   const HEALTH = { gateway: ['/api/health', '/health', '/healthz'], iptv: ['/healthz', '/health', '/api/health'],
     transcoder: ['/health', '/healthz'], mediacore: ['/health', '/healthz', '/api/media/health'] }
   const procs = {}

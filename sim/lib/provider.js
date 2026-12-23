@@ -31,7 +31,9 @@ function loadClip(file) {
   const buf = fs.readFileSync(file)
   const n = Math.floor(buf.length / TS)
   const audio = new Set()
+  const pids = new Uint16Array(n)
   for (let i = 0; i < n; i++) {
+    pids[i] = ((buf[i * TS + 1] & 0x1f) << 8) | buf[i * TS + 2]
     const o = i * TS
     if (buf[o] !== 0x47) throw new Error('clip not TS-aligned: ' + file)
     if (!(buf[o + 1] & 0x40)) continue
@@ -43,7 +45,9 @@ function loadClip(file) {
       audio.add(((buf[o + 1] & 0x1f) << 8) | buf[o + 2])
     }
   }
-  return { buf, n, audio }
+  const audioAt = new Uint8Array(n)
+  for (let i = 0; i < n; i++) audioAt[i] = audio.has(pids[i]) ? 1 : 0
+  return { buf, n, audio, audioAt }
 }
 
 /** Copy packet i of clip, shifted by `offset` ticks, with rewritten continuity. */
@@ -84,8 +88,10 @@ function stamp(clip, i, offset, cc, breakCc) {
   return { pkt, pid }
 }
 
-function startProvider(fx, log) {
-  const clips = { A: loadClip(fx.clipA), B: loadClip(fx.clipB) }
+function startProvider(fx, opts = {}) {
+  const maxConns = String(opts.maxConns || 2)
+  const peak = { conns: 0 }
+  const clips = { A: loadClip(fx.clipA), B: loadClip(fx.clipB), C: fx.clipC && fs.existsSync(fx.clipC) ? loadClip(fx.clipC) : null }
   const clipTicks = Math.round(fx.clipSecs * 90000)
   const t0 = Date.now()
   const CHANNELS = [
@@ -101,6 +107,8 @@ function startProvider(fx, log) {
   let hlsFrozenAt = null
 
   const faultFor = (id) => faults.get(String(id)) || faults.get('*') || null
+  // v2: a channel can also carry "sticky" parameters that outlive a fault (the feed came back different).
+  const sticky = new Map()
 
   function serveLive(req, res, id) {
     stats.liveRequests[id] = (stats.liveRequests[id] || 0) + 1
@@ -114,14 +122,16 @@ function startProvider(fx, log) {
     if (kind === 'hls_upstream' || kind === 'playlist_stale') {
       res.writeHead(302, { location: `/hls/${id}/index.m3u8` }); return res.end()
     }
+    if (kind === 'slow_ok' && !req.simDelayed) { req.simDelayed = true; return void setTimeout(() => { if (!res.destroyed) serveLive(req, res, id) }, f.ms || 4000) }
     res.writeHead(200, { 'content-type': kind === 'wrong_ct' ? 'text/html' : 'video/mp2t' })
     const st = {
-      id, res, clip: clips.A, i: 0, cc: new Map(), sent: 0, started: Date.now(),
+      id, res, clip: sticky.get(String(id)) === 'C' && clips.C ? clips.C : clips.A, i: 0, aOff: 0, held: null, t0f: null, cc: new Map(), sent: 0, started: Date.now(),
       // a live feed's clock keeps running between connections
       offset: Math.round(((Date.now() - t0) / 1000) * 90000) + 900000,
       resetAfter: null, done: false, stormLeft: 0, applied: new Set(),
     }
     conns.add(st)
+    peak.conns = Math.max(peak.conns, conns.size)
     const rate = () => st.clip.buf.length / fx.clipSecs // bytes/sec, realtime
     const tick = () => {
       if (st.done) return
@@ -145,10 +155,27 @@ function startProvider(fx, log) {
           if (!f.fired) { f.fired = true; return finish(() => res.end()) }
         }
         if (k === 'codec_change') { st.clip = clips.B; st.i = 0; st.cc = new Map(); st.applied.add(f.nonce) }
+        // v2 faults
+        if (k === 'params_change' && clips.C) { sticky.set(String(id), 'C'); st.applied.add(f.nonce); return finish(() => res.end()) } // feed drops, comes back 640x360 / other GOP
+        if (k === 'pts_storm' || k === 'degrade' || k === 'drift' || k === 'av_diverge') { st.applied.add(f.nonce); st.t0f = Date.now(); st.stormN = 0 }
       }
+      if (k === 'pts_storm' && st.t0f !== null) {
+        // repeated jumps for as long as the fault is held: back 20 s, forward 5 min, a wrap, in turn, every 1.5 s
+        const n = Math.floor((Date.now() - st.t0f) / 1500)
+        while (st.stormN < n) {
+          const m = st.stormN++ % 3
+          if (m === 0) st.offset -= 20 * 90000
+          else if (m === 1) st.offset += 300 * 90000
+          else { const cur = mod(st.offset + (st.i / st.clip.n) * clipTicks); st.offset += WRAP - cur - 90000 }
+        }
+      }
+      if (k === 'drift' && st.t0f !== null) { st.offset += Math.round(90000 * 0.05 * 0.4) } // PTS runs 40 % fast against the wall clock (per 50 ms tick)
+      st.aOff = k === 'av_diverge' && st.t0f !== null ? Math.min(8, (Date.now() - st.t0f) / 1000 * 0.5) * 90000 : 0 // audio PTS walks away from video, 0.5 s per second, up to 8 s
       if (k === 'stall') return // socket open, no bytes
       let r = rate()
       if (k === 'trickle') r *= 0.08
+      // slowly worse: the feed's delivery rate ramps from 100 % to 5 % of realtime over rampSecs and stays there (the connection clock is slowed, nothing is replayed later)
+      if (k === 'degrade' && st.t0f !== null) st.started += 50 * (1 - Math.max(0.05, 1 - (Date.now() - st.t0f) / 1000 / (f.rampSecs || 12)))
       const elapsed = (Date.now() - st.started) / 1000
       const target = Math.floor((elapsed + 2) * r) // 2 s head start
       const out = []
@@ -156,11 +183,15 @@ function startProvider(fx, log) {
       while (st.sent + bytes < target && bytes < 512 * 1024) {
         let brk = false
         if (st.stormLeft > 0 && st.i % 40 === 0) { st.offset += 10 * 90000 * (st.stormLeft % 2 ? -1 : 1.5); st.stormLeft--; brk = true }
-        const { pkt, pid } = stamp(st.clip, st.i, st.offset, st.cc, brk)
+        const isAud = st.aOff && st.clip.audioAt[st.i]
+        const { pkt, pid } = stamp(st.clip, st.i, st.offset + (isAud ? Math.round(st.aOff) : 0), st.cc, brk)
         st.i++
         if (st.i >= st.clip.n) { st.i = 0; st.offset += clipTicks }
         if (k === 'no_audio' && st.clip.audio.has(pid)) continue
+        if (k === 'dup_pkts' && st.i % 7 === 0) { out.push(pkt); bytes += TS } // every 7th packet sent twice (same continuity counter)
+        if (k === 'reorder' && st.i % 11 === 0 && !st.held) { st.held = pkt; continue } // every 11th packet arrives 3 packets late
         out.push(pkt); bytes += TS
+        if (st.held && st.i % 11 === 3) { out.push(st.held); bytes += TS; st.held = null }
       }
       if (out.length) { res.write(Buffer.concat(out)); st.sent += bytes }
       if (st.resetAfter !== null && st.sent >= st.resetAfter) {
@@ -208,10 +239,13 @@ function startProvider(fx, log) {
       const pf = faults.get('panel')
       if (pf && pf.type === 'panel_5xx') { res.writeHead(503); return res.end('panel down') }
       if (pf && pf.type === 'panel_hang') return // never answers
+      if (pf && pf.type === 'panel_slow' && !req.simDelayed) { req.simDelayed = true; return void setTimeout(() => server.emit('request', req, res), pf.ms || 6000) } // slow but correct
+      if (pf && pf.type === 'panel_garbage') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"user_info":') }
+      if (pf && pf.type === 'panel_empty' && u.searchParams.get('action') === 'get_live_streams') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('[]') }
       const action = u.searchParams.get('action')
       let body
       if (!action) {
-        body = { user_info: { auth: 1, status: 'Active', username: 'sim', max_connections: '2', active_cons: '0', exp_date: null },
+        body = { user_info: { auth: 1, status: 'Active', username: 'sim', max_connections: maxConns, active_cons: '0', exp_date: null },
           server_info: { url: '127.0.0.1', server_protocol: 'http', timezone: 'UTC' } }
       } else if (action === 'get_live_categories') body = [{ category_id: '1', category_name: 'SIM', parent_id: 0 }]
       else if (action === 'get_live_streams') {
@@ -222,7 +256,14 @@ function startProvider(fx, log) {
     }
     if ((m = /^\/live\/[^/]+\/[^/]+\/(\d+)\.ts$/.exec(u.pathname))) return serveLive(req, res, m[1])
     if ((m = /^\/hls\/(\d+)\/([\w.]+)$/.exec(u.pathname))) return serveHls(req, res, m[1], m[2])
-    if (u.pathname === '/xmltv.php') { res.writeHead(200, { 'content-type': 'application/xml' }); return res.end('<tv></tv>') }
+    if (u.pathname === '/xmltv.php') {
+      stats.epgRequests = (stats.epgRequests || 0) + 1
+      const ef = faults.get('epg')
+      if (ef && ef.type === 'epg_5xx') { res.writeHead(503); return res.end('epg down') }
+      if (ef && ef.type === 'epg_hang') return
+      if (ef && ef.type === 'epg_garbage') { res.writeHead(200, { 'content-type': 'application/xml' }); return res.end('<tv><programme start="nonsense" channel="sim1.tv"><title>x</tit') }
+      res.writeHead(200, { 'content-type': 'application/xml' }); return res.end('<tv></tv>')
+    }
     res.writeHead(404); res.end()
   })
   let nonce = 0
@@ -230,10 +271,11 @@ function startProvider(fx, log) {
     server.listen(0, '127.0.0.1', () => {
       const port = server.address().port
       resolve({
-        port, base: `http://127.0.0.1:${port}`, channels: CHANNELS, stats,
+        port, base: `http://127.0.0.1:${port}`, channels: CHANNELS, stats, peak, maxConns: Number(maxConns),
         setFault(key, f) { const n = ++nonce; faults.set(String(key), { ...f, nonce: n }); return n },
         removeFault(key, n) { const f = faults.get(String(key)); if (f && f.nonce === n) faults.delete(String(key)) },
         clearFaults() { faults.clear() },
+        clearSticky() { sticky.clear() },
         openConns: () => conns.size,
         connsFor: (id) => [...conns].filter((c) => String(c.id) === String(id)).length,
         close() { for (const c of conns) { c.done = true; try { c.res.destroy() } catch {} } server.closeAllConnections && server.closeAllConnections(); server.close() },

@@ -24,13 +24,31 @@ sim/run.sh --minimize 42               # drop faults one at a time while the vio
 sim/run.sh --plan sim/out/minimal/seed-42.plan.json   # run an explicit (e.g. minimized) schedule
 sim/run.sh --seed 42 --print-plan      # show the plan without running anything
 sim/run.sh --seed 42 --kind vod        # force a workload kind (changes the plan: not the same scenario as plain --seed 42)
+
+# generator 2 (see "Generator 2" below)
+sim/run.sh --gen 2 --seeds 1..300 --jobs 3      # the dense seed space; same as --seeds 1001..1300 without --gen
+sim/run.sh --gen 2 --seed 17 --print-plan
+sim/run.sh --coverage --gen 2 --seeds 1..200    # fault x workload x phase table of a seed range (runs nothing); add --json
+sim/run.sh --coverage --seeds 1..200            # the same table for generator 1
+sim/run.sh --long --seed 17                     # long profile of generator 2: faults held 20-90 s, 5-15 min scenarios
+sim/run.sh --gen 2 --replay 17 | --minimize 17  # as before
 ```
+
+**Scenario version.** Seeds below 1000 run generator 1 by default, so every seed quoted in FINDINGS.md F1-F6 (24, 42,
+69, ...) gives the plan and canonical trace it always gave. Seeds from 1000 up run generator 2 by default. `--gen 2`
+(or `SIM_GEN=2`) selects generator 2 for any seed, `--gen 1` forces the old one. Traces of generator 2 forced onto a
+seed below 1000 are saved as `traces/seed-g2-N.*` and never overwrite `seed-N.*`.
 
 Output, all under `sim/out/` (gitignored):
 
 - `traces/seed-N.trace` — canonical trace; `traces/seed-N.json` — verdict and violation details.
+- `traces/seed-N.metrics.json` (generator 2) — the measured numbers of that run: startup ms per viewer, channel-change ms,
+  per fault how long each attached viewer took to play again and how many re-grants it needed, stall totals and the
+  longest stall (whole session and fault-free part), media rate, largest A/V offset and timestamp gap, browser frame
+  counts. Not part of the canonical trace: compare them between commits. `summary.json` carries a digest per seed.
 - `runs/seed-N-*/` — `notes.log` (timed, human detail), `logs/<service>.log`, `plan.json`; state dirs are kept for non-passing runs.
 - `summary.json` — per seed: verdict, violated invariants, scenario kind, wall duration, simulated seconds.
+- `runs/seed-N-*/evidence/` (generator 2) — the segment bytes a segment-level verdict was about (`v<viewer>-<invariant>.bin`), to read with ffprobe.
 - `minimal/seed-N.json` — original and minimal fault schedule.
 
 Needs: `node` >= 20, `ffmpeg`/`ffprobe`, `python3` (sqlite `integrity_check`),
@@ -63,6 +81,18 @@ Measured with commits picked by date (`git rev-list -1 --before=<date> origin/ma
 | `6bdbd589` (2026-10-09) | node with DVR | 18 | 2 | 0 |
 | `e92805e3` (2026-07-29) | node with DVR | 14 | 6 | 0 |
 | `6461af0f` (2026-05-31) | node, live only | 2 | 11 | 7 (5 `vod`, 2 `dvr`: the kinds that era lacks) |
+
+Generator 2 on the same adapter: `9b0f1fea` (2026-10-08, node with DVR), `--gen 2 --seeds 1..20`: 9 pass, 10 violation, 1 harness-error (machine overloaded).
+The violations are that commit's own: 8 of them are `kill -9` of the Node server leaving its remux ffmpeg and remux dirs
+behind (`tuners-bounded`, `no-ffmpeg-outlives-session`, `no-ffmpeg-after-shutdown`, `temp-dirs-cleaned`), 6 also show the
+orphans holding provider connections past the account's limit (`provider-cap-respected`).
+
+Browser seeds on commits picked by date across the Rust era (generator-1 seed 3, generator-2 seeds 5 and 10; binaries
+and SPA built at each commit): `bdc88448` (2026-10-19), `33e998cb` (2026-11-09), `ec8b67dd` (2026-12-01), `93198219`
+(2026-12-13) and `c1e8828d` (main, 2026-12-23): the player started in 15 of 15 runs, 0 harness-errors (seed 10 violates
+`temp-dirs-cleaned`, FINDINGS F2, on all five). On the four older commits the channel was started through the channel
+card after switching the Live tab to its "Channels" view; on main through the `Watch <name> live` control. The Live tab
+opens on a guide that shows "No live categories chosen" to a fresh member, with no channel in it.
 
 Smaller checks: `f322e3fc` (2026-10-17, `node+iptv`) seeds 2, 3, 10, 11, 18 (one of each of vod, browser_live, dvr,
 zap, live_watch) all ran, 5 pass; `7743b79a` (2026-06-11, playback without DVR and without `force_hls`) seeds
@@ -172,6 +202,90 @@ provider HLS VOD/catch-up, so those upstream paths are not exercised.
 "Decoded frame" means the real ffmpeg decoded one video frame from the segment
 bytes the gateway returned (init segment prepended for fMP4).
 
+## Generator 2
+
+Generator 1 (above) binds a few faults to step indexes of a 1-2 minute script and checks that one frame decodes
+afterwards. Generator 2 (`lib/scenario2.js`, `lib/run2.js`, `lib/viewer.js`) changes three things.
+
+**Viewers stay attached and are measured the whole time.** An HTTP viewer polls the playlist it was granted, downloads
+every new segment, reads the PTS/DTS of every PES header of both streams from the bytes it received (MPEG-TS, parsed
+in-process; fMP4 goes through `ffprobe`), runs the real `ffprobe` and a first-frame `ffmpeg` decode on the first segment
+after each grant and on every 4th after it (codec, size, decodability), and moves a playhead against the wall clock. The browser viewer is the real SPA player, sampled
+twice a second: `currentTime`, `buffered`, `readyState`, `videoWidth/Height`, dropped/total frames, decoded audio bytes.
+A viewer never leaves its channel; it asks for the same channel again only when the playlist answers 401/403/404/410
+or fails three times in a row, as a player does, and every such re-grant is counted.
+
+A viewer is **strict** when no fault touches its channel and its recovery from the last one is confirmed (10 s of
+unbroken playing); a viewer that joins a channel faulted less than 8 s ago (`SETTLE`) is not strict yet. A fault on channel X never makes a viewer of channel Y lenient; provider panel/EPG faults make nobody
+lenient; service and ffmpeg faults make everybody lenient. All bounds are in `VB` at the top of `lib/viewer.js`:
+
+| invariant | asserted when | bound and why |
+| --- | --- | --- |
+| `start-playable` | a start or channel change with no fault on that channel | first decoded frame within 30 s. Healthy starts measure 9.5-12 s on main (the server waits for its start window) |
+| `viewer-recovers` / `player-recovers` | after EVERY fault clears, for every attached viewer it touched | playing again within 60 s without leaving the channel; 90 s for the browser, whose player has its own retry ladder. "Playing again" is the start of the first 10 s of unbroken playing on segments received after the clear, so a buffer draining through a dead session does not count. 2-s segments, a 3-segment window, upstream re-dial and a 15 s manifest wait fit in ~25 s idle; measured medians on main are 0.3-16 s by fault type |
+| `playback-stalls` / `player-stalls` | strict | no stall longer than 6 s (three missed segments) and total stall <= 12 % of strict time |
+| `playback-rate` / `player-rate` | strict, >= 12 s of it | media seconds per wall second within 0.75..1.35: live is realtime |
+| `timestamps-continuous` | strict, consecutive segments | next segment starts within 0.5 s of where the previous ended unless the playlist declares `EXT-X-DISCONTINUITY`; DTS never goes backwards inside a segment |
+| `av-sync` | strict | audio start within 1.0 s of video start in every segment (healthy: 19 ms) |
+| `audio-video-present` / `player-audio-video-present` | strict | both streams in every segment (the source has both); in the browser a picture and growing decoded-audio bytes |
+| `segments-decodable` | strict | every segment a playlist lists and serves demuxes to video PES packets with timestamps; the first segment after each grant and every 4th after it is also decoded to a frame with the real `ffmpeg` |
+| `segment-params-match` | strict | codec/size as the master playlist promised, and unchanged between consecutive segments without a discontinuity |
+| `manifest-advances` | strict, live | media sequence never goes backwards on one URL; a new segment at least every 14 s |
+| `manifest-segments-exist` | strict | a segment listed by 3 consecutive playlists downloads |
+| `session-stable` | strict | the granted playlist is not refused (4xx) three times while nothing is wrong |
+| `self-heal` | end of the run, after every recovery was confirmed or overdue plus 10 s | every attached viewer is receiving new decodable segments |
+| `dead-mark-accurate`, `dead-mark-clears` | always / after settle | a grant is refused as offline/unavailable only for a channel that was faulted; a member who was not watching can start every faulted channel once its feed is back |
+| `tuners-bounded` | after settle | at most one ffmpeg per watching (member, channel) pair plus a running recording |
+| `provider-cap-respected` | whole run | the provider never saw more simultaneous connections than its account allows |
+| `cap-refusal-clean` | `cap` scenario | a grant past the cap is granted or refused with a JSON 4xx/503, never 500/502/504 or a hang |
+| `catalog-survives-provider-outage` | panel/EPG outage across a refresh | the channel list still has its channels |
+
+The v1 end-of-run invariants (ffmpeg census, temp dirs, sqlite, panics, health, DVR) still run.
+`healthy-channel-unaffected` became continuous: the bystander on channel 103 is attached from the first second and is
+strict during every other channel's fault, under all the invariants above.
+
+**The seed space is dense.** Every 200 consecutive seeds starting at 1 + 200k hold every cell of *upstream fault type
+(24) x live workload (5) x phase (6)* by construction; the seed's RNG decides channels, hold lengths, extras.
+`--coverage` prints the table. Seeds 1..200: generator 1 hits 85 of 720 cells, generator 2 hits 720 of 720 by plan
+(628 were executed with a verdict in the run recorded in FINDINGS.md, where 178 of the 200 seeds ran).
+
+- Fault types added: `pts_storm` (a jump back 20 s, forward 5 min or a 33-bit wrap every 1.5 s while held), `drift`
+  (PTS 40 % fast against the wall clock), `dup_pkts` (every 7th TS packet twice), `reorder` (every 11th packet three
+  late), `av_diverge` (audio PTS walks away from video, 0.5 s/s up to 8 s), `degrade` (delivery ramps from 100 % to 5 %
+  of realtime over 12 s), `params_change` (the feed drops and comes back as H.264 High 640x360 @30 with mono audio, and
+  stays that way), `slow_ok` (the provider answers a dial after 3-8 s, correctly). Any upstream fault can be `many`
+  (101 and 102 at once). 6 % of holds last 20-30 s in the default profile; all of them 20-90 s with `--long`.
+- Phases: `startup` (fault in place before the viewer starts), `steady`, `zap` (fault on the destination of a channel
+  change), `recovery` (injected 1-2 s after the previous fault cleared), `second_viewer` (another member playing the
+  faulted channel; in 20 % of those it leaves in the instant of the fault), `after_restart` (`kill -9` + restart of
+  iptv immediately before).
+- Workloads: `live_watch`, `zap`, `concurrent`, `dvr`, `browser_live` (34 seeds each per 200), `vod` (18: service and
+  ffmpeg faults at start, steady, seek, recovery), `ops` (12, one each): gateway `kill -9` with live sessions attached,
+  iptv/gateway `kill -9` while a recording and viewers are active, provider panel 5xx/hang/garbage/empty-list, EPG
+  5xx/hang/garbage and a slow-but-correct panel across a catalog refresh (`IPTV_SYNC_CRON` set to every 15 s) while
+  viewers are tuned and change channel, the session cap (third member past a 2-connection account, then a slot frees),
+  three members starting one channel in the same instant, the same member opening one channel twice, ffmpeg
+  kill/hang with two members attached, `SIGSTOP` of gateway/iptv, every channel failing at once.
+- `--long`: the same table walked with 20-90 s holds, 25-60 s gaps and 2-3x the faults per scenario (5-15 min).
+
+Generator 2 runs with the provider account at 4 connections and `IPTV_MAX_UPSTREAM_CONNECTIONS=4` (the `cap` scenario
+uses 2), so a bystander and a second member fit next to the main viewer. On a commit that ignores those names, an
+optional viewer that is refused by a cap is dropped with a note; that is not a violation.
+
+**Fixtures and the SPA are built by the parent before any worker starts.**
+
+**`--jobs` is a ceiling for generator 2.** A batch starts at min(jobs, 3) scenarios at a time, drops one whenever a
+finished run reports that it was starved, adds one back after three runs that were not, and queues a run that ended as
+"machine overloaded" again (twice at most).
+
+**An overloaded machine voids timing verdicts instead of producing findings.** Every bound above is wall-clock. Each run
+records in `metrics.json` (`machine`): the 1-minute load, how late the simulator's own 200 ms timer fired, and how long
+each viewer's `ffprobe`+`ffmpeg` took per probed segment (~0.2 s on a healthy box). Starvation a viewer caused itself (tools
+slower than 500 ms) is subtracted from its stalls and reported as `harnessLagMs`. When the timer was late on
+more than 10 % of ticks (or once by 2 s), a viewer's tools averaged over 1.5 s, or the viewers lost more than 6 s that
+way, the run is marked `starved`; if it then has timing violations its verdict is `harness-error` ("machine overloaded:
+timing verdicts void: ...") and it should be repeated. Passes and non-timing violations of such a run stand.
+
 ## Determinism: what is and is not controlled
 
 Deterministic, from the seed alone: workload kind, steps and their
@@ -211,8 +325,8 @@ Not controlled in v1:
 ## Layout
 
 - `run.sh`, `sim.js` — CLI: single seed, batch, replay, minimize.
-- `lib/scenario.js` — seed -> plan (pure).
-- `lib/run.js` — executor and invariants.
+- `lib/scenario.js` — generator 1: seed -> plan (pure). `lib/scenario2.js` — generator 2 and the coverage cells.
+- `lib/run.js` — executor and invariants; `lib/run2.js` — generator-2 steps; `lib/viewer.js` — the attached HTTP viewer and its bounds.
 - `lib/stack.js` — process management, env, cookie, `/proc` scan for ffmpeg by run marker.
 - `lib/era.js` — which stack a checkout has and which kinds it can run; `lib/bootclock.cjs`, `lib/spafront.js` — helpers for the TypeScript-server eras.
 - `lib/provider.js` — fake provider and TS restamper.
