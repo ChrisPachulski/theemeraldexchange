@@ -7,6 +7,14 @@
 # a 25-minute wait at one poll a minute stays under the 60 req/h anonymous
 # limit) until every check on the sha has completed, then passes or refuses.
 #
+# Only checks started by a push of that sha count (plus a manual run of
+# ci.yml, which rebuilds the images for a Dependabot merge). GitHub also
+# attaches scheduled runs to whatever sha is main's head when the cron fires:
+# the daily advisory audit and the outside reachability check. Read
+# unfiltered, those turned an already-green sha red hours later, 7 times on
+# the 100 main commits to 2026-12-22, and a "server unreachable" alert
+# blocked the deploy that might fix it. The schedules still email the owner.
+#
 # Usage: scripts/ci-gate.sh <sha>
 # Exit:  0 every check passed (or SKIP_CI_GATE=1)
 #        1 a check failed or was cancelled
@@ -44,11 +52,26 @@ fi
 # "pending <done>/<total>". A check named in CI_GATE_ALLOW_RED never fails the
 # verdict and is reported; it must still have completed.
 verdict() {
-  curl -fsS -H 'Accept: application/vnd.github+json' \
-    "$api/repos/$repo/commits/$sha/check-runs?per_page=100" \
-  | python3 -c '
-import json, os, sys
-runs = json.load(sys.stdin)["check_runs"]
+  local checks wf
+  checks=$(curl -fsS -H 'Accept: application/vnd.github+json' \
+    "$api/repos/$repo/commits/$sha/check-runs?per_page=100") || return 1
+  wf=$(curl -fsS -H 'Accept: application/vnd.github+json' \
+    "$api/repos/$repo/actions/runs?head_sha=$sha&per_page=100") || return 1
+  CHECKS="$checks" WF="$wf" python3 -c '
+import json, os, re, sys
+runs = json.loads(os.environ["CHECKS"])["check_runs"]
+# Workflow run id -> does a push of this sha (or a manual ci.yml run) own it?
+gating = {}
+for w in json.loads(os.environ["WF"]).get("workflow_runs", []):
+    gating[str(w["id"])] = w.get("event") == "push" or (
+        w.get("event") == "workflow_dispatch" and str(w.get("path", "")).endswith("/ci.yml"))
+def counts(r):
+    # A check from Actions names its workflow run in details_url. Drop it
+    # only when that run is known and is not a gating one; anything we cannot
+    # place (another app, an unlisted run) still counts.
+    m = re.search(r"/actions/runs/(\d+)", r.get("details_url") or "")
+    return gating.get(m.group(1), True) if m else True
+runs = [r for r in runs if counts(r)]
 allowed = {n.strip() for n in os.environ.get("CI_GATE_ALLOW_RED", "").split(",") if n.strip()}
 bad = [r for r in runs
        if r["status"] == "completed" and r["conclusion"] not in ("success", "skipped", "neutral")]

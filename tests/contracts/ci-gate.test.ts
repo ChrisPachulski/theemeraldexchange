@@ -17,12 +17,22 @@ const SCRIPT = resolve(here, '../../scripts/ci-gate.sh')
 let server: Server
 let port = 0
 let body = '{"check_runs":[]}'
+let wfBody = '{"workflow_runs":[]}'
+let wfStatus = 200
 let lastPath = ''
+let wfPath = ''
 
 beforeAll(async () => {
   server = createServer((req, res) => {
-    lastPath = req.url ?? ''
+    const url = req.url ?? ''
     res.setHeader('content-type', 'application/json')
+    if (url.includes('/actions/runs')) {
+      wfPath = url
+      res.statusCode = wfStatus
+      res.end(wfBody)
+      return
+    }
+    lastPath = url
     res.end(body)
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
@@ -30,9 +40,19 @@ beforeAll(async () => {
 })
 afterAll(() => server.close())
 
-function checkRuns(runs: Array<{ name: string; status: string; conclusion: string | null }>) {
+function checkRuns(
+  runs: Array<{ name: string; status: string; conclusion: string | null; details_url?: string }>,
+) {
   body = JSON.stringify({ total_count: runs.length, check_runs: runs })
+  wfBody = '{"workflow_runs":[]}'
+  wfStatus = 200
 }
+
+function workflowRuns(runs: Array<{ id: number; event: string; path: string }>) {
+  wfBody = JSON.stringify({ total_count: runs.length, workflow_runs: runs })
+}
+
+const jobUrl = (runId: number) => `https://github.com/o/r/actions/runs/${runId}/job/1`
 
 /**
  * Spawn the gate asynchronously: a sync spawn would block the event loop and
@@ -121,6 +141,62 @@ describe('scripts/ci-gate.sh', () => {
     expect(r.status).toBe(1)
     expect(r.stderr).toContain('test (failure)')
     expect(r.stderr).not.toContain('audit (failure)')
+  })
+
+  it('ignores a scheduled check that attached to the sha after it went green', async () => {
+    // The daily advisory audit and the outside reachability check land on
+    // whatever sha is main's head when their cron fires.
+    checkRuns([
+      { ...ok('test'), details_url: jobUrl(1) },
+      { name: 'audit', status: 'completed', conclusion: 'failure', details_url: jobUrl(2) },
+      { name: 'check', status: 'in_progress', conclusion: null, details_url: jobUrl(3) },
+    ])
+    workflowRuns([
+      { id: 1, event: 'push', path: '.github/workflows/ci.yml' },
+      { id: 2, event: 'schedule', path: '.github/workflows/advisories.yml' },
+      { id: 3, event: 'workflow_dispatch', path: '.github/workflows/review-server-outside-check.yml' },
+    ])
+    const r = await run()
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('1 checks passed')
+    expect(wfPath).toBe('/repos/o/r/actions/runs?head_sha=abc1234def&per_page=100')
+  })
+
+  it('still refuses a red check from the push itself, and from a manual ci.yml run', async () => {
+    checkRuns([
+      { ...ok('test'), details_url: jobUrl(1) },
+      { name: 'audit', status: 'completed', conclusion: 'failure', details_url: jobUrl(1) },
+    ])
+    workflowRuns([{ id: 1, event: 'push', path: '.github/workflows/ci.yml' }])
+    expect((await run()).status).toBe(1)
+
+    checkRuns([{ name: 'docker-build', status: 'completed', conclusion: 'failure', details_url: jobUrl(4) }])
+    workflowRuns([{ id: 4, event: 'workflow_dispatch', path: '.github/workflows/ci.yml' }])
+    expect((await run()).status).toBe(1)
+  })
+
+  it('counts a check it cannot place (another app, an unlisted run)', async () => {
+    checkRuns([
+      { name: 'deploy-preview', status: 'completed', conclusion: 'failure', details_url: 'https://example.invalid/x' },
+      { name: 'rust', status: 'completed', conclusion: 'success', details_url: jobUrl(9) },
+    ])
+    const r = await run()
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('deploy-preview (failure)')
+  })
+
+  it('a sha with only scheduled checks has no verdict (never pushed)', async () => {
+    checkRuns([{ ...ok('audit'), details_url: jobUrl(2) }])
+    workflowRuns([{ id: 2, event: 'schedule', path: '.github/workflows/advisories.yml' }])
+    expect((await run()).status).toBe(2)
+  })
+
+  it('stays pending, never passes, when the workflow-run lookup fails', async () => {
+    checkRuns([ok('test')])
+    wfStatus = 500
+    const r = await run()
+    expect(r.status).toBe(2)
+    expect(r.stderr).toContain('API unreachable')
   })
 
   it('SKIP_CI_GATE=1 bypasses a red verdict loudly', async () => {
