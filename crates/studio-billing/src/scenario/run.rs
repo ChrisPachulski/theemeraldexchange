@@ -592,86 +592,104 @@ pub fn run(sc: &Scenario, opts: RunOptions) -> RunOutput {
     }
 
     // Collect.
-    let mut accounts = Vec::with_capacity(sc.accounts.len());
-    for (ai, a) in sc.accounts.iter().enumerate() {
-        let m = engine.member(members[ai]).expect("member");
-        let tids = &ids[a.tenant];
-        let mut invoices = Vec::new();
-        let mut subs = Vec::new();
-        for (si, sid) in m.subscriptions.iter().enumerate() {
-            let s = engine.subscription(*sid).expect("sub");
-            subs.push(OutSub {
-                status: label(&s.status),
-                plan: tids.plans.iter().position(|p| *p == s.plan).expect("plan"),
-                ended_at: s.ended_at,
-            });
-            for iid in &s.invoices {
-                let i = engine.invoice(*iid).expect("invoice");
-                invoices.push(OutInvoice {
-                    sub: si,
-                    reason: label(&i.reason),
-                    created_at: i.created_at,
-                    period: i.period,
-                    total: i.total,
-                    credit_applied: i.credit_applied,
-                    amount_due: i.amount_due,
-                    status: label(&i.status),
-                    paid_at: i.paid_at,
-                });
-            }
-        }
-        let charges = m
-            .charges
-            .iter()
-            .map(|c| {
-                let c = engine.charge(*c).expect("charge");
-                OutCharge {
-                    at: c.at,
-                    amount: c.amount,
-                    processor_fee: c.processor_fee,
-                    platform_fee: c.platform_fee,
-                    platform_fee_refunded: c.platform_fee_refunded,
-                    refunded: c.refunded(),
-                    dispute: match c.dispute.as_ref().and_then(|d| engine.dispute(d)) {
-                        None => "none".to_string(),
-                        Some(d) => label(&d.status),
-                    },
-                }
-            })
-            .collect();
-        let probes = a
-            .probes
-            .iter()
-            .map(|p| engine.can_watch(members[ai], VideoId(p.video), p.at))
-            .collect();
-        accounts.push(OutAccount {
-            invoices,
-            charges,
-            subs,
-            credit_balance: m.credit_balance,
-            probes,
-        });
-    }
+    let accounts = sc
+        .accounts
+        .iter()
+        .enumerate()
+        .map(|(ai, a)| {
+            let mut out = account_results(&engine, members[ai], &ids[a.tenant].plans);
+            out.probes = a
+                .probes
+                .iter()
+                .map(|p| engine.can_watch(members[ai], VideoId(p.video), p.at))
+                .collect();
+            out
+        })
+        .collect();
     let tenants = ids
         .iter()
         .enumerate()
-        .map(|(ti, t)| {
-            let l = engine.ledger(t.tenant).expect("ledger");
-            OutTenant {
-                balances: l
-                    .trial_balance()
-                    .iter()
-                    .map(|(a, v)| (label(a), *v))
-                    .collect(),
-                payouts: payouts[ti].clone(),
-                transactions: l.transactions().len(),
-            }
-        })
+        .map(|(ti, t)| tenant_results(&engine, t.tenant, payouts[ti].clone()))
         .collect();
     RunOutput {
         engine,
         provider: sim,
         results: Results { accounts, tenants },
         stats,
+    }
+}
+
+/// What the engine did for one member, in the shape the oracle compares.
+/// `plans` are the tenant's plans in the scenario's order. The entitlement
+/// probes are left for the caller to answer.
+pub fn account_results(engine: &Engine, member: MemberId, plans: &[PlanId]) -> OutAccount {
+    let m = engine.member(member).expect("member");
+    let mut invoices = Vec::new();
+    let mut subs = Vec::new();
+    for (si, sid) in m.subscriptions.iter().enumerate() {
+        let s = engine.subscription(*sid).expect("sub");
+        subs.push(OutSub {
+            status: label(&s.status),
+            plan: plans.iter().position(|p| *p == s.plan).expect("plan"),
+            ended_at: s.ended_at,
+        });
+        for iid in &s.invoices {
+            let i = engine.invoice(*iid).expect("invoice");
+            invoices.push(OutInvoice {
+                sub: si,
+                reason: label(&i.reason),
+                created_at: i.created_at,
+                period: i.period,
+                total: i.total,
+                credit_applied: i.credit_applied,
+                amount_due: i.amount_due,
+                status: label(&i.status),
+                paid_at: i.paid_at,
+            });
+        }
+    }
+    let charges = m
+        .charges
+        .iter()
+        .map(|c| {
+            let c = engine.charge(*c).expect("charge");
+            OutCharge {
+                at: c.at,
+                amount: c.amount,
+                processor_fee: c.processor_fee,
+                platform_fee: c.platform_fee,
+                platform_fee_refunded: c.platform_fee_refunded,
+                refunded: c.refunded(),
+                dispute: match c.dispute.as_ref().and_then(|d| engine.dispute(d)) {
+                    None => "none".to_string(),
+                    Some(d) => label(&d.status),
+                },
+            }
+        })
+        .collect();
+    OutAccount {
+        invoices,
+        charges,
+        subs,
+        credit_balance: m.credit_balance,
+        probes: Vec::new(),
+    }
+}
+
+/// One tenant's books, in the shape the oracle compares.
+pub fn tenant_results(
+    engine: &Engine,
+    tenant: TenantId,
+    payouts: Vec<(Timestamp, i64)>,
+) -> OutTenant {
+    let l = engine.ledger(tenant).expect("ledger");
+    OutTenant {
+        balances: l
+            .trial_balance()
+            .iter()
+            .map(|(a, v)| (label(a), *v))
+            .collect(),
+        payouts,
+        transactions: l.transactions().len(),
     }
 }

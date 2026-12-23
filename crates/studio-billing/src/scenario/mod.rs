@@ -11,7 +11,7 @@ mod run;
 
 pub use check::{CheckReport, check, dump, oracle_script, run_oracle};
 pub use generate::{GenParams, generate};
-pub use run::{RunOptions, RunOutput, RunStats, run};
+pub use run::{RunOptions, RunOutput, RunStats, account_results, run, tenant_results};
 
 use crate::model::{DunningPolicy, PlatformFee};
 use crate::money::Currency;

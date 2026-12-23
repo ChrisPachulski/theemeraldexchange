@@ -352,6 +352,16 @@ impl Billing {
         })
     }
 
+    /// With any provider: the way in for a real one, and for tests.
+    pub fn with_provider(p: Arc<dyn Payments>) -> Self {
+        Billing {
+            payments: Some(p),
+            test: None,
+            clock_control: false,
+            hook: Mutex::new(None),
+        }
+    }
+
     pub fn payments(&self) -> Option<&Arc<dyn Payments>> {
         self.payments.as_ref()
     }
@@ -527,6 +537,8 @@ impl Billing {
 
     /// Change plans or prices, or read under the lock. `f` must not need the
     /// provider, so there is nothing to record: it is saved or it is not.
+    ///
+    /// Not for anything a caller must be able to repeat after a lost answer.
     pub async fn edit<T>(
         &self,
         db: &TenantDb,

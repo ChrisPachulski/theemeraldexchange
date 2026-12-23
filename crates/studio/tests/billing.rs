@@ -866,4 +866,37 @@ async fn an_import_cancelled_before_its_first_charge_stops() {
         s.get(&me, "/api/billing").await["subscription"]["state"],
         "ended"
     );
+    // The old platform had it wrong: active after all.
+    let later = T0 + 60 * DAY;
+    s.a.db.import(&doc(later, "active", 1500)).await.unwrap();
+    s.at(later).await;
+    assert_eq!(s.moved(), (1, 1500));
+}
+
+/// A member who cancelled here stays cancelled, whatever the old platform's
+/// list still says.
+#[tokio::test]
+async fn an_import_does_not_revive_what_the_member_cancelled() {
+    let s = Shop::new().await;
+    s.a.db
+        .import(&doc(T0 + 5 * DAY, "active", 1500))
+        .await
+        .unwrap();
+    let ann = s.a.db.user_by_email("ann@old.test").await.unwrap().unwrap();
+    let me = s.h.session_for(&s.a.id, &ann.id).await;
+    s.card(&me, "test_ok").await;
+    s.post(
+        &me,
+        "/api/billing/subscription/cancel",
+        json!({"now": true}),
+    )
+    .await;
+    let r =
+        s.a.db
+            .import(&doc(T0 + 5 * DAY, "active", 1500))
+            .await
+            .unwrap();
+    assert!(r.attention.iter().any(|x| x.contains("ended here")));
+    s.at(T0 + 50 * DAY).await;
+    assert_eq!(s.moved(), (0, 0));
 }

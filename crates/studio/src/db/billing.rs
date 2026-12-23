@@ -483,12 +483,20 @@ impl TenantDb {
             }
         }
 
+        // Whether an import stopped a subscription is an answered request.
+        let stops: Vec<String> = links
+            .iter()
+            .filter(|((k, _), _)| *k == Link::Import)
+            .map(|((_, row), id)| import_stop_key(row, *id))
+            .collect();
+
         // Index entries asked for by name lead to more members.
         let mut names: Vec<(&str, String)> = want
             .index
             .iter()
             .map(|(k, key)| (k.as_str(), key.clone()))
             .chain(want.keys.iter().map(|k| ("key", k.clone())))
+            .chain(stops.into_iter().map(|k| ("key", k)))
             .collect();
         if want.parked {
             let head: serde_json::Value =
@@ -995,6 +1003,11 @@ impl TenantDb {
     }
 }
 
+/// The key under which an import ends a subscription it had started.
+fn import_stop_key(row_id: &str, engine_sub: u64) -> String {
+    format!("import-stop-{row_id}-{engine_sub}")
+}
+
 /// One subscription row of an import document, with its server ids resolved.
 pub(super) struct ImportItem {
     pub row_id: String,
@@ -1021,9 +1034,19 @@ fn import_one(
         }
         other => format!("not billed: {other}"),
     };
-    let current = w
+    let stop_key = |id: SubscriptionId| import_stop_key(&i.row_id, id.0);
+    let known = w
         .link(Link::Import, &i.row_id)
-        .and_then(|id| w.engine.subscription(SubscriptionId(id)).ok())
+        .and_then(|id| w.engine.subscription(SubscriptionId(id)).ok());
+    if let Some(s) = known
+        && !s.is_live()
+        && w.engine.answer(&stop_key(s.id)).is_none()
+    {
+        // It ended here: the member cancelled, or never paid. The old
+        // platform still listing it must not bring it back and charge them.
+        return Err("ended here; left as it is".into());
+    }
+    let current = known
         .filter(|s| s.is_live())
         .map(|s| (s.id, s.imported_pending, s.current_end));
     if let Some((_, pending, end)) = current
@@ -1034,9 +1057,8 @@ fn import_one(
     if i.status != "active" {
         // Not paying on the old platform either: stop it before it starts.
         if let Some((id, _, _)) = current {
-            let key = format!("import-stop-{}-{}", i.row_id, id.0);
             w.engine
-                .cancel(&mut Refuse, id, CancelMode::Immediately, at, &key)
+                .cancel(&mut Refuse, id, CancelMode::Immediately, at, &stop_key(id))
                 .map_err(refused)?;
             return Ok(true);
         }
