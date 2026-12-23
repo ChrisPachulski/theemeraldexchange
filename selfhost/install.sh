@@ -35,7 +35,8 @@
 #   EMERALD_SOURCE    a local folder holding the bundle files, instead of
 #                     fetching them from GitHub
 #
-# POSIX sh; needs curl or wget, and docker with the compose plugin.
+# POSIX sh; needs curl or wget, and docker (without a recent compose plugin it
+# uses one from a container).
 
 set -eu
 
@@ -53,18 +54,66 @@ if [ "$VERSION" = "latest" ]; then RAW="$REPO_URL/releases/latest/download"
 else RAW="$REPO_URL/releases/download/$VERSION"
 fi
 
+die() { echo "ERROR: $*" >&2; exit 1; }
+
 fetch() {
-  # $1 file name → ./$1
+  # $1 file name → ./$1, whole or not at all: half a file would be taken for the
+  # real one by the next run.
   # Release assets cannot start with a dot: .env.example is published as env.example.
-  if [ -n "${EMERALD_SOURCE:-}" ]; then cp "$EMERALD_SOURCE/$1" "$1"
-  elif command -v curl >/dev/null 2>&1; then curl -fsSL "$RAW/${1#.}" -o "$1"
-  elif command -v wget >/dev/null 2>&1; then wget -qO "$1" "$RAW/${1#.}"
-  else echo "ERROR: need curl or wget" >&2; exit 1
-  fi
+  if [ -n "${EMERALD_SOURCE:-}" ]; then cp "$EMERALD_SOURCE/$1" "$1.part"
+  elif command -v curl >/dev/null 2>&1; then curl -fsSL "$RAW/${1#.}" -o "$1.part"
+  elif command -v wget >/dev/null 2>&1; then wget -qO "$1.part" "$RAW/${1#.}"
+  else die "need curl or wget"
+  fi && [ -s "$1.part" ] && chmod 644 "$1.part" && mv "$1.part" "$1" || {
+    rm -f "$1.part"
+    die "could not get $1. Check this machine's internet connection and free disk space, then run this again."
+  }
 }
 
-command -v docker >/dev/null 2>&1 || { echo "ERROR: docker is required — https://docs.docker.com/engine/install/" >&2; exit 1; }
-docker compose version >/dev/null 2>&1 || { echo "ERROR: the docker compose plugin is required" >&2; exit 1; }
+# Git Bash on Windows rewrites any argument that looks like a unix path, the
+# /data/claim-code inside the container included.
+export MSYS_NO_PATHCONV=1
+
+# ── Docker: where some systems keep it, and with sudo where it needs it ──
+docker_name=docker
+if ! command -v docker >/dev/null 2>&1; then
+  for d in /usr/local/bin /opt/homebrew/bin "${HOME:-}/.docker/bin" "${HOME:-}/.orbstack/bin" \
+    /Applications/Docker.app/Contents/Resources/bin /var/packages/*/target/usr/bin \
+    /share/*/.qpkg/container-station/bin; do
+    if [ -x "$d/docker" ]; then PATH="$PATH:$d"; export PATH; docker_name="$d/docker"; break; fi
+  done
+fi
+command -v docker >/dev/null 2>&1 || die "docker is required. Install it (https://docs.docker.com/get-docker/), or on a NAS its container app from the package store, then run this again."
+docker_bin=$(command -v docker)
+as_root=""
+docker() { $as_root "$docker_bin" "$@"; }
+if ! why=$(docker version 2>&1); then
+  case "$why" in
+    *"ermission denied"*)
+      if [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1; then
+        echo "→ Docker needs administrator rights here; using sudo (it may ask for your password)"
+        as_root=sudo
+      fi ;;
+  esac
+  why=$(docker version 2>&1) || {
+    printf '%s\n' "$why" | tail -n 2 >&2
+    case "$why" in
+      *"ermission denied"*) die "you may not use Docker as this user. Run this again as an administrator (root)." ;;
+      *) die "Docker is installed but not answering. Start it (on a Mac or PC: open Docker Desktop), then run this again." ;;
+    esac
+  }
+fi
+
+# A second server beside the first would start empty: point to the one there is.
+if [ -z "${COMPOSE_PROJECT_NAME:-}" ]; then
+  for c in emerald emerald-backend; do
+    was=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$c" 2>/dev/null) || continue
+    here=$(pwd)
+    if [ -n "$was" ] && [ "${was##*[/\\]}" != "${here##*/}" ]; then
+      die "this machine already has an Emerald server, installed from the folder $was. Nothing was changed. Go to that folder (cd \"$was\") and run this again there."
+    fi
+  done
+fi
 
 # What this folder already holds. An install never changes bundle by itself: the
 # two keep their data in different volumes, so switching would start a second,
@@ -84,12 +133,29 @@ case "$bundle" in
   *) echo "ERROR: EMERALD_BUNDLE must be 'services' or 'one' (got '$bundle')" >&2; exit 1 ;;
 esac
 
-if [ -n "$installed" ] && [ "$installed" != "$bundle" ]; then
+# Asking a five-container folder for one container moves it: the data and the
+# sign-ins come along (see "the move" below). There is no way back the other
+# way, except that the old volumes are kept.
+moving=0
+if [ "$installed" = services ] && [ "$bundle" = one ]; then
+  moving=1
+elif [ -n "$installed" ] && [ "$installed" != "$bundle" ]; then
   cat >&2 <<DONE
 ERROR: this folder already holds a server installed with EMERALD_BUNDLE=$installed.
        EMERALD_BUNDLE=$bundle would start a second, empty server beside it, so
        nothing was changed. Run again without EMERALD_BUNDLE to keep the server
        you have, or use a new, empty folder for a separate one.
+DONE
+  exit 1
+fi
+# Version 0.9 checked its health with node, which today's images do not have, and
+# lacks settings they need: with its compose file they never start.
+if [ "$bundle" = services ] && grep -q '"node", "-e"' docker-compose.yml 2>/dev/null; then
+  cat >&2 <<DONE
+ERROR: this folder holds version 0.9, whose docker-compose.yml cannot run today's
+       server. Nothing was changed. Run this again with EMERALD_BUNDLE=one to
+       move everything (library, people, sign-ins, live TV) into one container;
+       your old data stays where it is as a backup.
 DONE
   exit 1
 fi
@@ -112,11 +178,33 @@ chmod 600 .env
 
 # Current value of a key in .env ('' when absent or blank).
 env_get() { grep -E "^$1=" .env | tail -n1 | cut -d= -f2- || true; }
-# Set a key in .env, replacing any earlier line for it.
+# Set a key in .env, replacing any earlier line for it. The new file is complete
+# before it replaces the old one: a full disk must not cost you your secrets.
 env_set() {
-  grep -vE "^$1=" .env > .env.tmp || true
-  mv .env.tmp .env
-  printf '%s=%s\n' "$1" "$2" >> .env
+  { grep -vE "^$1=" .env || [ $? = 1 ]; } > .env.tmp && printf '%s=%s\n' "$1" "$2" >> .env.tmp && mv .env.tmp .env || {
+    rm -f .env.tmp
+    die "could not write .env in $(pwd). Is the disk full, or the folder read-only?"
+  }
+}
+# A folder name as docker compose reads it from .env: spaces, $ and # need
+# quotes there. (Older releases misread \" inside double quotes, all of them
+# misread ' inside single quotes.)
+env_quote() {
+  case "$1" in
+    *[!A-Za-z0-9_/.:,@%+=-]*) ;;
+    *) printf '%s' "$1"; return ;;
+  esac
+  case "$1" in
+    *"'"*) printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"$]/\\&/g')" ;;
+    *) printf "'%s'" "$1" ;;
+  esac
+}
+env_unquote() {
+  case "$1" in
+    "'"*"'") v=${1#?}; printf '%s' "${v%?}" ;;
+    '"'*'"') v=${1#?}; printf '%s' "${v%?}" | sed 's/\\\(.\)/\1/g' ;;
+    *) printf '%s' "$1" ;;
+  esac
 }
 
 # ── generate the secrets (idempotent; never overwrites yours) ──
@@ -140,27 +228,53 @@ if [ "$bundle" = services ]; then
 fi
 
 # ── media folder: argument, $MEDIA_PATH, .env, then a prompt ──
+# Sets $media to the folder meant by "$1", as an absolute path; false when there
+# is no such folder.
+find_media() {
+  media=$1
+  # Dragged into a terminal, a folder arrives quoted or with \ before each space.
+  case "$media" in
+    "'"*"'"|'"'*'"') media=${media#?}; media=${media%?} ;;
+    *) [ -d "$media" ] || { v=$(printf '%s' "$media" | sed 's/\\\([^A-Za-z0-9]\)/\1/g'); [ ! -d "$v" ] || media=$v; } ;;
+  esac
+  case "$media" in
+    "~"|"~/"*) media="${HOME:-}${media#?}" ;;
+    # A Windows path typed into WSL.
+    [A-Za-z]:[/\\]*) if command -v wslpath >/dev/null 2>&1; then media=$(wslpath -u "$media"); fi ;;
+  esac
+  [ -d "$media" ] || return 1
+  # docker needs an absolute path; on Windows (Git Bash) one like C:/Users.
+  if command -v cygpath >/dev/null 2>&1; then media=$(cygpath -am "$media")
+  else case "$media" in /*) ;; *) media=$(cd "$media" && pwd) ;; esac
+  fi
+}
 media="${1:-${MEDIA_PATH:-}}"
-[ -n "$media" ] || media=$(env_get MEDIA_PATH)
-if [ -z "$media" ]; then
-  # Piped from curl, stdin is the script: ask the terminal itself.
-  if [ -r /dev/tty ] && [ -w /dev/tty ]; then
-    printf "→ Absolute path to your media folder (e.g. /srv/media): " > /dev/tty
-    read -r media < /dev/tty || media=""
-  fi
-  if [ -z "$media" ]; then
-    echo "ERROR: no media folder given. Run again with it as the argument:" >&2
-    echo "         sh install.sh /path/to/media" >&2
-    exit 1
-  fi
+[ -n "$media" ] || media=$(env_unquote "$(env_get MEDIA_PATH)")
+if [ -n "$media" ]; then
+  # With Docker on another machine the folder is there, not here.
+  find_media "$media" || case "${DOCKER_HOST:-}" in
+    tcp:*|ssh:*) ;;
+    *) die "there is no folder $media on this machine. Check the spelling, and that its drive is connected; then run this again with the right one." ;;
+  esac
+# Piped from curl, stdin is the script: ask the terminal itself. (Without one
+# /dev/tty is there and looks writable, but does not open.)
+elif (: < /dev/tty > /dev/tty) 2>/dev/null; then
+  while :; do
+    printf "→ Folder with your movies and shows (e.g. /srv/media): " > /dev/tty
+    IFS= read -r media < /dev/tty || { media=""; break; }
+    [ -n "$media" ] || continue
+    if find_media "$media"; then break; fi
+    echo "  There is no folder $media; try again." > /dev/tty
+  done
 fi
-# docker needs an absolute host path for a bind mount.
-case "$media" in
-  /*) ;;
-  *) media="$(pwd)/$media" ;;
-esac
-if [ "$(env_get MEDIA_PATH)" != "$media" ]; then env_set MEDIA_PATH "$media"; fi
-[ -d "$media" ] || echo "WARN: $media does not exist yet — docker will create it empty; put your media there"
+if [ -z "$media" ]; then
+  echo "ERROR: no media folder given. Run again with it as the argument:" >&2
+  echo "         sh install.sh /path/to/media" >&2
+  exit 1
+fi
+if [ "$(env_get MEDIA_PATH)" != "$(env_quote "$media")" ]; then
+  env_set MEDIA_PATH "$(env_quote "$media")"
+fi
 
 # Image overrides given in the environment are recorded, so a later plain
 # `docker compose up -d` uses the same images.
@@ -169,7 +283,7 @@ for key in EMERALD_REGISTRY EMERALD_TAG EMERALD_IMAGE EMERALD_PORT; do
   if [ -n "$val" ]; then env_set "$key" "$val"; fi
 done
 # Plain `docker compose ...` in this folder then means the chosen bundle.
-if [ "$bundle" = one ]; then env_set COMPOSE_FILE "$compose_file"; fi
+if [ "$bundle" = one ] && [ "$moving" = 0 ]; then env_set COMPOSE_FILE "$compose_file"; fi
 
 # ── away from home: the choice is recorded as the compose profile `remote`, so
 # a later plain `docker compose up -d` keeps it ──
@@ -190,9 +304,45 @@ fi
 # access must never fail the install. (An exported value beats .env.)
 other_profiles=$(printf '%s' "$profiles" | tr ',' '\n' | grep -vx remote | paste -sd, - || true)
 
+# ── docker compose: the one here if it can run this bundle, else a current one
+# in a container. Unraid has none, older NAS systems have one from before
+# `up --wait` or one that cannot read the file. ──
+# Its stdin is always empty: ours may be the rest of this script (curl | sh).
+run="" # set by bounded, below
+if docker compose up --help 2>/dev/null | grep -q -- '--wait' &&
+  docker compose -f "$compose_file" config >/dev/null 2>&1; then
+  dc="${as_root:+$as_root }$docker_name compose"
+  # sudo keeps no variables of ours, so env sets this one.
+  compose() { $run $as_root env COMPOSE_PROFILES="$other_profiles" "$docker_bin" compose -f "$compose_file" "$@" </dev/null; }
+else
+  echo "→ No docker compose here that can do this; using one from a container (compose.sh)"
+  dc="${as_root:+$as_root }sh compose.sh"
+  cat > compose.sh <<'SH'
+#!/bin/sh
+# docker compose for this folder, for systems without a recent one of their own.
+# Written by install.sh. Use it like the real one: sh compose.sh logs --tail 50
+cd "$(dirname "$0")" || exit 1
+command -v docker >/dev/null 2>&1 || PATH="$PATH:@DOCKER_DIR@"
+sock=/var/run/docker.sock
+case "${DOCKER_HOST:-}" in unix://*) sock=${DOCKER_HOST#unix://} ;; esac
+tty=-i; [ ! -t 0 ] || [ ! -t 1 ] || tty=-it
+exec docker run --rm $tty ${COMPOSE_PROFILES+-e "COMPOSE_PROFILES=$COMPOSE_PROFILES"} \
+  ${COMPOSE_PROJECT_NAME:+-e "COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME"} \
+  -v "$sock:/var/run/docker.sock" -v "$PWD:$PWD" -w "$PWD" \
+  docker/compose-bin:v2.32.4 /docker-compose "$@"
+SH
+  v=$(sed "s|@DOCKER_DIR@|${docker_bin%/*}|" compose.sh) && printf '%s\n' "$v" > compose.sh
+  compose() { $run $as_root env PATH="$PATH" COMPOSE_PROFILES="$other_profiles" sh compose.sh -f "$compose_file" "$@" </dev/null; }
+  why=$(compose config 2>&1 >/dev/null) || {
+    printf '%s\n' "$why" | tail -n 3 >&2
+    die "docker compose cannot read this folder's $compose_file and .env (or could not be downloaded); the line above says why."
+  }
+fi
+
 if [ "${EMERALD_PULL:-1}" != 0 ]; then
   echo "→ Pulling images (multi-arch, from GHCR)"
-  COMPOSE_PROFILES="$other_profiles" docker compose -f "$compose_file" pull </dev/null
+  compose pull ||
+    echo "WARN: could not download the newest version; trying with what is already on this machine" >&2
 fi
 
 if [ "${EMERALD_START:-1}" = 0 ]; then
@@ -200,25 +350,153 @@ if [ "${EMERALD_START:-1}" = 0 ]; then
 
 ✔ Bootstrap complete. Start the server with:
 
-    docker compose -f $compose_file up -d
+    $dc -f $compose_file up -d
 DONE
   exit 0
 fi
 
 echo "→ Starting (waits until the server is healthy)"
-if ! COMPOSE_PROFILES="$other_profiles" docker compose -f "$compose_file" up -d --wait </dev/null; then
-  echo "ERROR: the server did not become healthy. Look at:" >&2
-  echo "         docker compose -f $compose_file ps" >&2
-  echo "         docker compose -f $compose_file logs --tail 50" >&2
-  exit 1
+if [ "$bundle" = one ]; then svc=emerald; code_file=/data/claim-code; media_svc=emerald
+else svc=backend; code_file=/app/data/claim-code; media_svc=media-core
 fi
+
+# ── the move: five containers' data into the one container's volume. Everything
+# is copied while both are stopped, the server database last, so a move that was
+# cut short is simply done again; the old volumes are never written to. ──
+old_ones="emerald-tailscale emerald-iptv emerald-recommender emerald-transcoder emerald-media-core emerald-backend"
+if [ "$moving" = 1 ]; then
+  vol() { docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$2\"}}{{.Name}}{{end}}{{end}}" "$1" 2>/dev/null || true; }
+  from=$(vol emerald-backend /app/data)
+  library_from=$(vol emerald-media-core /data)
+  [ -n "$from" ] && [ -n "$library_from" ] ||
+    die "the five containers of this folder are gone, so their data cannot be found. Start them once more (docker compose -f docker-compose.yml up -d), then run this again."
+  tv_from=$(vol emerald-iptv /data); taste_from=$(vol emerald-recommender /data)
+  echo "→ Moving your server into one container (the old data stays as a backup)"
+  compose up --no-start "$svc" >/dev/null 2>.install.log && id=$(compose ps -aq "$svc") && [ -n "$id" ] || {
+    tail -n 5 .install.log >&2; rm -f .install.log
+    die "could not prepare the one container; the old server was not touched."
+  }
+  image=$(docker inspect -f '{{.Config.Image}}' "$id")
+  docker stop $old_ones >/dev/null 2>&1 || true
+  # The secrets go in on stdin: they keep everyone signed in, and must not show
+  # up on a command line.
+  for key in SESSION_SECRET STREAM_TOKEN_SECRET DEVICE_TOKEN_SECRET INTERNAL_PRINCIPAL_SECRET RECOMMENDER_EVENT_SECRET; do
+    v=$(env_get "$key"); [ -z "$v" ] || printf '%s=%s\n' "$key" "$(env_unquote "$v")"
+  done | docker run --rm -i --network none --user 0:0 --volumes-from "$id" --entrypoint sh \
+    -v "$from:/old/1:ro" ${taste_from:+-v "$taste_from:/old/2:ro"} -v "$library_from:/old/3:ro" ${tv_from:+-v "$tv_from:/old/4:ro"} \
+    "$image" -c 'set -e
+      [ ! -e /data/server.db ] || { echo "the one container already has data of its own" >&2; exit 1; }
+      find /data -mindepth 1 -delete
+      mkdir /data/.move; cd /data/.move
+      for d in /old/*; do
+        for f in "$d"/*; do
+          case "${f##*/}" in hf-cache|"*") ;; *) cp -a "$f" . ;; esac
+        done
+      done
+      cat > secrets.env; chmod 600 secrets.env
+      [ -s server.db ] || { echo "no server.db in the old data" >&2; exit 1; }
+      chown -R 10001:10001 .; sync
+      for f in *; do [ "$f" = server.db ] || mv "$f" ..; done
+      mv server.db ..; cd ..; rmdir .move' 2>.install.log || {
+    tail -n 5 .install.log >&2; rm -f .install.log
+    docker start $old_ones >/dev/null 2>&1 || true
+    die "the move did not work (the line above says why). Your old server is running again, unchanged."
+  }
+  rm -f .install.log
+  env_set COMPOSE_FILE "$compose_file"
+  env_set EMERALD_USER ""
+  docker rm $old_ones >/dev/null 2>&1 || true
+fi
+
+port=$(env_get EMERALD_PORT)
+# A new server moves aside when another program has port 3001. One that has run
+# before stays where your devices know it.
+[ -n "$port" ] || [ -n "$(compose ps -aq "$svc" 2>/dev/null)" ] || port=auto
+start() {
+  while ! compose up -d --wait 2>.install.log; do
+    if grep -qE 'port is already allocated|address already in use|ports are not available|Only one usage of each socket' .install.log; then
+      if [ "$port" = auto ]; then try=3002; else try=$((${try:-9999} + 1)); fi
+      [ "$try" -gt 3020 ] || {
+        port=$try
+        echo "  Port $((try - 1)) is used by another program here; trying $try"
+        env_set EMERALD_PORT "$try"
+        continue
+      }
+      why="port $(env_get EMERALD_PORT | grep . || echo 3001) is used by another program here. Stop that one, or pick another: EMERALD_PORT=3002 sh install.sh"
+    elif grep -qi 'no space left on device' .install.log; then
+      why="the disk Docker uses is full. Free some space (\`docker system df\` shows what Docker holds), then run this again."
+    elif grep -qiE 'mounts denied|not shared from the host|file sharing' .install.log; then
+      why="Docker may not use $media. In Docker Desktop open Settings, Resources, File sharing, add it, then run this again."
+    elif grep -q 'is already in use by container' .install.log; then
+      why="another container on this machine already has a name this server needs (the line above says which). Remove or rename it, then run this again."
+    else
+      why="the server did not become healthy. Look at:
+         $dc -f $compose_file ps
+         $dc -f $compose_file logs --tail 50"
+    fi
+    tail -n 5 .install.log >&2; rm -f .install.log
+    die "$why"
+  done
+  rm -f .install.log
+}
+
+# ── can the server read the films? It runs as its own user, and a NAS folder is
+# often closed to strangers: the library would just stay empty. Look with the
+# server's own eyes before it starts, and if it cannot, find the user that can. ──
+# Prints "<readable> <not readable> <uid:gid of the first one not readable>".
+look='cd /media 2>/dev/null || { echo "0 1 $(stat -c %u:%g /media)"; exit; }
+skip="-name .?* -o -name @* -o -name #* -o -name \$* -o -name lost+found -o -name System*Volume*"
+set -f
+{ timeout 5 find . -maxdepth 2 \( $skip \) -prune -o -type d ! \( -readable -executable \) -print 2>/dev/null
+  timeout 5 find . -maxdepth 4 \( $skip \) -prune -o -type f -size +100k -print 2>/dev/null | head -n 200
+} | { ok=0; bad=0; who=
+  while IFS= read -r f; do
+    if [ -r "$f" ]; then ok=$((ok + 1)); else bad=$((bad + 1)); [ -n "$who" ] || who=$(stat -c %u:%g "$f"); fi
+  done; echo "$ok $bad $who"; }'
+look_as() { # user, then the shell command
+  docker run --rm --network none --cap-drop ALL $filter --user "$1" --volumes-from "$id" --entrypoint sh "$image" -c "$2" </dev/null 2>/dev/null || true
+}
+seen=""; unread=0; filter=""; user=$(env_get EMERALD_USER); user=${user:-10001:10001}
+if compose up --no-start "$media_svc" >/dev/null 2>&1 && id=$(compose ps -aq "$media_svc" 2>/dev/null) && [ -n "$id" ]; then
+  image=$(docker inspect -f '{{.Config.Image}}' "$id")
+  [ "$bundle" = one ] || user=$(docker inspect -f '{{.Config.User}}' "$id" | grep . || docker image inspect -f '{{.Config.User}}' "$image")
+  # Docker before 20.10.10 (Synology DSM 7.0 and 7.1 have 20.10.3) filters system
+  # calls it is too old to know, and no program in a current image can start a
+  # thread. The filter has to go there. Any command that starts one tells.
+  if grep -q EMERALD_SECURITY_OPT "$compose_file"; then
+    old=$(env_get EMERALD_SECURITY_OPT); new=""
+    case "$(docker version --format '{{.Server.Version}}')" in
+      1[0-9].*|20.*) case "$(look_as "$user" 'emerald --reset-password 2>&1')" in *"spawn worker thread"*) new=seccomp=unconfined ;; esac ;;
+    esac
+    [ -z "$new" ] || { filter="--security-opt $new"; echo "→ This Docker is from before October 2021; switching its system call filter off for this server"; }
+    [ "$old" = "$new" ] || env_set EMERALD_SECURITY_OPT "$new"
+  fi
+  seen=$(look_as "$user" "$look")
+fi
+case "$seen" in *" 0 "|"") ;; *) unread=1 ;; esac
+if [ "$unread" = 1 ] && [ "$bundle" = one ] && grep -q EMERALD_USER "$compose_file"; then
+  owner=${seen##* }
+  for user in "10001:${owner#*:}" "$owner" "${SUDO_UID:-$(id -u)}:${SUDO_GID:-$(id -g)}" 0:0; do
+    now=$(look_as "$user" "$look")
+    case "$now" in *" 0 ") ;; *) continue ;; esac
+    # root only for a folder nobody else can read, not for one locked corner.
+    [ "$user" != 0:0 ] || [ "${seen%% *}" = 0 ] || continue
+    echo "→ Your media folder is closed to other users; running the server as user $user, which can read it"
+    compose stop "$svc" >/dev/null 2>&1
+    # Not empty any more, or Docker hands the volume back to the image's user.
+    docker run --rm --network none --user 0:0 --volumes-from "$id" --entrypoint sh "$image" \
+      -c "touch /data/.user && chown -R $user /data" </dev/null
+    env_set EMERALD_USER "$user"
+    unread=0; seen=$now
+    break
+  done
+fi
+
+start
 
 # The claim code, straight from the server's data volume. None when the server
 # already has an owner (a re-run, or ADMIN_SUBS).
-if [ "$bundle" = one ]; then svc=emerald; code_file=/data/claim-code
-else svc=backend; code_file=/app/data/claim-code
-fi
-code=$(docker compose -f "$compose_file" exec -T "$svc" cat "$code_file" </dev/null 2>/dev/null || true)
+code=$(compose exec -T "$svc" cat "$code_file" 2>/dev/null || true)
 if [ -n "$code" ]; then
   owner_help="Make yourself the owner: enter this one-time code there and choose a name
 and password.
@@ -226,9 +504,42 @@ and password.
     $code
 
 It changes every hour, after 5 wrong guesses and on restart. To see the
-current one: docker compose -f $compose_file exec $svc cat $code_file"
+current one: $dc -f $compose_file exec $svc cat $code_file"
 else
   owner_help="This server already has an owner. Sign in to invite your household."
+fi
+if [ "$moving" = 1 ]; then
+  owner_help="Everything moved: open the same address as before; browsers and apps that were
+signed in still are. The old data is kept in the volumes
+$from, $library_from${taste_from:+, $taste_from}${tv_from:+, $tv_from}.
+Once you are happy with the new server, \`docker volume rm\` frees their space."
+  people=$(compose exec -T "$svc" emerald --passkey-passwords 2>/dev/null || true)
+  if [ -n "$people" ]; then
+    owner_help="$owner_help
+
+Passkeys are no longer used. These people signed in with one, so hand each their
+name and password (shown only this once):
+
+$people"
+  fi
+fi
+
+library="Your library at $media is being scanned now; titles appear as they are found."
+if [ "$unread" = 1 ]; then
+  library="WARNING: the server may not read everything in $media, so titles will be missing.
+Give all users read access to that folder (on a NAS: its shared folder
+permissions; elsewhere: chmod -R a+rX), then run this again."
+elif [ "${seen%% *}" = 0 ]; then
+  if [ -n "$(ls "$media" 2>/dev/null | head -n 1)" ] &&
+    [ -z "$(look_as "$user" 'ls /media')" ]; then
+    library="WARNING: Docker shows the server an empty folder instead of $media.
+Share that folder with Docker (Docker Desktop: Settings, Resources, File
+sharing), then run this again."
+  else
+    library="WARNING: there are no films in $media yet. Put some there, then press
+\"Look again\" under Movies in the app. If they are somewhere else, run this
+again with that folder."
+  fi
 fi
 
 port=$(env_get EMERALD_PORT)
@@ -240,7 +551,7 @@ cat <<DONE
 
   (from another device: http://<this machine's address>:${port:-3001})
 
-Your library at $media is being scanned now; titles appear as they are found.
+$library
 
 $owner_help
 
@@ -254,13 +565,14 @@ fi
 
 # ── away from home (Tailscale) ──────────────────────────────────────────────
 # From here on nothing fails the install: the server is already running.
-dc="docker compose -f $compose_file"
+dc="$dc -f $compose_file"
 # Run a command for at most $1 seconds. stdin is /dev/null: piped from curl,
 # our own stdin is the rest of this script.
 bounded() {
   limit=$1; shift
-  "$@" </dev/null &
-  cmd=$!
+  # exec: the process to stop is then the command, not a shell waiting for it.
+  run=exec; "$@" </dev/null &
+  cmd=$!; run=""
   ( sleep "$limit" & nap=$!; trap 'kill "$nap"' TERM; wait "$nap" && kill "$cmd" ) >/dev/null 2>&1 &
   dog=$!
   rc=0; wait "$cmd" || rc=$?
@@ -270,12 +582,13 @@ bounded() {
 
 echo
 echo "→ Setting up away-from-home access (Tailscale)"
+other_profiles=$(env_get COMPOSE_PROFILES)
 if ! grep -q TS_AUTH_ONCE "$compose_file"; then
   echo "  Your $compose_file is from an older release without this step. Move it"
   echo "  aside (keep .env) and run the installer again with EMERALD_REMOTE=1."
   exit 0
 fi
-if ! bounded 300 docker compose -f "$compose_file" up -d tailscale; then
+if ! bounded 300 compose up -d tailscale; then
   echo "  Could not start it yet; the server itself is running. To try again:"
   echo "    $dc up -d"
   exit 0
@@ -289,7 +602,7 @@ case "$wait_s" in *[!0-9]*|'') wait_s=180 ;; esac
 deadline=$(( $(date +%s) + wait_s ))
 shown=""; no_https=0; state=""; status=""
 while :; do
-  status=$(bounded 10 docker compose -f "$compose_file" exec -T tailscale tailscale status --json 2>/dev/null || true)
+  status=$(bounded 10 compose exec -T tailscale tailscale status --json 2>/dev/null || true)
   state=$(field BackendState)
   link=$(field AuthURL)
   if [ "$state" = Running ]; then
