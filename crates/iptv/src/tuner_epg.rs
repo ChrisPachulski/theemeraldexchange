@@ -67,12 +67,12 @@ fn callsign(name: &str) -> Option<String> {
         lead.len() > 3 + s.len() && lead.to_ascii_lowercase().ends_with(s) && !s.is_empty()
     });
     // "WEWSDT": the suffix is glued on.
-    let lead = match STATION_SUFFIXES
-        .iter()
-        .filter(|s| !s.is_empty())
-        .find(|s| known_tail && lead.to_ascii_lowercase().ends_with(**s) && lead.len() - s.len() >= 3)
-    {
-        Some(s) if lead.len() - s.len() <= 4 && lead.len() > 4 => lead[..lead.len() - s.len()].to_string(),
+    let lead = match STATION_SUFFIXES.iter().filter(|s| !s.is_empty()).find(|s| {
+        known_tail && lead.to_ascii_lowercase().ends_with(**s) && lead.len() - s.len() >= 3
+    }) {
+        Some(s) if lead.len() - s.len() <= 4 && lead.len() > 4 => {
+            lead[..lead.len() - s.len()].to_string()
+        }
         _ => lead,
     };
     let shape = (3..=4).contains(&lead.len()) && matches!(lead.as_bytes()[0], b'W' | b'K');
@@ -83,9 +83,10 @@ fn callsign(name: &str) -> Option<String> {
         .filter(char::is_ascii_alphanumeric)
         .collect::<String>()
         .to_ascii_lowercase();
-    let tail_ok = STATION_SUFFIXES
-        .iter()
-        .any(|s| tail.strip_prefix(s).is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit())));
+    let tail_ok = STATION_SUFFIXES.iter().any(|s| {
+        tail.strip_prefix(s)
+            .is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()))
+    });
     (shape && tail_ok).then_some(lead)
 }
 
@@ -141,7 +142,11 @@ pub fn match_channel(
     if !on_number.is_empty() {
         let agrees = |d: &ChannelDef| -> Option<&'static str> {
             if let Some(cs) = &cs
-                && (d.names.iter().flat_map(|n| words(n)).any(|w| is_station_word(w, cs))
+                && (d
+                    .names
+                    .iter()
+                    .flat_map(|n| words(n))
+                    .any(|w| is_station_word(w, cs))
                     || is_station_word(&stem(&d.id), cs)
                     || words(&d.id).any(|w| is_station_word(w, cs)))
             {
@@ -165,7 +170,9 @@ pub fn match_channel(
                 .any(|w| normalize_channel_name(Some(w)).as_deref() == Some(key))
                 .then_some(BY_NUMBER_AFFILIATION)
         };
-        let mut hits = on_number.iter().filter_map(|d| Some((epg_id(Some(&d.id))?, agrees(d)?)));
+        let mut hits = on_number
+            .iter()
+            .filter_map(|d| Some((epg_id(Some(&d.id))?, agrees(d)?)));
         let first = hits.next()?;
         // Two feed channels on our number that both fit: not ours to choose.
         return hits.all(|h| h.0 == first.0).then_some(first);
@@ -433,25 +440,49 @@ mod tests {
             def("I5.2.wews", &["5.2 GRIT", "5.2", "GRIT"]),
             def("I5.3.wews", &["5.3 LAFF", "5.3", "LAFF"]),
             def("I8.1.wjw", &["8.1 WJW", "8.1", "WJW FOX 8"]),
-            def("I3.1.wkyc", &["3.1 WKYC-HD", "3.1", "WKYC", "NBC Cleveland"]),
+            def(
+                "I3.1.wkyc",
+                &["3.1 WKYC-HD", "3.1", "WKYC", "NBC Cleveland"],
+            ),
         ]
     }
 
     #[test]
     fn a_number_and_a_callsign_name_or_affiliation_together_match() {
         let defs = ota();
-        assert_eq!(run("5.1", "WEWS-HD", &defs), hit("i5.1.wews", BY_NUMBER_CALLSIGN));
-        assert_eq!(run("5.1", "WEWSDT", &defs), hit("i5.1.wews", BY_NUMBER_CALLSIGN));
-        assert_eq!(run("5-1", "WEWS", &defs), hit("i5.1.wews", BY_NUMBER_CALLSIGN));
+        assert_eq!(
+            run("5.1", "WEWS-HD", &defs),
+            hit("i5.1.wews", BY_NUMBER_CALLSIGN)
+        );
+        assert_eq!(
+            run("5.1", "WEWSDT", &defs),
+            hit("i5.1.wews", BY_NUMBER_CALLSIGN)
+        );
+        assert_eq!(
+            run("5-1", "WEWS", &defs),
+            hit("i5.1.wews", BY_NUMBER_CALLSIGN)
+        );
         // A sub-channel by its own name.
         assert_eq!(run("5.2", "Grit", &defs), hit("i5.2.wews", BY_NUMBER_NAME));
-        assert_eq!(run("5.2", "GRIT HD", &defs), hit("i5.2.wews", BY_NUMBER_NAME));
+        assert_eq!(
+            run("5.2", "GRIT HD", &defs),
+            hit("i5.2.wews", BY_NUMBER_NAME)
+        );
         // A lineup that names only the network.
-        assert_eq!(run("8.1", "FOX", &defs), hit("i8.1.wjw", BY_NUMBER_AFFILIATION));
-        assert_eq!(run("3.1", "NBC", &defs), hit("i3.1.wkyc", BY_NUMBER_AFFILIATION));
+        assert_eq!(
+            run("8.1", "FOX", &defs),
+            hit("i8.1.wjw", BY_NUMBER_AFFILIATION)
+        );
+        assert_eq!(
+            run("3.1", "NBC", &defs),
+            hit("i3.1.wkyc", BY_NUMBER_AFFILIATION)
+        );
         // A sub-channel carrying the station's callsign is the station's
         // channel on THAT number, never its main one.
-        assert_eq!(run("5.2", "WEWS-DT2", &defs), hit("i5.2.wews", BY_NUMBER_CALLSIGN));
+        assert_eq!(
+            run("5.2", "WEWS-DT2", &defs),
+            hit("i5.2.wews", BY_NUMBER_CALLSIGN)
+        );
     }
 
     #[test]
@@ -468,10 +499,7 @@ mod tests {
         assert_eq!(run("5", "WEWS-HD", &defs), None);
         assert_eq!(run("", "WEWS-HD", &defs), None);
         // Two feed channels on the number that both fit.
-        let twice = [
-            def("a", &["5.1 WEWS-HD"]),
-            def("b", &["5.1", "WEWS-DT"]),
-        ];
+        let twice = [def("a", &["5.1 WEWS-HD"]), def("b", &["5.1", "WEWS-DT"])];
         assert_eq!(run("5.1", "WEWS-HD", &twice), None);
         // ...unless they are one id listed twice.
         let same = [def("a", &["5.1 WEWS-HD"]), def("A", &["5.1", "WEWS"])];
@@ -495,7 +523,10 @@ mod tests {
         let defs = keyed();
         assert_eq!(run("5.1", "WEWS-HD", &defs), hit("wews-dt.us", BY_CALLSIGN));
         assert_eq!(run("8.1", "WJW", &defs), hit("wjw-dt.us", BY_CALLSIGN));
-        assert_eq!(run("5.2", "WEWS-DT2", &defs), hit("wews-dt2.us", BY_CALLSIGN));
+        assert_eq!(
+            run("5.2", "WEWS-DT2", &defs),
+            hit("wews-dt2.us", BY_CALLSIGN)
+        );
         // 5.3 has no id of its own: not given the main channel's schedule.
         assert_eq!(run("5.3", "WEWS-DT3", &defs), None);
         // A sub-channel known only by its network name: nothing to go by.

@@ -84,9 +84,7 @@ struct Assembler {
 impl Assembler {
     /// One packet's payload. `start`: payload_unit_start_indicator.
     fn push(&mut self, payload: &[u8], start: bool, counter: u8, out: &mut Vec<Vec<u8>>) {
-        let in_order = self
-            .continuity
-            .is_none_or(|c| (c + 1) & 0x0F == counter);
+        let in_order = self.continuity.is_none_or(|c| (c + 1) & 0x0F == counter);
         self.continuity = Some(counter);
         if !in_order {
             // A lost packet: what was being assembled is unusable.
@@ -522,10 +520,12 @@ impl Psip {
             };
             self.packets += 1;
             let start = p[1] & 0x40 != 0;
-            self.assemblers
-                .entry(pid)
-                .or_default()
-                .push(payload, start, p[3] & 0x0F, &mut sections);
+            self.assemblers.entry(pid).or_default().push(
+                payload,
+                start,
+                p[3] & 0x0F,
+                &mut sections,
+            );
             for s in sections.drain(..) {
                 self.section(&s);
             }
@@ -678,11 +678,8 @@ impl Psip {
             .stt
             .map_or(DEFAULT_GPS_UTC_OFFSET, |(_, o)| i64::from(o));
         let utc = |gps: u32| GPS_EPOCH + i64::from(gps) - offset;
-        let by_source: HashMap<u16, &Channel> = self
-            .channels
-            .values()
-            .map(|c| (c.source_id, c))
-            .collect();
+        let by_source: HashMap<u16, &Channel> =
+            self.channels.values().map(|c| (c.source_id, c)).collect();
         let mut programmes: Vec<Programme> = self
             .events
             .iter()
@@ -909,7 +906,11 @@ pub(crate) mod tests {
         );
         assert_eq!(g.channels[0].service_type, 2);
         assert!(!g.channels[0].access_controlled && !g.channels[0].hidden);
-        let t = |s: &str| s.parse::<chrono::DateTime<chrono::Utc>>().unwrap().timestamp();
+        let t = |s: &str| {
+            s.parse::<chrono::DateTime<chrono::Utc>>()
+                .unwrap()
+                .timestamp()
+        };
         assert_eq!(g.stream_time, Some(t("2026-10-15T03:20:00Z")));
         assert_eq!(g.gps_utc_offset, 18);
         let rows: Vec<(u16, i64, i64, &str)> = g
@@ -920,11 +921,31 @@ pub(crate) mod tests {
         assert_eq!(
             rows,
             [
-                (1, t("2026-10-15T03:00:00Z"), t("2026-10-15T04:00:00Z"), "News at Eleven"),
-                (1, t("2026-10-15T04:00:00Z"), t("2026-10-15T04:30:00Z"), "Late Show"),
+                (
+                    1,
+                    t("2026-10-15T03:00:00Z"),
+                    t("2026-10-15T04:00:00Z"),
+                    "News at Eleven"
+                ),
+                (
+                    1,
+                    t("2026-10-15T04:00:00Z"),
+                    t("2026-10-15T04:30:00Z"),
+                    "Late Show"
+                ),
                 // From EIT-1, on the PID the MGT named for it.
-                (1, t("2026-10-15T04:30:00Z"), t("2026-10-15T06:00:00Z"), "Overnight"),
-                (2, t("2026-10-15T03:00:00Z"), t("2026-10-15T05:00:00Z"), "Western Movie"),
+                (
+                    1,
+                    t("2026-10-15T04:30:00Z"),
+                    t("2026-10-15T06:00:00Z"),
+                    "Overnight"
+                ),
+                (
+                    2,
+                    t("2026-10-15T03:00:00Z"),
+                    t("2026-10-15T05:00:00Z"),
+                    "Western Movie"
+                ),
             ]
         );
         assert_eq!(
@@ -976,7 +997,10 @@ pub(crate) mod tests {
         let mut ts = sample_stream();
         let long = eit(
             1,
-            &[(20, 1000, 60, mss(&"x".repeat(200))), (21, 2000, 60, mss("kept?"))],
+            &[
+                (20, 1000, 60, mss(&"x".repeat(200))),
+                (21, 2000, 60, mss("kept?")),
+            ],
         );
         let mut c = 5u8;
         let mut pk = packets(0x1D00, &[long], &mut c);
@@ -1022,7 +1046,11 @@ pub(crate) mod tests {
                 base.push(stt(1_000_000, o));
             }
             let mut ts = packets(BASE_PID, &base, &mut c[0]);
-            ts.extend(packets(0x1D00, &[eit(1, &[(1, 1_000_000, 60, mss("x"))])], &mut c[1]));
+            ts.extend(packets(
+                0x1D00,
+                &[eit(1, &[(1, 1_000_000, 60, mss("x"))])],
+                &mut c[1],
+            ));
             ts
         };
         let start = |g: &Guide| g.programmes[0].start;
@@ -1046,7 +1074,10 @@ pub(crate) mod tests {
         m.extend_from_slice(&[0, 0x00, 3, b'C', b'a', b'f']);
         m.extend_from_slice(&[0, 0x00, 1, 0xE9]);
         m.extend_from_slice(&[0, 0x04, 2, 0x10, 0x11]); // U+0410, U+0411
-        assert_eq!(multiple_string(&m, &none), Ok(Some("Caf\u{e9}\u{410}\u{411}".into())));
+        assert_eq!(
+            multiple_string(&m, &none),
+            Ok(Some("Caf\u{e9}\u{410}\u{411}".into()))
+        );
         // UTF-16.
         let mut m = vec![1];
         m.extend_from_slice(b"eng");
@@ -1095,13 +1126,15 @@ pub(crate) mod tests {
         assert_eq!(h.decode(&[0b0100_1100]).as_deref(), Some("aba"));
         // b, escape 'Z' (raw 0x5A), a, end: 10 111 01011010 0 110
         assert_eq!(
-            h.decode(&[0b1011_1010, 0b1101_0011, 0b0000_0000]).as_deref(),
+            h.decode(&[0b1011_1010, 0b1101_0011, 0b0000_0000])
+                .as_deref(),
             Some("bZa")
         );
         // An escape above 127 keeps reading raw bytes until one below 128.
         // escape 0xE9, 'q' (0x71), then a, end: 111 11101001 01110001 0 110
         assert_eq!(
-            h.decode(&[0b1111_1101, 0b0010_1110, 0b0010_1100]).as_deref(),
+            h.decode(&[0b1111_1101, 0b0010_1110, 0b0010_1100])
+                .as_deref(),
             Some("\u{e9}qa")
         );
         // Running out of bits ends the string where it is.
@@ -1109,7 +1142,10 @@ pub(crate) mod tests {
         assert_eq!(h.decode(&[]).as_deref(), Some(""));
         // Not a table.
         assert!(Huffman::new(&[0u8; 100]).is_none());
-        assert!(Huffman::new(&[0u8; 300]).is_none(), "offsets must land in the trees");
+        assert!(
+            Huffman::new(&[0u8; 300]).is_none(),
+            "offsets must land in the trees"
+        );
 
         // In a guide: decoded with the table, left out and counted without.
         let mut title = vec![1];
@@ -1128,7 +1164,12 @@ pub(crate) mod tests {
         ));
         let mut with = Psip::new(Tables::with(&toy_table(), &toy_table()));
         with.push(&ts);
-        let titles: Vec<String> = with.guide().programmes.into_iter().map(|p| p.title).collect();
+        let titles: Vec<String> = with
+            .guide()
+            .programmes
+            .into_iter()
+            .map(|p| p.title)
+            .collect();
         assert_eq!(titles, ["aba", "plain"]);
         let g = read(&ts, 188);
         assert_eq!(g.undecodable, 1);
@@ -1148,7 +1189,10 @@ pub(crate) mod tests {
             0x1D00,
             &[
                 eit(9, &[(1, 1000, 60, mss("unknown source"))]),
-                eit(1, &[(1, 1000, 0, mss("no length")), (2, 1000, 60, mss("ok"))]),
+                eit(
+                    1,
+                    &[(1, 1000, 0, mss("no length")), (2, 1000, 60, mss("ok"))],
+                ),
             ],
             &mut c[1],
         ));

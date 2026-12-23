@@ -1649,7 +1649,13 @@ async fn the_lineup_reports_each_channels_guide_and_takes_one_set_by_hand() {
     // Before any guide sync nothing is matched, and the lineup says so.
     let l = lineup().await;
     assert_eq!(l["unmatched"], 4);
-    assert!(l["channels"].as_array().unwrap().iter().all(|c| c["epgSource"] == "unmatched"));
+    assert!(
+        l["channels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["epgSource"] == "unmatched")
+    );
     // What a sync matched shows as automatic, with how.
     let now = crate::tuner::now_iso();
     crate::tuner_epg::set_match(&t.db, id_of(1, "5.1"), "wews-dt.us", "callsign", &now)
@@ -1664,7 +1670,9 @@ async fn the_lineup_reports_each_channels_guide_and_takes_one_set_by_hand() {
     let grit = format!("/api/iptv/tuners/10A1B2C3/channels/{}", id_of(1, "5.2"));
     let body = Some(json!({"epgId": " Grit.US "}));
     assert_eq!(
-        t.send("PUT", &grit, ("plex:7", "member"), body.clone()).await.status,
+        t.send("PUT", &grit, ("plex:7", "member"), body.clone())
+            .await
+            .status,
         StatusCode::FORBIDDEN
     );
     let set = t.admin("PUT", &grit, body).await;
@@ -1682,11 +1690,17 @@ async fn the_lineup_reports_each_channels_guide_and_takes_one_set_by_hand() {
             .fetch_one(&t.db)
             .await
             .unwrap();
-    assert_eq!(joined.as_deref(), Some("grit.us"), "in force for the guide at once");
+    assert_eq!(
+        joined.as_deref(),
+        Some("grit.us"),
+        "in force for the guide at once"
+    );
     // By hand wins over a match, survives a lineup refresh, and clears to it.
     let main = format!("/api/iptv/tuners/10A1B2C3/channels/{}", id_of(1, "5.1"));
-    t.admin("PUT", &main, Some(json!({"epgId": "other.us"}))).await;
-    t.admin("POST", "/api/iptv/tuners/10A1B2C3/lineup", None).await;
+    t.admin("PUT", &main, Some(json!({"epgId": "other.us"})))
+        .await;
+    t.admin("POST", "/api/iptv/tuners/10A1B2C3/lineup", None)
+        .await;
     assert_eq!(lineup().await["channels"][0]["epgId"], "other.us");
     let cleared = t.admin("PUT", &main, Some(json!({"epgId": null}))).await;
     assert_eq!(cleared.json()["epgId"], Value::Null);
@@ -1695,7 +1709,11 @@ async fn the_lineup_reports_each_channels_guide_and_takes_one_set_by_hand() {
     assert_eq!(l["channels"][0]["epgSource"], "auto");
     // Both at once; junk is refused.
     let both = t
-        .admin("PUT", &grit, Some(json!({"enabled": true, "epgId": "grit.us"})))
+        .admin(
+            "PUT",
+            &grit,
+            Some(json!({"enabled": true, "epgId": "grit.us"})),
+        )
         .await;
     assert_eq!(both.json()["enabled"], true);
     for bad in [json!({"epgId": ""}), json!({"epgId": 5}), json!({})] {
@@ -1704,7 +1722,9 @@ async fn the_lineup_reports_each_channels_guide_and_takes_one_set_by_hand() {
     }
     // A disabled channel is not in the guide: nothing to put it on.
     t.admin("PUT", &grit, Some(json!({"enabled": false}))).await;
-    let r = t.admin("PUT", &grit, Some(json!({"epgId": "grit.us"}))).await;
+    let r = t
+        .admin("PUT", &grit, Some(json!({"epgId": "grit.us"})))
+        .await;
     assert_eq!(r.status, StatusCode::CONFLICT);
 }
 

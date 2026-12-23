@@ -184,7 +184,10 @@ async fn lineup_body(s: &AppState, device: &str) -> Result<Response, ApiError> {
             }
             v["epgId"] = json!(id);
             v["epgSource"] = json!(source);
-            v["epgMatchedBy"] = json!(g.and_then(|g| g.matched_by.as_deref()).filter(|_| source == "auto"));
+            v["epgMatchedBy"] = json!(
+                g.and_then(|g| g.matched_by.as_deref())
+                    .filter(|_| source == "auto")
+            );
             v
         })
         .collect();

@@ -590,13 +590,8 @@ async fn match_tuner_channels(
         .into_iter()
         .filter(|c| c.epg_id().is_none())
         .filter_map(|c| {
-            let (id, by) = crate::tuner_epg::match_channel(
-                &c.guide_number,
-                &c.name,
-                defs,
-                eligible,
-                &index,
-            )?;
+            let (id, by) =
+                crate::tuner_epg::match_channel(&c.guide_number, &c.name, defs, eligible, &index)?;
             Some((c.stream_id, id, by))
         })
         .collect())
@@ -805,7 +800,10 @@ const GUIDE_ONLY_FIRST: Duration = Duration::from_secs(60);
 /// The guide refresh for an install with tuners and no provider account:
 /// [`refresh`] on its own timer. With a provider account the catalog sync
 /// calls `refresh` and this is not spawned.
-pub fn spawn_guide_only(pool: SqlitePool, cfg: std::sync::Arc<Config>) -> tokio::task::JoinHandle<()> {
+pub fn spawn_guide_only(
+    pool: SqlitePool,
+    cfg: std::sync::Arc<Config>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         tokio::time::sleep(GUIDE_ONLY_FIRST).await;
         loop {
@@ -1079,7 +1077,10 @@ mod tests {
         panel.set_feed("/ota.xml", feed("Late Show"));
         let before = generation();
         // No provider feed is asked for, and its absence is not an error.
-        assert_eq!(refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now()).await, Ok(0));
+        assert_eq!(
+            refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now()).await,
+            Ok(0)
+        );
         assert_eq!(panel.feed_hits(), ["/ota.xml"]);
         assert!(generation() > before, "the rule expander is told");
 
@@ -1088,10 +1089,22 @@ mod tests {
             tuner_guide(&p, T + 5001).await,
             (Some("i5.1.wews".into()), Some("number+callsign".into()))
         );
-        assert_eq!(tuner_guide(&p, T + 5002).await.1.as_deref(), Some("number+name"));
-        assert_eq!(tuner_guide(&p, T + 8001).await.1.as_deref(), Some("number+affiliation"));
-        assert_eq!(schedule(&p, "i5.1.wews").await, rows(&[("04:00", "News"), ("05:00", "Late Show")]));
-        assert_eq!(schedule(&p, "i8.1.wjw").await, rows(&[("04:00", "Fox Show")]));
+        assert_eq!(
+            tuner_guide(&p, T + 5002).await.1.as_deref(),
+            Some("number+name")
+        );
+        assert_eq!(
+            tuner_guide(&p, T + 8001).await.1.as_deref(),
+            Some("number+affiliation")
+        );
+        assert_eq!(
+            schedule(&p, "i5.1.wews").await,
+            rows(&[("04:00", "News"), ("05:00", "Late Show")])
+        );
+        assert_eq!(
+            schedule(&p, "i8.1.wjw").await,
+            rows(&[("04:00", "Fox Show")])
+        );
         // Not matched: reported as such, never put on 9.1's listing, and
         // nothing is stored for channels nobody is on.
         assert_eq!(resolved(&p, T + 9001).await, None);
@@ -1107,24 +1120,43 @@ mod tests {
         );
         assert_eq!(resolved(&p, T + 9001).await.as_deref(), Some("i9.1.kxyz"));
         panel.set_feed("/ota.xml", feed("Later Show"));
-        refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now()).await.unwrap();
-        assert_eq!(schedule(&p, "i9.1.kxyz").await, rows(&[("04:00", "Elsewhere")]));
+        refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now())
+            .await
+            .unwrap();
+        assert_eq!(
+            schedule(&p, "i9.1.kxyz").await,
+            rows(&[("04:00", "Elsewhere")])
+        );
         assert_eq!(resolved(&p, T + 9001).await.as_deref(), Some("i9.1.kxyz"));
         // The others were matched again, with the feed's new schedule.
         assert_eq!(resolved(&p, T + 5001).await.as_deref(), Some("i5.1.wews"));
         assert_eq!(schedule(&p, "i5.1.wews").await[1].1, "Later Show");
         // A manual id wins over what the sync would match.
-        crate::tuner_epg::set_manual(&p, T + 5002, Some("I8.1.WJW"), "t").await.unwrap();
-        refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now()).await.unwrap();
+        crate::tuner_epg::set_manual(&p, T + 5002, Some("I8.1.WJW"), "t")
+            .await
+            .unwrap();
+        refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now())
+            .await
+            .unwrap();
         assert_eq!(resolved(&p, T + 5002).await.as_deref(), Some("i8.1.wjw"));
         // Cleared: back to the automatic match.
-        crate::tuner_epg::set_manual(&p, T + 5002, None, "t").await.unwrap();
-        crate::tuner_epg::set_manual(&p, T + 9001, None, "t").await.unwrap();
+        crate::tuner_epg::set_manual(&p, T + 5002, None, "t")
+            .await
+            .unwrap();
+        crate::tuner_epg::set_manual(&p, T + 9001, None, "t")
+            .await
+            .unwrap();
         assert_eq!(resolved(&p, T + 9001).await, None);
-        refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now()).await.unwrap();
+        refresh(&p, &antenna_cfg(&panel, &["/ota.xml"]), now())
+            .await
+            .unwrap();
         assert_eq!(resolved(&p, T + 5002).await.as_deref(), Some("i5.2.wews"));
         // Not a tuner channel: nothing to set.
-        assert!(!crate::tuner_epg::set_manual(&p, 42, Some("x"), "t").await.unwrap());
+        assert!(
+            !crate::tuner_epg::set_manual(&p, 42, Some("x"), "t")
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -1178,10 +1210,15 @@ mod tests {
                 ],
             ),
         );
-        refresh(&p, &antenna_cfg(&panel, &["/keyed.xml"]), now()).await.unwrap();
+        refresh(&p, &antenna_cfg(&panel, &["/keyed.xml"]), now())
+            .await
+            .unwrap();
         assert_eq!(resolved(&p, T + 5001).await.as_deref(), Some("wews-dt.us"));
         assert_eq!(resolved(&p, T + 5002).await.as_deref(), Some("wews-dt2.us"));
-        assert_eq!(tuner_guide(&p, T + 5001).await.1.as_deref(), Some("callsign"));
+        assert_eq!(
+            tuner_guide(&p, T + 5001).await.1.as_deref(),
+            Some("callsign")
+        );
         // "Laff" on 5.3 is not given the national Laff.us listing on its name
         // alone; the Xtream channel of that name is.
         assert_eq!(resolved(&p, T + 5003).await, None);

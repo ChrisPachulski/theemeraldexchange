@@ -51,6 +51,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("tuner registry load failed: {e}");
     }
     let _tuners = tuner::spawn(state.streams.tuners.clone(), pool.clone());
+    // The broadcast's own guide (ATSC PSIP) for antenna channels no feed
+    // could be matched to.
+    let _psip = config
+        .tuners_enabled()
+        .then(|| iptv::psip_guide::spawn(state.streams.clone(), pool.clone()));
 
     let _jobs = if config.sync_enabled() {
         scheduler::spawn(sync, &config.iptv_sync_cron)
