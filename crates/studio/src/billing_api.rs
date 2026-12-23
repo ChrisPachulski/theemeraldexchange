@@ -304,7 +304,7 @@ pub async fn admin_billing(State(state): State<AppState>, s: Staff) -> ApiResult
         *counts.entry(st).or_default() += 1;
         // Imported members with no card are worth chasing before the date.
         let soon = matches!(st, "active" | "trial") && !m.has_card;
-        if (matches!(st, "needs_card" | "payment_failed" | "unpaid") || soon)
+        if (matches!(st, "needs_card" | "payment_failed" | "unpaid" | "lapsed") || soon)
             && attention.len() < 200
         {
             attention.push(json!({

@@ -365,7 +365,31 @@ pub struct MemberBilling {
     pub cancel_at_period_end: bool,
     pub current_end: Option<i64>,
     pub has_card: bool,
+    /// Its last invoice was given up on.
+    pub written_off: bool,
 }
+
+// What every command loads with. These must go straight to their rows through
+// an index: a studio has as many rows as it has had payments. Hence separate
+// statements for "everything" rather than "?n OR ...", which reads it all
+// (`db::tests::billing_loads_use_indexes` checks the query plans). The member
+// indexes are named because the planner, without statistics, prefers the
+// primary key and reads the tenant through.
+pub(super) const LINKS: &str = "SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND kind = 'plan' \
+     UNION ALL SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND kind = 'user' AND key IN (SELECT value FROM json_each(?2)) \
+     UNION ALL SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND kind = 'offer' AND key IN (SELECT value FROM json_each(?3)) \
+     UNION ALL SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND kind = 'import' AND key IN (SELECT value FROM json_each(?4))";
+const LINKS_ALL: &str = "SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND ?2 = ?2 AND ?3 = ?3 AND ?4 = ?4";
+pub(super) const JOBS: &str = "SELECT due_at, job, member FROM billing_jobs INDEXED BY billing_jobs_member WHERE tenant_id = ?1 AND member IS NOT NULL AND member IN (SELECT value FROM json_each(?2))";
+const JOBS_ALL: &str =
+    "SELECT due_at, job, member FROM billing_jobs WHERE tenant_id = ?1 AND ?2 = ?2";
+pub(super) const INDEX: &str = "SELECT kind, key, member, doc FROM billing_index INDEXED BY billing_index_member WHERE tenant_id = ?1 AND member IS NOT NULL AND member IN (SELECT value FROM json_each(?2))";
+const INDEX_ALL: &str =
+    "SELECT kind, key, member, doc FROM billing_index WHERE tenant_id = ?1 AND ?2 = ?2";
+pub(super) const RECORDS: &str = "SELECT kind, id, member, doc FROM billing_records INDEXED BY billing_records_member WHERE tenant_id = ?1 AND member IS NOT NULL AND member IN (SELECT value FROM json_each(?2)) \
+     UNION ALL SELECT kind, id, member, doc FROM billing_records WHERE tenant_id = ?1 AND kind IN ('plan', 'coupon') \
+     UNION ALL SELECT kind, id, member, doc FROM billing_records WHERE tenant_id = ?1 AND kind = 'product' AND id IN (SELECT value FROM json_each(?3))";
+const RECORDS_ALL: &str = "SELECT kind, id, member, doc FROM billing_records WHERE tenant_id = ?1 AND ?2 = ?2 AND ?3 = ?3";
 
 fn json(v: &impl Serialize) -> DbResult<String> {
     serde_json::to_string(v).map_err(|_| DbError::Invalid("billing json"))
@@ -460,17 +484,10 @@ impl TenantDb {
 
         // Links: every plan, and the users, offers and imports asked for.
         let rows = self
-            .q(
-                "SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND ( \
-                  kind = 'plan' OR ?5 \
-                  OR (kind = 'user' AND key IN (SELECT value FROM json_each(?2))) \
-                  OR (kind = 'offer' AND key IN (SELECT value FROM json_each(?3))) \
-                  OR (kind = 'import' AND key IN (SELECT value FROM json_each(?4))))",
-            )
+            .q(if want.everything { LINKS_ALL } else { LINKS })
             .bind(json(&want.users)?)
             .bind(json(&want.offers)?)
             .bind(json(&want.imports)?)
-            .bind(want.everything)
             .fetch_all(&mut *c)
             .await?;
         for r in rows {
@@ -564,9 +581,8 @@ impl TenantDb {
         }
         let list = json(&members)?;
         let rows = self
-            .q("SELECT due_at, job, member FROM billing_jobs WHERE tenant_id = ?1 AND (?3 OR (member IS NOT NULL AND member IN (SELECT value FROM json_each(?2))))")
+            .q(if want.everything { JOBS_ALL } else { JOBS })
             .bind(&list)
-            .bind(want.everything)
             .fetch_all(&mut *c)
             .await?;
         jobs.extend(rows.iter().map(job));
@@ -577,15 +593,12 @@ impl TenantDb {
             .filter(|((k, _), _)| *k == Link::Offer)
             .map(|(_, id)| *id)
             .collect();
-        let sql = if want.everything {
-            "SELECT kind, id, member, doc FROM billing_records WHERE tenant_id = ?1 AND ?2 = ?2 AND ?3 = ?3"
-        } else {
-            "SELECT kind, id, member, doc FROM billing_records WHERE tenant_id = ?1 AND member IS NOT NULL AND member IN (SELECT value FROM json_each(?2)) \
-             UNION ALL SELECT kind, id, member, doc FROM billing_records WHERE tenant_id = ?1 AND kind IN ('plan', 'coupon') \
-             UNION ALL SELECT kind, id, member, doc FROM billing_records WHERE tenant_id = ?1 AND kind = 'product' AND id IN (SELECT value FROM json_each(?3))"
-        };
         let rows = self
-            .q(sql)
+            .q(if want.everything {
+                RECORDS_ALL
+            } else {
+                RECORDS
+            })
             .bind(&list)
             .bind(json(&offers)?)
             .fetch_all(&mut *c)
@@ -601,9 +614,8 @@ impl TenantDb {
             });
         }
         let rows = self
-            .q("SELECT kind, key, member, doc FROM billing_index WHERE tenant_id = ?1 AND (?3 OR (member IS NOT NULL AND member IN (SELECT value FROM json_each(?2))))")
+            .q(if want.everything { INDEX_ALL } else { INDEX })
             .bind(&list)
-            .bind(want.everything)
             .fetch_all(&mut *c)
             .await?;
         for r in &rows {
@@ -614,7 +626,7 @@ impl TenantDb {
         if !want.everything && !members.is_empty() {
             let rows = self
                 .q("SELECT l.kind, l.key, l.engine_id FROM billing_links l WHERE l.tenant_id = ?1 AND l.kind = 'offer' AND l.engine_id IN ( \
-                      SELECT json_extract(p.doc, '$.product') FROM billing_records p WHERE p.tenant_id = ?1 \
+                      SELECT json_extract(p.doc, '$.product') FROM billing_records p INDEXED BY billing_records_member WHERE p.tenant_id = ?1 \
                         AND p.member IS NOT NULL AND p.member IN (SELECT value FROM json_each(?2)) AND p.kind = 'purchase')")
                 .bind(&list)
                 .fetch_all(&mut *c)
@@ -830,12 +842,15 @@ impl TenantDb {
             .qa("SELECT u.id AS user_id, u.email, json_extract(s.doc, '$.status') AS status, \
                    COALESCE(json_extract(s.doc, '$.cancel_at_period_end'), 0) AS cancel_at_period_end, \
                    json_extract(s.doc, '$.current_end') AS current_end, \
-                   json_extract(m.doc, '$.payment_method') IS NOT NULL AS has_card \
+                   json_extract(m.doc, '$.payment_method') IS NOT NULL AS has_card, \
+                   COALESCE(json_extract(i.doc, '$.status') = 'uncollectible', 0) AS written_off \
                  FROM billing_links l \
                  JOIN users u ON u.tenant_id = l.tenant_id AND u.id = l.key \
                  JOIN billing_records m ON m.tenant_id = l.tenant_id AND m.kind = 'member' AND m.id = l.engine_id \
                  LEFT JOIN billing_records s ON s.tenant_id = l.tenant_id AND s.kind = 'subscription' \
                    AND s.id = json_extract(m.doc, '$.subscriptions[#-1]') \
+                 LEFT JOIN billing_records i ON i.tenant_id = l.tenant_id AND i.kind = 'invoice' \
+                   AND i.id = json_extract(s.doc, '$.invoices[#-1]') \
                  WHERE l.tenant_id = ?1 AND l.kind = 'user' ORDER BY u.created_at, u.id")
             .fetch_all(&self.pool)
             .await?)
@@ -845,7 +860,7 @@ impl TenantDb {
     pub async fn billing_payouts(&self) -> DbResult<Vec<(i64, i64)>> {
         Ok(self
             .q("SELECT json_extract(doc, '$.at') AS at, json_extract(doc, '$.postings[0].debit') AS amount \
-                FROM billing_records WHERE tenant_id = ?1 AND kind = 'ledger' AND json_extract(doc, '$.kind') = 'payout' \
+                FROM billing_records INDEXED BY billing_records_payouts WHERE tenant_id = ?1 AND kind = 'ledger' AND json_extract(doc, '$.kind') = 'payout' \
                 ORDER BY id DESC LIMIT 100")
             .fetch_all(&self.pool)
             .await?

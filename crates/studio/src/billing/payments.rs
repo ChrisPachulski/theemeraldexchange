@@ -80,7 +80,10 @@ fn card_for(token: &str) -> Option<SimCard> {
     let at = Timestamp(at.parse().ok()?);
     Some(match kind {
         "ok" => SimCard::good(),
-        "declined" => SimCard::always_declines(),
+        "declined" => SimCard {
+            expires_at: None,
+            decline_windows: vec![(Timestamp(i64::MIN), Timestamp(i64::MAX))],
+        },
         // Declines from tomorrow for five weeks: a monthly renewal
         // (day 28 to 31) and the first retry (3 days later) fail, the second
         // retry (5 days after that) succeeds.

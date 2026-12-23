@@ -367,6 +367,12 @@ pub async fn seed(state: &AppState, port: u16) -> Res<DemoInfo> {
                                 "plan_source_id": "old-plan", "next_renewal_at": now() + 10 * 86_400 }],
         }))?;
         db.import(&doc).await?;
+        // The old plan serves those who came with it; new members take ours.
+        for p in db.list_plans(true).await? {
+            if p.id != plan.id {
+                db.set_plan_active(&p.id, false).await?;
+            }
+        }
         if let Some(ivy) = db
             .user_by_email(&format!("imported@{}.example", t.slug))
             .await?

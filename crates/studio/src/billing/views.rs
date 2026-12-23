@@ -22,8 +22,10 @@ pub fn decline_reason(code: &str) -> &'static str {
 }
 
 /// Where a subscription stands, for a person.
-pub fn state_of(s: &Subscription, has_card: bool) -> &'static str {
+/// `written_off`: its last invoice was given up on.
+pub fn state_of(s: &Subscription, has_card: bool, written_off: bool) -> &'static str {
     match s.status {
+        SubscriptionStatus::Canceled if written_off => "lapsed",
         SubscriptionStatus::Canceled => "ended",
         SubscriptionStatus::PastDue | SubscriptionStatus::Unpaid if !has_card => "needs_card",
         SubscriptionStatus::PastDue => "payment_failed",
@@ -38,6 +40,7 @@ pub fn state_of(s: &Subscription, has_card: bool) -> &'static str {
 /// The same from the stored columns (the staff list reads all members at once).
 pub fn state_from(m: &crate::db::MemberBilling) -> Option<&'static str> {
     Some(match (m.status.as_deref()?, m.has_card) {
+        ("canceled", _) if m.written_off => "lapsed",
         ("canceled", _) => "ended",
         ("past_due" | "unpaid", false) => "needs_card",
         ("past_due", true) => "payment_failed",
@@ -63,12 +66,17 @@ fn subscription(w: &Work, m: MemberId, plans: &[Plan]) -> Value {
         .and_then(|a| a.code.as_deref())
         .map(decline_reason);
     let live = s.is_live();
+    let written_off = s
+        .invoices
+        .last()
+        .and_then(|i| w.engine.invoice(*i).ok())
+        .is_some_and(|i| i.status == InvoiceStatus::Uncollectible);
     json!({
         "plan_id": row.map(|p| &p.id),
         "plan": row.map(|p| &p.name).or(plan.map(|p| &p.name)),
         "interval": plan.map(|p| p.interval),
         "price_cents": s.current_price,
-        "state": state_of(s, has_card),
+        "state": state_of(s, has_card, written_off),
         "started_at": s.created_at.0,
         "trial": s.status == SubscriptionStatus::Trialing,
         "imported": s.imported_pending,

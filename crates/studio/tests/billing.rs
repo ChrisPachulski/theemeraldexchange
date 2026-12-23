@@ -328,7 +328,12 @@ async fn a_failed_card_recovers_and_a_dead_one_ends() {
     s.at(T0 + 61 * DAY).await;
     s.at(T0 + 61 * DAY + 15 * DAY).await;
     let b = s.get(me, "/api/billing").await["subscription"].clone();
-    assert_eq!(b["state"], "ended");
+    assert_eq!(
+        b["state"], "lapsed",
+        "ended because nobody could be charged"
+    );
+    let staff = s.get(&s.owner, "/api/admin/billing").await;
+    assert_eq!(staff["subscriptions"]["lapsed"], 1, "and staff see who");
 }
 
 #[tokio::test]
