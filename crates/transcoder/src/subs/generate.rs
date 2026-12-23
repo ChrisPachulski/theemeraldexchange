@@ -1348,8 +1348,28 @@ fn split_unit(unit: Unit, out: &mut Vec<Unit>) {
         return;
     }
     // One word cannot be split, however long it is held.
-    if unit.words.len() == 1 || fits(&unit.words) {
+    if unit.words.len() == 1 {
         out.push(unit);
+        return;
+    }
+    if fits(&unit.words) {
+        // A sentence that ends inside a two-line cue starts a cue of its own,
+        // unless that would strand a word or two on either side.
+        let two_lines = char_len(&unit.text()) > MAX_LINE_CHARS;
+        let at = (2..unit.words.len().saturating_sub(1)).find(|i| {
+            ends_sentence(&unit.words[*i - 1].text)
+                && char_len(&join(&unit.words[..*i])) >= 12
+                && char_len(&join(&unit.words[*i..])) >= 12
+        });
+        match at {
+            Some(i) if two_lines => {
+                let mut words = unit.words;
+                let tail = words.split_off(i);
+                out.push(Unit { words });
+                split_unit(Unit { words: tail }, out);
+            }
+            _ => out.push(unit),
+        }
         return;
     }
     let total = char_len(&unit.text()) as i64;
@@ -1689,6 +1709,36 @@ mod tests {
         );
         // No cue ends on a dangling single word after a comma.
         assert!(cues.iter().all(|c| c.text.split_whitespace().count() > 1));
+    }
+
+    #[test]
+    fn a_sentence_ending_inside_a_two_line_cue_starts_a_new_cue() {
+        let c = chunk(
+            0,
+            20_000,
+            &[(1000, 7000)],
+            vec![seg(
+                1000,
+                7000,
+                "of his brother. Many times she told herself it was folly,",
+            )],
+        );
+        let texts: Vec<String> = shape(&[c]).into_iter().map(|c| c.text).collect();
+        assert_eq!(
+            texts,
+            [
+                "of his brother.",
+                "Many times she told herself it was folly,"
+            ]
+        );
+        // Short enough for one line: left alone.
+        let c = chunk(
+            0,
+            20_000,
+            &[(1000, 4000)],
+            vec![seg(1000, 4000, "Oh no. Not again, please.")],
+        );
+        assert_eq!(shape(&[c]).len(), 1);
     }
 
     #[test]
