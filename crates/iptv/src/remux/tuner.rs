@@ -16,7 +16,9 @@
 //!   that plays it ([`Audio::Ac3`]).
 //! - Captions: CEA-608/708 travels from the MPEG-2 user data into the H.264 SEI
 //!   (libx264 `a53cc`), and with a copied picture on its own.
-//! - Segments: 0.2 s, 0.3 s, then half-second ones, then one a second.
+//! - Segments: 0.1 s, 0.2 s, 0.3 s, then half-second ones, then one a second.
+//! - Process start: the channels held warm each have an ffmpeg started and
+//!   waiting for input ([`Spare`]), which costs its memory and no CPU.
 //!
 //! A change of picture format, or a sound layout with more channels than are
 //! being made, ends the input; ffmpeg finishes its last segment, and the next
@@ -293,7 +295,7 @@ impl Recipe {
                 "-f",
                 "hls",
                 "-hls_time",
-                "0.15",
+                "0.05",
                 "-hls_list_size",
                 "60",
                 "-hls_flags",
@@ -339,8 +341,22 @@ const RESYNC: &str = "aresample=async=1:min_hard_comp=0.020";
 const KEYFRAMES_COLD: &str = "expr:gte(t,if(lt(n_forced,16),n_forced*0.25,if(lt(n_forced,32),(n_forced-8)*0.5,n_forced-20)))";
 /// Less than this in the ring at the start is a cold start.
 const COLD: Duration = Duration::from_millis(1500);
-/// Keyframe times: 0, .2, .5, then every half second to 8 s, then every second.
-const KEYFRAMES: &str = "expr:gte(t,if(lt(n_forced,2),n_forced*0.2,if(lt(n_forced,3),0.5,if(lt(n_forced,18),(n_forced-1)*0.5,n_forced-9))))";
+/// Keyframe times: 0, .1, .3, .6, then every half second to 8 s, then every
+/// second. The first segment is as short as a player will start on: its length
+/// is the largest part of a channel change.
+const KEYFRAMES: &str = "expr:gte(t,if(lt(n_forced,2),n_forced*0.1,if(lt(n_forced,3),0.3,if(lt(n_forced,19),(n_forced-2)*0.5+0.1,n_forced-10+0.1))))";
+
+/// An ffmpeg for one warm channel, started and blocked on its empty stdin.
+/// Dropping it ends it.
+pub(super) struct Spare {
+    child: Child,
+    args: Vec<String>,
+    dir: std::path::PathBuf,
+}
+
+/// Spares are started this long after the last change of what is held warm: a
+/// channel change needs the CPU for itself.
+const SPARE_DELAY: Duration = Duration::from_millis(1500);
 
 /// One tuner session's launches.
 struct Plan {
@@ -479,7 +495,12 @@ impl Remux {
         let n = sh.ids.fetch_add(1, Ordering::SeqCst);
         let ms = chrono::Utc::now().timestamp_millis();
         let session_id = format!("remux:{stream_id}:{}:{ms}-{n}", safe_id_part(sub));
-        let dir = sh.tmp_dir.join(session_id.replace([':', '/'], "_"));
+        let spare = (sh.spares.lock().unwrap()).remove(&hub.channel.stream_id);
+        *sh.last_tune.lock().unwrap() = Instant::now();
+        let dir = match &spare {
+            Some(s) => s.dir.clone(),
+            None => sh.tmp_dir.join(session_id.replace([':', '/'], "_")),
+        };
         std::fs::create_dir_all(&dir).map_err(|e| format!("remux dir: {e}"))?;
         let plan = Plan {
             session_id: session_id.clone(),
@@ -509,7 +530,7 @@ impl Remux {
             },
         );
         let reader = hub.reader(Join::Behind(BACKLOG), false);
-        tokio::spawn(supervise(self.clone(), plan, reader, n, rx));
+        tokio::spawn(supervise(self.clone(), plan, reader, n, rx, spare));
         Ok(started)
     }
 
@@ -549,10 +570,120 @@ impl Remux {
         true
     }
 
-    /// An encoder was replaced by a cheaper one lately (a loaded test machine).
-    #[cfg(all(test, feature = "requires-ffmpeg"))]
-    pub(crate) fn stepped_down(&self) -> bool {
-        self.0.too_dear.lock().unwrap().is_some()
+    /// Have an encoder waiting for each of `hubs` (the warm channels), and
+    /// none for any other.
+    pub fn prepare(&self, hubs: Vec<Arc<Hub>>) {
+        let sh = &self.0;
+        let wanted: Vec<i64> = hubs.iter().map(|h| h.channel.stream_id).collect();
+        let gone: Vec<Spare> = {
+            let mut spares = sh.spares.lock().unwrap();
+            let gone: Vec<i64> = spares
+                .keys()
+                .filter(|c| !wanted.contains(c))
+                .copied()
+                .collect();
+            gone.iter().filter_map(|c| spares.remove(c)).collect()
+        };
+        for s in gone {
+            super::remove_dir(&s.dir);
+        }
+        let turn = sh.spare_turn.fetch_add(1, Ordering::SeqCst) + 1;
+        let me = self.clone();
+        tokio::spawn(async move {
+            let sh = &me.0;
+            sleep(SPARE_DELAY).await;
+            me.ask_version().await;
+            for hub in hubs {
+                let channel = hub.channel.stream_id;
+                // Superseded, or somebody is tuning right now.
+                if sh.spare_turn.load(Ordering::SeqCst) != turn
+                    || sh.last_tune.lock().unwrap().elapsed() < SPARE_DELAY
+                {
+                    return;
+                }
+                let Some(info) = hub.info().filter(|_| !hub.is_closed()) else {
+                    continue;
+                };
+                let audio = *sh.last_audio.lock().unwrap();
+                // By the time it is used it is one of the running encoders,
+                // in the place of the one its viewer leaves.
+                let recipe = me.recipe(info, audio, false, me.encoders().max(1));
+                let args_in = |dir: &std::path::Path| {
+                    recipe.args(&dir.join("index.m3u8").to_string_lossy(), false)
+                };
+                let stale = {
+                    let mut spares = sh.spares.lock().unwrap();
+                    match spares.get(&channel) {
+                        Some(s) if s.args == args_in(&s.dir) => continue,
+                        Some(_) => spares.remove(&channel),
+                        None => None,
+                    }
+                };
+                if let Some(s) = stale {
+                    super::remove_dir(&s.dir);
+                }
+                if !super::memory::room_for(1) {
+                    continue;
+                }
+                let n = sh.ids.fetch_add(1, Ordering::SeqCst);
+                let dir = sh.tmp_dir.join(format!("spare_{channel}_{n}"));
+                if std::fs::create_dir_all(&dir).is_err() {
+                    return;
+                }
+                let args = args_in(&dir);
+                match me.launch(&args, &dir) {
+                    Ok(child) => {
+                        let s = Spare { child, args, dir };
+                        sh.spares.lock().unwrap().insert(channel, s);
+                    }
+                    Err(e) => tracing::warn!("ffmpeg error: {e}"),
+                }
+            }
+        });
+    }
+
+    /// End every waiting encoder (shutdown).
+    pub(super) fn drop_spares(&self) {
+        self.0.spare_turn.fetch_add(1, Ordering::SeqCst);
+        for (_, s) in self.0.spares.lock().unwrap().drain() {
+            super::remove_dir(&s.dir);
+        }
+    }
+
+    fn launch(&self, args: &[String], dir: &std::path::Path) -> std::io::Result<Child> {
+        Command::new(&self.0.ffmpeg)
+            .args(args)
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+    }
+
+    /// Learn once whether this ffmpeg [`doubles_captions`].
+    async fn ask_version(&self) {
+        let sh = &self.0;
+        sh.doubles_captions
+            .get_or_init(|| async {
+                let out = Command::new(&sh.ffmpeg)
+                    .arg("-version")
+                    .stdin(Stdio::null())
+                    .kill_on_drop(true)
+                    .output();
+                let out = tokio::time::timeout(Duration::from_secs(3), out).await;
+                let text = match out {
+                    Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).into_owned(),
+                    _ => String::new(),
+                };
+                doubles_captions(&text)
+            })
+            .await;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spares(&self) -> Vec<i64> {
+        self.0.spares.lock().unwrap().keys().copied().collect()
     }
 
     pub fn is_paused(&self, session_id: &str) -> bool {
@@ -589,7 +720,7 @@ impl Remux {
             .count()
     }
 
-    fn recipe(&self, info: StreamInfo, audio: Audio, cold: bool) -> Recipe {
+    fn recipe(&self, info: StreamInfo, audio: Audio, cold: bool, encoders: usize) -> Recipe {
         let sh = &self.0;
         let cores = cpu_budget();
         let at_most = match *sh.too_dear.lock().unwrap() {
@@ -603,8 +734,9 @@ impl Remux {
             cold,
             doubles_captions: sh.doubles_captions.get().copied().unwrap_or(false),
             rung: match sh.tuner_height {
-                0 => Rung::pick(cores, self.encoders(), height, at_most),
-                _ => at_most,
+                0 => Rung::pick(cores, encoders, height, at_most),
+                // Asked for: not second-guessed.
+                _ => Rung::Full,
             },
             // The input is paced by the broadcast, so more threads do not cost
             // more CPU; they only shorten the burst at the start.
@@ -658,23 +790,11 @@ async fn supervise(
     mut reader: Reader,
     child_id: u64,
     mut rx: UnboundedReceiver<Sig>,
+    mut spare: Option<Spare>,
 ) {
     let sh = remux.0.clone();
-    sh.doubles_captions
-        .get_or_init(|| async {
-            let out = Command::new(&sh.ffmpeg)
-                .arg("-version")
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output();
-            let out = tokio::time::timeout(Duration::from_secs(3), out).await;
-            let text = match out {
-                Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).into_owned(),
-                _ => String::new(),
-            };
-            doubles_captions(&text)
-        })
-        .await;
+    remux.ask_version().await;
+    *sh.last_audio.lock().unwrap() = plan.audio;
     let hub = reader.hub().clone();
     let mut resume = false;
     let mut young_deaths = 0;
@@ -696,16 +816,21 @@ async fn supervise(
             info,
             plan.audio,
             hub.status().buffered_ms < COLD.as_millis() as u64,
+            remux.encoders(),
         );
         let spawned = Instant::now();
-        let child = Command::new(&sh.ffmpeg)
-            .args(recipe.args(&plan.manifest_path.to_string_lossy(), resume))
-            .current_dir(&plan.dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn();
+        let args = recipe.args(&plan.manifest_path.to_string_lossy(), resume);
+        let waiting = spare
+            .take()
+            .filter(|s| s.args == args)
+            .map(|s| s.child)
+            // It can have died while it waited.
+            .and_then(|mut c| matches!(c.try_wait(), Ok(None)).then_some(c));
+        let ready = waiting.is_some();
+        let child = match waiting {
+            Some(c) => Ok(c),
+            None => remux.launch(&args, &plan.dir),
+        };
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
@@ -717,6 +842,7 @@ async fn supervise(
             session_id = plan.session_id,
             rung = ?recipe.rung,
             copy = recipe.copies_video(),
+            ready,
             channels = recipe.channels(),
             backlog_ms = hub.status().buffered_ms,
             "tuner encoder started"
@@ -734,6 +860,7 @@ async fn supervise(
             provider_sent: "video",
             ..Default::default()
         };
+        let mut input_ms = 0;
         let mut progress = Instant::now();
         let mut judged = Instant::now() + JUDGE_AFTER;
         let mut first_look = Some(Instant::now() + FIRST_LOOK);
@@ -778,9 +905,13 @@ async fn supervise(
                             run.segments += 1;
                             if run.segments == 2 {
                                 run.first_listed_ms = Some(ms);
-                                tracing::info!(session_id = plan.session_id, ms, "first segment listed");
+                                let opened_ms = run.first_segment_ms;
+                                tracing::info!(session_id = plan.session_id, input_ms, opened_ms, ms, "first segment listed");
                             }
                         } else if !line.is_empty() {
+                            if line.starts_with("Input #") {
+                                input_ms = spawned.elapsed().as_millis() as u64;
+                            }
                             tracing::debug!(session_id = plan.session_id, "{line}");
                         }
                     }
@@ -812,6 +943,7 @@ async fn supervise(
                             };
                             if behind > limit
                                 && !recipe.copies_video()
+                                && sh.tuner_height == 0
                                 && let Some(next) = recipe.rung.cheaper()
                             {
                                 tracing::warn!(

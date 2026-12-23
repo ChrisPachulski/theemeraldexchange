@@ -287,6 +287,14 @@ impl Tuners {
                 }
             }
         }
+        if let Some(tell) = self.on_warm.get() {
+            let held: Vec<(String, i64)> = w.st.lock().unwrap().held.keys().cloned().collect();
+            tell(
+                held.iter()
+                    .filter_map(|(d, c)| self.hubs.get(d, *c))
+                    .collect(),
+            );
+        }
         Ok(())
     }
 }

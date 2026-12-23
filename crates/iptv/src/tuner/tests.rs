@@ -1586,6 +1586,60 @@ async fn flipping_back_finds_the_encoder_where_it_was_left() {
 }
 
 #[tokio::test]
+async fn an_encoder_waits_for_a_warm_channel_and_is_the_one_used() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (bin, tmp) = fake_ffmpeg(scratch.path());
+    let (t, _dev) = with_device(
+        2,
+        &[
+            ("IPTV_FFMPEG_BIN", bin.as_str()),
+            ("IPTV_REMUX_TMP_DIR", tmp.as_str()),
+            ("IPTV_TUNER_WARM", "1"),
+        ],
+    )
+    .await;
+    let ch = id_of(1, "5.2");
+    let remux = &t.state.streams.live.remux;
+    assert_eq!(
+        t.grant(ch, "plex:7", "?intent=warm").await.status,
+        StatusCode::OK
+    );
+    eventually("the channel is described", || {
+        let hub = t.tuners().hubs.get("10A1B2C3", ch);
+        hub.and_then(|h| h.info()).is_some()
+    })
+    .await;
+    // What the periodic pass does.
+    t.tuners().warm(&t.db).await.unwrap();
+    eventually("an encoder waits", || remux.spares() == [ch]).await;
+    let spare = std::fs::read_dir(&tmp)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        t.grant(ch, "plex:7", "?client=web").await.status,
+        StatusCode::OK
+    );
+    assert!(remux.spares().is_empty());
+    let entry = t
+        .state
+        .streams
+        .live
+        .get_active(&ch.to_string(), "plex:7")
+        .unwrap();
+    assert_eq!(
+        entry.dir, spare,
+        "it goes on in the directory it was started for"
+    );
+    // Nothing warm any more: nothing waits.
+    remux.prepare(Vec::new());
+    remux.drain(Duration::from_secs(2)).await;
+    eventually("the directory is gone", || !spare.exists()).await;
+}
+
+#[tokio::test]
 async fn a_remux_the_device_refuses_reports_tuner_busy_not_an_endless_warm_up() {
     let scratch = tempfile::tempdir().unwrap();
     let (bin, tmp) = fake_ffmpeg_that(scratch.path(), "exit 1");

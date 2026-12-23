@@ -124,6 +124,8 @@ impl Streams {
     /// Let the tuner pool end a live session it pre-empts for a recording
     /// (needs the `Arc`, so it is a step after `new`).
     pub fn wire_tuner_evictions(self: &Arc<Self>) {
+        let remux = self.live.remux.clone();
+        self.tuners.on_warm(move |hubs| remux.prepare(hubs));
         let weak = Arc::downgrade(self);
         self.tuners.leases.set_evictor(move |lease| {
             let Some(streams) = weak.upgrade() else {

@@ -419,6 +419,12 @@ struct Shared {
     linger: Duration,
     /// Tuner pictures at most this high; 0: the CPU budget decides.
     tuner_height: u64,
+    /// Encoders waiting for input, by the warm channel each is for.
+    spares: Mutex<HashMap<i64, tuner::Spare>>,
+    spare_turn: AtomicU64,
+    /// When a tuner channel was last started, and with which sound.
+    last_tune: Mutex<Instant>,
+    last_audio: Mutex<tuner::Audio>,
     /// This ffmpeg's deinterlacers repeat captions (asked once).
     doubles_captions: tokio::sync::OnceCell<bool>,
     /// The dearest tuner encode still tried, after one could not keep up.
@@ -514,6 +520,10 @@ impl Remux {
             linger: Duration::from_secs(config.iptv_tuner_linger_secs),
             tuner_height: config.iptv_tuner_max_height,
             too_dear: Mutex::default(),
+            spares: Mutex::default(),
+            spare_turn: AtomicU64::new(0),
+            last_tune: Mutex::new(Instant::now()),
+            last_audio: Mutex::new(tuner::Audio::Aac),
             doubles_captions: tokio::sync::OnceCell::new(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
@@ -800,6 +810,7 @@ impl Remux {
     /// SIGTERM every session, then wait (bounded) until every signalled child
     /// has exited, so shutdown does not race an ffmpeg still writing.
     pub async fn drain(&self, grace: Duration) {
+        self.drop_spares();
         {
             let mut inner = self.0.inner.lock().unwrap();
             let ids: Vec<String> = inner.sessions.keys().cloned().collect();

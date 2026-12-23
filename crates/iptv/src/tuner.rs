@@ -277,6 +277,9 @@ pub struct Tuners {
     /// The one connection per tuned channel.
     pub hubs: Hubs,
     pub warmer: warm::Warmer,
+    /// Told which hubs are warm after each pass (`Streams` has encoders wait
+    /// for them).
+    on_warm: std::sync::OnceLock<OnWarm>,
     trust: DeviceTrust,
     hosts: Vec<String>,
     discover: bool,
@@ -288,7 +291,13 @@ pub struct Tuners {
     refreshing: tokio::sync::Mutex<()>,
 }
 
+type OnWarm = Box<dyn Fn(Vec<Arc<Hub>>) + Send + Sync>;
+
 impl Tuners {
+    pub fn on_warm(&self, f: impl Fn(Vec<Arc<Hub>>) + Send + Sync + 'static) {
+        let _ = self.on_warm.set(Box::new(f));
+    }
+
     pub fn new(config: &Config, trust: DeviceTrust, tracker: Arc<Tracker>) -> Self {
         let leases = TunerPool::new(Some(tracker));
         let client = DeviceClient::new();
@@ -305,6 +314,7 @@ impl Tuners {
                 max: config.iptv_tuner_warm as usize,
                 spare: config.iptv_tuner_warm_spare as usize,
             }),
+            on_warm: std::sync::OnceLock::new(),
             leases,
             client,
             trust,

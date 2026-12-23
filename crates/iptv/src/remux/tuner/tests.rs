@@ -55,10 +55,10 @@ fn the_tuner_argv_is_exact() {
         -vf bwdif=mode=send_field:deint=interlaced,scale=-2:min(1080\\,ih),format=yuv420p \
         -fps_mode vfr -c:v libx264 -preset superfast -tune zerolatency -a53cc 1 -crf 22 \
         -maxrate 12000k -bufsize 18000k -g 240 -sc_threshold 0 -force_key_frames \
-        expr:gte(t,if(lt(n_forced,2),n_forced*0.2,if(lt(n_forced,3),0.5,if(lt(n_forced,18),(n_forced-1)*0.5,n_forced-9)))) \
+        expr:gte(t,if(lt(n_forced,2),n_forced*0.1,if(lt(n_forced,3),0.3,if(lt(n_forced,19),(n_forced-2)*0.5+0.1,n_forced-10+0.1)))) \
         -threads 4 -c:a aac -b:a 384k \
         -af aresample=async=1:min_hard_comp=0.020,aformat=channel_layouts=5.1 \
-        -avoid_negative_ts make_zero -max_muxing_queue_size 1024 -f hls -hls_time 0.15 \
+        -avoid_negative_ts make_zero -max_muxing_queue_size 1024 -f hls -hls_time 0.05 \
         -hls_list_size 60 -hls_flags delete_segments+omit_endlist \
         -hls_segment_filename seg_%05d.ts /x/index.m3u8";
     let expected: Vec<&str> = expected.split_whitespace().collect();
