@@ -73,6 +73,9 @@ pub struct Analysis {
     pub matched_prints: Vec<usize>,
     /// Heap held by the features, bytes.
     pub feature_bytes: usize,
+    /// What the breaks were assembled from (None for a recording too short
+    /// to look at); `ad-eval --trace` writes it out.
+    pub timeline: Option<breaks::Timeline>,
 }
 
 /// Decode `path` and find its ad breaks. Blocks for the whole decode.
@@ -100,6 +103,7 @@ pub fn analyse(
             new_prints: Vec::new(),
             matched_prints: Vec::new(),
             feature_bytes,
+            timeline: None,
         });
     }
     let (timeline, matched_prints) =
@@ -130,6 +134,7 @@ pub fn analyse(
         new_prints,
         matched_prints,
         feature_bytes,
+        timeline: Some(timeline),
     })
 }
 
