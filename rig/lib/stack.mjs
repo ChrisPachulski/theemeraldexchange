@@ -8,7 +8,7 @@
 
 import { spawn } from 'node:child_process'
 import { createCipheriv, hkdfSync, randomBytes } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 
@@ -86,18 +86,31 @@ export function mintSessionCookie() {
   return `${header}..${b64(iv)}.${b64(ct)}.${b64(cipher.getAuthTag())}`
 }
 
+/** Every service still running, so a crashing harness can take them down. */
+const live = new Set()
+export function killAllServices() {
+  for (const s of live) {
+    try {
+      s.child.kill('SIGKILL')
+    } catch { /* gone */ }
+  }
+}
+
 class Service {
   constructor(name, bin, env, logPath) {
     this.name = name
     this.bin = bin
     this.logPath = logPath
     this.exited = null
-    const out = createWriteStream(logPath)
-    this.child = spawn(bin, [], { env, stdio: ['ignore', 'pipe', 'pipe'] })
-    this.child.stdout.pipe(out, { end: false })
-    this.child.stderr.pipe(out, { end: false })
+    // The child writes its log itself (no Node stream in between that could
+    // take the harness down on a full disk).
+    const fd = openSync(logPath, 'a')
+    this.child = spawn(bin, [], { env, stdio: ['ignore', fd, fd] })
+    closeSync(fd)
+    live.add(this)
     this.child.on('exit', (code, signal) => {
       this.exited = { code, signal }
+      live.delete(this)
     })
     this.child.on('error', (e) => {
       this.exited = { code: -1, signal: String(e) }
@@ -197,7 +210,7 @@ export async function bootStack(o) {
     if (!bins[k]) continue
     const src = newestMtime(join(o.repoRoot, 'crates', crate, 'src'))
     const bin = statSync(bins[k]).mtimeMs
-    if (src && bin < src) stale.push(`${bins[k]} is older than crates/${crate}/src — rebuild (RIG_REBUILD=1 rig/run.sh) if it was not built from this checkout`)
+    if (src && bin < src) stale.push(`${bins[k]} is older than crates/${crate}/src — it was probably not built from this checkout (run rig/run.sh without RIG_SKIP_BUILD)`)
   }
   for (const w of stale) o.log(`  WARNING: ${w}`)
   const [tPort, mPort, gPort] = [await freePort(), await freePort(), await freePort()]

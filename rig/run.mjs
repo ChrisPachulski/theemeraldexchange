@@ -7,10 +7,10 @@
 // Exit code: 0 all non-blocked cases passed · 1 a case failed · 2 harness error.
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { ensureSelfTestClips, launchBrowser, runSelfTest } from './lib/browser.mjs'
@@ -21,7 +21,7 @@ import { installFfmpegWrapper, parsePlan, recordedCommands, recordedInvocations 
 import { summarize, writeHtml, writeJson } from './lib/report.mjs'
 import { startRigServer } from './lib/server.mjs'
 import { buildSpaAdapter } from './lib/spaAdapter.mjs'
-import { bootStack, ffmpegCommandsFor, HarnessError, scanLibrary } from './lib/stack.mjs'
+import { bootStack, ffmpegCommandsFor, HarnessError, killAllServices, scanLibrary } from './lib/stack.mjs'
 
 const RIG = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(RIG, '..')
@@ -214,7 +214,7 @@ async function main() {
   const fx = new Map()
   await pool(cases.filter((c) => !c.blocked), Number(process.env.RIG_GEN_JOBS || 2), async (c) => {
     const t = Date.now()
-    const r = await ensureFixture(c, CACHE)
+    const r = await ensureFixture(c, CACHE, MATRIX)
     if (r.path) r.probe = await probeSummary(r.path)
     fx.set(c.id, r)
     if (!r.cached) log(`  generated ${c.id} in ${((Date.now() - t) / 1000).toFixed(1)} s${r.blocked ? ' -> BLOCKED' : ''}`)
@@ -222,7 +222,7 @@ async function main() {
   for (const c of cases) {
     const r = fx.get(c.id)
     if (c.blocked) record(c, { status: 'blocked', ttff_ms: null, plan: null, reason: c.blocked, source: null })
-    else if (r.blocked) record(c, { status: 'blocked', ttff_ms: null, plan: null, reason: r.blocked.includes('needs a real') ? r.blocked.replace(/^cannot synthesize fixture[^:]*: /, '') : r.blocked, source: null })
+    else if (r.blocked) record(c, { status: 'blocked', ttff_ms: null, plan: null, reason: r.blocked.includes('needs a real') ? r.blocked.replace(/^cannot synthesize fixture[^:]*: /, '') : c.blockedHint ? `${c.blockedHint} (${r.blocked.replace(/\[[^\]]*@ 0x[0-9a-f]+\]\s*/g, '').slice(0, 260)})` : r.blocked, source: null })
   }
   const runnable = cases.filter((c) => fx.get(c.id)?.path)
   if (args.genOnly) {
@@ -235,6 +235,16 @@ async function main() {
   let browser = null
   const work = join(CACHE, 'work', `run-${process.pid}`)
   try {
+    // Segments, logs and reports need room; a full disk mid-run looks like a
+    // thousand unrelated failures.
+    try {
+      const st = statfsSync(CACHE)
+      const freeMb = Math.floor((Number(st.bavail) * Number(st.bsize)) / 1e6)
+      meta.host.free_disk_mb = freeMb
+      if (freeMb < Number(process.env.RIG_MIN_FREE_MB || 1500)) throw new HarnessError(`only ${freeMb} MB free under ${CACHE}; the rig wants at least ${process.env.RIG_MIN_FREE_MB || 1500} MB (RIG_MIN_FREE_MB)`)
+    } catch (e) {
+      if (e instanceof HarnessError) throw e
+    }
     // ── 2. player assets + rig origin ───────────────────────────────────────
     log('[2/5] player assets')
     const hlsJs = resolveHlsJs()
@@ -244,6 +254,18 @@ async function main() {
     log(`  ${adapter.report.hls}`)
     log(`  ${adapter.report.caps}`)
     const clips = await ensureSelfTestClips(CACHE)
+    // A full run owns the fixture cache: drop clips no current recipe names.
+    if (args.only.length === 0) {
+      const keep = new Set([...fx.values(), ...Object.values(clips)].map((r) => r.path).filter(Boolean).map((p) => basename(p)))
+      let dropped = 0
+      for (const f of readdirSync(join(CACHE, 'fixtures'))) {
+        if (!keep.has(f)) {
+          rmSync(join(CACHE, 'fixtures', f), { recursive: true, force: true })
+          dropped++
+        }
+      }
+      if (dropped) log(`  pruned ${dropped} stale fixture file(s) from the cache`)
+    }
     server = await startRigServer({ hlsJsPath: hlsJs.path, adapterScript: adapter.script, clock: CLOCK, selftestDir: join(CACHE, 'fixtures') })
 
     // ── 3. the real stack ───────────────────────────────────────────────────
@@ -412,6 +434,21 @@ async function main() {
     if (!args.keep) rmSync(work, { recursive: true, force: true })
     else log(`kept work dir: ${work}`)
   }
+}
+
+// Never leave the servers running behind a dying harness.
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(sig, () => {
+    killAllServices()
+    process.exit(130)
+  })
+}
+for (const ev of ['uncaughtException', 'unhandledRejection']) {
+  process.on(ev, (e) => {
+    process.stderr.write(`HARNESS ERROR: ${ev}: ${e?.stack || e}\n`)
+    killAllServices()
+    process.exit(2)
+  })
 }
 
 main().then(

@@ -4,7 +4,8 @@
 #
 #   rig/run.sh                       # everything
 #   rig/run.sh --only 'v-hevc-*'     # a subset
-#   RIG_SKIP_BUILD=1 rig/run.sh      # never invoke cargo
+#   RIG_SKIP_BUILD=1 rig/run.sh      # never invoke cargo (binaries must exist)
+#   RIG_BIN_DIR=/path rig/run.sh     # use prebuilt binaries from there
 #
 # Honours CARGO_TARGET_DIR. RIG_BUILD_JOBS caps cargo's parallelism (default 3).
 set -eu
@@ -12,19 +13,13 @@ RIG_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO=$(dirname "$RIG_DIR")
 TARGET=${CARGO_TARGET_DIR:-$REPO/target}
 
-have_bins() {
-  for d in "${RIG_BIN_DIR:-/nonexistent}" "$TARGET/debug" "$TARGET/release"; do
-    if [ -x "$d/transcoder" ] && { [ -x "$d/media-core" ] || [ -x "$d/media_core" ]; } && { [ ! -d "$REPO/crates/gateway" ] || [ -x "$d/eex-gateway" ] || [ -x "$d/gateway" ]; }; then
-      return 0
-    fi
-  done
-  return 1
-}
-
 case " $* " in
   *" --list "*|*" --gen-only "*|*" --help "*|*" -h "*) ;;
   *)
-    if [ "${RIG_SKIP_BUILD:-0}" != "1" ] && { [ "${RIG_REBUILD:-0}" = "1" ] || ! have_bins; }; then
+    # Always let cargo decide. It is a no-op (about a second) when the binaries
+    # are current, and it is the only reliable guard against a target dir that
+    # still holds ANOTHER checkout's binaries under the same names.
+    if [ "${RIG_SKIP_BUILD:-0}" != "1" ] && [ -z "${RIG_BIN_DIR:-}" ]; then
       PKGS="-p transcoder -p media-core"
       # The Rust gateway did not exist before late 2026; older commits get the rig's shim.
       if [ -d "$REPO/crates/gateway" ]; then PKGS="$PKGS -p gateway"; fi

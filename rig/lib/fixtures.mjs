@@ -137,7 +137,22 @@ export function recipeHash(c, version) {
 }
 
 /** Generate (or reuse) one fixture. Returns { path } or { blocked: reason }. */
-export async function ensureFixture(c, cacheDir) {
+const inFlight = new Map()
+export async function ensureFixture(c, cacheDir, all = []) {
+  // `same`: this case plays another case's clip.
+  if (c.same) {
+    const base = all.find((x) => x.id === c.same)
+    if (!base) return { blocked: `matrix error: same: '${c.same}' names no case` }
+    if (!inFlight.has(base.id)) inFlight.set(base.id, ensureFixture(base, cacheDir, all))
+    return { ...(await inFlight.get(base.id)) }
+  }
+  if (inFlight.has(c.id)) return { ...(await inFlight.get(c.id)) }
+  const p = generateFixture(c, cacheDir)
+  inFlight.set(c.id, p)
+  return { ...(await p) }
+}
+
+async function generateFixture(c, cacheDir) {
   const version = await ffmpegVersion()
   const hash = recipeHash(c, version)
   const dir = join(cacheDir, 'fixtures')

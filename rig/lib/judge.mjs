@@ -38,8 +38,10 @@ function expectedAspect(v) {
 export function expectedFirstSec(c) {
   if (c.firstSec) return c.firstSec
   const start = c.request?.start_secs
-  // An HLS session may begin on the keyframe before the offset (2 s GOP).
-  if (start > 0) return [start - 2.5, start + 1]
+  // A resumed session may begin on the keyframe at or before the offset. The
+  // fixtures have a 2 s GOP, so that is at most 2 s early; anything earlier
+  // means the session started a whole GOP too soon.
+  if (start > 0) return [start - 2, start + 1]
   return [0, 1]
 }
 
@@ -66,7 +68,8 @@ export function judge(c, source, obs, plan, ctx) {
   if (v.error) fails.push(`MediaError code ${v.error.code}: ${v.error.message || '(no message)'}`)
   for (const e of obs.hls_errors || []) {
     const tag = `${e.type}/${e.details}${e.http ? ` HTTP ${e.http}` : ''}${e.reason ? ` (${String(e.reason).slice(0, 90)})` : ''}`
-    if (e.fatal) fails.push(`fatal hls.js error ${tag} at ${e.at_ms} ms${obs.first ? ' — a frame was still presented after an SPA-style retry' : ''}`)
+    const recovered = e.fatal && e.type === 'networkError' && obs.first && obs.first.at_ms > e.at_ms
+    if (e.fatal) fails.push(`fatal hls.js error ${tag} at ${e.at_ms} ms${recovered ? ` — an SPA-style retry then got a first frame at ${obs.first.at_ms} ms` : ''}`)
     else if (e.type === 'mediaError' && !STALL_DETAILS.has(e.details)) fails.push(`hls.js media error ${tag}`)
     else warns.push(`non-fatal hls.js ${tag}`)
   }
