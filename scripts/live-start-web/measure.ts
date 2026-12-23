@@ -15,20 +15,20 @@
 // binary away before building a second checkout into the same target dir: the
 // file name is the same, and cargo may call the first one fresh.
 //
-// picture_ms: from the player being handed the grant to its first presented
-// frame. stalls: `waiting` until `playing` after playback began, seeks excluded.
+// moving_ms: from the player being handed the grant to its second presented
+// frame, playback running. still_ms: to the first, which a hold may show paused.
+// stalls: `waiting` until `playing` after playback began, seeks excluded.
 // EEX_CHROME_PATH names the browser; it needs H.264 and AAC.
-import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
 import { parseArgs } from 'node:util'
 import react from '@vitejs/plugin-react'
 import { chromium } from 'playwright'
 import { build } from 'vite'
+import { sleep, startEngine, stopAll } from './engine.ts'
 
 const here = import.meta.dirname
 const repo = resolve(here, '../..')
@@ -49,26 +49,6 @@ const { values: a } = parseArgs({
   },
 })
 if (!a.bin || !a.out) throw new Error('--bin and --out are required')
-
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
-const children: ChildProcess[] = []
-
-/** Start a child and return the URL it prints as `KEY=http://...`. */
-function serve(key: string, cmd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
-  const child = spawn(cmd, args, {
-    cwd: join(repo, 'crates/iptv'),
-    env: { ...process.env, ...env },
-    stdio: ['ignore', 'pipe', 'ignore'],
-  })
-  children.push(child)
-  return new Promise((ok, fail) => {
-    child.on('exit', (code) => fail(new Error(`${cmd} exited ${code}`)))
-    createInterface({ input: child.stdout! }).on('line', (line) => {
-      const at = line.indexOf(`${key}=`)
-      if (at >= 0) ok(line.slice(at + key.length + 1).trim())
-    })
-  })
-}
 
 async function page(dir: string): Promise<string> {
   await build({
@@ -94,35 +74,17 @@ async function page(dir: string): Promise<string> {
 
 const dist = mkdtempSync(join(tmpdir(), 'live-start-web-'))
 try {
-  const [profile, gop, dir] = a.source.split(':')
-  const external = profile === 'capture'
-  const env: NodeJS.ProcessEnv = { LIVESTART_BENCH: '1' }
-  if (external) {
-    const origin = join(repo, 'scripts/live-replay/origin.py')
-    env.LIVESTART_ORIGIN = await serve('LIVESTART_ORIGIN', 'python3', [origin, '--set', dir, '--only', gop, '--quiet'])
-  } else {
-    env.LIVESTART_PROFILES = profile
-    env.LIVESTART_GOPS = gop
-  }
   const url = await page(dist)
-  const engine = await serve(
-    'LIVESTART_SERVE',
-    resolve(a.bin),
-    ['livestart_bench::serve::serve', '--ignored', '--exact', '--nocapture'],
-    env,
-  )
+  const { base: engine, joins } = await startEngine(a.bin, a.source)
   const browser = await chromium.launch({
     executablePath: process.env.EEX_CHROME_PATH || '/opt/pw-browsers/chromium',
     args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'],
   })
   const json = (path: string) => fetch(engine + path).then((r) => r.json())
 
-  let next = 9001
-  const span = external || gop === 'irregular' ? 4000 : Number(gop) * 1000
   /** One viewing: joins spread over a keyframe interval, `age` s after another viewer began. */
   const run = async (kind: string, i: number, of: number, watchS: number, age = 0) => {
-    const id = external ? gop : String(next++)
-    const phase = 4000 + Math.round(((i + 0.5) / of) * span)
+    const { id, phase } = joins(i, of)
     const tab = await browser.newPage()
     const problems: string[] = []
     tab.on('pageerror', (e) => problems.push(String(e)))
@@ -152,7 +114,7 @@ try {
     const launches = await json(`/bench/release?slot=${encodeURIComponent(grant.sessionId)}&rows=${grant.rows}`)
     const stalls = seen.stalls as { ms: number }[]
     console.log(
-      `${a.label} ${a.source} ${kind} ${i + 1}/${of}: picture ${seen.picture_ms} ms, ` +
+      `${a.label} ${a.source} ${kind} ${i + 1}/${of}: moving ${seen.moving_ms} ms (still ${seen.still_ms}), ` +
         `stalls ${stalls.length} (${stalls.reduce((s, x) => s + x.ms, 0)} ms)`,
     )
     return { kind, phase_ms: phase, watch_s: watchS, age_s: age, ...seen, problems, launches }
@@ -167,11 +129,7 @@ try {
   mkdirSync(dirname(resolve(a.out)), { recursive: true })
   writeFileSync(a.out, JSON.stringify({ label: a.label, source: a.source, rtt_ms: Number(a.rtt), runs }))
 } finally {
-  // Only this run's own engine and origin.
-  for (const c of children) {
-    c.removeAllListeners('exit')
-    c.kill()
-  }
+  stopAll()
   rmSync(dist, { recursive: true, force: true })
 }
 process.exit(0)

@@ -8,11 +8,14 @@ type Stall = { t: number; at: number; ms: number }
 
 const r = (n: number, digits = 0) => Math.round(n * 10 ** digits) / 10 ** digits
 
-/** Give the player a channel, watch it for `watchMs` after its first picture
+/** Give the player a channel, watch it for `watchMs` after its picture moves
  *  (or give up after 40 s without one), and return what the viewer got. */
 async function watch(url: string, watchMs: number) {
   const out = {
-    picture_ms: null as number | null,
+    /** First presented frame, moving or not. */
+    still_ms: null as number | null,
+    /** First frame after it: the picture moves. */
+    moving_ms: null as number | null,
     playing_ms: null as number | null,
     stalls: [] as Stall[],
     // Frames that stayed on screen for over 300 ms once playing, whatever the cause.
@@ -27,6 +30,7 @@ async function watch(url: string, watchMs: number) {
   let video: HTMLVideoElement | null = null
   let waiting: { t: number; at: number } | null = null
   let lastFrame = 0
+  let firstAt = 0
   const endStall = () => {
     if (!waiting) return
     out.stalls.push({ t: r(waiting.t), at: r(waiting.at, 2), ms: r(since() - waiting.t) })
@@ -43,12 +47,15 @@ async function watch(url: string, watchMs: number) {
       if (out.playing_ms !== null && !v.seeking) waiting ??= { t: since(), at: v.currentTime }
     })
     v.addEventListener('seeking', () => (out.seeks += 1))
-    const onFrame = (now: number) => {
+    const onFrame = (now: number, frame: VideoFrameCallbackMetadata) => {
       const t = now - t0
-      out.picture_ms ??= r(t)
-      if (out.playing_ms !== null && lastFrame && t - lastFrame > 300) {
+      if (out.moving_ms !== null && t - lastFrame > 300) {
         out.frozen.push({ t: r(lastFrame), at: r(v.currentTime, 2), ms: r(t - lastFrame) })
       }
+      if (out.still_ms === null) {
+        out.still_ms = r(t)
+        firstAt = frame.mediaTime
+      } else if (out.playing_ms !== null && !v.paused && frame.mediaTime > firstAt) out.moving_ms ??= r(t)
       lastFrame = t
       v.requestVideoFrameCallback(onFrame)
     }
@@ -67,7 +74,7 @@ async function watch(url: string, watchMs: number) {
         const reserve = b.length ? b.end(b.length - 1) - video.currentTime : 0
         out.samples.push({ t: r(t), at: r(video.currentTime, 2), reserve: r(reserve, 2), rate: video.playbackRate })
       }
-      if (out.picture_ms === null ? t < 40_000 : t < out.picture_ms + watchMs) return
+      if (out.moving_ms === null ? t < 40_000 : t < out.moving_ms + watchMs) return
       clearInterval(timer)
       done()
     }, 250)

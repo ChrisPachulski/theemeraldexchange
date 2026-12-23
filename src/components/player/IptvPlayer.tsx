@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import type HlsInstance from 'hls.js'
 import type { HlsConfig } from 'hls.js'
 import type { StreamGrant } from '../../lib/api/iptv'
-import { alignLiveStart, createLiveCushion, isLiveRemux, withEarlyStart, withPromptPlaylists } from './liveCushion'
+import { alignLiveStart, createLiveCushion, createLiveHold, isLiveRemux, withEarlyStart, withPromptPlaylists } from './liveCushion'
 import { canonicalLanguage, languageName, preferredTrackIndex } from '../../lib/playbackPrefs'
 import './IptvPlayer.css'
 
@@ -1000,10 +1000,18 @@ export default function IptvPlayer({
         // channel's channel_offline_upstream) would be lost to a race.
         let lastErrorResponse: { code: number; body: string } | null = null
         const cushion = live ? createLiveCushion({ video, isCancelled: () => cancelled }) : null
-        const hls = new Hls({
+        const hold =
+          live && autoPlay
+            ? createLiveHold({ video, edge: () => hls.latestLevelDetails?.edge, play: () => safePlay(video) })
+            : null
+        const hls: HlsInstance = new Hls({
           ...buildHlsConfig(vodHls),
           ...(cushion && {
-            pLoader: withPromptPlaylists(Hls.DefaultConfig.loader as HlsConfig['pLoader'] & {}, cushion.isThin),
+            pLoader: withPromptPlaylists(
+              Hls.DefaultConfig.loader as HlsConfig['pLoader'] & {},
+              () => hold?.isHolding() || cushion.isThin(),
+              (secs) => hold?.onListed(secs),
+            ),
           }),
           xhrSetup: (xhr: XMLHttpRequest) => {
             xhr.addEventListener('readystatechange', () => {
@@ -1154,6 +1162,7 @@ export default function IptvPlayer({
           video.removeEventListener('timeupdate', stallWatchdog.onProgress)
           video.removeEventListener('playing', onFatalProgress)
           video.removeEventListener('timeupdate', onFatalProgress)
+          hold?.cleanup()
           if (cushion) {
             for (const e of CUSHION_PROGRESS) video.removeEventListener(e, cushion.onProgress)
             for (const e of CUSHION_INTERRUPT) video.removeEventListener(e, cushion.onInterrupt)
@@ -1163,6 +1172,9 @@ export default function IptvPlayer({
         }
         updateHlsTracks()
         if (autoPlay) safePlay(video)
+        // WebKit lets an element play without a click once a click has played
+        // it: take that now, while the viewer's click still counts.
+        if (hold) video.pause()
         return
       }
 
