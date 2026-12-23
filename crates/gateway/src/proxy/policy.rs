@@ -169,7 +169,7 @@ impl Guarded for MediaRoute {
             MatchCandidates | FixMatch => ADMIN,
             ListDuplicates | ListLanguageChecks | ListSecondReading | SubtitleCoverage => ADMIN,
             DownloadSubtitle | TranscribeSubtitle => ADMIN,
-            PutMarker | DeleteMarker => ADMIN,
+            PutMarker | DeleteMarker | MarkerCoverage => ADMIN,
         }
     }
 }
@@ -207,6 +207,8 @@ impl Guarded for IptvRoute {
             Healthz => SERVER_ONLY,
             // The gateway's own calls, made as an admin principal.
             InternalRevokeTokens | InternalEraseMember | InternalAvailability => SERVER_ONLY,
+            // media-core asks before background work.
+            InternalActivity => SERVER_ONLY,
 
             // Browsing the live section and the member's state in it.
             Categories | ListLive | ListVod | VodDetail | ListSeries | SeriesDetail => LIVE,
@@ -232,6 +234,9 @@ impl Guarded for IptvRoute {
             DvrList | DvrGet => LIVE,
             DvrSchedule | DvrDelete => ADMIN,
             DvrGrant => LIVE_PLAYBACK,
+            // Where a recording's ad breaks are, for Skip Ads; offsets only.
+            DvrMarkers => LIVE,
+            DvrPutMarker | DvrDeleteMarker => ADMIN,
             DvrPlay => policy(Access::TokenOrMember).live().cap(Cap::Unrated),
         }
     }

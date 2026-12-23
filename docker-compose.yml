@@ -398,6 +398,22 @@ services:
       # to a same-name film or series: listed under dry-run, moved under on.
       # Titles an admin fixed are never touched in any mode.
       MEDIA_SECOND_READING: "${MEDIA_SECOND_READING:-dry-run}"
+      # Skip-marker detection (src/marker_pass.rs, src/night.rs): finds the
+      # intro and credits of episodes Plex left unmarked, from the opening and
+      # closing minutes of their season's files, and writes them with source
+      # 'detected'; never over a manual or imported marker. It works only in
+      # these hours (UTC), up to so many minutes of work and GB read a night,
+      # and stands still while anything is played, transcoded or recorded.
+      # MEDIA_MARKER_RECAP=on also finds recaps, and reads EVERY episode in
+      # full once to do it. Off unless MEDIA_MARKER_DETECT=on.
+      MEDIA_MARKER_DETECT: "${MEDIA_MARKER_DETECT:-off}"
+      MEDIA_MARKER_RECAP: "${MEDIA_MARKER_RECAP:-off}"
+      MEDIA_MARKER_HOURS_UTC: "${MEDIA_MARKER_HOURS_UTC:-9-15}"
+      MEDIA_MARKER_NIGHT_MINUTES: "${MEDIA_MARKER_NIGHT_MINUTES:-120}"
+      MEDIA_MARKER_NIGHT_GB: "${MEDIA_MARKER_NIGHT_GB:-200}"
+      # Asked whether live TV or a recording is running before such work.
+      MEDIA_IPTV_URL: "${IPTV_SERVICE_URL:-http://iptv:8004}"
+      MEDIA_MARKER_MIN_CONFIDENCE: "${MEDIA_MARKER_MIN_CONFIDENCE:-0.6}"
       RUST_LOG: "${MEDIA_CORE_LOG:-media_core=info}"
 
   # ── iptv — Rust live TV / EPG / DVR service ───────────────────────────────
@@ -480,6 +496,9 @@ services:
       # backend and iptv; unset keeps it off. Recordings go to /data/recordings
       # (the image's DVR_DIR), on the iptv data volume.
       DVR_ENABLED: "${DVR_ENABLED:-}"
+      # Ad breaks in finished recordings (src/ad_detect.rs): AD_DETECT=1 marks them
+      # for the Skip Ads button. Off until it has been scored on real recordings.
+      AD_DETECT: "${AD_DETECT:-}"
       RUST_LOG: "${IPTV_LOG:-iptv=info}"
 
   # ── transcoder (M4) — Rust HLS transcode service ──────────────────────────
