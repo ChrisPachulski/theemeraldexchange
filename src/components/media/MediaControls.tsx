@@ -8,6 +8,8 @@ import { PlaybackSettingsFields } from './PlaybackSettings'
 import { parseTrickplayPlaylist, thumbAt, type TrickplayThumb } from './trickplay'
 import type { MediaChapter, MediaEpisode, MediaMarker } from '../../lib/api/media'
 import type { Cut, FilterCategory } from '../../lib/familyFilters'
+import type { NewMark } from '../../lib/contentReview'
+import { AddMarkForm } from '../review/AddMarkForm'
 import { createCutEnforcer, type CutEnforcer } from './cutPlayback'
 import {
   SPEED_OPTIONS,
@@ -349,6 +351,9 @@ type Props = {
    *  dragging the scrubber previews the frame there. Absent = no preview. */
   trickplayUrl?: string | null
   familyFilter?: FamilyFilterControls | null
+  /** Admin: place a mark by hand at the current position. Offered whether or
+   *  not the admin filters anything in their own viewing. */
+  onAddMark?: (mark: NewMark) => Promise<unknown>
 }
 
 export function MediaControls({
@@ -364,6 +369,7 @@ export function MediaControls({
   chapters,
   trickplayUrl,
   familyFilter,
+  onAddMark,
 }: Props) {
   const [paused, setPaused] = useState(video.paused)
   const [muted, setMuted] = useState(video.muted)
@@ -644,6 +650,7 @@ export function MediaControls({
   // Reports carry the position where the viewer reached for the button, not
   // where playback had got to by the time they picked one.
   const reportPositionRef = useRef<number | null>(null)
+  const [filterOpenedAtMs, setFilterOpenedAtMs] = useState(0)
   const [reportState, setReportState] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
   const absolutePositionMs = () => Math.round((offsetSecs + videoElRef.current.currentTime) * 1000)
   const sendReport = (report: 'missed' | 'wrong_cut') => {
@@ -923,14 +930,15 @@ export function MediaControls({
           <EpisodesIcon />
         </button>
       )}
-      {familyFilter && (
+      {(familyFilter || onAddMark) && (
         <button
-          className="media-controls__button media-controls__button--active"
+          className={'media-controls__button' + (familyFilter ? ' media-controls__button--active' : '')}
           type="button"
           popoverTarget={filterId}
           aria-label="Family filters"
           onClick={() => {
             reportPositionRef.current = absolutePositionMs()
+            setFilterOpenedAtMs(reportPositionRef.current)
             setReportState('idle')
           }}
         >
@@ -979,7 +987,7 @@ export function MediaControls({
           />
         </div>
       )}
-      {familyFilter && (
+      {(familyFilter || onAddMark) && (
         <div
           id={filterId}
           popover="auto"
@@ -988,6 +996,7 @@ export function MediaControls({
           aria-label="Family filters"
         >
           <h3 className="media-controls__heading media-controls__heading--first">Family filters</h3>
+          {familyFilter && (<>
           <p className="media-controls__filter-notice">{familyFilter.notice}</p>
           <p className="media-controls__filter-hint">Tell us when the filter gets it wrong here.</p>
           <div className="media-controls__filter-actions">
@@ -1015,6 +1024,10 @@ export function MediaControls({
                 ? 'Could not send the report. Try again.'
                 : ''}
           </p>
+          </>)}
+          {onAddMark && (
+            <AddMarkForm openedAtMs={filterOpenedAtMs} positionMs={absolutePositionMs} onAdd={onAddMark} />
+          )}
         </div>
       )}
       <div

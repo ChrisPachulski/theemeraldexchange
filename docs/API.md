@@ -301,7 +301,8 @@ per category (`violence`, `sex`, `language`, `flashing`), each
 `{ "action": "off" | "skip" | "mute", "minLevel": 1..3 }`. `mute` is valid
 only for `language`, and the player acts on marks of level `minLevel` and
 above. An absent `filters` or category is off, and the key is omitted from
-the document then. Unlike the rating cap, filters set on an admin's own sub
+the document then. A PUT without the `filters` key keeps the stored filters,
+so an older client cannot erase them; `null` or `{}` clears them. Unlike the rating cap, filters set on an admin's own sub
 apply to that admin's viewing.
 
 ## /api/policy
@@ -449,7 +450,15 @@ for TMDB can also be available without media-core.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | POST | `/api/media/playback/:kind/:id` | session + rating cap | Orchestrate a media-core playback grant: direct-play token, or start a transcoder HLS session and return a remux token + manifest/heartbeat/stop URLs. |
-| ALL | `/api/media/*` (catch-all) | stream token (`?t=`) on `/stream/:kind/:id`; session elsewhere | Proxy every other media-core JSON/metadata route and the direct `/stream` byte range; mirrors a `watched` signal to the recommender on a successful `POST /watch`. |
+| any | `/api/media/*` | per route; stream token (`?t=`) or session + rating cap on `/stream/:kind/:id` | Proxy media-core's routes. Mirrors a `watched` signal to the recommender on a successful `POST /watch`. |
+
+The proxies for `/api/media`, `/api/transcode`, `/api/iptv` and `/api/dvr`
+forward only the routes in the services' own tables
+([`routes.rs`](../crates/emerald-contracts/src/routes.rs)), each under the
+policy stated in [`policy.rs`](../crates/gateway/src/proxy/policy.rs); any
+other path or method is a 404. Under `/api/media`, scanning, refreshing and
+matching titles, the duplicate and language reports, downloading or
+transcribing subtitles, and writing markers are admin-only.
 
 Watch state is per member. `GET /watch/next-up` lists the next unwatched
 episode of each show the member is between episodes of. `POST /watch/bulk`
@@ -465,11 +474,21 @@ Family filters skip or mute; they never alter the film file. Media-core
 keeps the marks and the gateway proxies them like any other media route.
 They are a help, not a guarantee.
 
+What the scene detector finds is a suggestion. Its violence, sex and flashing
+marks reach nobody's player until an admin approves them (`#/review` in the
+web app). `AUTO_CATEGORIES` in media-core names the categories that apply
+without review: `language` only, until the detector catches 98% of strong
+moments with under 2 wrong cuts per film.
+
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/media/content-marks?media_kind=&media_id=` | session + rating cap | `{ analysis, items }`: a title's marks ordered by `start_ms`. `analysis: null` means the title has not been checked. |
-| PUT | `/api/media/content-marks` | admin | Store an analyzer's marks document: replaces the title's `detected` marks in one transaction (manual ones survive) and records the analysis. Returns `{ ok, replaced }`. |
+| GET | `/api/media/content-marks/:kind/:id` | session + rating cap | `{ analysis, items }`: a title's approved marks ordered by `start_ms`. `analysis: null` means the title has not been checked, and `analysis.checked` lists only the categories that need no review or are signed off. |
+| PUT | `/api/media/content-marks` | admin | Store an analyzer's marks document: replaces the title's `detected` marks nobody has reviewed, in one transaction, and records the analysis, clearing its sign-offs. Returns `{ ok, replaced }`, the number of marks stored. |
 | POST | `/api/media/content-marks/manual` | admin | Add one hand-placed mark. Returns `{ ok, id }`. |
+| GET | `/api/media/content-marks/review` | admin | `{ auto, films }`: every analyzed title with its `suggested`, `approved` and `rejected` counts, raw `checked`, `reviewed` and `analyzed_at`; the ones needing review first. `?media_kind=` narrows it. |
+| GET | `/api/media/content-marks/review/:kind/:id` | admin | `{ title, auto, analysis, items }`: every mark of one title with its `status`, `detector` and `note`, and the raw `checked` and `reviewed` in `analysis`. |
+| PUT | `/api/media/content-marks/:id` | admin | Approve, reject or adjust one mark: `{ status?, start_ms?, end_ms?, level? }`. Returns `{ ok, mark }`. |
+| POST | `/api/media/content-marks/reviewed` | admin | Sign categories off: `{ media_kind, media_id, categories }`. Returns `{ ok, reviewed }`. 409 while a mark in them is still `suggested`; 400 for one the analyzer did not check. |
 | DELETE | `/api/media/content-marks/:id` | admin | Remove one mark. |
 | POST | `/api/media/content-reports` | session | Report a `missed` moment or a `wrong_cut` at `position_ms`, stored under the caller's sub. |
 | GET | `/api/media/content-reports` | admin | With `media_kind` and `media_id`: `{ missed, wrong_cut, items }`. Without `media_id`: `{ films }`, the counts per reported title. |
@@ -477,13 +496,71 @@ They are a help, not a guarantee.
 A mark is `{ category, level, start_ms, end_ms, action }` on a `movie` or
 `episode`: `level` 1 mild to 3 strong, `action` `skip` or `mute` (`mute` for
 `language` only), and `0 <= start_ms < end_ms`. The marks document adds
-`analyzer_version`, `duration_ms`, optional `analysis_secs`, `checked` (the
+`analyzer_version`, `duration_ms`, optional `analysis_secs`, `by_ear` (true when
+swearing was found by listening, without subtitles; default false), `checked` (the
 categories really looked at; the player says which were not) and up to 20,000
 `marks` in those categories, each with optional `confidence` (0 to 1), `detector` and `note`.
+A mark's `status` is `suggested`, `approved` or `rejected`. Manual marks are
+always `approved`: delete one instead of rejecting it. A re-analysis keeps
+every mark an admin decided on or adjusted, and drops a new one when a decided
+mark of the same category covers at least half of it.
+Setting a mark back to `suggested` undoes the decision and takes back its
+category's sign-off. A member gets a 403 from every admin route here.
 Invalid input is a 400 and stores nothing; an unknown title is a 404. The
 gateway caps a proxied body at 1 MiB, so a larger document goes to media-core
 directly. A member's reports are erased with their watch history
 (`DELETE /watch`).
+
+### What a player needs for family filters
+
+The web player is the reference: `src/lib/familyFilters.ts` (the plan, the
+wording and the age presets) and `src/components/media/cutPlayback.ts` (acting
+on it). Any other client must turn the same marks and filters into the same
+cuts; `src/lib/familyFilters.test.ts` holds the cases.
+
+1. **Settings.** Read `filters` from `GET /api/policy`, for admins too. With
+   no category on, do nothing further and show nothing.
+2. **Marks.** `GET /api/media/content-marks/:kind/:id` once per movie or episode.
+   Never hold playback for it. Use `analysis.checked` for the notice. Every mark
+   in the answer is approved: there is no status to look at.
+3. **Cut plan, in this order.** Keep marks whose category is on and whose
+   `level >= minLevel`; the action is the person's, not the mark's. Clamp to
+   the title's length. Merge cuts of the same action that overlap or are less
+   than 1500 ms apart. Take skips out of mutes (a mute across a skip becomes
+   two). Drop cuts under 200 ms.
+4. **Playback.** Entering a skip seeks to its end, 40 ms early; seeking into
+   one lands at its end; one that reaches the end of the title finishes it.
+   Never retry a skip more than twice. A mute starts 60 ms early, touches only
+   the mute state, and gives way to a viewer who mutes or unmutes. Both leads
+   scale with playback speed.
+5. **Reports.** "Missed one" and "Should not have cut" post `missed` and
+   `wrong_cut` with the position where the viewer opened the menu, plus the
+   last cut's `category` for `wrong_cut`.
+
+The notice before playback, for a person with any category on:
+
+| State | Text |
+|---|---|
+| Cuts planned | `Will skip 2 violent moments (1 min 5 s) and mute language 3 times. A help, not a guarantee.` |
+| Nothing found | `Nothing found to skip or mute. A help, not a guarantee.` |
+| Some filtered categories not in `checked` | Either text above with `Not checked for swearing.` before the last sentence |
+| No filtered category in `checked`, no cuts | `Not checked for violence and sex. Nothing will be skipped.` |
+| `checked` empty or no analysis, no cuts | `This film has not been checked. Nothing will be skipped.` |
+| `analysis.by_ear`, and swearing is filtered and checked | The first two texts, with `Swearing was found by listening, so expect some misses.` before the last sentence |
+| Marks failed to load | `Family filters could not be loaded. Nothing will be skipped.` |
+
+The admin's member settings need, per category, off or skip (language also
+mute) and a level: mild and above, moderate and above, strong only. The age
+starting points (`AGE_PRESETS`) fill these in for editing and are not stored:
+
+| Age | `violence` | `sex` | `language` |
+|---|---|---|---|
+| Under 8 | skip, 1 | skip, 1 | mute, 1 |
+| 8 to 12 | skip, 3 | skip, 1 | mute, 3 |
+| 13 to 16 | skip, 3 | skip, 3 | off |
+| 17 and over | off | off | off |
+
+`flashing` is separate from age and is kept when a starting point is applied.
 
 ## /api/transcode
 
@@ -492,11 +569,11 @@ directly. A member's reports are erased with their watch history
 With `USE_MEDIA_CORE=1`, session URLs carry a session-bound stream token.
 Close a video by posting to the returned `stopUrl`. The gateway adds
 the stream token to relative HLS references, including initialization maps.
-Grant creation and warm-up are internal service operations.
+Grant creation, warm-up and language checks are internal service operations.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| ALL | `/api/transcode/*` (catch-all) | stream token (`?t=`, kind media-HLS, on `/session/:sid/*`) or session | Authenticated proxy for the transcoder's HLS surface (manifest + segments), minting the internal-principal bearer on every forwarded request and rewriting manifest URIs to carry the token. |
+| any | `/api/transcode/sessions`, `/api/transcode/session/:sid/*` | stream token (`?t=`, kind media-HLS, on `/session/:sid/*`) or session | Authenticated proxy for the transcoder's HLS surface (manifest + segments), minting the internal-principal bearer on every forwarded request and rewriting manifest URIs to carry the token. |
 
 ## SPA fallback
 

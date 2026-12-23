@@ -43,6 +43,9 @@ const UsersTab = lazy(() =>
   import('./components/tabs/UsersTab').then((m) => ({ default: m.UsersTab })),
 )
 const IptvTab = lazy(() => import('./components/tabs/IptvTab'))
+const ReviewTab = lazy(() =>
+  import('./components/tabs/ReviewTab').then((m) => ({ default: m.ReviewTab })),
+)
 const YouTubeTab = lazy(() =>
   import('./components/tabs/YouTubeTab').then((m) => ({ default: m.YouTubeTab })),
 )
@@ -71,6 +74,7 @@ const TABS: Record<Route, React.ComponentType> = {
   live: IptvTab,
   youtube: YouTubeTab,
   music: MusicTab,
+  review: ReviewTab,
 }
 
 function Shell() {
@@ -84,6 +88,7 @@ function Shell() {
   const ratingGate = useRatingGate()
   // The Users tab is admin-only. Non-admins who land on /users via a
   // stale link get bounced home rather than seeing an error page.
+  // The family-filter review (#/review) is admin-only the same way.
   // The Live tab is gated by IPTV_DISABLED — bounce on stale links too
   // (the route still exists in the enum so old bookmarks don't 404 the
   // SPA itself; they just round-trip to home).
@@ -104,15 +109,17 @@ function Shell() {
   const musicOff = !limits.isPlaceholderData && limits.data?.musicEnabled !== true
   useEffect(() => {
     if (route === 'users' && !usersOk) navigate('home')
+    if (route === 'review' && !isAdmin) navigate('home')
     if (route === 'live' && !liveOk) navigate('home')
     if (route === 'tv' && !sonarrEnabled) navigate('home')
     if (route === 'movies' && !radarrEnabled) navigate('home')
     if (route === 'downloads' && !downloadsOk) navigate('home')
     if (route === 'youtube' && youtubeOff) navigate('home')
     if (route === 'music' && musicOff) navigate('home')
-  }, [route, usersOk, liveOk, sonarrEnabled, radarrEnabled, downloadsOk, youtubeOff, musicOff, navigate])
+  }, [route, isAdmin, usersOk, liveOk, sonarrEnabled, radarrEnabled, downloadsOk, youtubeOff, musicOff, navigate])
   const blocked =
     (route === 'users' && !usersOk) ||
+    (route === 'review' && !isAdmin) ||
     (route === 'live' && !liveOk) ||
     (route === 'tv' && !sonarrEnabled) ||
     (route === 'movies' && !radarrEnabled) ||
@@ -148,11 +155,10 @@ function Shell() {
           <ActiveTab />
         </Suspense>
       </main>
-      {effectiveRoute !== 'live' && <ReplayButton />}
+      {effectiveRoute !== 'live' && effectiveRoute !== 'review' && <ReplayButton />}
       {linkCode !== null && (
         <LinkDeviceModal
           initialCode={linkCode}
-          autoSubmit
           onClose={() => {
             clearPendingLinkCode()
             setLinkCode(null)

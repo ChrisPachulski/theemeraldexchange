@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AGE_PRESETS,
   FILTER_CATEGORIES,
   NOTICE_UNCHECKED,
   anyFilterOn,
@@ -233,6 +234,36 @@ describe('summarizePlan', () => {
     expect(summarizePlan([], { checked: seen, filters: onlySwearing })?.state).toBe('unchecked')
   })
 
+  it('says when swearing was found by listening alone', () => {
+    const text = (checked: string[], filters: FamilyFilters) => summarizePlan([], { checked, byEar: true, filters })?.text
+    const heard = 'Swearing was found by listening, so expect some misses.'
+    expect(text(CHECKED, ALL)).toBe(`Nothing found to skip or mute. ${heard} A help, not a guarantee.`)
+    expect(text(['language'], ALL)).toBe(
+      `Nothing found to skip or mute. Not checked for violence, sex and flashing lights. ${heard} A help, not a guarantee.`,
+    )
+    // Not for someone who does not filter swearing.
+    expect(text(CHECKED, { violence: { action: 'skip', minLevel: 1 } })).not.toContain('listening')
+  })
+
+  it('names what still waits for review on an analyzed film nobody has reviewed', () => {
+    // The server leaves unreviewed categories out of `checked`: only swearing
+    // applies without an admin.
+    const unreviewed = ['language']
+    expect(summarizePlan([], { checked: unreviewed, filters: ALL })?.text).toBe(
+      'Nothing found to skip or mute. Not checked for violence, sex and flashing lights. A help, not a guarantee.',
+    )
+    const muted = buildCutPlan([mark('language', 3, 10_000, 10_400)], ALL, HOUR)
+    expect(summarizePlan(muted, { checked: unreviewed, filters: ALL })?.text).toBe(
+      'Will mute language once. Not checked for violence, sex and flashing lights. A help, not a guarantee.',
+    )
+    // Filtering none of what was checked: still named, never "clean".
+    const scenes = { violence: { action: 'skip', minLevel: 1 }, sex: { action: 'skip', minLevel: 1 } } as const
+    expect(summarizePlan([], { checked: unreviewed, filters: scenes })).toMatchObject({
+      state: 'unchecked',
+      text: 'Not checked for violence and sex. Nothing will be skipped.',
+    })
+  })
+
   it('says nothing when the person has no filter on', () => {
     expect(summarizePlan([], { checked: CHECKED, filters: undefined })).toBeNull()
     expect(summarizePlan([], { checked: [], filters: { violence: { action: 'off', minLevel: 1 } } })).toBeNull()
@@ -306,5 +337,22 @@ describe('formatCutDuration', () => {
     expect(formatCutDuration(120_000)).toBe('2 min')
     expect(formatCutDuration(130_000)).toBe('2 min 10 s')
     expect(formatCutDuration(3_780_000)).toBe('1 h 3 min')
+  })
+})
+
+describe('AGE_PRESETS', () => {
+  it('cuts what each age should not see, and nothing at 17', () => {
+    const items = FILTER_CATEGORIES.flatMap((c, i) =>
+      [1, 2, 3].map((l) => mark(c, l, (i * 3 + l) * 60_000, (i * 3 + l) * 60_000 + 5_000)),
+    )
+    const cutsPer = (label: string) => {
+      const cuts = buildCutPlan(items, AGE_PRESETS.find((p) => p.label === label)!.filters, HOUR)
+      return FILTER_CATEGORIES.map((c) => cuts.filter((k) => k.categories.includes(c)).length)
+    }
+    // violence, sex, language, flashing: how many of the three levels go.
+    expect(cutsPer('Under 8')).toEqual([3, 3, 3, 0])
+    expect(cutsPer('8 to 12')).toEqual([1, 3, 1, 0])
+    expect(cutsPer('13 to 16')).toEqual([1, 1, 0, 0])
+    expect(cutsPer('17 and over')).toEqual([0, 0, 0, 0])
   })
 })

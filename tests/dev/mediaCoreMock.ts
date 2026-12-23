@@ -85,16 +85,155 @@ const json = (body: unknown, status = 200) => Response.json(body, { status })
 
 // ── Family filters (content marks + reports) ───────────────────────────
 //
-// Movie 1 is the one "checked" title: two marks timed to fit the 10 s sample
-// (a violent stretch to skip, a word to mute), so the player's cut plan can be
-// watched end to end. Every other title answers `analysis: null` (not
-// checked). Reports are kept in memory.
+// Movie 1 is the one analyzed title. Two of its marks are in force, timed to
+// fit the 10 s sample (a violent stretch to skip, a word to mute), so the
+// player's cut plan can be watched end to end; two more are suggestions, so the
+// review screen (#/review) has work. Every other title answers `analysis: null`
+// (not checked). Decisions and reports are kept in memory.
 const CHECKED_MOVIE_ID = 1
-const MOCK_MARKS = [
-  { id: 1, category: 'violence', level: 3, start_ms: 2000, end_ms: 4000, action: 'skip', source: 'detected', confidence: 0.91 },
-  { id: 2, category: 'language', level: 2, start_ms: 6000, end_ms: 6600, action: 'mute', source: 'detected', confidence: 0.84 },
+const MARK_CATEGORIES = ['violence', 'sex', 'language', 'flashing']
+const AUTO_CATEGORIES = ['language']
+type MockMark = {
+  id: number
+  media_kind: string
+  media_id: number
+  category: string
+  level: number
+  start_ms: number
+  end_ms: number
+  action: string
+  source: 'detected' | 'manual'
+  confidence: number | null
+  detector: string | null
+  note: string | null
+  status: 'suggested' | 'approved' | 'rejected'
+}
+const detected = (m: Pick<MockMark, 'id' | 'category' | 'level' | 'start_ms' | 'end_ms' | 'action' | 'confidence' | 'status'>): MockMark => ({
+  media_kind: 'movie',
+  media_id: CHECKED_MOVIE_ID,
+  source: 'detected',
+  detector: m.category === 'language' ? 'subtitles' : 'clip-zs',
+  note: null,
+  ...m,
+})
+let contentMarks: MockMark[] = [
+  detected({ id: 1, category: 'violence', level: 3, start_ms: 2000, end_ms: 4000, action: 'skip', confidence: 0.91, status: 'approved' }),
+  detected({ id: 3, category: 'violence', level: 2, start_ms: 5000, end_ms: 5800, action: 'skip', confidence: 0.55, status: 'suggested' }),
+  detected({ id: 2, category: 'language', level: 2, start_ms: 6000, end_ms: 6600, action: 'mute', confidence: 0.84, status: 'approved' }),
+  detected({ id: 4, category: 'sex', level: 1, start_ms: 8000, end_ms: 9500, action: 'skip', confidence: 0.41, status: 'suggested' }),
 ]
+let nextMarkId = 5
+const CONTENT_ANALYSIS = {
+  analyzer_version: '0.1.0',
+  analyzed_at: '2026-01-01T00:00:00Z',
+  duration_ms: 10_000,
+  analysis_secs: 1.5,
+  checked: MARK_CATEGORIES,
+}
+let reviewedCategories: string[] = []
+
+const titleOf = (kind: string | null, id: number): string | undefined =>
+  kind === 'movie'
+    ? MOVIES.find((m) => m.id === id)?.title
+    : (EPISODES.find((e) => kind === 'episode' && e.id === id)?.title ?? undefined)
+
+/** The content-marks routes, or null when the request is for something else. */
+async function contentMarkRoutes(req: Request, url: URL): Promise<Response | null> {
+  const path = url.pathname.replace(/^\/api\/media\/content-marks/, '')
+  if (path === url.pathname) return null
+  const method = req.method
+  const isTitle = (k: unknown) => k === 'movie' || k === 'episode'
+  const isAnalyzed = (k: unknown, i: number) => k === 'movie' && i === CHECKED_MOVIE_ID
+  const marksOf = (k: unknown, i: number) =>
+    contentMarks.filter((m) => m.media_kind === k && m.media_id === i).sort((a, b) => a.start_ms - b.start_ms)
+  const body = method === 'PUT' || method === 'POST' ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {}
+
+  const own = /^\/(?!review\/)([^/]+)\/([^/]+)$/.exec(path)
+  if (method === 'GET' && own) {
+    const [kind, id] = [own[1], Number(own[2])]
+    if (!isTitle(kind) || !Number.isFinite(id)) return json({ error: 'invalid_media' }, 400)
+    const checked = MARK_CATEGORIES.filter((c) => AUTO_CATEGORIES.includes(c) || reviewedCategories.includes(c))
+    return json({
+      analysis: isAnalyzed(kind, id) ? { ...CONTENT_ANALYSIS, checked } : null,
+      items: marksOf(kind, id)
+        .filter((m) => m.status === 'approved')
+        .map((m) => ({
+          id: m.id, category: m.category, level: m.level, start_ms: m.start_ms, end_ms: m.end_ms,
+          action: m.action, source: m.source, confidence: m.confidence,
+        })),
+    })
+  }
+  if (method === 'GET' && path === '/review') {
+    const marks = marksOf('movie', CHECKED_MOVIE_ID)
+    const count = (status: string) => marks.filter((m) => m.status === status).length
+    return json({
+      auto: AUTO_CATEGORIES,
+      films: [
+        {
+          media_kind: 'movie', media_id: CHECKED_MOVIE_ID, title: titleOf('movie', CHECKED_MOVIE_ID),
+          suggested: count('suggested'), approved: count('approved'), rejected: count('rejected'),
+          checked: MARK_CATEGORIES, reviewed: reviewedCategories, analyzed_at: CONTENT_ANALYSIS.analyzed_at,
+        },
+      ],
+    })
+  }
+  const one = /^\/review\/([a-z]+)\/(\d+)$/.exec(path)
+  if (method === 'GET' && one) {
+    const [kind, id] = [one[1], Number(one[2])]
+    const title = titleOf(kind, id)
+    if (title === undefined) return json({ error: 'not found' }, 404)
+    return json({
+      title,
+      auto: AUTO_CATEGORIES,
+      analysis: isAnalyzed(kind, id) ? { ...CONTENT_ANALYSIS, reviewed: reviewedCategories } : null,
+      items: marksOf(kind, id),
+    })
+  }
+  if (method === 'POST' && path === '/manual') {
+    const mark: MockMark = {
+      id: nextMarkId++,
+      media_kind: String(body.media_kind), media_id: Number(body.media_id), category: String(body.category),
+      level: Number(body.level), start_ms: Number(body.start_ms), end_ms: Number(body.end_ms), action: String(body.action),
+      source: 'manual', confidence: null, detector: null, note: null, status: 'approved',
+    }
+    if (!isTitle(mark.media_kind) || !MARK_CATEGORIES.includes(mark.category) || !(mark.end_ms > mark.start_ms)) {
+      return json({ error: 'invalid_mark' }, 400)
+    }
+    contentMarks.push(mark)
+    return json({ ok: true, id: mark.id })
+  }
+  if (method === 'POST' && path === '/reviewed') {
+    const categories = Array.isArray(body.categories) ? body.categories.map(String) : []
+    if (categories.length === 0 || !isAnalyzed(body.media_kind, Number(body.media_id)) || categories.some((c) => !MARK_CATEGORIES.includes(c))) {
+      return json({ error: 'invalid_categories' }, 400)
+    }
+    if (contentMarks.some((m) => m.status === 'suggested' && categories.includes(m.category))) {
+      return json({ error: 'conflict' }, 409)
+    }
+    reviewedCategories = MARK_CATEGORIES.filter((c) => reviewedCategories.includes(c) || categories.includes(c))
+    return json({ ok: true, reviewed: reviewedCategories })
+  }
+  const mark = /^\/\d+$/.test(path) ? contentMarks.find((m) => m.id === Number(path.slice(1))) : undefined
+  if (method === 'PUT' && mark) {
+    const next = { ...mark }
+    if (body.status === 'suggested' || body.status === 'approved' || body.status === 'rejected') next.status = body.status
+    for (const key of ['start_ms', 'end_ms', 'level'] as const) if (body[key] !== undefined) next[key] = Number(body[key])
+    if (!(next.end_ms > next.start_ms) || (next.source === 'manual' && next.status !== 'approved')) {
+      return json({ error: 'invalid_mark' }, 400)
+    }
+    Object.assign(mark, next)
+    if (mark.status === 'suggested') reviewedCategories = reviewedCategories.filter((c) => c !== mark.category)
+    return json({ ok: true, mark })
+  }
+  if (method === 'DELETE' && mark) {
+    contentMarks = contentMarks.filter((m) => m !== mark)
+    return json({ ok: true })
+  }
+  return json({ error: 'not found' }, 404)
+}
+
 type MockContentReport = {
+  id: number
   media_kind: string
   media_id: number
   kind: 'missed' | 'wrong_cut'
@@ -159,25 +298,8 @@ export async function handle(req: Request): Promise<Response> {
   }
 
   // ── Family filters ──────────────────────────────────────────────────
-  if (method === 'GET' && path === '/api/media/content-marks') {
-    const kind = url.searchParams.get('media_kind')
-    const id = Number(url.searchParams.get('media_id'))
-    if ((kind !== 'movie' && kind !== 'episode') || !Number.isFinite(id)) {
-      return json({ error: 'invalid_media' }, 400)
-    }
-    if (kind === 'movie' && id === CHECKED_MOVIE_ID) {
-      return json({
-        analysis: {
-          analyzer_version: '0.1.0',
-          analyzed_at: '2026-01-01T00:00:00Z',
-          duration_ms: 10_000,
-          analysis_secs: 1.5, checked: ['violence', 'sex', 'language', 'flashing'],
-        },
-        items: MOCK_MARKS,
-      })
-    }
-    return json({ analysis: null, items: [] })
-  }
+  const marksResponse = await contentMarkRoutes(req, url)
+  if (marksResponse) return marksResponse
   if (method === 'POST' && path === '/api/media/content-reports') {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
     const id = Number(body.media_id)
@@ -192,6 +314,7 @@ export async function handle(req: Request): Promise<Response> {
       return json({ error: 'invalid_report' }, 400)
     }
     contentReports.push({
+      id: contentReports.length + 1,
       media_kind: body.media_kind,
       media_id: id,
       kind: body.kind,

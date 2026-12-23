@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import IptvPlayer from '../player/IptvPlayer'
 import { MediaControls, type EpisodeNav, type FamilyFilterControls } from './MediaControls'
 import { episodeCode } from './EpisodePicker'
@@ -14,6 +14,8 @@ import {
 import { useReportWatch } from '../../lib/hooks/useMediaLibrary'
 import { useFamilyFilters } from '../../lib/hooks/usePolicy'
 import { buildCutPlan, summarizePlan, type ContentMarks, type FilterCategory } from '../../lib/familyFilters'
+import type { NewMark } from '../../lib/contentReview'
+import { useAuth } from '../../lib/auth'
 import { useModalA11y } from '../../lib/hooks/useModalA11y'
 import { getPlaybackPrefs, subtitleCueVars, usePlaybackPrefs } from '../../lib/playbackPrefs'
 import { ResumePrompt } from './ResumePrompt'
@@ -57,6 +59,10 @@ type Props = {
   /** An end-card pick: the owner plays it in place or opens its detail. */
   onPickRelated?: (item: RelatedItem) => void
   onClose: () => void
+  /** An admin judging a filter mark: the film plays whole (the admin's own
+   *  filters are ignored, or the scene in question would be skipped) and leaves
+   *  no trace in their watch progress. This is the bar shown over it. */
+  reviewBar?: ReactNode
 }
 
 export type MediaPlayerViewProps = {
@@ -112,6 +118,9 @@ export type MediaPlayerViewProps = {
   /** Family filters for this title (the person has one on): the notice shown
    *  from before playback starts, and the plan the controls apply. */
   familyFilter?: FamilyFilterControls | null
+  /** Admin: place a mark by hand at the current position. */
+  onAddMark?: (mark: NewMark) => Promise<unknown>
+  reviewBar?: ReactNode
 }
 
 // The end card's More like this. Its own component so the player only needs
@@ -130,6 +139,9 @@ function EndCardRelated({ related, onPick }: { related: TmdbRef; onPick: (item: 
     />
   )
 }
+
+/** Watch reporting while reviewing: nothing is saved. */
+const noWatchReport: ReturnType<typeof useReportWatch> = () => undefined
 
 /** Presentational half of the player modal, exported so the node vitest env
  *  (no DOM — the stateful component's effects can't be mounted) can assert
@@ -166,6 +178,8 @@ export function MediaPlayerView({
   onKeepWatching,
   endCard,
   familyFilter,
+  onAddMark,
+  reviewBar,
 }: MediaPlayerViewProps) {
   const promptingResume = !error && !streamGrant && resumePromptSecs != null
   // Session-relative produced edge of the growing HLS transcode, reported by
@@ -197,6 +211,7 @@ export function MediaPlayerView({
           ×
         </button>
       </div>
+      {reviewBar}
       {/* Informational only: it never takes focus or waits for an answer, so
           autoplay (Up Next, Continue Watching) runs straight through it. */}
       {familyFilter && (
@@ -256,6 +271,7 @@ export function MediaPlayerView({
               episodeNav={episodeNav}
               trickplayUrl={trickplayUrl}
               familyFilter={familyFilter}
+              onAddMark={onAddMark}
             />
           )}
         </>
@@ -340,13 +356,17 @@ export function MediaPlayer({
   related,
   onPickRelated,
   onClose,
+  reviewBar,
 }: Props) {
+  const { isAdmin } = useAuth()
+  const reviewing = reviewBar != null
   const [grant, setGrant] = useState<PlaybackGrant | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [sessionLost, setSessionLost] = useState(false)
   // Bumped by "Play again" after a session-lost 404 to re-run the grant flow.
   const [sessionKey, setSessionKey] = useState(0)
-  const report = useReportWatch(kind, id)
+  const saveWatch = useReportWatch(kind, id)
+  const report = reviewing ? noWatchReport : saveWatch
   // Where the CURRENT session starts in title time. null = a saved resume
   // point exists and the user hasn't chosen resume-or-start-over yet (no
   // session runs). Set by the prompt choice, then overwritten by stall
@@ -508,7 +528,8 @@ export function MediaPlayer({
   // content marks. Nothing is fetched while every filter is off. Playback
   // never waits on either read: the filters are a help, not a gate. A failed
   // read (or a media-core without the route) is reported as such.
-  const filters = useFamilyFilters()
+  const ownFilters = useFamilyFilters()
+  const filters = reviewing ? null : ownFilters
   const filterable = filters != null && (kind === 'movie' || kind === 'episode')
   const [marksState, setMarksState] = useState<{ kind: PlayableKind; id: number; marks: ContentMarks | null } | null>(
     null,
@@ -540,7 +561,7 @@ export function MediaPlayer({
   const filterNotice = !marksLoaded
     ? null
     : marks
-      ? (summarizePlan(cuts, { checked: marks.analysis?.checked ?? [], filters })?.text ?? null)
+      ? (summarizePlan(cuts, { checked: marks.analysis?.checked ?? [], byEar: marks.analysis?.by_ear, filters })?.text ?? null)
       : 'Family filters could not be loaded. Nothing will be skipped.'
 
   // "Play again" (session lost or frozen) re-grants where playback stopped,
@@ -654,6 +675,7 @@ export function MediaPlayer({
   // backgrounded tab may keep playing audio or come right back.
   useEffect(() => {
     const flushProgress = () => {
+      if (reviewing) return
       const { pos, dur } = latest.current
       if (!latest.current.sampled || pos <= 0) return
       const completed = latest.current.ended || isPlaybackComplete(pos, dur)
@@ -672,7 +694,7 @@ export function MediaPlayer({
       window.removeEventListener('pagehide', onPageHide)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [kind, id])
+  }, [kind, id, reviewing])
 
   // Idle clock for the Still watching? gate: any click or key inside the
   // player counts as the viewer being present.
@@ -760,6 +782,13 @@ export function MediaPlayer({
     (report: 'missed' | 'wrong_cut', positionMs: number, category?: FilterCategory) =>
       mediaApi.reportContent({ kind, id, report, positionMs, category }),
     [kind, id],
+  )
+  const onAddMark = useMemo(
+    () =>
+      isAdmin && (kind === 'movie' || kind === 'episode')
+        ? (mark: NewMark) => mediaApi.addMark(kind, id, mark)
+        : undefined,
+    [isAdmin, kind, id],
   )
   const familyFilter = useMemo<FamilyFilterControls | null>(
     () =>
@@ -891,6 +920,8 @@ export function MediaPlayer({
       onKeepWatching={keepWatching}
       endCard={showEndCard ? { onReplay: replay, related, onPick: onPickRelated } : null}
       familyFilter={familyFilter}
+      onAddMark={onAddMark}
+      reviewBar={reviewBar}
     />
   )
 }

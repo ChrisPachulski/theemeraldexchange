@@ -856,6 +856,14 @@ async fn admin_policy_routes() {
     assert_eq!(put(&admin, json!({ "filters": {} })).await.body, OPEN);
     assert_eq!(put(&admin, json!({ "filters": null })).await.body, OPEN);
 
+    // An older client's save has no `filters` key: it changes the rest and
+    // keeps them. Only an explicit null or {} clears them.
+    put(&admin, json!({ "filters": filters })).await;
+    let r = put(&admin, json!({ "maxContentRating": "PG", "kid": true })).await;
+    let kept = json!({ "maxContentRating": "PG", "allowedSections": null, "kid": true, "filters": filters });
+    assert_eq!(serde_json::from_str::<Value>(&r.body).unwrap(), kept);
+    assert_eq!(put(&admin, json!({ "filters": null })).await.body, OPEN);
+
     let r = t
         .call(
             "PUT",

@@ -10,6 +10,12 @@
 -- every re-analysis) from an admin's hand corrections ('manual', which a
 -- re-analysis must never remove). `action` is the suggestion: 'skip' seeks
 -- past the span, 'mute' silences it while the picture continues.
+--
+-- `status` is the gate on playback: only 'approved' marks are ever sent to a
+-- player. Detected scenes start as 'suggested' and wait for an admin
+-- (AUTO_CATEGORIES in routes/content_marks.rs lists the exceptions); manual
+-- marks are always 'approved'. `reviewed_at` is set once an admin has decided
+-- on or adjusted a mark, which is what a re-analysis must keep.
 CREATE TABLE content_marks (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   media_kind TEXT NOT NULL CHECK (media_kind IN ('movie','episode')),
@@ -23,6 +29,8 @@ CREATE TABLE content_marks (
   confidence REAL,
   detector   TEXT,
   note       TEXT,
+  status      TEXT NOT NULL CHECK (status IN ('suggested','approved','rejected')),
+  reviewed_at TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -30,8 +38,10 @@ CREATE INDEX content_marks_by_item ON content_marks(media_kind, media_id, start_
 
 -- One row per analyzed title. Its absence means "this film has not been
 -- checked", which the client must say rather than imply the film is clean.
--- `checked` lists the categories that were really looked at (comma-separated):
--- a film without subtitles is not checked for language, say.
+-- `by_ear`: swearing was found by listening alone (no subtitles), which misses
+-- more, and the player says so. `checked` lists the categories that were really looked at (comma-separated):
+-- a film without subtitles is not checked for language, say. `reviewed` lists
+-- the ones an admin has signed off since that analysis (same format).
 CREATE TABLE content_analysis (
   media_kind       TEXT NOT NULL CHECK (media_kind IN ('movie','episode')),
   media_id         INTEGER NOT NULL,
@@ -39,7 +49,9 @@ CREATE TABLE content_analysis (
   analyzed_at      TEXT NOT NULL,
   duration_ms      INTEGER NOT NULL,
   analysis_secs    REAL,
+  by_ear           INTEGER NOT NULL DEFAULT 0 CHECK (by_ear IN (0, 1)),
   checked          TEXT NOT NULL,
+  reviewed         TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (media_kind, media_id)
 );
 

@@ -17,6 +17,50 @@ export type CategoryFilter = { action: FilterAction; minLevel: FilterLevel }
 /** Policy.filters. An absent category is off. */
 export type FamilyFilters = Partial<Record<FilterCategory, CategoryFilter>>
 
+/** Starting points by age, for an admin to apply to a person and then edit.
+ *  Nothing is filtered until one is applied and saved. Flashing lights are not
+ *  part of any: that protection is a health setting for anyone, at any age. */
+export const AGE_PRESETS: ReadonlyArray<{ label: string; filters: FamilyFilters }> = [
+  {
+    // No violence, sex, nudity or swearing.
+    label: 'Under 8',
+    filters: {
+      violence: { action: 'skip', minLevel: 1 },
+      sex: { action: 'skip', minLevel: 1 },
+      language: { action: 'mute', minLevel: 1 },
+    },
+  },
+  {
+    // No strong violence, no sex or nudity, no strong swearing.
+    label: '8 to 12',
+    filters: {
+      violence: { action: 'skip', minLevel: 3 },
+      sex: { action: 'skip', minLevel: 1 },
+      language: { action: 'mute', minLevel: 3 },
+    },
+  },
+  {
+    // No graphic violence or explicit sex.
+    label: '13 to 16',
+    filters: { violence: { action: 'skip', minLevel: 3 }, sex: { action: 'skip', minLevel: 3 } },
+  },
+  { label: '17 and over', filters: {} },
+]
+
+/** `current` with an age preset applied: its flashing setting is kept. */
+export function applyAgePreset(current: FamilyFilters, preset: FamilyFilters): FamilyFilters {
+  return { ...preset, ...(current.flashing ? { flashing: current.flashing } : {}) }
+}
+
+/** True when `filters` does exactly what the preset does (flashing aside). */
+export function matchesAgePreset(filters: FamilyFilters, preset: FamilyFilters): boolean {
+  return FILTER_CATEGORIES.every((c) => {
+    if (c === 'flashing') return true
+    const action = filterAction(c, filters[c])
+    return action === filterAction(c, preset[c]) && (action === null || filters[c]?.minLevel === preset[c]?.minLevel)
+  })
+}
+
 /** One row of GET /content-marks `items`. */
 export type ContentMark = {
   id?: number
@@ -35,6 +79,8 @@ export type ContentAnalysis = {
   analyzed_at: string
   duration_ms: number | null
   analysis_secs: number | null
+  /** Swearing was found by listening alone, with no subtitles to read. */
+  by_ear?: boolean
   /** Categories that were really looked at; any other is "not checked". */
   checked?: string[]
 }
@@ -170,6 +216,7 @@ export type PlanSummary = {
 }
 
 export const NOTICE_TAGLINE = 'A help, not a guarantee.'
+export const NOTICE_BY_EAR = 'Swearing was found by listening, so expect some misses.'
 export const NOTICE_UNCHECKED = 'This film has not been checked. Nothing will be skipped.'
 
 /** "2 min 10 s", "45 s", "1 h 3 min". */
@@ -210,7 +257,7 @@ function joinList(parts: string[]): string {
  */
 export function summarizePlan(
   cuts: ReadonlyArray<Cut>,
-  opts: { checked: ReadonlyArray<string>; filters: FamilyFilters | null | undefined },
+  opts: { checked: ReadonlyArray<string>; byEar?: boolean; filters: FamilyFilters | null | undefined },
 ): PlanSummary | null {
   if (!anyFilterOn(opts.filters)) return null
   const categories: PlanSummary['categories'] = {}
@@ -231,13 +278,29 @@ export function summarizePlan(
   }
   const wanted = FILTER_CATEGORIES.filter((c) => filterAction(c, opts.filters?.[c]) !== null)
   const missing = wanted.filter((c) => !opts.checked.includes(c))
-  const tail = missing.length > 0 ? `Not checked for ${joinList(missing.map((c) => CATEGORY_NOUN[c]))}. ${NOTICE_TAGLINE}` : NOTICE_TAGLINE
+  const byEar = opts.byEar === true && wanted.includes('language') && !missing.includes('language')
+  const tail = [
+    ...(missing.length > 0 ? [`Not checked for ${joinList(missing.map((c) => CATEGORY_NOUN[c]))}.`] : []),
+    ...(byEar ? [NOTICE_BY_EAR] : []),
+    NOTICE_TAGLINE,
+  ].join(' ')
   if (cuts.length === 0) {
     // Manual marks can exist on a film no analyzer has run on; with none
     // either, say so plainly rather than imply a clean bill.
     return missing.length < wanted.length
       ? { state: 'clean', text: `Nothing found to skip or mute. ${tail}`, categories, skippedMs, mutedMs }
-      : { state: 'unchecked', text: NOTICE_UNCHECKED, categories, skippedMs, mutedMs }
+      : {
+          state: 'unchecked',
+          // Analyzed, but for none of this person's categories yet (an admin
+          // still has to review them): name them. Otherwise nobody looked.
+          text:
+            opts.checked.length > 0
+              ? `Not checked for ${joinList(missing.map((c) => CATEGORY_NOUN[c]))}. Nothing will be skipped.`
+              : NOTICE_UNCHECKED,
+          categories,
+          skippedMs,
+          mutedMs,
+        }
   }
   const skipParts: string[] = []
   const muteParts: string[] = []

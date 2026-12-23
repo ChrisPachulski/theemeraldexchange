@@ -15,13 +15,16 @@ import { MediaPlayer } from './MediaPlayer'
 import type { MediaEpisode, PlaybackGrant } from '../../lib/api/media'
 import type { ContentMark, ContentMarks, FamilyFilters } from '../../lib/familyFilters'
 
-const { playbackMock, stopMock, contentMarksMock, reportContentMock, reportMock, filtersRef, engine } = vi.hoisted(() => ({
+const { playbackMock, stopMock, contentMarksMock, reportContentMock, addMarkMock, flushWatchMock, reportMock, filtersRef, adminRef, engine } = vi.hoisted(() => ({
   playbackMock: vi.fn(),
   stopMock: vi.fn(),
   contentMarksMock: vi.fn(),
   reportContentMock: vi.fn(),
+  addMarkMock: vi.fn(),
+  flushWatchMock: vi.fn(),
   reportMock: vi.fn(),
   filtersRef: { current: null as unknown },
+  adminRef: { current: false },
   engine: {
     video: null as HTMLVideoElement | null,
     props: null as null | {
@@ -37,16 +40,18 @@ vi.mock('../../lib/api/media', () => ({
     playback: playbackMock,
     heartbeat: vi.fn(() => Promise.resolve(200)),
     stop: stopMock,
-    flushWatch: vi.fn(),
+    flushWatch: flushWatchMock,
     markers: vi.fn(() => Promise.resolve([])),
     chapters: vi.fn(() => Promise.resolve([])),
     contentMarks: contentMarksMock,
     reportContent: reportContentMock,
+    addMark: addMarkMock,
   },
 }))
 vi.mock('../../lib/hooks/useMediaLibrary', () => ({
   useReportWatch: () => reportMock,
 }))
+vi.mock('../../lib/auth', () => ({ useAuth: () => ({ isAdmin: adminRef.current }) }))
 vi.mock('../../lib/hooks/usePolicy', () => ({
   useFamilyFilters: () => filtersRef.current as FamilyFilters | null,
 }))
@@ -168,7 +173,11 @@ beforeEach(() => {
   contentMarksMock.mockResolvedValue(MARKS)
   reportContentMock.mockReset()
   reportContentMock.mockResolvedValue({ ok: true })
+  addMarkMock.mockReset()
+  addMarkMock.mockResolvedValue({ ok: true, id: 1 })
+  flushWatchMock.mockReset()
   reportMock.mockReset()
+  adminRef.current = false
   filtersRef.current = ALL
   engine.video = null
   engine.props = null
@@ -203,6 +212,17 @@ describe('MediaPlayer family filters: notice', () => {
     expect(banner()).toHaveTextContent('This film has not been checked. Nothing will be skipped.')
     // Playback is not held back.
     expect(screen.getByTestId('player-engine')).toBeInTheDocument()
+  })
+
+  it('names the unreviewed categories of an analyzed film nobody has reviewed', async () => {
+    const unreviewed = checked([])
+    unreviewed.analysis!.checked = ['language']
+    contentMarksMock.mockResolvedValue(unreviewed)
+    playbackMock.mockReturnValue(new Promise(() => {}))
+    render(<MediaPlayer kind="movie" id={9} title="300" onClose={() => {}} />)
+    await flush()
+
+    expect(banner()).toHaveTextContent('Not checked for violence, sex and flashing lights.')
   })
 
   it('says so when the marks cannot be loaded, and still plays', async () => {
@@ -408,6 +428,59 @@ describe('MediaPlayer family filters: reports', () => {
     const menu = filterMenu()
     expect(within(menu).getByRole('button', { name: 'Missed one', hidden: true })).toBeInTheDocument()
     expect(within(menu).getByText('This film has not been checked. Nothing will be skipped.')).toBeInTheDocument()
+  })
+})
+
+describe('MediaPlayer for an admin', () => {
+  it('plays a mark under review whole, and leaves no watch progress', async () => {
+    adminRef.current = true
+    playbackMock.mockResolvedValue(progressiveGrant())
+    const { unmount } = render(
+      <MediaPlayer kind="movie" id={9} title="300" startPositionSecs={56} autoResume reviewBar={<p>Judging</p>} onClose={() => {}} />,
+    )
+    await flush()
+    expect(screen.getByText('Judging')).toBeInTheDocument()
+    expect(contentMarksMock).not.toHaveBeenCalled()
+    expect(banner()).toBeNull()
+
+    // Inside the 61 s cut this admin's own filters would make.
+    playheadTo(65)
+    expect(engine.video?.currentTime).toBe(65)
+    act(() => engine.props?.onPositionUpdate?.(65, 5400))
+    window.dispatchEvent(new Event('pagehide'))
+    unmount()
+    expect(reportMock).not.toHaveBeenCalled()
+    expect(flushWatchMock).not.toHaveBeenCalled()
+  })
+
+  it('adds a mark by hand at the current position, with no filter of their own', async () => {
+    adminRef.current = true
+    filtersRef.current = null
+    playbackMock.mockResolvedValue(progressiveGrant())
+    render(<MediaPlayer kind="movie" id={9} title="300" onClose={() => {}} />)
+    await flush()
+
+    playheadTo(100)
+    fireEvent.click(screen.getByRole('button', { name: 'Family filters' }))
+    const form = within(filterMenu())
+    // Nothing to report on when nothing is filtered.
+    expect(form.queryByRole('button', { name: 'Missed one', hidden: true })).not.toBeInTheDocument()
+    fireEvent.change(form.getByLabelText('Category'), { target: { value: 'sex' } })
+    fireEvent.change(form.getByLabelText('Level'), { target: { value: '3' } })
+    playheadTo(112.5)
+    fireEvent.click(form.getByRole('button', { name: 'End now', hidden: true }))
+    fireEvent.click(form.getByRole('button', { name: 'Add mark', hidden: true }))
+    await flush()
+
+    expect(addMarkMock).toHaveBeenCalledExactlyOnceWith('movie', 9, { category: 'sex', level: 3, startMs: 100_000, endMs: 112_500 })
+    expect(form.getByText(/Added for everyone/)).toBeInTheDocument()
+  })
+
+  it('does not offer that to a member', async () => {
+    playbackMock.mockResolvedValue(progressiveGrant())
+    render(<MediaPlayer kind="movie" id={9} title="300" onClose={() => {}} />)
+    await flush()
+    expect(within(filterMenu()).queryByRole('button', { name: 'Add mark', hidden: true })).not.toBeInTheDocument()
   })
 })
 

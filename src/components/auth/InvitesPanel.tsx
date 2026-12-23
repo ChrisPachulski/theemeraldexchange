@@ -16,7 +16,10 @@ import { ApiError } from '../../lib/api/errors'
 import { useLimits } from '../../lib/hooks/useLimits'
 import { OPEN_POLICY, type Policy } from '../../lib/parentalGate'
 import {
+  AGE_PRESETS,
   FILTER_CATEGORIES,
+  applyAgePreset,
+  matchesAgePreset,
   filterAction,
   type FamilyFilters,
   type FilterAction,
@@ -528,13 +531,14 @@ function RestrictionsForm({
   const save = useMutation({
     mutationFn: () => {
       const stored = storedFilters(filters)
-      // The whole document, as ever. `filters` is left out when every
-      // category is off, which is also how the server stores "none".
+      // The whole document, as ever, but `filters` only when this form shows
+      // some or clears some (an explicit null). Left out, the server keeps
+      // what is stored, so a stale tab cannot erase filters it never saw.
       return setPolicy(sub, {
         maxContentRating: cap,
         allowedSections: live && downloads && arr ? null : { live, downloads, arr },
         kid,
-        ...(stored ? { filters: stored } : {}),
+        ...(stored ? { filters: stored } : initial.filters ? { filters: null } : {}),
       })
     },
     onSuccess: () => {
@@ -593,6 +597,28 @@ function RestrictionsForm({
         Skips or mutes marked moments while this person watches. The film
         itself is never changed. A help, not a guarantee: films that have not
         been checked play in full.
+      </p>
+      <div className="invites-panel__item-actions" role="group" aria-label="Start from an age">
+        {AGE_PRESETS.map((p) => {
+          // "17 and over" is every category off, which is also what a person
+          // who was never given an age has, so it is never shown as chosen.
+          const chosen = Object.keys(p.filters).length > 0 && matchesAgePreset(filters, p.filters)
+          return (
+            <button
+              key={p.label}
+              type="button"
+              className={`invites-panel__btn${chosen ? ' invites-panel__btn--primary' : ''}`}
+              aria-pressed={chosen}
+              onClick={() => setFilters((prev) => applyAgePreset(prev, p.filters))}
+            >
+              {p.label}
+            </button>
+          )
+        })}
+      </div>
+      <p className="invites-panel__hint">
+        Pick an age to fill in the rows below, then change any of them. Nothing
+        is filtered until you save. Flashing lights stay as you set them.
       </p>
       {FILTER_CATEGORIES.map((c) => {
         const action = filters[c]?.action ?? 'off'
