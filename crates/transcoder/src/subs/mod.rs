@@ -11,6 +11,7 @@
 //! play) and never on the live stream's ffmpeg, so it cannot hold a video
 //! segment open.
 
+pub mod background;
 pub mod embedded;
 pub mod external;
 pub mod generate;

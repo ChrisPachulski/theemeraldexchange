@@ -21,6 +21,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use transcoder::concurrency::{Caps, Limiter};
+use transcoder::session::PlayOcr;
 use transcoder::subs::vtt;
 use transcoder::{AppState, build_router};
 
@@ -37,12 +38,26 @@ fn tools() -> transcoder::subs::prepare::Tools {
             ffmpeg_bin: subs_fixture::ffmpeg_bin(),
             tesseract_bin: Some("tesseract".into()),
             threads: 2,
+            background: None,
         }),
         speech: None,
     }
 }
 
+/// Picture subtitles are read as in production, without the waits: the tests
+/// are the load.
 fn state(scratch: &Path) -> AppState {
+    state_reading(
+        scratch,
+        Some(PlayOcr {
+            bytes_per_sec: 50_000_000,
+            quiet: Duration::ZERO,
+            max_load: f64::INFINITY,
+        }),
+    )
+}
+
+fn state_reading(scratch: &Path, play_ocr: Option<PlayOcr>) -> AppState {
     let sessions = transcoder::session::SessionManager::new(
         Limiter::new(Caps {
             max_total: 2,
@@ -51,7 +66,8 @@ fn state(scratch: &Path) -> AppState {
         subs_fixture::ffmpeg_bin(),
         scratch.to_path_buf(),
         transcoder::args::HwEncoder::Cpu,
-    );
+    )
+    .with_play_ocr(play_ocr);
     AppState {
         sessions,
         principal_mode: media_core::config::PrincipalMode::Off,
@@ -528,6 +544,76 @@ async fn picture_subtitles_turn_up_during_a_first_play() {
         let sid = again["sessionId"].as_str().unwrap();
         let stop = format!("/api/transcode/session/{sid}/stop");
         call(&app, "POST", &stop, false, None).await;
+    }
+}
+
+/// Reading pictures gives way: it waits while a playback is starting or the
+/// machine is loaded, ends when the viewer leaves, and can be turned off.
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_pictures_waits_its_turn_and_ends_with_the_viewer() {
+    if !subs_fixture::tools_present() || tools().ocr.is_none() {
+        eprintln!("SKIP: needs ffmpeg and tesseract");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let movie = tmp.path().join("movie.mkv");
+    let args = format!(
+        "-v error -nostdin -f lavfi -i testsrc=s=320x180:r=24:d=20 -f lavfi -i sine=d=20 \
+         -i {}/tests/fixtures/ocr/synthetic_pgs.mkv -map 0:v -map 1:a -map 2:0 -c:v libx264 \
+         -preset ultrafast -c:a aac -c:s copy {}",
+        env!("CARGO_MANIFEST_DIR"),
+        movie.display()
+    );
+    run_ffmpeg(
+        &args
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>(),
+    );
+    let tracks = json!([{ "index": 2, "codec": "hdmv_pgs_subtitle", "language": "eng" }]);
+    let rules = |quiet, max_load| {
+        Some(PlayOcr {
+            bytes_per_sec: 50_000_000,
+            quiet: Duration::from_secs(quiet),
+            max_load,
+        })
+    };
+    let path = movie.to_str().unwrap();
+    for (n, (rule, waits)) in [
+        (rules(3600, f64::INFINITY), true),
+        (rules(0, -1.0), true),
+        (None, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let state = state_reading(&tmp.path().join(format!("scratch{n}")), rule);
+        let sessions = state.sessions.clone();
+        let app = build_router(state);
+        let v = grant(&app, grant_body(&movie, 20, &tracks)).await;
+        // Far longer than reading this file takes.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let (_, list) = call(
+            &app,
+            "GET",
+            v["subtitlesUrl"].as_str().unwrap(),
+            false,
+            None,
+        )
+        .await;
+        let list: Value = serde_json::from_str(&list).unwrap();
+        assert_eq!(list["subtitles"], json!([]), "case {n}");
+        assert_eq!(list["pending"], waits, "case {n}");
+        assert_eq!(sessions.image_subtitles_running(path), waits, "case {n}");
+
+        let sid = v["sessionId"].as_str().unwrap();
+        let stop = format!("/api/transcode/session/{sid}/stop");
+        call(&app, "POST", &stop, false, None).await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert!(
+            !sessions.image_subtitles_running(path),
+            "case {n}: still at it"
+        );
     }
 }
 

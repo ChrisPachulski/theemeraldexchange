@@ -216,6 +216,8 @@ services:
       TRANSCODER_MEDIA_ROOT: "/media"
       TRANSCODER_HW_ENCODER: "${TRANSCODER_HW_ENCODER:-cpu}"
       TRANSCODER_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
+      # MB/s for reading picture subtitles during a first play; "off" disables.
+      TRANSCODER_PLAY_OCR_MBPS: "${TRANSCODER_PLAY_OCR_MBPS:-50}"
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
       MEDIA_INTERNAL_PRINCIPAL_MODE: "enforce"
       RUST_LOG: "transcoder=info"

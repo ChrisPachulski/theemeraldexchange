@@ -29,6 +29,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use super::Cue;
+use super::background::Background;
 use super::pgs::{self, Bitmap, ImageCue};
 use super::vobsub;
 use crate::keyframes::output_within;
@@ -46,13 +47,16 @@ const ENGINE_TIMEOUT_PER_PAGE: Duration = Duration::from_secs(4);
 const MERGE_GAP_MS: u64 = 120;
 
 /// The external programs OCR needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct OcrTools {
     pub ffmpeg_bin: String,
     /// `None` leaves OCR unavailable ([`OcrError::Unavailable`]).
     pub tesseract_bin: Option<String>,
     /// Parallel single-threaded Tesseract processes.
     pub threads: usize,
+    /// Restraint on the children while somebody is watching; `None` for a
+    /// preparation in its own hours.
+    pub background: Option<std::sync::Arc<Background>>,
 }
 
 impl OcrTools {
@@ -67,6 +71,7 @@ impl OcrTools {
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(DEFAULT_THREADS)
                 .max(1),
+            background: None,
         }
     }
 
@@ -1242,7 +1247,7 @@ pub async fn extract(
     cmd.args(crate::args::clock_anchor(&input.to_string_lossy()));
     cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::piped());
-    let done = output_within(&mut cmd, EXTRACT_TIMEOUT)
+    let done = run_within(&tools.background, &mut cmd, EXTRACT_TIMEOUT)
         .await
         .ok_or_else(|| OcrError::Extract("timeout".into()))?;
     if !done.status.success() {
@@ -1305,7 +1310,7 @@ async fn read(
     .await
     .map_err(|e| OcrError::Engine(format!("page rendering aborted: {e}")))??;
 
-    let texts = recognise(tesseract, &work.0, pages, &choice.pack, tools.threads, opts).await?;
+    let texts = recognise(tools, tesseract, &work.0, pages, &choice.pack, opts).await?;
 
     let (mut conf_sum, mut words) = (0f32, 0usize);
     for t in &texts {
@@ -1348,19 +1353,41 @@ async fn read(
     })
 }
 
+/// [`output_within`], under the job's restraint when it has one.
+async fn run_within(
+    background: &Option<std::sync::Arc<Background>>,
+    cmd: &mut Command,
+    limit: Duration,
+) -> Option<std::process::Output> {
+    match background {
+        Some(b) => b.output_within(cmd, limit).await,
+        None => output_within(cmd, limit).await,
+    }
+}
+
+/// A spawned worker that ends, with its process, when its owner is dropped; a
+/// bare handle would leave both running.
+struct Job<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for Job<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Run the engine over pages `0..pages` in `dir` with `workers` processes.
 async fn recognise(
+    tools: &OcrTools,
     tesseract: &str,
     dir: &Path,
     pages: usize,
     pack: &str,
-    workers: usize,
     opts: &OcrOptions,
 ) -> Result<Vec<PageText>, OcrError> {
     if pages == 0 {
         return Ok(Vec::new());
     }
-    let workers = workers.clamp(1, pages);
+    let workers = tools.threads.clamp(1, pages);
     let per = pages.div_ceil(workers);
     let timeout = ENGINE_TIMEOUT_BASE + ENGINE_TIMEOUT_PER_PAGE * per as u32;
     let mut jobs = Vec::new();
@@ -1384,8 +1411,9 @@ async fn recognise(
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::piped());
         let min_conf = opts.min_confidence;
-        jobs.push(tokio::spawn(async move {
-            let out = output_within(&mut cmd, timeout)
+        let background = tools.background.clone();
+        jobs.push(Job(tokio::spawn(async move {
+            let out = run_within(&background, &mut cmd, timeout)
                 .await
                 .ok_or_else(|| OcrError::Engine("timeout".into()))?;
             if !out.status.success() {
@@ -1393,12 +1421,12 @@ async fn recognise(
             }
             let tsv = tokio::fs::read_to_string(base.with_extension("tsv")).await?;
             Ok::<_, OcrError>(parse_tsv(&tsv, last - first, min_conf))
-        }));
+        })));
     }
     let mut texts = Vec::with_capacity(pages);
     let mut failure = None;
-    for job in jobs {
-        match job.await {
+    for mut job in jobs {
+        match (&mut job.0).await {
             Ok(Ok(part)) => texts.extend(part),
             Ok(Err(e)) => failure = failure.or(Some(e)),
             Err(e) => failure = failure.or(Some(OcrError::Engine(format!("worker aborted: {e}")))),
@@ -1846,6 +1874,7 @@ mod tests {
             ffmpeg_bin: "ffmpeg".into(),
             tesseract_bin: tesseract.map(str::to_string),
             threads: 2,
+            background: None,
         }
     }
 
@@ -1936,6 +1965,7 @@ mod tests {
             ffmpeg_bin: ffmpeg.to_string_lossy().into_owned(),
             tesseract_bin: Some(tesseract.to_string_lossy().into_owned()),
             threads: 2,
+            background: None,
         }
     }
 

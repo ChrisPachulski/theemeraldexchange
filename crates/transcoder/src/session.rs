@@ -143,6 +143,52 @@ const QUICK_SUBTITLES_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// evening of them.
 const MAX_IMAGE_READS: usize = 3;
 
+/// How picture subtitles are read while somebody watches. Such a read goes over
+/// the whole file, on the disk the stream comes from.
+#[derive(Debug, Clone, Copy)]
+pub struct PlayOcr {
+    /// Average read rate. A 4K disc plays at about 10 MB/s and one hard disk
+    /// gives 150 or more, so the default takes a third of it.
+    pub bytes_per_sec: u64,
+    /// Nothing is read this long after ANY playback starts.
+    pub quiet: Duration,
+    /// Nor while the machine's load average is at or above this.
+    pub max_load: f64,
+}
+
+impl PlayOcr {
+    /// `TRANSCODER_PLAY_OCR_MBPS`: megabytes per second, 50 when unset; `0` or
+    /// `off` leaves picture subtitles to the nightly pass.
+    fn from_setting(setting: Option<&str>) -> Option<Self> {
+        let mbps: u64 = match setting.map(str::trim).filter(|s| !s.is_empty()) {
+            None => 50,
+            Some("off") => 0,
+            Some(s) => s.parse().unwrap_or(50),
+        };
+        (mbps > 0).then(|| PlayOcr {
+            bytes_per_sec: mbps * 1_000_000,
+            quiet: Duration::from_secs(20),
+            max_load: crate::subs::background::machine_threads() as f64,
+        })
+    }
+}
+
+/// How long after its last question a direct-play viewer, who has no session,
+/// counts as still there. The player asks at least once a minute.
+const DIRECT_VIEWER_TTL: Duration = Duration::from_secs(150);
+
+/// How often a read looks up whether it may go on.
+const READ_TURN_POLL: Duration = Duration::from_millis(500);
+
+/// What a picture-subtitle read may do right now.
+#[derive(Debug, PartialEq, Eq)]
+enum ReadTurn {
+    Go,
+    Wait,
+    /// Nobody watches the file any more.
+    Stop,
+}
+
 /// A file's entry in `image_reads`, removed however its reading ends.
 struct ImageRead {
     reads: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
@@ -850,6 +896,10 @@ pub struct SessionManager {
     /// files running or waiting (see [`Self::spawn_image_subtitles`]).
     image_slot: Arc<tokio::sync::Semaphore>,
     image_reads: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// When a viewer without a session last asked for a file's tracks.
+    image_asked: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
+    /// `None`: picture subtitles are read by the nightly pass only.
+    play_ocr: Option<PlayOcr>,
 }
 
 impl SessionManager {
@@ -881,6 +931,10 @@ impl SessionManager {
             quick_subs: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             image_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             image_reads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            image_asked: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            play_ocr: PlayOcr::from_setting(
+                std::env::var("TRANSCODER_PLAY_OCR_MBPS").ok().as_deref(),
+            ),
         }
     }
 
@@ -2178,22 +2232,71 @@ impl SessionManager {
             .contains(path)
     }
 
-    /// Start reading the image subtitles of a file somebody is playing, unless
-    /// they were read before. Text needs only the quick pass; pictures take a
-    /// minute or more for a film, so this is its own niced task that nothing
-    /// waits for, and every track is cached, and offered, as soon as it is
-    /// read. One file at a time; it finishes even if the viewer leaves, so the
-    /// next play has it. Returns whether the file is now being read or waits.
+    /// Replace how picture subtitles are read during playback.
+    pub fn with_play_ocr(mut self, play_ocr: Option<PlayOcr>) -> Self {
+        self.play_ocr = play_ocr;
+        self
+    }
+
+    /// Note that a viewer without a session (direct play) asked for `path`'s
+    /// tracks: they are still there.
+    pub fn direct_viewer_asked(&self, path: &str) {
+        let mut asked = self.image_asked.lock().unwrap_or_else(|e| e.into_inner());
+        asked.retain(|_, at| at.elapsed() < DIRECT_VIEWER_TTL);
+        asked.insert(path.to_string(), std::time::Instant::now());
+    }
+
+    /// Whether the picture subtitles of `path` may be read right now.
+    async fn read_turn(&self, path: &str, rules: &PlayOcr) -> ReadTurn {
+        let direct = self
+            .image_asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(path)
+            .is_some_and(|at| at.elapsed() < DIRECT_VIEWER_TTL);
+        let now = now_secs();
+        let (watched, starting) = {
+            let sessions = self.sessions.lock().await;
+            (
+                sessions.values().any(|s| s.input_path == path),
+                sessions
+                    .values()
+                    .any(|s| now.saturating_sub(s.started_at) < rules.quiet.as_secs()),
+            )
+        };
+        if !watched && !direct {
+            return ReadTurn::Stop;
+        }
+        let loaded = crate::subs::background::load().is_some_and(|l| l >= rules.max_load);
+        match starting || loaded {
+            true => ReadTurn::Wait,
+            false => ReadTurn::Go,
+        }
+    }
+
+    /// Start reading the picture subtitles of a file somebody is playing,
+    /// unless they were read before: the forced track and the main one in the
+    /// household's first language ([`image_streams_at_play`]). The rest is the
+    /// nightly pass's.
+    ///
+    /// Nothing waits for it, and it gives way to everything: one file at a
+    /// time, idle CPU and disk priority, a bounded read rate, no work while the
+    /// machine is loaded or any playback is starting, and none once nobody
+    /// watches the file ([`Self::read_turn`]). Each track is cached, and
+    /// offered, as soon as it is read. Returns whether the file is being read
+    /// or waits its turn.
+    ///
+    /// [`image_streams_at_play`]: crate::subs::prepare::image_streams_at_play
     pub async fn spawn_image_subtitles(
         &self,
         path: &str,
         tracks: &[media_core::models::SubtitleTrack],
         tools: Option<&crate::subs::ocr::OcrTools>,
     ) -> bool {
-        let Some(tools) = tools.cloned() else {
+        let (Some(tools), Some(rules)) = (tools, self.play_ocr) else {
             return false;
         };
-        let streams = crate::subs::prepare::image_streams(tracks);
+        let streams = crate::subs::prepare::image_streams_at_play(tracks);
         if streams.is_empty() || !self.is_source_path_allowed(path) {
             return false;
         }
@@ -2225,32 +2328,66 @@ impl SessionManager {
             reads: self.image_reads.clone(),
             path: path.to_string(),
         };
-        let slot = self.image_slot.clone();
-        let cache_root = self.subtitle_cache_root();
+        let background = Arc::new(crate::subs::background::Background::new(
+            rules.bytes_per_sec,
+        ));
+        let tools = crate::subs::ocr::OcrTools {
+            threads: 1,
+            background: Some(background.clone()),
+            ..tools.clone()
+        };
+        let mgr = self.clone();
         tokio::spawn(async move {
-            let source = std::path::Path::new(&guard.path);
-            let Ok(_slot) = slot.acquire_owned().await else {
-                return;
+            let path = guard.path.as_str();
+            let supervise = async {
+                loop {
+                    match mgr.read_turn(path, &rules).await {
+                        ReadTurn::Go => background.pause(false),
+                        ReadTurn::Wait => background.pause(true),
+                        ReadTurn::Stop => break,
+                    }
+                    tokio::time::sleep(READ_TURN_POLL).await;
+                }
             };
-            let Some(made_from) = crate::subcache::source_identity(source).await else {
-                return;
-            };
-            let reader = crate::subs::prepare::ImageReader::open(&tools, source, &unread).await;
-            for stream in &unread {
-                let (track, failed) = reader.read(stream).await;
-                // Cached even when nothing could be read from it, so the next
-                // play does not try again; only a passing failure is left out.
-                if failed.is_none() {
-                    let read = crate::subs::Manifest {
-                        tracks: vec![track],
-                        complete: false,
-                        rule: 0,
-                    };
-                    crate::subcache::merge_manifest(&cache_root, source, read, made_from).await;
+            // Dropping the read kills its process, wherever it was.
+            tokio::select! {
+                () = mgr.read_images(path, &unread, &tools) => {}
+                () = supervise => {
+                    tracing::debug!(path, "nobody watches; picture subtitles left for later");
                 }
             }
         });
         true
+    }
+
+    async fn read_images(
+        &self,
+        path: &str,
+        unread: &[media_core::models::SubtitleTrack],
+        tools: &crate::subs::ocr::OcrTools,
+    ) {
+        let source = std::path::Path::new(path);
+        let Ok(_slot) = self.image_slot.clone().acquire_owned().await else {
+            return;
+        };
+        let Some(made_from) = crate::subcache::source_identity(source).await else {
+            return;
+        };
+        let cache_root = self.subtitle_cache_root();
+        let reader = crate::subs::prepare::ImageReader::open(tools, source, unread).await;
+        for stream in unread {
+            let (track, failed) = reader.read(stream).await;
+            // Cached even when nothing could be read from it, so the next play
+            // does not try again; only a passing failure is left out.
+            if failed.is_none() {
+                let read = crate::subs::Manifest {
+                    tracks: vec![track],
+                    complete: false,
+                    rule: 0,
+                };
+                crate::subcache::merge_manifest(&cache_root, source, read, made_from).await;
+            }
+        }
     }
 
     /// The file of the ready subtitle track `key` of session `id`. `None` for

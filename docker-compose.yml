@@ -581,6 +581,10 @@ services:
       TRANSCODER_WHISPER_THREADS: "${TRANSCODER_WHISPER_THREADS:-2}"
       # Subtitle menu order, the same setting media-core reads.
       TRANSCODER_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
+      # A title nobody prepared: read its picture subtitles (forced, and the
+      # first language) while it plays, at this many MB/s, only while the box is
+      # not loaded. "off" leaves them to the nightly pass.
+      TRANSCODER_PLAY_OCR_MBPS: "${TRANSCODER_PLAY_OCR_MBPS:-50}"
       RUST_LOG: "${TRANSCODER_LOG:-transcoder=info,tower_http=info}"
 
   cloudflared:

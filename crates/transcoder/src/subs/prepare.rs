@@ -379,6 +379,44 @@ pub fn image_streams(tracks: &[SubtitleTrack]) -> Vec<SubtitleTrack> {
     streams
 }
 
+/// The image streams worth reading while somebody watches a title nobody
+/// prepared: the forced one, and the main one in the household's first
+/// language, each only where no text track does that job already. The rest wait
+/// for the nightly pass.
+pub fn image_streams_at_play(tracks: &[SubtitleTrack]) -> Vec<SubtitleTrack> {
+    let first = |t: &SubtitleTrack| language_rank(t.language.as_deref()) == 0;
+    let untagged = |t: &SubtitleTrack| t.language.as_deref().and_then(whisper_code).is_none();
+    // Untagged streams stand in only where nothing is tagged with it.
+    let ours = |t: &SubtitleTrack| match tracks.iter().any(first) {
+        true => first(t),
+        false => untagged(t),
+    };
+    let text = embedded::text_streams(tracks);
+    let has_text = |forced: bool| {
+        text.iter()
+            .any(|s| s.forced == forced && tracks.iter().any(|t| t.index == s.index && ours(t)))
+    };
+    let extra = |t: &SubtitleTrack| {
+        let title = t.title.as_deref().unwrap_or("").to_lowercase();
+        (
+            title.contains("comment"),
+            embedded::title_marks_sdh(t.title.as_deref()),
+        )
+    };
+    let images = image_streams(tracks);
+    [true, false]
+        .into_iter()
+        .filter(|forced| !has_text(*forced))
+        .filter_map(|forced| {
+            images
+                .iter()
+                .filter(|t| t.forced == forced && ours(t))
+                .min_by_key(|t| extra(t))
+                .cloned()
+        })
+        .collect()
+}
+
 fn image_codec(track: &SubtitleTrack) -> Option<ImageCodec> {
     ImageCodec::from_name(track.codec.as_deref().unwrap_or("").trim())
 }
@@ -1009,6 +1047,7 @@ mod tests {
                 ffmpeg_bin: "/nonexistent".into(),
                 tesseract_bin: Some("/nonexistent".into()),
                 threads: 1,
+                background: None,
             }),
             speech: None,
         };
@@ -1106,5 +1145,39 @@ mod tests {
         let keys: Vec<&str> = tracks.iter().map(|t| t.key.as_str()).collect();
         assert_eq!(keys, ["emb-2", "emb-2-2", "movie-en-srt", "ocr"]);
         assert!(keys.iter().all(|k| is_valid_key(k)));
+    }
+
+    #[test]
+    fn at_play_only_the_forced_and_the_main_track_of_the_first_language_are_read() {
+        let t = |index, codec: &str, language: &str, title: &str, forced| SubtitleTrack {
+            title: Some(title.into()),
+            forced,
+            ..probed(index, codec, language)
+        };
+        let pgs = "hdmv_pgs_subtitle";
+        let picked = |tracks: &[SubtitleTrack]| -> Vec<i64> {
+            image_streams_at_play(tracks)
+                .iter()
+                .map(|t| t.index)
+                .collect()
+        };
+        let disc = [
+            t(2, pgs, "fre", "", false),
+            t(3, pgs, "eng", "Commentary", false),
+            t(4, pgs, "eng", "SDH", false),
+            t(5, pgs, "eng", "", false),
+            t(6, pgs, "eng", "Forced", false),
+            t(7, pgs, "fre", "", true),
+        ];
+        assert_eq!(picked(&disc), [6, 5]);
+        // A text track that does the job spares the reading.
+        let mut with_text = disc.to_vec();
+        with_text.push(t(8, "subrip", "eng", "", false));
+        assert_eq!(picked(&with_text), [6]);
+        with_text.push(t(9, "subrip", "eng", "", true));
+        assert_eq!(picked(&with_text), [0i64; 0]);
+        // Nothing in the household's language; or nothing tagged at all.
+        assert_eq!(picked(&disc[..1]), [0i64; 0]);
+        assert_eq!(picked(&[t(2, pgs, "und", "", false)]), [2]);
     }
 }

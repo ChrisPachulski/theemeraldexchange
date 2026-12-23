@@ -1358,6 +1358,7 @@ async fn subtitles_tracks(
         state.sessions.quick_subtitles_running(&req.path)
     };
     let reading = if req.extract {
+        state.sessions.direct_viewer_asked(&req.path);
         let ocr = state.subtitle_tools.ocr.as_ref();
         let sessions = &state.sessions;
         sessions

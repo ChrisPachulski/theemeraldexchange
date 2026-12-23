@@ -49,6 +49,7 @@ fn tools() -> Option<OcrTools> {
         ffmpeg_bin: ffmpeg,
         tesseract_bin: Some(tesseract),
         threads: 2,
+        background: None,
     })
 }
 

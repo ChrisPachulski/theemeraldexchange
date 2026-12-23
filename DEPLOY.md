@@ -417,6 +417,13 @@ next night.
 media-core logs the window and its own local time at startup; check that the
 time is right.
 
+A title nobody prepared still gets its picture subtitles during a first play,
+the forced track and the first language only. That read gives way to everything
+else: one file at a time, idle priority, at most `TRANSCODER_PLAY_OCR_MBPS`
+(default 50), nothing in the 20 s after any playback starts or while the load
+average reaches the number of CPU threads, and it ends when the viewer leaves.
+`TRANSCODER_PLAY_OCR_MBPS=off` turns it off.
+
 `GET /api/media/subtitles/coverage` (admin) counts what the library can show.
 Its first block works before the pass has ever run.
 
