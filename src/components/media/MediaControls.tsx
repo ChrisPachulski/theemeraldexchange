@@ -172,6 +172,12 @@ const SEEK_REGRANT_EPSILON_SECS = 5
 // Keyboard steps: ArrowLeft/ArrowRight seek, ArrowUp/ArrowDown volume.
 const SEEK_STEP_SECS = 10
 const VOLUME_STEP = 0.1
+const SKIP_LABEL: Record<MediaMarker['type'], string> = {
+  intro: 'Skip Intro',
+  recap: 'Skip Recap',
+  credits: 'Skip Credits',
+}
+
 // On-screen skip buttons (Apple's tvOS chrome: back 10, forward 30).
 const SEEK_BACK_SECS = 10
 const SEEK_FORWARD_SECS = 30
@@ -230,7 +236,7 @@ type Props = {
   /** For the system media session (lock screen, media keys) and the info panel. */
   title?: string
   delivery?: 'progressive' | 'hls'
-  /** Intro/credits windows (absolute title secs) that offer a Skip button. */
+  /** Intro/recap/credits windows (absolute title secs) that offer a Skip button. */
   markers?: ReadonlyArray<MediaMarker>
   /** The title's subtitle tracks; the button shows once there is one (or one
    *  is being prepared). */
@@ -540,7 +546,7 @@ export function MediaControls({
           type="button"
           onClick={() => commitSeek(Math.min(activeMarker.endSecs, totalSecs ?? activeMarker.endSecs))}
         >
-          {activeMarker.type === 'intro' ? 'Skip Intro' : 'Skip Credits'}
+          {SKIP_LABEL[activeMarker.type]}
         </button>
       )}
       {episodeNav && (

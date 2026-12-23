@@ -34,6 +34,8 @@ tracing = "0.1"
 # RS256 for the Apple/Google identity tokens (already in the tree via rustls).
 ring = "0.17"
 subtle = "2"
+# argon2id for the local-account passwords (claim.rs, local.rs).
+argon2 = "0.5"
 # Every outbound request. No reqwest here, so no unchecked client either.
 emerald-fetch = { path = "../fetch" }
 tokio = { version = "1", features = ["sync", "rt", "time"] }
