@@ -31,13 +31,14 @@
 use std::path::Path;
 
 use super::{
-    fix_match, now_rfc3339, rebind_show, replaced_movie, second_reading_for, upsert_movie,
+    fix_match, now_rfc3339, rebind_show, replaced_movie, replaces_vanished_file,
+    second_reading_for, upsert_movie,
 };
 use crate::config::SecondReading;
 use crate::db::Db;
 use crate::error::AppError;
 use crate::filename::{ParsedName, RootKind};
-use crate::tmdb::{TmdbClient, TmdbFetch, TmdbMatch};
+use crate::tmdb::{FilmSearch, TmdbClient, TmdbFetch, TmdbMatch};
 
 /// A title, year, season and episode: one side of a proposal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -161,7 +162,8 @@ pub(super) async fn record_episode(
 /// it under `tmdb`'s second reading.
 ///
 /// A film with no match yet ([`standing_film`] is `None`) is searched with
-/// its length in every mode. `On`: the second search's match when one ran.
+/// its length in every mode, except that a matched film moved to another
+/// folder ([`moved_film`]) keeps its match unless the mode is `On`. `On`: the second search's match when one ran.
 /// `DryRun`: the first search's outcome, and a second search that found a
 /// film is listed (one that found nothing drops the listing).
 ///
@@ -183,7 +185,32 @@ pub(super) async fn match_film(
     let mode = tmdb.second_reading();
     let standing = standing_film(db, path, (title, year)).await?;
     let Some(standing) = standing.filter(|_| mode != SecondReading::On) else {
-        let search = tmdb.search_movie_at(path, title, year, duration_secs).await;
+        let search = if mode == SecondReading::On {
+            tmdb.search_movie_at(path, title, year, duration_secs).await
+        } else {
+            let pick = tmdb.match_movie_both(title, year, duration_secs).await;
+            let first = match (pick.plain, pick.by_runtime) {
+                (TmdbFetch::Found(plain), Some(by_length)) => {
+                    if let Some(standing) = moved_film(db, path, plain.tmdb_id).await? {
+                        if mode == SecondReading::DryRun && !film_bound(db, path).await? {
+                            let proposed = Reading::titled(&by_length.title, by_length.year);
+                            record(db, path, "film", &standing, &proposed, Some(&by_length))
+                                .await?;
+                        }
+                        return Ok(TmdbFetch::Found(plain));
+                    }
+                    TmdbFetch::Found(tmdb.enrich("movie", by_length).await)
+                }
+                (plain, _) => plain,
+            };
+            let second = match first {
+                TmdbFetch::DefinitiveMiss => {
+                    tmdb.search_movie_second(path, title, duration_secs).await
+                }
+                _ => None,
+            };
+            FilmSearch { first, second }
+        };
         let Some((other, other_year, second)) = search.second else {
             return Ok(search.first);
         };
@@ -267,6 +294,27 @@ async fn standing_film(
             .fetch_optional(&db.pool)
             .await?;
     Ok(row.and_then(|(title, year, tmdb_id)| Some(Reading::matched(&title, year, tmdb_id?))))
+}
+
+/// The match of the film row holding `tmdb_id` when its file is gone from disk
+/// and the one at `path` is there: the film was moved to another folder.
+/// Another pick for the new path would leave that row to the prune of the old
+/// one, and its watch state with it.
+async fn moved_film(db: &Db, path: &str, tmdb_id: i64) -> Result<Option<Reading>, AppError> {
+    let row: Option<(String, Option<i64>, i64, i64)> = sqlx::query_as(
+        "SELECT v.title, v.year, v.file_id, n.id FROM movies v JOIN media_files n ON n.path = ? \
+         WHERE v.tmdb_id = ? AND v.file_id != n.id",
+    )
+    .bind(path)
+    .bind(tmdb_id)
+    .fetch_optional(&db.pool)
+    .await?;
+    let Some((title, year, old, new)) = row else {
+        return Ok(None);
+    };
+    Ok(replaces_vanished_file(db, old, new)
+        .await?
+        .then(|| Reading::matched(&title, year, tmdb_id)))
 }
 
 /// `true` when an admin bound the film file at `path`: by its path, or the
@@ -405,11 +453,11 @@ pub(crate) async fn counts(db: &Db) -> Result<Counts, AppError> {
     Ok(counts)
 }
 
-/// End of a scan: drop every proposal that no longer applies, and under
+/// End of a scan: drop every proposal that no by_length applies, and under
 /// `on` apply the films a dry run listed. Returns what is left.
 ///
-/// No longer applies: the file (or, for a show, every file under the
-/// folder) is gone; an episode file the second reading no longer numbers
+/// No by_length applies: the file (or, for a show, every file under the
+/// folder) is gone; an episode file the second reading no by_length numbers
 /// ([`second_reading_for`]: it holds a numbered slot, its show or path was
 /// bound, the name parses now); a film that is matched or bound; a show
 /// folder with no unmatched, unbound show left in it.

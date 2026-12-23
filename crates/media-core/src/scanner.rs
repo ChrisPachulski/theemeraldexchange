@@ -8420,6 +8420,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_matched_film_moved_to_another_folder_keeps_its_row() {
+        for mode in [SecondReading::Off, SecondReading::DryRun] {
+            let db = Db::connect_memory().await.unwrap();
+            seed_aladdin_1992(&db).await;
+            let row: i64 = sqlx::query_scalar("SELECT id FROM movies")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+            // The old path is gone; the file is on disk in a new folder.
+            let dir = tempfile::tempdir().unwrap();
+            let moved = dir.path().join("Aladdin.mkv");
+            std::fs::write(&moved, "x").unwrap();
+            let moved = moved.to_str().unwrap();
+            let stub = runtime_stub();
+            let tmdb = client(&stub, mode);
+            index_file(&db, moved, 100, "t2", &long_probe(), &aladdin(), &tmdb)
+                .await
+                .unwrap();
+            let films: Vec<(i64, Option<i64>, String)> = sqlx::query_as(
+                "SELECT v.id, v.tmdb_id, f.path FROM movies v \
+                 JOIN media_files f ON f.id = v.file_id",
+            )
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(films, vec![(row, Some(812), moved.to_string())], "{mode:?}");
+            let listed: Vec<_> = moves(&db).await.into_iter().map(|m| (m.2, m.3)).collect();
+            let want = match mode {
+                SecondReading::DryRun => vec![(Some(812), Some(420817))],
+                _ => vec![],
+            };
+            assert_eq!(listed, want, "{mode:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_bound_film_is_not_weighed_or_listed() {
         let db = Db::connect_memory().await.unwrap();
         let file_id = seed_aladdin_1992(&db).await;
