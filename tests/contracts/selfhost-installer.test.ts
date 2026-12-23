@@ -84,8 +84,14 @@ function box() {
     hide: (name: string) => {
       const tools = join(root, 'tools')
       mkdirSync(tools)
+      // By name, not existsSync: that says no to a link whose target is gone.
+      const linked = new Set([name])
       for (const d of ['/bin', '/usr/bin']) {
-        for (const f of readdirSync(d)) if (f !== name && !existsSync(join(tools, f))) symlinkSync(join(d, f), join(tools, f))
+        for (const f of readdirSync(d)) {
+          if (linked.has(f)) continue
+          linked.add(f)
+          symlinkSync(join(d, f), join(tools, f))
+        }
       }
       rmSync(join(bin, name), { force: true })
       system = tools
