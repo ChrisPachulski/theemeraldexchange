@@ -1,4 +1,4 @@
--- 0014_local_accounts.sql — username + password credentials for `local:` subs.
+-- 0013_local_accounts.sql — username + password credentials for `local:` subs.
 --
 -- A provider-less install has no WorkOS/Apple/Google/Plex to prove identity,
 -- so the first-run owner claim (claim.rs) and an invite redeemed without a

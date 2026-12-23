@@ -29,10 +29,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(10, "0010_title_ratings_rt_audience"),
     migration!(11, "0011_device_link_codes"),
     migration!(12, "0012_invite_role"),
-    // 13 is taken by the sign-in links on another branch. The migrator only runs
-    // versions above the highest one applied, so 13 has to ship before (or
-    // with) 14: a server.db already at 14 would skip it.
-    migration!(14, "0014_local_accounts"),
+    migration!(13, "0013_local_accounts"),
 ];
 
 /// Open (creating if needed) and migrate. Same pragmas as the Node opener:
