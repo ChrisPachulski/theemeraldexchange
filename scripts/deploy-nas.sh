@@ -526,6 +526,15 @@ ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/reject-foreign-dubs.s
   && printf '23 * * * * ${APPDATA}/scripts/reject-foreign-dubs.sh >> /var/log/exchange-reject-dubs.log 2>&1\n' > /boot/config/plugins/dynamix/eex-reject-dubs.cron \
   && update_cron" || echo '[deploy] WARN: could not install foreign dub reject cron'
 
+# Nightly, before the overnight encode window: tell the transcoder which titles
+# to pre-encode (scripts/preencode-predictor.md). Reads the databases
+# read-only; does nothing while TRANSCODER_PREENCODE_DIR is unset.
+echo "→ Installing pre-encode queue refresh (dynamix cron, nightly)"
+scp -q "$STAGE_DIR/scripts/export-watch-history.sh" "$STAGE_DIR/scripts/preencode-refresh.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/"
+ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/export-watch-history.sh ${APPDATA}/scripts/preencode-refresh.sh \
+  && printf '40 0 * * * ${APPDATA}/scripts/preencode-refresh.sh >> /var/log/exchange-preencode.log 2>&1\n' > /boot/config/plugins/dynamix/eex-preencode.cron \
+  && update_cron" || echo '[deploy] WARN: could not install pre-encode queue refresh cron'
+
 # Post-deploy healthcheck. The 5s log tail this replaces was shorter than the
 # container's 20s health start_period, so a crash-looping or boot-failing
 # backend (bad migration, config-gate crash) shipped with an

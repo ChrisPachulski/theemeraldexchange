@@ -6,20 +6,21 @@
 //!           at load), with a budget sweep and each signal's contribution
 //!   tune    search the predictor's settings on the tuning side; --out-config
 //!   grade   score the held-out weeks; prints the aggregate and nothing else
-//!   plan    write tonight's job queue from the whole history
+//!   plan    print the queue the nightly refresh would write (needs an export
+//!           made with --grant-rows and the store's plays.jsonl)
 //!   synth   write a synthetic household's export (bug-finding only)
 //!   demo    tune, replay and grade both synthetic households
 //!
 //! See scripts/preencode-predictor.md.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use transcoder::preencode::history::{Dataset, Record, parse_jsonl, to_jsonl};
-use transcoder::preencode::predict::{
-    PROFILES, PredictConfig, PredictInput, StoreEntry, Ts, ladder_size_bytes, predict,
-};
+use transcoder::preencode::history::{Dataset, to_jsonl};
+use transcoder::preencode::nightly;
+use transcoder::preencode::predict::{PROFILES, PredictConfig, Ts};
 use transcoder::preencode::replay::{
     GB, RankPredictor, ReplayConfig, Report, SWEEP_GB, ablation, holdout_cutoff, replay, sweep,
     tune,
@@ -30,7 +31,7 @@ const USAGE: &str = "\
 usage: preencode-replay <replay|tune|grade|plan|synth|demo> [flags]
 
   --history FILE         watch-history export (JSONL)            replay tune grade plan
-  --transcode-log FILE   the store's session log (JSONL)         replay tune grade plan
+  --transcode-log FILE   the store's plays.jsonl                 replay tune grade plan
   --holdout-weeks K      most recent weeks held out (default 4)  replay tune grade
   --config FILE          predictor settings (JSON)               replay grade plan
   --out-config FILE      where tune writes the settings it found tune
@@ -41,8 +42,7 @@ usage: preencode-replay <replay|tune|grade|plan|synth|demo> [flags]
   --speed X              video seconds encoded per second (default 2)
   --assume-profile NAME  score every member as this client profile
   --now EPOCH            plan: the moment to plan for (default: the clock)
-  --store FILE           plan: the store's entries (JSON array)
-  --paths FILE           plan: file_id<TAB>path lines, for source_path
+  --dir DIR              plan: the store directory, for what is already encoded
   --out FILE             plan, synth: output file (default stdout)
   --household NAME       synth: predictable | unpredictable
   --seed N --weeks N     synth, demo";
@@ -91,16 +91,11 @@ fn write_out(flags: &Flags, text: &str) -> Result<(), String> {
 
 fn load(flags: &Flags) -> Result<Dataset, String> {
     let path = flags.get("history").ok_or("--history is required")?;
-    let mut records = parse_jsonl(&read(path)?).map_err(|e| format!("{path}: {e}"))?;
-    if let Some(log) = flags.get("transcode-log") {
-        let extra = parse_jsonl(&read(log)?).map_err(|e| format!("{log}: {e}"))?;
-        records.extend(
-            extra
-                .into_iter()
-                .filter(|r| matches!(r, Record::Transcode { .. })),
-        );
-    }
-    Ok(Dataset::from_records(&records))
+    let log = match flags.get("transcode-log") {
+        Some(log) => read(log)?,
+        None => String::new(),
+    };
+    nightly::dataset(&read(path)?, &log).map_err(|e| e.to_string())
 }
 
 fn replay_config(flags: &Flags) -> Result<ReplayConfig, String> {
@@ -302,58 +297,21 @@ fn mode_grade(flags: &Flags) -> Result<(), String> {
 }
 
 fn mode_plan(flags: &Flags) -> Result<(), String> {
-    let rcfg = replay_config(flags)?;
     let clock = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as Ts);
     let now: Ts = num(flags, "now", clock)?;
-    let ds = load(flags)?.view_before(now);
+    let budget_bytes = num(flags, "budget-gb", 100u64)? * GB;
+    let ds = load(flags)?;
+    let store = flags
+        .get("dir")
+        .map_or_else(Vec::new, |d| nightly::read_store(Path::new(d)));
     let pcfg = predict_config(flags, &ds)?;
-    let store: Vec<StoreEntry> = match flags.get("store") {
-        Some(path) => serde_json::from_str(&read(path)?).map_err(|e| format!("{path}: {e}"))?,
-        None => Vec::new(),
-    };
-    let mut paths = BTreeMap::new();
-    if let Some(path) = flags.get("paths") {
-        for line in read(path)?.lines() {
-            if let Some((id, p)) = line.split_once('\t')
-                && let Ok(id) = id.trim().parse()
-            {
-                paths.insert(id, p.to_string());
-            }
-        }
+    let out = nightly::build_queue(&ds, &store, now, budget_bytes, &pcfg);
+    for note in &out.notes {
+        eprintln!("plan: {note}");
     }
-    let mut profiles = ds.member_profiles.clone();
-    if let Some(forced) = &rcfg.forced_profile {
-        profiles.values_mut().for_each(|p| p.clone_from(forced));
-    }
-    let plan = predict(
-        &PredictInput {
-            now,
-            files: &ds.files,
-            history: &ds.plays,
-            member_profiles: &profiles,
-            default_profile: rcfg
-                .forced_profile
-                .as_deref()
-                .unwrap_or(&rcfg.default_profile),
-            store: &store,
-            external: &[],
-            budget_bytes: rcfg.budget_bytes,
-            capacity_video_secs: rcfg.capacity_video_secs(),
-        },
-        &pcfg,
-        &ladder_size_bytes,
-    );
-    let queue = serde_json::json!({
-        "schema": 1,
-        "generated_at": now,
-        "budget_bytes": rcfg.budget_bytes,
-        "jobs": plan.to_jobs(&paths),
-        "keep": plan.keep,
-        "evict": plan.evict,
-    });
-    let text = serde_json::to_string_pretty(&queue).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&out.queue).map_err(|e| e.to_string())?;
     write_out(flags, &(text + "\n"))
 }
 

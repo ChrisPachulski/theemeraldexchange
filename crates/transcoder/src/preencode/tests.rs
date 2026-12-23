@@ -1564,3 +1564,238 @@ async fn a_store_inside_the_scratch_root_survives_the_boot_sweep() {
             .exists()
     );
 }
+
+// ── predictor → queue → worker → Play ─────────────────────────────────────
+
+/// Run `sqlite3 <db> <sql>`; `false` when the binary is not installed.
+fn sqlite(db: &Path, sql: &str) -> bool {
+    match std::process::Command::new("sqlite3")
+        .arg(db)
+        .arg(sql)
+        .output()
+    {
+        Ok(out) => {
+            assert!(
+                out.status.success(),
+                "sqlite3: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn sql_text(v: &Option<String>) -> String {
+    v.as_ref().map_or("NULL".to_string(), |s| {
+        format!("'{}'", s.replace('\'', "''"))
+    })
+}
+
+/// `scripts/export-watch-history.sh --grant-rows` against `db`.
+fn export_history(db: &Path, scratch: &Path) -> String {
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/export-watch-history.sh");
+    let out = std::process::Command::new(script)
+        .arg("--grant-rows")
+        .env("MEDIA_DB", db)
+        .env("SERVER_DB", scratch.join("no-server.db"))
+        .env("PLEX_DB", scratch.join("no-plex.db"))
+        .env("PLEX_SYNC_DIR", scratch)
+        .output()
+        .expect("run the export script");
+    assert!(
+        out.status.success(),
+        "export failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn episode_grant(file: &GrantFile, media_id: i64) -> String {
+    json!({
+        "file": file,
+        "caps": caps_json(),
+        "media_kind": "episode",
+        "media_id": media_id,
+        "sub": "plex:42",
+        "start_secs": 0,
+    })
+    .to_string()
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// The whole chain, with nothing hand-built in the middle: a fixture media.db
+/// and a real play → the export script → the planner → `queue.json` → the
+/// worker → a grant for the predicted episode, with the same caps, is served
+/// from the store. If the row the export writes or the caps the planner
+/// queues differed in any way from what a grant carries, the entry would be
+/// stored under another key and the last grant would start a live encode.
+#[tokio::test]
+async fn a_predicted_episode_is_queued_encoded_and_served_preencoded() {
+    let fx = Fx::gpu();
+    let scratch = fx.tmp.path().to_path_buf();
+    let db = scratch.join("media.db");
+    let files: Vec<GrantFile> = (1..=3)
+        .map(|e| GrantFile {
+            id: Some(10 + e),
+            ..fx.source(&format!("s01e0{e}.mkv"))
+        })
+        .collect();
+
+    // media.db: one show, three episodes, the rows exactly as media-core
+    // would hold them; the member finished episode 1 a few minutes ago.
+    let mut sql = String::from(
+        "CREATE TABLE media_files (id INTEGER PRIMARY KEY, path TEXT, size_bytes INTEGER, mtime TEXT,
+           container TEXT, duration_secs INTEGER, video_codec TEXT, video_height INTEGER,
+           video_profile TEXT, video_codec_tag TEXT, hdr_format TEXT, audio_tracks_json TEXT,
+           subtitle_tracks_json TEXT, scanned_at TEXT);
+         CREATE TABLE movies (id INTEGER PRIMARY KEY, title TEXT, added_at TEXT, file_id INTEGER);
+         CREATE TABLE episodes (id INTEGER PRIMARY KEY, show_id INTEGER, season INTEGER,
+           episode INTEGER, title TEXT, file_id INTEGER);
+         CREATE TABLE media_watch_state (sub TEXT NOT NULL, media_kind TEXT NOT NULL,
+           media_id INTEGER NOT NULL, position_secs INTEGER NOT NULL DEFAULT 0, duration_secs INTEGER,
+           watched_at TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0,
+           PRIMARY KEY (sub, media_kind, media_id));",
+    );
+    for (i, f) in files.iter().enumerate() {
+        let id = f.id.unwrap();
+        sql.push_str(&format!(
+            "INSERT INTO media_files VALUES ({id}, {}, {}, '2026-01-01T00:00:00+00:00', {}, {}, {}, {}, {}, {}, {}, {}, {}, '2026-01-01T00:00:00+00:00');
+             INSERT INTO episodes VALUES ({}, 3, 1, {}, 'ep', {id});",
+            sql_text(&Some(f.path.clone())),
+            f.size_bytes,
+            sql_text(&f.container),
+            f.duration_secs.unwrap(),
+            sql_text(&f.video_codec),
+            f.video_height.unwrap(),
+            sql_text(&f.video_profile),
+            sql_text(&f.video_codec_tag),
+            sql_text(&f.hdr_format),
+            sql_text(&Some(f.audio_tracks_json.clone())),
+            sql_text(&Some(f.subtitle_tracks_json.clone())),
+            id + 10,
+            i + 1,
+        ));
+    }
+    let watched = |episode_id: i64| {
+        format!(
+            "INSERT OR REPLACE INTO media_watch_state VALUES ('plex:42', 'episode', {episode_id}, 10, 10,
+             strftime('%Y-%m-%dT%H:%M:%S', 'now', '-1 minutes') || '+00:00', 1);"
+        )
+    };
+    sql.push_str(&watched(21));
+    if !sqlite(&db, &sql) {
+        eprintln!("SKIPPED: sqlite3 is not installed, so the export script cannot run");
+        return;
+    }
+
+    let app = router(fx.state());
+    let root = fx.store.root().to_path_buf();
+    let refresh = |history: String, at: i64| {
+        super::nightly::refresh(&root, &history, at, 1 << 30, false).unwrap()
+    };
+    let queued = || -> QueueFile {
+        serde_json::from_slice(&std::fs::read(root.join(QUEUE_FILE_NAME)).unwrap()).unwrap()
+    };
+
+    // Before any play there is no recorded client profile: nothing is queued.
+    let out = refresh(export_history(&db, &scratch), unix_now() + 60);
+    assert!(queued().jobs.is_empty());
+    assert!(
+        out.notes[0].contains("no client profile is known"),
+        "{:?}",
+        out.notes
+    );
+    assert_eq!(fx.worker().tick().await, Tick::NoWork);
+
+    // The member's play of episode 1: a live session, logged with its caps.
+    let (status, v) = post(&app, "/api/transcode/grant", episode_grant(&files[0], 21)).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["preencoded"], false);
+    let sid = v["sessionId"].as_str().unwrap().to_string();
+    post(
+        &app,
+        &format!("/api/transcode/session/{sid}/stop"),
+        String::new(),
+    )
+    .await;
+    let log = std::fs::read_to_string(root.join(PLAY_LOG_FILE_NAME)).unwrap();
+    let logged: PlayRecord = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+
+    // Export → plan. Episode 2 leads the queue, with the caps that play sent
+    // and the row a grant for it would carry.
+    refresh(export_history(&db, &scratch), unix_now() + 60);
+    let queue = queued();
+    assert_eq!(queue.version, 1);
+    let top = &queue.jobs[0];
+    assert_eq!((top.file_id, top.media_kind.as_str()), (12, "episode"));
+    assert_eq!(top.profile, logged.profile);
+    assert_eq!(
+        serde_json::to_value(&top.file).unwrap(),
+        serde_json::to_value(&files[1]).unwrap()
+    );
+    assert!(
+        queue.jobs.iter().all(|j| j.file_id != 11),
+        "watched: not queued"
+    );
+
+    // The worker encodes it; the member's Play of episode 2 is served from
+    // the store, with no encoder started for it.
+    let mut w = fx.worker_with(|c| c.max_titles_per_night = 1);
+    assert!(matches!(w.tick().await, Tick::Encoded { .. }));
+    let encodes = fx.main_spawns();
+    let (status, v) = post(&app, "/api/transcode/grant", episode_grant(&files[1], 22)).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["preencoded"], true, "the fingerprints line up: {v}");
+    assert_eq!(
+        fx.main_spawns(),
+        encodes,
+        "no ffmpeg for a pre-encoded play"
+    );
+    let sid = v["sessionId"].as_str().unwrap().to_string();
+    post(
+        &app,
+        &format!("/api/transcode/session/{sid}/stop"),
+        String::new(),
+    )
+    .await;
+
+    // Next night, not yet marked watched: the stored episode is still listed
+    // (the store would otherwise rank it last), and is not encoded again.
+    let out = refresh(export_history(&db, &scratch), unix_now() + 60);
+    assert_eq!(out.kept, 1);
+    assert!(queued().jobs.iter().any(|j| j.file_id == 12));
+    let entry_priority = |file_id: i64| {
+        std::fs::read_dir(root.join("entries"))
+            .unwrap()
+            .filter_map(|e| std::fs::read(e.unwrap().path().join("meta.json")).ok())
+            .filter_map(|b| serde_json::from_slice::<super::store::Meta>(&b).ok())
+            .find(|m| m.file_id == Some(file_id))
+            .map(|m| m.priority)
+    };
+
+    // Watched: it falls out of the queue, episode 3 leads, and once the
+    // worker has read that queue the stored episode 2 ranks below it.
+    assert!(sqlite(&db, &watched(22)));
+    let out = refresh(export_history(&db, &scratch), unix_now() + 60);
+    assert_eq!(out.kept, 0);
+    let queue = queued();
+    assert!(
+        queue.jobs.iter().all(|j| j.file_id != 12),
+        "watched: fell out"
+    );
+    assert_eq!(queue.jobs[0].file_id, 13);
+    fx.env.set_minute(OUTSIDE);
+    assert_eq!(w.tick().await, Tick::OutsideWindow);
+    fx.env.set_minute(INSIDE);
+    assert!(matches!(w.tick().await, Tick::Encoded { .. }));
+    assert_eq!(fx.store.stats().entries, 2);
+    assert!(entry_priority(12).unwrap() < entry_priority(13).unwrap());
+}

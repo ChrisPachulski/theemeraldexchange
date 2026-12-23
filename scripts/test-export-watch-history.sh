@@ -16,13 +16,14 @@ aud='[{"index":1,"codec":"eac3","channels":6,"language":"eng","title":"Secret Co
 sqlite3 "$MEDIA_DB" "
 CREATE TABLE media_files (id INTEGER PRIMARY KEY, path TEXT, size_bytes INTEGER, mtime TEXT, container TEXT,
   duration_secs INTEGER, video_codec TEXT, video_height INTEGER, video_profile TEXT, video_codec_tag TEXT,
-  hdr_format TEXT, audio_tracks_json TEXT, scanned_at TEXT);
+  hdr_format TEXT, audio_tracks_json TEXT, scanned_at TEXT, subtitle_tracks_json TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE movies (id INTEGER PRIMARY KEY, title TEXT, added_at TEXT, file_id INTEGER);
 CREATE TABLE episodes (id INTEGER PRIMARY KEY, show_id INTEGER, season INTEGER, episode INTEGER, title TEXT, file_id INTEGER);
 CREATE TABLE media_watch_state (sub TEXT NOT NULL, media_kind TEXT NOT NULL, media_id INTEGER NOT NULL,
   position_secs INTEGER NOT NULL DEFAULT 0, duration_secs INTEGER, watched_at TEXT NOT NULL,
   completed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (sub, media_kind, media_id));
-INSERT INTO media_files VALUES
+INSERT INTO media_files (id, path, size_bytes, mtime, container, duration_secs, video_codec, video_height,
+  video_profile, video_codec_tag, hdr_format, audio_tracks_json, scanned_at) VALUES
   (1,'/media/Movies/Secret Film/a.mkv',9000000000,'2026-01-01T00:00:00+00:00','matroska',6000,'hevc',2160,'Main 10',NULL,'HDR10','$aud','2026-01-02T00:00:00+00:00'),
   (2,'/media/Movies/Secret Other/b.mp4',4000000000,'2026-01-01T00:00:00+00:00','mov',5400,'h264',1080,'High','avc1',NULL,'[]','2026-01-02T00:00:00+00:00'),
   (5,'/media/tv_shows/Secret Show/e.mkv',1000000000,'2026-02-01T00:00:00.123456789+00:00','matroska',2400,'hevc',1080,'Main',NULL,NULL,'not json','2026-02-02T00:00:00+00:00'),
@@ -60,7 +61,7 @@ INSERT INTO metadata_item_views (account_id, guid, viewed_at) VALUES
 
 sums() { cksum "$MEDIA_DB" "$SERVER_DB" "$PLEX_DB"; }
 before=$(sums)
-./export-watch-history.sh --paths "$tmp/paths.tsv" > "$tmp/out.jsonl" 2> "$tmp/err"
+./export-watch-history.sh > "$tmp/out.jsonl" 2> "$tmp/err"
 [[ ! -s "$tmp/err" ]] || fail "a full export is quiet: $(cat "$tmp/err")"
 [[ "$(sums)" == "$before" ]] || fail "the export changed a database"
 ok "read-only"
@@ -90,9 +91,19 @@ if grep -Eq 'plex:9|workos|local:zed|auth:only|Secret|/media/|\.mkv' "$tmp/out.j
 fi
 ok "no names, titles or paths"
 
-want_paths=$'1\t/media/Movies/Secret Film/a.mkv\n2\t/media/Movies/Secret Other/b.mp4\n5\t/media/tv_shows/Secret Show/e.mkv\n7\t/media/tv_shows/Secret Show/g.mkv'
-[[ "$(cat "$tmp/paths.tsv")" == "$want_paths" ]] || fail "--paths: $(cat "$tmp/paths.tsv")"
-ok "--paths is apart from the export"
+# --grant-rows: the same lines, then each file's row as a grant sends it,
+# strings untouched (the stored track JSON stays a string, "not json" included).
+sqlite3 "$MEDIA_DB" "UPDATE media_files SET subtitle_tracks_json = '[{\"index\":3,\"codec\":\"subrip\"}]' WHERE id = 1"
+./export-watch-history.sh --grant-rows > "$tmp/rows.jsonl" 2> "$tmp/err"
+[[ "$(grep -v '"type":"grant_row"' "$tmp/rows.jsonl" | sed 's/"exported_at":[0-9]*/"exported_at":X/')" == "$want" ]] \
+  || fail "--grant-rows changed the other lines"
+want_rows='{"type":"grant_row","file":{"id":1,"path":"/media/Movies/Secret Film/a.mkv","container":"matroska","size_bytes":9000000000,"duration_secs":6000,"video_codec":"hevc","video_height":2160,"video_profile":"Main 10","video_codec_tag":null,"hdr_format":"HDR10","audio_tracks_json":"[{\"index\":1,\"codec\":\"eac3\",\"channels\":6,\"language\":\"eng\",\"title\":\"Secret Commentary\"},{\"index\":2,\"codec\":\"aac\",\"channels\":2,\"language\":null}]","subtitle_tracks_json":"[{\"index\":3,\"codec\":\"subrip\"}]"}}
+{"type":"grant_row","file":{"id":2,"path":"/media/Movies/Secret Other/b.mp4","container":"mov","size_bytes":4000000000,"duration_secs":5400,"video_codec":"h264","video_height":1080,"video_profile":"High","video_codec_tag":"avc1","hdr_format":null,"audio_tracks_json":"[]","subtitle_tracks_json":"[]"}}
+{"type":"grant_row","file":{"id":5,"path":"/media/tv_shows/Secret Show/e.mkv","container":"matroska","size_bytes":1000000000,"duration_secs":2400,"video_codec":"hevc","video_height":1080,"video_profile":"Main","video_codec_tag":null,"hdr_format":null,"audio_tracks_json":"not json","subtitle_tracks_json":"[]"}}
+{"type":"grant_row","file":{"id":7,"path":"/media/tv_shows/Secret Show/g.mkv","container":"matroska","size_bytes":2000000000,"duration_secs":4800,"video_codec":"h264","video_height":1080,"video_profile":"High","video_codec_tag":null,"hdr_format":null,"audio_tracks_json":"[]","subtitle_tracks_json":"[]"}}'
+got_rows=$(grep '"type":"grant_row"' "$tmp/rows.jsonl")
+[[ "$got_rows" == "$want_rows" ]] || { diff <(echo "$want_rows") <(echo "$got_rows") >&2 || true; fail "grant rows"; }
+ok "--grant-rows adds the rows a grant sends"
 
 # No Plex and no auth database: Emerald's own state, and a note saying so.
 PLEX_DB="$tmp/none.db" SERVER_DB="$tmp/none.db" TZ=Etc/GMT+5 ./export-watch-history.sh > "$tmp/bare.jsonl" 2> "$tmp/err"

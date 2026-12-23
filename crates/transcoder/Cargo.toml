@@ -12,6 +12,13 @@ publish = false
 name = "transcoder"
 path = "src/main.rs"
 
+# The nightly pre-encode refresh: reads a watch-history export on stdin, the
+# play log and the entries in TRANSCODER_PREENCODE_DIR, and replaces queue.json
+# there. Run from cron through `docker exec` (scripts/preencode-refresh.sh).
+[[bin]]
+name = "preencode-plan"
+path = "src/bin/preencode_plan.rs"
+
 [lib]
 name = "transcoder"
 path = "src/lib.rs"

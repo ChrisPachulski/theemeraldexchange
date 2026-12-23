@@ -2,16 +2,19 @@
 # Write the watch-history export the pre-encode predictor is graded on.
 #
 #   scripts/export-watch-history.sh > watch-history.jsonl       on the NAS
-#   scripts/export-watch-history.sh --paths paths.tsv > ...     and file paths, apart
+#   scripts/export-watch-history.sh --grant-rows | ...          for the nightly queue
 #
 # Read-only: every database is opened read-only and nothing is written but
-# stdout (and the --paths file). One JSON object a line; the fields are
+# stdout. One JSON object a line; the fields are
 # documented in scripts/preencode-predictor.md.
 #
 # The export holds no member name, no title and no path. Members are m1, m2, ...
-# in order of their sub; files and shows are their numeric ids in media.db. The
-# --paths file ("<file id><TAB><path>") does hold paths: it is for writing the
-# job queue on the NAS and is not part of the export.
+# in order of their sub; files and shows are their numeric ids in media.db.
+#
+# --grant-rows adds one "grant_row" line per video file: the media_files row
+# as media-core sends it to the transcoder at Play, path and track titles
+# included. That output is for scripts/preencode-refresh.sh on the NAS and is
+# NOT the shareable export.
 #
 # Plays come from two places. media_watch_state has one row per member and
 # title, the latest state only: a rewatch overwrites the first viewing. Plex's
@@ -30,11 +33,11 @@ auth="${SERVER_DB:-$appdata/exchange-backend/data/server.db}"
 state="${PLEX_SYNC_DIR:-$appdata/exchange-backend/plex-sync}"
 plex="${PLEX_DB:-$appdata/Plex-Media-Server/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db}"
 
-paths_out=
+grant_rows=
 while (($#)); do
   case "$1" in
-    --paths) paths_out="${2:?--paths needs a file}"; shift 2 ;;
-    *) echo "usage: $0 [--paths FILE] > watch-history.jsonl" >&2; exit 2 ;;
+    --grant-rows) grant_rows=1; shift ;;
+    *) echo "usage: $0 [--grant-rows] > watch-history.jsonl" >&2; exit 2 ;;
   esac
 done
 
@@ -95,14 +98,18 @@ fi
 offset=$(date +%z)   # +hhmm
 tz=$(( (10#${offset:1:2} * 3600 + 10#${offset:3:2} * 60) * ${offset:0:1}1 ))
 
-paths_sql=
-if [[ -n "$paths_out" ]]; then
-  [[ "$paths_out" != *"'"* ]] || { echo "--paths: the file name holds a quote" >&2; exit 2; }
-  paths_sql="
-.mode tabs
-.once '$paths_out'
-SELECT f.id, f.path FROM main.media_files f JOIN temp.titles t ON t.file_id = f.id ORDER BY f.id;
-.mode list"
+# The columns media-core's grant sends (routes/stream.rs grant_body), as they
+# are stored: the transcoder fingerprints an encode from exactly these.
+rows_sql=
+if [[ -n "$grant_rows" ]]; then
+  rows_sql="
+SELECT json_object('type', 'grant_row', 'file', json_object('id', f.id, 'path', f.path,
+  'container', f.container, 'size_bytes', f.size_bytes, 'duration_secs', f.duration_secs,
+  'video_codec', f.video_codec, 'video_height', f.video_height,
+  'video_profile', f.video_profile, 'video_codec_tag', f.video_codec_tag,
+  'hdr_format', f.hdr_format, 'audio_tracks_json', f.audio_tracks_json,
+  'subtitle_tracks_json', f.subtitle_tracks_json))
+  FROM temp.titles t JOIN main.media_files f ON f.id = t.file_id ORDER BY f.id;"
 fi
 
 sqlite3 -readonly -bail "$(ro_uri "$db")" <<SQL
@@ -174,5 +181,5 @@ SELECT json_object('type', 'play', 'member', m.member, 'file_id', p.file_id, 'at
   'source', p.source, 'profile', NULL)
   FROM temp.plays p JOIN temp.members m ON m.sub = p.sub
   ORDER BY p.at, length(m.member), m.member, p.file_id;
-$paths_sql
+$rows_sql
 SQL

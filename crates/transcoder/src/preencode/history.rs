@@ -18,8 +18,18 @@
 //! {"type":"transcode","file_id":7,"profile":"web_h264","at":1766000000}
 //! ```
 //!
-//! `transcode` lines are the pre-encode store's own session log, an optional
-//! second input: the only record of which client caps a play really used.
+//! `transcode` lines are the short form of the pre-encode store's session log,
+//! an optional second input: the only record of which client caps a play
+//! really used. The store's own `plays.jsonl` is accepted as it is, see
+//! [`parse_transcode_log`].
+//!
+//! `scripts/export-watch-history.sh --grant-rows` adds one more kind of line,
+//! for writing the queue on the NAS. It holds paths and track titles and is
+//! NOT part of the shareable export:
+//!
+//! ```text
+//! {"type":"grant_row","file":{"id":7,"path":"/media/...","container":"matroska",...}}
+//! ```
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -27,8 +37,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::predict::{
-    FileFacts, FileId, PROFILE_APPLE_NATIVE, PROFILE_WEB_H264, PlayEvent, PlaySource, Ts,
+    FileFacts, FileId, PROFILE_APPLE_NATIVE, PROFILE_WEB_H264, PlayEvent, PlaySource, ProfileBook,
+    Ts,
 };
+use super::types::{CapsProfile, PlayRecord};
 
 pub const SCHEMA: u32 = 1;
 
@@ -72,8 +84,13 @@ pub enum Record {
     },
     Transcode {
         file_id: FileId,
+        /// A profile name, or the [`CapsProfile::key`] of a recorded one.
         profile: String,
         at: Ts,
+    },
+    /// The `media_files` row exactly as media-core sends it in a grant.
+    GrantRow {
+        file: serde_json::Value,
     },
 }
 
@@ -109,6 +126,63 @@ pub fn parse_jsonl(text: &str) -> Result<Vec<Record>, HistoryError> {
     Ok(records)
 }
 
+/// Parse a transcode log: the store's `plays.jsonl` as the transcoder writes
+/// it, `transcode` lines, or a mix. Returns the plays as `transcode` records
+/// (profile = the recorded profile's key) and the profiles themselves. A
+/// play-log line with no file id, and a blank line, are skipped.
+pub fn parse_transcode_log(text: &str) -> Result<(Vec<Record>, Vec<CapsProfile>), HistoryError> {
+    let (mut records, mut profiles) = (Vec::new(), Vec::new());
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parse = |source| HistoryError::Parse {
+            line: i + 1,
+            source,
+        };
+        let value: serde_json::Value = serde_json::from_str(line).map_err(parse)?;
+        if value.get("type").is_some() {
+            let record: Record = serde_json::from_value(value).map_err(parse)?;
+            if matches!(record, Record::Transcode { .. }) {
+                records.push(record);
+            }
+            continue;
+        }
+        let play: PlayRecord = serde_json::from_value(value).map_err(parse)?;
+        let Some(file_id) = play.file_id.or(play.file.id) else {
+            continue;
+        };
+        let profile = play.profile.canonical();
+        records.push(Record::Transcode {
+            file_id,
+            profile: profile.key(),
+            at: play.ts as Ts,
+        });
+        profiles.push(profile);
+    }
+    Ok((records, profiles))
+}
+
+/// Each member's most used profile among their plays that recorded one.
+pub fn logged_profiles(plays: &[PlayEvent]) -> BTreeMap<String, String> {
+    let mut counts: BTreeMap<(&str, &str), u64> = BTreeMap::new();
+    for e in plays {
+        if let Some(p) = &e.profile {
+            *counts.entry((e.member.as_str(), p.as_str())).or_default() += 1;
+        }
+    }
+    let mut best: BTreeMap<&str, (u64, &str)> = BTreeMap::new();
+    for ((member, profile), n) in counts {
+        let top = best.entry(member).or_insert((0, profile));
+        if n > top.0 {
+            *top = (n, profile);
+        }
+    }
+    best.into_iter()
+        .map(|(member, (_, profile))| (member.to_string(), profile.to_string()))
+        .collect()
+}
+
 pub fn to_jsonl(records: &[Record]) -> String {
     let mut out = String::new();
     for r in records {
@@ -141,6 +215,11 @@ pub struct Dataset {
     pub plays: Vec<PlayEvent>,
     pub member_profiles: BTreeMap<String, String>,
     pub tz_offset_secs: i64,
+    /// What profile names stand for: recorded profiles, then the stand-ins.
+    pub profiles: ProfileBook,
+    /// `media_files` rows as a grant sends them, by file id. Empty unless the
+    /// export was run with `--grant-rows`.
+    pub grant_rows: BTreeMap<FileId, serde_json::Value>,
 }
 
 /// The member recorded for a transcode-log line no recorded play explains.
@@ -205,6 +284,11 @@ impl Dataset {
                     profile,
                     at,
                 } => logged.push((*file_id, profile.clone(), *at)),
+                Record::GrantRow { file } => {
+                    if let Some(id) = file.get("id").and_then(serde_json::Value::as_i64) {
+                        ds.grant_rows.insert(id, file.clone());
+                    }
+                }
             }
         }
         ds.files.sort_by_key(|f| f.file_id);
@@ -235,6 +319,14 @@ impl Dataset {
         }
         ds.sort();
         ds
+    }
+
+    /// Add profiles clients really sent (from the play log).
+    pub fn with_profiles(mut self, profiles: &[CapsProfile]) -> Dataset {
+        for p in profiles {
+            self.profiles.insert(p);
+        }
+        self
     }
 
     fn sort(&mut self) {
@@ -328,6 +420,8 @@ impl Dataset {
             plays: self.plays_before(t).into_owned(),
             member_profiles: self.member_profiles.clone(),
             tz_offset_secs: self.tz_offset_secs,
+            profiles: self.profiles.clone(),
+            grant_rows: self.grant_rows.clone(),
         }
     }
 

@@ -540,6 +540,7 @@ pub fn generate(cfg: &SynthConfig) -> Dataset {
             .map(|m| (m.name.to_string(), m.profile.to_string()))
             .collect(),
         tz_offset_secs: 0,
+        ..Dataset::default()
     }
 }
 
