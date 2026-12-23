@@ -188,6 +188,30 @@ note in plain words. `confidence` is the share of comparable marks that were
 right in cross-validation. On the held-out films, violence marks at 0.75 or
 more were right 23 times of 23, those under 0.25 7 times of 11.
 
+### Sealed test: scenes did not pass
+
+Scored once on films whose labels the builder of the detector never saw
+(violence, sex and flashing together, swearing left out, every level on). The
+bar was set beforehand: 80 % of strong moments with fewer than 5 wrong cuts per
+film, on the final four films.
+
+| | strong moments caught | wrong cuts per film | film removed |
+|---|---|---|---|
+| Final four films, version 1 | 5 of 5 | 33.0 | 69 % |
+| **Final four films, version 2** | **3 of 5** | **6.3** | 61 % |
+| the same, level 3 only | 3 of 5 | 1.0 | 24 % |
+| Seven earlier films, version 1 | 20 of 21 | 37.9 | 66 % |
+| Seven earlier films, version 2 | 20 of 21 | 3.6 | 42 % |
+| the same, level 3 only | 17 of 21 | 0.6 | 20 % |
+
+Version 2 missed the bar, so **scene marks are suggestions for a person to
+approve, never applied automatically**. It gives far fewer wrong suggestions
+than version 1, and all its violence and sex edges fall on a shot change, but
+it marks long stretches: 37 % of the unlabelled footage in the final films, 58 %
+in one of them. "Wrong cuts" counts such a stretch once. The counts are small,
+each film was labelled once by an AI agent, and nearly all strong moments are
+documentary footage.
+
 ### What was measured: flashing
 
 Version 1 marked up to 71 % of an ordinary old film as flashing. The cause was
