@@ -574,3 +574,12 @@ mod continuity_props {
         }
     }
 }
+
+/// Fuzz regression: a sequence at the integer limit overflowed the rewrite.
+#[test]
+fn an_absurd_media_sequence_reads_as_none() {
+    let text = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:9223372036854775807\n#EXTINF:2,\nseg_00001.ts\n";
+    let mut sign = |_: &str| "tok".to_string();
+    let out = rewrite_remux_manifest(text, "42", "s1", "u", &mut HashMap::new(), None, &mut sign);
+    assert!(out.contains("#EXT-X-MEDIA-SEQUENCE:0\n"), "{out}");
+}

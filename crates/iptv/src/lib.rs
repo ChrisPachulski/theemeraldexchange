@@ -17,6 +17,8 @@ pub mod feed_checks;
 pub mod feed_sweep;
 pub mod feed_verify;
 pub mod fingerprint;
+#[doc(hidden)]
+pub mod fuzz_api;
 pub mod hls;
 pub mod playlist;
 mod provider_check;

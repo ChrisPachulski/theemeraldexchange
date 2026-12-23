@@ -13,6 +13,36 @@ fn folder(free: f64) -> Folder {
     }
 }
 
+/// Fuzz regression: a list mixing releases with and without the sort figure
+/// made `sort_by` panic ("does not correctly implement a total order").
+#[test]
+fn sorting_releases_with_missing_figures_never_panics() {
+    for seed in 0..200u64 {
+        let rows: Vec<Value> = (0..60u64)
+            .map(|i| {
+                let n = (seed * 31 + i * 17) * 2_654_435_761 % 97;
+                match n % 3 {
+                    0 => json!({ "size": n }),
+                    1 => json!({ "qualityWeight": n, "size": n * 7 % 13 }),
+                    _ => json!({ "qualityWeight": n % 5, "fullSeason": n % 2 == 0 }),
+                }
+            })
+            .collect();
+        let sorted = by_quality(rows.iter().collect());
+        let weights: Vec<f64> = sorted
+            .iter()
+            .map(|r| field_f64(r, "qualityWeight"))
+            .collect();
+        let known = weights.iter().take_while(|w| !w.is_nan()).count();
+        assert!(weights[..known].windows(2).all(|w| w[0] >= w[1]));
+        assert!(
+            weights[known..].iter().all(|w| w.is_nan()),
+            "missing ones go last"
+        );
+        crate::arr::sonarr::fuzz_rank(&rows);
+    }
+}
+
 // --- ledger (arrGrab.test.ts) --------------------------------------------------------
 
 #[test]

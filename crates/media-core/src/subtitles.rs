@@ -72,7 +72,8 @@ pub fn sidecar_name(kind: &str, id: i64, lang: &str, source: &str) -> String {
     )
 }
 
-/// Keep `[a-z0-9-]`, lowercased; everything else dropped. Empty → "und".
+/// Keep `[a-z0-9-]`, lowercased; everything else dropped. Never starts with a
+/// dash: the language reaches Whisper's argument list. Empty → "und".
 pub fn sanitize_token(raw: &str) -> String {
     let cleaned: String = raw
         .trim()
@@ -80,10 +81,9 @@ pub fn sanitize_token(raw: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect();
-    if cleaned.is_empty() {
-        "und".to_string()
-    } else {
-        cleaned
+    match cleaned.trim_matches('-') {
+        "" => "und".to_string(),
+        token => token.to_string(),
     }
 }
 
@@ -244,8 +244,16 @@ pub fn whisper_args(
     model: Option<&str>,
     language: Option<&str>,
 ) -> Vec<String> {
+    // A positional operand: an absolute path is inert, and a relative one must
+    // not open with a dash.
+    let input = input.to_string_lossy();
+    let input = if input.starts_with('-') {
+        format!("./{input}")
+    } else {
+        input.into_owned()
+    };
     let mut args = vec![
-        input.to_string_lossy().into_owned(),
+        input,
         "--output_format".into(),
         "vtt".into(),
         "--output_dir".into(),
@@ -365,6 +373,21 @@ mod tests {
         // Two cues run together: kept, advert and all.
         let joined = "1\n00:00:01,000 --> 00:00:02,000\nSubtitles by X\n2\n00:00:03,000 --> 00:00:04,000\nHello";
         assert_eq!(strip_ads(joined), joined);
+    }
+
+    #[test]
+    fn a_language_never_reads_as_an_option() {
+        assert_eq!(sanitize_token("--model"), "model");
+        assert_eq!(sanitize_token("--"), "und");
+        assert_eq!(sanitize_token("pt-BR"), "pt-br");
+        let args = whisper_args(
+            Path::new("-x.mkv"),
+            Path::new("/out"),
+            None,
+            Some(&sanitize_token("-h")),
+        );
+        assert_eq!(args[0], "./-x.mkv");
+        assert_eq!(args.last().unwrap(), "h");
     }
 
     #[test]

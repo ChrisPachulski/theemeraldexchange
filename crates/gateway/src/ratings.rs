@@ -124,12 +124,12 @@ pub fn parse_rt_page(html: &str) -> RtScores {
     }
 }
 
-fn imdb_id(id: &str) -> bool {
+pub(crate) fn imdb_id(id: &str) -> bool {
     let digits = id.strip_prefix("tt").unwrap_or_default();
     (5..=10).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn rt_slug(s: &str) -> bool {
+pub(crate) fn rt_slug(s: &str) -> bool {
     let rest = s.strip_prefix("m/").or_else(|| s.strip_prefix("tv/"));
     rest.is_some_and(|r| {
         !r.is_empty()

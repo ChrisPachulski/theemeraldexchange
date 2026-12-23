@@ -27,6 +27,19 @@ use crate::plan::SidecarSubtitle;
 /// [`subs_playlist`], served by `routes::session_segment`).
 pub(crate) const SUBS_PLAYLIST_NAME: &str = "subs.m3u8";
 
+/// `value` as it may stand inside a quoted playlist attribute. Language tags and
+/// titles come from the media file, and a quote or line break in one would end
+/// the attribute and let the file write its own playlist lines (a rendition URI
+/// on another host, say). RFC 8216 has no escape, so those characters go.
+pub(crate) fn quoted(value: &str) -> String {
+    let kept: String = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| *c != '"')
+        .collect();
+    kept.trim().to_string()
+}
+
 /// The `#EXT-X-MEDIA` line advertising the sidecar as a subtitle rendition.
 ///
 /// `NAME` is required; the probe's language tag doubles as the display name
@@ -35,8 +48,8 @@ pub(crate) const SUBS_PLAYLIST_NAME: &str = "subs.m3u8";
 /// manifest. `FORCED` mirrors the chosen track so AVPlayer can auto-apply
 /// forced narrative subs.
 pub(crate) fn media_tag(subs: &SidecarSubtitle) -> String {
-    let lang = subs.language.as_deref().unwrap_or("").trim();
-    let name = if lang.is_empty() { "Subtitles" } else { lang };
+    let lang = quoted(subs.language.as_deref().unwrap_or(""));
+    let name = if lang.is_empty() { "Subtitles" } else { &lang };
     let language_attr = if lang.is_empty() {
         String::new()
     } else {
@@ -52,7 +65,7 @@ pub(crate) fn media_tag(subs: &SidecarSubtitle) -> String {
 /// the full title. AVPlayer fetches the file once and windows cues itself.
 /// `None` mirrors `vod_manifest::synthesize` on an unusable duration.
 pub(crate) fn subs_playlist(total_duration_secs: f64) -> Option<String> {
-    if !total_duration_secs.is_finite() || total_duration_secs <= 0.0 {
+    if !crate::vod_manifest::usable_duration(total_duration_secs) {
         return None;
     }
     let target = total_duration_secs.ceil() as u64;
@@ -72,6 +85,28 @@ pub(crate) fn subs_playlist(total_duration_secs: f64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fuzz regression: a track's language tag wrote its own playlist line.
+    #[test]
+    fn a_hostile_track_tag_stays_inside_its_attribute() {
+        let tag = "x\",URI=\"http://host.example.test/a\"\n#EXT-X-MEDIA:TYPE=AUDIO";
+        let subs = SidecarSubtitle {
+            source_index: 2,
+            language: Some(tag.into()),
+            forced: false,
+        };
+        let audio = crate::trickplay::AudioRendition {
+            name: tag.into(),
+            language: Some(tag.into()),
+            is_default: true,
+            uri: None,
+        };
+        for line in [media_tag(&subs), crate::trickplay::audio_media_tag(&audio)] {
+            assert_eq!(line.matches('\n').count(), 1, "{line}");
+            assert_eq!(line.matches('"').count() % 2, 0, "{line}");
+            assert!(!line.contains("URI=\"http"), "{line}");
+        }
+    }
 
     fn subs(lang: Option<&str>, forced: bool) -> SidecarSubtitle {
         SidecarSubtitle {

@@ -1,0 +1,268 @@
+//! Fuzz entry points: one function per parser of bytes the transcoder did not
+//! produce (ffmpeg/ffprobe/whisper output, grant bodies, asset names) and the
+//! playlists built from them. Driven by `crates/fuzz-harness`.
+
+use media_core::launch::{Site, Tool};
+use serde_json::Value;
+
+use crate::args::{self, HwEncoder};
+use crate::vod_manifest as vod;
+use crate::{encoders, keyframes, langid, plan, routes, session, subs_manifest, trickplay};
+
+fn text(data: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(data)
+}
+
+/// Every argv the transcoder builds, with `v` as each value from outside: the
+/// source path, the media kind, the codec name.
+pub fn launch_sites(v: &str) -> Vec<Site> {
+    let ffmpeg = |name, a: Vec<String>| Site::new(name, Some(Tool::Ffmpeg), &a);
+    let ffprobe = |name, a: Vec<String>| Site::new(name, Some(Tool::Ffprobe), &a);
+    let dir = format!("/scratch/{}_1", session::sanitize(v));
+    let row = |codec: &str, hdr: Option<&str>| media_core::models::MediaFileRow {
+        id: 1,
+        path: v.into(),
+        size_bytes: 1 << 30,
+        mtime: String::new(),
+        container: Some("mkv".into()),
+        duration_secs: Some(3600),
+        video_codec: Some(codec.into()),
+        video_height: Some(2160),
+        video_profile: Some(v.into()),
+        video_codec_tag: Some(v.into()),
+        hdr_format: hdr.map(String::from),
+        audio_tracks_json:
+            r#"[{"index":1,"codec":"eac3","channels":6},{"index":2,"codec":"aac","channels":2}]"#
+                .into(),
+        subtitle_tracks_json: "[]".into(),
+        scanned_at: String::new(),
+    };
+    let mut out = Vec::new();
+    for input in [v.to_string(), format!("/media/{v}.mkv")] {
+        for codec in ["h264", "hevc", "av1", v] {
+            for hdr in [None, Some("HDR10"), Some("Dolby Vision (P5)"), Some(v)] {
+                for native in [false, true] {
+                    let caps = media_core::capability::ClientCaps {
+                        video_codecs: vec!["h264".into(), "hevc".into()],
+                        max_height: Some(1080),
+                        native_hls: native,
+                        hls_fmp4_hevc: native,
+                        alt_audio: !native,
+                        ..Default::default()
+                    };
+                    let row = row(codec, hdr);
+                    let plan = plan::plan_transcode_forced(&row, &caps);
+                    for encoder in [
+                        HwEncoder::Cpu,
+                        HwEncoder::VideoToolbox,
+                        HwEncoder::Nvenc,
+                        HwEncoder::Vaapi,
+                        HwEncoder::Qsv,
+                    ] {
+                        for (hw_decode, media_kind) in [(false, v), (true, "live"), (true, "movie")]
+                        {
+                            out.push(ffmpeg(
+                                "transcoder session",
+                                args::ffmpeg_args_for(&args::ArgSpec {
+                                    plan: &plan,
+                                    input: &input,
+                                    session_dir: &dir,
+                                    start_secs: 7,
+                                    encoder,
+                                    hw_decode,
+                                    source_codec: Some(codec),
+                                    media_kind,
+                                    start_number: 3,
+                                    source_avg_kbps: Some(9000),
+                                    client_max_kbps: Some(4000),
+                                }),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        out.push(ffmpeg(
+            "transcoder sidecar subtitle",
+            args::sidecar_vtt_args(&input, 2, &format!("{dir}/subtitles.vtt.partial")),
+        ));
+        out.push(ffmpeg(
+            "transcoder thumbnails",
+            trickplay::thumb_args(&input, &dir, 10, 320),
+        ));
+        for op in [
+            plan::AudioOp::Copy,
+            plan::AudioOp::EncodeAac { bitrate_kbps: 192 },
+        ] {
+            out.push(ffmpeg(
+                "transcoder audio rendition",
+                trickplay::audio_rendition_args(&input, &dir, 1, &op),
+            ));
+            out.push(ffmpeg(
+                "transcoder audio renditions",
+                trickplay::audio_renditions_args(&input, &dir, &[(1, op.clone()), (2, op)], 7, 10),
+            ));
+        }
+        out.push(ffprobe(
+            "transcoder keyframes",
+            keyframes::packet_args(std::path::Path::new(&input))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect(),
+        ));
+        out.push(ffprobe(
+            "transcoder dolby vision record probe",
+            crate::dovi::probe_args(&input),
+        ));
+        out.push(ffprobe(
+            "transcoder dolby vision probe",
+            routes::dolby_args(&input),
+        ));
+        out.push(ffprobe(
+            "transcoder audio start probe",
+            routes::audio_start_args(&input),
+        ));
+        out.push(ffprobe(
+            "transcoder language probe",
+            langid::probe_args(&input),
+        ));
+        out.push(ffmpeg(
+            "transcoder language window",
+            langid::window_args(&input, 0, 1000, 30_000, "/tmp/langid-1-0.wav"),
+        ));
+    }
+    out.push(ffmpeg(
+        "transcoder thumbnail jpeg",
+        trickplay::thumb_jpeg_args(
+            &format!("{dir}/thumb_00001.ts"),
+            &format!("{dir}/thumb_00001.jpg.1.partial"),
+        ),
+    ));
+    out
+}
+
+/// Every tag line of `m` carries exactly one attribute list on one line, and
+/// every media line is a bare file name this service writes.
+fn check_playlist(m: &str) {
+    assert!(m.starts_with("#EXTM3U\n") && m.ends_with('\n'));
+    for line in m.lines() {
+        if line.starts_with('#') {
+            assert_eq!(
+                line.matches('"').count() % 2,
+                0,
+                "unbalanced quotes: {line}"
+            );
+        } else {
+            assert!(
+                !line.is_empty()
+                    && line
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)),
+                "unexpected media line {line:?}"
+            );
+        }
+    }
+}
+
+/// `ffprobe -show_entries packet=pts_time,flags -of csv=p=0`, then the VOD
+/// playlist built from those keyframes at several resume points. The first
+/// line is the duration.
+pub fn keyframe_csv(data: &[u8]) {
+    let s = text(data);
+    let (dur, csv) = s.split_once('\n').unwrap_or(("60", &s));
+    let mut kf = keyframes::parse_keyframes(csv);
+    assert!(kf.iter().all(|k| k.is_finite()));
+    kf.sort_by(f64::total_cmp);
+    kf.dedup();
+    let total: f64 = dur.trim().parse().unwrap_or(60.0);
+    for start in [0, 7, 3600, u64::MAX] {
+        for fmp4 in [false, true] {
+            for m in [
+                vod::synthesize_copy(&kf, total, start, fmp4),
+                vod::synthesize(total, start, fmp4),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                check_playlist(&m);
+                check_playlist(&vod::mark_discontinuities(m, &[0, 1, start]));
+            }
+        }
+        let _ = vod::copy_segment_start(&kf, total, start);
+    }
+    for m in [
+        trickplay::iframe_playlist(total),
+        subs_manifest::subs_playlist(total),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        check_playlist(&m);
+    }
+}
+
+/// ffprobe JSON (stream starts, the language probe) and `ffmpeg -encoders`,
+/// whisper-cli and stderr text.
+pub fn tool_output(data: &[u8]) {
+    let s = text(data);
+    let _ = routes::parse_stream_start_secs(data);
+    if let Ok(v) = serde_json::from_slice::<Value>(data)
+        && let Ok(p) = langid::parse_probe(&v)
+        && let Some(w) = langid::window_plan(p.duration_ms)
+    {
+        assert_eq!(w.len(), langid::WINDOWS);
+        assert!(w.iter().all(|(s, l)| s.saturating_add(*l) <= p.duration_ms));
+    }
+    let _ = encoders::AvailableEncoders::parse(&s);
+    if let Some((lang, _)) = langid::parse_detection(&s) {
+        assert!(lang.bytes().all(|b| b.is_ascii_lowercase()));
+    }
+    assert!(langid::first_line(data).chars().count() <= 200);
+}
+
+/// A grant body: probed tracks and client caps through the planner and the
+/// master playlists that quote their language tags and titles.
+pub fn grant_body(data: &[u8]) {
+    let Ok(req) = serde_json::from_slice::<routes::GrantRequest>(data) else {
+        return;
+    };
+    let caps = req.caps.clone();
+    let row = req.file.into_row();
+    let _ = media_core::capability::decide(&row, &caps);
+    for mut p in [
+        plan::plan_transcode(&row, &caps),
+        plan::plan_transcode_forced(&row, &caps),
+    ] {
+        let _ = plan::needs_audio_start_probe(&p, &row);
+        let starts = row.audio_tracks().iter().map(|t| (t.index, 5.4)).collect();
+        let _ = plan::reencode_late_packet_configured_audio(&mut p, &row, &starts);
+    }
+    let subs = plan::plan_sidecar_subtitle(&row);
+    let audio = row
+        .audio_tracks()
+        .iter()
+        .enumerate()
+        .map(|(i, t)| session::rendition_from(Some(t), i, i == 0, (i > 0).then_some(i)))
+        .collect::<Vec<_>>();
+    check_playlist(&trickplay::master(
+        1,
+        Some((1, 1)),
+        true,
+        subs.as_ref(),
+        &audio,
+    ));
+    check_playlist(&trickplay::audio_master(1, &audio));
+}
+
+/// A session asset name from the URL.
+pub fn asset_name(data: &[u8]) {
+    let s = text(data);
+    if session::is_safe_segment_name(&s) {
+        let p = std::path::Path::new("/s").join(s.as_ref());
+        assert_eq!(p.parent(), Some(std::path::Path::new("/s")));
+        assert_eq!(p.components().count(), 3);
+    }
+    let _ = session::segment_index(&s);
+    let clean = session::sanitize(&s);
+    assert!(!clean.contains(['/', '%', '\\', ':', '|', '\'']));
+}

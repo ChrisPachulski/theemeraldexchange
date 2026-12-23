@@ -55,7 +55,7 @@ pub fn router() -> Router<AppState> {
 
 /// A positive safe integer (`Number(raw)`), validated before any upstream
 /// call so garbage cannot turn into TMDB requests on the shared budget.
-fn positive_id(raw: Option<&str>) -> Option<u64> {
+pub(crate) fn positive_id(raw: Option<&str>) -> Option<u64> {
     safe_positive(js_str_number(raw?))
 }
 
@@ -636,7 +636,7 @@ async fn split_season(
 /// when TMDB has votes for it (an unrated episode reads 0.0), the names of its
 /// crew whose job is "Director" (deduplicated, TMDB's order), each key left
 /// out when absent, and an episode with neither left out.
-fn project_episode_facts(season: &Value) -> IndexMap<String, Value> {
+pub(crate) fn project_episode_facts(season: &Value) -> IndexMap<String, Value> {
     season
         .get("episodes")
         .and_then(Value::as_array)
@@ -677,7 +677,7 @@ fn project_episode_facts(season: &Value) -> IndexMap<String, Value> {
 }
 
 /// Episode number -> still URL, for the episodes TMDB has a still for.
-fn project_stills(season: &Value) -> IndexMap<String, Value> {
+pub(crate) fn project_stills(season: &Value) -> IndexMap<String, Value> {
     season
         .get("episodes")
         .and_then(Value::as_array)
@@ -704,9 +704,16 @@ fn sort_key(r: &Value, k: &str) -> f64 {
     }
 }
 
+/// Popularity then rating, highest first.
+fn by_popularity(a: &Value, b: &Value) -> Ordering {
+    use crate::arr::shared::high_first;
+    high_first(sort_key(a, "popularity"), sort_key(b, "popularity"))
+        .then_with(|| high_first(sort_key(a, "vote_average"), sort_key(b, "vote_average")))
+}
+
 /// Movie and TV roles with a title or name, popularity then rating first,
 /// capped, projected onto the fields the apps render.
-fn project_person_cast(cast: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
+pub(crate) fn project_person_cast(cast: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
     let mut rows: Vec<&Value> = cast
         .iter()
         .filter(|r| {
@@ -716,15 +723,7 @@ fn project_person_cast(cast: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
             ) && (r.get("title").is_some_and(truthy) || r.get("name").is_some_and(truthy))
         })
         .collect();
-    rows.sort_by(|a, b| {
-        let pop = sort_key(b, "popularity") - sort_key(a, "popularity");
-        let d = if pop != 0.0 && !pop.is_nan() {
-            pop
-        } else {
-            sort_key(b, "vote_average") - sort_key(a, "vote_average")
-        };
-        d.partial_cmp(&0.0).unwrap_or(Ordering::Equal)
-    });
+    rows.sort_by(|a, b| by_popularity(a, b));
     rows.into_iter()
         .take(PERSON_CAST_CAP)
         .map(|r| {
@@ -754,7 +753,7 @@ fn project_person_cast(cast: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
 /// directing first, then popularity and rating, capped, projected onto the
 /// cast row's fields with `job` for `character` (the apps' PersonCredit;
 /// "More by {director}" reads the Director rows). One row per (title, job).
-fn project_person_crew(crew: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
+pub(crate) fn project_person_crew(crew: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
     let titled = |r: &&Value| {
         matches!(
             r.get("media_type").and_then(Value::as_str),
@@ -769,15 +768,9 @@ fn project_person_crew(crew: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
     let directing = |r: &Value| r.get("job").and_then(Value::as_str) == Some("Director");
     let mut rows: Vec<&Value> = crew.iter().filter(titled).collect();
     rows.sort_by(|a, b| {
-        directing(b).cmp(&directing(a)).then_with(|| {
-            let pop = sort_key(b, "popularity") - sort_key(a, "popularity");
-            let d = if pop != 0.0 && !pop.is_nan() {
-                pop
-            } else {
-                sort_key(b, "vote_average") - sort_key(a, "vote_average")
-            };
-            d.partial_cmp(&0.0).unwrap_or(Ordering::Equal)
-        })
+        directing(b)
+            .cmp(&directing(a))
+            .then_with(|| by_popularity(a, b))
     });
     let mut seen: Vec<(String, String, String)> = Vec::new();
     rows.into_iter()
@@ -1109,7 +1102,7 @@ fn pick_logo(logos: &[Value]) -> Option<String> {
 
 /// `{logo, seasons}` from /movie/{id}/images (logos at the top) or /tv/{id}
 /// with images appended (logos under `images`, posters per season).
-fn project_art(kind: &str, body: &Value) -> Value {
+pub(crate) fn project_art(kind: &str, body: &Value) -> Value {
     let at = if kind == "tv" {
         "/images/logos"
     } else {
@@ -1207,7 +1200,7 @@ fn clip_review(text: &str) -> String {
 }
 
 /// Page 1's reviews, newest first, at most [`REVIEWS_CAP`].
-fn project_reviews(results: &[Value]) -> Vec<Value> {
+pub(crate) fn project_reviews(results: &[Value]) -> Vec<Value> {
     fn created(r: &Value) -> Option<&str> {
         r.get("created_at").and_then(Value::as_str)
     }
@@ -1405,11 +1398,16 @@ fn allowed_host(host: &str, allowed: &[String]) -> bool {
         Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
         _ => lower.as_str(),
     };
+    // Only the characters a name can hold: "evil.test#.<allowed>" also ends
+    // with an allowed name, but a URL built from it points at evil.test.
+    let name = hostname
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
     allowed.iter().any(|origin| {
         emerald_fetch::Url::parse(origin)
             .ok()
             .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-            .is_some_and(|o| hostname == o || hostname.ends_with(&format!(".{o}")))
+            .is_some_and(|o| hostname == o || (name && hostname.ends_with(&format!(".{o}"))))
     })
 }
 

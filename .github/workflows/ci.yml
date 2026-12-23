@@ -155,9 +155,13 @@ jobs:
         # 2-4 vCPU box, so it gets 3x the 5s reference bar (see scanner.rs).
         # Output is tee'd so the failure step below can surface test names as
         # annotations (job logs need a login; annotations are public).
+        # This includes the fuzz pass (crates/fuzz-harness): every stored
+        # input, then a fixed-seed burst of EEX_FUZZ_BURST_MS per target, about
+        # 40 s in all. fuzz.yml runs the long, coverage-guided one nightly.
         shell: bash
         env:
           EEX_PERF_ASSERT: '15'
+          EEX_FUZZ_BURST_MS: '900'
         run: |
           set -o pipefail
           cargo test --workspace --all-targets 2>&1 | tee cargo-test.log

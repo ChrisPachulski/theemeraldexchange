@@ -13,6 +13,7 @@
 
 use std::time::Duration;
 
+use media_core::launch::{self, Tool};
 use serde::Serialize;
 
 /// What the `dvvC` record of a profile 8 stream says about it.
@@ -23,12 +24,9 @@ pub struct DoviP8 {
     pub base: u8,
 }
 
-/// Read `path`'s Dolby Vision record. `None` for anything but a single-layer
-/// profile 8 stream with an HDR base, and for any failure: the caller then
-/// re-encodes, as it did before.
-pub(crate) async fn probe_p8(ffmpeg_bin: &str, path: &str) -> Option<DoviP8> {
-    let mut cmd = tokio::process::Command::new(crate::routes::ffprobe_bin(ffmpeg_bin));
-    cmd.args([
+/// ffprobe's arguments for `path`'s video stream side data.
+pub(crate) fn probe_args(path: &str) -> Vec<String> {
+    let mut a: Vec<String> = [
         "-v",
         "error",
         "-select_streams",
@@ -37,8 +35,22 @@ pub(crate) async fn probe_p8(ffmpeg_bin: &str, path: &str) -> Option<DoviP8> {
         "stream_side_data",
         "-print_format",
         "json",
-        path,
-    ]);
+        "-protocol_whitelist",
+        "file",
+        "-i",
+    ]
+    .map(String::from)
+    .into();
+    a.push(launch::file_arg(path));
+    a
+}
+
+/// Read `path`'s Dolby Vision record. `None` for anything but a single-layer
+/// profile 8 stream with an HDR base, and for any failure: the caller then
+/// re-encodes, as it did before.
+pub(crate) async fn probe_p8(ffmpeg_bin: &str, path: &str) -> Option<DoviP8> {
+    let bin = crate::routes::ffprobe_bin(ffmpeg_bin);
+    let mut cmd = launch::command(Tool::Ffprobe, bin, &probe_args(path)).ok()?;
     cmd.stderr(std::process::Stdio::null());
     let out = crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await?;
     parse_p8(&serde_json::from_slice(&out.stdout).ok()?)

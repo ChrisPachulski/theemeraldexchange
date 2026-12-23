@@ -11,6 +11,8 @@ pub mod db;
 mod device_link;
 pub mod device_tokens;
 mod devices;
+#[doc(hidden)]
+pub mod fuzz_api;
 pub mod invites;
 pub mod jwks;
 pub mod members;

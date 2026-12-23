@@ -411,7 +411,7 @@ async fn watchlist_items(st: &AppState, sub: &str) -> Result<Response, StoreErro
 }
 
 #[allow(clippy::result_large_err)]
-fn watch_target(kind: &str, id: &str) -> Result<(Kind, u64), Response> {
+pub(crate) fn watch_target(kind: &str, id: &str) -> Result<(Kind, u64), Response> {
     let kind = Kind::parse(kind).ok_or_else(|| err(StatusCode::BAD_REQUEST, "invalid_kind"))?;
     let id = safe_positive(js_str_number(id))
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "invalid_id"))?;

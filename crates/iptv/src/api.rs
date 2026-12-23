@@ -325,7 +325,7 @@ fn js_truthy(v: &Value) -> bool {
 }
 
 /// `s.slice(0, n)` in UTF-16 code units (a split surrogate pair is dropped).
-fn js_slice(s: &str, n: usize) -> &str {
+pub(crate) fn js_slice(s: &str, n: usize) -> &str {
     let mut units = 0;
     for (i, c) in s.char_indices() {
         units += c.len_utf16();
@@ -410,7 +410,8 @@ async fn categories(State(s): State<AppState>, Query(q): Params) -> ApiResult {
 fn list_opts(q: &[(String, String)]) -> ListOpts {
     ListOpts {
         category_id: int_or_undef(param(q, "categoryId")),
-        q: param(q, "q").map(String::from),
+        // Capped like the guide search: each word adds a clause to the SQL.
+        q: search_term(q).map(String::from),
         limit: int_or_undef(param(q, "limit")),
         offset: int_or_undef(param(q, "offset")),
     }
@@ -993,6 +994,39 @@ pub(crate) fn limit_key(claims: &Claims) -> String {
     claims
         .as_ref()
         .map_or_else(|| "anon".to_string(), |c| format!("sub:{}", c.sub))
+}
+
+/// Fuzz entry: the query-string coercions every route runs on caller input.
+#[doc(hidden)]
+pub fn fuzz_query(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    let q: Vec<(String, String)> = text
+        .split('&')
+        .map(|kv| match kv.split_once('=') {
+            Some((k, v)) => (k.to_string(), v.to_string()),
+            None => (kv.to_string(), String::new()),
+        })
+        .collect();
+    let _ = epg_window(&q, 6);
+    assert!(category_ids(&q).len() <= 500);
+    if let Some(term) = search_term(&q) {
+        assert!(term.encode_utf16().count() <= 100);
+    }
+    let _ = positive_limit(&q);
+    for (k, v) in &q {
+        let _ = js_int(v);
+        let _ = int_or_undef(Some(v));
+        let _ = js_date(v);
+        for n in [0, 1, 2, 100] {
+            let cut = js_slice(v, n);
+            assert!(cut.encode_utf16().count() <= n && v.starts_with(cut));
+        }
+        let _ = param(&q, k);
+    }
+    if let Ok(v) = serde_json::from_slice::<Value>(data) {
+        let _ = js_number(&v);
+        let _ = js_truthy(&v);
+    }
 }
 
 #[cfg(test)]
