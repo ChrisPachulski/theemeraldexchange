@@ -52,5 +52,9 @@ sentry = { version = "0.49", default-features = false, features = ["backtrace", 
 sentry-tracing = "0.49"
 
 [dev-dependencies]
+room-correction = { path = "../room-correction" }
+# For the simulated rooms of room-correction's tests.
+rustfft = "6.4"
+transcoder = { path = "../transcoder" }
 tempfile = "3"
 proptest.workspace = true

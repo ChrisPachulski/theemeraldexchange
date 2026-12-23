@@ -15,11 +15,27 @@ use super::fake::{Fake, Route};
 use crate::AppState;
 use crate::testutil::{ALICE, json_req, member, send, state_in};
 
-const SECRET: &str = "gateway-test-internal-secret-0123456789ab";
+pub(super) const SECRET: &str = "gateway-test-internal-secret-0123456789ab";
 const BOB: &str = "plex:777";
 
 /// A media-core with an empty library, listening on loopback.
 async fn media_core(data: &std::path::Path) -> String {
+    let (listener, url) = listen().await;
+    serve_media_core(listener, data, None).await;
+    url
+}
+
+pub(super) async fn listen() -> (tokio::net::TcpListener, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (listener, url)
+}
+
+pub(super) async fn serve_media_core(
+    listener: tokio::net::TcpListener,
+    data: &std::path::Path,
+    transcoder_url: Option<String>,
+) -> media_core::db::Db {
     let config = Config {
         host: "127.0.0.1".into(),
         port: 0,
@@ -35,7 +51,7 @@ async fn media_core(data: &std::path::Path) -> String {
         tmdb_api_key: None,
         scan_interval_secs: 0,
         boot_scan: false,
-        transcoder_url: None,
+        transcoder_url,
         opensubtitles_api_key: None,
         whisper_bin: None,
         whisper_model: None,
@@ -47,8 +63,9 @@ async fn media_core(data: &std::path::Path) -> String {
         image_cache_bytes: DEFAULT_IMAGE_CACHE_MB,
         tmdb_image_base: "http://127.0.0.1:9".into(),
     };
+    let db = media_core::db::Db::connect_memory().await.unwrap();
     let state = media_core::AppState {
-        db: media_core::db::Db::connect_memory().await.unwrap(),
+        db: db.clone(),
         artwork: Arc::new(media_core::artwork::Store::open(
             config.images_dir.clone(),
             config.image_cache_bytes,
@@ -58,14 +75,12 @@ async fn media_core(data: &std::path::Path) -> String {
         scanning: Arc::new(AtomicBool::new(false)),
         stream_semaphore: Arc::new(tokio::sync::Semaphore::new(1)),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         axum::serve(listener, media_core::build_router(state))
             .await
             .unwrap()
     });
-    url
+    db
 }
 
 async fn gateway(dir: &tempfile::TempDir, media_core: &str) -> AppState {
@@ -76,7 +91,7 @@ async fn gateway(dir: &tempfile::TempDir, media_core: &str) -> AppState {
     .await
 }
 
-fn recording(uri: &str, cookie: Option<&str>, body: Body) -> Request<Body> {
+pub(super) fn recording(uri: &str, cookie: Option<&str>, body: Body) -> Request<Body> {
     let mut req = Request::post(uri).header("content-type", "audio/wav");
     if let Some(c) = cookie {
         req = req.header("cookie", c);
@@ -85,7 +100,7 @@ fn recording(uri: &str, cookie: Option<&str>, body: Body) -> Request<Body> {
 }
 
 /// 48 kHz mono float32 WAV.
-fn wav(samples: &[f32]) -> Vec<u8> {
+pub(super) fn wav(samples: &[f32]) -> Vec<u8> {
     media_core::room::float_wav(1, samples)
 }
 
