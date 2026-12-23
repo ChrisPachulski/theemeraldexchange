@@ -176,7 +176,9 @@ intact() { # VERSION: the server is that version, and nothing of the household i
 }
 ROWS=()
 measured() { # NAME SINCE
-  local d; d=$(lab downtime "$PROBE" "$2") || die "the server is still down"
+  # The prober may sit in a request the dying server never answered (2 s).
+  probe_agrees() { d=$(lab downtime "$PROBE" "$1" 2>/dev/null); }
+  local d; wait_for 5 "the prober to see the server up" probe_agrees "$2"
   ROWS+=("$(printf '| %-50s | %5s | %5s |' "$1" ${d% *} ${d#* })"); say "$1: ok, down ${d% *}s"
 }
 
