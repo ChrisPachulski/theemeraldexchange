@@ -317,9 +317,8 @@ python3 scripts/encoder-bench/bench.py run \
   --label "software encoder, test clips, not the NAS"
 ```
 
-`baseline-software/` holds the summary of one such run. It is a bug-finding
-run on synthetic clips with libx264/libx265/libsvtav1: it says nothing about
-the iGPU or about real films.
+Such a run finds bugs in the bench. Its numbers (libx264/libx265/libsvtav1 on
+synthetic clips) say nothing about the iGPU or about real films.
 
 ## Known limits
 
