@@ -375,6 +375,8 @@ services:
       # at episode 0 and to search TMDB once more for unmatched films and
       # shows. dry-run (default) changes nothing and lists what it would
       # change at GET /api/media/second-reading; on applies it; off skips it.
+      # The same setting covers a matched title its files' length would move
+      # to a same-name film or series: listed under dry-run, moved under on.
       # Titles an admin fixed are never touched in any mode.
       MEDIA_SECOND_READING: "${MEDIA_SECOND_READING:-dry-run}"
       RUST_LOG: "${MEDIA_CORE_LOG:-media_core=info}"
