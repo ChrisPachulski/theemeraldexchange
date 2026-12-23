@@ -1,6 +1,6 @@
 //! exchange.db into the search index: the only place search reads the catalog
 //! tables. Nothing is written back. Certificates come from
-//! `title_certifications` (migration 0009, filled by the ingest); a snapshot
+//! `title_certifications` (migration 0013, filled by the ingest); a snapshot
 //! without the table falls back to a `certification` in `raw_json`.
 //!
 //! Title vectors come from `title_search_vectors` once those are complete
@@ -34,7 +34,7 @@ const WATCHED_TABLES: &[(&str, Option<&str>)] = &[
 
 /// The catalog fingerprint an index was built from, compared to tell a stale
 /// one. Certificates count too (a backfill changes who may see what), where
-/// the table exists: a snapshot from before migration 0009 has none.
+/// the table exists: a snapshot from before migration 0013 has none.
 pub async fn generation(pool: &SqlitePool) -> Result<Vec<TableGeneration>> {
     let mut tables = WATCHED_TABLES.to_vec();
     if has_table(pool, "title_certifications").await? {

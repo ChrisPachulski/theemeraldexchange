@@ -1,7 +1,7 @@
 //! Search's own title vectors: gte-small over the title, year, plot, genres
 //! and keywords, which finds a half-remembered film about three times as
 //! often as the recommender's MiniLM vectors. They live in
-//! `title_search_vectors` (migration 0010), one int8 row per title with the
+//! `title_search_vectors` (migration 0014), one int8 row per title with the
 //! hash of the text it was made from and the model that made it.
 //!
 //! [`catch_up`] writes what is missing or out of date and nothing else, a few

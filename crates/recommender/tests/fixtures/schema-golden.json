@@ -98,12 +98,6 @@
   ],
   [
    "index",
-   "sqlite_autoindex_title_certifications_1",
-   "title_certifications",
-   null
-  ],
-  [
-   "index",
    "sqlite_autoindex_title_crew_1",
    "title_crew",
    null
@@ -124,12 +118,6 @@
    "index",
    "sqlite_autoindex_title_keywords_1",
    "title_keywords",
-   null
-  ],
-  [
-   "index",
-   "sqlite_autoindex_title_search_vectors_1",
-   "title_search_vectors",
    null
   ],
   [
@@ -260,12 +248,6 @@
   ],
   [
    "table",
-   "title_certifications",
-   "title_certifications",
-   "CREATE TABLE title_certifications (\n  tmdb_id       INTEGER NOT NULL,\n  kind          TEXT    NOT NULL,\n  certification TEXT    NOT NULL,\n  PRIMARY KEY (tmdb_id, kind)\n)"
-  ],
-  [
-   "table",
    "title_crew",
    "title_crew",
    "CREATE TABLE title_crew (\n  tmdb_id   INTEGER NOT NULL,\n  kind      TEXT    NOT NULL,\n  person_id INTEGER NOT NULL,\n  name      TEXT,\n  job       TEXT    NOT NULL,\n  PRIMARY KEY (tmdb_id, kind, person_id, job)\n)"
@@ -287,12 +269,6 @@
    "title_keywords",
    "title_keywords",
    "CREATE TABLE title_keywords (\n  tmdb_id    INTEGER NOT NULL,\n  kind       TEXT    NOT NULL,\n  keyword_id INTEGER NOT NULL,\n  keyword    TEXT,\n  PRIMARY KEY (tmdb_id, kind, keyword_id)\n)"
-  ],
-  [
-   "table",
-   "title_search_vectors",
-   "title_search_vectors",
-   "CREATE TABLE title_search_vectors (\n  tmdb_id     INTEGER NOT NULL,\n  kind        TEXT    NOT NULL,\n  part        INTEGER NOT NULL DEFAULT 0,\n  model       TEXT    NOT NULL,\n  text_hash   INTEGER NOT NULL,\n  scale       REAL    NOT NULL,\n  embedding   BLOB    NOT NULL,\n  computed_at TEXT    NOT NULL,\n  PRIMARY KEY (tmdb_id, kind, part)\n)"
   ],
   [
    "table",
@@ -369,14 +345,6 @@
   [
    8,
    "4262f47b1ff707ed836bb03881150de805f187a54bb966f6b2d6b6cb986e36b4"
-  ],
-  [
-   9,
-   "5af9d96c758ae93b0dd7e2e976a91c9d967104fe4e99ef6fcf617bcbb205cfd1"
-  ],
-  [
-   10,
-   "886df3acc0145d3cc68775f19525669d84bc13480668797ca7da0d96401329aa"
   ]
  ]
 }

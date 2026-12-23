@@ -1,4 +1,4 @@
--- 0010_title_search_vectors.sql
+-- 0014_title_search_vectors.sql
 -- The vectors plain-language search compares a request with. They are
 -- separate from title_features, whose vectors belong to the recommender:
 -- another model, another text (year, genres and keywords included), and only

@@ -3,7 +3,7 @@ use sqlx::sqlite::SqlitePoolOptions;
 
 /// The ledger of the prod exchange.db (2026-10-08 snapshot, read with
 /// immutable=1): 0005 carries the post-amnesty hash.
-const PROD_LEDGER: [&str; 10] = [
+const PROD_LEDGER: [&str; 8] = [
     "bc3085e98a5941060f86c8c1eac0f267b4f907afe6fd9bd2296da5a99510a1d6",
     "48cffea53ed95b70b7a7250d5abace956773903d09036d1bed81ac86f21bb09b",
     "cce1559630fc02d4668f6089c3e6bd44fadd61136100d53a6464a1c2b90d1af7",
@@ -12,22 +12,27 @@ const PROD_LEDGER: [&str; 10] = [
     "5c9ee8d0a1c5b4032b61b8f45ceb4fb1eceff23037ebca5573b2b31f79f7f951",
     "2db07504b4b05f6f1d022453d3e22311a873ec466307f6e983541198d29018e7",
     "4262f47b1ff707ed836bb03881150de805f187a54bb966f6b2d6b6cb986e36b4",
-    "5af9d96c758ae93b0dd7e2e976a91c9d967104fe4e99ef6fcf617bcbb205cfd1",
-    "886df3acc0145d3cc68775f19525669d84bc13480668797ca7da0d96401329aa",
 ];
 
 type SchemaRow = (String, String, String, Option<String>);
 
+/// The Python-era schema (migrations 1 to 8), which the goldens pin. Tables
+/// added since have their own tests beside their code.
 async fn schema(pool: &SqlitePool) -> Vec<SchemaRow> {
-    sqlx::query_as("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
-        .fetch_all(pool)
-        .await
-        .unwrap()
+    sqlx::query_as(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master
+         WHERE tbl_name NOT IN ('title_certifications', 'title_search_vectors')
+         ORDER BY type, name",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 async fn ledger(pool: &SqlitePool) -> Vec<(i64, String, String)> {
     sqlx::query_as(
-        "SELECT version, checksum, COALESCE(applied_at, '') FROM schema_migrations ORDER BY version",
+        "SELECT version, checksum, COALESCE(applied_at, '') FROM schema_migrations
+         WHERE version <= 8 ORDER BY version",
     )
     .fetch_all(pool)
     .await
