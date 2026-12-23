@@ -811,6 +811,13 @@ async fn grant(
         .into_response();
     }
 
+    // A 4:2:0 encoder cannot take an odd width or height. Only a video
+    // re-encode pays for the size probe (~40 ms next to an encoder start); a
+    // copy never asks, and a failed probe reads as "even", which leaves the
+    // ffmpeg argv exactly as it always was.
+    let source_odd_size = plan.reencodes_video()
+        && crate::session::probe_odd_picture_size(state.sessions.ffmpeg_bin(), &input_path).await;
+
     // Sidecar subtitle: pick a TEXT track to pre-extract to subtitles.vtt (a
     // decoupled one-shot at session start; see plan_sidecar_subtitle). `None`
     // when the title has no text subtitle. Only meaningful on the transcode
@@ -827,6 +834,7 @@ async fn grant(
         start_secs,
         source_codec,
         source_profile,
+        source_odd_size,
         source_avg_kbps,
         client_max_kbps,
         duration_secs: row.duration_secs,

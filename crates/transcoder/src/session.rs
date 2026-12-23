@@ -129,6 +129,10 @@ pub struct StartOpts {
     /// Source video profile (e.g. `High`, `High 10`) from the file's probe,
     /// used to keep 10-bit H.264 on the software-decode path.
     pub source_profile: Option<String>,
+    /// The source picture is KNOWN to have an odd width or height (the grant
+    /// route probes it for a video re-encode). `false` = even or unknown,
+    /// which leaves the ffmpeg argv exactly as it always was.
+    pub source_odd_size: bool,
     /// Whole-container average bitrate of the SOURCE file (kbps), derived from
     /// size/duration by the grant route. Caps the re-encode bitrate ladder so a
     /// low-bitrate source is never inflated past its own quality (see
@@ -224,6 +228,8 @@ struct Session {
     source_codec: Option<String>,
     /// Source video profile, carried for identical full-HW gating on respawn.
     source_profile: Option<String>,
+    /// Odd source picture size, carried for respawn arg parity.
+    source_odd_size: bool,
     /// Source average bitrate (kbps), carried for respawn arg parity.
     source_avg_kbps: Option<u32>,
     /// Client bitrate cap (kbps), carried for respawn arg parity.
@@ -603,6 +609,43 @@ enum RespawnMode {
     /// FURTHEST-ENCODED position, not the stale grant/seek offset — otherwise
     /// every crash silently rewinds playback to where the session started.
     Crash,
+}
+
+/// True when the first video stream of `path` has an odd coded width or
+/// height. Header-only ffprobe, bounded by a timeout; ANY failure is `false`.
+pub(crate) async fn probe_odd_picture_size(ffmpeg_bin: &str, path: &str) -> bool {
+    let mut cmd = Command::new(crate::routes::ffprobe_bin(ffmpeg_bin));
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height",
+        "-of",
+        "csv=p=0",
+        path,
+    ]);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::null());
+    match crate::keyframes::output_within(&mut cmd, Duration::from_secs(5)).await {
+        Some(o) if o.status.success() => is_odd_picture_size(&o.stdout),
+        _ => false,
+    }
+}
+
+/// Parse [`probe_odd_picture_size`]'s `width,height` line. Anything that is
+/// not two positive integers is "not known to be odd".
+fn is_odd_picture_size(stdout: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stdout);
+    let Some(line) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return false;
+    };
+    let mut dims = line.split(',').map(|d| d.trim().parse::<u32>());
+    match (dims.next(), dims.next()) {
+        (Some(Ok(w)), Some(Ok(h))) if w > 0 && h > 0 => w % 2 == 1 || h % 2 == 1,
+        _ => false,
+    }
 }
 
 /// Parse a segment file name (`seg_%05d.ts`) into its index.
@@ -1016,6 +1059,7 @@ impl SessionManager {
         start_secs: u64,
         source_codec: Option<&str>,
         source_profile: Option<&str>,
+        source_odd_size: bool,
         source_avg_kbps: Option<u32>,
         client_max_kbps: Option<u32>,
         media_kind: &str,
@@ -1043,6 +1087,7 @@ impl SessionManager {
             start_number,
             source_avg_kbps,
             client_max_kbps,
+            source_odd_size,
         });
         let mut cmd = Command::new(&self.ffmpeg_bin);
         cmd.args(&args)
@@ -1406,6 +1451,7 @@ impl SessionManager {
                 eff_start,
                 opts.source_codec.as_deref(),
                 opts.source_profile.as_deref(),
+                opts.source_odd_size,
                 opts.source_avg_kbps,
                 opts.client_max_kbps,
                 &opts.media_kind,
@@ -1452,6 +1498,7 @@ impl SessionManager {
             input_path: opts.input_path,
             source_codec: opts.source_codec,
             source_profile: opts.source_profile,
+            source_odd_size: opts.source_odd_size,
             source_avg_kbps: opts.source_avg_kbps,
             client_max_kbps: opts.client_max_kbps,
             duration_secs: opts.duration_secs,
@@ -2347,6 +2394,7 @@ impl SessionManager {
             start_secs,
             source_codec,
             source_profile,
+            source_odd_size,
             source_avg_kbps,
             client_max_kbps,
             media_kind,
@@ -2364,6 +2412,7 @@ impl SessionManager {
                 s.start_secs,
                 s.source_codec.clone(),
                 s.source_profile.clone(),
+                s.source_odd_size,
                 s.source_avg_kbps,
                 s.client_max_kbps,
                 s.info_kind.clone(),
@@ -2437,6 +2486,7 @@ impl SessionManager {
                 spawn_secs,
                 source_codec.as_deref(),
                 source_profile.as_deref(),
+                source_odd_size,
                 source_avg_kbps,
                 client_max_kbps,
                 &media_kind,
@@ -2754,6 +2804,7 @@ mod tests {
             start_secs: 0,
             source_codec: None,
             source_profile: None,
+            source_odd_size: false,
             duration_secs: None,
             owner: None,
             subtitle: None,
@@ -3522,6 +3573,7 @@ mod tests {
         let resumed = StartOpts {
             start_secs: 120,
             source_profile: None,
+            source_odd_size: false,
             ..encode_opts_id("/lib/a.mkv", 7)
         };
         let second = mgr
@@ -3536,6 +3588,21 @@ mod tests {
             "exactly one CPU slot held after supersede"
         );
         mgr.stop(&second).await;
+    }
+
+    #[test]
+    fn odd_picture_size_is_read_from_the_probe_line() {
+        assert!(is_odd_picture_size(b"853,479\n"));
+        assert!(is_odd_picture_size(b"853,480\n"));
+        assert!(is_odd_picture_size(b"1920,1079\n"));
+        // MPEG-TS lists the stream under its program too.
+        assert!(is_odd_picture_size(b"\n853,479\n853,479\n"));
+        assert!(!is_odd_picture_size(b"1920,1080\n"));
+        assert!(!is_odd_picture_size(b"958,402\n"));
+        // Unknown is never "odd": the argv must stay as it was.
+        for junk in [&b""[..], b"N/A,N/A\n", b"0,0\n", b"853\n", b"not a size"] {
+            assert!(!is_odd_picture_size(junk));
+        }
     }
 
     #[test]
@@ -4051,6 +4118,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_profile: None,
+            source_odd_size: false,
             media_id,
             ..opts(input)
         }
@@ -4082,6 +4150,7 @@ mod tests {
             start_secs: 0,
             source_codec: Some("hevc".into()),
             source_profile: None,
+            source_odd_size: false,
             duration_secs: None,
             owner: None,
             subtitle: None,
@@ -4115,6 +4184,7 @@ mod tests {
             .start(StartOpts {
                 duration_secs: Some(600),
                 source_profile: None,
+                source_odd_size: false,
                 ..remux_opts_id("/lib/copy_ts.mkv", 1)
             })
             .await
@@ -4129,6 +4199,7 @@ mod tests {
             .start(StartOpts {
                 duration_secs: Some(600),
                 source_profile: None,
+                source_odd_size: false,
                 plan: TranscodePlan::Transcode {
                     video: VideoOp::Copy,
                     audio: AudioOp::Copy,
@@ -4153,6 +4224,7 @@ mod tests {
             .start(StartOpts {
                 duration_secs: Some(600),
                 source_profile: None,
+                source_odd_size: false,
                 ..encode_opts_id("/lib/encode.mkv", 3)
             })
             .await
@@ -4198,6 +4270,7 @@ mod tests {
             .start(StartOpts {
                 duration_secs: Some(30),
                 source_profile: None,
+                source_odd_size: false,
                 plan: TranscodePlan::Transcode {
                     video: VideoOp::Copy,
                     audio: AudioOp::Copy,
@@ -4408,6 +4481,7 @@ mod tests {
         let sw_opts = |path: &str, id: i64| StartOpts {
             source_codec: Some("mpeg4".into()),
             source_profile: None,
+            source_odd_size: false,
             ..encode_opts_id(path, id)
         };
         let _a = mgr.start(sw_opts("/lib/a.avi", 7)).await.unwrap();
