@@ -215,9 +215,10 @@ impl Room {
                 let mut late = vec![Complex64::default(); FFT];
                 let arrival = distance / SOUND * RATE;
                 late[arrival as usize].re = 1.0 / distance;
-                for n in (arrival as usize + 100)..FFT / 3 {
+                let tail = arrival as usize + 100..FFT / 3;
+                for (n, slot) in tail.clone().zip(&mut late[tail]) {
                     let t = n as f64 / RATE;
-                    late[n].re = 0.02 * rng.normal() * (-6.91 * t / 0.35).exp();
+                    slot.re = 0.02 * rng.normal() * (-6.91 * t / 0.35).exp();
                 }
                 forward.process(&mut late);
 
