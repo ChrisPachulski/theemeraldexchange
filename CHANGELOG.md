@@ -29,6 +29,14 @@ per-feature release; the current package version is 0.9.0.
   one program with no Docker. Secrets are generated on the first start.
 - `eex-gateway reset-password [NAME]` and `emerald --reset-password [NAME]`
   replace a forgotten local password from the server machine.
+- Coming from Plex: `emerald --import-plex [PATH]` (`eex-gateway import-plex` in the
+  five-container bundle) imports a household's own Plex watch state, resume positions and
+  collections. It reads a copy of Plex's database, matches by TMDB, TheTVDB or IMDb id, then by
+  file, then by title and year, lists what it could not match and why, shows the counts and
+  asks, backs `media.db` up, and writes each member's history and the collections in one
+  transaction each. Only the Plex owner is mapped by itself; other accounts need
+  `--plex-user "PLEX NAME=MEMBER"`. A second run changes nothing (migration 29 remembers what
+  was carried over). The owner's `scripts/import-plex-*.sh` are unchanged.
 - Releases are one command: `scripts/release.sh vX.Y.Z` (and the `v*` tag
   workflow, which runs the same stages) gates the tree, builds every image
   the self-host bundle references for amd64 and arm64, generates the bundle

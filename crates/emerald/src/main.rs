@@ -53,7 +53,7 @@ OPTIONS:
     --reset-password [NAME]
                        Give the owner (or the named account) a new password
                        and print it. Works while the server is running.
-    -h, --help         This text.
+{IMPORT}    -h, --help         This text.
     -V, --version      The version.
 
 ffmpeg and ffprobe must be installed (on PATH) or sit beside this program.
@@ -74,6 +74,8 @@ enum Parsed {
     Healthcheck(Option<u16>),
     /// `--reset-password [NAME]` against this data folder.
     ResetPassword(Option<PathBuf>, Option<String>),
+    /// `--import-plex [PATH]` into this data folder.
+    ImportPlex(Option<PathBuf>, gateway::plex_import::Options),
 }
 
 fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
@@ -86,6 +88,8 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
     };
     let mut healthcheck = false;
     let mut reset: Option<Option<String>> = None;
+    let mut import = false;
+    let mut plex = gateway::plex_import::Options::default();
     let mut argv = argv.peekable();
     while let Some(arg) = argv.next() {
         // --flag=value and --flag value are both accepted.
@@ -99,8 +103,14 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
                 .or_else(|| argv.next())
                 .ok_or_else(|| format!("{name} needs a value (see --help)"))
         };
+        if plex.flag(&flag, || value(&flag))? {
+            continue;
+        }
         match flag.as_str() {
-            "-h" | "--help" => return Ok(Parsed::Print(HELP.into())),
+            "-h" | "--help" => {
+                let help = HELP.replace("{IMPORT}", gateway::plex_import::HELP);
+                return Ok(Parsed::Print(help));
+            }
             "-V" | "--version" => {
                 return Ok(Parsed::Print(format!(
                     "emerald {}\n",
@@ -129,8 +139,22 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--reset-password" => {
                 reset = Some(inline.or_else(|| argv.next_if(|a| !a.starts_with('-'))));
             }
+            "--import-plex" => {
+                import = true;
+                plex.path = inline
+                    .or_else(|| argv.next_if(|a| !a.starts_with('-')))
+                    .map(PathBuf::from);
+            }
             other => return Err(format!("unknown argument {other:?} (see --help)")),
         }
+    }
+    if import {
+        return Ok(Parsed::ImportPlex(args.data, plex));
+    }
+    if plex != gateway::plex_import::Options::default() {
+        return Err(
+            "--plex-user, --dry-run, --yes and --plex-old-positions go with --import-plex".into(),
+        );
     }
     if healthcheck {
         return Ok(Parsed::Healthcheck(args.port));
@@ -213,6 +237,15 @@ fn main() -> ExitCode {
                 }
             };
         }
+        Ok(Parsed::ImportPlex(data, opts)) => {
+            return match import_plex(data.as_deref(), opts) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(msg) => {
+                    eprintln!("emerald: {msg}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Err(msg) => {
             eprintln!("emerald: {msg}");
             return ExitCode::from(2);
@@ -235,6 +268,24 @@ fn reset_password(data: Option<&Path>, name: Option<&str>) -> Result<String, Str
             &db.to_string_lossy(),
             name,
         ))
+}
+
+fn import_plex(data: Option<&Path>, mut opts: gateway::plex_import::Options) -> Result<(), String> {
+    let data = env_setup::data_dir(data)?;
+    let path = |key: &str, name: &str| {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| data.join(name), PathBuf::from)
+    };
+    let paths = gateway::plex_import::Paths {
+        server_db: path("SERVER_DB_PATH", "server.db"),
+        media_db: path("MEDIA_DB_PATH", "media.db"),
+        backups: path("DB_BACKUP_DIR", "backups"),
+    };
+    opts.path = opts.path.map(|p| env_setup::expand_home(&p));
+    tokio::runtime::Runtime::new()
+        .map_err(|e| e.to_string())?
+        .block_on(gateway::plex_import::run_cli(&paths, &opts))
 }
 
 /// Everything up to the runtime is single-threaded on purpose: it writes the
@@ -610,6 +661,34 @@ mod tests {
                 .unwrap()
                 .contains("unknown argument")
         );
-        assert!(matches!(parse(&["--help"]), Ok(Parsed::Print(_))));
+        let Ok(Parsed::Print(help)) = parse(&["--help"]) else {
+            panic!("expected Print");
+        };
+        assert!(help.contains("--import-plex [PATH]") && !help.contains("{IMPORT}"));
+    }
+    #[test]
+    fn import_plex_takes_an_optional_path_and_its_own_flags() {
+        let Ok(Parsed::ImportPlex(data, o)) = parse(&[
+            "--import-plex",
+            "/plex",
+            "--plex-user",
+            "Kim=kim",
+            "--plex-user=Sam=none",
+            "--yes",
+            "--data",
+            "/d",
+        ]) else {
+            panic!("expected ImportPlex");
+        };
+        assert_eq!(data, Some(PathBuf::from("/d")));
+        assert_eq!(o.path, Some(PathBuf::from("/plex")));
+        assert_eq!(o.users, ["Kim=kim", "Sam=none"]);
+        assert!(o.yes && !o.dry_run);
+        let Ok(Parsed::ImportPlex(_, o)) = parse(&["--import-plex", "--dry-run"]) else {
+            panic!("expected ImportPlex");
+        };
+        assert_eq!((o.path, o.dry_run), (None, true));
+        // Alone they would silently start a server.
+        assert!(parse(&["--dry-run"]).is_err());
     }
 }

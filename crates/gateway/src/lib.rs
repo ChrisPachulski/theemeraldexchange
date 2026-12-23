@@ -12,6 +12,7 @@ pub mod jsonl;
 pub mod media_token;
 pub mod parental;
 pub mod plex;
+pub mod plex_import;
 pub mod principal;
 pub mod proxy;
 pub mod ratings;
