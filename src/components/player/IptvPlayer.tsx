@@ -163,6 +163,12 @@ function safePlay(video: HTMLVideoElement): void {
   void video.play().catch(() => undefined)
 }
 
+/** mpegts.js hands back the element's play() promise, which rejects when a
+ *  channel change or a reload interrupts it: the next play() has it covered. */
+function playEngine(player: MpegtsPlayer): void {
+  void Promise.resolve(player.play()).catch(() => undefined)
+}
+
 /** A VOD remux can have audio at zero and video one AAC frame later. Chrome
  * exposes only the intersection as playable. Start at its first sample so
  * hls.js doesn't have to recover from a stall at zero. Live positioning,
@@ -1272,7 +1278,7 @@ export default function IptvPlayer({
           try {
             player.unload()
             player.load()
-            void player.play()
+            playEngine(player)
           } catch {
             /* a later waiting/error will retry */
           }
@@ -1317,6 +1323,10 @@ export default function IptvPlayer({
           if (cancelled) return
           recover()
         })
+        // A live feed has no end. When the provider closes it cleanly (a kick,
+        // an off-air slate) mpegts.js reports a finished download, not an
+        // error, and the picture would stand on its last frame for good.
+        player.on(mpegts.Events.LOADING_COMPLETE, recover)
         video.addEventListener('waiting', onStall)
         video.addEventListener('stalled', onStall)
         video.addEventListener('playing', onProgress)
@@ -1337,7 +1347,7 @@ export default function IptvPlayer({
         player.destroy()
       }
       updateNativeTracks()
-      if (autoPlay) void player.play()
+      if (autoPlay) playEngine(player)
     }
 
     void setup()
