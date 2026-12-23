@@ -10,7 +10,7 @@ use crate::{
     solve::FilterMatrix,
 };
 
-pub(crate) const TAPS: usize = 16_384;
+pub(crate) const TAPS: usize = design::TAPS * RATIO + 2 * MARGIN;
 const RATIO: usize = SAMPLE_RATE as usize / design::RATE;
 /// The most the overall level is lowered to make room for boosts. Rarer peaks are left to the
 /// limiter that must follow the filters.

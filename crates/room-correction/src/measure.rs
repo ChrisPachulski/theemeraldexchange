@@ -128,14 +128,15 @@ pub(crate) fn spectra(responses: &Responses, bins: usize) -> Vec<Vec<Complex64>>
         .collect()
 }
 
-/// Bass unevenness in dB at one spot, every channel playing the same uncorrelated sound.
+/// Bass unevenness in dB at one spot, every channel playing the same sound.
 pub(crate) fn unevenness(smoother: &Smoother, responses: &Responses) -> f64 {
-    let mut power = vec![0.0; HIGH_HZ as usize + 20];
-    for channel in spectra(responses, power.len()) {
-        for (sum, x) in power.iter_mut().zip(channel) {
-            *sum += x.norm_sqr();
+    let mut sum = vec![Complex64::default(); HIGH_HZ as usize + 20];
+    for channel in spectra(responses, sum.len()) {
+        for (sum, x) in sum.iter_mut().zip(channel) {
+            *sum += x;
         }
     }
+    let power: Vec<f64> = sum.iter().map(|x| x.norm_sqr()).collect();
     smoother.unevenness(&power)
 }
 

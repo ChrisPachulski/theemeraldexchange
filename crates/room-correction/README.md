@@ -89,7 +89,7 @@ Servers that support this add `"roomCorrection": true` to `/api/limits`.
 
 ## The measure
 
-*Bass unevenness* of a seat: the power response of the played programme at that seat, 30 to
-300 Hz, smoothed to 1/12 octave, on a logarithmic frequency grid; the standard deviation in dB
+*Bass unevenness* of a seat: the power response at that seat of bass that all channels share, as
+most film bass is, 30 to 300 Hz, smoothed to 1/12 octave, on a logarithmic frequency grid; the standard deviation in dB
 of its distance from a target that is flat with a gentle bass rise. A room's figure is the mean
 over its seats. Improvement is judged only at positions that were not measured.
