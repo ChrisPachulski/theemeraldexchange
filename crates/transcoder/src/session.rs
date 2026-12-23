@@ -23,9 +23,12 @@ use media_core::launch::{self, Tool};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use crate::args::{ArgSpec, HwEncoder, ffmpeg_args_for, sidecar_vtt_args};
+use crate::args::{ArgSpec, HwEncoder, ffmpeg_args_for};
 use crate::concurrency::{Busy, Caps, Limiter, Permit};
 use crate::plan::{SegmentFormat, SidecarSubtitle, TranscodePlan};
+use crate::subs::embedded::TextStream;
+use crate::subs::offer::Offer;
+use crate::subs_manifest::SubtitleRendition;
 use crate::trickplay::AudioRendition;
 use media_core::models::AudioTrack;
 
@@ -67,10 +70,63 @@ static START_SEQ: AtomicU64 = AtomicU64::new(0);
 pub type SessionId = String;
 
 /// Filename of the pre-extracted sidecar WebVTT inside a session dir. Written by
-/// the one-shot extraction at start (see [`SessionManager::spawn_sidecar_subtitle`]),
+/// the one-shot extraction at start (see [`SessionManager::spawn_session_subtitles`]),
 /// served by the same `{segment}` asset route as the segments, and loaded by the
 /// player as a `<track>`. Passes [`is_safe_segment_name`] (alnum + `.`).
 pub const SIDECAR_SUBTITLE_NAME: &str = "subtitles.vtt";
+
+/// The file a prepared subtitle track is published as inside a session dir
+/// (served at `…/subs/<key>.vtt`). `key` has passed
+/// [`crate::subs::offer::is_valid_key`].
+fn track_file_name(key: &str) -> String {
+    format!("sub_{key}.vtt")
+}
+
+/// The subtitle tracks one session can serve right now, shared between the
+/// session and its detached extraction. A track is listed only AFTER its file
+/// has been renamed into place, so everything in `ready` can be fetched.
+#[derive(Debug, Default)]
+pub(crate) struct SessionSubs {
+    ready: std::sync::Mutex<Vec<Offer>>,
+    /// An extraction for this session is still running.
+    pending: std::sync::atomic::AtomicBool,
+}
+
+impl SessionSubs {
+    fn ready(&self) -> Vec<Offer> {
+        let ready = self.ready.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        crate::subs::offer::in_household_order(ready)
+    }
+
+    fn add(&self, offer: Offer) {
+        let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+        if !ready.iter().any(|o| o.key == offer.key) {
+            ready.push(offer);
+        }
+    }
+
+    fn pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+}
+
+/// Clears [`SessionSubs::pending`] when the extraction task ends, however it
+/// ends (finished, failed, or aborted with its session).
+struct PendingGuard(Arc<SessionSubs>);
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.0.pending.store(false, Ordering::Release);
+    }
+}
+
+/// Write `bytes` as `dir/name` through a `.partial` sibling and a rename, so a
+/// reader never sees a half-written track.
+async fn publish_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> bool {
+    let partial = dir.join(format!("{name}.partial"));
+    tokio::fs::write(&partial, bytes).await.is_ok()
+        && tokio::fs::rename(&partial, dir.join(name)).await.is_ok()
+}
 
 /// How long a native master waits for a still-running sidecar extraction before
 /// it is served without the subtitle rendition. Small files finish inside this;
@@ -78,6 +134,78 @@ pub const SIDECAR_SUBTITLE_NAME: &str = "subtitles.vtt";
 /// than not at all, and its cues are cached for the next play.
 const MASTER_SUBTITLE_WAIT: Duration = Duration::from_secs(3);
 const MASTER_SUBTITLE_POLL: Duration = Duration::from_millis(100);
+
+/// Longest a session-less quick extraction may run before it is killed. At
+/// [`QUICK_SUBTITLES_BYTES_PER_SEC`] a 60 GB film takes 20 minutes.
+const QUICK_SUBTITLES_TIMEOUT: Duration = Duration::from_secs(40 * 60);
+
+/// How fast that extraction may read. It goes over the whole file, on the disk
+/// somebody is playing it from, which direct play never did before.
+const QUICK_SUBTITLES_BYTES_PER_SEC: u64 = 50_000_000;
+
+/// Files whose image subtitles may be read or wait at once. Each is a read of
+/// the whole file, and someone trying title after title must not queue up an
+/// evening of them.
+const MAX_IMAGE_READS: usize = 3;
+
+/// How picture subtitles are read while somebody watches. Such a read goes over
+/// the whole file, on the disk the stream comes from.
+#[derive(Debug, Clone, Copy)]
+pub struct PlayOcr {
+    /// Average read rate. A 4K disc plays at about 10 MB/s and one hard disk
+    /// gives 150 or more; 50 takes a third of it.
+    pub bytes_per_sec: u64,
+    /// Nothing is read this long after ANY playback starts.
+    pub quiet: Duration,
+    /// Nor while the machine's load average is at or above this.
+    pub max_load: f64,
+}
+
+impl PlayOcr {
+    /// `TRANSCODER_PLAY_OCR_MBPS`: megabytes per second. Unset, `off`, `0` or
+    /// anything that is not a number leaves picture subtitles to the nightly
+    /// pass: reading a whole film from the hard disk it plays from has not been
+    /// measured, so it is the household's choice.
+    fn from_setting(setting: Option<&str>) -> Option<Self> {
+        let mbps: u64 = setting.and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        (mbps > 0).then(|| PlayOcr {
+            bytes_per_sec: mbps * 1_000_000,
+            quiet: Duration::from_secs(20),
+            max_load: crate::subs::background::machine_threads() as f64,
+        })
+    }
+}
+
+/// How long after its last question a direct-play viewer, who has no session,
+/// counts as still there. The player asks at least once a minute.
+const DIRECT_VIEWER_TTL: Duration = Duration::from_secs(150);
+
+/// How often a read looks up whether it may go on.
+const READ_TURN_POLL: Duration = Duration::from_millis(500);
+
+/// What a picture-subtitle read may do right now.
+#[derive(Debug, PartialEq, Eq)]
+enum ReadTurn {
+    Go,
+    Wait,
+    /// Nobody watches the file any more.
+    Stop,
+}
+
+/// A file's entry in `image_reads`, removed however its reading ends.
+struct ImageRead {
+    reads: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    path: String,
+}
+
+impl Drop for ImageRead {
+    fn drop(&mut self) {
+        self.reads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.path);
+    }
+}
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -156,10 +284,16 @@ pub struct StartOpts {
     /// [`crate::plan::plan_sidecar_subtitle`]), or `None` when the title has no
     /// text subtitle. Drives a one-shot, detached ffmpeg pass at session start,
     /// fully decoupled from the live HLS stream (see
-    /// [`SessionManager::spawn_sidecar_subtitle`]); the language/forced flags
+    /// [`SessionManager::spawn_session_subtitles`]); the language/forced flags
     /// are kept on the session so native manifests can advertise the rendition
     /// (see [`SessionManager::native_master`]).
     pub subtitle: Option<SidecarSubtitle>,
+    /// EVERY text subtitle stream of the source (probe order). All of them are
+    /// offered: from the subtitle cache before `start` returns when the file
+    /// was prepared before, else by one detached extraction pass (see
+    /// [`SessionManager::spawn_session_subtitles`]). `subtitle` above stays
+    /// the single track older clients are told about.
+    pub subtitle_tracks: Vec<TextStream>,
     /// Source audio tracks (from the file probe, in probe order) — the metadata
     /// the native master needs to NAME/tag each alternate-audio rendition. The
     /// plan's `extra_audio` carries only indices/ops; the language + title come
@@ -278,6 +412,8 @@ struct Session {
     /// The sidecar subtitle being extracted for this session, if any — lets
     /// native manifests advertise it as an HLS SUBTITLES rendition.
     subtitle: Option<SidecarSubtitle>,
+    /// The prepared subtitle tracks this session can serve (see [`SessionSubs`]).
+    subs: Arc<SessionSubs>,
     /// Source audio tracks (probe order), so the native master can NAME/tag the
     /// alternate-audio renditions the plan's `extra_audio` indices refer to.
     audio_tracks: Vec<AudioTrack>,
@@ -310,7 +446,7 @@ enum SessionCmd {
 /// (never `std::thread::sleep`) so a retry under heavy test concurrency yields to
 /// the runtime instead of stalling the worker and starving the timing-sensitive
 /// poll tests. Mirrors the same guard in `media-core`'s `ffprobe` spawn.
-async fn spawn_retrying_etxtbsy(cmd: &mut Command) -> std::io::Result<Child> {
+pub(crate) async fn spawn_retrying_etxtbsy(cmd: &mut Command) -> std::io::Result<Child> {
     let mut attempt = 0u8;
     loop {
         match cmd.spawn() {
@@ -1056,6 +1192,20 @@ pub struct SessionManager {
     /// Sessions with a backfill seek in flight: AVPlayer asks for several
     /// segments at once, and each must not start its own respawn.
     backfilling: Arc<Mutex<std::collections::HashSet<SessionId>>>,
+    /// One nightly subtitle preparation at a time.
+    subprep: Arc<tokio::sync::Semaphore>,
+    /// One session-less quick subtitle extraction at a time, and the source
+    /// files that have one running.
+    quick_slot: Arc<tokio::sync::Semaphore>,
+    quick_subs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// First-play reading of image subtitles: one file at a time, and the
+    /// files running or waiting (see [`Self::spawn_image_subtitles`]).
+    image_slot: Arc<tokio::sync::Semaphore>,
+    image_reads: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// When a viewer without a session last asked for a file's tracks.
+    image_asked: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
+    /// `None`: picture subtitles are read by the nightly pass only.
+    play_ocr: Option<PlayOcr>,
 }
 
 impl SessionManager {
@@ -1083,6 +1233,15 @@ impl SessionManager {
             sidecar_tasks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             stderr_watch: Arc::new(std::sync::Mutex::new(HashMap::new())),
             backfilling: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            subprep: Arc::new(tokio::sync::Semaphore::new(1)),
+            quick_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            quick_subs: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            image_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            image_reads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            image_asked: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            play_ocr: PlayOcr::from_setting(
+                std::env::var("TRANSCODER_PLAY_OCR_MBPS").ok().as_deref(),
+            ),
         }
     }
 
@@ -1400,119 +1559,208 @@ impl SessionManager {
         Ok(child)
     }
 
-    /// Spawn the detached, best-effort one-shot subtitle extraction for a
-    /// session, writing `<dir>/subtitles.vtt`. Fire-and-forget: the handle is
-    /// moved onto a task that drains stderr and reaps the child (so it never
-    /// lingers as a zombie), and any failure is LOGGED, never surfaced — the
-    /// live transcode is wholly independent of the sidecar. Unlike the live HLS
-    /// child this is a short pass (no `-re`, no HLS), so it does not go through
-    /// the supervisor and is not restarted: a failed extraction simply leaves
-    /// the title playing without selectable subs.
-    async fn spawn_sidecar_subtitle(
+    /// Put the session's subtitle tracks in place, without ever making `start`
+    /// wait for ffmpeg.
+    ///
+    /// * The file was prepared before (a manifest in [`crate::subcache`]):
+    ///   every offered track is written into the session dir NOW, so each
+    ///   exists before `start` returns and the native master can advertise it
+    ///   from 0:00.
+    /// * Otherwise ONE detached extraction writes all the text streams in a
+    ///   single niced ffmpeg pass (the container is demuxed once), publishes
+    ///   each track as it lands and stores the manifest for the next play. It
+    ///   is a separate process from the live transcode, started and reaped by
+    ///   its own task: a slow or failed pass only means the title plays
+    ///   without selectable subtitles for now.
+    ///
+    /// Every file is written to a `.partial` sibling and renamed, so a track
+    /// either is complete or 404s. That matters twice: the asset route stamps
+    /// these `immutable`, so a half-written file would stay half-written in
+    /// the player's cache; and AVPlayer will not start an item while a
+    /// rendition it selected is unavailable (The Polar Express, 2026-11-22:
+    /// 42 s extraction, never started), so the master lists a track only once
+    /// its file exists (see `advertisable_subtitles`).
+    ///
+    /// `legacy` is the one track older clients are told about; its cues are
+    /// also published under the original `subtitles.vtt` name.
+    async fn spawn_session_subtitles(
         &self,
         session_id: &str,
         input: &str,
         dir: &std::path::Path,
-        source_index: i64,
-    ) {
-        // Extract to a `.partial` sibling and atomically rename to the final
-        // name only on a clean exit. A subtitle-only `-map` still demuxes the
-        // WHOLE container to collect every cue, so on a large remux this pass
-        // takes tens of seconds (≈54s on a UHD BluRay) — far longer than the
-        // "near-instant" the name implies. Without the rename the asset route
-        // would stream the still-growing (often 0-byte) file as a 200, the
-        // player's one-shot <track> would load it empty, and — because segments
-        // and this asset carry an `immutable` cache header — never recover. With
-        // the rename, `subtitles.vtt` simply 404s until the cues are complete:
-        // the web <track> retries through that, and the native master does not
-        // advertise the rendition until the file exists, since AVPlayer will
-        // not start an item while a selected rendition is unavailable
-        // (The Polar Express, 2026-11-22: 42 s extraction, never started).
-        // (Per-session token ⇒ a prior
-        // session's empty cache entry can never alias a new session's URL.)
-        let out_path = dir.join(SIDECAR_SUBTITLE_NAME);
-        let partial_path = dir.join(format!("{SIDECAR_SUBTITLE_NAME}.partial"));
-        // A file extracted before publishes its cached cues now, before start
-        // returns, so the native master can advertise the rendition from 0:00
-        // (see `advertisable_subtitle`). Same partial + rename publish.
+        legacy: Option<&SidecarSubtitle>,
+        streams: &[TextStream],
+    ) -> Arc<SessionSubs> {
+        let subs = Arc::new(SessionSubs::default());
+        let mut streams = streams.to_vec();
+        // A caller that only names the single track still gets it.
+        if let Some(l) = legacy
+            && !streams.iter().any(|s| s.index == l.source_index)
+        {
+            streams.push(TextStream {
+                index: l.source_index,
+                language: l.language.clone(),
+                title: None,
+                forced: l.forced,
+                sdh: false,
+            });
+        }
+        let legacy_key = legacy.map(|l| crate::subs::embedded::key(l.source_index));
         let cache_root = self.tmp_root.join(crate::subcache::SUBCACHE_DIRNAME);
         let source = PathBuf::from(input);
-        if let Some(vtt) = crate::subcache::load(&cache_root, &source, source_index).await {
-            let published = tokio::fs::write(&partial_path, vtt.as_bytes())
-                .await
-                .is_ok()
-                && tokio::fs::rename(&partial_path, &out_path).await.is_ok();
-            if published {
-                tracing::debug!(session = %session_id, "sidecar subtitle served from cache");
-                return;
+
+        let cached = crate::subcache::load_manifest(&cache_root, &source).await;
+        if let Some(manifest) = &cached {
+            for track in manifest.offered() {
+                if crate::subs::offer::is_valid_key(&track.key)
+                    && publish_file(dir, &track_file_name(&track.key), track.vtt.as_bytes()).await
+                {
+                    subs.add(Offer::of(track));
+                }
+            }
+            // The single-track file keeps its old contract: published whenever
+            // the stream was extracted, even with no cue in it.
+            if let Some(track) = manifest.tracks.iter().find(|t| {
+                Some(&t.key) == legacy_key.as_ref()
+                    && !t.vtt.is_empty()
+                    && t.sync.offered(&t.source)
+            }) {
+                publish_file(dir, SIDECAR_SUBTITLE_NAME, track.vtt.as_bytes()).await;
+            }
+            // Prepared, or at least every stream already had its quick pass.
+            let covered = streams
+                .iter()
+                .all(|s| manifest.tracks.iter().any(|t| t.key == s.key()));
+            if manifest.complete || covered {
+                tracing::debug!(session = %session_id, tracks = subs.ready().len(), "subtitles served from cache");
+                return subs;
+            }
+        } else if let Some(l) = legacy
+            && let Some(vtt) = crate::subcache::load(&cache_root, &source, l.source_index).await
+        {
+            // An entry from before whole manifests were cached: that one track
+            // is available now; the pass below adds the rest.
+            let stream = streams.iter().find(|s| s.index == l.source_index);
+            if publish_file(dir, SIDECAR_SUBTITLE_NAME, vtt.as_bytes()).await
+                && let Some(stream) = stream
+            {
+                let track = crate::subs::embedded::track_from_vtt(stream, vtt);
+                if track.offered()
+                    && publish_file(dir, &track_file_name(&track.key), track.vtt.as_bytes()).await
+                {
+                    subs.add(Offer::of(&track));
+                }
             }
         }
-        let args = sidecar_vtt_args(input, source_index, &partial_path.to_string_lossy());
-        let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
-            Ok(cmd) => cmd,
-            Err(e) => {
-                tracing::warn!(error = %e, "ffmpeg pass not started");
-                return;
-            }
-        };
-        cmd.current_dir(dir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = match spawn_retrying_etxtbsy(&mut cmd).await {
-            Ok(child) => child,
-            Err(e) => {
-                tracing::warn!(session = %session_id, error = %e, "failed to spawn sidecar subtitle extraction");
-                return;
-            }
-        };
+
+        // Nothing to extract. Checked only after the cache: a file without a
+        // text stream can still have prepared tracks (read from images, from a
+        // file beside it, or transcribed).
+        if streams.is_empty() {
+            return subs;
+        }
+
+        // One output per stream. The single-track file is ffmpeg's LAST output
+        // and keeps its `subtitles.vtt.partial` name.
+        streams.sort_by_key(|s| Some(s.key()) == legacy_key);
+        let outputs: Vec<(i64, PathBuf)> = streams
+            .iter()
+            .map(|s| {
+                let name = if Some(s.key()) == legacy_key {
+                    SIDECAR_SUBTITLE_NAME.to_string()
+                } else {
+                    track_file_name(&s.key())
+                };
+                (s.index, dir.join(format!("{name}.partial")))
+            })
+            .collect();
+        let made_from = crate::subcache::source_identity(&source).await;
+        subs.pending.store(true, Ordering::Release);
+        let guard = PendingGuard(subs.clone());
+        let ffmpeg_bin = self.ffmpeg_bin.clone();
+        let input = input.to_string();
+        let dir = dir.to_path_buf();
         let id = session_id.to_string();
-        let stderr = child.stderr.take();
+        let shared = subs.clone();
         let task = tokio::spawn(async move {
-            if let Some(stderr) = stderr {
-                use tokio::io::{AsyncBufReadExt, BufReader};
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() {
-                        tracing::warn!(session = %id, "sidecar ffmpeg: {trimmed}");
-                    }
+            let _guard = guard;
+            let done =
+                crate::subs::embedded::extract_outputs(&ffmpeg_bin, &input, &outputs, &dir, None)
+                    .await;
+            let mut tracks = Vec::with_capacity(streams.len());
+            let mut offers = Vec::with_capacity(streams.len());
+            for ((stream, (_, partial)), ok) in streams.iter().zip(&outputs).zip(done) {
+                let document = match ok {
+                    true => tokio::fs::read_to_string(partial).await.ok(),
+                    false => None,
+                };
+                let Some(document) = document else {
+                    let _ = tokio::fs::remove_file(partial).await;
+                    tracks.push((stream.index, crate::subs::embedded::failed_track(stream)));
+                    continue;
+                };
+                let track = crate::subs::embedded::track_from_vtt(stream, document);
+                let is_legacy = Some(&track.key) == legacy_key.as_ref();
+                // Atomic publish: the complete file becomes visible in one
+                // rename. A failed rename leaves the `.partial` behind (never
+                // served), so the worst case is "no subtitles", never a
+                // truncated track.
+                let published = if is_legacy {
+                    tokio::fs::rename(partial, dir.join(SIDECAR_SUBTITLE_NAME))
+                        .await
+                        .is_ok()
+                        && (!track.offered()
+                            || publish_file(
+                                &dir,
+                                &track_file_name(&track.key),
+                                track.vtt.as_bytes(),
+                            )
+                            .await)
+                } else if track.offered() {
+                    tokio::fs::rename(partial, dir.join(track_file_name(&track.key)))
+                        .await
+                        .is_ok()
+                } else {
+                    let _ = tokio::fs::remove_file(partial).await;
+                    false
+                };
+                if published && track.offered() {
+                    offers.push((stream.index, Offer::of(&track)));
                 }
+                if !published && (is_legacy || track.offered()) {
+                    tracing::warn!(session = %id, key = %track.key, "subtitle track extracted but could not be published");
+                }
+                tracks.push((stream.index, track));
             }
-            // Reap the one-shot child so it cannot linger as a zombie.
-            match child.wait().await {
-                Ok(status) if status.success() => {
-                    // Atomic publish: the complete .vtt becomes visible to the
-                    // asset route in a single rename. A failed rename leaves the
-                    // `.partial` behind (never served — clients only ask for the
-                    // final name), so the worst case is "no subtitles", never a
-                    // truncated track.
-                    match tokio::fs::rename(&partial_path, &out_path).await {
-                        Ok(()) => {
-                            tracing::debug!(session = %id, "sidecar subtitle extracted");
-                            // Keep the cues so the next play of this file has
-                            // them before AVPlayer reads the master.
-                            if let Ok(vtt) = tokio::fs::read_to_string(&out_path).await {
-                                crate::subcache::store(&cache_root, &source, source_index, vtt)
-                                    .await;
-                            }
-                        }
-                        Err(e) => tracing::warn!(
-                            session = %id, error = %e,
-                            "sidecar subtitle extracted but could not be published"
-                        ),
-                    }
-                }
-                Ok(status) => {
-                    tracing::warn!(session = %id, %status, "sidecar subtitle extraction exited non-zero")
-                }
-                Err(e) => {
-                    tracing::warn!(session = %id, error = %e, "sidecar subtitle extraction could not be awaited")
-                }
+            // Listed and cached in the container's stream order, whatever
+            // order ffmpeg was given the outputs in.
+            offers.sort_by_key(|(index, _)| *index);
+            tracks.sort_by_key(|(index, _)| *index);
+            for (_, offer) in offers {
+                shared.add(offer);
             }
+            let tracks = tracks.into_iter().map(|(_, track)| track).collect();
+            let tracks = crate::subs::embedded::converted(tracks);
+            tracing::debug!(session = %id, tracks = shared.ready().len(), "subtitle tracks extracted");
+            // Keep the cues so the next play of this file has them before the
+            // player reads the master. Never replaces a completed manifest.
+            let Some(made_from) = made_from else {
+                return;
+            };
+            crate::subcache::merge_manifest(
+                &cache_root,
+                &source,
+                crate::subs::Manifest {
+                    tracks,
+                    complete: false,
+                    rule: 0,
+                },
+                made_from,
+            )
+            .await;
         });
         self.track_sidecar(session_id, task);
+        subs
     }
 
     /// Identity key for grant coalescing: a new grant matching a live session's
@@ -1681,15 +1929,19 @@ impl SessionManager {
             .await
             .map_err(|e| StartError::Io(e.to_string()))?;
 
-        // Kick the one-shot sidecar subtitle extraction (best-effort, detached):
-        // a SEPARATE short ffmpeg pass writes a complete subtitles.vtt beside the
-        // segments without -re/HLS, so it never delays the live stream's first
-        // segment (the stall that killed inline extraction). A failure just means
-        // the title plays without selectable subs — start never blocks on it.
-        if let Some(idx) = opts.subtitle.as_ref().map(|s| s.source_index) {
-            self.spawn_sidecar_subtitle(&session_id, &opts.input_path, &dir, idx)
-                .await;
-        }
+        // Subtitles (best-effort): cached tracks are written now; anything
+        // else comes from ONE detached, niced ffmpeg pass that is not the live
+        // stream's process, so it can never hold a video segment open (the
+        // stall that killed inline extraction). `start` never waits on it.
+        let subs = self
+            .spawn_session_subtitles(
+                &session_id,
+                &opts.input_path,
+                &dir,
+                opts.subtitle.as_ref(),
+                &opts.subtitle_tracks,
+            )
+            .await;
 
         // Trick-play thumbnails (TRANSCODER_TRICKPLAY, default ON since S5):
         // a detached one-shot samples the source into tiny all-keyframe segments
@@ -1808,6 +2060,7 @@ impl SessionManager {
             duration_secs: opts.duration_secs,
             owner: opts.owner,
             subtitle: opts.subtitle,
+            subs,
             audio_tracks: opts.audio_tracks,
         };
 
@@ -1922,6 +2175,22 @@ impl SessionManager {
             number: start_idx,
             keyframe_secs: exact.then_some(base),
         })
+    }
+
+    /// Title time, in seconds, of the first frame a session plays. A resume
+    /// starts up to a segment before the offset the grant asked for (see
+    /// [`grid_start`](Self::grid_start)), and a client that puts whole-title
+    /// subtitles on the session's timeline needs the real one. `None` when it
+    /// is not known: a copy-remux that does not seek to an exact keyframe begins
+    /// at whichever one precedes the offset, and a crash moved the recorded start past
+    /// what the playlist still begins with.
+    pub async fn media_start_secs(&self, id: &str) -> Option<f64> {
+        let sessions = self.sessions.lock().await;
+        let s = sessions.get(id).filter(|s| s.crash_junctions.is_empty())?;
+        if s.start_secs == 0 || s.plan.reencodes_video() {
+            return Some(s.start_secs as f64);
+        }
+        s.keyframe_secs
     }
 
     /// Produce a segment a native client asks for that the running encoder will
@@ -2220,18 +2489,18 @@ impl SessionManager {
                 .unwrap_or(6_000_000);
             (
                 bandwidth_bps,
-                s.subtitle.clone().map(|sub| (sub, s.dir.clone())),
+                (s.subtitle.clone(), s.subs.clone(), s.dir.clone()),
                 s.alt_audio_renditions(),
             )
         };
-        let subtitle = Self::advertisable_subtitle(subtitle).await;
+        let subtitles = Self::advertisable_subtitles(subtitle).await;
         // The I-frame rendition is real here (re-encode ⇒ the thumbnail pass runs
         // on the same gate). Alternate audio joins it when the flag is on.
         Some(crate::trickplay::master(
             bandwidth_bps,
             None,
             true,
-            subtitle.as_ref(),
+            &subtitles,
             &audio,
         ))
     }
@@ -2248,23 +2517,28 @@ impl SessionManager {
         let (subtitle, audio, bandwidth_bps) = {
             let guard = self.sessions.lock().await;
             let s = guard.get(id)?;
-            let subtitle = s.subtitle.clone().map(|sub| (sub, s.dir.clone()));
+            let has_subtitles =
+                s.subtitle.is_some() || s.subs.pending() || !s.subs.ready().is_empty();
             let audio = s.alt_audio_renditions();
             // No rendition group to advertise ⇒ no master; fall through to the
             // plain media playlist (unchanged serving path).
-            if subtitle.is_none() && audio.is_empty() {
+            if !has_subtitles && audio.is_empty() {
                 return None;
             }
             let bandwidth_bps = s
                 .source_avg_kbps
                 .map(|kbps| kbps.saturating_mul(1000))
                 .unwrap_or(6_000_000);
-            (subtitle, audio, bandwidth_bps)
+            (
+                (s.subtitle.clone(), s.subs.clone(), s.dir.clone()),
+                audio,
+                bandwidth_bps,
+            )
         };
-        let subtitle = Self::advertisable_subtitle(subtitle).await;
-        // A subtitle that is not extracted yet leaves nothing to advertise:
-        // same fall-through as a session that never had one.
-        if subtitle.is_none() && audio.is_empty() {
+        let subtitles = Self::advertisable_subtitles(subtitle).await;
+        // Subtitles that are not extracted yet leave nothing to advertise:
+        // same fall-through as a session that never had any.
+        if subtitles.is_empty() && audio.is_empty() {
             return None;
         }
         // The master's variant points at media.m3u8, which serves vod_manifest —
@@ -2275,29 +2549,50 @@ impl SessionManager {
             bandwidth_bps,
             None,
             false,
-            subtitle.as_ref(),
+            &subtitles,
             &audio,
         ))
     }
 
-    /// The session's sidecar subtitle when its `subtitles.vtt` exists, waiting up
-    /// to [`MASTER_SUBTITLE_WAIT`] for an extraction still running; `None`
-    /// otherwise. A master must never advertise a rendition the player cannot
-    /// fetch yet: tvOS auto-selects it and AVPlayer then will not start the item
-    /// at all (it sits at 0:00 retrying the file). A late extraction still
-    /// lands in [`crate::subcache`], so the next play of the file has it.
-    async fn advertisable_subtitle(
-        subtitle: Option<(crate::plan::SidecarSubtitle, PathBuf)>,
-    ) -> Option<crate::plan::SidecarSubtitle> {
-        let (subtitle, dir) = subtitle?;
-        let vtt = dir.join(SIDECAR_SUBTITLE_NAME);
+    /// The subtitle renditions a master may list: those whose file EXISTS at
+    /// this moment. A master must never advertise a rendition the player
+    /// cannot fetch yet: tvOS auto-selects it and AVPlayer then will not start
+    /// the item at all (it sits at 0:00 retrying the file).
+    ///
+    /// Only while this session's extraction is still running and nothing is
+    /// ready does the master wait, up to [`MASTER_SUBTITLE_WAIT`], as it always
+    /// has: a small file finishes inside that and gets its subtitles on the
+    /// first play. Tracks that land later are in [`crate::subcache`] for the
+    /// next play, and in the session's track list for a web player now.
+    ///
+    /// Prepared tracks each get their own rendition; a session that has only
+    /// the single `subtitles.vtt` (its cues were empty, or it predates the
+    /// manifest cache) advertises that one as before.
+    async fn advertisable_subtitles(
+        (legacy, subs, dir): (Option<SidecarSubtitle>, Arc<SessionSubs>, PathBuf),
+    ) -> Vec<SubtitleRendition> {
+        let sidecar = dir.join(SIDECAR_SUBTITLE_NAME);
         let mut waited = Duration::ZERO;
         loop {
-            if tokio::fs::try_exists(&vtt).await.unwrap_or(false) {
-                return Some(subtitle);
+            let mut ready = Vec::new();
+            for offer in subs.ready() {
+                if tokio::fs::try_exists(dir.join(track_file_name(&offer.key)))
+                    .await
+                    .unwrap_or(false)
+                {
+                    ready.push(offer);
+                }
             }
-            if waited >= MASTER_SUBTITLE_WAIT {
-                return None;
+            if !ready.is_empty() {
+                return crate::subs_manifest::renditions(&ready);
+            }
+            if let Some(legacy) = &legacy
+                && tokio::fs::try_exists(&sidecar).await.unwrap_or(false)
+            {
+                return vec![crate::subs_manifest::sidecar_rendition(legacy)];
+            }
+            if !subs.pending() || waited >= MASTER_SUBTITLE_WAIT {
+                return Vec::new();
             }
             tokio::time::sleep(MASTER_SUBTITLE_POLL).await;
             waited += MASTER_SUBTITLE_POLL;
@@ -2314,6 +2609,333 @@ impl SessionManager {
             s.duration_secs.filter(|d| *d > 0)? as f64
         };
         crate::subs_manifest::subs_playlist(duration)
+    }
+
+    /// The subtitle tracks `id` can serve right now, in the order they became
+    /// available, and whether an extraction is still adding to them. `None`
+    /// for an unknown session.
+    pub async fn subtitles(&self, id: &str) -> Option<(Vec<Offer>, bool)> {
+        let (subs, dir, input) = {
+            let sessions = self.sessions.lock().await;
+            let s = sessions.get(id)?;
+            (s.subs.clone(), s.dir.clone(), s.input_path.clone())
+        };
+        // Read `pending` first: a track published in between is then still
+        // reported, never a finished list that misses it.
+        let pending = subs.pending() || self.image_subtitles_running(&input);
+        // Tracks that reached the cache since the session began (read from
+        // images, or by a preparation) join it here.
+        if let Some(manifest) = self.cached_subtitles(&input).await {
+            let ready: Vec<String> = subs.ready().into_iter().map(|o| o.key).collect();
+            for track in manifest.offered() {
+                if !ready.contains(&track.key)
+                    && crate::subs::offer::is_valid_key(&track.key)
+                    && publish_file(&dir, &track_file_name(&track.key), track.vtt.as_bytes()).await
+                {
+                    subs.add(Offer::of(track));
+                }
+            }
+        }
+        Some((subs.ready(), pending))
+    }
+
+    /// Whether `path`'s image subtitles are being read, or wait their turn.
+    pub fn image_subtitles_running(&self, path: &str) -> bool {
+        self.image_reads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(path)
+    }
+
+    /// Replace how picture subtitles are read during playback.
+    pub fn with_play_ocr(mut self, play_ocr: Option<PlayOcr>) -> Self {
+        self.play_ocr = play_ocr;
+        self
+    }
+
+    /// Note that a viewer without a session (direct play) asked for `path`'s
+    /// tracks: they are still there.
+    pub fn direct_viewer_asked(&self, path: &str) {
+        let mut asked = self.image_asked.lock().unwrap_or_else(|e| e.into_inner());
+        asked.retain(|_, at| at.elapsed() < DIRECT_VIEWER_TTL);
+        asked.insert(path.to_string(), std::time::Instant::now());
+    }
+
+    /// Whether the picture subtitles of `path` may be read right now.
+    async fn read_turn(&self, path: &str, rules: &PlayOcr) -> ReadTurn {
+        let direct = self
+            .image_asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(path)
+            .is_some_and(|at| at.elapsed() < DIRECT_VIEWER_TTL);
+        let now = now_secs();
+        let (watched, starting) = {
+            let sessions = self.sessions.lock().await;
+            (
+                sessions.values().any(|s| s.input_path == path),
+                sessions
+                    .values()
+                    .any(|s| now.saturating_sub(s.started_at) < rules.quiet.as_secs()),
+            )
+        };
+        if !watched && !direct {
+            return ReadTurn::Stop;
+        }
+        let loaded = crate::subs::background::load().is_some_and(|l| l >= rules.max_load);
+        match starting || loaded {
+            true => ReadTurn::Wait,
+            false => ReadTurn::Go,
+        }
+    }
+
+    /// Start reading the picture subtitles of a file somebody is playing,
+    /// unless they were read before: the forced track and the main one in the
+    /// household's first language ([`image_streams_at_play`]). The rest is the
+    /// nightly pass's.
+    ///
+    /// Nothing waits for it, and it gives way to everything: one file at a
+    /// time, idle CPU and disk priority, a bounded read rate, no work while the
+    /// machine is loaded or any playback is starting, and none once nobody
+    /// watches the file ([`Self::read_turn`]). Each track is cached, and
+    /// offered, as soon as it is read. Returns whether the file is being read
+    /// or waits its turn.
+    ///
+    /// [`image_streams_at_play`]: crate::subs::prepare::image_streams_at_play
+    pub async fn spawn_image_subtitles(
+        &self,
+        path: &str,
+        tracks: &[media_core::models::SubtitleTrack],
+        tools: Option<&crate::subs::ocr::OcrTools>,
+    ) -> bool {
+        let (Some(tools), Some(rules)) = (tools, self.play_ocr) else {
+            return false;
+        };
+        let streams = crate::subs::prepare::image_streams_at_play(tracks);
+        if streams.is_empty() || !self.is_source_path_allowed(path) {
+            return false;
+        }
+        let manifest = self.cached_subtitles(path).await.unwrap_or_default();
+        if manifest.complete {
+            return false;
+        }
+        let unread: Vec<_> = streams
+            .into_iter()
+            .filter(|s| {
+                let key = crate::subs::prepare::image_key(s.index);
+                !manifest.tracks.iter().any(|t| t.key == key)
+            })
+            .collect();
+        if unread.is_empty() {
+            return false;
+        }
+        {
+            let mut reads = self.image_reads.lock().unwrap_or_else(|e| e.into_inner());
+            if reads.contains(path) {
+                return true;
+            }
+            if reads.len() >= MAX_IMAGE_READS {
+                return false;
+            }
+            reads.insert(path.to_string());
+        }
+        let guard = ImageRead {
+            reads: self.image_reads.clone(),
+            path: path.to_string(),
+        };
+        let background = Arc::new(crate::subs::background::Background::new(
+            rules.bytes_per_sec,
+        ));
+        let tools = crate::subs::ocr::OcrTools {
+            threads: 1,
+            background: Some(background.clone()),
+            ..tools.clone()
+        };
+        let mgr = self.clone();
+        tokio::spawn(async move {
+            let path = guard.path.as_str();
+            let supervise = async {
+                loop {
+                    match mgr.read_turn(path, &rules).await {
+                        ReadTurn::Go => background.pause(false),
+                        ReadTurn::Wait => background.pause(true),
+                        ReadTurn::Stop => break,
+                    }
+                    tokio::time::sleep(READ_TURN_POLL).await;
+                }
+            };
+            // Dropping the read kills its process, wherever it was.
+            tokio::select! {
+                () = mgr.read_images(path, &unread, &tools) => {}
+                () = supervise => {
+                    tracing::debug!(path, "nobody watches; picture subtitles left for later");
+                }
+            }
+        });
+        true
+    }
+
+    async fn read_images(
+        &self,
+        path: &str,
+        unread: &[media_core::models::SubtitleTrack],
+        tools: &crate::subs::ocr::OcrTools,
+    ) {
+        let source = std::path::Path::new(path);
+        let Ok(_slot) = self.image_slot.clone().acquire_owned().await else {
+            return;
+        };
+        let Some(made_from) = crate::subcache::source_identity(source).await else {
+            return;
+        };
+        let cache_root = self.subtitle_cache_root();
+        let reader = crate::subs::prepare::ImageReader::open(tools, source, unread).await;
+        for stream in unread {
+            let (track, failed) = reader.read(stream).await;
+            // Cached even when nothing could be read from it, so the next play
+            // does not try again; only a passing failure is left out.
+            if failed.is_none() {
+                let read = crate::subs::Manifest {
+                    tracks: vec![track],
+                    complete: false,
+                    rule: 0,
+                };
+                crate::subcache::merge_manifest(&cache_root, source, read, made_from).await;
+            }
+        }
+    }
+
+    /// The file of the ready subtitle track `key` of session `id`. `None` for
+    /// an unknown session, a malformed key, or a track that is not ready:
+    /// only names this session itself published resolve to a path.
+    pub async fn subtitle_track_path(&self, id: &str, key: &str) -> Option<PathBuf> {
+        if !crate::subs::offer::is_valid_key(key) {
+            return None;
+        }
+        let guard = self.sessions.lock().await;
+        let s = guard.get(id)?;
+        s.subs
+            .ready()
+            .iter()
+            .any(|o| o.key == key)
+            .then(|| s.dir.join(track_file_name(key)))
+    }
+
+    /// The media playlist (`subs_<key>.m3u8`) of one ready track, or `None`
+    /// when the track is not ready or the session has no known duration.
+    pub async fn subtitle_track_playlist(&self, id: &str, key: &str) -> Option<String> {
+        self.subtitle_track_path(id, key).await?;
+        let duration = {
+            let guard = self.sessions.lock().await;
+            guard.get(id)?.duration_secs.filter(|d| *d > 0)? as f64
+        };
+        crate::subs_manifest::track_playlist(duration, key)
+    }
+
+    /// One nightly subtitle preparation at a time (see
+    /// [`crate::subs::prepare`]); `None` while one is running.
+    pub fn try_subprep_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.subprep.clone().try_acquire_owned().ok()
+    }
+
+    /// Where prepared subtitles are cached.
+    pub fn subtitle_cache_root(&self) -> PathBuf {
+        self.tmp_root.join(crate::subcache::SUBCACHE_DIRNAME)
+    }
+
+    /// A fresh scratch directory for one preparation. Under the scratch root,
+    /// so the boot sweep removes one a crash left behind.
+    pub fn subtitle_work_dir(&self) -> PathBuf {
+        self.tmp_root.join(format!(
+            "subwork-{}-{}",
+            std::process::id(),
+            START_SEQ.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    /// The prepared subtitles cached for the source file `path`, if any.
+    pub async fn cached_subtitles(&self, path: &str) -> Option<crate::subs::Manifest> {
+        crate::subcache::load_manifest(&self.subtitle_cache_root(), std::path::Path::new(path))
+            .await
+    }
+
+    /// Whether a quick extraction for `path` is running (see
+    /// [`spawn_quick_subtitles`](Self::spawn_quick_subtitles)).
+    pub fn quick_subtitles_running(&self, path: &str) -> bool {
+        self.quick_subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(path)
+    }
+
+    /// Kick the quick extraction for a file that plays WITHOUT a session
+    /// (direct play): one detached, niced ffmpeg pass over all its text
+    /// streams, storing an incomplete manifest. Returns whether an extraction
+    /// for the file is now running. One file at a time for the whole process,
+    /// and never twice for the same file; a busy extractor just means this
+    /// file is tried again the next time it is asked for.
+    pub fn spawn_quick_subtitles(&self, path: &str, streams: Vec<TextStream>) -> bool {
+        if streams.is_empty() || !self.is_source_path_allowed(path) {
+            return false;
+        }
+        {
+            let mut running = self.quick_subs.lock().unwrap_or_else(|e| e.into_inner());
+            if running.contains(path) {
+                return true;
+            }
+            let Ok(slot) = self.quick_slot.clone().try_acquire_owned() else {
+                return false;
+            };
+            running.insert(path.to_string());
+            let running = self.quick_subs.clone();
+            let ffmpeg_bin = self.ffmpeg_bin.clone();
+            let cache_root = self.subtitle_cache_root();
+            let work_dir = self.subtitle_work_dir();
+            let path = path.to_string();
+            tokio::spawn(async move {
+                let _slot = slot;
+                let made_from = crate::subcache::source_identity(std::path::Path::new(&path)).await;
+                let restraint =
+                    crate::subs::background::Background::new(QUICK_SUBTITLES_BYTES_PER_SEC);
+                restraint.pause(false);
+                let extraction = crate::subs::embedded::extract(
+                    &ffmpeg_bin,
+                    &path,
+                    &streams,
+                    &work_dir,
+                    Some(&restraint),
+                );
+                match tokio::time::timeout(QUICK_SUBTITLES_TIMEOUT, extraction).await {
+                    Ok(Ok(tracks)) => {
+                        let tracks = crate::subs::embedded::converted(tracks);
+                        crate::subcache::merge_manifest(
+                            &cache_root,
+                            std::path::Path::new(&path),
+                            crate::subs::Manifest {
+                                tracks,
+                                complete: false,
+                                rule: 0,
+                            },
+                            made_from.unwrap_or_default(),
+                        )
+                        .await;
+                    }
+                    Ok(Err(e)) => {
+                        tracing::warn!(error = %e, "quick subtitle extraction could not start")
+                    }
+                    Err(_) => {
+                        // Dropping the future killed ffmpeg (kill_on_drop).
+                        let _ = tokio::fs::remove_dir_all(&work_dir).await;
+                        tracing::warn!("quick subtitle extraction timed out");
+                    }
+                }
+                running
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&path);
+            });
+        }
+        true
     }
 
     /// Build the trick-play I-FRAMES-ONLY playlist for `id` (native + re-encode
@@ -2334,7 +2956,7 @@ impl SessionManager {
     }
 
     /// Kick the detached, one-shot THUMBNAIL sampling pass for a re-encode
-    /// session (best-effort; mirrors [`spawn_sidecar_subtitle`](Self::spawn_sidecar_subtitle)).
+    /// session (best-effort; mirrors [`spawn_session_subtitles`](Self::spawn_session_subtitles)).
     /// A SEPARATE short ffmpeg process samples the source into tiny all-keyframe
     /// `thumb_%05d.ts` segments beside the main stream, with no `-re`/main-HLS
     /// coupling, so it never delays the live stream's first segment. A failure
@@ -3511,6 +4133,7 @@ mod tests {
             owner: None,
             subtitle: None,
             audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
         }
     }
 
@@ -3720,6 +4343,76 @@ mod tests {
         second.stop(&id).await;
     }
 
+    // A title cached by a release that stored one stream per entry keeps its
+    // subtitle on the next play: the old entry is published at once, and the
+    // one pass then adds the other streams.
+    #[tokio::test]
+    async fn a_single_stream_cache_entry_is_served_before_start_returns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("movie.mkv");
+        std::fs::write(&source, b"source bytes").unwrap();
+        let cache = tmp
+            .path()
+            .join("sessions")
+            .join(crate::subcache::SUBCACHE_DIRNAME);
+        let old = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nfrom the old cache\n";
+        crate::subcache::store(&cache, &source, 2, old.into()).await;
+        // The extraction never finishes here: only the cache can serve.
+        let stub = write_stub(tmp.path(), "run");
+        let script = std::fs::read_to_string(&stub).unwrap();
+        std::fs::write(
+            &stub,
+            script.replace(
+                "printf 'WEBVTT\\n' > \"$last\"; exit 0;;",
+                "sleep 30; exit 0;;",
+            ),
+        )
+        .unwrap();
+        let mgr = manager_with_stub(&tmp, stub);
+        let mut o = opts(&source.to_string_lossy());
+        o.subtitle = Some(SidecarSubtitle {
+            source_index: 2,
+            language: Some("eng".into()),
+            forced: false,
+        });
+        o.subtitle_tracks = vec![
+            TextStream {
+                index: 2,
+                language: Some("eng".into()),
+                title: None,
+                forced: false,
+                sdh: false,
+            },
+            TextStream {
+                index: 3,
+                language: Some("spa".into()),
+                title: None,
+                forced: false,
+                sdh: false,
+            },
+        ];
+
+        let id = mgr.start(o).await.unwrap();
+
+        let vtt = mgr.asset_path(&id, SIDECAR_SUBTITLE_NAME).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&vtt).unwrap(), old);
+        let (ready, pending) = mgr.subtitles(&id).await.unwrap();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].key, "emb-2");
+        assert!(pending, "the other stream is still being extracted");
+        let track = mgr.subtitle_track_path(&id, "emb-2").await.unwrap();
+        assert_eq!(std::fs::read_to_string(track).unwrap(), old);
+        assert!(mgr.subtitle_track_path(&id, "emb-3").await.is_none());
+        assert!(
+            mgr.subtitle_track_path(&id, "../index.m3u8")
+                .await
+                .is_none()
+        );
+
+        mgr.stop(&id).await;
+        assert!(mgr.subtitles(&id).await.is_none());
+    }
+
     #[tokio::test]
     async fn start_without_subtitle_index_writes_no_sidecar() {
         // No selected subtitle → no extraction is spawned, so subtitles.vtt is
@@ -3865,6 +4558,8 @@ mod tests {
         // The sidecar assets the one-shot passes would have written, plus a
         // stale main-pipeline segment that the clear MUST remove.
         let vtt = dir.join("subtitles.vtt");
+        let track = dir.join(track_file_name("emb-2"));
+        std::fs::write(&track, "WEBVTT\n").unwrap();
         let partial = dir.join("subtitles.vtt.partial");
         let thumb = dir.join("thumb_00003.ts");
         let audio_pl = dir.join("audio_1.m3u8");
@@ -3881,6 +4576,7 @@ mod tests {
         wait_for(|| manifest.exists()).await;
 
         assert!(vtt.exists(), "subtitles.vtt must survive the respawn");
+        assert!(track.exists(), "a prepared track must survive the respawn");
         assert!(
             partial.exists(),
             "an in-progress subtitles.vtt.partial must survive the respawn"
@@ -6257,6 +6953,7 @@ mod tests {
             owner: None,
             subtitle: None,
             audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
         }
     }
 
@@ -6399,6 +7096,85 @@ mod tests {
         // First segment runs to the first keyframe past the 2s grid (11.511s),
         // proving the ragged copy algorithm (not uniform 2s) drove synthesis.
         assert!(m.contains("#EXTINF:11.511000,\n"), "{m}");
+        assert_eq!(mgr.media_start_secs(&sid).await, Some(0.0));
+
+        // A resume at 15 s begins at the keyframe before it; without the
+        // keyframe map the start is not known.
+        let resumed = |input: &str, id: i64| StartOpts {
+            duration_secs: Some(30),
+            source_profile: None,
+            start_secs: 15,
+            plan: TranscodePlan::Transcode {
+                video: VideoOp::Copy,
+                audio: AudioOp::Copy,
+                subtitle: SubtitleOp::None,
+                segment_format: crate::plan::SegmentFormat::Fmp4,
+                audio_index: 0,
+                extra_audio: Vec::new(),
+                alt_audio: Vec::new(),
+                reason: "resume".into(),
+            },
+            ..remux_opts_id(input, id)
+        };
+        let copy = mgr.start(resumed(&src_str, 8)).await.unwrap();
+        assert_eq!(mgr.media_start_secs(&copy).await, Some(13.347));
+        let unmapped = tmp.path().join("other.mkv").to_string_lossy().into_owned();
+        let unmapped = mgr.start(resumed(&unmapped, 9)).await.unwrap();
+        assert_eq!(mgr.media_start_secs(&unmapped).await, None);
+
+        // Mapped, but stamped from before zero: ffmpeg is not given the exact
+        // keyframe, so where the copy begins is not known either, and claiming
+        // the mapped one would put every subtitle off by up to a GOP.
+        let early = tmp.path().join("early.mkv");
+        std::fs::write(&early, b"another identity anchor").unwrap();
+        crate::keyframes::seed_for_test(
+            &tmp_root.join(crate::keyframes::KFCACHE_DIRNAME),
+            &early,
+            vec![-0.083, 1.084, 11.511, 13.347, 23.774, 25.943],
+        )
+        .await;
+        let early = mgr
+            .start(resumed(&early.to_string_lossy(), 10))
+            .await
+            .unwrap();
+        assert_eq!(mgr.media_start_secs(&early).await, None);
+    }
+
+    /// A direct-play title's subtitles are read out of the file the viewer is
+    /// streaming, so the pass may not take the disk: one that reads as fast as
+    /// it can is stopped. The rate is judged by /proc, so only on Linux.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_direct_play_extraction_is_held_to_its_read_rate() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("movie.mp4");
+        std::fs::write(&source, b"source bytes").unwrap();
+        let pidfile = tmp.path().join("pid");
+        let greedy = tmp.path().join("greedy.sh");
+        let script = format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec cat /dev/zero > /dev/null\n",
+            pidfile.display()
+        );
+        std::fs::write(&greedy, script).unwrap();
+        std::fs::set_permissions(&greedy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mgr = manager_with_stub(&tmp, greedy);
+        let stream = TextStream {
+            index: 2,
+            language: None,
+            title: None,
+            forced: false,
+            sdh: false,
+        };
+
+        assert!(mgr.spawn_quick_subtitles(&source.to_string_lossy(), vec![stream]));
+
+        wait_for(|| {
+            let pid = std::fs::read_to_string(&pidfile).unwrap_or_default();
+            std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+                .is_ok_and(|stat| stat.contains(") T "))
+        })
+        .await;
     }
 
     #[test]
