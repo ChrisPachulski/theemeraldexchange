@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { serverCandidates } from '../lib/api/base'
 import { flooredFontShorthand, flooredFontSize } from './fontFloorRule'
 import { isBackspace, remoteKey } from './keys'
 import { isTvUserAgent, tvPlatform } from './mode'
@@ -102,5 +103,23 @@ describe('10-foot type floor', () => {
     expect(flooredFontShorthand('600 0.8rem var(--font-display)')).toBe('600 1rem var(--font-display)')
     expect(flooredFontShorthand('var(--w-display) var(--t-md)/1 var(--font-display)')).toBeNull()
     expect(flooredFontShorthand('700 2rem/1 serif')).toBeNull()
+  })
+})
+
+describe('typed server address', () => {
+  it('takes an address with a scheme as written', () => {
+    expect(serverCandidates('https://emerald.example.com/')).toEqual(['https://emerald.example.com'])
+    expect(serverCandidates(' http://192.168.1.20:3001 ')).toEqual(['http://192.168.1.20:3001'])
+  })
+  it('assumes https without a scheme, with http as a fallback on private networks only', () => {
+    expect(serverCandidates('home.example.test')).toEqual(['https://home.example.test'])
+    expect(serverCandidates('nas.local:3001')).toEqual(['https://nas.local:3001', 'http://nas.local:3001'])
+    expect(serverCandidates('10.0.0.5')).toEqual(['https://10.0.0.5', 'http://10.0.0.5'])
+    expect(serverCandidates('tower')).toEqual(['https://tower', 'http://tower'])
+    expect(serverCandidates('172.32.0.1')).toEqual(['https://172.32.0.1'])
+  })
+  it('rejects what cannot be a server address', () => {
+    for (const bad of ['', '   ', 'https://', 'http://', 'ftp://files.example.com', 'javascript:alert(1)', 'my server', 'user:pw@host.example.com'])
+      expect(serverCandidates(bad), bad).toEqual([])
   })
 })

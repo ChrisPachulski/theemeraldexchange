@@ -1,3 +1,6 @@
+import { existsSync } from 'fs'
+import path from 'path'
+import { pathToFileURL } from 'url'
 import { test, expect, type Page } from '@playwright/test'
 import { REGULAR_USER } from '../e2e/helpers/mockApi'
 import { MOVIES, installTvMocks, json } from './fixtures'
@@ -282,12 +285,80 @@ test('1920x1080 layout: the pinned top band never collides with the screen under
       const band = getComputedStyle(document.querySelector('main')!, '::before')
       const bandBottom = parseFloat(band.height)
       const lowest = Math.max(...pinned.map((el) => box(el).bottom))
-      return { touching, bandBottom, lowest, bandPosition: band.position, bandBackground: band.backgroundImage.slice(0, 15) }
+      // The band is solid (not translucent) down to here, in px.
+      const solid = Math.max(0, ...Array.from(band.backgroundImage.matchAll(/rgb\(9, 15, 12\) ([\d.]+)px/g)).map((s) => parseFloat(s[1])))
+      return { touching, bandBottom, lowest, solid, bandPosition: band.position, bandBackground: band.backgroundImage.slice(0, 15) }
     })
     expect(m.touching, route).toEqual([])
     expect(m.bandPosition, route).toBe('fixed')
     expect(m.bandBackground, route).toBe('linear-gradient')
     // The band reaches below every pinned label.
     expect(m.bandBottom, route).toBeGreaterThan(m.lowest)
+    // ...and is opaque behind all of them, so scrolled text cannot show through.
+    expect(m.solid, route).toBeGreaterThanOrEqual(m.lowest)
   }
+})
+
+test('server address: Connect never dead-ends in the browser; a bare address works, https first', async ({ page }) => {
+  const index = path.resolve('dist-tv/index.html')
+  test.skip(!existsSync(index), 'dist-tv/ is not built (npm run build:tv)')
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' }
+  const seen: string[] = []
+  const serve = (origin: string) =>
+    page.route(`${origin}/**`, (r) => {
+      const p = new URL(r.request().url()).pathname
+      seen.push(`${origin}${p}`)
+      if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors })
+      const reply = (body: unknown, status = 200) => r.fulfill({ status, contentType: 'application/json', headers: cors, body: JSON.stringify(body) })
+      if (p === '/api/auth/device/link/start') return reply({ code: 'ABCD2345', verify_url: `${origin}/#/link/ABCD2345`, expires_in: 600, interval: 5 })
+      if (p === '/api/auth/device/link/poll') return reply({ status: 'pending' })
+      if (p === '/api/health') return reply({ ok: true })
+      return reply({}, 401)
+    })
+  // A household box that only speaks http, and a public one on https.
+  await page.route('https://nas.local/**', (r) => r.abort('connectionrefused'))
+  await serve('http://nas.local')
+  await serve('https://home.example.test')
+  await page.route('https://nowhere.example.test/**', (r) => r.abort('namenotresolved'))
+
+  const field = page.getByLabel('Server address')
+  const alert = page.getByRole('alert')
+  const connect = async () => {
+    // The field holds the highlight; Connect is beside it.
+    await new Remote(page).goTo(page.getByRole('button', { name: 'Connect' }))
+    await press(page, 'Enter')
+  }
+  // 1. Straight to Connect with the prefilled "https://": our message, and
+  // the browser's own validation bubble never takes over.
+  await page.goto(`${pathToFileURL(index).href}?ime=native`)
+  await expect(field).toBeFocused()
+  await connect()
+  await expect(alert).toContainText('not a server address')
+  expect(await field.evaluate((el: HTMLInputElement) => el.form?.noValidate)).toBe(true)
+
+  // 2. Something that is no address at all.
+  await field.fill('ftp://files.example.test')
+  await connect()
+  await expect(alert).toContainText('not a server address')
+
+  // 3. A bare address nothing answers on: said plainly, nothing saved.
+  await field.fill('nowhere.example.test')
+  await connect()
+  await expect(alert).toContainText('Nothing answered at nowhere.example.test')
+  expect(await page.evaluate(() => window.localStorage.getItem('eex.apiBase'))).toBeNull()
+
+  // 4. A bare public address: https.
+  await field.fill('home.example.test')
+  await connect()
+  await expect(page.getByLabel(/^Link code/)).toHaveText('ABCD 2345')
+  expect(await page.evaluate(() => window.localStorage.getItem('eex.apiBase'))).toBe('https://home.example.test')
+  expect(seen.some((u) => u.startsWith('http://home.example.test'))).toBe(false)
+
+  // 5. A bare private-network address whose https is refused: http.
+  await page.evaluate(() => window.localStorage.clear())
+  await page.goto(`${pathToFileURL(index).href}?ime=native`)
+  await page.getByLabel('Server address').fill('nas.local')
+  await connect()
+  await expect(page.getByLabel(/^Link code/)).toHaveText('ABCD 2345')
+  expect(await page.evaluate(() => window.localStorage.getItem('eex.apiBase'))).toBe('http://nas.local')
 })
