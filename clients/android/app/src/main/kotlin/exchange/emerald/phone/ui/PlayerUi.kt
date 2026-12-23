@@ -37,7 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -94,6 +96,8 @@ fun PlayerScreen(p: Playing, inPip: Boolean, onClose: () -> Unit) {
 
     var shown by remember { mutableStateOf(true) }
     var stamp by remember { mutableIntStateOf(0) }
+    // Captions stand on top of the controls, however tall the text makes them.
+    var panel by remember { mutableIntStateOf(0) }
     var picker by remember { mutableStateOf<String?>(null) }
     fun stay() { stamp++ }
 
@@ -104,7 +108,7 @@ fun PlayerScreen(p: Playing, inPip: Boolean, onClose: () -> Unit) {
     Immersive(hide = !controls)
 
     // Four times a second: often enough for captions and the clock.
-    val tick by produceState(0L, c) { while (true) { delay(250); value++ } }
+    val tick by produceState(0L, c) { while (true) { delay(250); value = value + 1 } }
     val progress = remember(tick, state.phase) { c.progress() }
     val caption = remember(tick) { c.caption() }
 
@@ -116,7 +120,8 @@ fun PlayerScreen(p: Playing, inPip: Boolean, onClose: () -> Unit) {
         Video(p)
         if (caption.isNotEmpty()) Text(
             caption,
-            Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(start = 24.dp, end = 24.dp, bottom = if (controls) 180.dp else 24.dp)
+            Modifier.align(Alignment.BottomCenter)
+                .then(if (controls) Modifier.padding(bottom = with(LocalDensity.current) { panel.toDp() }) else Modifier.safeDrawingPadding()).padding(24.dp, 12.dp)
                 .background(Emerald.scrim, FieldShape).padding(10.dp, 4.dp),
             style = if (inPip) Type.small else Type.title, textAlign = TextAlign.Center,
         )
@@ -128,7 +133,7 @@ fun PlayerScreen(p: Playing, inPip: Boolean, onClose: () -> Unit) {
                 Modifier.align(Alignment.Center).size(72.dp).semantics { contentDescription = "Loading video" }, color = Emerald.emerald,
             )
         }
-        if (controls) Controls(state, playing || (state.phase == PlayState.Phase.PREPARING && p.port.wantsPlay), progress, p, onClose, ::stay) { picker = it }
+        if (controls) Controls(state, playing || (state.phase == PlayState.Phase.PREPARING && p.port.wantsPlay), progress, p, onClose, ::stay, { panel = it }) { picker = it }
     }
 
     when (picker) {
@@ -145,7 +150,7 @@ private fun Picker(title: String, tracks: List<Track>, note: String?, onDismiss:
 }
 
 @Composable
-private fun Controls(state: PlayState, playing: Boolean, progress: Playback.Progress, p: Playing, onClose: () -> Unit, stay: () -> Unit, open: (String) -> Unit) {
+private fun Controls(state: PlayState, playing: Boolean, progress: Playback.Progress, p: Playing, onClose: () -> Unit, stay: () -> Unit, onHeight: (Int) -> Unit, open: (String) -> Unit) {
     val c = p.controller
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(Emerald.scrim).safeDrawingPadding().padding(8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -158,7 +163,7 @@ private fun Controls(state: PlayState, playing: Boolean, progress: Playback.Prog
             }
         }
         if (state.phase != PlayState.Phase.FAILED && state.phase != PlayState.Phase.STILL_WATCHING) {
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Emerald.scrim).safeDrawingPadding().padding(16.dp, 8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
+            Column(Modifier.align(Alignment.BottomCenter).onSizeChanged { onHeight(it.height) }.fillMaxWidth().background(Emerald.scrim).safeDrawingPadding().padding(16.dp, 8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
                 if (state.message.isNotEmpty()) Text(state.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Type.small)
                 if (state.canSeek) Scrubber(progress) { c.seekTo(it); stay() }
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {

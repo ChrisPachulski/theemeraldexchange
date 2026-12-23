@@ -1,0 +1,16 @@
+{
+  "generated_by": "npx tsx contract/tools/conformance.ts client clients/android/core/build/conformance/android-phone.jsonl android-phone",
+  "client": "android-phone",
+  "recorded": 54,
+  "no_backend_answered": 0,
+  "exchanges": 54,
+  "passed": 54,
+  "pass_rate": 1,
+  "schema_checked": 44,
+  "by_verdict": {
+    "pass": 54
+  },
+  "operations_seen": 38,
+  "failures": [],
+  "client_side_violations": 0
+}

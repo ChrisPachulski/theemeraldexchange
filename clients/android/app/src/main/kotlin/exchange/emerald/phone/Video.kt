@@ -61,10 +61,10 @@ class ExoPort(private val context: Context, http: OkHttpClient) : VideoPort {
 
     /** For transcode sessions. ExoPlayer calls a playlist stuck after 3.5 target
      *  durations without news, 7 s here; a busy server can take longer over a
-     *  segment, so wait a minute. (Channels keep the default: 7 s of nothing is
+     *  segment, so wait 30 s. (Channels keep the default: 7 s of nothing is
      *  a lost channel.) */
     private val sessions = HlsMediaSource.Factory(data).setPlaylistTrackerFactory { source, errors, parsers, cmcd ->
-        DefaultHlsPlaylistTracker(source, errors, parsers, cmcd, 30.0)
+        DefaultHlsPlaylistTracker(source, errors, parsers, cmcd, 15.0)
     }
 
     private var controller: PlaybackController? = null

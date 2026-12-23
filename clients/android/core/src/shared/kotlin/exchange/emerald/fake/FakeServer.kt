@@ -157,6 +157,7 @@ class FakeServer(private val nowSecs: Long = Instant.now().epochSecond) {
         val name = if (p.last() == "seg") "index.m3u8" else p.last()
         val file = hlsDir?.resolve(name)
         if (file != null && file.isFile) return Reply(200, if (name.endsWith("m3u8")) HLS else "video/mp2t", file.readBytes())
+        if (hlsDir != null) return Reply(404, """{"error":"segment not available"}""")
         return if (name.endsWith(".m3u8")) Reply(200, HLS, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n".toByteArray()) else Reply(200, "video/mp4", ByteArray(8))
     }
 

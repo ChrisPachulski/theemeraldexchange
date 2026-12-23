@@ -2,6 +2,7 @@ package exchange.emerald.phone
 
 import android.app.Application
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +50,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -123,6 +126,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     private var token: String? = null
     private var linkJob: Job? = null
+    private val visible = MutableStateFlow(true)
+    private var loadedAt = 0L
 
     init {
         val origin = store.server
@@ -189,6 +194,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     )
                     is LinkEffect.Poll -> {
                         delay(e.afterSecs * 1000)
+                        // Nobody is looking at the code: ask again when they are.
+                        visible.first { it }
                         LinkEvent.Polled(attempt { api.call<LinkPolled>(api.requests.linkPoll(LinkPollBody(state.code, store.deviceId))) }, System.currentTimeMillis())
                     }
                     is LinkEffect.Store -> {
@@ -262,6 +269,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 home = Load.Done(loadHome(s))
+                loadedAt = SystemClock.elapsedRealtime()
             } catch (e: ApiException) {
                 // Keep what is on screen: a failed refresh is not an empty library.
                 if (home is Load.Done) toast = memberMessage(e) else home = Load.Failed(memberMessage(e))
@@ -354,12 +362,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun background() {
+        visible.value = false
         playing?.controller?.suspend()
     }
 
     fun foreground() {
+        visible.value = true
+        if (stage == Stage.Ready && home is Load.Done && SystemClock.elapsedRealtime() - loadedAt > STALE_MS) refresh()
         playing?.controller?.resume()
     }
 
     override fun onCleared() = closePlayer()
+
+    private companion object { const val STALE_MS = 10 * 60_000L }
 }

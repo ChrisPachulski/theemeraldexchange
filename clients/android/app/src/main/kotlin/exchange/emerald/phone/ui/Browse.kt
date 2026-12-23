@@ -39,7 +39,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -90,7 +91,7 @@ fun <T> load(model: AppModel, key: Any?, block: suspend Api.(Requests) -> T): Pa
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(model: AppModel) = Loaded(model.home, model::refresh) { home ->
-    val cardWidth = minOf(LocalConfiguration.current.screenWidthDp - 56, 340).dp
+    val cardWidth = minOf(with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } - 56.dp, 340.dp)
     PullToRefreshBox(model.refreshing, model::refresh, Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
             item {
