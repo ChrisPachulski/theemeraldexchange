@@ -1027,10 +1027,19 @@ async fn completed_workers_leave_an_anonymous_summary_across_restarts() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("iptv.db");
     let pool = crate::db::open(path.to_str().unwrap()).await.unwrap();
-    let fake = Fake::new(&format!(
-        "{OUTPUT}echo \"Opening 'seg_00000.ts' for writing\" >&2\n{}{LIVE}",
-        storm_lines(TS_STORM_LINES)
-    ));
+    // The segment arms the 200 ms stall watchdog, and the storm must be read
+    // before it fires to count as a clock warning. One write smaller than
+    // PIPE_BUF reaches the supervisor whole, so the watchdog cannot fire
+    // while a slow shell is still printing the storm line by line.
+    let fake = Fake::new(&format!("cat \"$c/stderr\" >&2\n{LIVE}"));
+    let mut stderr =
+        "Output #0, hls, to 'index.m3u8':\nOpening 'seg_00000.ts' for writing\n".to_string();
+    for _ in 0..TS_STORM_LINES {
+        stderr += STORM_LINE;
+        stderr.push('\n');
+    }
+    assert!(stderr.len() < 4096, "more than one atomic pipe write");
+    std::fs::write(fake.ctl().join("stderr"), stderr).unwrap();
     fake.again(LIVE);
     let r = remux_with(fake, &[], proven());
     r.remux.keep_history(&pool);
