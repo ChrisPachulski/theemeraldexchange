@@ -49,6 +49,9 @@ pub fn write_atomic(
         f.write_all(bytes)
             .map_err(|e| Error::io(format!("write {}", tmp.display()), e))?;
         set_mode(&f, mode)?;
+        if path.exists() {
+            same_owner(path, &tmp);
+        }
         f.sync_all()
             .map_err(|e| Error::io(format!("fsync {}", tmp.display()), e))?;
     }

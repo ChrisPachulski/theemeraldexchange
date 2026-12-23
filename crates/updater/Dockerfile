@@ -28,8 +28,9 @@ FROM scratch
 COPY --from=docker /usr/local/bin/docker /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/bin/
 COPY --from=builder /usr/local/bin/emerald-updater /usr/local/bin/
 # The key every release must be signed with. The pattern lets a tree without
-# one build: that image keeps updates off and says so.
-COPY LICENSE selfhost/release-signing.pu[b] /etc/emerald/
+# one build (that image keeps updates off and says so); the first file is there
+# because a pattern alone may not match nothing.
+COPY selfhost/docker-compose.updater.yml selfhost/release-signing.pu[b] /etc/emerald/
 ENV PATH=/usr/local/bin
 # docker and compose want a home for their settings; /tmp is a tmpfs.
 ENV HOME=/tmp

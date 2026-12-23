@@ -587,8 +587,11 @@ impl Driver for ComposeDriver {
                 "compose:restore",
             )?;
         }
-        // Whatever still runs is the version being sent back.
-        self.stop()?;
+        // Whatever still runs is the version being sent back. It gets little
+        // time to say goodbye: what it wrote is about to be replaced.
+        let mut args = vec!["stop", "-t", "5"];
+        args.extend(self.names());
+        self.compose(&args, STOP_LIMIT)?;
         self.fp.hit("compose:rollback-stopped")?;
         self.in_data(RESTORE, "restore", attempt)?;
         self.fp.hit("compose:data-restored")?;

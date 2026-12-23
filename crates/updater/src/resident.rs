@@ -512,6 +512,12 @@ impl Resident {
         }
         let staged = self.dir.join(format!(".{UPDATER_FILE}.staged"));
         let fp = FailPoints::none();
+        // Every release's file names its version in a comment. When nothing
+        // else changed, this container already is the new one.
+        let now = std::fs::read_to_string(&live).unwrap_or_default();
+        if without_comments(&now) == without_comments(&String::from_utf8_lossy(&bytes)) {
+            return fsutil::write_atomic(&live, &bytes, Some(0o644), &fp, "updater-same");
+        }
         fsutil::write_atomic(&staged, &bytes, Some(0o644), &fp, "updater-staged")?;
         fsutil::same_owner(&live, &staged);
         self.own_compose(
@@ -560,6 +566,13 @@ impl Resident {
         std::thread::sleep(Duration::from_secs(120));
         Ok(())
     }
+}
+
+fn without_comments(yaml: &str) -> Vec<&str> {
+    yaml.lines()
+        .map(|l| l.split(" #").next().unwrap_or("").trim_end())
+        .filter(|l| !l.is_empty() && !l.trim_start().starts_with('#'))
+        .collect()
 }
 
 fn own_compose(
@@ -730,6 +743,17 @@ mod tests {
         assert_eq!(
             status(None, "unavailable", None)["automatic"],
             "unavailable"
+        );
+    }
+
+    #[test]
+    fn a_file_that_differs_in_comments_only_is_the_same_updater() {
+        let a = "# x\nservices:\n  updater:\n    image: r@sha256:1  # updater v1.0.0\n";
+        let b = "services:\n\n  updater:\n    image: r@sha256:1  # updater v1.1.0\n";
+        assert_eq!(without_comments(a), without_comments(b));
+        assert_ne!(
+            without_comments(a),
+            without_comments(&b.replace(":1 ", ":2 "))
         );
     }
 
