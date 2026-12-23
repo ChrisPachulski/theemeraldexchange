@@ -164,20 +164,22 @@ async function contentMarkRoutes(req: Request, url: URL): Promise<Response | nul
     })
   }
   if (method === 'GET' && path === '/review') {
-    if (!url.searchParams.has('media_id')) {
-      const marks = marksOf('movie', CHECKED_MOVIE_ID)
-      const count = (status: string) => marks.filter((m) => m.status === status).length
-      return json({
-        auto: AUTO_CATEGORIES,
-        films: [
-          {
-            media_kind: 'movie', media_id: CHECKED_MOVIE_ID, title: titleOf('movie', CHECKED_MOVIE_ID),
-            suggested: count('suggested'), approved: count('approved'), rejected: count('rejected'),
-            checked: MARK_CATEGORIES, reviewed: reviewedCategories, analyzed_at: CONTENT_ANALYSIS.analyzed_at,
-          },
-        ],
-      })
-    }
+    const marks = marksOf('movie', CHECKED_MOVIE_ID)
+    const count = (status: string) => marks.filter((m) => m.status === status).length
+    return json({
+      auto: AUTO_CATEGORIES,
+      films: [
+        {
+          media_kind: 'movie', media_id: CHECKED_MOVIE_ID, title: titleOf('movie', CHECKED_MOVIE_ID),
+          suggested: count('suggested'), approved: count('approved'), rejected: count('rejected'),
+          checked: MARK_CATEGORIES, reviewed: reviewedCategories, analyzed_at: CONTENT_ANALYSIS.analyzed_at,
+        },
+      ],
+    })
+  }
+  const one = /^\/review\/([a-z]+)\/(\d+)$/.exec(path)
+  if (method === 'GET' && one) {
+    const [kind, id] = [one[1], Number(one[2])]
     const title = titleOf(kind, id)
     if (title === undefined) return json({ error: 'not found' }, 404)
     return json({

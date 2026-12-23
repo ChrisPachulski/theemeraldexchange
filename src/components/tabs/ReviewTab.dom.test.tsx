@@ -240,7 +240,7 @@ describe('one title', () => {
     server = film([mark(1, { source: 'manual', status: 'approved' })])
     api.deleteMark.mockResolvedValue({ ok: true })
     mount()
-    await screen.findByText('Added by hand')
+    await screen.findByText('By hand')
     expect(screen.queryByRole('button', { name: 'Reject' })).not.toBeInTheDocument()
     fireEvent.click(button('Remove'))
     const dialog = screen.getByText('Remove this mark?').closest('dialog')!

@@ -1062,6 +1062,15 @@
           "body": "{\"error\":\"forbidden: admin role required\"}"
         },
         {
+          "method": "GET",
+          "path": "/mc/api/media/content-marks/review/movie/7",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden: admin role required\"}"
+        },
+        {
           "method": "PUT",
           "path": "/mc/api/media/content-marks/3",
           "status": 403,
@@ -1110,9 +1119,9 @@
           ]
         },
         {
-          "name": "alice GET /api/media/content-marks/review?media_kind=movie&media_id=7",
+          "name": "alice GET /api/media/content-marks/review/movie/7",
           "as": "alice",
-          "path": "/api/media/content-marks/review?media_kind=movie&media_id=7",
+          "path": "/api/media/content-marks/review/movie/7",
           "status": 403,
           "headers": {
             "content-type": "application/json"
@@ -1123,8 +1132,8 @@
           "calls": [
             {
               "method": "GET",
-              "path": "/mc/api/media/content-marks/review",
-              "query": "media_kind=movie&media_id=7",
+              "path": "/mc/api/media/content-marks/review/movie/7",
+              "query": "",
               "principal": {
                 "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
                 "role": "user",

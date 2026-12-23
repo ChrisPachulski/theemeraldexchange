@@ -134,7 +134,7 @@ describe('media-core mock', () => {
     const signOff = () => send('POST', '/reviewed', { media_kind: 'movie', media_id: 1, categories: ['violence'] })
 
     expect((await player()).analysis.checked).toEqual(['language'])
-    const review = await app.request('/api/media/content-marks/review?media_kind=movie&media_id=1')
+    const review = await app.request('/api/media/content-marks/review/movie/1')
     const { items } = (await review.json()) as { items: { id: number; status: string }[] }
     expect(items.filter((m) => m.status === 'suggested').map((m) => m.id)).toEqual([3, 4])
 

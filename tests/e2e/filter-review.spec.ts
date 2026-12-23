@@ -41,8 +41,7 @@ async function setup(page: Page, marks: Mark[], opts: { user?: MockUser; filters
   )
   await page.route('**/api/media/**', async (route) => {
     const req = route.request()
-    const url = new URL(req.url())
-    const p = url.pathname.replace('/api/media', '')
+    const p = new URL(req.url()).pathname.replace('/api/media', '')
     const method = req.method()
     if (p === '/playback/movie/7') {
       return route.fulfill(json({ delivery: 'progressive', url: '/api/media/stream/movie/7?t=tok', durationSecs: 30, subtitle: null }))
@@ -59,17 +58,18 @@ async function setup(page: Page, marks: Mark[], opts: { user?: MockUser; filters
       })
     }
     const count = (status: string) => state.marks.filter((m) => m.status === status).length
+    if (p === '/content-marks/review/movie/7') {
+      return route.fulfill(json({ title: 'Test Film', auto: ['language'], analysis: { ...analysis, reviewed: state.reviewed }, items: state.marks }))
+    }
     if (p === '/content-marks/review') {
       return route.fulfill(
-        url.searchParams.has('media_id')
-          ? json({ title: 'Test Film', auto: ['language'], analysis: { ...analysis, reviewed: state.reviewed }, items: state.marks })
-          : json({
-              auto: ['language'],
-              films: [
-                { media_kind: 'movie', media_id: 7, title: 'Test Film', suggested: count('suggested'), approved: count('approved'), rejected: count('rejected'), checked: analysis.checked, reviewed: state.reviewed, analyzed_at: analysis.analyzed_at },
-                { media_kind: 'episode', media_id: 101, title: 'Test Show S01E01 · Chapter 1', suggested: 0, approved: 3, rejected: 9, checked: analysis.checked, reviewed: ['violence', 'sex', 'flashing'], analyzed_at: analysis.analyzed_at },
-              ],
-            }),
+        json({
+          auto: ['language'],
+          films: [
+            { media_kind: 'movie', media_id: 7, title: 'Test Film', suggested: count('suggested'), approved: count('approved'), rejected: count('rejected'), checked: analysis.checked, reviewed: state.reviewed, analyzed_at: analysis.analyzed_at },
+            { media_kind: 'episode', media_id: 101, title: 'Test Show S01E01 · Chapter 1', suggested: 0, approved: 3, rejected: 9, checked: analysis.checked, reviewed: ['violence', 'sex', 'flashing'], analyzed_at: analysis.analyzed_at },
+          ],
+        }),
       )
     }
     if (p === '/content-marks/reviewed') {
@@ -219,7 +219,7 @@ test('an admin adds a mark by hand from the player, and it is in the list', asyn
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await expect(player).toHaveCount(0)
-  await expect(row(page, 1)).toContainText('Added by hand')
+  await expect(row(page, 1)).toContainText('By hand')
   await expect(row(page, 1)).toContainText('0:20.0')
 })
 

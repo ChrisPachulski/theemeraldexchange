@@ -66,8 +66,9 @@ use self::collections::{
     get_collection, list_collections, rename_collection,
 };
 use self::content_marks::{
-    delete_content_mark, get_content_marks, get_content_marks_review, get_content_reports,
-    post_content_report, post_manual_mark, post_reviewed, put_content_mark, put_content_marks,
+    delete_content_mark, get_content_marks, get_content_reports, get_review_films,
+    get_title_review, post_content_report, post_manual_mark, post_reviewed, put_content_mark,
+    put_content_marks,
 };
 use self::duplicates::list_duplicates;
 use self::fix_match::{fix_match, match_candidates};
@@ -194,7 +195,8 @@ pub fn router(state: AppState) -> Router {
             ),
         )
         .route("/content-marks/manual", post(post_manual_mark))
-        .route("/content-marks/review", get(get_content_marks_review))
+        .route("/content-marks/review", get(get_review_films))
+        .route("/content-marks/review/{kind}/{id}", get(get_title_review))
         .route("/content-marks/reviewed", post(post_reviewed))
         .route(
             "/content-marks/{id}",

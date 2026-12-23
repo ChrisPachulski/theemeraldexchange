@@ -99,7 +99,6 @@ pub struct SignOff {
 #[derive(Debug, Deserialize)]
 pub struct ReviewQuery {
     pub media_kind: Option<String>,
-    pub media_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -556,11 +555,10 @@ impl ReviewFilm {
     }
 }
 
-/// GET what an admin has to review. Admin-only. With `media_kind` + `media_id`:
-/// every mark of that title whatever its status, and the raw `checked` and
-/// `reviewed` in `analysis`. Without `media_id`: the analyzed titles, the ones
-/// still needing review first. `auto` names the categories that need none.
-pub(super) async fn get_content_marks_review(
+/// GET the analyzed titles an admin can review, the ones still needing it
+/// first. Admin-only. `media_kind` narrows it; `auto` names the categories that
+/// need no review.
+pub(super) async fn get_review_films(
     State(state): State<AppState>,
     claims: Option<Extension<InternalClaims>>,
     Query(q): Query<ReviewQuery>,
@@ -573,46 +571,51 @@ pub(super) async fn get_content_marks_review(
     {
         return Err(AppError::BadRequest(BAD_KIND.into()));
     }
-
-    let Some(media_id) = q.media_id else {
-        let mut films = sqlx::query_as::<_, ReviewFilm>(sqlx::AssertSqlSafe(format!(
-            "SELECT * FROM (SELECT a.media_kind, a.media_id, {TITLE_SQL} AS title, \
-               COALESCE(SUM(c.status = 'suggested'), 0) AS suggested, \
-               COALESCE(SUM(c.status = 'approved'), 0) AS approved, \
-               COALESCE(SUM(c.status = 'rejected'), 0) AS rejected, \
-               a.checked, a.reviewed, a.analyzed_at \
-             FROM content_analysis a \
-             LEFT JOIN content_marks c ON c.media_kind = a.media_kind AND c.media_id = a.media_id \
-             WHERE (?1 IS NULL OR a.media_kind = ?1) \
-             GROUP BY a.media_kind, a.media_id) \
-             WHERE title IS NOT NULL \
-             ORDER BY analyzed_at DESC, media_kind, media_id"
-        )))
-        .bind(&kind)
-        .fetch_all(&state.db.pool)
-        .await?;
-        films.sort_by_key(ReviewFilm::rank);
-        let films: Vec<Value> = films
-            .iter()
-            .map(|f| {
-                json!({
-                    "media_kind": f.media_kind,
-                    "media_id": f.media_id,
-                    "title": f.title,
-                    "suggested": f.suggested,
-                    "approved": f.approved,
-                    "rejected": f.rejected,
-                    "checked": split_list(&f.checked),
-                    "reviewed": split_list(&f.reviewed),
-                    "analyzed_at": f.analyzed_at,
-                })
+    let mut films = sqlx::query_as::<_, ReviewFilm>(sqlx::AssertSqlSafe(format!(
+        "SELECT * FROM (SELECT a.media_kind, a.media_id, {TITLE_SQL} AS title, \
+           COALESCE(SUM(c.status = 'suggested'), 0) AS suggested, \
+           COALESCE(SUM(c.status = 'approved'), 0) AS approved, \
+           COALESCE(SUM(c.status = 'rejected'), 0) AS rejected, \
+           a.checked, a.reviewed, a.analyzed_at \
+         FROM content_analysis a \
+         LEFT JOIN content_marks c ON c.media_kind = a.media_kind AND c.media_id = a.media_id \
+         WHERE (?1 IS NULL OR a.media_kind = ?1) \
+         GROUP BY a.media_kind, a.media_id) \
+         WHERE title IS NOT NULL \
+         ORDER BY analyzed_at DESC, media_kind, media_id"
+    )))
+    .bind(&kind)
+    .fetch_all(&state.db.pool)
+    .await?;
+    films.sort_by_key(ReviewFilm::rank);
+    let films: Vec<Value> = films
+        .iter()
+        .map(|f| {
+            json!({
+                "media_kind": f.media_kind,
+                "media_id": f.media_id,
+                "title": f.title,
+                "suggested": f.suggested,
+                "approved": f.approved,
+                "rejected": f.rejected,
+                "checked": split_list(&f.checked),
+                "reviewed": split_list(&f.reviewed),
+                "analyzed_at": f.analyzed_at,
             })
-            .collect();
-        return Ok(Json(json!({ "auto": AUTO_CATEGORIES, "films": films })));
-    };
+        })
+        .collect();
+    Ok(Json(json!({ "auto": AUTO_CATEGORIES, "films": films })))
+}
 
-    let kind =
-        kind.ok_or_else(|| AppError::BadRequest("media_kind required with media_id".into()))?;
+/// GET every mark of one title whatever its status, with the raw `checked` and
+/// `reviewed` in `analysis`. Admin-only.
+pub(super) async fn get_title_review(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Path((kind, media_id)): Path<(String, i64)>,
+) -> AppResult<Json<Value>> {
+    admin_only(claims, &state)?;
+
     require_title(&state, &kind, media_id).await?;
     let title: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {TITLE_SQL} FROM (SELECT ? AS media_kind, ? AS media_id) a"
@@ -1142,7 +1145,7 @@ mod tests {
     }
 
     async fn review(app: &axum::Router, movie_id: i64) -> Value {
-        let path = format!("/content-marks/review?media_kind=movie&media_id={movie_id}");
+        let path = format!("/content-marks/review/movie/{movie_id}");
         let (status, v) = call(app, "GET", &path, Value::Null).await;
         assert_eq!(status, StatusCode::OK);
         v
@@ -1458,9 +1461,9 @@ mod tests {
             assert_eq!(status, want, "{categories}");
         }
         for (path, want) in [
-            ("?media_id=1", StatusCode::BAD_REQUEST),
             ("?media_kind=track", StatusCode::BAD_REQUEST),
-            ("?media_kind=movie&media_id=9999", StatusCode::NOT_FOUND),
+            ("/track/1", StatusCode::BAD_REQUEST),
+            ("/movie/9999", StatusCode::NOT_FOUND),
         ] {
             let path = format!("/content-marks/review{path}");
             assert_eq!(call(&app, "GET", &path, Value::Null).await.0, want);
@@ -1492,7 +1495,7 @@ mod tests {
         call(&app, "PUT", "/content-marks", doc).await;
         let (_, v) = call(&app, "GET", "/content-marks/review", Value::Null).await;
         assert_eq!(v["films"][0]["title"], "Test Show S01E02 · Two");
-        let path = format!("/content-marks/review?media_kind=episode&media_id={episode}");
+        let path = format!("/content-marks/review/episode/{episode}");
         let (_, v) = call(&app, "GET", &path, Value::Null).await;
         assert_eq!(v["title"], "Test Show S01E02 · Two");
     }
@@ -1694,7 +1697,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "GET",
-                format!("/api/media/content-marks/review?media_kind=movie&media_id={movie_id}"),
+                format!("/api/media/content-marks/review/movie/{movie_id}"),
             ))
             .await
             .unwrap();
@@ -1746,7 +1749,11 @@ mod tests {
             ),
             ("POST", "/content-marks/reviewed".into(), Some(sign_off)),
             ("GET", "/content-marks/review".into(), None),
-            ("GET", format!("/content-marks/review{one}"), None),
+            (
+                "GET",
+                format!("/content-marks/review/movie/{movie_id}"),
+                None,
+            ),
             ("GET", "/content-reports".into(), None),
             ("GET", format!("/content-reports{one}"), None),
         ] {

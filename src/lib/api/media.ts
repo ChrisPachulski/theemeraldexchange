@@ -919,7 +919,7 @@ export const mediaApi = {
 
   /** Admin: every mark of one title with its status. */
   reviewFilm: (kind: ReviewKind, id: number, req?: RequestOpts): Promise<FilmReview> =>
-    get<Partial<FilmReview>>('/content-marks/review', { media_kind: kind, media_id: id }, req).then((r) => ({
+    get<Partial<FilmReview>>(`/content-marks/review/${kind}/${id}`, undefined, req).then((r) => ({
       title: r.title ?? null,
       auto: r.auto ?? [],
       analysis: r.analysis ?? null,

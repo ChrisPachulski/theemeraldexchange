@@ -102,6 +102,11 @@ export function FilmReviewPanel({ title }: { title: ReviewTitleRef }) {
     row?.scrollIntoView?.({ block: 'nearest' })
   }, [focusTick, loaded, playing])
 
+  // The times open below the row: bring them out from under the toolbar.
+  useEffect(() => {
+    if (editingId !== null) listRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: 'nearest' })
+  }, [editingId])
+
   const select = (key: string | null, inCategory: FilterCategory = category) => {
     // Stay on this tab when its last decision is made: it is signed off here.
     setPicked(inCategory)
@@ -296,6 +301,10 @@ export function FilmReviewPanel({ title }: { title: ReviewTitleRef }) {
               : `${waitingAll} waiting for a decision.`
             : 'This title has not been checked. You can still add marks by hand while playing it.'}
         </p>
+        <p className="review__keys" aria-hidden="true">
+          <kbd>A</kbd> approve <kbd>R</kbd> reject <kbd>Space</kbd> play <kbd>Up</kbd> <kbd>Down</kbd> move{' '}
+          <kbd>E</kbd> times <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> level <kbd>U</kbd> undo
+        </p>
       </header>
 
       <div className="review__tabs" role="tablist" aria-label="Categories">
@@ -332,11 +341,6 @@ export function FilmReviewPanel({ title }: { title: ReviewTitleRef }) {
           )
         })}
       </div>
-
-      <p className="review__keys" aria-hidden="true">
-        <kbd>A</kbd> approve <kbd>R</kbd> reject <kbd>Space</kbd> play <kbd>Up</kbd> <kbd>Down</kbd> move{' '}
-        <kbd>E</kbd> times <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> level <kbd>U</kbd> undo
-      </p>
 
       {rows.length === 0 && (
         <p className="review__notice">
@@ -488,7 +492,7 @@ const MarkRow = memo(function MarkRow({ row, current, editing, act }: RowProps<M
   const manual = mark.source === 'manual'
   const time = formatMarkTime(row.atMs)
   const length = lengthText(mark.end_ms - mark.start_ms)
-  const status = manual ? 'Added by hand' : STATUS_TEXT[mark.status]
+  const status = manual ? 'By hand' : STATUS_TEXT[mark.status]
   const adjust = (patch: MarkPatch) => act(row, { do: 'adjust', patch })
   return (
     <li
@@ -510,7 +514,10 @@ const MarkRow = memo(function MarkRow({ row, current, editing, act }: RowProps<M
           <option key={l} value={l}>{LEVEL_LABEL[l]}</option>
         ))}
       </select>
-      <span className="review__status">{status}</span>
+      <span className="review__about">
+        <span className="review__status">{status}</span>
+        {mark.note && !editing && <span className="review__hint-note">{mark.note}</span>}
+      </span>
       <span className="review__actions">
         <button
           type="button"

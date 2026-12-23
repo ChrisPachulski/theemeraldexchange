@@ -155,7 +155,7 @@ function Shell() {
           <ActiveTab />
         </Suspense>
       </main>
-      {effectiveRoute !== 'live' && <ReplayButton />}
+      {effectiveRoute !== 'live' && effectiveRoute !== 'review' && <ReplayButton />}
       {linkCode !== null && (
         <LinkDeviceModal
           initialCode={linkCode}

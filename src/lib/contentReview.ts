@@ -25,7 +25,7 @@ export type ReviewMark = {
 
 export type MarkPatch = Partial<Pick<ReviewMark, 'status' | 'start_ms' | 'end_ms' | 'level'>>
 
-/** GET /content-marks/review for one title: `checked` is the raw list, before
+/** GET /content-marks/review/{kind}/{id}: `checked` is the raw list, before
  *  the "automatic or signed off" rule a player's answer goes through. */
 export type FilmReview = {
   title: string | null
@@ -35,7 +35,7 @@ export type FilmReview = {
   items: ReviewMark[]
 }
 
-/** One row of GET /content-marks/review without a title. */
+/** One row of GET /content-marks/review. */
 export type ReviewFilm = {
   media_kind: ReviewKind
   media_id: number
@@ -48,7 +48,7 @@ export type ReviewFilm = {
   analyzed_at: string
 }
 
-/** GET /content-marks/review without a title. */
+/** GET /content-marks/review. */
 export type ReviewFilms = { auto: string[]; films: ReviewFilm[] }
 
 /** A hand-placed mark, for POST /content-marks/manual. */

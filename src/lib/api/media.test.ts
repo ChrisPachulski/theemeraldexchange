@@ -513,7 +513,7 @@ describe('mediaApi filter review', () => {
   it('reads the review of one title and of all', async () => {
     fetchMock.mockResolvedValueOnce(jsonRes({ title: 'A', auto: ['language'], analysis: null, items: [] }))
     await expect(mediaApi.reviewFilm('movie', 12)).resolves.toEqual({ title: 'A', auto: ['language'], analysis: null, items: [] })
-    expect(String(fetchMock.mock.calls[0][0])).toContain('/api/media/content-marks/review?media_kind=movie&media_id=12')
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/api/media/content-marks/review/movie/12')
     fetchMock.mockResolvedValueOnce(jsonRes({}))
     await expect(mediaApi.reviewFilms()).resolves.toEqual({ auto: [], films: [] })
   })
