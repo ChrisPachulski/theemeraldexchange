@@ -47,7 +47,7 @@ pub(crate) async fn redirect_trap() -> (String, Arc<std::sync::Mutex<Vec<String>
     (first, caught)
 }
 
-pub(super) async fn test_state() -> AppState {
+pub(crate) async fn test_state() -> AppState {
     // Off-mode: no principal secret/mode wired → principal_layer skips
     // auth, so handlers fall back to the `?sub=` query param. Subtitle
     // feature envs are cleared too so their 503 feature-disabled paths

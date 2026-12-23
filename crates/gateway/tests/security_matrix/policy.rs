@@ -293,6 +293,43 @@ pub fn rows() -> Vec<Row> {
         row(
             Edge,
             "GET",
+            "/api/setup/status",
+            Public,
+            "whether the server has an owner yet",
+        ),
+        // This server has an owner, so claiming it is over for everyone.
+        row(
+            Edge,
+            "POST",
+            "/api/setup/claim",
+            Public,
+            "the first owner claims a new server with the code on its console",
+        )
+        .ok(410)
+        .body(json!({"code": "0000-0000", "username": "mallory", "password": "correct horse battery"})),
+        // Off (404) where another way to sign in is set up and nobody has a
+        // password, as here.
+        row(
+            Edge,
+            "POST",
+            "/api/auth/local/login",
+            Public,
+            "signs in with a name and password",
+        )
+        .ok(404)
+        .body(json!({"username": "mallory", "password": "correct horse battery"})),
+        row(
+            Edge,
+            "POST",
+            "/api/auth/local/signup",
+            Public,
+            "redeems an invite into a name and password",
+        )
+        .ok(404)
+        .body(json!({"inviteCode": "x", "username": "mallory", "password": "correct horse battery"})),
+        row(
+            Edge,
+            "GET",
             "/api/auth/apple/nonce",
             Public,
             "single-use nonce for the native Apple sign-in",
@@ -1290,6 +1327,31 @@ pub fn rows() -> Vec<Row> {
             )
             .at("/api/dvr/recordings/rec1/play")
             .or_token(K::Recording, "rec1"),
+            row(
+                s,
+                "GET",
+                "/api/dvr/recordings/{id}/markers",
+                Member,
+                "where a recording's ad breaks are",
+            )
+            .at("/api/dvr/recordings/rec1/markers"),
+            row(
+                s,
+                "PUT",
+                "/api/dvr/recordings/{id}/markers",
+                Admin,
+                "edits a recording's marks",
+            )
+            .at("/api/dvr/recordings/rec1/markers")
+            .body(json!({"start_ms": 1000, "end_ms": 9000})),
+            row(
+                s,
+                "DELETE",
+                "/api/dvr/recordings/{id}/markers/{marker_id}",
+                Admin,
+                "deletes one of a recording's marks",
+            )
+            .at("/api/dvr/recordings/rec1/markers/1"),
         ]);
     }
 
@@ -1409,6 +1471,7 @@ pub fn rows() -> Vec<Row> {
             json!({"media_kind": "movie", "media_id": 1, "marker_type": "intro", "start_secs": 1, "end_secs": 9})),
         m("DELETE", "/api/media/markers", Admin, "deletes a title's marks")
             .at("/api/media/markers?media_kind=movie&media_id=1&marker_type=intro"),
+        m("GET", "/api/media/markers/coverage", Admin, "how far marker detection has got"),
         m("POST", "/api/media/subtitles/{kind}/{id}/download", Admin, "spends the subtitle provider's quota")
             .at("/api/media/subtitles/movie/1/download").body(json!({"language": "en"})),
         m("POST", "/api/media/subtitles/{kind}/{id}/transcribe", Admin, "runs a long transcription job")
@@ -1580,6 +1643,12 @@ pub fn rows() -> Vec<Row> {
             "the gateway tags suggestions",
         )
         .body(json!({"tmdb_ids": [1]})),
+        i(
+            "GET",
+            "/internal/activity",
+            Internal,
+            "media-core asks whether anything is streaming or recording",
+        ),
         i(
             "GET",
             "/api/iptv/categories",

@@ -35,6 +35,14 @@ pub fn launch_sites(v: &str) -> Vec<crate::launch::Site> {
             Some(Tool::Ffmpeg),
             &decode,
         ));
+        for (from, len) in [(None, None), (None, Some(720_000)), (Some(3_000_000), None)] {
+            let decode = crate::marker_pass::decode_args(path, from, len);
+            out.push(Site::new(
+                "media-core skip markers",
+                Some(Tool::Ffmpeg),
+                &decode,
+            ));
+        }
         // Only the data directory is not ours; the layout is one of three.
         let room = room();
         for impulses in [None, Some((path, &room))] {

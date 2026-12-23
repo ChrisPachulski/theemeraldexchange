@@ -216,6 +216,7 @@ fn check_output(value: &str) -> Result<(), String> {
     const FIXED: &[&str] = &[
         "-",
         "pipe:1",
+        "pipe:3",
         "[select=v:f=rawvideo]pipe:1|[f=framecrc]pipe:2",
     ];
     let scheme = value
