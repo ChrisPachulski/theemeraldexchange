@@ -69,7 +69,7 @@ async fn setup_with(extra: &[(&str, &str)]) -> T {
 fn moment(kind: &str, id: i64, title: &str) -> Value {
     json!({ "kind": kind, "id": id, "title": title, "year": 2001, "season": null, "episode": null,
             "episode_title": null, "line": format!("A line of {title}"), "start_secs": 62,
-            "exact": true, "score": 1.0 })
+            "fidelity": "exact", "score": 1.0 })
 }
 
 /// Films 1 PG, 2 R, 3 unrated; episodes 100 TV-Y, 110 TV-MA.
@@ -171,7 +171,7 @@ async fn an_uncapped_member_gets_lines_with_where_they_are_said() {
         body["moments"][1],
         json!({ "kind": "movie", "id": 1, "title": "Family Film", "year": 2001, "season": null,
                 "episode": null, "episodeTitle": null, "line": "A line of Family Film",
-                "startSecs": 62, "exact": true })
+                "startSecs": 62, "fidelity": "exact" })
     );
     let calls = asked(&t).await;
     assert_eq!(calls.len(), 1);

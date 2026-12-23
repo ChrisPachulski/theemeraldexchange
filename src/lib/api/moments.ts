@@ -20,8 +20,8 @@ export type Moment = {
   line: string
   /** Where playback starts, shortly before the line. */
   startSecs: number
-  /** Said word for word. */
-  exact: boolean
+  /** 'guess' is the gist rather than the words, sent only without anything better. */
+  fidelity: 'exact' | 'close' | 'guess'
 }
 
 /** The server refuses anything longer. */

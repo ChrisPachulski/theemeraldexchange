@@ -16,7 +16,9 @@ export function MomentResults({
   busy: boolean
   onPlay: (m: Moment) => void
 }) {
-  const status = !moments || busy ? 'Looking for the line' : moments.length === 1 ? '1 moment' : `${moments.length} moments`
+  const guesses = moments?.[0]?.fidelity === 'guess'
+  const found = moments?.length === 1 ? '1 moment' : `${moments?.length} moments`
+  const status = !moments || busy ? 'Looking for the line' : guesses ? `No such line. ${found} like it` : found
   return (
     <section
       className={'search-tab__section moments' + (busy ? ' moments--stale' : '')}
@@ -24,13 +26,16 @@ export function MomentResults({
       aria-busy={!moments || busy || undefined}
     >
       <h2 className="iptv-prog-results__head">
-        Moments {!!moments?.length && <span className="iptv-prog-results__count">{moments.length}</span>}
+        Moments{' '}
+        {!!moments?.length && (
+          <span className="iptv-prog-results__count">{guesses ? 'closest lines' : moments.length}</span>
+        )}
       </h2>
       <p className="moments__status" role="status">
         {status}
       </p>
       {moments?.length === 0 ? (
-        <p className="search-tab__hint moments__none">Nobody says that in your library’s subtitles.</p>
+        <p className="search-tab__hint moments__none">No line like that in the library’s subtitles.</p>
       ) : (
         <ul className="moments__row">
           {moments

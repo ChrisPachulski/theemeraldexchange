@@ -22,17 +22,35 @@ pub const MIN_WORDS: usize = 3;
 /// Words of a query that are used.
 const MAX_WORDS: usize = 40;
 /// Rowids read by step 1 from lists read whole.
-const LIST_BUDGET: i64 = 20_000;
+const LIST_BUDGET: i64 = 10_000;
 /// Longer lists consulted where a short one matched.
 const LONG_LISTS: usize = 4;
 /// Passages whose text is compared.
-const READ: usize = 80;
+const READ: usize = 60;
+/// And up to this many while they tie for the best.
+const READ_TIED: usize = 300;
 /// Two hits this close in one file are one moment.
 const SAME_MOMENT_MS: u32 = 20_000;
+/// From here up most of the line is there, in place.
+const CLOSE_SCORE: f32 = 0.45;
 /// Below this the words are elsewhere: better no answer than a wrong one.
-const MIN_SCORE: f32 = 0.45;
+/// Both measured on the development questions, alone and among 32,012 files.
+const MIN_SCORE: f32 = 0.25;
+/// Guesses shown when nothing is close.
+const GUESSES: usize = 3;
 /// How long a cue may be before its start stops standing for its middle.
 const LONG_CUE_MS: u32 = 8_000;
+
+/// How sure a hit is. `Guess` (the gist rather than the words) is given only
+/// when nothing better was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fidelity {
+    Guess,
+    Close,
+    /// Word for word.
+    Exact,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
@@ -42,8 +60,7 @@ pub struct Hit {
     pub text: String,
     /// 0 to 1; 1 is every word in order.
     pub score: f32,
-    /// Word for word.
-    pub exact: bool,
+    pub fidelity: Fidelity,
 }
 
 struct Term {
@@ -153,11 +170,15 @@ impl Store {
         }
         let mut best: Vec<(i64, f32)> = scores.into_iter().collect();
         let by = |a: &(i64, f32), b: &(i64, f32)| b.1.total_cmp(&a.1).then(b.0.cmp(&a.0));
-        if best.len() > READ {
-            best.select_nth_unstable_by(READ, by);
-            best.truncate(READ);
+        if best.len() > READ_TIED {
+            best.select_nth_unstable_by(READ_TIED, by);
+            best.truncate(READ_TIED);
         }
         best.sort_unstable_by(by);
+        // A line of common words has all its keys in many passages, and only
+        // reading tells which one says it.
+        let tied = best.partition_point(|b| b.1 >= best[0].1 * 0.999);
+        best.truncate(READ.max(tied));
         Ok(best.into_iter().map(|b| b.0).collect())
     }
 
@@ -219,14 +240,21 @@ fn rank(terms: &[Term], passages: &[i64], blocks: &Blocks, limit: usize) -> Vec<
     }
     hits.retain(|h| h.score >= MIN_SCORE);
     hits.sort_by(|a, b| {
-        b.exact
-            .cmp(&a.exact)
+        b.fidelity
+            .cmp(&a.fidelity)
             .then(b.score.total_cmp(&a.score))
             // Alone on screen before buried in a speech.
             .then(a.text.len().cmp(&b.text.len()))
             .then(b.file_id.cmp(&a.file_id))
             .then(a.start_ms.cmp(&b.start_ms))
     });
+    let limit = match hits.first() {
+        Some(best) if best.fidelity == Fidelity::Guess => limit.min(GUESSES),
+        _ => {
+            hits.retain(|h| h.fidelity > Fidelity::Guess);
+            limit
+        }
+    };
     let mut out: Vec<Hit> = Vec::new();
     for h in hits {
         if out.len() == limit {
@@ -317,7 +345,11 @@ fn judge(terms: &[Term], file_id: i64, cues: &[Cue], from: usize, to: usize) -> 
             .collect::<Vec<_>>()
             .join(" "),
         score,
-        exact: exact.is_some(),
+        fidelity: match exact {
+            Some(_) => Fidelity::Exact,
+            None if score >= CLOSE_SCORE => Fidelity::Close,
+            None => Fidelity::Guess,
+        },
     })
 }
 
@@ -514,7 +546,7 @@ mod tests {
     async fn an_exact_line_says_so_and_comes_with_the_cues_it_spans() {
         let s = store(FILMS).await;
         let hits = s.search("traveling alone so completely", 3).await.unwrap();
-        assert!(hits[0].exact);
+        assert_eq!(hits[0].fidelity, Fidelity::Exact);
         assert_eq!(
             hits[0].text,
             "You're a fool for traveling alone, so completely unprepared."
@@ -522,7 +554,24 @@ mod tests {
         assert_eq!((hits[0].start_ms, hits[0].end_ms), (0, 33_000));
         // "Do you know what you are doing? Here it is" is close, not exact.
         let hits = s.search("what are you doing here", 3).await.unwrap();
-        assert!(hits[0].exact && hits[1..].iter().all(|h| !h.exact));
+        assert_eq!(hits[0].fidelity, Fidelity::Exact);
+        assert!(hits[1..].iter().all(|h| h.fidelity == Fidelity::Close));
+    }
+
+    #[tokio::test]
+    async fn the_gist_is_a_guess_and_only_without_anything_closer() {
+        let s = store(FILMS).await;
+        let hits = s
+            .search(
+                "the girl was lucky that none of her blood ran out that night",
+                3,
+            )
+            .await
+            .unwrap();
+        assert_eq!((hits[0].file_id, hits[0].start_ms), (1, 60_000));
+        assert_eq!(hits[0].fidelity, Fidelity::Guess);
+        let hits = s.search("you broke my heart", 8).await.unwrap();
+        assert!(hits.iter().all(|h| h.fidelity > Fidelity::Guess));
     }
 
     #[tokio::test]
@@ -575,7 +624,7 @@ mod tests {
             .search("violet submarine cooking lessons", 3)
             .await
             .unwrap();
-        assert!(hits[0].exact);
+        assert_eq!(hits[0].fidelity, Fidelity::Exact);
         assert_eq!(hits[0].start_ms, 79 * 30_000);
     }
 

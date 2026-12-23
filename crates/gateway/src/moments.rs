@@ -76,7 +76,8 @@ struct Moment {
     episode_title: Option<String>,
     line: String,
     start_secs: i64,
-    exact: bool,
+    /// `exact`, `close`, or `guess` when nothing better was found.
+    fidelity: String,
 }
 
 async fn search(

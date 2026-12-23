@@ -266,7 +266,7 @@ const moment = (id: number, more: object = {}) => ({
   episodeTitle: null,
   line: 'I do what I do best.',
   startSecs: 3725,
-  exact: true,
+  fidelity: 'exact',
   ...more,
 })
 const LINE = 'you broke my heart'
@@ -329,6 +329,13 @@ describe('SearchTab with remembered lines', () => {
     await Promise.resolve()
     expect(screen.queryByRole('region', { name: 'Moments' })).not.toBeInTheDocument()
 
+    // A guess is not worth a place below real matches.
+    momentsMock.mockResolvedValue([moment(4, { fidelity: 'guess' })])
+    search('scooby doo where a')
+    await vi.waitFor(() => expect(momentsMock).toHaveBeenCalledTimes(2))
+    await Promise.resolve()
+    expect(screen.queryByRole('region', { name: 'Moments' })).not.toBeInTheDocument()
+
     momentsMock.mockResolvedValue([moment(4)])
     search('scooby doo where are')
     await screen.findByRole('region', { name: 'Moments' })
@@ -336,11 +343,21 @@ describe('SearchTab with remembered lines', () => {
     expect(regions.indexOf('Moments')).toBe(regions.length - 1)
   })
 
+  it('calls guesses what they are', async () => {
+    momentsMock.mockResolvedValue([moment(4, { fidelity: 'guess' })])
+    mount()
+    search(LINE)
+    expect(await screen.findByText('closest lines')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Moments' })).getByRole('status')).toHaveTextContent(
+      'No such line. 1 moment like it',
+    )
+  })
+
   it('says so when nobody says it, and keeps out of the way when it fails', async () => {
     momentsMock.mockResolvedValue([])
     mount()
     search(LINE)
-    expect(await screen.findByText(/Nobody says that/)).toBeInTheDocument()
+    expect(await screen.findByText(/No line like that/)).toBeInTheDocument()
 
     momentsMock.mockRejectedValue(new Error('502'))
     search(LINE + ' again')

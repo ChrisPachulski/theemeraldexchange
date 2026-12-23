@@ -73,7 +73,7 @@ function ranked<T>(items: T[] | undefined, q: string, title: (t: T) => string): 
  *  Where the server has indexed the library's subtitles (limits.momentsEnabled),
  *  a remembered line finds its MOMENTS, and picking one starts the player
  *  there. They sit on top, their space held from the start, when the text could
- *  be a line and no library title matches, else last and only when found. */
+ *  be a line and no library title matches, else last and only when really found. */
 export function SearchTab() {
   const [query, setQuery] = useState(savedQuery)
   const q = useDebounced(query.trim())
@@ -243,7 +243,7 @@ export function SearchTab() {
     !moments.isError &&
     (momentsLead
       ? !moments.down || (moments.data !== undefined && !moments.isPlaceholderData)
-      : !moments.isPlaceholderData && !!moments.data?.length)
+      : !moments.isPlaceholderData && !!moments.data?.some((m) => m.fidelity !== 'guess'))
   const momentGroup = momentsShown && (
     <MomentResults
       moments={moments.data ?? null}
@@ -416,7 +416,7 @@ export function SearchTab() {
 
         {!momentsLead && momentGroup}
 
-        {active && !searching && !found && !plainShown && !(momentsShown && moments.data?.length !== 0) && (
+        {active && !searching && !found && !plainShown && !momentsShown && (
           <p className="search-tab__hint">No results for “{q}”.</p>
         )}
       </div>

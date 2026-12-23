@@ -136,7 +136,7 @@ async fn a_file_beside_the_film_is_indexed_without_the_transcoder() {
         serde_json::to_value(&found).unwrap(),
         json!([{ "kind": "movie", "id": 1, "title": "Film 1", "year": 2001, "season": null,
                  "episode": null, "episode_title": null, "line": "Never tell me the odds!",
-                 "start_secs": 58, "exact": true }])
+                 "start_secs": 58, "fidelity": "exact" }])
     );
     // Nothing changed: the next pass has nothing to do.
     assert_eq!(t.pass().await, PassReport::default());
@@ -162,10 +162,11 @@ async fn embedded_text_is_asked_for_and_bitmaps_count_as_no_text() {
     )]);
     let report = t.pass().await;
     assert_eq!((report.indexed, report.no_text), (1, 1));
-    let asked = t.asked.lock().unwrap();
-    assert_eq!(asked.len(), 1, "one read of the file");
-    assert_eq!(asked[0].streams, [4, 2], "best first");
-    drop(asked);
+    let asked: Vec<Vec<i64>> = {
+        let asked = t.asked.lock().unwrap();
+        asked.iter().map(|r| r.streams.clone()).collect()
+    };
+    assert_eq!(asked, [[4, 2]], "one read of the file, best first");
     assert_eq!(t.find("hold the door please").await.len(), 1);
     assert_eq!(
         status(&t.state, &t.store).await.unwrap(),

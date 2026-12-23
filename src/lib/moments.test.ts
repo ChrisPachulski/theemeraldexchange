@@ -15,7 +15,7 @@ describe('readsAsLine', () => {
 it('names an episode by its show and number, a film by its year', () => {
   const film: Moment = {
     kind: 'movie', id: 1, title: 'Heat', year: 1995, season: null, episode: null, episodeTitle: null,
-    line: 'x', startSecs: 0, exact: true,
+    line: 'x', startSecs: 0, fidelity: 'exact',
   }
   const ep: Moment = { ...film, kind: 'episode', title: 'The Show', season: 2, episode: 3, episodeTitle: 'Part One' }
   expect([momentWhere(film), momentTitle(film)]).toEqual(['1995', 'Heat'])

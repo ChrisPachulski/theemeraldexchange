@@ -24,6 +24,7 @@ pub mod text;
 pub mod tracks;
 pub mod words;
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -33,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use self::search::Fidelity;
 use self::store::{Indexed, Store};
 use self::text::Line;
 use self::tracks::{Source, Track};
@@ -96,7 +98,7 @@ pub struct Moment {
     pub line: String,
     /// Where playback starts: shortly before the line.
     pub start_secs: u32,
-    pub exact: bool,
+    pub fidelity: Fidelity,
 }
 
 /// The best moments for a remembered line, best first. Only titles still in
@@ -116,19 +118,18 @@ pub async fn find(
         if out.len() == limit {
             break;
         }
-        if !titles.contains_key(&hit.file_id) {
-            titles.insert(hit.file_id, title_of(state, hit.file_id).await?);
-        }
-        let Some(Some(title)) = titles.get(&hit.file_id) else {
-            continue;
+        let title = match titles.entry(hit.file_id) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => new.insert(title_of(state, hit.file_id).await?),
         };
+        let Some(title) = title else { continue };
         let n = shown.entry(hit.file_id).or_default();
         *n += 1;
         if *n <= PER_FILE {
             out.push(Moment {
                 line: hit.text,
                 start_secs: hit.start_ms.saturating_sub(LEAD_IN_MS) / 1000,
-                exact: hit.exact,
+                fidelity: hit.fidelity,
                 ..title.clone()
             });
         }
@@ -178,7 +179,7 @@ async fn title_of(state: &AppState, file_id: i64) -> Result<Option<Moment>, sqlx
             episode_title,
             line: String::new(),
             start_secs: 0,
-            exact: false,
+            fidelity: Fidelity::Guess,
         }),
     )
 }
