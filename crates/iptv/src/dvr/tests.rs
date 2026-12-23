@@ -278,20 +278,31 @@ fn after<'a>(a: &'a [String], flag: &str) -> &'a str {
 
 #[test]
 fn record_args_copy_to_mpegts_bounded_overwriting_and_proxied() {
-    let a = build_record_args("https://x/live/u/p/42.ts", "/rec/r.ts", 1800.7, &proxy());
+    let file = Output::File("/rec/r.ts");
+    let a = build_record_args("https://x/live/u/p/42.ts", file, 1800.7, &proxy());
     assert_eq!(after(&a, "-i"), "https://x/live/u/p/42.ts");
     assert_eq!(after(&a, "-c"), "copy");
     assert_eq!(after(&a, "-f"), "mpegts");
     assert_eq!(after(&a, "-t"), "1800");
-    // A resumed recording reuses <id>.ts: overwrite it.
+    // An <id>.ts with nothing in it may be there already: overwrite it.
     assert_eq!(&a[a.len() - 2..], ["-y", "/rec/r.ts"]);
-    let a = build_record_args("u", "f", 0.0, &proxy());
+    let a = build_record_args("u", Output::File("f"), 0.0, &proxy());
     assert_eq!(after(&a, "-t"), "1");
     let wl = after(&a, "-protocol_whitelist");
     assert!(!wl.contains("file") && !wl.contains("pipe"));
     assert_eq!(after(&a, "-http_proxy"), "http://127.0.0.1:9");
     let pos = |f: &str| a.iter().position(|x| x == f).unwrap();
     assert!(pos("-http_proxy") < pos("-i"));
+}
+
+#[test]
+fn record_args_of_a_resume_go_on_from_the_offset_on_stdout() {
+    let out = Output::Append { offset_secs: 88.7 };
+    let a = build_record_args("u", out, 60.0, &proxy());
+    assert_eq!(after(&a, "-output_ts_offset"), "88.700");
+    assert_eq!(after(&a, "-mpegts_flags"), "+initial_discontinuity");
+    assert_eq!(a.last().unwrap(), "pipe:1");
+    assert!(!a.contains(&"-y".to_string()));
 }
 
 #[test]
@@ -526,7 +537,8 @@ struct Stub {
 
 impl Stub {
     /// `run` is sourced with `$out` set to the output file (the last arg),
-    /// which already holds a few bytes, as after ffmpeg's first write.
+    /// which already holds a few bytes, as after ffmpeg's first write (not on
+    /// a resume, where `$out` is `pipe:1`).
     /// The argv file is renamed into place: the shell writes it one argument
     /// at a time, and a test that read it mid-write saw a non-empty list
     /// without the upstream URL or `-t` (CI, 2026-10).
@@ -543,7 +555,7 @@ impl Stub {
                  for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$c/argv.tmp\"\n\
                  mv \"$c/argv.tmp\" \"$c/argv\"\n\
                  echo $$ > \"$c/pid\"\neval \"out=\\${{$#}}\"\n\
-                 echo media > \"$out\"\n. \"$c/run\"\n",
+                 [ \"$out\" = pipe:1 ] || echo media > \"$out\"\n. \"$c/run\"\n",
                 ctl.display()
             ),
         )
@@ -598,6 +610,8 @@ struct Rig {
     pool: SqlitePool,
     state: AppState,
     rec: FfmpegRecorder,
+    /// The recorder's clock, at the time the rig was given until moved.
+    clock: Arc<Mutex<DateTime<Utc>>>,
     stub: Stub,
     _db: tempfile::TempDir,
 }
@@ -653,12 +667,16 @@ async fn rig_timed(
     pairs.extend_from_slice(extra);
     let config = Arc::new(test_config(&pairs));
     let state = AppState::new(pool.clone(), config.clone());
+    let clock = Arc::new(Mutex::new(t(now)));
     let rec = FfmpegRecorder::with_clock(
         pool.clone(),
         &config,
         state.streams.tracker.clone(),
         state.streams.live.remux.clone(),
-        Box::new(move || t(now)),
+        Box::new({
+            let clock = clock.clone();
+            move || *clock.lock().unwrap()
+        }),
         kill_grace,
         first_bytes,
     );
@@ -666,6 +684,7 @@ async fn rig_timed(
         pool,
         state,
         rec,
+        clock,
         stub,
         _db: db_dir,
     }
@@ -692,6 +711,24 @@ impl Rig {
 
     fn flush(&self) {
         std::fs::write(self.stub.dir.path().join("ctl/flushed"), "").unwrap();
+    }
+
+    /// Move the clock and run the tick that is due then.
+    async fn tick_after(&self, secs: i64) {
+        let now = {
+            let mut clock = self.clock.lock().unwrap();
+            *clock += chrono::Duration::seconds(secs);
+            *clock
+        };
+        tick(&self.pool, &self.rec, now).await.unwrap();
+    }
+
+    /// How many ffmpegs a run snippet starting with [`COUNTED`] has seen.
+    fn spawns(&self) -> usize {
+        std::fs::read_to_string(self.stub.dir.path().join("ctl/spawns"))
+            .unwrap_or_default()
+            .lines()
+            .count()
     }
 
     async fn exited(&self, id: &str) -> Recording {
@@ -729,15 +766,15 @@ async fn recorder_spawns_ffmpeg_on_the_live_url_and_returns_the_file() {
 }
 
 #[tokio::test]
-async fn recorder_completes_on_a_clean_exit() {
-    let r = rig("exit 0\n", NOW, &[]).await;
+async fn recorder_completes_on_a_clean_exit_at_the_end_of_the_window() {
+    let r = rig("exit 0\n", "2026-06-17T12:59:45.000Z", &[]).await;
     let row = r.started().await;
     assert_eq!(r.exited(&row.id).await.status, "completed");
 }
 
 #[tokio::test]
 async fn recorder_fails_a_non_zero_exit() {
-    let r = rig("exit 1\n", NOW, &[]).await;
+    let r = rig("exit 1\n", AFTER_WINDOW, &[]).await;
     let row = r.started().await;
     let got = r.exited(&row.id).await;
     assert_eq!(got.status, "failed");
@@ -822,7 +859,7 @@ async fn a_recorder_silent_past_the_deadline_is_stopped_and_redialed_in_the_wind
     assert!(!r.slot_held(&row.id));
     // The provider answers again: the redial writes and is left alone.
     std::fs::remove_file(ctl.join("hang")).unwrap();
-    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
+    r.tick_after(10).await;
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(r.rec.running().contains(&row.id));
     assert_eq!(
@@ -830,6 +867,348 @@ async fn a_recorder_silent_past_the_deadline_is_stopped_and_redialed_in_the_wind
         "x\nx\n"
     );
     r.rec.stop(&row.id).await;
+}
+
+// ---- dying inside the window -------------------------------------------------------
+
+/// Leaves a line in `$c/spawns` per ffmpeg.
+const COUNTED: &str = "echo x >> \"$c/spawns\"\n";
+/// Copies the test's `$c/media` to the output, then runs until signalled.
+const RECORDS: &str = "echo x >> \"$c/spawns\"\n\
+    if [ \"$out\" = pipe:1 ]; then cat \"$c/media\"; else cat \"$c/media\" > \"$out\"; fi\n\
+    touch \"$c/ready\"\nexec sleep 30\n";
+
+/// One whole TS packet starting a video PES stamped `secs`.
+fn ts_packet(secs: u64) -> Vec<u8> {
+    let pts = secs * 90_000;
+    let mut p = vec![0x47, 0x41, 0x00, 0x10, 0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5];
+    p.extend([
+        0x21 | (pts >> 29) as u8 & 0x0E,
+        (pts >> 22) as u8,
+        1 | (pts >> 14) as u8,
+        (pts >> 7) as u8,
+        1 | (pts << 1) as u8,
+    ]);
+    p.resize(TS_PACKET, 0xFF);
+    p
+}
+
+/// A rig whose ffmpeg records a packet stamped 90 s and half of another.
+async fn recording_rig() -> (Rig, Vec<u8>) {
+    let r = rig(RECORDS, NOW, &[]).await;
+    let packet = ts_packet(90);
+    let torn = [&packet[..], &packet[..100]].concat();
+    std::fs::write(r.stub.dir.path().join("ctl/media"), torn).unwrap();
+    (r, packet)
+}
+
+impl Rig {
+    /// The running ffmpeg, once it has written, killed like by a crash; the
+    /// row its exit left.
+    async fn crash(&self, id: &str) -> Recording {
+        self.ready().await;
+        std::fs::remove_file(self.stub.dir.path().join("ctl/ready")).unwrap();
+        kill(self.stub.pid(), libc::SIGKILL);
+        self.exited(id).await
+    }
+}
+
+/// Simulator seed 131: a `kill -9` 20 s into a 50 s window cost the rest.
+#[tokio::test]
+async fn a_recorder_killed_inside_the_window_resumes_after_what_it_recorded() {
+    let (r, packet) = recording_rig().await;
+    let row = r.started().await;
+    let file = r.rec.file_path_for(&row.id);
+    let got = r.crash(&row.id).await;
+    assert_eq!((got.status.as_str(), got.error), ("recording", None));
+    // The connection is given back for the wait, and nothing is dialed in it.
+    assert!(!r.slot_held(&row.id));
+    r.tick_after(9).await;
+    assert_eq!(r.spawns(), 1);
+    assert!(!r.slot_held(&row.id));
+
+    r.tick_after(1).await;
+    r.ready().await;
+    assert_eq!(r.spawns(), 2);
+    assert!(r.slot_held(&row.id));
+    let argv = r.stub.argv();
+    // The rest of the window, stamped to follow the 90 s already there.
+    assert_eq!(after(&argv, "-t"), "3590");
+    assert_eq!(after(&argv, "-output_ts_offset"), "88.700");
+    // The half-written packet is gone; the new ones start on a boundary.
+    let joined = [&packet[..], &packet[..], &packet[..100]].concat();
+    assert_eq!(std::fs::read(&file).unwrap(), joined);
+
+    *r.clock.lock().unwrap() = t(AFTER_WINDOW);
+    r.tick_after(0).await;
+    let got = status(&r.pool, &row.id).await;
+    assert_eq!((got.status.as_str(), got.error), ("completed", None));
+    assert_eq!(std::fs::read(&file).unwrap(), joined);
+    assert!(!r.slot_held(&row.id));
+}
+
+#[tokio::test]
+async fn redials_wait_longer_each_time_and_stop_at_the_bound() {
+    let r = rig(&format!("{COUNTED}{NO_FILE}exit 1\n"), NOW, &[]).await;
+    let row = r.started().await;
+    for (n, wait) in [10, 20, 40, 80, 160, 300, 300].into_iter().enumerate() {
+        let got = r.exited(&row.id).await;
+        assert_eq!((got.status.as_str(), got.error), ("recording", None));
+        r.tick_after(wait - 1).await;
+        assert_eq!(r.spawns(), n + 1, "dialed before {wait} s");
+        r.tick_after(1).await;
+        wait_for(|| r.spawns() == n + 2).await;
+    }
+    let got = r.exited(&row.id).await;
+    assert_eq!(got.status, "failed");
+    assert_eq!(
+        got.error.as_deref(),
+        Some("ffmpeg exited code=1 signal= (gave up after 8 tries)")
+    );
+    r.tick_after(600).await;
+    assert_eq!(r.spawns(), 8);
+    assert!(!r.slot_held(&row.id));
+}
+
+/// Every redial until the recorder gives up, an hour before the window closes.
+async fn given_up(r: &Rig) -> Recording {
+    let row = r.started().await;
+    for deaths in 1..MAX_DEATHS {
+        assert_eq!(r.exited(&row.id).await.status, "recording");
+        r.tick_after(retry_delay(deaths).num_seconds()).await;
+        wait_for(|| r.spawns() == deaths as usize + 1).await;
+    }
+    r.exited(&row.id).await
+}
+
+/// An event channel that goes off air before its padded window closes: every
+/// redial is answered and ends at once, with ffmpeg exiting 0.
+#[tokio::test]
+async fn a_channel_that_goes_off_air_early_leaves_a_playable_recording() {
+    // The first ffmpeg records; the redials get nothing more.
+    let run = format!("{COUNTED}[ \"$out\" = pipe:1 ] || cat \"$c/media\" > \"$out\"\nexit 0\n");
+    let r = rig(&run, NOW, &[]).await;
+    std::fs::write(r.stub.dir.path().join("ctl/media"), ts_packet(90)).unwrap();
+    let got = given_up(&r).await;
+    // No error: the web app shows one on any row that has it.
+    assert_eq!((got.status.as_str(), got.error), ("completed", None));
+    let file = std::fs::read(got.file_path.unwrap()).unwrap();
+    assert_eq!(file, ts_packet(90));
+    r.tick_after(600).await;
+    assert_eq!(r.spawns(), MAX_DEATHS as usize);
+    assert!(!r.slot_held(&got.id));
+}
+
+#[tokio::test]
+async fn a_channel_that_never_sent_anything_fails_with_the_reason() {
+    let r = rig(&format!("{COUNTED}{NO_FILE}exit 0\n"), NOW, &[]).await;
+    let got = given_up(&r).await;
+    assert_eq!(got.status, "failed");
+    assert_eq!(
+        got.error.as_deref(),
+        Some("the channel's stream ended early (gave up after 8 tries)")
+    );
+}
+
+#[tokio::test]
+async fn a_healthy_run_starts_the_delays_over() {
+    let (r, _) = recording_rig().await;
+    let row = r.started().await;
+    r.crash(&row.id).await;
+    r.tick_after(10).await;
+    // Dies at once: the second delay. Then lives five minutes: the first.
+    r.crash(&row.id).await;
+    r.tick_after(19).await;
+    assert_eq!(r.spawns(), 2);
+    r.tick_after(1).await;
+    r.ready().await;
+    *r.clock.lock().unwrap() += HEALTHY_RUN;
+    r.crash(&row.id).await;
+    r.tick_after(10).await;
+    r.ready().await;
+    assert_eq!(r.spawns(), 4);
+    r.rec.stop(&row.id).await;
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_early_is_an_interruption_not_a_finished_recording() {
+    // ffmpeg exits 0 when the provider closes the connection.
+    let r = rig(&format!("{COUNTED}exit 0\n"), NOW, &[]).await;
+    let row = r.started().await;
+    assert_eq!(r.exited(&row.id).await.status, "recording");
+    r.tick_after(10).await;
+    wait_for(|| r.spawns() == 2).await;
+}
+
+#[tokio::test]
+async fn a_window_that_closes_in_the_gap_keeps_what_was_recorded() {
+    let (r, _) = recording_rig().await;
+    let row = r.started().await;
+    r.crash(&row.id).await;
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    let got = status(&r.pool, &row.id).await;
+    assert_eq!((got.status.as_str(), got.error), ("completed", None));
+    assert_eq!(r.spawns(), 1);
+    // With nothing recorded it fails, and says what ffmpeg died of.
+    let r = rig(&format!("{NO_FILE}exit 1\n"), NOW, &[]).await;
+    let row = r.started().await;
+    r.exited(&row.id).await;
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    let got = status(&r.pool, &row.id).await;
+    assert_eq!(got.status, "failed");
+    assert_eq!(got.error.as_deref(), Some("ffmpeg exited code=1 signal="));
+}
+
+#[tokio::test]
+async fn a_service_restarted_in_the_gap_resumes_the_same_file() {
+    let (r, packet) = recording_rig().await;
+    let row = r.started().await;
+    r.crash(&row.id).await;
+    // The next process: same database and directory, no memory of the gap.
+    let (dir, bin) = (r.stub.rec_dir(), r.stub.bin());
+    let config = Arc::new(test_config(&[
+        ("DVR_ENABLED", "1"),
+        ("DVR_DIR", &dir),
+        ("IPTV_FFMPEG_BIN", &bin),
+        ("XTREAM_HOST", "https://prov.example"),
+        ("XTREAM_USERNAME", "u"),
+        ("XTREAM_PASSWORD", "p"),
+    ]));
+    let state = AppState::new(r.pool.clone(), config.clone());
+    let next = FfmpegRecorder::with_clock(
+        r.pool.clone(),
+        &config,
+        state.streams.tracker.clone(),
+        state.streams.live.remux.clone(),
+        Box::new(|| t(NOW)),
+        NO_BACKSTOP,
+        Duration::from_secs(60),
+    );
+    tick(&r.pool, &next, t(NOW)).await.unwrap();
+    r.ready().await;
+    let kept = std::fs::read(r.rec.file_path_for(&row.id)).unwrap();
+    assert_eq!(kept, [&packet[..], &packet[..], &packet[..100]].concat());
+    next.stop(&row.id).await;
+}
+
+/// Cancels the row from inside `start`, as a DELETE racing the tick does.
+struct CancelledWhileStarting(FakeRecorder, SqlitePool);
+
+impl Recorder for CancelledWhileStarting {
+    fn start(&self, rec: &Recording) -> Result<Option<String>, String> {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(cancel(&self.1, &rec.id, t(NOW)))
+        })
+        .unwrap();
+        self.0.start(rec)
+    }
+    fn stop(&self, id: &str) -> impl Future<Output = ()> + Send {
+        self.0.stop(id)
+    }
+    fn running(&self) -> HashSet<String> {
+        self.0.running()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_that_races_the_start_stops_what_was_started() {
+    let (pool, _d) = pool().await;
+    let a = sched(&pool, 1, S11, S13).await;
+    let rec = CancelledWhileStarting(FakeRecorder::default(), pool.clone());
+    tick(&pool, &rec, t(NOW)).await.unwrap();
+    assert_eq!(rec.0.stopped(), vec![a.id.clone()]);
+    assert_eq!(status(&pool, &a.id).await.status, "cancelled");
+}
+
+#[test]
+fn a_resume_point_is_the_last_timestamp_of_the_whole_packets() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.ts");
+    let at = |bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        resume_point(&file).unwrap().map(|p| (p.len, p.offset_secs))
+    };
+    assert!(resume_point(&dir.path().join("none.ts")).unwrap().is_none());
+    assert_eq!(at(&[]), None);
+    assert_eq!(at(&ts_packet(5)[..187]), None);
+    let (a, b) = (ts_packet(50_000), ts_packet(49_999));
+    // B-frames: the last packet is not the latest picture.
+    assert_eq!(
+        at(&[&a[..], &b, &a[..40]].concat()),
+        Some((376, Some(49_998.7)))
+    );
+    // PAT only: nothing stamped.
+    let mut pat = vec![0x47, 0x40, 0, 0x10];
+    pat.resize(TS_PACKET, 0xFF);
+    assert_eq!(at(&pat), Some((188, None)));
+    // Longer than the searched tail.
+    let mut long = ts_packet(1).repeat(PTS_TAIL as usize / TS_PACKET + 10);
+    long.extend(ts_packet(7));
+    assert_eq!(at(&long), Some((long.len() as u64, Some(5.7))));
+}
+
+/// The real thing: a recording cut mid-packet, continued by ffmpeg with the
+/// resume argv, plays through as one file on one timeline.
+#[cfg(feature = "requires-ffmpeg")]
+#[test]
+fn real_ffmpeg_appends_to_an_interrupted_recording_on_one_timeline() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+    let (feed, rec) = (path("feed.ts"), path("rec.ts"));
+    let made = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=25",
+        ])
+        .args(["-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "10"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25"])
+        .args(["-bf", "2", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+        .args(["-f", "mpegts", &feed])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let record = |out: Output, stdout: Stdio| {
+        // The feed is a file here: only the protocol list differs.
+        let mut args = build_record_args(&feed, out, 60.0, &[]);
+        let list = args
+            .iter()
+            .position(|a| a == "-protocol_whitelist")
+            .unwrap()
+            + 1;
+        args[list] = "file,pipe".into();
+        let mut cmd = std::process::Command::new("ffmpeg");
+        assert!(cmd.args(args).stdout(stdout).status().unwrap().success());
+    };
+    record(Output::File(&rec), Stdio::null());
+    let whole = std::fs::metadata(&rec).unwrap().len();
+    let f = std::fs::OpenOptions::new().write(true).open(&rec).unwrap();
+    f.set_len(whole / 2 + 77).unwrap();
+
+    let p = resume_point(rec.as_ref()).unwrap().unwrap();
+    let offset_secs = p.offset_secs.unwrap();
+    assert!((2.0..8.0).contains(&offset_secs), "{offset_secs}");
+    let end = append_to(rec.as_ref(), p.len).unwrap();
+    record(Output::Append { offset_secs }, end.into());
+
+    let probe = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+        .args(["packet=dts_time", "-of", "csv=p=0", &rec])
+        .output()
+        .unwrap();
+    let dts: Vec<f64> = String::from_utf8(probe.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.trim_end_matches(',').parse().ok())
+        .collect();
+    // Both parts are there: the second alone has 250 pictures.
+    assert!(dts.len() > 300, "{}", dts.len());
+    for w in dts.windows(2) {
+        assert!(w[1] > w[0] && w[1] - w[0] < 0.5, "{w:?}");
+    }
 }
 
 #[tokio::test]
@@ -858,7 +1237,7 @@ async fn an_exit_after_a_cancel_keeps_cancelled_and_removes_the_partial() {
 async fn stderr_with_creds_is_scrubbed_without_disturbing_the_recording() {
     let r = rig(
         "echo 'error opening https://prov.example/live/u/p/7.ts' >&2\nexit 0\n",
-        NOW,
+        "2026-06-17T12:59:45.000Z",
         &[],
     )
     .await;
@@ -1397,6 +1776,35 @@ async fn delete_of_an_in_flight_recording_stops_ffmpeg_and_removes_the_partial()
     wait_for(|| !rec.running().contains(&row.id)).await;
     assert!(!file.exists());
     assert!(!a.state.streams.tracker.has(&record_session_id(&row.id)));
+}
+
+#[tokio::test]
+async fn delete_between_two_ffmpegs_removes_the_partial_and_dials_no_more() {
+    let a = app().await;
+    let rec = a.state.dvr.clone().unwrap();
+    let row = schedule(
+        &a.pool,
+        &input(42.0, "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"),
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    tick(&a.pool, &rec, Utc::now()).await.unwrap();
+    let file = rec.file_path_for(&row.id);
+    wait_for(|| file.exists()).await;
+    kill(a.stub.pid(), libc::SIGKILL);
+    wait_for(|| !rec.running().contains(&row.id)).await;
+    assert_eq!(status(&a.pool, &row.id).await.status, "recording");
+    assert!(file.exists());
+
+    let uri = format!("/api/dvr/recordings/{}", row.id);
+    let del = a.admin(Method::DELETE, &uri, "").await;
+    assert_eq!(del.json()["status"], "cancelled");
+    wait_for(|| !file.exists()).await;
+    assert!(rec.0.gaps.lock().unwrap().is_empty());
+    tick(&a.pool, &rec, Utc::now()).await.unwrap();
+    assert!(rec.running().is_empty());
+    assert_eq!(status(&a.pool, &row.id).await.status, "cancelled");
 }
 
 #[tokio::test]
