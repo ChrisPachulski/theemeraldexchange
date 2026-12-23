@@ -1,8 +1,10 @@
 # The Emerald Exchange — SELF-HOST compose (plan 006 Phase 5).
 #
 # Pulls prebuilt multi-arch images from GHCR (amd64 + arm64) — no local
-# build, ever. The default `docker compose up -d` starts the core LAN
-# stack only:
+# build, ever. THIS FILE IS THE TEMPLATE: scripts/release.sh rewrites every
+# first-party `image:` below to the digest built for a release, and that
+# pinned copy is what install.sh installs (see docs/RELEASING.md). The
+# default `docker compose up -d` starts the core LAN stack only:
 #
 #   backend      — API + the web app served same-origin at http://<host>:3001
 #   media-core   — library scanner/server (point MEDIA_PATH at your files)

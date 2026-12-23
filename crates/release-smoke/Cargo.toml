@@ -1,0 +1,18 @@
+[package]
+name = "release-smoke"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Release smoke client: proves a freshly installed self-host bundle is healthy, serves the release it claims, scans a sample title and streams its bytes."
+publish = false
+
+[[bin]]
+name = "eex-release-smoke"
+path = "src/main.rs"
+
+[dependencies]
+emerald-contracts = { path = "../emerald-contracts" }
+serde_json.workspace = true
+ureq = { version = "3", default-features = false }
