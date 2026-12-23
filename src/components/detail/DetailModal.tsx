@@ -1,3 +1,4 @@
+import { isTvMode } from '../../tv/mode'
 import { DecorativeArtwork, PosterArtwork } from '../PosterArtwork'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { RatingPiece } from '../../lib/api/ratings'
@@ -383,7 +384,7 @@ export function DetailModal({
                     playback surface. It stays available to every member (playback
                     is not an operator action). Expected to retire when in-app
                     playback fully covers the library. */}
-                {inLibrary && playUrl && (
+                {inLibrary && playUrl && !isTvMode() && (
                   <a
                     className={`detail__btn ${onPlayDirect ? 'detail__btn--secondary' : 'detail__btn--primary'}`}
                     href={playUrl}
@@ -392,6 +393,14 @@ export function DetailModal({
                   >
                     Play in Plex -&gt;
                   </a>
+                )}
+                {/* A TV cannot follow a link into another app. When Plex is the
+                    only way to play this title, say so rather than show a
+                    button that goes nowhere. */}
+                {inLibrary && playUrl && isTvMode() && !onPlayDirect && (
+                  <span className="detail__btn detail__btn--note" role="status">
+                    Plays in Plex only. Open the Plex app on this TV to watch it.
+                  </span>
                 )}
               </div>
 

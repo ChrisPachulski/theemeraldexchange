@@ -99,6 +99,13 @@ html.tv main {
   padding-bottom: calc(var(--tv-safe-y) + 6rem);
 }
 
+/* Links that hand off to another app or a new browser window: a television
+   has neither. (Where such a link was the only way to do something, the
+   component says so in words instead: see DetailModal.) */
+html.tv a[target='_blank'] {
+  display: none;
+}
+
 /* ── Hover-only affordances ───────────────────────────────────────────────
    Anything revealed on :hover must also be revealed for focus. */
 html.tv .epg-guide__chan-fav,

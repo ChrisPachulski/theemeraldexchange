@@ -35,6 +35,10 @@ const lastFocus = new Map<string, HTMLElement>()
 function shown(el: Element): boolean {
   const h = el as HTMLElement
   if (h.closest('[inert],[hidden],[data-tv-skip]')) return false
+  // Inside a closed <details> only its <summary> exists for the viewer
+  // (newer engines keep boxes for the hidden content).
+  const closed = h.closest('details:not([open])')
+  if (closed && !(h.tagName === 'SUMMARY' && h.parentElement === closed)) return false
   if ((h as HTMLButtonElement).disabled) return false
   if (h.tagName === 'INPUT' && (h as HTMLInputElement).type === 'hidden') return false
   const r = h.getBoundingClientRect()
@@ -112,12 +116,27 @@ function firstByPosition(root: ParentNode): HTMLElement | null {
   return best
 }
 
+function isCloseButton(el: Element): boolean {
+  return /^close\b/i.test(el.getAttribute('aria-label') ?? '') || /(^|[\s_-])close($|[\s_-])/i.test(el.className && typeof el.className === 'string' ? el.className : '')
+}
+
+/** The action a sheet exists for: an explicit [data-tv-autofocus], else its
+ *  primary button (Play, Add to library). Links are never primary on a TV. */
+function primaryIn(scope: HTMLElement): HTMLElement | null {
+  const marked = scope.querySelectorAll<HTMLElement>('[data-tv-autofocus],button.detail__btn--primary')
+  for (let i = 0; i < marked.length; i++) if (isControl(marked[i])) return marked[i]
+  return null
+}
+
 function initialTarget(scope: HTMLElement | null): HTMLElement | null {
   if (scope) {
     if (scope.matches(PLAYER_SEL)) return scope
-    const preferred = scope.querySelector<HTMLElement>('[data-tv-autofocus],[autofocus]')
+    const primary = primaryIn(scope)
+    if (primary) return primary
+    const preferred = scope.querySelector<HTMLElement>('[autofocus]')
     if (preferred && shown(preferred)) return preferred
-    return controlsIn(scope)[0] ?? scope
+    const all = controlsIn(scope)
+    return all.filter((el) => !isCloseButton(el))[0] ?? all[0] ?? scope
   }
   const remembered = lastFocus.get(routeKey())
   if (remembered && remembered.isConnected && shown(remembered)) return remembered
@@ -445,7 +464,7 @@ function onKeyDown(e: KeyboardEvent) {
   const k = remoteKey(e)
   if (!k) return
   userActed = true
-  const active = document.activeElement as HTMLElement | null
+  let active = document.activeElement as HTMLElement | null
   const typing = isTextField(active) && !active.readOnly
 
   if (k === 'back') {
@@ -456,11 +475,12 @@ function onKeyDown(e: KeyboardEvent) {
 
   const dir = DIRS[k]
   const scope = topOverlay()
+  if (scope) overlayTouched = true
   const player = scope && scope.matches(PLAYER_SEL) ? scope : null
   // A key can arrive before the focus pass has seen a player that just
   // opened; it must not land on the Close button the modal focused.
-  if (player) enterPlayer(player)
-  const immersive = !!player && (!active || active === player || active === document.body || active.tagName === 'VIDEO' || !player.contains(active))
+  if (player && enterPlayer(player)) active = document.activeElement as HTMLElement | null
+  const immersive = !!player && !!player.querySelector('video') && (!active || active === player || active === document.body || active.tagName === 'VIDEO' || !player.contains(active))
 
   if (!dir && k !== 'enter') {
     if (mediaKey(k)) swallow(e)
@@ -539,12 +559,26 @@ let ensureTimer = 0
 let routeFocusUntil = 0
 let userActed = false
 const seenPlayers = new WeakSet<Element>()
+const promptsSeen = new WeakSet<Element>()
+// Has the viewer pressed a key since the top overlay opened? Tracked by
+// depth, not by element: a sheet may re-mount its <dialog> as data arrives.
+let overlayTouched = false
+let overlayDepth = 0
 
 /** A player opens on the picture, not on its Close button: Enter is
  *  play/pause until the viewer moves onto the controls. True the first time
  *  a given player is seen. */
 function enterPlayer(player: HTMLElement): boolean {
   if (seenPlayers.has(player)) return false
+  if (!player.querySelector('video')) {
+    // No picture yet: a question first (resume or start over, an error with
+    // Retry). Its first answer takes focus, not the Close button.
+    const choice = controlsIn(player).filter((el) => !el.classList.contains('iptv-player-modal__close'))[0]
+    if (!choice || promptsSeen.has(choice)) return false
+    promptsSeen.add(choice)
+    focusEl(choice)
+    return true
+  }
   seenPlayers.add(player)
   if (!player.hasAttribute('tabindex')) player.tabIndex = -1
   player.focus({ preventScroll: true })
@@ -559,6 +593,24 @@ function settleFocus() {
   syncOverlayHistory()
   const scope = topOverlay()
   if (scope && scope.matches(PLAYER_SEL) && enterPlayer(scope)) return
+  const depth = overlays().length
+  if (depth > overlayDepth) overlayTouched = false
+  overlayDepth = depth
+  if (scope && !scope.matches(PLAYER_SEL) && !overlayTouched) {
+    // A sheet's primary action holds focus until the viewer presses a key,
+    // even when it renders late (Play arrives after the library answers) and
+    // even though the dialog itself focused its first control (Close, or a
+    // link). Without a primary, an explicit focus the app chose is kept and
+    // only a Close button is passed over.
+    const active = document.activeElement as HTMLElement | null
+    const primary = primaryIn(scope)
+    const settled = active && scope.contains(active) && active !== scope && shown(active) && !isCloseButton(active)
+    const target = primary ?? (settled ? null : initialTarget(scope))
+    if (target && target !== scope && target !== active) {
+      focusEl(target)
+      return
+    }
+  }
   if (!scope && routeFocusUntil) {
     // A new screen: move from the nav into its content once that renders.
     // Content arrives in pieces (a shelf after its request), so until the
