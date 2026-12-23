@@ -86,6 +86,35 @@ describe('EpgGuide detail pane', () => {
     expect(screen.getByRole('button', { name: /Jump to live/i })).toBeInTheDocument()
   })
 
+  it('leaves the pane alone on a tap, so the tap still counts as a click', () => {
+    gridMock.mockReturnValue({ data: [rowWithLiveAndNext()], isLoading: false, error: null })
+    const onPlayLive = vi.fn()
+    render(
+      <EpgGuide
+        categoryId={undefined}
+        categoryIds={[6]}
+        categoriesLoaded
+        q=""
+        onPlayLive={onPlayLive}
+        onPlayCatchup={vi.fn()}
+      />,
+    )
+    const block = screen.getByTitle(/SportsCenter/)
+    const over = (pointerType: string) =>
+      block.dispatchEvent(Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType }))
+
+    // What a browser sends for a tap: the touch, then the mouse events made of it.
+    over('touch')
+    fireEvent.mouseEnter(block)
+    expect(screen.getByText(/Hover a programme/i)).toBeInTheDocument()
+    fireEvent.click(block)
+    expect(onPlayLive).toHaveBeenCalledTimes(1)
+
+    over('mouse')
+    fireEvent.mouseEnter(block)
+    expect(screen.getByText('Live scores and highlights')).toBeInTheDocument()
+  })
+
   it('waits for categories before loading the curated default (no premature dump)', () => {
     gridMock.mockReturnValue({ data: undefined, isLoading: false, error: null })
     render(

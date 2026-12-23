@@ -3,11 +3,13 @@ import IptvPlayer, { type LiveLostReason } from '../player/IptvPlayer'
 import { iptvApi, type StreamGrant } from '../../lib/api/iptv'
 import { ApiError } from '../../lib/api/errors'
 import { useModalA11y } from '../../lib/hooks/useModalA11y'
+import { busySentence, tunerBusyFromError } from './tunerBusy'
 import { MiniGuide } from './MiniGuide'
 import { RecordingSkip } from './RecordingSkip'
 import { OFFLINE_REPROBE_MS, RECONNECT_ATTEMPTS, reconnectWaitMs } from './liveReconnect'
 
-// `recording`: a DVR recording (a finite .ts, played like catch-up).
+// `recording`: a DVR recording, played like catch-up: a finite .ts, or an HLS
+// playlist of the whole programme.
 export type LivePlaying = { grant: StreamGrant; title: string; itemId: string; live?: boolean; recording?: boolean }
 
 type Cover =
@@ -102,6 +104,12 @@ export function LivePlayerModal({
           return
         } catch (err) {
           if (!alive.current) return
+          // Someone else took the tuner; that doesn't clear in a few seconds.
+          const taken = tunerBusyFromError(err)
+          if (taken) {
+            show({ kind: 'lost', message: busySentence(taken) })
+            return
+          }
           if (!isTransient(err)) {
             show({
               kind: 'lost',
@@ -192,6 +200,7 @@ export function LivePlayerModal({
           grant={playing.grant}
           autoPlay
           finite={!live}
+          vodHls={playing.recording}
           onEnded={live ? undefined : onClose}
           onPlaying={live ? onPlaying : undefined}
           onLiveLost={live ? onLiveLost : undefined}

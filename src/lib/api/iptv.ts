@@ -15,7 +15,7 @@ function cleanParams(params?: QueryParams): Record<string, string | number | boo
   return Object.keys(out).length > 0 ? out : undefined
 }
 
-async function get<T>(path: string, params?: QueryParams, opts?: RequestOpts): Promise<T> {
+export async function get<T>(path: string, params?: QueryParams, opts?: RequestOpts): Promise<T> {
   const { signal, timeout } = withTimeout(opts)
   let res: Response
   try {
@@ -34,10 +34,15 @@ async function get<T>(path: string, params?: QueryParams, opts?: RequestOpts): P
   return res.json() as Promise<T>
 }
 
-async function post<T>(path: string, body?: unknown, opts?: RequestOpts): Promise<T> {
+export async function post<T>(
+  path: string,
+  body?: unknown,
+  opts?: RequestOpts,
+  method: 'POST' | 'PUT' = 'POST',
+): Promise<T> {
   const { signal, timeout } = withTimeout(opts)
   const init: RequestInit = {
-    method: 'POST',
+    method,
     credentials: 'include',
     signal,
   }
@@ -58,7 +63,7 @@ async function post<T>(path: string, body?: unknown, opts?: RequestOpts): Promis
   return (text ? JSON.parse(text) : undefined) as T
 }
 
-async function del(path: string, opts?: RequestOpts): Promise<void> {
+export async function del(path: string, opts?: RequestOpts): Promise<void> {
   const { signal, timeout } = withTimeout(opts)
   let res: Response
   try {
@@ -101,6 +106,8 @@ export type StreamGrant = {
   delivery: StreamDelivery
   sessionId?: string
   mime?: string
+  /** 'tuner': an antenna channel from a network tuner. */
+  source?: 'tuner'
   /** Live remux only: the engine may answer with a single segment, so the
    *  player asks for it and holds the picture itself. */
   earlyStart?: boolean
@@ -167,7 +174,14 @@ export type CategoryDto = {
   parent_id: number
 }
 
-export type ChannelDto = {
+/** On rows from a network tuner (antenna); absent on provider channels. */
+export type AntennaFields = {
+  source?: string
+  /** The broadcast channel number, "5.1". */
+  guide_number?: string | null
+}
+
+export type ChannelDto = AntennaFields & {
   stream_id: number
   num: number
   name: string
@@ -195,7 +209,7 @@ export type EpgNowRow = {
   next: EpgProgrammeDto | null
 }
 
-export type EpgGridDto = {
+export type EpgGridDto = AntennaFields & {
   stream_id: number
   num: number
   name: string
@@ -313,6 +327,14 @@ export function preferAvplayer(): boolean {
   return isiOS || isSafari
 }
 
+/** Antenna (network tuner) channels have ids in a range of their own
+ *  (crates/iptv/src/tuner.rs, TUNER_ID_BASE). */
+export function isTunerChannel(streamId: number | string): boolean {
+  return Number(streamId) >= 9e12
+}
+
+const hasMse = () => typeof window !== 'undefined' && ('MediaSource' in window || 'ManagedMediaSource' in window)
+
 export const iptvApi = Object.assign({
   categories: (kind: IptvKind) => get<CategoryDto[]>('/categories', { kind }),
   listLive: (params: ListParams = {}) => get<PagedDto<ChannelDto>>('/live', params),
@@ -368,11 +390,16 @@ export const iptvApi = Object.assign({
   // leaves this account's other live tuners alone (streamLive.ts isPreview).
   grantLive: (streamId: string, opts?: { avplayer?: boolean; intent?: 'preview' }) => {
     const query = new URLSearchParams()
-    if (opts?.avplayer ?? true) query.set('client', 'avplayer')
+    // A tuner channel's stream is made for its player: `web` is hls.js (AAC
+    // sound, blocking reloads), `avplayer` a native one (AC-3 as broadcast).
+    if (opts?.avplayer ?? true) query.set('client', isTunerChannel(streamId) && hasMse() ? 'web' : 'avplayer')
     if (opts?.intent) query.set('intent', opts.intent)
     const qs = query.toString()
     return grant(`/stream/live/${streamId}/grant${qs ? `?${qs}` : ''}`)
   },
+  /** Tell the server a tuner channel may be opened next, so an idle tuner can
+   *  hold it. A hint: takes no slot, and its failure means nothing. */
+  warmLive: (streamId: number) => post<void>(`/stream/live/${streamId}/grant?intent=warm`),
   grantVod: (streamId: string) => grant(`/stream/vod/${streamId}/grant`),
   grantSeries: (episodeId: string) => grant(`/stream/series/${episodeId}/grant`),
   grantCatchup: (streamId: number, startUtc: string, durationMin: number) =>

@@ -287,6 +287,13 @@ async fn pending_is_the_oldest_completed_recording_without_a_state_row_at_this_r
     completed(&pool, "early", "2026-06-17T13:00:00.000Z").await;
     completed(&pool, "failed", "2026-06-17T12:30:00.000Z").await;
     completed(&pool, "nofile", "2026-06-17T12:10:00.000Z").await;
+    // An antenna recording is a folder of parts: not for the detector.
+    completed(&pool, "antenna", "2026-06-17T12:20:00.000Z").await;
+    sqlx::query("UPDATE dvr_recordings SET channel_stream_id = ? WHERE id = 'antenna'")
+        .bind(crate::tuner::TUNER_ID_BASE + 5_001)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("UPDATE dvr_recordings SET status = 'failed' WHERE id = 'failed'")
         .execute(&pool)
         .await

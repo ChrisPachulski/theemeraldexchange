@@ -200,6 +200,19 @@ services:
       XTREAM_HOST: "${XTREAM_HOST:-}"
       XTREAM_USERNAME: "${XTREAM_USERNAME:-}"
       XTREAM_PASSWORD: "${XTREAM_PASSWORD:-}"
+      # Antenna TV (HDHomeRun-class network tuner): a comma list of host[:port].
+      # Works with or without an Xtream provider. Broadcast discovery
+      # (HDHOMERUN_DISCOVER) cannot leave this bridged network, so name the host.
+      HDHOMERUN_HOSTS: "${HDHOMERUN_HOSTS:-}"
+      HDHOMERUN_DISCOVER: "${HDHOMERUN_DISCOVER:-0}"
+      # Warm tuners, stream rings and the tuner encoder: see .env.example.
+      IPTV_TUNER_WARM: "${IPTV_TUNER_WARM:-3}"
+      IPTV_TUNER_WARM_SPARE: "${IPTV_TUNER_WARM_SPARE:-0}"
+      IPTV_TUNER_WHOLE: "${IPTV_TUNER_WHOLE:-0}"
+      IPTV_TUNER_RING_SECS: "${IPTV_TUNER_RING_SECS:-10}"
+      IPTV_TUNER_RING_MB: "${IPTV_TUNER_RING_MB:-32}"
+      IPTV_TUNER_RING_RECORDING_MB: "${IPTV_TUNER_RING_RECORDING_MB:-96}"
+      IPTV_TUNER_MAX_HEIGHT: "${IPTV_TUNER_MAX_HEIGHT:-0}"
       STREAM_TOKEN_SECRET: "${STREAM_TOKEN_SECRET}"
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
       MEDIA_INTERNAL_PRINCIPAL_MODE: "enforce"

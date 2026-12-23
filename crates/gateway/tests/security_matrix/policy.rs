@@ -1363,6 +1363,89 @@ pub fn rows() -> Vec<Row> {
             .or_token(K::Recording, "rec1"),
             row(
                 s,
+                "PATCH",
+                "/api/dvr/recordings/{id}",
+                Admin,
+                "changes a recording's padding or priority",
+            )
+            .at("/api/dvr/recordings/rec1")
+            .body(json!({})),
+            row(
+                s,
+                "GET",
+                "/api/dvr/recordings/{id}/hls/{file}",
+                Uncapped,
+                "an antenna recording encoded for its viewer, by grant or session",
+            )
+            .at("/api/dvr/recordings/rec1/hls/index.m3u8")
+            .or_token(K::Recording, "rec1"),
+            row(
+                s,
+                "GET",
+                "/api/dvr/conflicts",
+                Member,
+                "recordings that have no tuner",
+            ),
+            row(
+                s,
+                "GET",
+                "/api/dvr/rules",
+                Member,
+                "the household's series rules",
+            ),
+            row(
+                s,
+                "POST",
+                "/api/dvr/rules",
+                Admin,
+                "records a series: tuners and disk",
+            )
+            .body(json!({})),
+            row(
+                s,
+                "POST",
+                "/api/dvr/rules/preview",
+                Admin,
+                "what a series rule would record",
+            )
+            .body(json!({})),
+            row(
+                s,
+                "POST",
+                "/api/dvr/rules/from-programme",
+                Admin,
+                "records the series of a guide entry",
+            )
+            .body(json!({})),
+            row(s, "GET", "/api/dvr/rules/{id}", Member, "one series rule")
+                .at("/api/dvr/rules/rule1"),
+            row(
+                s,
+                "PATCH",
+                "/api/dvr/rules/{id}",
+                Admin,
+                "changes a series rule",
+            )
+            .at("/api/dvr/rules/rule1")
+            .body(json!({})),
+            row(
+                s,
+                "DELETE",
+                "/api/dvr/rules/{id}",
+                Admin,
+                "removes a series rule",
+            )
+            .at("/api/dvr/rules/rule1"),
+            row(
+                s,
+                "GET",
+                "/api/dvr/rules/{id}/upcoming",
+                Member,
+                "what a series rule records next",
+            )
+            .at("/api/dvr/rules/rule1/upcoming"),
+            row(
+                s,
                 "GET",
                 "/api/dvr/recordings/{id}/markers",
                 Member,
@@ -1710,6 +1793,62 @@ pub fn rows() -> Vec<Row> {
         )
         .at("/api/iptv/categories?kind=live"),
         i("GET", "/api/iptv/live", Member, "the channel list"),
+        i(
+            "GET",
+            "/api/iptv/tuners",
+            Admin,
+            "the household's tuners and their addresses",
+        ),
+        i("POST", "/api/iptv/tuners", Admin, "adds a tuner by address").body(json!({})),
+        i(
+            "POST",
+            "/api/iptv/tuners/discover",
+            Admin,
+            "looks for tuners on the network",
+        ),
+        i(
+            "GET",
+            "/api/iptv/tuners/{device}/scan",
+            Admin,
+            "a channel scan's progress",
+        )
+        .at("/api/iptv/tuners/none/scan"),
+        i(
+            "POST",
+            "/api/iptv/tuners/{device}/scan",
+            Admin,
+            "starts a channel scan",
+        )
+        .at("/api/iptv/tuners/none/scan"),
+        i(
+            "GET",
+            "/api/iptv/tuners/{device}/lineup",
+            Admin,
+            "a tuner's channels",
+        )
+        .at("/api/iptv/tuners/none/lineup"),
+        i(
+            "POST",
+            "/api/iptv/tuners/{device}/lineup",
+            Admin,
+            "reads a tuner's channels again",
+        )
+        .at("/api/iptv/tuners/none/lineup"),
+        i(
+            "PUT",
+            "/api/iptv/tuners/{device}/channels/{stream_id}",
+            Admin,
+            "lists a channel in the guide or takes it out",
+        )
+        .at("/api/iptv/tuners/none/channels/9000100005001")
+        .body(json!({})),
+        i(
+            "DELETE",
+            "/api/iptv/tuners/{device}",
+            Admin,
+            "forgets a tuner",
+        )
+        .at("/api/iptv/tuners/none"),
         i("GET", "/api/iptv/vod", Member, "the on-demand list"),
         i("GET", "/api/iptv/vod/{id}", Member, "one on-demand title").at("/api/iptv/vod/7"),
         i("GET", "/api/iptv/series", Member, "the series list"),
