@@ -3,7 +3,7 @@
 // pass could drive is judged by the rules here, and marked `static`.
 import fs from 'node:fs'
 import path from 'node:path'
-import { composeDefault, defined, ffmpegGiven, fnOf, option, redirectOf, rustPolicy, split } from './given.mjs'
+import { composeDefault, defined, ffmpegGiven, fnOf, option, redirectOf, rustPolicy, split, unfolded } from './given.mjs'
 import { balanced, isRustTest, lineOf, production, walk } from './inventory.mjs'
 
 const VENDOR = /['"`]https:\/\/([a-z0-9.-]+)/i
@@ -45,7 +45,7 @@ function wrapping(texts) {
         if (c[1] !== 'fetch' && !found.has(c[1])) continue
         const args = split(balanced(f.body.slice(c.index + c[0].length)) ?? '')
         const first = args[0]?.match(/^[\w$]+/)?.[0]
-        if (!f.params.includes(first) || !/^[\w$]+(\.(toString\(\)|href))?$/.test(args[0])) continue
+        if (!f.params.includes(first) || !/url|uri|input|href|endpoint|target|link|path|req/i.test(first) || !/^[\w$]+(\.(toString\(\)|href))?$/.test(args[0])) continue
         const inner = found.get(c[1])
         const scope = { text, at: m.index + f.from + c.index, near: f.body, param: (n) => f.params.includes(n) }
         let said = redirectOf(args[inner ? inner.init : 1], scope, inner?.said?.otherwise)
@@ -194,6 +194,7 @@ function staticTs(s, { consts, guarded, wrappers, texts, probed }) {
   const named = [...`${dest} ${first}`.matchAll(/\b([A-Z][A-Z_]+)\b/g)].map((m) => consts[m[1]]).filter(Boolean)
   const host = (dest.match(VENDOR) ?? named.join(' ').match(VENDOR))?.[1]
   if (host) return { verdict: 'open', proof: 'static', what: `follows redirects, so ${host} can send the request on to any address` }
+  if (/\b(creds|panel|xtream)\b/i.test(unfolded(dest, scope, 2))) return { verdict: 'open', proof: 'static', what: 'follows redirects, so the IPTV provider can send the request on to any address' }
   if (/dsn/i.test(text) && /storeUrl|dsn/i.test(dest)) return { verdict: 'operator', proof: 'static', what: "goes to the operator's own crash reporting" }
   if (enclosing?.params.includes(first.match(/^\w+/)?.[0]) && wrappers.has(s.fn)) return { verdict: 'wrapper', proof: 'static', what: 'fetches what its caller names; see the callers' }
   if (/env\.\w*(url|host|dsn)/i.test(dest) || /\benv\.\w*(Url|URL|HOST)\b/.test(s.body)) return { verdict: 'operator', proof: 'static', what: "goes to the operator's own service" }

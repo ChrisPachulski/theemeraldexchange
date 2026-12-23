@@ -17,7 +17,13 @@ export async function play(t) {
   const isAdmin = async (who) => ok(await as(who, 'GET', '/api/admin/members')) || ok(await as(who, 'GET', '/api/users/policies'))
 
   /** Another administrator, by an invite where that can be played. */
-  const second = async (invite) => (plexWorks ? plex(fresh(), invite) : t.placed(fresh(), 'admin'))
+  const second = async (invite) => {
+    if (!plexWorks) return t.placed(fresh(), 'admin')
+    const w = await plex(fresh(), invite ?? await invited())
+    // Before invites could name a role, one was made in the members list.
+    if (w.in && !(await isAdmin(w))) db((d) => d.prepare("UPDATE members SET role = 'admin' WHERE sub = ?").run(w.sub))
+    return w
+  }
 
   // ── who may become a member ───────────────────────────────────────────────
 
@@ -163,7 +169,6 @@ export async function play(t) {
   })
   await story('an administrator who is made a member is one everywhere at once', async (fail) => {
     const c = await invited({ role: 'admin' })
-    need(c, 'no invites here')
     const w = await second(c)
     need(w.in && await isAdmin(w), 'an administrator cannot be invited here')
     const d = await link(w)
@@ -230,6 +235,7 @@ export async function play(t) {
     const m = await join()
     const POLL = 'POST /api/auth/device/link/poll'
     const d = await link(m)
+    need(d.code, 'no link codes here')
     secretly.push(d.token)
     if (tokenOf(await ask('POST', '/api/auth/device/link/poll', { body: { code: d.code, device_id: d.id } }))) fail(POLL, 'a used code gives another token', 'stranger')
     const start = async (id) => (await ask('POST', '/api/auth/device/link/start', { body: { device_id: id, device_name: 'TV', device_platform: 'tvos' } })).json.code
@@ -256,15 +262,15 @@ export async function play(t) {
     const w = await join()
     const d = await link(w)
     // Approved by them, not yet collected.
-    const half = (await ask('POST', '/api/auth/device/link/start', { body: { device_id: 'half', device_name: 'TV', device_platform: 'tvos' } })).json.code
-    await as(w, 'POST', '/api/auth/device/link/claim', { code: half })
+    const half = (await ask('POST', '/api/auth/device/link/start', { body: { device_id: 'half', device_name: 'TV', device_platform: 'tvos' } })).json?.code
+    if (half) await as(w, 'POST', '/api/auth/device/link/claim', { code: half })
     const group = (await as(w, 'POST', '/api/syncplay/groups', { media_kind: 'movie', media_id: 1 })).json?.id
     need(await works(w) && await works(d), 'a member cannot use the site here')
     const from = log.length
     need(ok(await as(owner, 'DELETE', `/api/admin/members/${encodeURIComponent(w.sub)}`)), 'members cannot be removed here')
     if (await works(w)) fail(MEMBERS, 'a removed member keeps their session', 'revoked')
     if (await works(d)) fail(MEMBERS, "a removed member's device keeps working", 'revoked')
-    const late = tokenOf(await ask('POST', '/api/auth/device/link/poll', { body: { code: half, device_id: 'half' } }))
+    const late = half && tokenOf(await ask('POST', '/api/auth/device/link/poll', { body: { code: half, device_id: 'half' } }))
     if (late && await works({ sub: w.sub, token: late })) fail(MEMBERS, 'a device a removed member had approved can still be linked', 'revoked')
     if (group && ok(await as(w, 'GET', `/api/syncplay/groups/${group}`))) fail(MEMBERS, 'a removed member keeps following their group', 'revoked')
     const told = log.slice(from).some((x) => x.host === 'iptv' && x.path.includes('revoke-playlist-tokens') && decodeURIComponent(x.path).includes(w.sub))
@@ -579,7 +585,7 @@ export async function play(t) {
     const words = { 'a session': m.cookie.split('=')[1], 'a device token': d.token, 'a stream token': st, 'an invite': code, ...Object.fromEntries(secretly.map((s) => [s.startsWith('sk-ant') ? "a member's API key" : s.length < 30 ? 'an invite code' : 'a credential', s])) }
     await ask('GET', `/api/media/stream/movie/1?t=${st}`)
     await ask('GET', `/api/iptv/stream/live/7.ts?t=${st}`)
-    await ask('GET', `/api/auth/workos/start?invite=${code}`)
+    if ((await ask('GET', '/api/auth/workos/start')).status === 302) await ask('GET', `/api/auth/workos/start?invite=${code}`)
     await as(m, 'GET', '/api/me')
     await as(d, 'GET', '/api/me')
     await plex(fresh(), code)

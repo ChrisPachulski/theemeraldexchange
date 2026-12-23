@@ -231,7 +231,12 @@ async function invited(over = {}, by = owner) {
 async function link(who, id = `tv-${++next}`) {
   const start = await ask('POST', '/api/auth/device/link/start', { body: { device_id: id, device_name: 'TV', device_platform: 'tvos' } })
   const code = start.json?.code
-  need(code, 'no device link here')
+  if (!code && plexWorks) {
+    // Before link codes, a device paired by its owner's own Plex sign-in.
+    const r = await ask('POST', '/api/auth/device/poll', { body: { pinId: Number(who.id), device_id: id, device_name: 'TV', device_platform: 'tvos' } })
+    if (tokenOf(r)) return { sub: who.sub, token: tokenOf(r), id, code: null, r }
+  }
+  need(code, 'no device can be linked here')
   need(ok(await as(who, 'POST', '/api/auth/device/link/claim', { code })), 'a member cannot approve a device here')
   const r = await ask('POST', '/api/auth/device/link/poll', { body: { code, device_id: id } })
   need(tokenOf(r), 'an approved device gets no token here')
@@ -240,6 +245,7 @@ async function link(who, id = `tv-${++next}`) {
 const jtiOf = (id) => db((d) => d.prepare('SELECT jti FROM device_tokens WHERE device_id = ? ORDER BY rowid DESC').get(id))?.jti
 /** Whether this credential still opens anything. */
 const works = async (who) => {
+  if (!who.cookie && !who.token) return false
   for (const p of ['/api/me', '/api/devices/self', '/api/watchlist', '/api/policy']) if (ok(await as(who, 'GET', p))) return true
   return false
 }
