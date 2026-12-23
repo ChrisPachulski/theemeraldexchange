@@ -688,6 +688,10 @@ impl Index {
     }
 }
 
+/// How good a typo'd title match is: (off-year, edits, fewer votes), the
+/// smallest wins.
+type FuzzyRank = (bool, usize, std::cmp::Reverse<u32>);
+
 impl Catalog for Index {
     fn title(&self, key: &str) -> Option<TitleRef> {
         self.titles_keyed(key)
@@ -707,8 +711,7 @@ impl Catalog for Index {
         if budget == 0 {
             return None;
         }
-        // (off-year, distance, fewer votes): smallest wins.
-        let mut best: Option<((bool, usize, std::cmp::Reverse<u32>), u32)> = None;
+        let mut best: Option<(FuzzyRank, u32)> = None;
         let mut hashes: Vec<u32> = text::delete_hashes(key).iter().map(|&h| h as u32).collect();
         hashes.sort_unstable();
         hashes.dedup();
