@@ -3,6 +3,10 @@ import IptvPlayer, { type LiveLostReason } from '../player/IptvPlayer'
 import { iptvApi, type StreamGrant } from '../../lib/api/iptv'
 import { ApiError } from '../../lib/api/errors'
 import { useModalA11y } from '../../lib/hooks/useModalA11y'
+import { isTvMode } from '../../tv/mode'
+import { CastButton } from '../cast/CastButton'
+import { cast } from '../../lib/cast/cast'
+import { TvChannelSurf } from '../../tv/TvChannelSurf'
 import { MiniGuide } from './MiniGuide'
 import { OFFLINE_REPROBE_MS, RECONNECT_ATTEMPTS, reconnectWaitMs } from './liveReconnect'
 
@@ -152,6 +156,19 @@ export function LivePlayerModal({
     void reconnect()
   }
 
+  const castChannel = () => {
+    // Free this tuner before the device asks for the same channel: the server
+    // keys the running stream by member and channel, not by session.
+    const sid = sessionRef.current
+    const after = sid ? iptvApi.killSession(sid).catch(() => undefined) : undefined
+    onClose()
+    void cast.play(
+      { source: 'live', id: itemId, title: playing.title, guideCategoryIds, favorites: [...favorites] },
+      0,
+      { after, openPanel: true },
+    )
+  }
+
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!live || e.key !== 'g' || e.metaKey || e.ctrlKey || e.altKey) return
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
@@ -181,6 +198,7 @@ export function LivePlayerModal({
             Guide
           </button>
         )}
+        {live && <CastButton onConnected={castChannel} />}
         <button className="iptv-player-modal__close" type="button" onClick={onClose} aria-label="Close player">
           ×
         </button>
@@ -222,6 +240,14 @@ export function LivePlayerModal({
           </div>
         )}
       </div>
+      {live && isTvMode() && (
+        <TvChannelSurf
+          categoryIds={guideCategoryIds}
+          favorites={favorites}
+          currentStreamId={Number(itemId)}
+          onPick={(row) => onSurf({ stream_id: row.stream_id, name: row.name })}
+        />
+      )}
       {live && guideOpen && (
         <MiniGuide
           categoryIds={guideCategoryIds}

@@ -11,6 +11,8 @@ import { apiUrl } from './api/base'
 
 interface ExchangeBootConfig {
   glitchtipDsn?: string
+  /** Chromecast application id (src/lib/cast/castConfig.ts). */
+  castAppId?: string
 }
 
 declare global {

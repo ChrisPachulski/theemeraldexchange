@@ -1,0 +1,308 @@
+/* Casting: the button in the player header, the "now casting" bar while
+ * browsing, and its panel. Tokens from src/styles/tokens.css; the transport
+ * reuses the player bar's buttons and scrubber (MediaControls.css). */
+
+/* --- the button ----------------------------------------------------------- */
+.cast-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin-left: auto;
+  margin-right: var(--s-2);
+}
+.iptv-player-modal__guide + .cast-button {
+  margin-left: 0;
+}
+.cast-button__pick {
+  width: 2.75rem;
+  height: 2.75rem;
+  color: var(--text);
+}
+.cast-button__pick:hover {
+  color: var(--emerald-hover);
+}
+.cast-button__error {
+  font-size: var(--t-sm);
+  color: var(--text-muted);
+}
+
+/* --- pills ------------------------------------------------------------------ */
+.cast-pill {
+  flex: none;
+  min-height: 44px;
+  padding: var(--s-2) var(--s-4);
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  font-weight: var(--w-ui);
+  letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase;
+  color: var(--text);
+  cursor: pointer;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pod);
+  transition: background-color var(--dur-fast) var(--ease);
+}
+.cast-pill:hover {
+  background: var(--border);
+}
+.cast-pill--primary {
+  background: var(--emerald);
+  border-color: transparent;
+}
+.cast-pill--primary:hover {
+  background: var(--emerald-dim);
+}
+.cast-pill:focus-visible,
+.cast-bar__open:focus-visible,
+.cast-panel__close:focus-visible {
+  outline: 2px solid var(--emerald);
+  outline-offset: 2px;
+}
+
+/* --- the bar ---------------------------------------------------------------- */
+:root[data-casting] {
+  --cast-bar-h: 64px;
+}
+.cast-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-nav);
+  box-sizing: border-box;
+  height: var(--cast-bar-h, 64px);
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 0 var(--pod-inset);
+  color: var(--text);
+  background: color-mix(in oklch, var(--surface) 88%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+  border-top: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--frost);
+}
+.cast-bar__progress {
+  position: absolute;
+  left: 0;
+  top: -1px;
+  height: 2px;
+  width: var(--progress, 0%);
+  background: var(--emerald);
+}
+.cast-bar__open {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 0;
+  text-align: left;
+  color: var(--emerald);
+  cursor: pointer;
+  background: none;
+  border: 0;
+  border-radius: var(--r-sm);
+}
+.cast-bar__text {
+  min-width: 0;
+  display: grid;
+}
+.cast-bar__title,
+.cast-bar__status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cast-bar__title {
+  font-family: var(--font-display);
+  font-size: var(--t-sm);
+  font-weight: var(--w-title);
+  color: var(--text);
+}
+.cast-bar__status {
+  font-size: var(--t-xs);
+  color: var(--text-muted);
+}
+.cast-bar__button {
+  width: 2.75rem;
+  height: 2.75rem;
+  color: var(--text);
+}
+.cast-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The chrome that lives on the bottom edge moves up by the bar's height. */
+:root[data-casting] body {
+  padding-bottom: var(--cast-bar-h);
+}
+:root[data-casting] .tv-tab__dock,
+:root[data-casting] .home::after {
+  bottom: var(--cast-bar-h);
+}
+:root[data-casting] .tv-tab__mode-anchor,
+:root[data-casting] .home__entries,
+:root[data-casting] .replay-btn:not(.replay-btn--inline) {
+  bottom: calc(var(--pod-inset) + var(--cast-bar-h));
+}
+:root[data-casting] .toast {
+  bottom: calc(var(--s-5) + var(--cast-bar-h));
+}
+
+/* --- the panel -------------------------------------------------------------- */
+.cast-panel {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: var(--s-4);
+  background: var(--scrim);
+}
+.cast-panel__card {
+  box-sizing: border-box;
+  width: min(100%, 34rem);
+  max-height: 100%;
+  overflow: auto;
+  display: grid;
+  gap: var(--s-4);
+  padding: var(--s-6);
+  color: var(--text);
+  background: var(--surface);
+  border-radius: var(--r-xl);
+  box-shadow: inset 0 1px 0 var(--frost), 0 30px 60px -28px var(--ink);
+}
+.cast-panel__card:focus {
+  outline: none;
+}
+/* Grid items may not push the card wider than the screen (the guide strip). */
+.cast-panel__card > * {
+  min-width: 0;
+}
+.cast-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+.cast-panel__status {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin: 0;
+  font-size: var(--t-sm);
+  color: var(--emerald-hover);
+}
+.cast-panel__close {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  font-size: var(--t-lg);
+  line-height: 1;
+  color: var(--text-muted);
+  cursor: pointer;
+  background: none;
+  border: 0;
+  border-radius: var(--r-pod);
+}
+.cast-panel__close:hover {
+  color: var(--text);
+}
+.cast-panel__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--t-lg);
+  font-weight: var(--w-title);
+  line-height: 1.2;
+  letter-spacing: var(--tr-tight);
+  overflow-wrap: anywhere;
+}
+.cast-panel__error {
+  margin: 0;
+  padding: var(--s-3);
+  font-size: var(--t-sm);
+  background: oklch(0.30 0.080 25);
+  border-radius: var(--r-md);
+}
+.cast-panel__seek {
+  display: grid;
+  justify-items: end;
+  gap: var(--s-1);
+}
+.cast-panel__seek .media-controls__scrubber {
+  width: 100%;
+}
+.cast-panel__transport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-3);
+}
+.cast-panel__transport .media-controls__button {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+.cast-panel__transport .cast-panel__play {
+  width: 3.5rem;
+  height: 3.5rem;
+  color: var(--text);
+  background: var(--emerald);
+}
+.cast-panel__transport .cast-panel__play:hover {
+  background: var(--emerald-dim);
+}
+.cast-panel__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  font-size: var(--t-sm);
+}
+/* The player bar's phone layout moves its scrubber to a row of its own. */
+.cast-panel__row .media-controls__scrubber {
+  order: 0;
+  flex-basis: auto;
+}
+.cast-panel__row select {
+  max-width: 65%;
+  min-height: 44px;
+  padding: var(--s-2) var(--s-3);
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.cast-panel__row select:focus-visible {
+  outline: none;
+  border-color: var(--emerald);
+}
+.cast-panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s-2);
+}
+
+@media (max-width: 520px) {
+  .cast-panel {
+    place-items: end stretch;
+    padding: 0;
+  }
+  .cast-panel__card {
+    width: 100%;
+    padding: var(--s-5) var(--s-4);
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
+  }
+  /* Two pills and a title do not fit a phone: Stop lives in the panel. */
+  .cast-bar > .cast-pill:last-child {
+    display: none;
+  }
+}

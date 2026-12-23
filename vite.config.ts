@@ -1,5 +1,25 @@
-import { defineConfig, loadEnv } from 'vite'
+import { readFileSync, readdirSync } from 'node:fs'
+import path from 'node:path'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+
+// The Chromecast receiver page (clients/chromecast/receiver), published with the
+// site at /cast/ when casting is configured. The Cast device loads it from
+// there, and that origin is one the API already answers: the API's own, or the
+// allow-listed site of a split deployment. Without an id nothing is added.
+function castReceiver(configured: boolean): Plugin {
+  const dir = path.resolve(import.meta.dirname, 'clients/chromecast/receiver')
+  return {
+    name: 'cast-receiver',
+    apply: 'build',
+    generateBundle() {
+      if (!configured) return
+      for (const name of readdirSync(dir)) {
+        this.emitFile({ type: 'asset', fileName: `cast/${name}`, source: readFileSync(path.join(dir, name)) })
+      }
+    },
+  }
+}
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
@@ -20,6 +40,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [
       react(),
+      castReceiver(!!env.VITE_CAST_APP_ID?.trim()),
       {
         name: 'release-meta',
         transformIndexHtml: () => [{ tag: 'meta', attrs: { name: 'release', content: release }, injectTo: 'head' }],
@@ -32,6 +53,10 @@ export default defineConfig(({ mode }) => {
       chunkSizeWarningLimit: 520,
     },
     server: {
+      // Agent worktrees live under .claude/worktrees. A changed tsconfig or
+      // index.html in one would reload every page this server has open.
+      // Anchored to this root, so a server run inside a worktree still watches.
+      watch: { ignored: [`${process.cwd()}/.claude/**`] },
       proxy: {
         '/api': { target: backendTarget, changeOrigin: false },
       },

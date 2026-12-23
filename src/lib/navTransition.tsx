@@ -1,3 +1,5 @@
+import { publicUrl } from './publicUrl'
+import { isTvMode } from '../tv/mode'
 import {
   createContext,
   useContext,
@@ -82,7 +84,8 @@ export function NavTransitionProvider({ children }: { children: ReactNode }) {
     // tabs frequently for ops work and the wait gets in the way.
     // Still mark it played so a non-admin signing in afterward
     // doesn't get an unexpected first-play.
-    if (isAdmin || prefersReducedMotion()) {
+    // TV mode skips it too: one video decoder, and it is the player's.
+    if (isAdmin || prefersReducedMotion() || isTvMode()) {
       markPlayed()
       navigate(next)
       return
@@ -97,7 +100,7 @@ export function NavTransitionProvider({ children }: { children: ReactNode }) {
 
   const replay = () => {
     if (active !== null) return
-    if (prefersReducedMotion()) return
+    if (prefersReducedMotion() || isTvMode()) return
     setActive({ mode: 'replay', target: null })
   }
 
@@ -133,7 +136,7 @@ export function NavTransitionProvider({ children }: { children: ReactNode }) {
             onEnded={finish}
             onError={finish}
           >
-            <source src="/nav-transition.mp4" type="video/mp4" />
+            <source src={publicUrl('nav-transition.mp4')} type="video/mp4" />
           </video>
         </div>
       )}

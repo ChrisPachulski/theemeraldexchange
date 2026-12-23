@@ -1,7 +1,10 @@
 /* eslint-disable react-refresh/only-export-components -- this file exports pure
    track-switcher helpers alongside the default IptvPlayer component so they can be
    unit-tested directly; fast-refresh is irrelevant for these pure functions. */
+import { mediaAuthorization } from '../../tv/packaged'
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { isTvMode } from '../../tv/mode'
 import type HlsInstance from 'hls.js'
 import type { HlsConfig } from 'hls.js'
 import type { StreamGrant } from '../../lib/api/iptv'
@@ -161,6 +164,12 @@ export function selectedSubtitleFromVideo(video: HTMLVideoElement): number {
 
 function safePlay(video: HTMLVideoElement): void {
   void video.play().catch(() => undefined)
+}
+
+/** mpegts.js hands back the element's play() promise, which rejects when a
+ *  channel change or a reload interrupts it: the next play() has it covered. */
+function playEngine(player: MpegtsPlayer): void {
+  void Promise.resolve(player.play()).catch(() => undefined)
 }
 
 /** A VOD remux can have audio at zero and video one AAC frame later. Chrome
@@ -778,7 +787,39 @@ export function SidecarSubtitleTrack({
 }) {
   const [attempt, setAttempt] = useState(0)
   const trackRef = useRef<HTMLTrackElement>(null)
+  // A packaged TV cannot load the .vtt as a plain <track> request (no
+  // header, so no readable reply): fetch it with the device token and hand
+  // the element a blob URL, retrying on the same schedule while extraction
+  // is still in flight.
+  const authorized = mediaAuthorization(subtitle.url) !== null
+  const [blobUrl, setBlobUrl] = useState<string | null>(null)
   useEffect(() => {
+    if (!authorized) return undefined
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let made: string | null = null
+    const load = (n: number) => {
+      fetch(subtitle.url)
+        .then((res) => (res.ok ? res.blob() : Promise.reject(new Error(String(res.status)))))
+        .then((blob) => {
+          if (cancelled) return
+          made = URL.createObjectURL(new Blob([blob], { type: 'text/vtt' }))
+          setBlobUrl(made)
+        })
+        .catch(() => {
+          if (!cancelled && n + 1 < MAX_SUBTITLE_LOAD_ATTEMPTS) timer = setTimeout(() => load(n + 1), subtitleRetryDelayMs(n))
+        })
+    }
+    load(0)
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+      if (made) URL.revokeObjectURL(made)
+      setBlobUrl(null)
+    }
+  }, [authorized, subtitle.url])
+  useEffect(() => {
+    if (authorized) return undefined
     const el = trackRef.current
     if (!el || attempt >= MAX_SUBTITLE_LOAD_ATTEMPTS) return
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -793,13 +834,14 @@ export function SidecarSubtitleTrack({
       el.removeEventListener('error', onError)
       if (timer) clearTimeout(timer)
     }
-  }, [attempt, subtitle.url])
+  }, [attempt, subtitle.url, authorized])
+  if (authorized && !blobUrl) return null
   return (
     <track
       key={attempt}
       ref={trackRef}
       kind="subtitles"
-      src={subtitle.url}
+      src={authorized ? (blobUrl as string) : subtitle.url}
       srcLang={subtitle.language ?? undefined}
       label={subtitle.language ?? 'Subtitles'}
       default={subtitle.forced}
@@ -1017,7 +1059,14 @@ export default function IptvPlayer({
               (secs) => hold?.onListed(secs),
             ),
           }),
-          xhrSetup: (xhr: XMLHttpRequest) => {
+          xhrSetup: (xhr: XMLHttpRequest, url: string) => {
+            // A packaged TV authenticates every playlist, segment and key
+            // request with its device token (never sent to another origin).
+            const authorization = mediaAuthorization(url)
+            if (authorization) {
+              if (xhr.readyState === 0) xhr.open('GET', url, true)
+              xhr.setRequestHeader('Authorization', authorization)
+            }
             xhr.addEventListener('readystatechange', () => {
               // A segment request is an arraybuffer, and reading its
               // responseText throws: every refused segment was a page error.
@@ -1229,6 +1278,8 @@ export default function IptvPlayer({
           autoCleanupMinBackwardDuration: 10,
           fixAudioTimestampGap: true,
           reuseRedirectedURL: true,
+          // Sent by the loader on the main thread and in the worker alike.
+          ...(mediaAuthorization(grant.url) ? { headers: { Authorization: mediaAuthorization(grant.url) as string } } : {}),
         },
       )
 
@@ -1272,7 +1323,7 @@ export default function IptvPlayer({
           try {
             player.unload()
             player.load()
-            void player.play()
+            playEngine(player)
           } catch {
             /* a later waiting/error will retry */
           }
@@ -1337,7 +1388,7 @@ export default function IptvPlayer({
         player.destroy()
       }
       updateNativeTracks()
-      if (autoPlay) void player.play()
+      if (autoPlay) playEngine(player)
     }
 
     void setup()
@@ -1374,6 +1425,47 @@ export default function IptvPlayer({
   // keeps it for genuine in-manifest subtitle tracks.
   const showSubtitleSelect = nativeControls && subtitleTracks.length > 0
 
+  const [trackSlot, setTrackSlot] = useState<Element | null>(null)
+  // Runs after every render on purpose: the bar (and its slot) mounts after
+  // the <video> does, and goes away with it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the setter is a no-op unless the slot changed
+  useEffect(() => {
+    if (!isTvMode()) return
+    const slot = videoRef.current?.closest('.iptv-player-modal')?.querySelector('[data-tv-track-slot]') ?? null
+    setTrackSlot((current) => (current === slot ? current : slot))
+  })
+
+  // The audio / subtitle pickers. In TV mode they sit inside the control bar,
+  // beside the subtitles control (MediaControls leaves a slot for them), so
+  // the two things a viewer looks for together are together, and arrow keys
+  // move the way the screen reads. Without a bar (live TV) they stay here.
+  const trackRow = (audioTracks.length > 0 || showSubtitleSelect) && (
+    <div className="iptv-player__controls">
+      {audioTracks.length > 0 && (
+        <label className="iptv-player__selector">
+          Audio
+          <select value={selectedAudio} onChange={(e) => chooseAudioTrack(Number(e.target.value))}>
+            {audioTracks.map((track) => (
+              <option key={track.id} value={track.id}>{track.label}</option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {showSubtitleSelect && (
+        <label className="iptv-player__selector">
+          Subtitles
+          <select value={selectedSubtitle} onChange={(e) => chooseSubtitleTrack(Number(e.target.value))}>
+            <option value={-1}>Off</option>
+            {subtitleTracks.map((track) => (
+              <option key={track.id} value={track.id}>{track.label}</option>
+            ))}
+          </select>
+        </label>
+      )}
+    </div>
+  )
+
   return (
     <div className="iptv-player">
       <video
@@ -1395,7 +1487,9 @@ export default function IptvPlayer({
         // drives the video through a same-origin blob URL, so this governs ONLY
         // the track fetch; left unset when there's no sidecar so the progressive
         // and no-subtitle paths stay byte-identical to before.
-        crossOrigin={grant.subtitle ? 'anonymous' : undefined}
+        // (A packaged TV loads the sidecar by authenticated fetch into a
+        // blob URL instead, so the element stays in no-CORS mode there.)
+        crossOrigin={grant.subtitle && !mediaAuthorization(grant.subtitle.url) ? 'anonymous' : undefined}
       >
         {grant.subtitle && (
           // Forced/narrative tracks auto-show (default); a full subtitle track
@@ -1406,32 +1500,7 @@ export default function IptvPlayer({
         )}
       </video>
 
-      {(audioTracks.length > 0 || showSubtitleSelect) && (
-        <div className="iptv-player__controls">
-          {audioTracks.length > 0 && (
-            <label className="iptv-player__selector">
-              Audio
-              <select value={selectedAudio} onChange={(e) => chooseAudioTrack(Number(e.target.value))}>
-                {audioTracks.map((track) => (
-                  <option key={track.id} value={track.id}>{track.label}</option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          {showSubtitleSelect && (
-            <label className="iptv-player__selector">
-              Subtitles
-              <select value={selectedSubtitle} onChange={(e) => chooseSubtitleTrack(Number(e.target.value))}>
-                <option value={-1}>Off</option>
-                {subtitleTracks.map((track) => (
-                  <option key={track.id} value={track.id}>{track.label}</option>
-                ))}
-              </select>
-            </label>
-          )}
-        </div>
-      )}
+      {trackSlot ? createPortal(trackRow, trackSlot) : trackRow}
 
       {error && (
         <div className="iptv-player__error" role="alert">

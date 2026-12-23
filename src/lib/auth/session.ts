@@ -1,3 +1,4 @@
+import { forgetRefusedToken, isPackagedClient, packagedSignedOut, tokenWasRefused } from '../../tv/packaged'
 import { apiUrl } from '../api/base'
 import type { AuthUser, SessionReadResult } from './types'
 
@@ -74,6 +75,9 @@ function waitForSessionRetry(delay: number, signal: AbortSignal): Promise<boolea
 }
 
 export async function readBrowserSession(signal: AbortSignal): Promise<SessionReadResult> {
+  // A packaged TV without a token can read nothing but the pairing
+  // endpoints (src/tv/packaged.ts): it is signed out, no request needed.
+  if (packagedSignedOut()) return { status: 'anonymous' }
   for (let attempt = 0; attempt < SESSION_READ_ATTEMPTS; attempt += 1) {
     if (signal.aborted) return { status: 'aborted' }
     const controller = new AbortController()
@@ -123,6 +127,13 @@ export async function readBrowserSession(signal: AbortSignal): Promise<SessionRe
     ) {
       return { status: 'aborted' }
     }
+  }
+  // On a packaged TV a refused token and a dead network look alike (the 401
+  // is unreadable there). Find out which, so a revoked TV returns to pairing
+  // and an offline one keeps its token and offers Retry.
+  if (isPackagedClient() && !signal.aborted && (await tokenWasRefused(signal))) {
+    forgetRefusedToken()
+    return { status: 'anonymous' }
   }
   return { status: 'unavailable' }
 }

@@ -368,13 +368,15 @@ bezel. The In-Library badge deliberately breaks its poster's corner (offset
   Enter/exit: 160ms translate-and-scale fade via `@starting-style`.
 - Confirm modals: Cancel is default-focused; Enter does not submit; only
   ESC and Cancel close, only an explicit Confirm click executes.
-  Destructive confirm buttons wear Warning Coral.
+  Destructive confirm buttons wear Warning Coral. TV mode is the one
+  exception: a remote has no click, so Enter on the Confirm button executes
+  (the dialog still opens on Cancel, so it takes a move and a press).
 - Every modal takes a complete a11y contract via one of two sanctioned
   mechanisms: native `<dialog>` + `showModal()` (with `useDialogDismiss`) —
   AddMovieModal, AddSeriesModal, ConfirmModal, DetailModal — or
   `role="dialog"` + `useModalA11y` (trap + Escape + focus restore) —
   EpisodePicker, MediaPlayer, ConcurrencyLimitModal, ConnectionsWidget, the
-  fullscreen IPTV player. No third pattern.
+  fullscreen IPTV player, CastPanel. No third pattern.
 
 ### Queue row (telemetry strip)
 - Same jewel-case panel as cards (12px radius). Top line: mono filename `--`
@@ -389,6 +391,15 @@ bezel. The In-Library badge deliberately breaks its poster's corner (offset
 - Bottom-center pill: 88%-alpha surface, 10px blur, label voice, frost
   inset + ink shadow. Slides up 8px on enter, animates out on dismiss.
   Copy register: "Severance — added to library." No exclamations.
+
+### Now casting
+- **Bar:** docked to the viewport bottom while a Cast device plays: 88%-alpha
+  surface, 14px blur, frost inset, 64px high, with a 2px Cut Emerald progress
+  line on its top edge. The bottom chrome (search dock, mode toggle, Home
+  entries, Replay, toasts) lifts by the bar's height.
+- **Panel:** modal panel (18px radius; a bottom sheet at ≤520px) with the
+  player bar's ghost buttons and scrubber, a filled Cut Emerald play button,
+  and pills for the actions. Status line in emerald: "Playing on <device>".
 
 ### Signature: the atmosphere pair
 - **EmeraldMark** — the brand mark is a live Three.js brilliant-cut gem

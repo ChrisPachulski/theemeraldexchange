@@ -1,0 +1,773 @@
+/* ── Living-room (10-foot) mode ────────────────────────────────────────────
+   Everything here is scoped to `html.tv` (src/tv/mode.ts): with TV mode off
+   not one rule matches and the phone-first default is untouched.
+
+   Scale: the root font size follows the screen, 1.25vw = 24px at 1920 wide
+   (16px on a 1280x720 panel, the same angular size). The type tokens are
+   lifted so the smallest step is 1rem = 24px at 1080p; literal sub-1rem
+   sizes are raised by src/tv/fontFloor.ts. Spacing tokens scale with it.
+
+   Colours: DESIGN.md's locked palette, unchanged. The TV build compiles
+   oklch()/color-mix() to static rgb at build time (vite.config.tv.ts), so
+   no colour token is redefined here. */
+
+html.tv {
+  font-size: 1.25vw;
+
+  --t-xs: 1rem;
+  --t-sm: 1rem;
+  --t-base: 1.0625rem;
+  --t-md: 1.1875rem;
+  --t-lg: 1.5rem;
+  --t-xl: 2.25rem;
+  --t-2xl: 3rem;
+
+  --s-1: 0.25rem;
+  --s-2: 0.5rem;
+  --s-3: 0.75rem;
+  --s-4: 1rem;
+  --s-5: 1.5rem;
+  --s-6: 2rem;
+  --s-7: 3rem;
+  --s-8: 4.5rem;
+  --s-9: 6rem;
+
+  /* Overscan: 5% is the broadcast title-safe margin; panels since ~2015
+     overscan little or nothing, so half of it keeps content clear without
+     wasting a tenth of the screen. */
+  --tv-safe-x: 2.5vw;
+  --tv-safe-y: 2.5vh;
+
+  --pod-h: 3.5rem;
+  --pod-inset: var(--tv-safe-y);
+  --hero-pad-top: 8.5rem;
+  --content-max: 70vw;
+  --library-max: 95vw;
+
+  /* A remote has no pointer: no cursor, no text selection, no tap flash. */
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.tv body {
+  font-size: var(--t-base);
+}
+
+html.tv small,
+html.tv sub,
+html.tv sup {
+  font-size: 1em;
+}
+
+/* ── Focus ────────────────────────────────────────────────────────────────
+   DESIGN.md: focus is a Cut Emerald outline. At ten feet it is the cursor,
+   so it is thicker (0.2rem ~ 5px at 1080p), always on for the focused
+   element (old TV engines have no :focus-visible), and carries a soft glow
+   so it reads over artwork. */
+html.tv :focus {
+  outline: 0.2rem solid var(--emerald);
+  outline-offset: 0.15rem;
+  box-shadow: 0 0 0 0.45rem rgba(0, 0, 0, 0.55), 0 0 1.6rem 0.3rem rgba(21, 163, 98, 0.55);
+}
+
+/* Containers that only hold focus for the trap (a dialog, the player's
+   picture) are not the cursor. */
+html.tv dialog:focus,
+html.tv [role='dialog']:focus,
+html.tv main:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html.tv :focus {
+    transition: outline-offset var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  }
+}
+
+/* Parked text fields look like any other field, not "disabled". */
+html.tv [data-tv-parked] {
+  cursor: default;
+}
+
+/* ── Overscan-safe page ───────────────────────────────────────────────────
+   Safety is a margin for controls and text, never a box: backgrounds, scrims
+   and scrolling rows run to the physical edge of the picture, and only what
+   has to be read or focused stays inside the safe area. So <main> itself is
+   not padded (that clipped and tinted a column narrower than the screen);
+   each screen's own gutter is raised to the safe margin instead. */
+html.tv main {
+  padding-bottom: calc(var(--tv-safe-y) + 6rem);
+}
+
+html.tv .home {
+  --home-gutter: max(var(--tv-safe-x), 1.5rem);
+}
+
+html.tv .tv-tab__controls,
+html.tv .library-tab,
+html.tv .downloads-tab,
+html.tv .users-tab,
+html.tv .search-tab,
+html.tv .iptv-tab {
+  padding-left: max(var(--tv-safe-x), 1.5rem);
+  padding-right: max(var(--tv-safe-x), 1.5rem);
+}
+
+/* Links that hand off to another app or a new browser window: a television
+   has neither. (Where such a link was the only way to do something, the
+   component says so in words instead: see DetailModal.) */
+html.tv a[target='_blank'] {
+  display: none;
+}
+
+/* ── Hover-only and :focus-visible-only affordances ───────────────────────
+   A remote has no hover, and the 2022 sets (Chromium 85) do not know
+   :focus-visible, :is() or :has(): a rule that needs one is dropped there.
+   What such rules reveal is shown for plain :focus here, or always. */
+html.tv .epg-guide__chan-fav,
+html.tv .feedback-dots,
+html.tv .trending__dismiss {
+  opacity: 1;
+}
+
+html.tv .trending__card:focus .trending__reason {
+  opacity: 1;
+  max-height: 3.5em;
+}
+
+html.tv .detail__episode--play:focus .detail__episode-thumb::after,
+html.tv .add-series__info:focus::after {
+  opacity: 1;
+}
+
+html.tv .detail__episode--play:focus .detail__episode-thumb-num {
+  opacity: 0;
+}
+
+/* Dynamic viewport units (dvh) are dropped by Chromium < 108; the plain unit
+   is the same length on a TV. (The TV build rewrites every one at build
+   time; these cover TV mode on the regular build for the two that change
+   behaviour: the guide scrolls inside its own box.) */
+html.tv .epg-guide {
+  height: calc(100vh - 12.5rem);
+}
+
+html.tv .epg-guide-wrap {
+  max-height: max(380px, calc(100vh - var(--hero-pad-top) - 6rem));
+}
+
+html.tv .epg-guide-wrap .epg-guide {
+  height: auto;
+}
+
+/* ── TV layers: on-screen keyboard and option list ────────────────────── */
+html.tv .tv-layer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding: var(--tv-safe-y) var(--tv-safe-x);
+  background: rgba(4, 9, 7, 0.78);
+  color: var(--text);
+}
+
+html.tv .tv-picker {
+  justify-content: center;
+}
+
+html.tv .tv-picker__panel,
+html.tv .tv-osk__panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  padding: 1.25rem;
+}
+
+html.tv .tv-picker__panel {
+  min-width: 24rem;
+  max-width: 60vw;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+}
+
+html.tv .tv-picker__title {
+  margin: 0 0 0.75rem;
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+html.tv .tv-picker__list {
+  overflow-y: auto;
+  padding: 0.5rem;
+}
+
+html.tv .tv-picker__option {
+  display: block;
+  width: 100%;
+  margin: 0 0 0.4rem;
+  padding: 0.6rem 1rem;
+  text-align: left;
+  font-size: var(--t-md);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+html.tv .tv-picker__option[aria-current='true'] {
+  color: var(--emerald);
+  font-weight: 600;
+}
+
+html.tv .tv-osk__value {
+  width: 46rem;
+  max-width: 100%;
+  margin: 0 0 0.75rem;
+  padding: 0.75rem 1.25rem;
+  font-size: var(--t-lg);
+  min-height: 3.4rem;
+  background: var(--surface-2);
+  border: 1px solid var(--emerald);
+  border-radius: var(--r-md);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+html.tv .tv-osk__value--empty {
+  color: var(--text-subtle);
+}
+
+html.tv .tv-osk__row {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 0.4rem;
+}
+
+html.tv .tv-osk__key {
+  width: 3.6rem;
+  height: 3rem;
+  margin: 0 0.2rem;
+  font-size: var(--t-md);
+  font-family: var(--font-mono);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+html.tv .tv-osk__key--wide {
+  width: 7.4rem;
+  font-family: var(--font-display);
+}
+
+html.tv .tv-osk__key--space {
+  width: 14rem;
+  font-family: var(--font-display);
+}
+
+html.tv .tv-osk__key--done,
+html.tv .tv-osk__key[aria-pressed='true'] {
+  background: var(--emerald-dim);
+}
+
+/* ── Pairing screen ───────────────────────────────────────────────────── */
+html.tv .tv-pair {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: var(--tv-safe-y) var(--tv-safe-x);
+}
+
+html.tv .tv-pair__eyebrow {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--emerald);
+}
+
+html.tv .tv-pair__title {
+  margin: 0.5rem 0 1.5rem;
+  font-family: var(--font-display);
+  font-size: var(--t-2xl);
+  line-height: 1.05;
+}
+
+html.tv .tv-pair__steps {
+  margin: 0 0 1.5rem;
+  padding: 0;
+  list-style-position: inside;
+  font-size: var(--t-lg);
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+html.tv .tv-pair__url {
+  display: block;
+  font-family: var(--font-mono);
+  color: var(--text);
+  font-size: var(--t-xl);
+}
+
+html.tv .tv-pair__code {
+  margin: 0 0 1.5rem;
+  padding: 0.25em 0.6em;
+  font-family: var(--font-mono);
+  font-size: 7rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  line-height: 1.1;
+  color: var(--text);
+  background: var(--surface);
+  border: 0.15rem solid var(--emerald);
+  border-radius: var(--r-xl);
+  white-space: nowrap;
+}
+
+html.tv .tv-pair__lead {
+  margin: 0 0 1rem;
+  font-size: var(--t-md);
+  color: var(--text-muted);
+}
+
+html.tv .tv-pair__error {
+  margin: 0 0 1rem;
+  font-size: var(--t-md);
+  color: var(--danger);
+}
+
+html.tv .tv-pair__server {
+  display: flex;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+
+html.tv .tv-pair__input {
+  width: 34rem;
+  margin-right: 1rem;
+  padding: 0.7rem 1rem;
+  font-size: var(--t-lg);
+  font-family: var(--font-mono);
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+html.tv .tv-pair__button {
+  padding: 0.75rem 1.75rem;
+  font-family: var(--font-display);
+  font-size: var(--t-md);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  background: var(--emerald);
+  border-radius: var(--r-pod);
+}
+
+/* ── Chrome at TV scale ───────────────────────────────────────────────────
+   The top band (brand / section pills / account) is designed for 12px
+   labels; at 24px the pills are tightened so the three clusters still share
+   one row at 16:9. */
+html.tv .top-nav__brand-stack,
+html.tv .home-nav__brand {
+  left: var(--tv-safe-x);
+}
+
+html.tv .top-nav__right,
+html.tv .home-nav__right {
+  right: var(--tv-safe-x);
+}
+
+html.tv .top-nav__tabs {
+  max-width: none;
+  flex-wrap: nowrap;
+  gap: 0.3rem;
+}
+
+html.tv .top-nav__tab,
+html.tv .home__entry {
+  letter-spacing: 0.06em;
+  padding: 0 0.75rem;
+  min-height: 2.6rem;
+  white-space: nowrap;
+}
+
+html.tv .top-nav__brand,
+html.tv .home-nav__brand {
+  letter-spacing: 0.08em;
+}
+
+html.tv select {
+  font-size: var(--t-xs);
+}
+
+/* The intro clip is a second video; TV mode never plays it (see Kraken.tsx). */
+html.tv .replay-btn {
+  display: none;
+}
+
+/* ── Player: the picture is the screen ────────────────────────────────────
+   The video fills all of it; the title and the controls are drawn over it,
+   inside the safe margins, and fade when no key has been pressed for a few
+   seconds (remote.ts sets html.tv-idle). No Fullscreen API involved: TV
+   engines lack it or gate it behind a prompt. */
+html.tv .iptv-player-modal {
+  padding: 0;
+  background: #000;
+}
+
+html.tv .iptv-player-modal > .iptv-player,
+html.tv .iptv-player-modal__stage,
+html.tv .iptv-player-modal__stage > .iptv-player {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: auto;
+  max-width: none;
+  z-index: 0;
+}
+
+html.tv .iptv-player-modal .iptv-player__video {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: contain;
+}
+
+html.tv .iptv-player-modal__header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  max-width: none;
+  padding: var(--tv-safe-y) var(--tv-safe-x) 2.5rem;
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0));
+}
+
+html.tv .iptv-player-modal .media-controls {
+  position: absolute;
+  left: var(--tv-safe-x);
+  right: var(--tv-safe-x);
+  bottom: var(--tv-safe-y);
+  z-index: 3;
+  width: auto;
+  margin: 0;
+}
+
+/* Questions and states shown instead of, or over, the picture. */
+html.tv .iptv-player-modal > .iptv-tab__status,
+html.tv .iptv-player-modal > .media-resume {
+  position: relative;
+  z-index: 2;
+}
+
+/* Live TV has no control bar: its track pickers sit bottom-left. */
+html.tv .iptv-player > .iptv-player__controls {
+  position: absolute;
+  left: var(--tv-safe-x);
+  bottom: var(--tv-safe-y);
+  z-index: 3;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  background: rgba(0, 0, 0, 0.7);
+  border-radius: var(--r-md);
+}
+
+html.tv .iptv-mini-guide {
+  position: absolute;
+  left: var(--tv-safe-x);
+  right: var(--tv-safe-x);
+  bottom: var(--tv-safe-y);
+  z-index: 4;
+  width: auto;
+  padding: 0.75rem;
+  background: rgba(0, 0, 0, 0.82);
+  border-radius: var(--r-md);
+}
+
+/* Audio and subtitles side by side in the bar, each named in words. */
+html.tv .media-controls__tracks {
+  display: inline-flex;
+  align-items: center;
+}
+
+html.tv .media-controls__tracks .iptv-player__controls {
+  margin: 0;
+  flex-wrap: nowrap;
+}
+
+html.tv .media-controls__button--labelled {
+  width: auto;
+  padding: 0 0.75rem;
+  border-radius: var(--r-pod);
+  white-space: nowrap;
+}
+
+html.tv .media-controls__button--labelled > span {
+  margin-left: 0.4rem;
+  font-size: var(--t-xs);
+}
+
+html.tv .iptv-player__selector select,
+html.tv .playback-settings__row select {
+  min-height: 2.4rem;
+  padding: 0 0.75rem;
+}
+
+/* A television is always full screen and has no second window. */
+html.tv .media-controls [aria-label='Full screen'],
+html.tv .media-controls [aria-label='Exit full screen'],
+html.tv .media-controls [aria-label='Picture in picture'] {
+  display: none;
+}
+
+/* Idle: only the picture. Prompts (Up next, Still watching) stay. */
+html.tv .iptv-player-modal__header,
+html.tv .iptv-player-modal .media-controls,
+html.tv .iptv-player > .iptv-player__controls {
+  transition: opacity var(--dur-slow) var(--ease);
+}
+
+html.tv-idle .iptv-player-modal__header,
+html.tv-idle .iptv-player-modal .media-controls,
+html.tv-idle .iptv-player > .iptv-player__controls {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Nothing of the page's chrome floats over the picture (set by remote.ts;
+   a class, because old TV engines have no :has()). */
+html.tv-playing [class^='top-nav__'],
+html.tv-playing [class^='home-nav'],
+html.tv-playing .home__entries {
+  visibility: hidden;
+}
+
+/* Shelf rows scroll from screen edge to screen edge; the gutter is padding
+   inside the scroller, so a row scrolled sideways is cut by the picture's
+   edge on both sides, not by a column. */
+html.tv .home .trending__row {
+  margin-left: calc(-1 * var(--home-gutter));
+  padding-left: var(--home-gutter);
+  scroll-padding-left: var(--home-gutter);
+  scroll-padding-right: var(--home-gutter);
+}
+
+/* The account menu stays inside the safe area and scrolls within itself. */
+html.tv .user-menu__dropdown {
+  right: 0;
+  width: 26rem;
+  max-width: calc(100vw - 2 * var(--tv-safe-x));
+  max-height: calc(100vh - 2 * var(--tv-safe-y) - 4rem);
+  overflow-y: auto;
+}
+
+/* Home's section buttons sit in the top band on a TV, where every other
+   screen has them (TopNav): one press Up from the first shelf, instead of a
+   walk down through every shelf to a bar pinned at the bottom. */
+html.tv .home__entries {
+  top: var(--pod-inset);
+  bottom: auto;
+  /* Between the brand (left) and the account control (right). */
+  left: 16rem;
+  right: 10.5rem;
+  flex-wrap: nowrap;
+  gap: 0.25rem;
+}
+
+html.tv .home__entries .home__entry {
+  padding: 0 0.6rem;
+  letter-spacing: 0.04em;
+}
+
+html.tv .home::after {
+  display: none;
+}
+
+html.tv .tv-pair__button--quiet {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+/* ── Dialogs at TV scale ──────────────────────────────────────────────────
+   Panels are sized in pixels for 12–16px type; at 24px their text and
+   buttons ran to the edge. Same proportions, in rem. */
+html.tv .confirm__panel {
+  width: min(34rem, calc(100vw - 2 * var(--tv-safe-x)));
+  padding: 2rem 2.25rem;
+}
+
+html.tv .confirm__actions {
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+html.tv .confirm__cancel,
+html.tv .confirm__confirm {
+  white-space: nowrap;
+  padding: 0.75rem 1.5rem;
+}
+
+html.tv .add-series__panel {
+  width: min(40rem, calc(100vw - 2 * var(--tv-safe-x)));
+}
+
+html.tv .iptv-conn-modal__panel {
+  width: min(100%, 44rem);
+  max-height: calc(100vh - 2 * var(--tv-safe-y));
+}
+
+html.tv .iptv-guide-modal__panel {
+  width: min(100%, 60rem);
+}
+
+html.tv .detail__panel {
+  width: min(60rem, calc(100vw - 2 * var(--tv-safe-x)));
+}
+
+html.tv .detail__panel--page,
+html.tv .trailer__panel {
+  width: min(80rem, calc(100vw - 2 * var(--tv-safe-x)));
+}
+
+/* ── Top band on every screen ─────────────────────────────────────────────
+   The brand, the section buttons and the account control are pinned; a
+   screen scrolled under them (the guide's rows, a long list) must fade out
+   instead of showing through the labels. Home already did this; in TV mode
+   every screen does, and the section buttons keep clear of the brand. */
+html.tv main::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(var(--pod-inset) + var(--pod-h) + 3rem);
+  z-index: calc(var(--z-nav, 200) - 1);
+  pointer-events: none;
+  /* Solid down past the lowest pinned label (the screen name under the
+     brand), then a short fade: a translucent band left scrolled text faintly
+     legible behind the labels. */
+  background: linear-gradient(
+    to bottom,
+    rgb(9, 15, 12) 0,
+    rgb(9, 15, 12) calc(var(--pod-inset) + var(--pod-h) + 1.25rem),
+    rgba(9, 15, 12, 0)
+  );
+}
+
+html.tv .home::before {
+  display: none;
+}
+
+html.tv .top-nav__tabs {
+  display: flex;
+  width: auto;
+  left: 17rem;
+  right: 10.5rem;
+  transform: none;
+  justify-content: center;
+}
+
+html.tv .top-nav__tab {
+  padding: 0 0.6rem;
+  letter-spacing: 0.04em;
+}
+
+html.tv .home__entries {
+  left: 17rem;
+}
+
+html.tv .top-nav__here {
+  margin-top: 0.35rem;
+}
+
+/* ── "Part of this screen couldn't be loaded" (failures.ts) ───────────────
+   Pinned inside the safe area; inside the top sheet when one
+   is open (a modal <dialog> is in the top layer, so it must be a child). */
+html.tv .tv-failed {
+  position: fixed;
+  /* Top right, under the account control: clear of the bars some screens
+     pin along the bottom, and one press Down from Account. */
+  top: calc(var(--pod-inset) + var(--pod-h) + 1.6rem);
+  right: var(--tv-safe-x);
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  max-width: calc(100vw - 2 * var(--tv-safe-x));
+  padding: 0.6rem 0.75rem 0.6rem 1.1rem;
+  border: 1px solid rgba(255, 120, 120, 0.5);
+  border-radius: 0.6rem;
+  background: rgb(24, 14, 14);
+  color: rgb(255, 214, 214);
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+html.tv .tv-failed__retry {
+  flex: none;
+  padding: 0.4rem 1rem;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 0.45rem;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+}
+
+html.tv-playing .tv-failed {
+  display: none;
+}
+
+/* ── The ring is never cut off ────────────────────────────────────────────
+   A box that scrolls sideways clips upwards and downwards too, and a box
+   with overflow: hidden clips all round: a card at its edge lost the left
+   and top of its ring. Rows get room for the ring (and give the same back
+   as negative margin, so nothing moves); boxes that must stay tight (a
+   segmented switch, a card whose button fills it, the guide's cells) draw
+   the ring inside the control instead. */
+html.tv .library-shelf__row,
+html.tv .trending__row,
+html.tv .downloads-tab__recent-row,
+html.tv .detail__season-tabs,
+html.tv .alpha {
+  padding: 0.7rem;
+  margin: -0.7rem;
+  scroll-padding: 0.7rem;
+}
+
+/* Home's rows already run from edge to edge of the picture with the safe
+   margin as their side padding: only above and below is new there. */
+html.tv .home .trending__row {
+  padding: 0.7rem var(--home-gutter);
+  margin: -0.7rem 0 -0.7rem calc(-1 * var(--home-gutter));
+}
+
+html.tv .iptv-tab__viewtoggle button:focus,
+html.tv .iptv-channel-card__play:focus,
+html.tv .epg-guide__chan-play:focus,
+html.tv .epg-guide__chan-fav:focus,
+html.tv .epg-guide__prog:focus {
+  outline-offset: -0.2rem;
+  box-shadow: none;
+}

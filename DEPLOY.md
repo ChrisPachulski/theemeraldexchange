@@ -105,6 +105,7 @@ This file is gitignored. If you ever lose it, regenerate the secrets and redeplo
 2. Netlify auto-detects `netlify.toml`; build command and publish dir come from there.
 3. **Site settings → Environment variables** → add:
    - `VITE_API_BASE_URL` = `https://api.theemeraldexchange.com`
+   - Optional, for Chromecast: `VITE_CAST_APP_ID` ([how to get one](clients/chromecast/README.md#owner-steps))
 4. **Domain management** → **Add a domain you already own** → `theemeraldexchange.com`.
 5. Netlify gives you DNS records to add. Back at https://dash.cloudflare.com/ → DNS → add the records Netlify shows you. Cloudflare's "proxied" toggle should be **OFF (DNS only)** for these records — Netlify handles its own SSL. (Cloudflare proxy in front of Netlify is fine but more moving parts; skip until needed.)
 6. Wait ~1 min for DNS propagation, then trigger the first Netlify deploy.

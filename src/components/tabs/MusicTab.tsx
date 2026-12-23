@@ -1,3 +1,4 @@
+import { useAuthedImage } from '../../tv/authedImage'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { mediaApi, type MusicAlbum, type MusicArtist } from '../../lib/api/media'
@@ -18,21 +19,24 @@ type RowProps = {
 }
 
 function MusicRow({ title, meta, art, artBlurhash, onClick }: RowProps) {
+  // A paired TV loads protected covers by authenticated fetch (a blob URL);
+  // everywhere else this is `art` unchanged.
+  const artSrc = useAuthedImage(art)
   return (
     <li>
       <button type="button" className="music-row" onClick={onClick}>
         {art !== undefined &&
-          (art ? (
+          (art && artSrc ? (
             <img
               className="music-row__art"
-              src={art}
+              src={artSrc}
               style={blurhashStyle(artBlurhash)}
               alt=""
               loading="lazy"
               decoding="async"
             />
           ) : (
-            <span className="music-row__art" aria-hidden="true" />
+            <span className="music-row__art" style={art ? blurhashStyle(artBlurhash) : undefined} aria-hidden="true" />
           ))}
         <span className="music-row__title">{title}</span>
         <span className="music-row__meta">{meta}</span>
@@ -77,6 +81,8 @@ export function MusicTab() {
           <nav className="music-crumbs" aria-label="Music library">
             <button
               type="button"
+              // TV remote: Back goes up one level of the drill (src/tv/remote.ts).
+              data-tv-back={album ? undefined : ''}
               onClick={() => {
                 setArtist(null)
                 setAlbum(null)
@@ -85,7 +91,7 @@ export function MusicTab() {
               <span aria-hidden="true">‹ </span>Artists
             </button>
             {album && (
-              <button type="button" onClick={() => setAlbum(null)}>
+              <button type="button" data-tv-back="" onClick={() => setAlbum(null)}>
                 <span aria-hidden="true">‹ </span>
                 {artist.name}
               </button>

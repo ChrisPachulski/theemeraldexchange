@@ -3,6 +3,7 @@
    context. react-refresh's fast-refresh constraint is a dev-only DX nicety
    with zero runtime impact; splitting the pair would break the standard
    context+hook idiom for no correctness gain. */
+import { packagedSignedOut } from '../../tv/packaged'
 import {
   createContext,
   useCallback,
@@ -149,6 +150,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // buttons render).
   const [authMethods, setAuthMethods] = useState<AuthCtx['authMethods']>(null)
   useEffect(() => {
+    // A packaged TV that is not paired yet cannot read this reply; it pairs
+    // by link code whatever the providers are.
+    if (packagedSignedOut()) return undefined
     let alive = true
     fetch(apiUrl('/api/auth/methods'))
       .then(async (r) => {

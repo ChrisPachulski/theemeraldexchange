@@ -1,3 +1,4 @@
+import { publicUrl } from '../../lib/publicUrl'
 import { useEffect, useRef, useState } from 'react'
 import { Kraken } from '../atmosphere/Kraken'
 import { EmeraldMark } from '../atmosphere/EmeraldMark'
@@ -265,7 +266,7 @@ function TransitionDemo() {
           onEnded={() => setState('done')}
           onError={() => setState('done')}
         >
-          <source src="/nav-transition.mp4" type="video/mp4" />
+          <source src={publicUrl('nav-transition.mp4')} type="video/mp4" />
         </video>
         {state !== 'playing' && (
           <span className="walkthrough__transition-cta">
@@ -302,10 +303,10 @@ function AtmospherePair() {
           playsInline
           autoPlay
           preload="auto"
-          poster="/kraken-poster.jpg"
+          poster={publicUrl('kraken-poster.jpg')}
         >
-          <source src="/kraken.webm" type="video/webm" />
-          <source src="/kraken.mp4" type="video/mp4" />
+          <source src={publicUrl('kraken.webm')} type="video/webm" />
+          <source src={publicUrl('kraken.mp4')} type="video/mp4" />
         </video>
         <figcaption className="walkthrough__atmos-caption">
           <span className="walkthrough__eyebrow">Home</span>
@@ -321,8 +322,8 @@ function AtmospherePair() {
           autoPlay
           preload="auto"
         >
-          <source src="/resting.webm" type="video/webm" />
-          <source src="/resting.mp4" type="video/mp4" />
+          <source src={publicUrl('resting.webm')} type="video/webm" />
+          <source src={publicUrl('resting.mp4')} type="video/mp4" />
         </video>
         <figcaption className="walkthrough__atmos-caption">
           <span className="walkthrough__eyebrow">Anywhere else</span>
