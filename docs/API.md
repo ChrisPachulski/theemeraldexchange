@@ -71,8 +71,8 @@ subject when applicable. A consumed code cannot be reused.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | POST | `/api/auth/device/link/start` | public | The server issues a link code and returns its verification URL, lifetime and polling interval. |
-| POST | `/api/auth/device/link/inspect` | session (cookie/bearer) | Body `{code}`. What the code would sign in: `{device_name, device_platform, age_secs, expires_in}`. Changes nothing. The name and platform are the device's own claims, so show them as such before approving. Errors as for claim. |
-| POST | `/api/auth/device/link/claim` | session (cookie/bearer) | Approve this device as the signed-in member. |
+| POST | `/api/auth/device/link/inspect` | session (cookie/bearer) | Body `{code}`. What the code would sign in: `{device_name, device_platform, age_secs, expires_in, same_network}`, the last `yes`, `no` or `unknown`. Changes nothing. The name and platform are the device's own claims, so show them as such before approving. Errors as for claim. |
+| POST | `/api/auth/device/link/claim` | session (cookie/bearer) | Body `{code, typed}`. Approve this device as the signed-in member. Unless `same_network` is `yes`, `typed` must be true, meaning the member typed the code off the device's screen rather than arriving with it in a link or QR; otherwise 403 `confirm_required`. A bearer caller that omits `typed` passes for now, for apps that predate it. |
 | POST | `/api/auth/device/link/poll` | public | Device polls the code; once claimed, mints a device-token Bearer identical in shape to the Plex device-pair path. |
 
 ## /api/auth/device

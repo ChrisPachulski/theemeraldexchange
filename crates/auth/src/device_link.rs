@@ -6,7 +6,7 @@
 //!
 //!   POST /api/auth/device/link/start  {device_id, device_name, device_platform}
 //!   POST /api/auth/device/link/inspect {code}            (RequireAuth)
-//!   POST /api/auth/device/link/claim  {code}             (RequireAuth)
+//!   POST /api/auth/device/link/claim  {code, typed}      (RequireAuth)
 //!   POST /api/auth/device/link/poll   {code, device_id}
 
 use axum::body::Body;
@@ -22,7 +22,9 @@ use crate::device_tokens::{self, MintInput};
 use crate::outcome::{Outcome, Phase, Provider, Reason, Reporter};
 use crate::ratelimit::Kind;
 use crate::signin::{error, internal, json_body, text};
-use crate::{AuthMode, AuthState, Error, RequireAuth, Result, Role, js_space, js_trim};
+use crate::{
+    AuthMode, AuthState, Error, RequireAuth, Result, Role, client_address, js_space, js_trim,
+};
 
 /// No 0/O/1/I, so the code survives being read off a TV and typed on a phone.
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -83,6 +85,26 @@ struct Pending {
     device_platform: String,
     age_secs: i64,
     expires_in: i64,
+    same_network: SameNetwork,
+}
+
+/// Whether the member and the device asked from one network. IPv4 against IPv6
+/// is Unknown: one household has both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SameNetwork {
+    Yes,
+    No,
+    Unknown,
+}
+
+fn same_network(device: Option<&str>, member: Option<&str>) -> SameNetwork {
+    let v6 = |n: &str| n.contains(':');
+    match (device, member) {
+        (Some(d), Some(m)) if d == m => SameNetwork::Yes,
+        (Some(d), Some(m)) if v6(d) == v6(m) => SameNetwork::No,
+        _ => SameNetwork::Unknown,
+    }
 }
 
 #[derive(Serialize)]
@@ -120,6 +142,7 @@ struct Row {
     device_platform: String,
     created_at: i64,
     expires_at: i64,
+    network: Option<String>,
     claimed_sub: Option<String>,
     claimed_username: Option<String>,
     claimed_role: Option<String>,
@@ -129,7 +152,7 @@ struct Row {
 
 async fn row(st: &AuthState, code: &str) -> Result<Option<Row>> {
     Ok(sqlx::query_as(
-        "SELECT device_id, device_name, device_platform, created_at, expires_at, claimed_sub, \
+        "SELECT device_id, device_name, device_platform, created_at, expires_at, network, claimed_sub, \
          claimed_username, claimed_role, claimed_auth_mode, consumed_at \
          FROM device_link_codes WHERE code = ?",
     )
@@ -208,8 +231,8 @@ async fn start_inner(
     let code = generate_code();
     sqlx::query(
         "INSERT INTO device_link_codes \
-         (code, device_id, device_name, device_platform, created_at, expires_at) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+         (code, device_id, device_name, device_platform, created_at, expires_at, network) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&code)
     .bind(device_id)
@@ -217,6 +240,7 @@ async fn start_inner(
     .bind(device_platform)
     .bind(now)
     .bind(now + LINK_CODE_TTL_SECS)
+    .bind(member_network(st, headers))
     .execute(&st.pool)
     .await?;
     outcome.record(Outcome::Authorized, Reason::DeviceLink);
@@ -227,6 +251,10 @@ async fn start_inner(
         interval: POLL_INTERVAL_SECS,
     })
     .into_response())
+}
+
+fn member_network(st: &AuthState, headers: &HeaderMap) -> Option<String> {
+    client_address::network(headers, st.config.trust_client_ip_headers)
 }
 
 fn already_claimed() -> Response {
@@ -283,14 +311,23 @@ async fn inspect(
         device_platform: row.device_platform,
         age_secs: (now - row.created_at).max(0),
         expires_in: row.expires_at - now,
+        same_network: same_network(
+            row.network.as_deref(),
+            member_network(&st, &headers).as_deref(),
+        ),
     })
     .into_response())
 }
 
 /// Bind the signed-in member (sub, name, live role, provider) to a code.
+///
+/// A link someone sent carries a code from the sender's network, so one tap is
+/// enough only when both are on one network. Otherwise the member must have
+/// `typed` the code off the device's screen.
 async fn claim(
     State(st): State<AuthState>,
     RequireAuth(p): RequireAuth,
+    headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
     let body = match json_body(body, MAX_BODY_BYTES).await {
@@ -301,6 +338,22 @@ async fn claim(
         Ok(found) => found,
         Err(r) => return Ok(r),
     };
+    // An app that predates `typed` leaves it out. It asks in its own sheet, so
+    // it passes until it sends the field; a browser is never excused.
+    let typed = body
+        .get("typed")
+        .and_then(Value::as_bool)
+        .unwrap_or(p.device.is_some() && body.get("typed").is_none());
+    let near = same_network(
+        row.network.as_deref(),
+        member_network(&st, &headers).as_deref(),
+    );
+    if !typed && near != SameNetwork::Yes {
+        return Ok(error(
+            StatusCode::FORBIDDEN,
+            json!({ "error": "confirm_required" }),
+        ));
+    }
     let now = st.now();
     let s = &p.session;
     // Guarded on claimed_sub so two racing claims cannot both bind.

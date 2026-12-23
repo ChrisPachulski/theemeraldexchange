@@ -94,7 +94,7 @@ async fn start_claim_poll_mints_a_device_token_for_the_claiming_member() {
     let claim = post(
         &app,
         "/claim",
-        &json!({ "code": code.to_lowercase() }).to_string(),
+        &json!({ "code": code.to_lowercase(), "typed": true }).to_string(),
         &[("cookie", &cookie)],
     )
     .await;
@@ -264,7 +264,7 @@ async fn a_plex_members_claim_mints_a_plex_device_token_that_authenticates() {
     let claim = post(
         &app,
         "/claim",
-        &json!({ "code": code }).to_string(),
+        &json!({ "code": code, "typed": true }).to_string(),
         &[("cookie", &cookie)],
     )
     .await;
@@ -413,6 +413,7 @@ async fn inspect_shows_the_request_and_changes_nothing() {
         let v = r.json();
         assert_eq!(v["device_name"], "Living room");
         assert_eq!(v["device_platform"], "tvos");
+        assert_eq!(v["same_network"], "unknown");
         assert!(v["age_secs"].as_i64().unwrap() <= 5);
         assert!((175..=180).contains(&v["expires_in"].as_i64().unwrap()));
     }
@@ -420,7 +421,8 @@ async fn inspect_shows_the_request_and_changes_nothing() {
     assert_eq!(pending.text, r#"{"status":"pending"}"#);
 
     insert_code(&st, "EXPD2345", st.now() - 1).await;
-    assert_eq!(post(&app, "/claim", &body, &auth).await.status, 200);
+    let typed = json!({ "code": code, "typed": true }).to_string();
+    assert_eq!(post(&app, "/claim", &typed, &auth).await.status, 200);
     for (code, status) in [
         ("nope", 400),
         ("ABCDEFGH", 404),
@@ -461,9 +463,14 @@ async fn a_devices_new_code_replaces_its_unclaimed_one_only() {
     let claim = |code: String| {
         let (app, auth) = (&app, &auth);
         async move {
-            post(app, "/claim", &json!({ "code": code }).to_string(), auth)
-                .await
-                .status
+            post(
+                app,
+                "/claim",
+                &json!({ "code": code, "typed": true }).to_string(),
+                auth,
+            )
+            .await
+            .status
         }
     };
     assert_eq!(claim(first).await, 404);
@@ -473,4 +480,114 @@ async fn a_devices_new_code_replaces_its_unclaimed_one_only() {
     started(&app).await;
     let done = post(&app, "/poll", &poll_body(&second, "ulid-tv-1"), &[]).await;
     assert_eq!(done.json()["status"], "authorized", "{}", done.text);
+}
+
+#[test]
+fn networks_compare_only_within_one_ip_version() {
+    use SameNetwork::*;
+    let (a, b) = (Some("198.51.100.7"), Some("203.0.113.9"));
+    let (c, d) = (Some("2001:db8:1:2::/64"), Some("2001:db8:1:3::/64"));
+    for (device, member, want) in [
+        (a, a, Yes),
+        (c, c, Yes),
+        (a, b, No),
+        (c, d, No),
+        (a, c, Unknown),
+        (c, a, Unknown),
+        (a, None, Unknown),
+        (None, a, Unknown),
+        (None, None, Unknown),
+    ] {
+        assert_eq!(same_network(device, member), want, "{device:?} {member:?}");
+    }
+}
+
+/// One tap is enough only from the device's own network. A code that arrived
+/// in a link from elsewhere has to be typed off the device's screen.
+#[tokio::test]
+async fn a_code_from_another_network_must_be_typed() {
+    let db = pool().await;
+    let st = AuthState::new((*db).clone(), config(&[("TRUST_CLIENT_IP_HEADERS", "1")]));
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let cookie = cookie(&st, APPLE, "p", Role::User);
+    let bearer = format!(
+        "Bearer {}",
+        device_token(&st, APPLE, "01HABCDEFGHJKMNPQRSTVWXYZ0", "Phone").await
+    );
+    let (home, away, v6) = ("198.51.100.7", "203.0.113.9", "2001:db8::1");
+    let browser = ("cookie", cookie.as_str());
+    let phone = ("authorization", bearer.as_str());
+    // (device at, member at, credential, extra body, inspect says, claim status)
+    for (at, from, who, extra, near, want) in [
+        (Some(home), Some(home), browser, json!({}), "yes", 200),
+        (Some(home), Some(away), browser, json!({}), "no", 403),
+        (
+            Some(home),
+            Some(away),
+            browser,
+            json!({ "typed": false }),
+            "no",
+            403,
+        ),
+        (
+            Some(home),
+            Some(away),
+            browser,
+            json!({ "typed": "true" }),
+            "no",
+            403,
+        ),
+        (
+            Some(home),
+            Some(away),
+            browser,
+            json!({ "typed": true }),
+            "no",
+            200,
+        ),
+        (Some(home), Some(v6), browser, json!({}), "unknown", 403),
+        (None, Some(home), browser, json!({}), "unknown", 403),
+        (Some(home), None, browser, json!({}), "unknown", 403),
+        // An app from before the field asks in its own sheet.
+        (Some(home), Some(away), phone, json!({}), "no", 200),
+        (
+            Some(home),
+            Some(away),
+            phone,
+            json!({ "typed": false }),
+            "no",
+            403,
+        ),
+        (
+            Some(home),
+            Some(away),
+            phone,
+            json!({ "typed": null }),
+            "no",
+            403,
+        ),
+    ] {
+        let ip = |a: Option<&'static str>| a.map(|a| ("cf-connecting-ip", a));
+        let start: Vec<_> = ip(at).into_iter().collect();
+        let code = post(&app, "/start", DEVICE, &start).await.json()["code"].clone();
+        let mut headers = vec![who];
+        headers.extend(ip(from));
+        let mut body = extra.clone();
+        body["code"] = code.clone();
+        let seen = post(&app, "/inspect", &body.to_string(), &headers).await;
+        assert_eq!(seen.json()["same_network"], near, "{at:?} {from:?}");
+        let r = post(&app, "/claim", &body.to_string(), &headers).await;
+        assert_eq!(
+            r.status, want,
+            "{at:?} {from:?} {} {extra}: {}",
+            who.0, r.text
+        );
+        if want == 403 {
+            assert_eq!(r.text, r#"{"error":"confirm_required"}"#);
+            let code = code.as_str().unwrap();
+            let poll = post(&app, "/poll", &poll_body(code, "ulid-tv-1"), &start).await;
+            assert_eq!(poll.text, r#"{"status":"pending"}"#);
+        }
+    }
 }

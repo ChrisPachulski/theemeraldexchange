@@ -2,12 +2,13 @@ import { apiUrl } from './base'
 
 export type ClaimResult = { ok: true; device_name: string; device_platform: string }
 /** What a code would sign in. The name and platform are the device's own claims. */
-export type PendingDevice = { device_name: string; device_platform: string; age_secs: number; expires_in: number }
+export type PendingDevice = { device_name: string; device_platform: string; age_secs: number; expires_in: number; same_network?: 'yes' | 'no' | 'unknown' }
 
 const REASONS: Record<string, string> = {
   unknown_code: 'That code isn’t recognised. Check it on the device and try again.',
   expired: 'That code has expired. Ask the device for a new one.',
   already_claimed: 'That code was already used.',
+  confirm_required: 'Type the code shown on the device’s own screen.',
   invalid_code: 'Codes are 8 letters and numbers.',
 }
 
@@ -44,5 +45,6 @@ export async function inspectDeviceLink(code: string): Promise<PendingDevice | n
   }
 }
 
-/** Bind the signed-in member to a device's pairing code. Throws with a short reason on failure. */
-export const claimDeviceLink = (code: string) => post<ClaimResult>('claim', { code })
+/** Bind the signed-in member to a device's pairing code. `typed`: the member typed it,
+ *  rather than opening a link that carried it. Throws with a short reason on failure. */
+export const claimDeviceLink = (code: string, typed: boolean) => post<ClaimResult>('claim', { code, typed })

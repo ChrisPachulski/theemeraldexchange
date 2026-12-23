@@ -19,7 +19,7 @@ describe('LinkDeviceModal', () => {
     claimDeviceLink.mockReset()
     claimDeviceLink.mockResolvedValue({ ok: true, device_name: 'Apple TV', device_platform: 'tvos' })
     inspectDeviceLink.mockReset()
-    inspectDeviceLink.mockResolvedValue({ device_name: 'Apple TV', device_platform: 'tvos', age_secs: 130, expires_in: 50 })
+    inspectDeviceLink.mockResolvedValue({ device_name: 'Apple TV', device_platform: 'tvos', age_secs: 130, expires_in: 50, same_network: 'yes' })
   })
 
   it('shows what is asking and links an opened code only on a tap', async () => {
@@ -31,7 +31,7 @@ describe('LinkDeviceModal', () => {
     fireEvent.click(button('Link device'))
     await waitFor(() => expect(screen.getByText(/Apple TV is signed in as you/)).toBeTruthy())
     expect(claimDeviceLink).toHaveBeenCalledTimes(1)
-    expect(claimDeviceLink.mock.calls[0][0]).toBe('ABCD2345')
+    expect(claimDeviceLink).toHaveBeenCalledWith('ABCD2345', false)
   })
 
   it('shows a typed code too before linking it', async () => {
@@ -43,6 +43,21 @@ describe('LinkDeviceModal', () => {
     await waitFor(() => expect(button('Link device')).toBeTruthy())
     expect(inspectDeviceLink).toHaveBeenCalledWith('WXYZ2345')
     expect(claimDeviceLink).not.toHaveBeenCalled()
+    fireEvent.click(button('Link device'))
+    await waitFor(() => expect(claimDeviceLink).toHaveBeenCalledWith('WXYZ2345', true))
+  })
+
+  it.each(['no', 'unknown'])('has an opened code typed when the network match is %s', async (same_network) => {
+    inspectDeviceLink.mockResolvedValue({ device_name: 'TV', device_platform: 'tvos', age_secs: 5, expires_in: 170, same_network })
+    render(<LinkDeviceModal initialCode="ABCD2345" onClose={() => {}} />)
+    const field = await screen.findByRole('textbox', { name: 'Code on the device' })
+    expect(document.body.textContent).not.toContain('ABCD2345')
+    expect(button('Link device').disabled).toBe(true)
+    fireEvent.change(field, { target: { value: 'wxyz2345' } })
+    expect(button('Link device').disabled).toBe(true)
+    fireEvent.change(field, { target: { value: 'abcd-2345' } })
+    fireEvent.click(button('Link device'))
+    await waitFor(() => expect(claimDeviceLink).toHaveBeenCalledWith('ABCD2345', true))
   })
 
   it('still asks when the server cannot describe the device', async () => {
