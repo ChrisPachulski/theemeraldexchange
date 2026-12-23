@@ -145,8 +145,8 @@ def main(argv=None) -> int:
     ap.add_argument("--media-kind", required=True, help="media-core kind, e.g. movie")
     ap.add_argument("--media-id", required=True, type=int)
     ap.add_argument("-o", "--out", required=True, help="marks document to write")
-    ap.add_argument("--analyzer", choices=("v1", "v2"), default="v1",
-                    help="v1: subtitle words and the CLIP baseline (default); v2: see pipeline.py")
+    ap.add_argument("--analyzer", choices=("v1", "v2"), default="v2",
+                    help="v2 (default): see pipeline.py; v1: the first version, kept for comparison")
     ap.add_argument("--detectors", default=None,
                     help="comma list of flashing,language,visual (default: flashing,language; all three with v2)")
     ap.add_argument("--shots-out", help="also write the cut list (JSON list of ms)")

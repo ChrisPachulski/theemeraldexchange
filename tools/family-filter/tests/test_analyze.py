@@ -56,7 +56,7 @@ class AnalyzeCliTest(unittest.TestCase):
     def run_cli(self, *args):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            rc = analyze.main(list(args))
+            rc = analyze.main(["--analyzer", "v1", *args])
         return rc, err.getvalue()
 
     def test_full_run_writes_contract_document_and_leaves_film_untouched(self):

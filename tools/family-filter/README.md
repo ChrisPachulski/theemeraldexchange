@@ -10,20 +10,21 @@ each person's own filter settings decide which of them apply during playback.
 - **Skip or mute only.** The film file is opened for reading and nothing else.
   No altered copy is ever written. The output is a small JSON file.
 - **A help, not a guarantee.** Every detector here misses things and flags
-  things it should not. Nothing in this tool has been validated for accuracy
-  on labelled films yet; `score.py` exists so that it can be. Do not describe
-  a film as "safe" because it was analyzed.
+  things it should not. What was measured, on which material, is written
+  under each version below. Do not describe a film as "safe" because it was
+  analyzed.
 
 Run it on a spare computer, not on the media server.
 
 ## Two versions
 
-`analyze.py --analyzer v1` is the first version and still the default: subtitle
-words, the flash test, and a CLIP baseline with guessed thresholds
-(`--visual-detector clip-zs`). It is kept unchanged as the comparison baseline.
+`analyze.py` runs version 2 (`analyzer_version` 0.2.0) unless told otherwise. It
+is described under [Version 2](#version-2) below and checks all four categories.
+It needs the v2 requirements and model files, and says so if they are missing.
 
-`analyze.py --analyzer v2` (`analyzer_version` 0.2.0) is described under
-[Version 2](#version-2) below. It checks all four categories by default.
+`analyze.py --analyzer v1` is the first version: subtitle words, the flash test,
+and a CLIP baseline with guessed thresholds (`--visual-detector clip-zs`). It is
+kept as the comparison baseline, and it runs without any model files.
 
 ## Requirements
 
@@ -39,10 +40,9 @@ words, the flash test, and a CLIP baseline with guessed thresholds
 ## Use
 
 ```sh
-# 1. analyze (flashing + language by default)
+# 1. analyze (all four categories)
 python3 analyze.py FILM.mkv --media-kind movie --media-id 12 -o marks.json \
-    [--subs FILM.srt] [--detectors flashing,language,visual] [--shots-out shots.json] \
-    [--word-timing estimate]
+    [--subs FILM.srt] [--detectors flashing,language,visual] [--shots-out shots.json]
 
 # 2. look at the result against hand-made labels (optional)
 python3 score.py marks.json labels.json --filters all --shots shots.json --cues FILM.srt
@@ -55,9 +55,9 @@ FAMILY_FILTER_SERVER=https://<your server> FAMILY_FILTER_TOKEN=<device token> \
 `--media-kind` / `--media-id` are the title's identifiers in media-core.
 Without `--subs`, an embedded text subtitle track is extracted (English
 preferred, `--subs-language` to change). Picture subtitles (PGS, VobSub) cannot
-be read. **If there are no subtitles the language check does not run**; the
-tool says so on stderr, but the marks document has no field for "not checked",
-so the server will show the film as analyzed all the same.
+be read. Without usable subtitles, version 2 listens to the soundtrack and sets
+`by_ear`, so viewers are told to expect some misses; version 1 leaves
+`language` out of `checked`, and the server then shows it as not checked.
 
 `upload.py` replaces every *detected* mark of that title; marks added by hand
 on the server are kept. It has no default server. It reads
