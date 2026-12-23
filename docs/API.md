@@ -465,11 +465,21 @@ Family filters skip or mute; they never alter the film file. Media-core
 keeps the marks and the gateway proxies them like any other media route.
 They are a help, not a guarantee.
 
+What the scene detector finds is a suggestion. Its violence, sex and flashing
+marks reach nobody's player until an admin approves them (`#/review` in the
+web app). `AUTO_CATEGORIES` in media-core names the categories that apply
+without review: `language` only, until the detector catches 98% of strong
+moments with under 2 wrong cuts per film.
+
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/media/content-marks?media_kind=&media_id=` | session + rating cap | `{ analysis, items }`: a title's marks ordered by `start_ms`. `analysis: null` means the title has not been checked. |
-| PUT | `/api/media/content-marks` | admin | Store an analyzer's marks document: replaces the title's `detected` marks in one transaction (manual ones survive) and records the analysis. Returns `{ ok, replaced }`. |
+| GET | `/api/media/content-marks?media_kind=&media_id=` | session + rating cap | `{ analysis, items }`: a title's approved marks ordered by `start_ms`. `analysis: null` means the title has not been checked, and `analysis.checked` lists only the categories that need no review or are signed off. |
+| PUT | `/api/media/content-marks` | admin | Store an analyzer's marks document: replaces the title's `detected` marks nobody has reviewed, in one transaction, and records the analysis, clearing its sign-offs. Returns `{ ok, replaced }`, the number of marks stored. |
 | POST | `/api/media/content-marks/manual` | admin | Add one hand-placed mark. Returns `{ ok, id }`. |
+| GET | `/api/media/content-marks/review` | admin | `{ auto, films }`: every analyzed title with its `suggested`, `approved` and `rejected` counts, raw `checked`, `reviewed` and `analyzed_at`; the ones needing review first. `?media_kind=` narrows it. |
+| GET | `/api/media/content-marks/review/:kind/:id` | admin | `{ title, auto, analysis, items }`: every mark of one title with its `status`, `detector` and `note`, and the raw `checked` and `reviewed` in `analysis`. |
+| PUT | `/api/media/content-marks/:id` | admin | Approve, reject or adjust one mark: `{ status?, start_ms?, end_ms?, level? }`. Returns `{ ok, mark }`. |
+| POST | `/api/media/content-marks/reviewed` | admin | Sign categories off: `{ media_kind, media_id, categories }`. Returns `{ ok, reviewed }`. 409 while a mark in them is still `suggested`; 400 for one the analyzer did not check. |
 | DELETE | `/api/media/content-marks/:id` | admin | Remove one mark. |
 | POST | `/api/media/content-reports` | session | Report a `missed` moment or a `wrong_cut` at `position_ms`, stored under the caller's sub. |
 | GET | `/api/media/content-reports` | admin | With `media_kind` and `media_id`: `{ missed, wrong_cut, items }`. Without `media_id`: `{ films }`, the counts per reported title. |
@@ -480,6 +490,12 @@ A mark is `{ category, level, start_ms, end_ms, action }` on a `movie` or
 `analyzer_version`, `duration_ms`, optional `analysis_secs`, `checked` (the
 categories really looked at; the player says which were not) and up to 20,000
 `marks` in those categories, each with optional `confidence` (0 to 1), `detector` and `note`.
+A mark's `status` is `suggested`, `approved` or `rejected`. Manual marks are
+always `approved`: delete one instead of rejecting it. A re-analysis keeps
+every mark an admin decided on or adjusted, and drops a new one that covers at
+least half of the shorter span with a decided mark of the same category.
+Setting a mark back to `suggested` undoes the decision and takes back its
+category's sign-off. A member gets a 403 from every admin route here.
 Invalid input is a 400 and stores nothing; an unknown title is a 404. The
 gateway caps a proxied body at 1 MiB, so a larger document goes to media-core
 directly. A member's reports are erased with their watch history
@@ -495,7 +511,8 @@ cuts; `src/lib/familyFilters.test.ts` holds the cases.
 1. **Settings.** Read `filters` from `GET /api/policy`, for admins too. With
    no category on, do nothing further and show nothing.
 2. **Marks.** `GET /api/media/content-marks` once per movie or episode. Never
-   hold playback for it. Use `analysis.checked` for the notice.
+   hold playback for it. Use `analysis.checked` for the notice. Every mark
+   in the answer is approved: there is no status to look at.
 3. **Cut plan, in this order.** Keep marks whose category is on and whose
    `level >= minLevel`; the action is the person's, not the mark's. Clamp to
    the title's length. Merge cuts of the same action that overlap or are less
@@ -517,7 +534,8 @@ The notice before playback, for a person with any category on:
 | Cuts planned | `Will skip 2 violent moments (1 min 5 s) and mute language 3 times. A help, not a guarantee.` |
 | Nothing found | `Nothing found to skip or mute. A help, not a guarantee.` |
 | Some filtered categories not in `checked` | Either text above with `Not checked for swearing.` before the last sentence |
-| No filtered category checked, no cuts | `This film has not been checked. Nothing will be skipped.` |
+| No filtered category in `checked`, no cuts | `Not checked for violence and sex. Nothing will be skipped.` |
+| `checked` empty or no analysis, no cuts | `This film has not been checked. Nothing will be skipped.` |
 | Marks failed to load | `Family filters could not be loaded. Nothing will be skipped.` |
 
 The admin's member settings need, per category, off or skip (language also
