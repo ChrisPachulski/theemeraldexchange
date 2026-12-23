@@ -216,16 +216,19 @@ fn arm_comparison(picks: &[Pick]) -> Value {
     })
 }
 
+/// rec_log id, model_version, arm, impression_id, seen, outcome, exact: one
+/// row per outcome of a pick, or one with no outcome.
+type Row = (
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    bool,
+    Option<String>,
+    Option<bool>,
+);
+
 async fn load_picks(pool: &SqlitePool, win: &str) -> sqlx::Result<Vec<Pick>> {
-    type Row = (
-        i64,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        bool,
-        Option<String>,
-        Option<bool>,
-    );
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT r.id, r.model_version, r.arm, r.impression_id, r.seen_at IS NOT NULL,
                 o.outcome, o.via_impression
@@ -239,6 +242,11 @@ async fn load_picks(pool: &SqlitePool, win: &str) -> sqlx::Result<Vec<Pick>> {
     .bind(win)
     .fetch_all(pool)
     .await?;
+    Ok(picks_of(rows))
+}
+
+/// Rows ordered by rec_log id, gathered into one pick each.
+fn picks_of(rows: Vec<Row>) -> Vec<Pick> {
     let mut picks: Vec<Pick> = Vec::new();
     let mut last = None;
     for (id, model_version, arm, impression_id, seen, outcome, exact) in rows {
@@ -258,7 +266,45 @@ async fn load_picks(pool: &SqlitePool, win: &str) -> sqlx::Result<Vec<Pick>> {
             pick.exact[i] = exact.unwrap_or(false);
         }
     }
-    Ok(picks)
+    picks
+}
+
+/// Hours after a strip was served in which its outcomes still count for the
+/// interleaving trial.
+pub const TRIAL_SETTLE_HOURS: i64 = 24;
+
+/// Arm "b" (the challenger) against arm "a" (the active config) over the whole
+/// trial of exactly this pair of versions: `arm_comparison`'s object, or null
+/// when they have shared no strip yet. A strip counts once, when it has
+/// settled: it is at least TRIAL_SETTLE_HOURS old, and only outcomes from
+/// those hours count. Each strip's result is then final, which the stopping
+/// rule that reads this needs (see `crate::tuner`).
+pub async fn challenger_trial(
+    pool: &SqlitePool,
+    active: &str,
+    challenger: &str,
+) -> sqlx::Result<Value> {
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT r.id, r.model_version, r.arm, r.impression_id, r.seen_at IS NOT NULL,
+                o.outcome, o.via_impression
+           FROM rec_log r
+           LEFT JOIN rec_outcomes o
+             ON o.rec_id = r.id AND datetime(o.ts) <= datetime(r.ts, ?1)
+          WHERE r.arm IS NOT NULL
+            AND datetime(r.ts, ?1) <= datetime('now')
+            AND r.impression_id IN
+                (SELECT impression_id FROM rec_log WHERE arm = 'b' AND model_version = ?2)
+            AND r.impression_id NOT IN
+                (SELECT impression_id FROM rec_log
+                  WHERE arm = 'a' AND model_version != ?3 AND impression_id IS NOT NULL)
+          ORDER BY r.id",
+    )
+    .bind(format!("+{TRIAL_SETTLE_HOURS} hours"))
+    .bind(challenger)
+    .bind(active)
+    .fetch_all(pool)
+    .await?;
+    Ok(arm_comparison(&picks_of(rows)))
 }
 
 /// Outcomes count once per pick and outcome, and only in-window outcomes of
@@ -729,6 +775,66 @@ mod tests {
         assert_eq!(
             group(&out, "by_model_version", "model_version", "vb")["metrics"]["added_rate"],
             rate(1, 3)
+        );
+    }
+
+    // A strip enters the trial once, a day after it was served, with the
+    // outcomes of that day: its result can never change under the reader.
+    #[tokio::test]
+    async fn a_trial_counts_settled_strips_of_its_own_pair() {
+        let pool = conn().await;
+        let strip = |n: i64, served: &'static str, versions: [&'static str; 2]| {
+            let pool = pool.clone();
+            async move {
+                let imp = format!("{n:032x}");
+                for (k, arm) in ["a", "b"].into_iter().enumerate() {
+                    sqlx::query(
+                        "INSERT INTO rec_log(id, sub, kind, tmdb_id, model_version, ts, impression_id, arm)
+                         VALUES (?, 'plex:1', 'movie', ?, ?, datetime('now', ?), ?, ?)",
+                    )
+                    .bind(n * 10 + k as i64)
+                    .bind(n * 10 + k as i64)
+                    .bind(versions[k])
+                    .bind(served)
+                    .bind(&imp)
+                    .bind(arm)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+            }
+        };
+        assert_eq!(
+            challenger_trial(&pool, "va", "vb").await.unwrap(),
+            Value::Null
+        );
+        strip(1, "-400 days", ["va", "vb"]).await; // b wins, long ago
+        strip(2, "-3 days", ["va", "vb"]).await; // a's click came too late
+        strip(3, "-3 days", ["va", "vb"]).await; // a wins
+        strip(4, "-2 hours", ["va", "vb"]).await; // not settled
+        strip(5, "-3 days", ["old", "vb"]).await; // another active config
+        strip(6, "-3 days", ["va", "other"]).await; // another challenger
+        exec(
+            &pool,
+            "INSERT INTO rec_outcomes(rec_id, outcome, ts, via_impression) VALUES
+               (11, 'added', datetime('now', '-400 days', '+1 hour'), 1),
+               (20, 'clicked', datetime('now', '-1 day'), 1),
+               (30, 'liked', datetime('now', '-3 days', '+2 hours'), 1),
+               (41, 'added', datetime('now', '-1 hour'), 1),
+               (51, 'added', datetime('now', '-3 days', '+1 hour'), 1),
+               (61, 'added', datetime('now', '-3 days', '+1 hour'), 1);",
+        )
+        .await;
+        let t = challenger_trial(&pool, "va", "vb").await.unwrap();
+        let p = &t["preference"];
+        assert_eq!(
+            (
+                &p["impressions"],
+                &p["a_wins"],
+                &p["b_wins"],
+                &p["no_engagement"]
+            ),
+            (&json!(3), &json!(1), &json!(1), &json!(1))
         );
     }
 
