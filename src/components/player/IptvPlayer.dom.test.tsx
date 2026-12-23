@@ -25,6 +25,7 @@ const { FakeHls, hlsInstances } = vi.hoisted(() => {
   type Handler = (...args: unknown[]) => void
   class FakeHls {
     static isSupported = () => true
+    static DefaultConfig = { loader: class {} }
     static Events = {
       MANIFEST_PARSED: 'hlsManifestParsed',
       FRAG_BUFFERED: 'hlsFragBuffered',
@@ -66,7 +67,9 @@ const { FakeHls, hlsInstances } = vi.hoisted(() => {
       for (const handler of this.handlers.get(event) ?? []) handler(event, ...args)
     }
 
-    constructor() {
+    config: Record<string, unknown>
+    constructor(config: Record<string, unknown> = {}) {
+      this.config = config
       hlsInstances.push(this)
     }
   }
@@ -177,6 +180,65 @@ describe('IptvPlayer (mounted) — hls.js engine wiring', () => {
     expect(hls.recoverMediaError).not.toHaveBeenCalled()
     expect(hls.destroy).not.toHaveBeenCalled()
     expect(screen.queryByText(/Playback failed/)).not.toBeInTheDocument()
+  })
+})
+
+describe('IptvPlayer (mounted) — live remux start', () => {
+  const remux: StreamGrant = { delivery: 'hls', url: '/api/iptv/stream/live/10/remux/index.m3u8?t=tok' }
+  const early = `${remux.url}&start=1`
+
+  async function mountLive(grant: StreamGrant, vodHls = false) {
+    const { unmount } = render(<IptvPlayer grant={grant} vodHls={vodHls} />)
+    await waitFor(() => expect(hlsInstances).toHaveLength(1))
+    const video = screen.getByTestId('iptv-player-video') as HTMLVideoElement
+    Object.defineProperty(video, 'paused', { configurable: true, value: false })
+    Object.defineProperty(video, 'buffered', {
+      configurable: true,
+      value: { length: 1, start: () => 0, end: () => 1 },
+    })
+    return { hls: hlsInstances[0], video, unmount }
+  }
+
+  it('asks for the first segment, plays it slowly, and gives the speed back', async () => {
+    const { hls, video, unmount } = await mountLive(remux)
+    expect(hls.loadSource).toHaveBeenCalledWith(early)
+    video.dispatchEvent(new Event('playing'))
+    expect(video.playbackRate).toBeLessThan(1)
+    unmount()
+    expect(video.playbackRate).toBe(1)
+  })
+
+  it('reloads the same early URL when the source never parsed', async () => {
+    const { hls } = await mountLive(remux)
+    vi.useFakeTimers()
+    hls.levels = []
+    act(() => {
+      hls.emit(FakeHls.Events.ERROR, fatalError(FakeHls.ErrorTypes.NETWORK_ERROR))
+      vi.advanceTimersByTime(500)
+    })
+    expect(hls.loadSource.mock.calls).toEqual([[early], [early]])
+  })
+
+  it.each([
+    ['a VOD title', hlsGrant(), true],
+    ['another HLS route', hlsGrant(), false],
+  ])('leaves %s alone', async (_name, grant, vodHls) => {
+    const { hls, video } = await mountLive(grant, vodHls)
+    expect(hls.loadSource).toHaveBeenCalledWith(grant.url)
+    expect(hls.config).not.toHaveProperty('pLoader')
+    video.dispatchEvent(new Event('playing'))
+    expect(video.playbackRate).toBe(1)
+  })
+
+  it('hands a native HLS engine the plain grant URL', async () => {
+    const supported = vi.spyOn(FakeHls, 'isSupported').mockReturnValue(false)
+    const canPlay = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe')
+    render(<IptvPlayer grant={remux} />)
+    const video = screen.getByTestId('iptv-player-video')
+    await waitFor(() => expect(video).toHaveAttribute('src', remux.url))
+    expect(hlsInstances).toHaveLength(0)
+    supported.mockRestore()
+    canPlay.mockRestore()
   })
 })
 
