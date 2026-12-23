@@ -152,6 +152,14 @@ class FusionTest(unittest.TestCase):
         self.assertGreater(p[1], 0.5)
         self.assertLess(p[4], 0.1)
 
+    def test_a_blank_shot_is_never_suggested(self):
+        model = {"violence": flat_model("violence", "hear:gunfire"), "sex": flat_model("sex", "nsfw")}
+        f = self.features(hear_gunfire=[0, 2, 0, 0, 2])
+        f["blank"] = shots_net.blank_shots(self.SHOTS, [False] * 225 + [True] * 75, 25)
+        self.assertEqual(f["blank"].tolist(), [False, False, False, False, True])
+        self.assertEqual([(m["start_ms"], m["end_ms"]) for m in fusion.marks(f, self.SHOTS, model, 12000)],
+                         [(2000, 4000)])
+
     def test_a_long_black_ending_does_not_borrow_from_the_scene_before(self):
         shots_ = [(0, 3000), (3000, 6000), (6000, 60000)]
         p = fusion.with_neighbours(np.array([0.95, 0.95, 0.05]), shots_, 0.5)

@@ -56,7 +56,7 @@ class ShotNet:
         self._limit = 4 * workers
         self._windows: list = []
         self._buf: list[np.ndarray] = []
-        self._blank: list[bool] = []
+        self.blank: list[bool] = []      # per frame: nothing to see
         self._n = 0
 
     def push(self, frame: np.ndarray) -> None:
@@ -64,7 +64,7 @@ class ShotNet:
         if self._n == 0:
             self._buf = [frame] * CONTEXT
         self._buf.append(frame)
-        self._blank.append(float(frame.std()) < BLANK_SPREAD)
+        self.blank.append(float(frame.std()) < BLANK_SPREAD)
         self._n += 1
         if len(self._buf) == WINDOW:
             self._submit()
@@ -93,7 +93,17 @@ class ShotNet:
         self._pool.shutdown()
         self.centre = np.concatenate([d[0] for d in done])[:self._n]
         self.inside = np.concatenate([d[1] for d in done])[:self._n]
-        return with_blanks(boundaries(self.centre, self.inside, self.fps), self._blank, self.fps)
+        return with_blanks(boundaries(self.centre, self.inside, self.fps), self.blank, self.fps)
+
+
+def blank_shots(shots: Sequence[tuple[int, int]], blank: Sequence[bool], fps: float) -> np.ndarray:
+    """Which shots show nothing for at least nine tenths of their length."""
+    b = np.asarray(blank, dtype=float)
+    out = []
+    for s, e in shots:
+        part = b[int(s * fps / 1000):max(int(s * fps / 1000) + 1, int(e * fps / 1000))]
+        out.append(len(part) > 0 and part.mean() >= 0.9)
+    return np.array(out, dtype=bool)
 
 
 def with_blanks(bounds: Sequence[Boundary], blank: Sequence[bool], fps: float) -> list[Boundary]:

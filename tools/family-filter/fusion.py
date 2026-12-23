@@ -163,6 +163,8 @@ def found(features: dict, shots: Sequence[tuple[int, int]], model: dict, cat: st
     x = matrix(features, cat)
     p = with_neighbours(probability(m["any"], x), shots, m["neighbour_share"])
     strong = with_neighbours(probability(m["strong"], x), shots, m["neighbour_share"])
+    if "blank" in features:             # nothing to see, so nothing to skip, whatever is heard
+        p, strong = p * ~features["blank"], strong * ~features["blank"]
     out = []
     for a, b in runs(p, m["enter"], m["stay"], m["bridge"]):
         if out and shots[a][0] - shots[out[-1]["last"]][1] < m.get("join_ms", 0):

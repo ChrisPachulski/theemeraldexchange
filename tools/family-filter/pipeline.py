@@ -229,6 +229,7 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
             shot_list = shots_net.shots_from(bounds, info.duration_ms)
             evidence = picture_evidence(stills, shot_list, clip, nsfw)
             features = fusion.shot_features(shot_list, *evidence, sounds, weights["usual"])
+            features["blank"] = shots_net.blank_shots(shot_list, net.blank, fps)
             found = fusion.marks(features, shot_list, weights, info.duration_ms)
             checked.update(("violence", "sex"))
             marks += found
