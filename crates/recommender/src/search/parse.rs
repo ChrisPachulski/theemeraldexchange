@@ -3306,7 +3306,7 @@ impl<'a> Parser<'a> {
                             | "month"
                             | "feature"
                     ))
-                && !(self.tok(i) == "longer" && !self.out.like.is_empty())
+                && (self.tok(i) != "longer" || self.out.like.is_empty())
             {
                 self.take(i, 1);
                 if self.out.runtime_min.is_none() && self.out.runtime_max.is_none() {
@@ -4442,8 +4442,7 @@ impl<'a> Parser<'a> {
             .filter(|&i| {
                 let t = self.toks[i].as_str();
                 self.seen[i]
-                    || (!FILLER.contains(&t)
-                        && !(t.len() == 1 && t.chars().all(char::is_alphabetic)))
+                    || !(FILLER.contains(&t) || t.len() == 1 && t.chars().all(char::is_alphabetic))
             })
             .collect();
         let join = |keep: &dyn Fn(usize) -> bool| -> String {
