@@ -419,6 +419,8 @@ struct Shared {
     linger: Duration,
     /// Tuner pictures at most this high; 0: the CPU budget decides.
     tuner_height: u64,
+    /// This ffmpeg's deinterlacers repeat captions (asked once).
+    doubles_captions: tokio::sync::OnceCell<bool>,
     /// The dearest tuner encode still tried, after one could not keep up.
     too_dear: Mutex<Option<(tuner::Rung, Instant)>>,
     /// Feeds that declare a track after the short probe has ended.
@@ -512,6 +514,7 @@ impl Remux {
             linger: Duration::from_secs(config.iptv_tuner_linger_secs),
             tuner_height: config.iptv_tuner_max_height,
             too_dear: Mutex::default(),
+            doubles_captions: tokio::sync::OnceCell::new(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
             ids: AtomicU64::new(0),

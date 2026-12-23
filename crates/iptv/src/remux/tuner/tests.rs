@@ -29,6 +29,7 @@ fn recipe(v: VideoInfo, channels: u8) -> Recipe {
         threads: 4,
         max_height: 1080,
         cold: false,
+        doubles_captions: false,
     }
 }
 
@@ -52,7 +53,7 @@ fn the_tuner_argv_is_exact() {
         -fflags +discardcorrupt+genpts -dts_delta_threshold 1 -probesize 1000000 \
         -analyzeduration 200000 -fpsprobesize 0 -f mpegts -i pipe:0 -map 0:v:0 -map 0:a:0? \
         -vf bwdif=mode=send_field:deint=interlaced,scale=-2:min(1080\\,ih),format=yuv420p \
-        -r 60000/1001 -c:v libx264 -preset superfast -tune zerolatency -a53cc 1 -crf 22 \
+        -fps_mode vfr -c:v libx264 -preset superfast -tune zerolatency -a53cc 1 -crf 22 \
         -maxrate 12000k -bufsize 18000k -g 240 -sc_threshold 0 -force_key_frames \
         expr:gte(t,if(lt(n_forced,2),n_forced*0.2,if(lt(n_forced,3),0.5,if(lt(n_forced,18),(n_forced-1)*0.5,n_forced-9)))) \
         -threads 4 -c:a aac -b:a 384k \
@@ -73,16 +74,18 @@ fn the_tuner_argv_is_exact() {
 
 #[test]
 fn every_format_keeps_its_own_rate_and_only_progressive_h264_is_copied() {
-    let rate = |h, fps, i| {
-        let r = recipe(video(VideoCodec::Mpeg2, h, fps, i), 2);
-        after(&r.args("m", false), "-r").unwrap()
+    // Two frames for an interlaced one; a progressive stream is left alone.
+    let made = |h, fps, i| {
+        let a = recipe(video(VideoCodec::Mpeg2, h, fps, i), 2).args("m", false);
+        let gop: u32 = after(&a, "-g").unwrap().parse().unwrap();
+        (after(&a, "-vf").unwrap().contains("bwdif"), gop / 4)
     };
-    assert_eq!(rate(1080, (30000, 1001), true), "60000/1001");
-    assert_eq!(rate(480, (30000, 1001), true), "60000/1001");
-    assert_eq!(rate(720, (60000, 1001), false), "60000/1001");
-    assert_eq!(rate(1080, (24000, 1001), true), "60000/1001");
-    assert_eq!(rate(1080, (30000, 1001), false), "30000/1001");
-    assert_eq!(rate(576, (25, 1), true), "50/1");
+    assert_eq!(made(1080, (30000, 1001), true), (true, 60));
+    assert_eq!(made(480, (30000, 1001), true), (true, 60));
+    assert_eq!(made(1080, (24000, 1001), true), (true, 60));
+    assert_eq!(made(576, (25, 1), true), (true, 50));
+    assert_eq!(made(720, (60000, 1001), false), (false, 60));
+    assert_eq!(made(1080, (30000, 1001), false), (false, 30));
 
     let h264 = |i, idr, h| {
         let v = VideoInfo {
@@ -160,12 +163,40 @@ fn the_cpu_budget_picks_the_picture() {
     r.rung = Rung::Reduced;
     let a = r.args("m", false);
     assert!(after(&a, "-vf").unwrap().contains("min(720\\,ih)"));
-    assert_eq!(after(&a, "-r").unwrap(), "60000/1001", "still every field");
+    assert!(after(&a, "-vf").unwrap().contains("send_field"));
     assert_eq!(after(&a, "-maxrate").unwrap(), "8000k");
     r.max_height = 540;
     assert!(
         after(&r.args("m", false), "-vf")
             .unwrap()
             .contains("min(540")
+    );
+}
+
+#[test]
+fn an_older_ffmpeg_is_told_to_send_captions_once() {
+    for (v, doubled) in [
+        ("ffmpeg version 5.1.7-0+deb12u1 Copyright", true),
+        ("ffmpeg version 6.0 Copyright", true),
+        ("ffmpeg version n5.1.7 Copyright", true),
+        ("ffmpeg version 6.1.1-3ubuntu5 Copyright", false),
+        ("ffmpeg version 7.1.2-0+deb13u1 Copyright", false),
+        ("ffmpeg version N-118000-gabcdef Copyright", false),
+        ("", false),
+    ] {
+        assert_eq!(doubles_captions(v), doubled, "{v}");
+    }
+    let mut r = recipe(HD_I, 6);
+    r.doubles_captions = true;
+    assert!(
+        after(&r.args("m", false), "-vf")
+            .unwrap()
+            .contains("type=A53_CC")
+    );
+    r.info.video = Some(video(VideoCodec::Mpeg2, 720, (60000, 1001), false));
+    assert!(
+        !after(&r.args("m", false), "-vf")
+            .unwrap()
+            .contains("A53_CC")
     );
 }

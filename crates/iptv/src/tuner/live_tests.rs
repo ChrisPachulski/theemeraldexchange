@@ -379,7 +379,14 @@ mod encoder {
         );
         let rows: Vec<Vec<String>> = rows
             .lines()
-            .map(|l| l.split(',').map(String::from).collect())
+            // Some versions add an empty line for a frame's side data.
+            .map(|l| {
+                l.split(',')
+                    .filter(|f| !f.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .filter(|r: &Vec<String>| !r.is_empty())
             .collect();
         let mut t: Vec<f64> = rows
             .iter()

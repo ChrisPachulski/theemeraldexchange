@@ -1411,7 +1411,7 @@ fn fake_ffmpeg_that(dir: &std::path::Path, first: &str) -> (String, String) {
     std::fs::write(
         &bin,
         format!(
-            "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n\
+            "#!/bin/sh\ncase \"$1\" in --probe|-version) exit 0;; esac\n\
              for a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}/argv'\n\
              for a in \"$@\"; do out=\"$a\"; done\n\
              {first}\n\

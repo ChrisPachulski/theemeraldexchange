@@ -143,6 +143,8 @@ pub(super) struct Recipe {
     pub threads: u64,
     pub max_height: u64,
     pub cold: bool,
+    /// See [`doubles_captions`].
+    pub doubles_captions: bool,
 }
 
 impl Recipe {
@@ -175,23 +177,16 @@ impl Recipe {
         sound && v(&self.info) == v(new)
     }
 
-    /// Frames per second out: one per field of interlaced video.
-    fn rate(&self) -> (u32, u32) {
+    /// Frames per second out, about: one per field of interlaced video.
+    fn fps(&self) -> f64 {
         let v = self.info.video;
-        let (n, d) = v
-            .map(|v| v.fps)
-            .filter(|(n, _)| *n > 0)
-            .unwrap_or((30000, 1001));
+        let (n, d) = v.map(|v| v.fps).filter(|(n, _)| *n > 0).unwrap_or((30, 1));
         let fps = n as f64 / d as f64;
-        if v.is_none_or(|v| v.interlaced) && fps < 31.0 {
+        if v.is_none_or(|v| v.interlaced) {
             // Film coded at 23.976 with repeat flags is 29.97 on air.
-            if fps < 24.5 {
-                (60000, 1001)
-            } else {
-                (n * 2, d)
-            }
+            if fps < 24.5 { 60.0 } else { fps * 2.0 }
         } else {
-            (n, d)
+            fps
         }
     }
 
@@ -234,14 +229,19 @@ impl Recipe {
             a.push(video_clock_filter());
         } else {
             let height = (self.rung.height() as u64).min(self.max_height);
-            let (n, d) = self.rate();
-            let fps = n as f64 / d as f64;
-            // Interlaced frames only, one frame per field.
-            a.extend(["-vf"].map(s));
-            a.push(format!(
-                "bwdif=mode=send_field:deint=interlaced,scale=-2:min({height}\\,ih),format=yuv420p"
-            ));
-            a.extend(["-r".into(), format!("{n}/{d}")]);
+            let mut vf = String::new();
+            if self.info.video.is_none_or(|v| v.interlaced) {
+                // Interlaced frames only, one frame per field.
+                vf.push_str("bwdif=mode=send_field:deint=interlaced,");
+                if self.doubles_captions {
+                    vf.push_str(SECOND_FIELD_CAPTIONS);
+                }
+            }
+            vf.push_str(&format!("scale=-2:min({height}\\,ih),format=yuv420p"));
+            a.extend([s("-vf"), vf]);
+            // Each frame at its own time. A constant rate would repeat the
+            // progressive frames inside an interlaced channel, captions and all.
+            a.extend(["-fps_mode", "vfr"].map(s));
             a.extend(["-c:v", "libx264", "-preset", self.rung.preset()].map(s));
             a.extend(
                 [
@@ -269,7 +269,7 @@ impl Recipe {
                 format!("{}k", kbit * 3 / 2),
             ]);
             // Every keyframe starts a segment: no others than the schedule's.
-            a.extend(["-g".into(), format!("{}", (fps * 4.0).round())]);
+            a.extend(["-g".into(), format!("{}", (self.fps() * 4.0).round())]);
             a.extend(["-sc_threshold", "0", "-force_key_frames"].map(s));
             a.push(s(if self.cold { KEYFRAMES_COLD } else { KEYFRAMES }));
             a.extend([s("-threads"), self.threads.to_string()]);
@@ -308,6 +308,27 @@ impl Recipe {
         a.extend(["-hls_segment_filename", "seg_%05d.ts"].map(s));
         a.push(manifest.into());
         a
+    }
+}
+
+/// Drops the captions from the second frame of a deinterlaced pair: the one
+/// that follows a first one within less than a frame. Register 0 holds the
+/// last frame's time plus one, register 1 whether it was a second. Evaluated
+/// more than once per frame, so the same time gives the same answer.
+const SECOND_FIELD_CAPTIONS: &str = "sidedata=mode=delete:type=A53_CC:enable='if(eq(t+1,ld(0)),ld(1),st(1,lt(t+1-ld(0),0.025)*not(ld(1)))+0*st(0,t+1))',";
+
+/// Before 6.1 ffmpeg's deinterlacers put a frame's captions on both of the
+/// frames they make of it, and every letter would arrive twice. `version` is
+/// the first line of `ffmpeg -version`; a development build counts as new.
+fn doubles_captions(version: &str) -> bool {
+    let v = version.strip_prefix("ffmpeg version ").unwrap_or("");
+    let v = v.trim_start_matches('n');
+    let mut n = v
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|p| p.parse::<u32>().ok());
+    match (n.next().flatten(), n.next().flatten()) {
+        (Some(major), minor) => (major, minor.unwrap_or(0)) < (6, 1),
+        _ => false,
     }
 }
 
@@ -528,6 +549,12 @@ impl Remux {
         true
     }
 
+    /// An encoder was replaced by a cheaper one lately (a loaded test machine).
+    #[cfg(all(test, feature = "requires-ffmpeg"))]
+    pub(crate) fn stepped_down(&self) -> bool {
+        self.0.too_dear.lock().unwrap().is_some()
+    }
+
     pub fn is_paused(&self, session_id: &str) -> bool {
         let inner = self.0.inner.lock().unwrap();
         inner
@@ -574,6 +601,7 @@ impl Remux {
             info,
             audio,
             cold,
+            doubles_captions: sh.doubles_captions.get().copied().unwrap_or(false),
             rung: match sh.tuner_height {
                 0 => Rung::pick(cores, self.encoders(), height, at_most),
                 _ => at_most,
@@ -632,6 +660,21 @@ async fn supervise(
     mut rx: UnboundedReceiver<Sig>,
 ) {
     let sh = remux.0.clone();
+    sh.doubles_captions
+        .get_or_init(|| async {
+            let out = Command::new(&sh.ffmpeg)
+                .arg("-version")
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output();
+            let out = tokio::time::timeout(Duration::from_secs(3), out).await;
+            let text = match out {
+                Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).into_owned(),
+                _ => String::new(),
+            };
+            doubles_captions(&text)
+        })
+        .await;
     let hub = reader.hub().clone();
     let mut resume = false;
     let mut young_deaths = 0;
