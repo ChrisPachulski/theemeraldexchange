@@ -5,7 +5,9 @@
 //!   and show in media.db with each room member's watch state; the
 //!   recommender's `/tonight` orders them. With the recommender off, slow or
 //!   failing, the row is "recently added, unwatched" instead, so it never
-//!   breaks. A room always contains the caller and only active members. The
+//!   breaks. A room always contains the caller and only active members; a
+//!   member who is not an admin is alone in it unless the owner sets
+//!   TONIGHT_SHARED_PICKER. The
 //!   browser knows the other members by name and an opaque [`handle`], never
 //!   by sub; handles are resolved here.
 //! - `POST /api/tonight/event`: a card in the row started playback. Stored in
@@ -138,7 +140,10 @@ struct Person {
     sub: String,
 }
 
-/// Who the picker can offer: the caller, then every active member.
+/// Who the picker can offer, and so who a room may hold: the caller, then
+/// every active member when the caller is an admin or the owner has turned
+/// TONIGHT_SHARED_PICKER on. Invited members need not know each other, and a
+/// room also hints at what the others in it have finished.
 async fn household(st: &AppState, caller: &auth::Principal) -> Vec<Person> {
     let me = &caller.session;
     let mut out = vec![Person {
@@ -146,6 +151,12 @@ async fn household(st: &AppState, caller: &auth::Principal) -> Vec<Person> {
         sub: me.sub.clone(),
         name: me.username.clone(),
     }];
+    if me.role != auth::Role::Admin && !st.config.tonight_shared_picker {
+        if out[0].name.trim().is_empty() {
+            out[0].name = "You".into();
+        }
+        return out;
+    }
     match auth::members::list(&st.auth.pool).await {
         Ok(members) => {
             for m in members {

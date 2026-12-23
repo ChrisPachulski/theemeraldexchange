@@ -58,6 +58,10 @@ async fn exec(dir: &tempfile::TempDir, statements: &[&str]) {
 }
 
 async fn setup(local: bool, watches: &[&str]) -> T {
+    setup_with(local, watches, &[("TONIGHT_SHARED_PICKER", "1")]).await
+}
+
+async fn setup_with(local: bool, watches: &[&str], extra: &[(&str, &str)]) -> T {
     let rec = FakeRecommender::start().await;
     let dir = tempfile::tempdir().unwrap();
     exec(&dir, SCHEMA).await;
@@ -72,6 +76,7 @@ async fn setup(local: bool, watches: &[&str]) -> T {
         ("MEDIA_DB_PATH", media.as_str()),
         ("USAGE_LOG_PATH", usage.as_str()),
     ];
+    env.extend(extra);
     if local {
         env.push(("USE_LOCAL_RECOMMENDER", "1"));
     }
@@ -155,6 +160,46 @@ async fn a_room_is_the_caller_plus_active_members() {
         StatusCode::FORBIDDEN,
         "a revoked member is not in the household"
     );
+}
+
+#[tokio::test]
+async fn members_do_not_see_each_other_until_the_owner_says_so() {
+    let t = setup_with(false, &[], &[]).await;
+    let alice = member(&t.st, ALICE, "alice", "user").await;
+    let admin = member(&t.st, ADMIN, "admin", "admin").await;
+    add_member(&t.st, BOB, "bob", "user").await;
+    let names = |body: &Value| -> Vec<String> {
+        let people = body["household"].as_array().unwrap();
+        people
+            .iter()
+            .map(|p| p["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let (status, body) = get(&t, "/api/tonight", Some(&alice)).await;
+    assert_eq!(
+        (status, names(&body)),
+        (StatusCode::OK, vec!["alice".into()])
+    );
+    // Knowing a handle is not enough, for the row or for its event.
+    let (status, body) = get(&t, &row_of(&t, &[ALICE, BOB]), Some(&alice)).await;
+    assert_eq!(
+        (status, &body["error"]),
+        (StatusCode::FORBIDDEN, &json!("unknown_member"))
+    );
+    let play = json!({ "kind": "movie", "mediaKind": "movie", "tmdbId": 550, "mediaId": 1,
+        "room": [handle(&t.st, ALICE), handle(&t.st, BOB)] });
+    let r = send(
+        &t.app,
+        json_req("POST", "/api/tonight/event", Some(&alice), Some(&play)),
+    )
+    .await;
+    assert_eq!(r.status, 403);
+
+    // The owner still plans for the room.
+    let (status, body) = get(&t, &row_of(&t, &[ADMIN, BOB]), Some(&admin)).await;
+    assert_eq!(status, 200);
+    assert_eq!(names(&body), ["admin", "alice", "bob"]);
 }
 
 #[tokio::test]

@@ -98,6 +98,9 @@ services:
       # backend and iptv; unset keeps it off. Recordings go to /data/recordings
       # (the image's DVR_DIR), on the iptv data volume.
       DVR_ENABLED: "${DVR_ENABLED:-}"
+      # Tonight's "Who's watching?": only admins can add other members unless
+      # this is 1, because it shows members' names to each other.
+      TONIGHT_SHARED_PICKER: "${TONIGHT_SHARED_PICKER:-}"
       # Media library + local recommendations: on by default (the point of
       # the product). MEDIA_PATH is set in .env by install.sh.
       USE_MEDIA_CORE: "1"
