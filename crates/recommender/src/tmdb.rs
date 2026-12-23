@@ -79,6 +79,16 @@ enum Failure {
     Fatal(String),
 }
 
+/// Where TMDB keeps age certificates: per release for a movie, per country
+/// for a show.
+pub fn certification_block(kind: &str) -> &'static str {
+    if kind == "tv" {
+        "content_ratings"
+    } else {
+        "release_dates"
+    }
+}
+
 impl TmdbClient {
     /// `base` is TMDB_BASE in production, a local fake in tests.
     pub fn new(auth: Auth, base: &str) -> Result<Self> {
@@ -248,9 +258,27 @@ impl TmdbClient {
         if tmdb_id <= 0 {
             return Err(Error::Invalid(format!("unsupported TMDB id: {tmdb_id}")));
         }
+        // The certificate block rides along: no extra request per title.
+        let append = format!("keywords,credits,{}", certification_block(kind));
         self.get(
             &format!("/{kind}/{tmdb_id}"),
-            &[("append_to_response", "keywords,credits".into())],
+            &[("append_to_response", append)],
+        )
+        .await
+    }
+
+    /// Only the certificate block of a title: `/movie/{id}/release_dates` or
+    /// `/tv/{id}/content_ratings`. For the backfill of titles hydrated
+    /// before certificates were ingested: a full detail call would re-stamp
+    /// `fetched_at` and send the whole catalog through featurize again.
+    pub async fn certification(&self, kind: &str, tmdb_id: i64) -> Result<Value> {
+        validate_kind(kind)?;
+        if tmdb_id <= 0 {
+            return Err(Error::Invalid(format!("unsupported TMDB id: {tmdb_id}")));
+        }
+        self.get(
+            &format!("/{kind}/{tmdb_id}/{}", certification_block(kind)),
+            &[],
         )
         .await
     }

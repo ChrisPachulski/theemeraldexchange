@@ -1,6 +1,7 @@
 //! POST /search: plain-language title search for the asking member(s).
 //! Body `{query, member?, members?, k?, caps?}`; answer `{results, parsed}`.
-//! Behind the same secret and principal gates as /score. `caps` is how the
+//! Behind the same secret and principal gates as /score; 503 with a `detail`
+//! while search is switched off or its index is still loading. `caps` is how the
 //! gateway passes each member's effective rating cap (it owns the parental
 //! policy); a catalog with its own member table needs none.
 
@@ -9,7 +10,7 @@ use std::collections::HashMap;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 
 use super::validate::Body;
@@ -124,6 +125,26 @@ pub async fn search(
     bytes: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let (body, principal) = gate(&st, &headers, &bytes)?;
+    if !st.config.search_enabled {
+        return Err(ApiError::Detail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "search is disabled (set RECOMMENDER_SEARCH_ENABLED=1)".into(),
+        ));
+    }
+    if !st.search.is_ready() {
+        // Normally main is already building it; a refresh in progress or a
+        // failed first load lands here too, so make sure a build is running.
+        let search = st.search.clone();
+        tokio::spawn(async move {
+            if let Err(e) = search.index().await {
+                tracing::error!("search index failed to load: {e}");
+            }
+        });
+        return Err(ApiError::Detail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "search index is loading, try again shortly".into(),
+        ));
+    }
     let Body::Json(body) = body else {
         return Err(invalid("query", "missing", "Field required"));
     };

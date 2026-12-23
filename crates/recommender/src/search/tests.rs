@@ -91,8 +91,9 @@ fn vector(id: i64, genres: &[i64]) -> Vec<f32> {
 }
 
 /// A migrated exchange.db holding CATALOG. `dev_tables` adds the stand-in
-/// catalog's members / watch_state / title_certifications; without them the
-/// product shape is exercised (user_feedback, raw_json certification).
+/// catalog's members / watch_state and fills title_certifications; without
+/// them the product shape is exercised (user_feedback, and a certification
+/// still only in raw_json).
 async fn fixture(dev_tables: bool) -> (tempfile::TempDir, SqlitePool) {
     let dir = tempfile::tempdir().unwrap();
     let pool = crate::db::open(&dir.path().join("exchange.db"))
@@ -103,8 +104,6 @@ async fn fixture(dev_tables: bool) -> (tempfile::TempDir, SqlitePool) {
             "CREATE TABLE members (member TEXT PRIMARY KEY, rating_cap TEXT)",
             "CREATE TABLE watch_state (member TEXT NOT NULL, tmdb_id INTEGER NOT NULL,
                kind TEXT NOT NULL, watched_at TEXT NOT NULL, PRIMARY KEY (member, tmdb_id, kind))",
-            "CREATE TABLE title_certifications (tmdb_id INTEGER NOT NULL, kind TEXT NOT NULL,
-               certification TEXT NOT NULL, PRIMARY KEY (tmdb_id, kind))",
             "INSERT INTO members VALUES ('alex', NULL), ('sam', 'R'), ('kid', 'PG')",
         ] {
             sqlx::query(ddl).execute(&pool).await.unwrap();
@@ -449,6 +448,20 @@ async fn rating_caps_fail_closed() {
     let r = ask(&svc, "comedy", &["sam"]).await;
     assert!(!titles(&r).contains(&"Unrated Comedy"));
     assert!(titles(&ask(&svc, "the matrix", &["sam"]).await).contains(&"The Matrix"));
+    // "Looked up, TMDB has none" is stored as an empty certificate: still
+    // not shown under a cap.
+    sqlx::query("INSERT INTO title_certifications VALUES (18, 'tv', '')")
+        .execute(&svc.pool)
+        .await
+        .unwrap();
+    assert!(svc.refresh().await.unwrap());
+    assert!(
+        ask(&svc, "tv show about chefs", &["sam"])
+            .await
+            .results
+            .iter()
+            .all(|h| h.title != "The Bear")
+    );
     // No cap: everything.
     assert!(titles(&ask(&svc, "comedy", &["alex"]).await).contains(&"Unrated Comedy"));
 }

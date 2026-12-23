@@ -273,6 +273,8 @@ fn cli_flags() {
         parse("--mode retry-errors").unwrap().mode,
         Mode::RetryErrors
     );
+    let o = parse("--mode certifications --limit 250").unwrap();
+    assert_eq!((o.mode, o.limit), (Mode::Certifications, Some(250)));
     for bad in [
         "",
         "--mode nope",
@@ -283,4 +285,219 @@ fn cli_flags() {
     ] {
         assert!(parse(bad).is_err(), "{bad:?}");
     }
+}
+
+// ---- age certificates -------------------------------------------------------
+
+#[test]
+fn us_certification_reads_both_shapes() {
+    use serde_json::json;
+    // A movie: the theatrical US release speaks first, then any rated one.
+    let movie = json!({ "id": 1, "release_dates": { "results": [
+        { "iso_3166_1": "DE", "release_dates": [{ "certification": "12", "type": 3 }] },
+        { "iso_3166_1": "US", "release_dates": [
+            { "certification": "", "type": 1 },
+            { "certification": "NR", "type": 4 },
+            { "certification": "PG-13", "type": 3 },
+        ] },
+    ] } });
+    assert_eq!(us_certification("movie", &movie).as_deref(), Some("PG-13"));
+    let digital_only = json!({ "release_dates": { "results": [
+        { "iso_3166_1": "US", "release_dates": [{ "certification": " R ", "type": 4 }] },
+    ] } });
+    assert_eq!(
+        us_certification("movie", &digital_only).as_deref(),
+        Some("R")
+    );
+    // A show: one rating per country.
+    let tv = json!({ "content_ratings": { "results": [
+        { "iso_3166_1": "GB", "rating": "15" },
+        { "iso_3166_1": "US", "rating": "TV-MA" },
+    ] } });
+    assert_eq!(us_certification("tv", &tv).as_deref(), Some("TV-MA"));
+    // The bare endpoints answer with the block itself.
+    let bare = json!({ "id": 1, "results": [{ "iso_3166_1": "US", "rating": "TV-PG" }] });
+    assert_eq!(us_certification("tv", &bare).as_deref(), Some("TV-PG"));
+    // Asked and nothing for the US: an empty certificate, on record.
+    let none = json!({ "release_dates": { "results": [
+        { "iso_3166_1": "FR", "release_dates": [{ "certification": "U", "type": 3 }] },
+    ] } });
+    assert_eq!(us_certification("movie", &none).as_deref(), Some(""));
+    // Not asked at all: nothing to record.
+    assert_eq!(
+        us_certification("movie", &json!({ "id": 1, "title": "x" })),
+        None
+    );
+}
+
+async fn certificates(pool: &SqlitePool) -> Vec<(i64, String, String)> {
+    sqlx::query_as(
+        "SELECT tmdb_id, kind, certification FROM title_certifications ORDER BY kind, tmdb_id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn hydrating_a_title_stores_its_certificate_from_the_same_response() {
+    use serde_json::json;
+    let detail = |id: i64, extra: Value| {
+        let mut body = json!({ "id": id, "title": format!("Title {id}"), "name": format!("Show {id}"),
+            "vote_count": 500, "adult": false, "genres": [] });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!([{ "status": 200, "body": body }])
+    };
+    let fake = fake_tmdb::start(&json!({ "routes": [
+        { "path": "/3/movie/1", "query": { "append_to_response": "keywords,credits,release_dates" },
+          "responses": detail(1, json!({ "release_dates": { "results": [
+              { "iso_3166_1": "US", "release_dates": [{ "certification": "PG", "type": 3 }] }] } })) },
+        { "path": "/3/movie/2", "query": { "append_to_response": "keywords,credits,release_dates" },
+          "responses": detail(2, json!({ "release_dates": { "results": [] } })) },
+        { "path": "/3/tv/3", "query": { "append_to_response": "keywords,credits,content_ratings" },
+          "responses": detail(3, json!({ "content_ratings": { "results": [
+              { "iso_3166_1": "US", "rating": "TV-14" }] } })) },
+    ] }))
+    .await;
+    let (_dir, _, pool) = fresh().await;
+    let client = client(&fake.base, Auth::Bearer(FIXTURE_CREDENTIAL.into()));
+    for (id, kind) in [(1, "movie"), (2, "movie"), (3, "tv")] {
+        sqlx::query("INSERT INTO ingest_queue(tmdb_id, kind, updated_at) VALUES (?, ?, 'now')")
+            .bind(id)
+            .bind(kind)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            hydrate_row(&pool, &client, id, kind).await.unwrap(),
+            Outcome::Done
+        );
+    }
+    assert_eq!(
+        certificates(&pool).await,
+        vec![
+            (1, "movie".to_string(), "PG".to_string()),
+            (2, "movie".to_string(), String::new()),
+            (3, "tv".to_string(), "TV-14".to_string()),
+        ]
+    );
+    // One request per title: the certificate cost nothing extra.
+    assert_eq!(fake.log().len(), 3);
+
+    // A title that drops under the vote floor takes its certificate with it.
+    let mut conn = pool.acquire().await.unwrap();
+    persist_detail(&mut conn, "movie", &json!({ "id": 1, "vote_count": 0 }))
+        .await
+        .unwrap();
+    assert_eq!(certificates(&pool).await.len(), 2);
+}
+
+#[tokio::test]
+async fn certificate_backfill_is_bounded_and_resumable() {
+    use serde_json::json;
+    let block = |cert: &str| {
+        json!([{ "status": 200, "body": { "id": 0, "results": [
+            { "iso_3166_1": "US", "release_dates": [{ "certification": cert, "type": 3 }] }] } }])
+    };
+    let fake = fake_tmdb::start(&json!({ "routes": [
+        { "path": "/3/movie/10/release_dates", "responses": block("R") },
+        { "path": "/3/movie/11/release_dates", "responses": block("G") },
+        // Fails for good on the first pass, answers on the second.
+        { "path": "/3/movie/12/release_dates", "responses": [
+            { "status": 401, "body": {} },
+            { "status": 200, "body": { "id": 12, "results": [] } } ] },
+        { "path": "/3/tv/20/content_ratings", "responses": [{ "status": 200, "body": {
+            "id": 20, "results": [{ "iso_3166_1": "US", "rating": "TV-Y7" }] } }] },
+        // /3/movie/13/release_dates is not routed: TMDB's 404.
+    ] }))
+    .await;
+    let (_dir, _, pool) = fresh().await;
+    let client = client(&fake.base, Auth::Bearer(FIXTURE_CREDENTIAL.into()));
+    // Votes decide the order: the best-known titles get their certificate first.
+    for (id, kind, votes) in [
+        (10, "movie", 900),
+        (11, "movie", 800),
+        (12, "movie", 700),
+        (13, "movie", 600),
+        (20, "tv", 500),
+        (14, "movie", 400),
+    ] {
+        sqlx::query(
+            "INSERT INTO titles(tmdb_id, kind, title, vote_count, fetched_at, raw_json)
+             VALUES (?, ?, 'x', ?, '2026-01-01T00:00:00+00:00', '{}')",
+        )
+        .bind(id)
+        .bind(kind)
+        .bind(votes)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // Already on record: never fetched again.
+    sqlx::query("INSERT INTO title_certifications VALUES (14, 'movie', 'PG')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Bounded: two titles, two requests.
+    assert_eq!(
+        backfill_certifications(&pool, &client, Some(2))
+            .await
+            .unwrap(),
+        (2, 0)
+    );
+    assert_eq!(fake.log().len(), 2);
+    assert_eq!(certificates(&pool).await.len(), 3);
+
+    // Resumed: the rest. 12 fails and stays on the list; 13 is gone from
+    // TMDB and is recorded as having none.
+    assert_eq!(
+        backfill_certifications(&pool, &client, None).await.unwrap(),
+        (2, 1)
+    );
+    let paths: Vec<String> = fake.log()[2..]
+        .iter()
+        .map(|r| r["path"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/3/movie/12/release_dates",
+            "/3/movie/13/release_dates",
+            "/3/tv/20/content_ratings"
+        ]
+    );
+    // Next run: only the one that failed is asked for.
+    assert_eq!(
+        backfill_certifications(&pool, &client, None).await.unwrap(),
+        (1, 0)
+    );
+    assert_eq!(fake.log().len(), 6);
+    assert_eq!(
+        certificates(&pool).await,
+        vec![
+            (10, "movie".to_string(), "R".to_string()),
+            (11, "movie".to_string(), "G".to_string()),
+            (12, "movie".to_string(), String::new()),
+            (13, "movie".to_string(), String::new()),
+            (14, "movie".to_string(), "PG".to_string()),
+            (20, "tv".to_string(), "TV-Y7".to_string()),
+        ]
+    );
+    // Nothing left: no requests, and the titles' fetched_at was never touched
+    // (so featurize has nothing to redo).
+    assert_eq!(
+        backfill_certifications(&pool, &client, None).await.unwrap(),
+        (0, 0)
+    );
+    assert_eq!(fake.log().len(), 6);
+    let stamps: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM titles WHERE fetched_at = '2026-01-01T00:00:00+00:00'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stamps, 6);
 }

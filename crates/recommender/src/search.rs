@@ -102,6 +102,8 @@ pub struct Service {
     /// embedded (so a refresh only encodes the new ones).
     concepts: RwLock<Arc<KeywordVectors>>,
     keyword_cache: Mutex<HashMap<String, concepts::Quantized>>,
+    /// Where the keyword vectors are kept between runs, if anywhere.
+    cache_dir: Option<PathBuf>,
 }
 
 impl Service {
@@ -116,7 +118,20 @@ impl Service {
             vectors: Mutex::new(HashMap::new()),
             concepts: RwLock::new(Arc::default()),
             keyword_cache: Mutex::new(HashMap::new()),
+            cache_dir: None,
         }
+    }
+
+    /// Keep keyword vectors in `dir` between runs: they are encoded once,
+    /// and a later start only encodes keywords it has not seen.
+    pub fn with_cache_dir(mut self, dir: PathBuf) -> Self {
+        self.cache_dir = Some(dir);
+        self
+    }
+
+    /// Is there an index to answer from right now?
+    pub fn is_ready(&self) -> bool {
+        self.current().is_some()
     }
 
     fn current(&self) -> Option<Arc<Index>> {
@@ -147,12 +162,27 @@ impl Service {
         *self.index.write().expect("index lock") = Some(ix.clone());
         // Searches already run on the new index; keyword vectors follow.
         let (me, built) = (self.clone(), ix.clone());
-        let concepts = tokio::task::spawn_blocking(move || {
+        let concepts = tokio::task::spawn_blocking(move || -> Result<KeywordVectors> {
             let Some(embedder) = me.embedder() else {
                 return Ok(KeywordVectors::default());
             };
             let mut cache = me.keyword_cache.lock().expect("keyword cache");
-            KeywordVectors::build(&built, &embedder, &mut cache)
+            let model = crate::featurize::model_identity();
+            let file = me.cache_dir.as_ref().map(|d| d.join(concepts::CACHE_FILE));
+            if cache.is_empty()
+                && let Some(file) = &file
+            {
+                *cache = concepts::load_cache(file, &model);
+            }
+            let had = cache.len();
+            let vectors = KeywordVectors::build(&built, &embedder, &mut cache)?;
+            if cache.len() > had
+                && let Some(file) = &file
+                && let Err(e) = concepts::save_cache(file, &model, &cache)
+            {
+                tracing::warn!("search keyword vectors not saved to {file:?}: {e}");
+            }
+            Ok(vectors)
         })
         .await
         .map_err(|e| Error::Embed(e.to_string()))??;
@@ -167,8 +197,10 @@ impl Service {
     }
 
     /// Rebuild when the catalog tables moved since the index was built. The
-    /// check is five COUNT/MAX queries; searches keep using the old index
-    /// until the new one is swapped in. Returns whether it rebuilt.
+    /// check is five COUNT/MAX queries. The stale index is dropped before
+    /// the new one is built, so memory never holds two: for those seconds
+    /// search is not ready, which a nightly catalog change can afford and a
+    /// 1.5 GB container cannot. Returns whether it rebuilt.
     pub async fn refresh(self: &Arc<Self>) -> Result<bool> {
         let _gate = self.loading.lock().await;
         if let Some(ix) = self.current()
@@ -176,6 +208,8 @@ impl Service {
         {
             return Ok(false);
         }
+        *self.index.write().expect("index lock") = None;
+        *self.concepts.write().expect("concepts lock") = Arc::default();
         self.rebuild().await?;
         Ok(true)
     }
