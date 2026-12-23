@@ -36,6 +36,7 @@ mod cadence;
 mod history;
 pub(crate) mod memory;
 mod picture;
+pub(crate) mod tuner;
 
 /// A channel seen serving non-H.264 video is re-encoded this long.
 const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
@@ -58,8 +59,9 @@ const EARLY_RETRY_SECONDS: f64 = 8.0;
 /// A provider can send keepalives forever without a single playable frame.
 /// Allow the 15 s playlist wait and one Retry-After interval for a slow start.
 const FIRST_SEGMENT_LIMIT: Duration = Duration::from_secs(18);
-/// How long an exited child's unread stderr is still read.
-const LAST_WORDS: Duration = Duration::from_millis(250);
+/// How long an exited child's stderr may stay open (held by some other process)
+/// before the supervisor stops reading it. A plain exit closes it at once.
+const EXIT_DRAIN: Duration = Duration::from_secs(2);
 /// Discontinuity bursts and large jumps warrant a progress check even at startup.
 pub const TS_STORM_LINES: u32 = 30;
 /// Jump large enough to arm the progress watchdog, in microseconds (1 h).
@@ -313,6 +315,9 @@ impl Probe {
 enum Sig {
     /// SIGTERM now, SIGKILL after the grace.
     Term,
+    /// SIGSTOP / SIGCONT (tuner sessions only).
+    Freeze,
+    Thaw,
 }
 
 struct Session {
@@ -322,6 +327,10 @@ struct Session {
     last_seen: Instant,
     child: u64,
     ctl: UnboundedSender<Sig>,
+    /// Frozen since: its viewer left and may flip back (tuner sessions only).
+    paused: Option<Instant>,
+    /// What a tuner session reads.
+    hub: Option<Arc<crate::tuner::Hub>>,
 }
 
 #[derive(Default)]
@@ -406,6 +415,12 @@ struct Shared {
     inner: Mutex<Inner>,
     reencode: Mutex<HashMap<String, Instant>>,
     film: Mutex<HashMap<String, Instant>>,
+    /// How long a left tuner session stays frozen instead of ending.
+    linger: Duration,
+    /// Tuner pictures at most this high; 0: the CPU budget decides.
+    tuner_height: u64,
+    /// The dearest tuner encode still tried, after one could not keep up.
+    too_dear: Mutex<Option<(tuner::Rung, Instant)>>,
     /// Feeds that declare a track after the short probe has ended.
     patient: Mutex<HashMap<String, Instant>>,
     activity: Mutex<Instant>,
@@ -494,6 +509,9 @@ impl Remux {
             reencode: Mutex::default(),
             film: Mutex::default(),
             patient: Mutex::default(),
+            linger: Duration::from_secs(config.iptv_tuner_linger_secs),
+            tuner_height: config.iptv_tuner_max_height,
+            too_dear: Mutex::default(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
             ids: AtomicU64::new(0),
@@ -890,6 +908,8 @@ impl Remux {
                         last_seen: now,
                         child: id,
                         ctl: tx,
+                        paused: None,
+                        hub: None,
                     },
                 );
                 drop(inner);
@@ -1145,6 +1165,8 @@ async fn supervise(
         let mut stderr_open = true;
         let mut killed = false;
         let mut relaunch = false;
+        // The exit status, held back while the child's last stderr lines are read.
+        let mut exited = None;
         let mut run = history::Run {
             resumed: !initial_launch,
             ..Default::default()
@@ -1161,8 +1183,22 @@ async fn supervise(
             tokio::pin!(cadence);
             loop {
                 tokio::select! {
-                    st = child.wait() => break st,
-                    _ = &mut cadence, if watch_cadence && !killed && term_kill.is_none() => {
+                    st = child.wait(), if exited.is_none() => {
+                        // The child's last stderr lines can still be in the pipe, and
+                        // they say why it died (a refused launch, a codec, a segment):
+                        // read stderr to its end before acting on the exit.
+                        if !stderr_open || killed {
+                            break st;
+                        }
+                        exited = Some((st, Instant::now() + EXIT_DRAIN));
+                    }
+                    _ = sleep_until(exited.as_ref().map_or_else(Instant::now, |e: &(_, Instant)| e.1)), if exited.is_some() => {
+                        // Something else still holds the pipe open; the exit stands.
+                        if let Some((st, _)) = exited.take() {
+                            break st;
+                        }
+                    }
+                    _ = &mut cadence, if watch_cadence && !killed && term_kill.is_none() && exited.is_none() => {
                         // Same source, slot and playlist; the next child re-encodes
                         // with decimate, and later tunes start that way.
                         watch_cadence = false;
@@ -1177,7 +1213,7 @@ async fn supervise(
                         killed = true;
                         stall = None;
                     }
-                    _ = &mut watch, if watch_picture && !killed && term_kill.is_none() => {
+                    _ = &mut watch, if watch_picture && !killed && term_kill.is_none() && exited.is_none() => {
                         // One confirmed freeze repair per session. Reuse the
                         // same source, slot and signed window after the old
                         // process exits, exactly like a segment stall.
@@ -1191,6 +1227,9 @@ async fn supervise(
                     seg = lines.next_segment(), if stderr_open => {
                         let Ok(Some(raw)) = seg else {
                             stderr_open = false;
+                            if let Some((st, _)) = exited.take() {
+                                break st;
+                            }
                             continue;
                         };
                         if killed {
@@ -1251,7 +1290,7 @@ async fn supervise(
                             }
                         }
                     }
-                    _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if !killed && term_kill.is_none() => {
+                    _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if !killed && term_kill.is_none() && exited.is_none() => {
                         run.outcome = if run.segments == 0 { "startup_timeout" } else { "stall" };
                         let reason = if stall.is_none() {
                             format!("no first segment (startupMs={})", FIRST_SEGMENT_LIMIT.as_millis())
@@ -1278,9 +1317,9 @@ async fn supervise(
                     sig = rx.recv(), if rx_open => match sig {
                         Some(Sig::Term) => {
                             #[cfg(unix)]
-                            if let Some(pid) = pid {
+                            if let Some(pid) = pid.filter(|_| exited.is_none()) {
                                 // SAFETY: kill(2) on our own child, not yet reaped
-                                // (wait() has not returned); no pointers involved.
+                                // (wait() has not returned: `exited` is empty); no pointers involved.
                                 unsafe {
                                     libc::kill(pid as i32, libc::SIGTERM);
                                 }
@@ -1289,6 +1328,7 @@ async fn supervise(
                             let _ = child.start_kill();
                             term_kill.get_or_insert(Instant::now() + t.kill_grace);
                         }
+                        Some(Sig::Freeze | Sig::Thaw) => {}
                         None => rx_open = false,
                     },
                 }
@@ -1297,54 +1337,11 @@ async fn supervise(
         if patient_found {
             plan.patient = true;
         }
-        let lived = spawned.elapsed();
-        // The exit can win the select while the child's last lines still sit in
-        // the pipe, and those say why it died. Bounded: a grandchild can hold
-        // the pipe open.
-        if stderr_open && !killed {
-            let until = Instant::now() + LAST_WORDS;
-            while let Ok(Ok(Some(raw))) = tokio::time::timeout_at(until, lines.next_segment()).await
-            {
-                let text = String::from_utf8_lossy(&raw);
-                let line = text.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                match probe.line(line, Instant::now()) {
-                    Verdict::Reencode(_) => {
-                        run.outcome = "reencode";
-                        sh.reencode
-                            .lock()
-                            .unwrap()
-                            .insert(plan.stream_id.clone(), Instant::now() + REENCODE_MEMORY);
-                        break;
-                    }
-                    Verdict::Patient => {
-                        run.outcome = "probe";
-                        patient_found = true;
-                        relaunch = true;
-                        sh.patient
-                            .lock()
-                            .unwrap()
-                            .insert(plan.stream_id.clone(), Instant::now() + PATIENT_MEMORY);
-                        break;
-                    }
-                    Verdict::WatchClock(_) => run.clock_warning = true,
-                    Verdict::Log { arm_stall } => {
-                        if arm_stall {
-                            run.first_segment_ms
-                                .get_or_insert_with(|| lived.as_millis() as i64);
-                            run.segments += 1;
-                        }
-                        tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
-                    }
-                }
-            }
-        }
         if film_found {
             plan.film = true;
             plan.reencode = true;
         }
+        let lived = spawned.elapsed();
         let (code, signal) = match &status {
             Ok(st) => (st.code(), exit_signal(st)),
             Err(_) => (None, None),

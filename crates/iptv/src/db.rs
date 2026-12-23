@@ -33,6 +33,9 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(15, "0015_remux_run_provider"),
     migration!(16, "0016_remux_run_start"),
     migration!(17, "0017_tuner_devices"),
+    migration!(18, "0018_dvr_capture"),
+    migration!(19, "0019_dvr_rules"),
+    migration!(20, "0020_tuner_epg"),
 ];
 
 /// Open (creating if needed) and migrate. Same pragmas as the Node opener:
@@ -83,7 +86,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             rows.iter().map(|r| r.0).collect::<Vec<_>>(),
-            (1..=17).collect::<Vec<_>>()
+            (1..=20).collect::<Vec<_>>()
         );
 
         // Read the files themselves (not the embedded copies), LF-normalize, hash.

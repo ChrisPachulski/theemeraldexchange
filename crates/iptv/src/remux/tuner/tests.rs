@@ -1,0 +1,171 @@
+//! What a tuner launch is made of, without launching anything. The real
+//! encoder is exercised in `tuner::live_tests`.
+
+use super::*;
+use crate::tuner::ts::AudioInfo;
+
+fn video(codec: VideoCodec, height: u32, fps: (u32, u32), interlaced: bool) -> VideoInfo {
+    VideoInfo {
+        codec,
+        width: 1920,
+        height,
+        fps,
+        interlaced,
+        idr: codec == VideoCodec::H264,
+    }
+}
+
+fn recipe(v: VideoInfo, channels: u8) -> Recipe {
+    Recipe {
+        info: StreamInfo {
+            video: Some(v),
+            audio: Some(AudioInfo {
+                codec: AudioCodec::Ac3,
+                channels,
+            }),
+        },
+        audio: Audio::Aac,
+        rung: Rung::Full,
+        threads: 4,
+        max_height: 1080,
+        cold: false,
+    }
+}
+
+const HD_I: VideoInfo = VideoInfo {
+    codec: VideoCodec::Mpeg2,
+    width: 1920,
+    height: 1080,
+    fps: (30000, 1001),
+    interlaced: true,
+    idr: false,
+};
+
+fn after(a: &[String], flag: &str) -> Option<String> {
+    let i = a.iter().position(|x| x == flag)?;
+    a.get(i + 1).cloned()
+}
+
+#[test]
+fn the_tuner_argv_is_exact() {
+    let expected = "-hide_banner -loglevel info -nostats -protocol_whitelist file,pipe \
+        -fflags +discardcorrupt+genpts -dts_delta_threshold 1 -probesize 1000000 \
+        -analyzeduration 200000 -fpsprobesize 0 -f mpegts -i pipe:0 -map 0:v:0 -map 0:a:0? \
+        -vf bwdif=mode=send_field:deint=interlaced,scale=-2:min(1080\\,ih),format=yuv420p \
+        -r 60000/1001 -c:v libx264 -preset superfast -tune zerolatency -a53cc 1 -crf 22 \
+        -maxrate 12000k -bufsize 18000k -g 240 -sc_threshold 0 -force_key_frames \
+        expr:gte(t,if(lt(n_forced,2),n_forced*0.2,if(lt(n_forced,3),0.5,if(lt(n_forced,18),(n_forced-1)*0.5,n_forced-9)))) \
+        -threads 4 -c:a aac -b:a 384k \
+        -af aresample=async=1:min_hard_comp=0.020,aformat=channel_layouts=5.1 \
+        -avoid_negative_ts make_zero -max_muxing_queue_size 1024 -f hls -hls_time 0.15 \
+        -hls_list_size 60 -hls_flags delete_segments+omit_endlist \
+        -hls_segment_filename seg_%05d.ts /x/index.m3u8";
+    let expected: Vec<&str> = expected.split_whitespace().collect();
+    assert_eq!(recipe(HD_I, 6).args("/x/index.m3u8", false), expected);
+
+    // An in-place relaunch continues the playlist behind a discontinuity.
+    let again = recipe(HD_I, 6).args("/x/index.m3u8", true);
+    assert_eq!(
+        after(&again, "-hls_flags").unwrap(),
+        "delete_segments+append_list+omit_endlist+discont_start"
+    );
+}
+
+#[test]
+fn every_format_keeps_its_own_rate_and_only_progressive_h264_is_copied() {
+    let rate = |h, fps, i| {
+        let r = recipe(video(VideoCodec::Mpeg2, h, fps, i), 2);
+        after(&r.args("m", false), "-r").unwrap()
+    };
+    assert_eq!(rate(1080, (30000, 1001), true), "60000/1001");
+    assert_eq!(rate(480, (30000, 1001), true), "60000/1001");
+    assert_eq!(rate(720, (60000, 1001), false), "60000/1001");
+    assert_eq!(rate(1080, (24000, 1001), true), "60000/1001");
+    assert_eq!(rate(1080, (30000, 1001), false), "30000/1001");
+    assert_eq!(rate(576, (25, 1), true), "50/1");
+
+    let h264 = |i, idr, h| {
+        let v = VideoInfo {
+            idr,
+            ..video(VideoCodec::H264, h, (30000, 1001), i)
+        };
+        let mut r = recipe(v, 6);
+        r.max_height = 1080;
+        after(&r.args("m", false), "-c:v").unwrap()
+    };
+    assert_eq!(h264(true, true, 1080), "libx264", "interlaced");
+    assert_eq!(h264(false, false, 1080), "libx264", "no IDR to cut at");
+    assert_eq!(h264(false, true, 2160), "libx264", "too tall");
+    assert_eq!(h264(false, true, 720), "copy");
+}
+
+#[test]
+fn sound_keeps_its_channels_and_ac3_goes_through_only_where_it_plays() {
+    let args = |channels, audio| {
+        let mut r = recipe(HD_I, channels);
+        r.audio = audio;
+        r.args("m", false)
+    };
+    let layout = |channels| after(&args(channels, Audio::Aac), "-af").unwrap();
+    assert!(layout(6).ends_with("channel_layouts=5.1"));
+    assert!(layout(2).ends_with("channel_layouts=stereo"));
+    assert!(layout(1).ends_with("channel_layouts=stereo"));
+    assert_eq!(after(&args(6, Audio::Ac3), "-c:a").unwrap(), "copy");
+    assert_eq!(after(&args(6, Audio::Ac3), "-af"), None);
+    let mut r = recipe(HD_I, 2);
+    r.audio = Audio::Ac3;
+    r.info.audio = Some(AudioInfo {
+        codec: AudioCodec::Aac,
+        channels: 0,
+    });
+    assert_eq!(after(&r.args("m", false), "-c:a").unwrap(), "aac");
+}
+
+#[test]
+fn a_launch_covers_less_sound_but_not_more_nor_another_picture() {
+    let with = |v, c| recipe(v, c).info;
+    let surround = recipe(HD_I, 6);
+    assert!(
+        surround.covers(&with(HD_I, 2)),
+        "a stereo advert inside 5.1"
+    );
+    assert!(!recipe(HD_I, 2).covers(&with(HD_I, 6)));
+    assert!(!surround.covers(&with(
+        video(VideoCodec::Mpeg2, 720, (60000, 1001), false),
+        6
+    )));
+    let mut through = recipe(HD_I, 2);
+    through.audio = Audio::Ac3;
+    assert!(through.covers(&with(HD_I, 6)), "a copy does not care");
+    // Not every random access point of H.264 is an IDR.
+    let v = video(VideoCodec::H264, 1080, (30000, 1001), true);
+    assert!(recipe(v, 6).covers(&with(VideoInfo { idr: false, ..v }, 6)));
+}
+
+#[test]
+fn the_cpu_budget_picks_the_picture() {
+    let pick = |cores, n, h| Rung::pick(cores, n, h, Rung::Full);
+    assert_eq!(pick(4.0, 1, 1080), Rung::Full);
+    assert_eq!(pick(4.0, 2, 1080), Rung::Full);
+    assert_eq!(pick(4.0, 3, 1080), Rung::Reduced);
+    // The iptv container's default quota.
+    assert_eq!(pick(1.5, 1, 1080), Rung::Reduced);
+    assert_eq!(pick(1.5, 2, 1080), Rung::Least);
+    assert_eq!(pick(1.5, 3, 480), Rung::Full, "SD is cheap");
+    assert_eq!(pick(0.1, 1, 1080), Rung::Least);
+    // What could not keep up lately is not tried again.
+    assert_eq!(Rung::pick(4.0, 1, 1080, Rung::Reduced), Rung::Reduced);
+
+    let mut r = recipe(HD_I, 6);
+    r.rung = Rung::Reduced;
+    let a = r.args("m", false);
+    assert!(after(&a, "-vf").unwrap().contains("min(720\\,ih)"));
+    assert_eq!(after(&a, "-r").unwrap(), "60000/1001", "still every field");
+    assert_eq!(after(&a, "-maxrate").unwrap(), "8000k");
+    r.max_height = 540;
+    assert!(
+        after(&r.args("m", false), "-vf")
+            .unwrap()
+            .contains("min(540")
+    );
+}

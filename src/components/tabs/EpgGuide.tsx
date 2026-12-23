@@ -8,10 +8,13 @@
 //
 // Rows are vertically windowed (only the on-screen slice is mounted) so the
 // grid stays smooth across the full has-EPG set (~11.5k channels).
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReplayButton } from '../nav/ReplayButton'
+import { warmChannel } from '../iptv/warmChannel'
 import { GuidePreview } from '../iptv/GuidePreview'
 import { ProgrammeDialog } from '../iptv/ProgrammeDialog'
+import { AntennaMark } from '../iptv/AntennaMark'
+import { channelNumber, isAntenna } from '../../lib/channelNumber'
 import { type EpgGridDto, type EpgProgrammeDto } from '../../lib/api/iptv'
 import { useIptvEpgGrid } from '../../lib/hooks/useIptvEpg'
 import { blockWidth, visibleRowRange } from '../../lib/epgLayout'
@@ -174,7 +177,11 @@ export default function EpgGuide({
   // The cell the pointer/keyboard is over — drives the pinned now/next detail
   // pane (the Channels-DVR / Apple-guide pattern) so the cells stay compact and
   // never balloon to reveal a synopsis.
-  const [active, setActive] = useState<ActiveCell | null>(null)
+  const [active, setActiveCell] = useState<ActiveCell | null>(null)
+  const setActive = useCallback((cell: ActiveCell) => {
+    setActiveCell(cell)
+    warmChannel(cell.streamId)
+  }, [])
   const [future, setFuture] = useState<FutureSelection | null>(null)
   const activeDetail = useMemo(() => {
     if (!active) return null
@@ -353,6 +360,20 @@ function GuideDetailPane({
       </button>
     </>
   )
+  if (detail && !detail.prog && isAntenna(detail.row)) {
+    return (
+      <div className="epg-detail">
+        <div className="epg-detail__head">
+          <AntennaMark />
+          <span className="epg-detail__chan-num">{channelNumber(detail.row)}</span>
+          <span className="epg-detail__chan-name">{detail.row.name}</span>
+          <span className="epg-detail__spacer" />
+          {jump}
+        </div>
+        <p className="epg-detail__desc">No listings for this channel. Select it to watch what’s on.</p>
+      </div>
+    )
+  }
   if (!detail || !detail.prog) {
     return (
       <div className="epg-detail epg-detail--empty">
@@ -371,7 +392,8 @@ function GuideDetailPane({
     <div className={'epg-detail' + (preview ? ' epg-detail--preview' : '')}>
       {preview && <GuidePreview key={row.stream_id} streamId={row.stream_id} name={row.name} />}
       <div className="epg-detail__head">
-        <span className="epg-detail__chan-num">{row.num}</span>
+        {isAntenna(row) && <AntennaMark />}
+        <span className="epg-detail__chan-num">{channelNumber(row)}</span>
         <span className="epg-detail__chan-name">{row.name}</span>
         {Number.isFinite(startMs) && Number.isFinite(stopMs) && (
           <span className="epg-detail__time">
@@ -449,7 +471,8 @@ function GuideRow({
           title={`Watch ${row.name} live`}
         >
           {row.stream_icon && <img className="epg-guide__chan-logo" src={row.stream_icon} alt="" loading="lazy" />}
-          <span className="epg-guide__chan-num">{row.num}</span>
+          {isAntenna(row) && <AntennaMark />}
+          <span className="epg-guide__chan-num">{channelNumber(row)}</span>
           <span className="epg-guide__chan-name">{row.name}</span>
           {channel.canCatchup && (
             <span className="epg-guide__chan-catchup" role="img" aria-label="Catch-up available" title="Catch-up available">
@@ -471,6 +494,21 @@ function GuideRow({
       </div>
 
       <div className="epg-guide__track" style={{ width: trackWidth, height: ROW_H }}>
+        {/* An antenna channel can be watched whether or not it has listings. */}
+        {row.programmes.length === 0 && isAntenna(row) && (
+          <button
+            type="button"
+            className={
+              'epg-guide__prog epg-guide__prog--unlisted' + (rowActive ? ' epg-guide__prog--active' : '')
+            }
+            style={{ left: 0, width: trackWidth }}
+            onMouseEnter={() => onActivate({ streamId: row.stream_id, progIndex: null })}
+            onFocus={() => onActivate({ streamId: row.stream_id, progIndex: null })}
+            onClick={() => onPlayLive({ stream_id: row.stream_id, name: row.name })}
+          >
+            <span style={{ left: CHANNEL_COL + 8 }}>No listings -- watch {row.name}</span>
+          </button>
+        )}
         {row.programmes.map((p, i) => {
           const start = new Date(p.start_utc).getTime()
           const stop = new Date(p.stop_utc).getTime()

@@ -40,6 +40,21 @@ pub struct Config {
     /// Also look for tuners by UDP broadcast, at boot and periodically
     /// (HDHOMERUN_DISCOVER, on unless 0/false/off/no).
     pub hdhomerun_discover: bool,
+    /// Warm tuners per device at most (IPTV_TUNER_WARM, 0 turns warming off),
+    /// and tuners never used for it (IPTV_TUNER_WARM_SPARE).
+    pub iptv_tuner_warm: u64,
+    pub iptv_tuner_warm_spare: u64,
+    /// Each tuned channel's in-memory ring: seconds kept, MiB at most, and MiB
+    /// at most while a recording lags behind.
+    pub iptv_tuner_ring_secs: u64,
+    pub iptv_tuner_ring_mb: u64,
+    pub iptv_tuner_ring_recording_mb: u64,
+    /// Seconds a left channel's encoder is kept frozen for a flip back
+    /// (IPTV_TUNER_LINGER_SECS, 0 turns it off).
+    pub iptv_tuner_linger_secs: u64,
+    /// Highest picture of a tuner channel; 0 lets the CPU budget decide
+    /// between 1080 and 720 lines (IPTV_TUNER_MAX_HEIGHT).
+    pub iptv_tuner_max_height: u64,
     pub iptv_db_path: String,
     pub iptv_epg_path: String,
     /// Third-party XMLTV feeds layered under the provider's (iptv-org via
@@ -108,6 +123,15 @@ impl Config {
                 }),
             }
         };
+        // Like `pos`, but 0 is a value ("off").
+        let nat = |k: &str, d: u64| -> Result<u64, String> {
+            match opt(k) {
+                None => Ok(d),
+                Some(v) => v.parse::<u64>().map_err(|_| {
+                    format!("Invalid env var {k}: expected zero or a positive integer, got {v:?}")
+                }),
+            }
+        };
         let flag = |k: &str| matches!(get(k).as_deref(), Some("1" | "true"));
         let is_prod = get("NODE_ENV").as_deref() == Some("production");
 
@@ -160,6 +184,13 @@ impl Config {
                     .as_deref(),
                 Some("0" | "false" | "off" | "no")
             ),
+            iptv_tuner_warm: nat("IPTV_TUNER_WARM", 3)?,
+            iptv_tuner_warm_spare: nat("IPTV_TUNER_WARM_SPARE", 0)?,
+            iptv_tuner_ring_secs: pos("IPTV_TUNER_RING_SECS", 10)?,
+            iptv_tuner_ring_mb: pos("IPTV_TUNER_RING_MB", 32)?,
+            iptv_tuner_ring_recording_mb: pos("IPTV_TUNER_RING_RECORDING_MB", 96)?,
+            iptv_tuner_linger_secs: nat("IPTV_TUNER_LINGER_SECS", 8)?,
+            iptv_tuner_max_height: nat("IPTV_TUNER_MAX_HEIGHT", 0)?,
             iptv_db_path: raw("IPTV_DB_PATH", "./data/iptv.db"),
             iptv_epg_path: opt("IPTV_EPG_PATH").unwrap_or_else(|| "/xmltv.php".into()),
             iptv_external_epg_urls: match opt("IPTV_EXTERNAL_EPG_URLS") {

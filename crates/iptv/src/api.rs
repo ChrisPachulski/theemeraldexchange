@@ -59,12 +59,7 @@ impl AppState {
         streams.wire_tuner_evictions();
         streams.live.remux.keep_history(&pool);
         let dvr = (config.dvr_enabled && !config.iptv_disabled).then(|| {
-            crate::dvr::FfmpegRecorder::new(
-                pool.clone(),
-                &config,
-                streams.tracker.clone(),
-                streams.live.remux.clone(),
-            )
+            crate::dvr::FfmpegRecorder::new(pool.clone(), config.clone(), streams.clone())
         });
         AppState {
             http: reqwest::Client::builder()

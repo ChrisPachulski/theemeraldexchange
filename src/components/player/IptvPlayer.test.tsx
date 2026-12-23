@@ -16,6 +16,11 @@ import IptvPlayer, {
   createProgressiveStallEscalator,
   selectHlsEngine,
   buildHlsConfig,
+  CAPTIONS_ID,
+  CUSHION,
+  captionOptionsFromVideo,
+  createLiveCushion,
+  setCaptionTrack,
   HLS_PLAYLIST_LOAD_POLICY,
   ESCALATE_CONFIRM_MS,
   ESCALATE_WINDOW_MS,
@@ -185,6 +190,51 @@ describe('buildHlsConfig', () => {
     expect(vod.liveSyncDurationCount).toBe(4)
     expect(vod).not.toHaveProperty('liveSyncDuration')
     expect(vod).not.toHaveProperty('liveMaxLatencyDuration')
+  })
+})
+
+describe('tuner channels', () => {
+  it('has its own live config, accepted by hls.js, with blocking reloads used at once', async () => {
+    const Hls = (await import('hls.js')).default
+    const cfg = buildHlsConfig(false, true)
+    new Hls(cfg).destroy()
+    expect(cfg.lowLatencyMode).toBe(true)
+    expect(cfg).toMatchObject({ liveSyncDuration: 6, maxLiveSyncPlaybackRate: 1 })
+    expect(buildHlsConfig(false).lowLatencyMode).toBe(false)
+  })
+
+  it('slows down a touch while little is buffered, and returns to normal speed', () => {
+    let end = 0.5
+    const video = { currentTime: 0, playbackRate: 1, buffered: { length: 1, start: () => 0, end: () => end } }
+    const tick = createLiveCushion(video)
+    tick()
+    expect(video.playbackRate).toBe(CUSHION.rate)
+    end = 1.2
+    tick()
+    expect(video.playbackRate).toBe(CUSHION.rate)
+    end = 1.7
+    tick()
+    expect(video.playbackRate).toBe(1)
+    end = 1.0
+    tick()
+    expect(video.playbackRate).toBe(1)
+  })
+
+  it('lists captions carried in the picture and shows the one chosen', () => {
+    const textTracks = [
+      { kind: 'subtitles', label: 'English', mode: 'disabled' },
+      { kind: 'captions', label: 'English', mode: 'hidden' },
+      { kind: 'captions', label: 'Spanish', mode: 'hidden' },
+    ]
+    const video = { textTracks } as unknown as HTMLVideoElement
+    expect(captionOptionsFromVideo(video)).toEqual([
+      { id: CAPTIONS_ID + 1, label: 'English (CC)' },
+      { id: CAPTIONS_ID + 2, label: 'Spanish (CC)' },
+    ])
+    setCaptionTrack(video, CAPTIONS_ID + 2)
+    expect(textTracks.map((t) => t.mode)).toEqual(['disabled', 'hidden', 'showing'])
+    setCaptionTrack(video, -1)
+    expect(textTracks.map((t) => t.mode)).toEqual(['disabled', 'hidden', 'hidden'])
   })
 })
 

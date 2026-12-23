@@ -36,7 +36,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // when nobody has watched for 30 minutes (IPTV_FEED_CHECK=0 turns it off).
     let _sweep = feed_sweep::enabled(&config)
         .then(|| feed_sweep::spawn(sync.clone(), state.streams.clone(), config.clone()));
-    // DVR: a tick now, then every 20 s (DVR_ENABLED; state.dvr is None otherwise).
+    // DVR: a tick now (resuming anything in flight), then per second while a
+    // window is open and every 20 s otherwise (DVR_ENABLED; state.dvr is None
+    // otherwise).
     let dvr_job = state
         .dvr
         .clone()
@@ -49,9 +51,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("tuner registry load failed: {e}");
     }
     let _tuners = tuner::spawn(state.streams.tuners.clone(), pool.clone());
+    // The broadcast's own guide (ATSC PSIP) for antenna channels no feed
+    // could be matched to.
+    let _psip = config
+        .tuners_enabled()
+        .then(|| iptv::psip_guide::spawn(state.streams.clone(), pool.clone()));
 
     let _jobs = if config.sync_enabled() {
         scheduler::spawn(sync, &config.iptv_sync_cron)
+    } else if config.tuners_enabled() {
+        // Antenna only: no catalog to sync, but the guide still needs its feeds.
+        tracing::info!("iptv catalog sync off (no Xtream creds); antenna guide refresh on");
+        vec![iptv::epg::spawn_guide_only(pool.clone(), config.clone())]
     } else {
         tracing::info!("iptv catalog sync off (IPTV_DISABLED or Xtream creds unset)");
         Vec::new()
@@ -66,6 +77,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("iptv listening on http://{addr}");
     let streams = state.streams.clone();
     let recorder = state.dvr.clone();
+    // Without this a segment's last bytes wait up to 40 ms for a delayed ACK.
+    let listener = axum::serve::ListenerExt::tap_io(listener, |s| {
+        let _ = s.set_nodelay(true);
+    });
     axum::serve(listener, api::router(state))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
@@ -76,7 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .drain(std::time::Duration::from_secs(5))
         .await;
     // Stop scheduling, then SIGTERM every recording and wait (bounded). An open
-    // window stays 'recording' and resumes on the next boot.
+    // window stays 'recording' and resumes into a new part on the next boot.
     if let Some(job) = dvr_job {
         job.abort();
     }

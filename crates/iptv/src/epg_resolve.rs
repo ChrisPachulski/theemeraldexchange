@@ -470,6 +470,17 @@ pub fn callsign_ids(channel: &CatalogChannel, index: &EpgNameIndex) -> Vec<Strin
     }
 }
 
+/// The feed ids whose own id carries `callsign` (lowercase), sub-channels
+/// included: the index the callsign pass reads, for a caller that knows the
+/// callsign and the sub-channel already (an antenna lineup, `tuner_epg`).
+pub fn ids_of_callsign(index: &EpgNameIndex, callsign: &str) -> Vec<String> {
+    index
+        .id_callsigns
+        .get(callsign)
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// Build the resolver index from the feed's channel definitions and the set of
 /// feed ids that have programmes. Only those ids are indexed, and a normalized
 /// name shared by two feed ids is dropped as ambiguous.

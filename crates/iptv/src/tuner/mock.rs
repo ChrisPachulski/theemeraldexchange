@@ -6,6 +6,7 @@
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -16,6 +17,7 @@ use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use super::device;
+use super::ts::tests::Mux;
 
 struct Inner {
     device_id: String,
@@ -34,6 +36,8 @@ struct Inner {
     /// Tuners some other app holds.
     external: AtomicUsize,
     stream_hits: Mutex<Vec<String>>,
+    /// Bumped to end every open stream.
+    cuts: tokio::sync::watch::Sender<u64>,
 }
 
 pub struct MockTuner {
@@ -172,16 +176,21 @@ async fn stream(State(i): State<Arc<Inner>>, Path(ch): Path<String>) -> Response
         drop(tuned);
         return refusal(StatusCode::SERVICE_UNAVAILABLE, "805 All Tuners In Use");
     }
-    // One TS packet's worth of sync bytes, then open until the client leaves.
-    let body = futures_util::stream::unfold((Some(tuned), false), |(tuned, sent)| async move {
-        if sent {
-            futures_util::future::pending::<()>().await;
-        }
-        Some((
-            Ok::<_, std::io::Error>(Bytes::from_static(b"\x47\x40\x00\x10")),
-            (tuned, true),
-        ))
-    });
+    // A real (undecodable) mux: a picture group of MPEG-2 and AC-3 every
+    // 40 ms until the client leaves or `cut` is called.
+    let cut = i.cuts.subscribe();
+    let body = futures_util::stream::unfold(
+        (tuned, Mux::default(), cut),
+        |(tuned, mut mux, mut cut)| async move {
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_millis(40)) => {}
+                _ = cut.changed() => return None,
+            }
+            mux.gop(true, true);
+            let bytes = Bytes::from(std::mem::take(&mut mux.out));
+            Some((Ok::<_, std::io::Error>(bytes), (tuned, mux, cut)))
+        },
+    );
     (
         [(axum::http::header::CONTENT_TYPE, "video/mpeg")],
         Body::from_stream(body),
@@ -209,6 +218,7 @@ impl MockTuner {
             active: AtomicUsize::new(0),
             external: AtomicUsize::new(0),
             stream_hits: Mutex::default(),
+            cuts: tokio::sync::watch::Sender::new(0),
         });
         let (api_l, host) = bind().await;
         let (stream_l, stream_host) = bind().await;
@@ -264,6 +274,11 @@ impl MockTuner {
     /// Stream connections open right now.
     pub fn active(&self) -> usize {
         self.inner.active.load(Ordering::SeqCst)
+    }
+
+    /// Every open stream ends.
+    pub fn cut(&self) {
+        self.inner.cuts.send_modify(|n| *n += 1);
     }
 
     /// Another app holds `n` of the tuners.
