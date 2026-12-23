@@ -31,6 +31,12 @@ per-feature release; the current package version is 0.9.0.
   bundle it was made with, and asking for the other one there is refused.
   `emerald --media <folder>` runs it as
   one program with no Docker. Secrets are generated on the first start.
+- Watching away from home is one step: `EMERALD_REMOTE=1` (or `TS_AUTHKEY=…`)
+  with `install.sh`, on a new server or one you already have. It starts the
+  Tailscale profile, now in the one-container bundle too, and prints the
+  private https address, the link to sign in with, or the one Tailscale setting
+  to switch on. Trouble with it never fails the install.
+  `tests/remote-lab/run.sh` measures it with real Tailscale clients.
 - `eex-gateway reset-password [NAME]` and `emerald --reset-password [NAME]`
   replace a forgotten local password from the server machine.
 - Releases are one command: `scripts/release.sh vX.Y.Z` (and the `v*` tag
@@ -104,6 +110,10 @@ per-feature release; the current package version is 0.9.0.
 
 ### Changed
 
+- The Tailscale profile signs in once (`TS_AUTH_ONCE`) instead of presenting its
+  auth key again at every container start. In the self-host bundles the sign-in
+  link no longer dies after 60 seconds, and a used or expired key falls back to
+  a link instead of a restart loop.
 - Search matches by words, so punctuation never decides a hit: live channel
   and VOD/series names, the guide filter and programme search (iptv), the
   Discover search (gateway) and the web library filters find "Scooby-Doo!"

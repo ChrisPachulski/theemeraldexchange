@@ -20,6 +20,14 @@
 #                       trailers, Whisper subtitles, the recommender's text
 #                       model and Intel hardware conversion.
 #                     An install you already have keeps the one it was made with.
+#   EMERALD_REMOTE=1  watch away from home as well: a private https address over
+#                       Tailscale, no open port and no domain. Prints the
+#                       address, or the link to sign in with. Works on an
+#                       install you already have, too.
+#   TS_AUTHKEY        a Tailscale auth key, to skip the sign-in link (implies
+#                       EMERALD_REMOTE=1; kept in .env, never printed)
+#   EMERALD_REMOTE_WAIT
+#                     seconds to wait for remote access (default 180)
 #   EMERALD_PULL=0    do not pull (images you built or loaded yourself)
 #   EMERALD_START=0   bootstrap only; start later with `docker compose up -d`
 #   EMERALD_REGISTRY / EMERALD_TAG (services) or EMERALD_IMAGE (one)
@@ -30,6 +38,10 @@
 # POSIX sh; needs curl or wget, and docker with the compose plugin.
 
 set -eu
+
+# Taken out of the environment at once: no child process gets to see it.
+ts_key="${TS_AUTHKEY:-}"
+unset TS_AUTHKEY
 
 # The bundle comes from a RELEASE, never from main: a release's compose file
 # names every image by digest, while the template on main names images that
@@ -87,7 +99,6 @@ fi
 
 echo "→ Fetching compose bundle"
 files="$compose_file .env.example"
-# The remote-access profile (Tailscale Serve) is part of the services bundle.
 [ "$bundle" = services ] && files="$files tailscale-serve.json"
 for f in $files; do
   [ -f "$f" ] || fetch "$f"
@@ -160,9 +171,28 @@ done
 # Plain `docker compose ...` in this folder then means the chosen bundle.
 if [ "$bundle" = one ]; then env_set COMPOSE_FILE "$compose_file"; fi
 
+# ── away from home: the choice is recorded as the compose profile `remote`, so
+# a later plain `docker compose up -d` keeps it ──
+case "$ts_key" in
+  *[!A-Za-z0-9_?=\&.-]*)
+    echo "WARN: TS_AUTHKEY does not look like a Tailscale auth key; ignoring it" >&2
+    ts_key="" ; EMERALD_REMOTE=1 ;;
+esac
+if [ -n "$ts_key" ]; then env_set TS_AUTHKEY "$ts_key"; fi
+profiles=$(env_get COMPOSE_PROFILES)
+remote=0
+case ",$profiles," in *,remote,*) remote=1 ;; esac
+if [ "$remote" = 0 ] && { [ -n "$ts_key" ] || [ "${EMERALD_REMOTE:-0}" = 1 ]; }; then
+  remote=1
+  env_set COMPOSE_PROFILES "${profiles:+$profiles,}remote"
+fi
+# The server is pulled and started without that profile: trouble with remote
+# access must never fail the install. (An exported value beats .env.)
+other_profiles=$(printf '%s' "$profiles" | tr ',' '\n' | grep -vx remote | paste -sd, - || true)
+
 if [ "${EMERALD_PULL:-1}" != 0 ]; then
   echo "→ Pulling images (multi-arch, from GHCR)"
-  docker compose -f "$compose_file" pull
+  COMPOSE_PROFILES="$other_profiles" docker compose -f "$compose_file" pull </dev/null
 fi
 
 if [ "${EMERALD_START:-1}" = 0 ]; then
@@ -176,7 +206,7 @@ DONE
 fi
 
 echo "→ Starting (waits until the server is healthy)"
-if ! docker compose -f "$compose_file" up -d --wait; then
+if ! COMPOSE_PROFILES="$other_profiles" docker compose -f "$compose_file" up -d --wait </dev/null; then
   echo "ERROR: the server did not become healthy. Look at:" >&2
   echo "         docker compose -f $compose_file ps" >&2
   echo "         docker compose -f $compose_file logs --tail 50" >&2
@@ -214,5 +244,126 @@ Your library at $media is being scanned now; titles appear as they are found.
 
 $owner_help
 
-Optional extras live in .env (remote access, TMDB, requests, live TV).
+Optional extras live in .env (TMDB, requests, live TV).
 DONE
+
+if [ "$remote" = 0 ]; then
+  echo "To watch away from home too, run this installer again with EMERALD_REMOTE=1."
+  exit 0
+fi
+
+# ── away from home (Tailscale) ──────────────────────────────────────────────
+# From here on nothing fails the install: the server is already running.
+dc="docker compose -f $compose_file"
+# Run a command for at most $1 seconds. stdin is /dev/null: piped from curl,
+# our own stdin is the rest of this script.
+bounded() {
+  limit=$1; shift
+  "$@" </dev/null &
+  cmd=$!
+  ( sleep "$limit" & nap=$!; trap 'kill "$nap"' TERM; wait "$nap" && kill "$cmd" ) >/dev/null 2>&1 &
+  dog=$!
+  rc=0; wait "$cmd" || rc=$?
+  kill "$dog" 2>/dev/null || true
+  return "$rc"
+}
+
+echo
+echo "→ Setting up away-from-home access (Tailscale)"
+if ! grep -q TS_AUTH_ONCE "$compose_file"; then
+  echo "  Your $compose_file is from an older release without this step. Move it"
+  echo "  aside (keep .env) and run the installer again with EMERALD_REMOTE=1."
+  exit 0
+fi
+if ! bounded 300 docker compose -f "$compose_file" up -d tailscale; then
+  echo "  Could not start it yet; the server itself is running. To try again:"
+  echo "    $dc up -d"
+  exit 0
+fi
+
+# Top-level "$1" in the (indented) status JSON.
+field() { printf '%s\n' "$status" | sed -n "s/^  \"$1\": \"\(.*\)\",\{0,1\}\$/\1/p"; }
+
+wait_s="${EMERALD_REMOTE_WAIT:-180}"
+case "$wait_s" in *[!0-9]*|'') wait_s=180 ;; esac
+deadline=$(( $(date +%s) + wait_s ))
+shown=""; no_https=0; state=""; status=""
+while :; do
+  status=$(bounded 10 docker compose -f "$compose_file" exec -T tailscale tailscale status --json 2>/dev/null || true)
+  state=$(field BackendState)
+  link=$(field AuthURL)
+  if [ "$state" = Running ]; then
+    name=$(printf '%s\n' "$status" | sed -n 's/^    "DNSName": "\(.*\)\.",$/\1/p' | head -n1)
+    cert=$(printf '%s\n' "$status" | sed -n '/^  "CertDomains": \[/{n;s/^ *"\(.*\)".*/\1/p;}')
+    if [ -n "$cert" ]; then
+      cat <<DONE
+
+✔ Away from home, open:
+
+    https://$cert
+
+On the phone, install the Tailscale app and sign in with the same Tailscale
+account first. Only your own devices can reach this address; no port is open.
+The very first visit can take a little longer (the certificate is made then).
+Tailscale signs a device out after 180 days: to keep this server signed in,
+choose "Disable key expiry" for it at https://login.tailscale.com/admin/machines
+DONE
+      exit 0
+    fi
+    # The certificate name arrives with the network map; ask a few times.
+    no_https=$((no_https + 1))
+    if [ "$no_https" -ge 3 ]; then
+      cat <<DONE
+
+→ Signed in. One setting left to switch on. Open
+
+    https://login.tailscale.com/admin/dns
+
+  and press "Enable HTTPS" under "HTTPS Certificates" (with "MagicDNS" on, on
+  the same page). Then, on a phone with the Tailscale app signed in, open:
+
+    https://${name:-<this server's name on that page>}
+
+  Nothing to run again here; the server picks the setting up by itself.
+DONE
+      exit 0
+    fi
+  elif [ "$state" = NeedsMachineAuth ]; then
+    if [ "$shown" != approve ]; then
+      shown=approve
+      echo
+      echo "→ Your Tailscale network approves new devices by hand. Approve this server at"
+      echo "    https://login.tailscale.com/admin/machines"
+    fi
+  elif [ -n "$link" ] && [ "$link" != "$shown" ]; then
+    shown=$link
+    echo
+    if [ -n "$(env_get TS_AUTHKEY)" ]; then
+      echo "  Tailscale did not accept the auth key in .env (used, expired or mistyped)."
+    fi
+    cat <<DONE
+→ One tap to finish. Open this link on your phone or computer and sign in to
+  Tailscale (a free account is enough):
+
+    $link
+DONE
+    # No terminal, no one to wait for: the link stays good without us.
+    if [ ! -t 1 ] && [ -z "${EMERALD_REMOTE_WAIT:-}" ]; then break; fi
+    echo
+    echo "  Waiting up to $wait_s seconds. Ctrl-C is safe: the link keeps working."
+    deadline=$(( $(date +%s) + wait_s ))
+  fi
+  [ "$(date +%s)" -lt "$deadline" ] || break
+  sleep 1
+done
+
+echo
+if [ -n "$shown" ]; then
+  echo "  Afterwards your address is shown by running the installer again, or by:"
+  echo "    $dc exec tailscale tailscale serve status"
+else
+  echo "  Remote access is not ready yet; the server itself is running. It keeps trying."
+  echo "  To see where it is, or the link to sign in with:"
+  echo "    $dc exec tailscale tailscale status"
+fi
+exit 0

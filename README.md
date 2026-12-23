@@ -71,6 +71,18 @@ the avatar menu. No sign-in provider is needed. Until it is claimed the server a
 claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
 `apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
 
+**Watch away from home.** Put `EMERALD_REMOTE=1` before `sh`, now, or later in the folder of a server you already have:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | EMERALD_REMOTE=1 sh
+```
+
+It prints a link to sign in to [Tailscale](https://tailscale.com) (a free account is enough) and
+then the private `https` address to open on a phone that has the Tailscale app. There is no port to
+open and no domain to buy, and only your own devices can reach it. If your Tailscale network has
+HTTPS certificates switched off, the installer says so and where to switch them on.
+(On a new server add the media folder as above: `... | EMERALD_REMOTE=1 sh -s -- /path/to/media`.)
+
 <details>
 <summary>Other ways to run it: five containers, or one program with no Docker</summary>
 
@@ -92,7 +104,7 @@ Everything else is opt-in, one row each:
 
 | Capability | Turn it on with |
 |---|---|
-| Remote access (private, via your [Tailscale](https://tailscale.com) tailnet) | `COMPOSE_PROFILES=remote` + `TS_AUTHKEY` |
+| Watching away from home (private, via [Tailscale](https://tailscale.com)) | `EMERALD_REMOTE=1` when running the installer, now or later; add `TS_AUTHKEY=…` to skip the sign-in link |
 | Remote access (public, via Cloudflare Tunnel + your domain) | `COMPOSE_PROFILES=remote-cloudflare` + `TUNNEL_TOKEN` — **owner deployment only** (root `docker-compose.yml`); not in the self-host bundle |
 | Richer metadata & discovery | `TMDB_READ_ACCESS_TOKEN` (free key) |
 | IMDb / Rotten Tomatoes / Metacritic scores on cards | `OMDB_API_KEY` (free key) |

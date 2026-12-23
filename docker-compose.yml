@@ -624,9 +624,8 @@ services:
   # ── Tailscale Serve — PRIVATE remote access (plan 006 Phase 4) ───────────
   # The default opt-in remote story: COMPOSE_PROFILES=remote. Tailscale
   # Serve exposes the backend at https://<TS_HOSTNAME>.<tailnet>.ts.net to
-  # tailnet devices ONLY — never the public internet — and the real
-  # hostname + automatic HTTPS keep login cookies Secure on remote
-  # devices. Public exposure is a
+  # tailnet devices ONLY — never the public internet — and with a
+  # real hostname and automatic HTTPS. Public exposure is a
   # separate, deliberate escalation: Tailscale Funnel (edit serve.json) or
   # the remote-cloudflare profile above.
   #
@@ -647,6 +646,9 @@ services:
     environment:
       # One-time auth key from https://login.tailscale.com/admin/settings/keys
       TS_AUTHKEY: "${TS_AUTHKEY:-}"
+      # Sign in once. Otherwise the key is presented again at every start, long
+      # after it was used up or has expired.
+      TS_AUTH_ONCE: "true"
       TS_HOSTNAME: "${TS_HOSTNAME:-emerald}"
       TS_STATE_DIR: "/var/lib/tailscale"
       TS_SERVE_CONFIG: "/config/serve.json"
