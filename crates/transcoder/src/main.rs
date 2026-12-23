@@ -5,6 +5,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use transcoder::args::HwEncoder;
 use transcoder::encoders;
+use transcoder::plan::ReencodePolicy;
 use transcoder::{AppState, build_router};
 
 #[tokio::main]
@@ -95,6 +96,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             tracing::info!("VAAPI full-hardware decode disabled via TRANSCODER_VAAPI_HWDECODE");
         }
+    }
+
+    // Opt-in HEVC/AV1 re-encode (TRANSCODER_REENCODE_CODECS, default h264 =
+    // off). Each requested codec is smoke-tested on the RESOLVED family with
+    // the production encoder options; one that fails is dropped (logged once,
+    // inside the probe) and its sessions stay H.264. Nothing runs when the
+    // flag is unset.
+    let requested = ReencodePolicy::requested_from_env();
+    if !requested.is_empty() {
+        let policy = encoders::probe_reencode_codecs(&ffmpeg_bin, resolved, &requested).await;
+        tracing::info!(
+            ?requested,
+            usable = ?policy.codecs,
+            "re-encode codecs beyond H.264 (clients must also advertise fMP4 decode)"
+        );
+        state.sessions.set_reencode_policy(policy);
     }
 
     // Durable scratch (not RAM tmpfs anymore): clear any session dirs orphaned
