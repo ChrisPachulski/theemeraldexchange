@@ -969,7 +969,9 @@ mod tests {
     #[test]
     fn thumb_jpeg_args_convert_one_frame() {
         assert_eq!(
-            thumb_jpeg_args("/s/thumb_00003.ts", "/s/thumb_00003.jpg.1.partial").join(" "),
+            thumb_jpeg_args("/s/thumb_00003.ts", "/s/thumb_00003.jpg.1.partial")
+                .join(" ")
+                .replace(&media_core::local_input::LOCAL_INPUT.join(" "), "LOCAL"),
             "-hide_banner -loglevel error -nostdin LOCAL -i /s/thumb_00003.ts -frames:v 1 \
              -c:v mjpeg -q:v 5 -f mjpeg -y /s/thumb_00003.jpg.1.partial"
         );
