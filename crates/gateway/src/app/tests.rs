@@ -292,7 +292,7 @@ async fn limits_flags_follow_the_config() {
             "iptvEnabled": true, "mediaEnabled": false, "musicEnabled": false,
             "youtubeEnabled": false, "sonarrEnabled": false, "radarrEnabled": false,
             "sabEnabled": false, "accountDeletionEnabled": true, "dvrEnabled": false,
-            "themeMusicEnabled": false,
+            "themeMusicEnabled": false, "roomCorrection": false,
         })
     );
     // Music and YouTube need the media proxy too.
@@ -323,6 +323,7 @@ async fn limits_flags_follow_the_config() {
     );
     // Theme music follows the media proxy unless the install turns it off.
     assert_eq!(b["themeMusicEnabled"], json!(true));
+    assert_eq!(b["roomCorrection"], json!(true));
     let b = limits_body(
         &[("USE_MEDIA_CORE", "1"), ("THEME_MUSIC_DISABLED", "1")],
         false,

@@ -19,7 +19,7 @@ pub mod transcode;
 use std::time::Duration;
 
 use axum::Json;
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
@@ -81,7 +81,7 @@ impl Proxy {
         method: Method,
         url: &str,
         headers: HeaderMap,
-        body: Option<Bytes>,
+        body: Option<impl Into<reqwest::Body>>,
         ttfb: Duration,
     ) -> Result<reqwest::Response, Response> {
         let mut req = self.client.request(method, url).headers(headers);
@@ -312,5 +312,7 @@ pub async fn iptv_internal(
         .map_err(|_| "The operation was aborted due to timeout".to_string())?
 }
 
+#[cfg(test)]
+mod room_tests;
 #[cfg(test)]
 mod tests;
