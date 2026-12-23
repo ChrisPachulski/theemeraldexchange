@@ -1,15 +1,15 @@
 //! Designs the correction.
 
-use std::fmt;
+use std::{fmt, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Layout, MIN_SPOTS, Responses, SAMPLE_RATE,
-    design::{BINS, Design, ROOM_BINS, Room, Strength, low_edges, played},
-    dsp::db,
+    design::{BINS, Design, ROOM_BINS, Room, Strength, low_edges, playable, played},
+    dsp::{Complex64, Transform, db},
     limits,
-    measure::{Smoother, mean, per_seat, spectra, unevenness},
+    measure::{Smoother, bass_level, mean, per_seat, spectra},
 };
 
 /// From free to cautious. Which one a room gets is decided at spots left out of the design.
@@ -35,6 +35,9 @@ const STRENGTHS: [Strength; 3] = [
 ];
 const TRIAL_STEPS: usize = 80;
 const FINAL_STEPS: usize = 300;
+/// The README allows 1 dB; seats nearby need some of it.
+const BASS_LEVEL_ROOM_DB: f64 = 0.6;
+const LEVEL_ROUNDS: usize = 4;
 /// Unevenness must fall at least this much at left-out spots; less could be chance.
 const SMALLEST_GAIN: f64 = 0.1;
 
@@ -147,36 +150,51 @@ impl fmt::Display for SolveError {
 
 impl std::error::Error for SolveError {}
 
+/// Unevenness of every spot, over 30 to 300 Hz and over the part the speakers can play.
+struct Judged {
+    whole: Vec<f64>,
+    playable: Vec<f64>,
+}
+
 /// How a strength does at spots its design never saw.
 struct Trial {
     strength: Strength,
     /// Power at each spot, designed from all the others.
     powers: Vec<Vec<f64>>,
-    after: Vec<f64>,
-    /// Mean after over before when a whole seat is left out, if there are seats to spare.
+    after: Judged,
+    /// Mean after over before in the playable part when a whole seat is left out, if there are
+    /// seats to spare.
     new_seat: Option<f64>,
 }
 
 impl Trial {
-    fn ratio(&self, before: &[f64]) -> f64 {
-        mean_ratio(&self.after, before)
-    }
-
     /// Spots near a measured seat and seats that were not measured count alike.
-    fn score(&self, before: &[f64]) -> f64 {
-        let ratio = self.ratio(before);
+    fn score(&self, before: &Judged) -> f64 {
+        let ratio = mean_ratio(&self.after.playable, &before.playable);
         (ratio + self.new_seat.unwrap_or(ratio)) / 2.0
     }
 
-    fn helps(&self, before: &[f64], seats: &[u32]) -> bool {
-        let by_seat = |values: &[f64]| per_seat(seats.iter().copied().zip(values.iter().copied()));
-        self.ratio(before) <= 1.0 - SMALLEST_GAIN
-            && self.new_seat.is_none_or(|ratio| ratio < 1.0)
-            && by_seat(&self.after)
+    fn helps(&self, before: &Judged, seats: &[u32]) -> bool {
+        self.new_seat.is_none_or(|ratio| ratio < 1.0) && improves(&self.after, before, seats)
+    }
+}
+
+/// The README's measure alone can be won by tilting the sound towards bass that no speaker
+/// plays, so every seat must gain in the playable part as well.
+fn improves(after: &Judged, before: &Judged, seats: &[u32]) -> bool {
+    let by_seat = |values: &[f64]| per_seat(seats.iter().copied().zip(values.iter().copied()));
+    mean_ratio(&after.playable, &before.playable) <= 1.0 - SMALLEST_GAIN
+        && [
+            (&after.playable, &before.playable),
+            (&after.whole, &before.whole),
+        ]
+        .into_iter()
+        .all(|(after, before)| {
+            by_seat(after)
                 .iter()
                 .zip(by_seat(before))
                 .all(|((_, after), (_, before))| *after < before)
-    }
+        })
 }
 
 fn mean_ratio(after: &[f64], before: &[f64]) -> f64 {
@@ -194,11 +212,29 @@ struct Bench {
     smoother: Smoother,
     rooms: Vec<Room>,
     seats: Vec<u32>,
-    before: Vec<f64>,
+    /// The part of the grid the speakers can play.
+    playable: Range<usize>,
+    before: Judged,
+}
+
+fn judge(smoother: &Smoother, playable: &Range<usize>, powers: &[Vec<f64>]) -> Judged {
+    Judged {
+        whole: powers.iter().map(|p| smoother.unevenness(p)).collect(),
+        playable: powers
+            .iter()
+            .map(|p| smoother.unevenness_in(p, playable))
+            .collect(),
+    }
 }
 
 impl Bench {
-    fn design(&self, keep: impl Fn(usize) -> bool, strength: Strength, steps: usize) -> Vec<f64> {
+    fn design(
+        &self,
+        keep: impl Fn(usize) -> bool,
+        strength: Strength,
+        raise_db: f64,
+        steps: usize,
+    ) -> Vec<f64> {
         let kept = || (0..self.rooms.len()).filter(|spot| keep(*spot));
         let rooms: Vec<Room> = kept().map(|spot| self.rooms[spot].clone()).collect();
         let seats: Vec<u32> = kept().map(|spot| self.seats[spot]).collect();
@@ -209,19 +245,63 @@ impl Bench {
             &seats,
             &edges,
             strength,
+            raise_db,
             &self.smoother,
         )
         .run(steps)
     }
 
+    /// The filters for all spots, or `None` if they cannot keep the limits and the bass level.
+    fn finish(&self, strength: Strength, edges: &[f64]) -> Option<FilterMatrix> {
+        let mut raise_db = 0.0;
+        for _ in 0..LEVEL_ROUNDS {
+            let design = self.design(|_| true, strength, raise_db, FINAL_STEPS);
+            let filters = limits::finish(&design, edges)?;
+            let moved = self.bass_moved(&filters);
+            if moved.abs() <= BASS_LEVEL_ROOM_DB {
+                return Some(filters);
+            }
+            raise_db -= moved;
+        }
+        None
+    }
+
+    /// How far the filters move the bass level against the midrange, on the average of all spots.
+    fn bass_moved(&self, filters: &FilterMatrix) -> f64 {
+        let transform = Transform::new(SAMPLE_RATE as usize);
+        let gains: Vec<Vec<Complex64>> = filters
+            .data
+            .chunks(filters.taps)
+            .map(|filter| {
+                let mut spectrum = transform.spectrum(filter);
+                spectrum.truncate(ROOM_BINS);
+                spectrum
+            })
+            .collect();
+        let mut before = vec![0.0; ROOM_BINS];
+        let mut after = vec![0.0; ROOM_BINS];
+        for room in &self.rooms {
+            for bin in 0..ROOM_BINS {
+                for input in 0..filters.inputs {
+                    before[bin] += room[input][bin].norm_sqr();
+                    after[bin] += (0..filters.outputs)
+                        .map(|o| room[o][bin] * gains[input * filters.outputs + o][bin])
+                        .sum::<Complex64>()
+                        .norm_sqr();
+                }
+            }
+        }
+        bass_level(&after) - bass_level(&before)
+    }
+
     fn trial(&self, strength: Strength) -> Trial {
         let powers: Vec<Vec<f64>> = (0..self.rooms.len())
             .map(|out| {
-                let taps = self.design(|spot| spot != out, strength, TRIAL_STEPS);
+                let taps = self.design(|spot| spot != out, strength, 0.0, TRIAL_STEPS);
                 played(&self.rooms[out], Some(&taps))
             })
             .collect();
-        let after = powers.iter().map(|p| self.smoother.unevenness(p)).collect();
+        let after = judge(&self.smoother, &self.playable, &powers);
         Trial {
             strength,
             powers,
@@ -240,12 +320,14 @@ impl Bench {
         let ratios: Vec<f64> = seats
             .iter()
             .flat_map(|seat| {
-                let taps = self.design(|spot| self.seats[spot] != *seat, strength, TRIAL_STEPS);
+                let taps =
+                    self.design(|spot| self.seats[spot] != *seat, strength, 0.0, TRIAL_STEPS);
                 (0..self.rooms.len())
                     .filter(|spot| self.seats[*spot] == *seat)
                     .map(|spot| {
                         let power = played(&self.rooms[spot], Some(&taps));
-                        self.smoother.unevenness(&power) / self.before[spot]
+                        self.smoother.unevenness_in(&power, &self.playable)
+                            / self.before.playable[spot]
                     })
                     .collect::<Vec<_>>()
             })
@@ -297,42 +379,43 @@ pub fn solve(layout: Layout, measurements: &[Measurement]) -> Result<Solution, S
         });
     }
     let smoother = Smoother::new();
+    let rooms: Vec<Room> = measurements
+        .iter()
+        .map(|m| spectra(&m.responses, ROOM_BINS))
+        .collect();
+    let edges = low_edges(&rooms, layout.lfe());
+    let playable = playable(&edges, &smoother);
+    let untouched: Vec<Vec<f64>> = rooms.iter().map(|room| played(room, None)).collect();
     let bench = Bench {
         layout,
-        rooms: measurements
-            .iter()
-            .map(|m| spectra(&m.responses, ROOM_BINS))
-            .collect(),
         seats: measurements.iter().map(|m| m.seat).collect(),
-        before: measurements
-            .iter()
-            .map(|m| unevenness(&smoother, &m.responses))
-            .collect(),
+        before: judge(&smoother, &playable, &untouched),
+        playable,
+        rooms,
         smoother,
     };
 
     let mut trials: Vec<Trial> = STRENGTHS
         .into_iter()
         .map(|strength| bench.trial(strength))
-        .filter(|trial| trial.helps(&bench.before, &bench.seats))
         .collect();
     trials.sort_by(|a, b| a.score(&bench.before).total_cmp(&b.score(&bench.before)));
 
-    let edges = low_edges(&bench.rooms, layout.lfe());
+    trials.retain(|trial| trial.helps(&bench.before, &bench.seats));
     let best = trials.into_iter().find_map(|trial| {
-        let design = bench.design(|_| true, trial.strength, FINAL_STEPS);
-        Some((trial, limits::finish(&design, &edges)?))
+        let filters = bench.finish(trial.strength, &edges)?;
+        Some((trial, filters))
     });
     let (filters, after, powers) = match best {
-        Some((trial, filters)) => (Some(filters), trial.after, Some(trial.powers)),
-        None => (None, bench.before.clone(), None),
+        Some((trial, filters)) => (Some(filters), trial.after.whole, Some(trial.powers)),
+        None => (None, bench.before.whole.clone(), None),
     };
     let before = per_seat(
         bench
             .seats
             .iter()
             .copied()
-            .zip(bench.before.iter().copied()),
+            .zip(bench.before.whole.iter().copied()),
     );
     let after = per_seat(bench.seats.iter().copied().zip(after));
     Ok(Solution {
@@ -363,4 +446,35 @@ fn fits(layout: Layout, measurement: &Measurement) -> bool {
                 && impulse.iter().all(|x| x.is_finite())
                 && impulse.iter().any(|x| *x != 0.0)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_better_headline_cannot_pay_for_a_worse_playable_band() {
+        let judged = |whole: f64, playable: [f64; 3]| Judged {
+            whole: vec![whole; 3],
+            playable: playable.to_vec(),
+        };
+        let before = judged(18.0, [4.5; 3]);
+        assert!(!improves(&judged(14.0, [7.7; 3]), &before, &[1, 2, 3]));
+        // One seat that loses is enough, and so is a loss on the README's measure.
+        assert!(!improves(
+            &judged(14.0, [2.0, 2.0, 4.6]),
+            &before,
+            &[1, 2, 3]
+        ));
+        assert!(!improves(&judged(18.1, [2.0; 3]), &before, &[1, 2, 3]));
+        assert!(improves(&judged(17.9, [2.0; 3]), &before, &[1, 2, 3]));
+    }
+
+    #[test]
+    fn a_design_is_not_judged_below_what_the_speakers_play() {
+        let smoother = Smoother::new();
+        let playable = playable(&[60.0, 75.0], &smoother);
+        assert!((60.0..62.0).contains(&smoother.hz[playable.start]));
+        assert_eq!(playable.end, smoother.hz.len());
+    }
 }

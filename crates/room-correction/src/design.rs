@@ -4,12 +4,12 @@
 //! measure, over filters that are short at a low sample rate, so what it improves is what is
 //! judged. Phase is left free: only the power that reaches a seat counts.
 
-use std::f64::consts::PI;
+use std::{f64::consts::PI, ops::Range};
 
 use crate::{
     Layout,
     dsp::{Complex64, Transform, db, median, step},
-    measure::{HIGH_HZ, LOW_HZ, Smoother, mean},
+    measure::{BASS_LEVEL_HZ, HIGH_HZ, LOW_HZ, Smoother, mean},
 };
 
 /// Sample rate the bass filters are designed at.
@@ -20,8 +20,8 @@ pub(crate) const CENTRE: usize = 20;
 /// The design works on 1 Hz bins in this range.
 pub(crate) const FIRST_BIN: usize = 1;
 pub(crate) const BINS: usize = 400;
-/// Enough of a room to tell a speaker's middle level.
-pub(crate) const ROOM_BINS: usize = 1_100;
+/// Enough of a room to tell the level of its midrange.
+pub(crate) const ROOM_BINS: usize = 2_100;
 
 /// Above this only the input's own speaker plays, and [`HANDOVER_HZ`] ends the correction.
 const SHARED_HZ: (f64, f64) = (115.0, 145.0);
@@ -29,6 +29,10 @@ const HANDOVER_HZ: (f64, f64) = (302.0, 350.0);
 /// How far the average bass may move from where the room or the midrange puts it. Without this
 /// the search buys evenness by turning the bass down towards its deepest dip.
 const LEVEL_ROOM_DB: f64 = 3.0;
+
+/// The measure cannot see a level, so a design could look better by playing less bass. It has to
+/// keep the average below [`BASS_LEVEL_HZ`] where it was.
+const BASS_LEVEL_SLACK_DB: f64 = 0.2;
 
 /// Power gain allowed in a speaker, a little inside +6 dB and 0 dB.
 const MOST_GAIN: f64 = 3.75;
@@ -89,6 +93,14 @@ pub(crate) fn low_edges(rooms: &[Room], lfe: Option<usize>) -> Vec<f64> {
         .collect()
 }
 
+/// The grid points from the lowest edge up: what at least one speaker can play. Judged on more,
+/// a design would tilt everything towards bass that is not there.
+pub(crate) fn playable(edges: &[f64], smoother: &Smoother) -> Range<usize> {
+    let lowest = edges.iter().copied().fold(HIGH_HZ / 2.0, f64::min);
+    let first = smoother.hz.iter().position(|hz| *hz >= lowest);
+    first.unwrap_or(0)..smoother.hz.len()
+}
+
 /// Average over spots of one speaker's power, on every bin the rooms have.
 fn mean_power(rooms: &[Room], speaker: usize) -> Vec<f64> {
     let mut power = vec![0.0; rooms.first().map_or(0, |room| room[speaker].len())];
@@ -131,7 +143,7 @@ pub(crate) fn with_neighbours(rooms: &[Room], seats: &[u32]) -> Vec<Room> {
 struct Aim {
     low_db: f64,
     high_db: f64,
-    points: usize,
+    points: Range<usize>,
     weight: f64,
 }
 
@@ -150,6 +162,11 @@ pub(crate) struct Design<'a> {
     inputs: Vec<Aim>,
     total: Aim,
     average: Aim,
+    /// How many of the spots were measured; they come first.
+    measured: usize,
+    /// Average level of the untouched bass, on the first points of the grid.
+    bass_db: f64,
+    bass_points: usize,
     limit_weight: f64,
 }
 
@@ -160,6 +177,7 @@ impl<'a> Design<'a> {
         seats: &[u32],
         edges: &[f64],
         strength: Strength,
+        raise_db: f64,
         smoother: &'a Smoother,
     ) -> Self {
         let speakers = layout.channels();
@@ -179,33 +197,39 @@ impl<'a> Design<'a> {
             })
             .collect();
 
-        let bass = |power: &[f64], points: usize| -> f64 {
-            mean(&smoother.over_target_db(power)[..points]) - db(scale)
+        let bass = |power: &[f64], points: &Range<usize>| -> f64 {
+            mean(&smoother.over_target_db(power)[points.clone()]) - db(scale)
         };
         let mid = |power: &[f64]| db(mean(&power[305..BINS])) - db(scale);
-        let aim = |levels: &[f64], points: usize, weight: f64| Aim {
+        let aim = |levels: &[f64], points: &Range<usize>, weight: f64| Aim {
             low_db: levels.iter().copied().fold(f64::INFINITY, f64::min) - LEVEL_ROOM_DB,
             high_db: levels.iter().copied().fold(f64::NEG_INFINITY, f64::max) + LEVEL_ROOM_DB,
-            points,
+            points: points.clone(),
             weight,
         };
-        let everything = smoother.hz.len();
+        let everything = playable(edges, smoother);
         let inputs = powers
             .iter()
             .enumerate()
             .map(|(input, power)| {
                 if Some(input) == layout.lfe() {
-                    let points = smoother.hz.iter().filter(|hz| **hz <= 110.0).count();
-                    aim(&[bass(power, points)], points, 0.5)
+                    let end = smoother.hz.iter().filter(|hz| **hz <= 110.0).count();
+                    let points = everything.start.min(end / 2)..end;
+                    aim(&[bass(power, &points)], &points, 0.5)
                 } else {
-                    aim(&[bass(power, everything), mid(power)], everything, 0.5)
+                    aim(&[bass(power, &everything), mid(power)], &everything, 0.5)
                 }
             })
             .collect();
         let sum: Vec<f64> = (0..BINS)
             .map(|bin| powers.iter().map(|power| power[bin]).sum())
             .collect();
-        let levels = [bass(&sum, everything), mid(&sum)];
+        let bass_points = smoother
+            .hz
+            .iter()
+            .filter(|hz| **hz <= BASS_LEVEL_HZ)
+            .count();
+        let levels = [bass(&sum, &everything), mid(&sum)];
 
         let per_bin = |value: &dyn Fn(usize, usize) -> f64| -> Vec<Vec<f64>> {
             (0..BINS)
@@ -230,8 +254,17 @@ impl<'a> Design<'a> {
                 }
             }),
             inputs,
-            total: aim(&levels, everything, 1.0),
-            average: aim(&levels, everything, 2.0),
+            total: aim(&levels, &everything, 1.0),
+            average: aim(&levels, &everything, 2.0),
+            measured: rooms.len(),
+            bass_db: raise_db
+                + mean(
+                    &smoother.smooth(&sum)[..bass_points]
+                        .iter()
+                        .map(|x| db(*x / scale))
+                        .collect::<Vec<_>>(),
+                ),
+            bass_points,
             limit_weight: 0.2,
         }
     }
@@ -248,7 +281,7 @@ impl<'a> Design<'a> {
         taps
     }
 
-    fn outputs(&self, input: usize, bin: usize) -> std::ops::Range<usize> {
+    fn outputs(&self, input: usize, bin: usize) -> Range<usize> {
         if self.strength.shared && (bin as f64) < SHARED_HZ.1 {
             0..self.speakers
         } else {
@@ -335,8 +368,13 @@ impl<'a> Design<'a> {
             }
         }
         cost += self.unevenness(&average, &self.average, 1.0, &mut push_average);
+        let mut push_measured = vec![0.0; BINS];
+        cost += self.bass_level(&total[..self.measured], &mut push_measured);
         for (spot, total) in total.iter().enumerate() {
             push.fill(0.0);
+            if spot < self.measured {
+                push.copy_from_slice(&push_measured);
+            }
             cost += self.unevenness(total, &self.total, 1.0 / self.spots as f64, &mut push);
             for bin in FIRST_BIN..BINS {
                 let push = push[bin] + push_average[bin] / self.spots as f64;
@@ -382,15 +420,18 @@ impl<'a> Design<'a> {
                 }
             }
             for output in 0..speakers {
-                let gain: f64 = (0..speakers)
-                    .map(|input| row[input * speakers + output].norm_sqr())
-                    .sum();
-                let over = (gain - self.most_gain[bin][output]).max(0.0);
+                // Worst case over inputs that carry the same bass, as film mixes often do.
+                let sizes: Vec<f64> = (0..speakers)
+                    .map(|input| row[input * speakers + output].norm())
+                    .collect();
+                let gain: f64 = sizes.iter().sum();
+                let over = (gain * gain - self.most_gain[bin][output]).max(0.0);
                 if over > 0.0 {
                     cost += self.limit_weight * over * over;
-                    for input in 0..speakers {
+                    for (input, size) in sizes.iter().enumerate() {
                         let pair = input * speakers + output;
-                        slope[bin][pair] += row[pair] * (2.0 * self.limit_weight * over);
+                        slope[bin][pair] +=
+                            row[pair] * (2.0 * self.limit_weight * over * gain / size.max(1e-9));
                     }
                 }
             }
@@ -420,22 +461,50 @@ impl<'a> Design<'a> {
     /// Mean squared distance from the target, and its slope over `power` added to `push`.
     fn unevenness(&self, power: &[f64], aim: &Aim, share: f64, push: &mut [f64]) -> f64 {
         let smooth = self.smoother.smooth(power);
-        let mut off: Vec<f64> = smooth[..aim.points]
+        let mut off: Vec<f64> = smooth[aim.points.clone()]
             .iter()
-            .zip(&self.smoother.target_db)
+            .zip(&self.smoother.target_db[aim.points.clone()])
             .map(|(power, target)| db(*power) - target)
             .collect();
         let level = mean(&off).clamp(aim.low_db, aim.high_db);
         off.iter_mut().for_each(|x| *x -= level);
-        let weight = aim.weight * share / aim.points as f64;
-        for ((off, smooth), (first, weights)) in off.iter().zip(&smooth).zip(&self.smoother.weights)
-        {
+        let weight = aim.weight * share / aim.points.len() as f64;
+        let grid = smooth
+            .iter()
+            .zip(&self.smoother.weights)
+            .skip(aim.points.start);
+        for (off, (smooth, (first, weights))) in off.iter().zip(grid) {
             let slope = weight * 2.0 * off * 10.0 / std::f64::consts::LN_10 / smooth.max(1e-30);
             for (push, weight) in push[*first..].iter_mut().zip(weights) {
                 *push += slope * weight;
             }
         }
         weight * off.iter().map(|x| x * x).sum::<f64>()
+    }
+
+    /// Cost of moving the average bass level, and its slope over the power at each spot.
+    fn bass_level(&self, total: &[Vec<f64>], push: &mut [f64]) -> f64 {
+        // Firm in the last round, which also raises `limit_weight`.
+        let weight = 500.0 * self.limit_weight;
+        let spots = total.len() as f64;
+        let average: Vec<f64> = (0..BINS)
+            .map(|bin| total.iter().map(|power| power[bin]).sum::<f64>() / spots)
+            .collect();
+        let smooth = &self.smoother.smooth(&average)[..self.bass_points];
+        let points = self.bass_points as f64;
+        let moved = smooth.iter().map(|x| db(*x)).sum::<f64>() / points - self.bass_db;
+        let over = moved - moved.clamp(-BASS_LEVEL_SLACK_DB, BASS_LEVEL_SLACK_DB);
+        for (smooth, (first, weights)) in smooth.iter().zip(&self.smoother.weights) {
+            let slope = weight * 2.0 * over * 10.0
+                / std::f64::consts::LN_10
+                / smooth.max(1e-30)
+                / points
+                / spots;
+            for (push, weight) in push[*first..].iter_mut().zip(weights) {
+                *push += slope * weight;
+            }
+        }
+        weight * over * over
     }
 
     /// Ringing before the sound is easier to hear than after it.
@@ -455,10 +524,10 @@ impl<'a> Design<'a> {
         cost
     }
 
-    /// Soft maximum over speakers of the sum of absolute taps that feed it. The final level is
-    /// lowered by exactly this much, so a design that keeps it small stays loud.
+    /// Soft maximum over speakers of the sum of absolute taps that feed it: the highest peak any
+    /// sound could reach. Keeping it small leaves the player's limiter less to do.
     fn loudest(&self, taps: &[f64], gradient: &mut [f64]) -> f64 {
-        const WEIGHT: f64 = 1.0;
+        const WEIGHT: f64 = 0.3;
         const SHARPNESS: i32 = 8;
         let size = |x: f64| (x * x + 1e-6).sqrt();
         let speakers = self.speakers;
@@ -635,6 +704,7 @@ mod tests {
             &[1, 1, 2],
             &[40.0, 60.0],
             strength,
+            0.0,
             &smoother,
         );
         let mut taps = vec![0.0; 4 * TAPS];

@@ -7,6 +7,9 @@ use crate::{
 
 pub(crate) const LOW_HZ: f64 = 30.0;
 pub(crate) const HIGH_HZ: f64 = 300.0;
+/// Bass level is the average from [`LOW_HZ`] to here, against [`HIGH_HZ`] to [`MID_HZ`].
+pub(crate) const BASS_LEVEL_HZ: f64 = 120.0;
+const MID_HZ: f64 = 2_000.0;
 const POINTS_PER_OCTAVE: f64 = 24.0;
 /// How far the target rises from 300 down to 30 Hz.
 const RISE_DB: f64 = 3.0;
@@ -73,6 +76,29 @@ impl Smoother {
     pub fn unevenness(&self, power: &[f64]) -> f64 {
         deviation(&self.over_target_db(power))
     }
+
+    /// Unevenness over some of the grid points.
+    pub fn unevenness_in(&self, power: &[f64], points: &std::ops::Range<usize>) -> f64 {
+        deviation(&self.over_target_db(power)[points.clone()])
+    }
+}
+
+/// Mean bass level over mean midrange level in dB, `power` being on 1 Hz bins beyond [`MID_HZ`].
+pub(crate) fn bass_level(power: &[f64]) -> f64 {
+    let level = |from: f64, to: f64| {
+        let points = 60;
+        let half = 2.0_f64.powf(1.0 / 24.0);
+        (0..points)
+            .map(|n| {
+                let hz = from * (to / from).powf(f64::from(n) / f64::from(points - 1));
+                db(mean(
+                    &power[(hz / half).round() as usize..=(hz * half).round() as usize],
+                ))
+            })
+            .sum::<f64>()
+            / f64::from(points)
+    };
+    level(LOW_HZ, BASS_LEVEL_HZ) - level(HIGH_HZ, MID_HZ)
 }
 
 fn target_db(hz: f64) -> f64 {
