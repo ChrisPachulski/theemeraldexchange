@@ -275,6 +275,54 @@ w 0 5
   w 6 11 ) >/dev/null 2>&1 &
 "#;
 
+    /// A channel on an early start keeps the short probe through this restart.
+    /// When that misses a track, the longer one continues the playlist the
+    /// viewer is playing from.
+    #[tokio::test]
+    async fn a_late_track_after_the_film_restart_keeps_the_playlist() {
+        use super::super::Timings;
+        use super::super::tests::{Fake, LIVE, remux_with, until};
+        let fake = Fake::new(&format!("{FILM_SAMPLE}{TWO_WINDOWS}{LIVE}"));
+        fake.again(&format!(
+            "{FILM_SAMPLE}case \"$*\" in *'-analyzeduration 1M'*) \
+             echo \"Input #0, mpegts, from 'x':\" >&2\n\
+             echo '  Stream #0:0[0x100]: Video: h264 (High), yuv420p, 768x432, 30 fps' >&2\n\
+             echo 'Stream mapping:' >&2;; esac\n{LIVE}"
+        ));
+        std::fs::write(fake.dir.path().join("ctl/film.raw"), clip(300, true, 6)).unwrap();
+        let t = Timings {
+            cadence_interval: Duration::from_millis(300),
+            ..Timings::default()
+        };
+        let r = remux_with(fake, &[], t);
+        r.remux.earn("83");
+        let s = r
+            .remux
+            .start("83", "plex:test", "https://x/y.ts", false)
+            .unwrap()
+            .unwrap();
+        // Stands for a segment the viewer still needs; the fake never writes it.
+        let watched = s.dir.join("watched.ts");
+        std::fs::write(&watched, "x").unwrap();
+        // The probe and hls_flags of each launch that writes a playlist.
+        let runs = || -> Vec<(String, String)> {
+            let after = |a: &[String], flag: &str| {
+                a.iter().position(|x| x == flag).map(|i| a[i + 1].clone())
+            };
+            let run = |a: Vec<String>| {
+                let flags = after(&a, "-hls_flags")?;
+                Some((after(&a, "-analyzeduration")?, flags))
+            };
+            r.fake.argvs().into_iter().filter_map(run).collect()
+        };
+        until("the longer probe", || runs().len() == 3).await;
+        let runs = runs();
+        assert_eq!((&*runs[0].0, &*runs[1].0, &*runs[2].0), ("1M", "1M", "10M"));
+        assert!(runs[2].1.ends_with("discont_start"), "marked seam");
+        assert!(watched.exists(), "the viewer's segments");
+        r.remux.stop(&s.session_id, "test");
+    }
+
     #[tokio::test]
     async fn padded_film_relaunches_in_place_with_decimate_and_is_remembered() {
         use super::super::Timings;

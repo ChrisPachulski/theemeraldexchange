@@ -1312,7 +1312,7 @@ async fn supervise(
                         stall = None;
                     }
                     ok = async { output_check.as_mut().expect("guarded").await },
-                        if output_check.is_some() && !killed && term_kill.is_none() =>
+                        if output_check.is_some() && !killed && term_kill.is_none() && exited.is_none() =>
                     {
                         output_check = None;
                         if ok == Some(false) {
@@ -1483,8 +1483,7 @@ async fn supervise(
         }
         if undecodable {
             plan.reencode = true;
-            // The short probe may not describe the new codec, and a second try
-            // would clear the playlist this viewer is playing from.
+            // The short probe may not describe the new codec.
             plan.patient = true;
         }
         // The tap ended this ffmpeg's input to start another on the same
@@ -1554,9 +1553,10 @@ async fn supervise(
                 .get(&plan.session_id)
                 .is_some_and(|s| s.child == child_id);
             if relaunch && live {
-                if patient_found {
+                if patient_found && initial_launch {
                     // The short probe's launch can have listed a segment that
-                    // lacks a track. No player was given it; none may be.
+                    // lacks a track. No player was given it; none may be. After
+                    // a restart in place a viewer is playing from this playlist.
                     clear_dir(&plan.dir);
                 }
                 if plan.handover {
