@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use media_core::launch::{self, Tool};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
@@ -1044,9 +1045,14 @@ impl SessionManager {
             source_avg_kbps,
             client_max_kbps,
         });
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(&args)
-            .current_dir(dir)
+        let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!(error = %e, "ffmpeg pass not started");
+                return Err(StartError::Spawn(e.to_string()));
+            }
+        };
+        cmd.current_dir(dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -1119,9 +1125,14 @@ impl SessionManager {
             }
         }
         let args = sidecar_vtt_args(input, source_index, &partial_path.to_string_lossy());
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(&args)
-            .current_dir(dir)
+        let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!(error = %e, "ffmpeg pass not started");
+                return;
+            }
+        };
+        cmd.current_dir(dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -1911,9 +1922,14 @@ impl SessionManager {
             crate::trickplay::TRICKPLAY_INTERVAL_SECS,
             crate::trickplay::THUMB_WIDTH,
         );
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(&args)
-            .current_dir(dir)
+        let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!(error = %e, "ffmpeg pass not started");
+                return;
+            }
+        };
+        cmd.current_dir(dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -1988,9 +2004,14 @@ impl SessionManager {
         args: Vec<String>,
         what: &'static str,
     ) {
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(&args)
-            .current_dir(dir)
+        let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!(error = %e, "ffmpeg pass not started");
+                return;
+            }
+        };
+        cmd.current_dir(dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
@@ -2084,9 +2105,14 @@ impl SessionManager {
         ));
         let args =
             crate::trickplay::thumb_jpeg_args(&ts.to_string_lossy(), &partial.to_string_lossy());
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.args(&args)
-            .stdin(std::process::Stdio::null())
+        let mut cmd = match launch::command(Tool::Ffmpeg, &self.ffmpeg_bin, &args) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!(error = %e, "ffmpeg pass not started");
+                return false;
+            }
+        };
+        cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);

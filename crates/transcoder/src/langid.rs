@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use media_core::lang_gate::{LangIdReport, WindowResult};
+use media_core::launch::{self, Tool};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::process::Command;
@@ -150,26 +151,15 @@ impl LangId {
             return Err("langid_unavailable".into());
         };
         let wav = TempWav::new();
-        let mut decode = niced(&self.ffmpeg_bin);
-        decode.args(["-nostdin", "-v", "error", "-y", "-ss"]);
-        decode.arg(secs(start_ms));
-        decode.arg("-t").arg(secs(len_ms));
-        decode.arg("-i").arg(path);
-        decode.arg("-map").arg(format!("0:a:{stream}"));
-        decode.args([
-            "-vn",
-            "-sn",
-            "-dn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-c:a",
-            "pcm_s16le",
-            "-f",
-            "wav",
-        ]);
-        decode.arg(wav.path());
+        let args = window_args(
+            path,
+            stream,
+            start_ms,
+            len_ms,
+            &wav.path().to_string_lossy(),
+        );
+        let mut decode = launch::niced(Tool::Ffmpeg, &self.ffmpeg_bin, &args)
+            .map_err(|e| format!("decode_failed: {e}"))?;
         decode.stdout(std::process::Stdio::null());
         decode.stderr(std::process::Stdio::piped());
         let out = output_within(&mut decode, DECODE_TIMEOUT)
@@ -178,7 +168,10 @@ impl LangId {
         if !out.status.success() {
             return Err(format!("decode_failed: {}", first_line(&out.stderr)));
         }
-        let mut detect = niced(whisper);
+        // whisper-cli: only the operator's model, our own numbers and our own
+        // temp file, no caller value.
+        let mut detect = Command::new("nice");
+        detect.args(["-n", "19", whisper]);
         detect.arg("-m").arg(model);
         detect.args(["-l", "auto", "-dl", "-t"]);
         detect.arg(self.threads.to_string());
@@ -222,7 +215,11 @@ pub fn window_plan(duration_ms: u64) -> Option<Vec<(u64, u64)>> {
     let len = WINDOW_MS.min(duration_ms / 4);
     Some(
         (1..=WINDOWS as u64)
-            .map(|k| (duration_ms * k / (WINDOWS as u64 + 1), len))
+            .map(|k| {
+                // d * k / n without overflowing on a damaged header's length.
+                let n = WINDOWS as u64 + 1;
+                (duration_ms / n * k + duration_ms % n * k / n, len)
+            })
             .collect(),
     )
 }
@@ -239,18 +236,9 @@ pub fn parse_detection(text: &str) -> Option<(String, f32)> {
 }
 
 async fn probe_audio(ffmpeg_bin: &str, path: &str) -> Result<AudioProbe, String> {
-    let mut cmd = niced(&crate::routes::ffprobe_bin(ffmpeg_bin));
-    cmd.args([
-        "-v",
-        "error",
-        "-select_streams",
-        "a",
-        "-show_entries",
-        "format=duration:stream=index:stream_disposition=default:stream_tags=language",
-        "-of",
-        "json",
-    ]);
-    cmd.arg(path);
+    let bin = crate::routes::ffprobe_bin(ffmpeg_bin);
+    let mut cmd =
+        launch::niced(Tool::Ffprobe, &bin, &probe_args(path)).map_err(|_| "probe_failed")?;
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     let out = output_within(&mut cmd, PROBE_TIMEOUT)
@@ -294,11 +282,45 @@ pub(crate) fn parse_probe(json: &Value) -> Result<AudioProbe, String> {
     })
 }
 
-/// `nice -n 19 <bin>`: the child yields the CPU to every transcode.
-fn niced(bin: &str) -> Command {
-    let mut cmd = Command::new("nice");
-    cmd.args(["-n", "19", bin]);
-    cmd
+/// ffprobe's arguments for the runtime and the audio streams of `path`.
+pub(crate) fn probe_args(path: &str) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "-v",
+        "error",
+        "-select_streams",
+        "a",
+        "-show_entries",
+        "format=duration:stream=index:stream_disposition=default:stream_tags=language",
+        "-of",
+        "json",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+    ]
+    .map(String::from)
+    .into();
+    a.push(launch::file_arg(path));
+    a
+}
+
+/// ffmpeg's arguments to cut one window of `path` to a 16 kHz mono WAV.
+pub(crate) fn window_args(
+    path: &str,
+    stream: usize,
+    start_ms: u64,
+    len_ms: u64,
+    wav: &str,
+) -> Vec<String> {
+    let mut a: Vec<String> = ["-nostdin", "-v", "error", "-y", "-ss"]
+        .map(String::from)
+        .into();
+    a.extend([secs(start_ms), "-t".into(), secs(len_ms)]);
+    a.extend(launch::FILE_ONLY.map(String::from));
+    a.extend(["-i".into(), launch::file_arg(path)]);
+    a.extend(["-map".into(), format!("0:a:{stream}")]);
+    a.extend(["-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000"].map(String::from));
+    a.extend(["-c:a", "pcm_s16le", "-f", "wav", wav].map(String::from));
+    a
 }
 
 fn secs(ms: u64) -> String {
@@ -365,6 +387,8 @@ mod tests {
             Some(vec![(20_000, 20_000), (40_000, 20_000), (60_000, 20_000)])
         );
         assert_eq!(window_plan(59_999), None);
+        // Fuzz regression: a header claiming the longest length overflowed.
+        assert_eq!(window_plan(u64::MAX).unwrap().len(), WINDOWS);
     }
 
     #[test]

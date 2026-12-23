@@ -10,12 +10,13 @@
 //! multi-video first-wins selection, string-numeric and "N/A" fields,
 //! missing fields.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use crate::launch;
 use serde_json::Value;
-use tokio::process::Command;
 
 use crate::models::{AudioTrack, FileProbe, SubtitleTrack};
 
@@ -78,6 +79,22 @@ pub(crate) fn write_echoing_stub_path(dir: &std::path::Path) -> std::path::PathB
     tests::write_echoing_stub(dir)
 }
 
+/// ffprobe's arguments for `path`, bounded in the bytes and microseconds it
+/// analyses on a huge but valid input (10 s / 50 MB are well above what stream
+/// metadata needs).
+pub(crate) fn probe_args(path: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["-v", "quiet", "-print_format", "json"]
+        .into_iter()
+        .chain(["-show_format", "-show_streams", "-show_chapters"])
+        .chain(["-analyzeduration", "10000000", "-probesize", "50000000"])
+        .chain(launch::FILE_ONLY)
+        .chain(["-i"])
+        .map(OsString::from)
+        .collect();
+    args.push(launch::file_operand(path));
+    args
+}
+
 /// As [`ffprobe_with_bin`] but with an explicit deadline (tests use a short one
 /// so the timeout path is exercised without a 30s wait).
 async fn ffprobe_with_bin_timeout(
@@ -85,27 +102,14 @@ async fn ffprobe_with_bin_timeout(
     path: &Path,
     deadline: Duration,
 ) -> Result<FileProbe, ProbeError> {
+    let args = probe_args(path);
     let build = || {
-        let mut cmd = Command::new(bin);
-        cmd.arg("-v")
-            .arg("quiet")
-            .arg("-print_format")
-            .arg("json")
-            .arg("-show_format")
-            .arg("-show_streams")
-            .arg("-show_chapters")
-            // Bound the bytes/μs ffprobe will analyze on pathologically large but
-            // valid inputs (10s / 50MB are well above what stream metadata needs).
-            .arg("-analyzeduration")
-            .arg("10000000")
-            .arg("-probesize")
-            .arg("50000000")
-            .arg(path)
-            .stdin(Stdio::null())
+        let mut cmd = launch::command(launch::Tool::Ffprobe, bin, &args)?;
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        cmd
+        std::io::Result::Ok(cmd)
     };
 
     // Spawn, retrying the rare transient ETXTBSY ("text file busy"). On a loaded,
@@ -118,7 +122,7 @@ async fn ffprobe_with_bin_timeout(
     // Errno-specific and bounded, with a short backoff.
     let mut child = None;
     for attempt in 0..6u8 {
-        match build().spawn() {
+        match build().and_then(|mut cmd| cmd.spawn()) {
             Ok(c) => {
                 child = Some(c);
                 break;
@@ -174,6 +178,8 @@ pub(crate) fn parse_ffprobe_json(doc: &Value) -> FileProbe {
     let duration_secs = format
         .and_then(|f| f.get("duration"))
         .and_then(parse_f64)
+        // A damaged header can claim a negative length; that is no length.
+        .filter(|d| d.is_finite() && *d >= 0.0)
         .map(|d| d.round() as i64);
 
     let streams = doc
@@ -388,6 +394,14 @@ fn parse_i64(v: &Value) -> Option<i64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_negative_duration_is_no_duration() {
+        for d in ["-1.5", "-4904978299956919296", "NaN", "inf"] {
+            let doc = json!({ "format": { "duration": d } });
+            assert_eq!(parse_ffprobe_json(&doc).duration_secs, None, "{d}");
+        }
+    }
 
     /// A stub "ffprobe" that ignores its args and sleeps far past the deadline,
     /// modeling a hung probe on a corrupt file or stalled mount.

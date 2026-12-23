@@ -19,9 +19,11 @@
 //! broken file fails the same way every time. Without that record the hourly
 //! warmer re-read all ~675 library AVIs end to end on every pass (2026-10-26).
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use media_core::launch::{self, Tool};
 use tokio::process::Command;
 
 /// Scratch subdirectory holding cached keyframe lists. The boot sweep clears
@@ -142,6 +144,19 @@ pub(crate) async fn output_within(
     tokio::time::timeout(limit, cmd.output()).await.ok()?.ok()
 }
 
+/// ffprobe's arguments for one CSV line per video packet of `path`.
+pub(crate) fn packet_args(path: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["-v", "error", "-select_streams", "v:0"]
+        .into_iter()
+        .chain(["-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"])
+        .chain(launch::FILE_ONLY)
+        .chain(["-i"])
+        .map(OsString::from)
+        .collect();
+    args.push(launch::file_operand(path));
+    args
+}
+
 /// Extract video keyframe PTS (seconds, ascending) via a full-file packet demux.
 /// `ffprobe ... -show_entries packet=pts_time,flags` emits one CSV line per
 /// video packet (`<pts>,<flags>`); a keyframe's flags begin with `K`. Bounded by
@@ -149,18 +164,8 @@ pub(crate) async fn output_within(
 /// gives an empty list; a timeout or spawn failure gives `None`, so it is tried
 /// again later. Either way the caller falls back to EVENT.
 async fn probe(ffmpeg_bin: &str, path: &Path) -> Option<Vec<f64>> {
-    let mut cmd = Command::new(ffprobe_bin(ffmpeg_bin));
-    cmd.args([
-        "-v",
-        "error",
-        "-select_streams",
-        "v:0",
-        "-show_entries",
-        "packet=pts_time,flags",
-        "-of",
-        "csv=p=0",
-    ]);
-    cmd.arg(path);
+    let mut cmd =
+        launch::command(Tool::Ffprobe, ffprobe_bin(ffmpeg_bin), &packet_args(path)).ok()?;
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
 

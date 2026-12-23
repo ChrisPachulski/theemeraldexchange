@@ -16,6 +16,25 @@ fn json(data: &[u8]) -> Option<Value> {
     serde_json::from_slice(data).ok()
 }
 
+/// Every argv the gateway builds for a trailer, with `v` as the requested id:
+/// none at all unless `v` has an id's shape.
+pub fn launch_sites(v: &str) -> Vec<media_core::launch::Site> {
+    use media_core::launch::{Site, Tool};
+    let mut out = Vec::new();
+    if let Some(a) = trailer::ytresolve_args(v) {
+        out.push(Site::new("gateway eex-ytresolve", None, &a));
+    }
+    if let Some(a) = trailer::ytdlp_args(v) {
+        out.push(Site::new("gateway yt-dlp", None, &a));
+    }
+    if trailer::valid_youtube_id(v) {
+        let part = |s: &str| std::path::PathBuf::from(format!("/mux/{v}.{s}.part"));
+        let a = trailer::mux_args(&part("v"), &part("a"), &part("out"));
+        out.push(Site::new("gateway trailer mux", Some(Tool::Ffmpeg), &a));
+    }
+    out
+}
+
 /// A request path and query through the decoders and the log redactor.
 pub fn request_uri(data: &[u8]) {
     let s = text(data);
@@ -36,7 +55,10 @@ pub fn request_uri(data: &[u8]) {
     if let Some(p) = app::remove_dot_segments(&s) {
         assert!(p.starts_with('/') || !s.starts_with(['/', '\\']), "{p}");
         assert!(!p.contains('\\'));
-        assert!(app::remove_dot_segments(&p).is_none(), "not idempotent: {p}");
+        assert!(
+            app::remove_dot_segments(&p).is_none(),
+            "not idempotent: {p}"
+        );
     }
     let redacted = app::redact_request_secrets(&s);
     assert_eq!(app::redact_request_secrets(&redacted), redacted);
@@ -69,7 +91,11 @@ pub fn forwarded_headers(data: &[u8]) {
         }
     }
     let base = tmdb::public_base_url(&h, &["https://app.example.test".into()]);
-    let host = base.split("://").nth(1).unwrap_or_default().to_ascii_lowercase();
+    let host = base
+        .split("://")
+        .nth(1)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let host = host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h);
     assert!(
         host == "app.example.test" || host.ends_with(".app.example.test"),
@@ -124,6 +150,7 @@ pub fn tmdb_json(data: &[u8]) {
     let _ = tmdb::project_art("movie", &v);
     let _ = tmdb::project_reviews(&rows);
     let _ = tmdb::project_person_cast(&rows);
+    let _ = tmdb::project_person_crew(&rows);
     let _ = tmdb::js_string(&v);
     let _ = ratings::parse_omdb(&v);
     let _ = suggestions::prompt::read_tool_use(&v);

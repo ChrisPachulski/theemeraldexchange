@@ -184,7 +184,7 @@ pub fn compare(a: &[u8], b: &[u8], min_overlap: usize) -> Option<Match> {
             total += dot / FP_FRAME_BYTES as f64;
             pairs += 1;
         }
-        if pairs < min_overlap {
+        if pairs < min_overlap.max(1) {
             continue;
         }
         let score = total / pairs as f64;

@@ -7,6 +7,8 @@
 //! log a warning. The parsing is pure (operates on the captured stdout string)
 //! so it is tested against a fixture, never a live ffmpeg.
 
+use media_core::launch::{self, Tool};
+
 use crate::args::HwEncoder;
 
 /// The set of H.264 encoders ffmpeg reported.
@@ -175,8 +177,9 @@ async fn smoke_test(ffmpeg_bin: &str, encoder: &str) -> bool {
         args.extend(["-low_power", "1"]);
     }
     args.extend(["-f", "null", "-"]);
-    let mut cmd = tokio::process::Command::new(ffmpeg_bin);
-    cmd.args(&args);
+    let Ok(mut cmd) = launch::command(Tool::Ffmpeg, ffmpeg_bin, &args) else {
+        return false;
+    };
     let result = output_retrying_etxtbsy(&mut cmd).await;
     matches!(result, Ok(out) if out.status.success())
 }
@@ -215,8 +218,9 @@ pub async fn vaapi_full_hw_supported(ffmpeg_bin: &str) -> bool {
         "null",
         "-",
     ];
-    let mut cmd = tokio::process::Command::new(ffmpeg_bin);
-    cmd.args(args);
+    let Ok(mut cmd) = launch::command(Tool::Ffmpeg, ffmpeg_bin, &args) else {
+        return false;
+    };
     let result = output_retrying_etxtbsy(&mut cmd).await;
     matches!(result, Ok(out) if out.status.success())
 }
@@ -224,9 +228,10 @@ pub async fn vaapi_full_hw_supported(ffmpeg_bin: &str) -> bool {
 /// Run `ffmpeg -encoders` and parse the result. Best-effort: any failure to
 /// launch ffmpeg yields an empty set (caller falls back to CPU and logs).
 pub async fn detect(ffmpeg_bin: &str) -> AvailableEncoders {
-    let mut cmd = tokio::process::Command::new(ffmpeg_bin);
-    cmd.args(["-hide_banner", "-encoders"]);
-    let output = output_retrying_etxtbsy(&mut cmd).await;
+    let output = match launch::command(Tool::Ffmpeg, ffmpeg_bin, &["-hide_banner", "-encoders"]) {
+        Ok(mut cmd) => output_retrying_etxtbsy(&mut cmd).await,
+        Err(e) => Err(e),
+    };
     match output {
         Ok(o) => {
             let text = String::from_utf8_lossy(&o.stdout);

@@ -156,7 +156,11 @@ pub(crate) struct AudioRendition {
 /// lets AVPlayer pick it by system-language preference; `DEFAULT` marks the
 /// primary; `URI` is present only for a separately-segmented rendition.
 pub(crate) fn audio_media_tag(rendition: &AudioRendition) -> String {
-    let language_attr = match rendition.language.as_deref().map(str::trim) {
+    let language = rendition
+        .language
+        .as_deref()
+        .map(crate::subs_manifest::quoted);
+    let language_attr = match &language {
         Some(l) if !l.is_empty() => format!("LANGUAGE=\"{l}\","),
         _ => String::new(),
     };
@@ -167,7 +171,10 @@ pub(crate) fn audio_media_tag(rendition: &AudioRendition) -> String {
     };
     format!(
         "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"{AUDIO_GROUP_ID}\",NAME=\"{name}\",{language_attr}AUTOSELECT=YES,DEFAULT={default}{uri_attr}\n",
-        name = rendition.name,
+        name = match crate::subs_manifest::quoted(&rendition.name) {
+            n if n.is_empty() => "Audio".to_string(),
+            n => n,
+        },
     )
 }
 
@@ -277,7 +284,7 @@ pub(crate) fn master(
 /// Returns `None` for an unusable duration (non-finite / non-positive), mirroring
 /// `synthesize`, so the caller can omit the trick-play rendition entirely.
 pub(crate) fn iframe_playlist(total_duration_secs: f64) -> Option<String> {
-    if !total_duration_secs.is_finite() || total_duration_secs <= 0.0 {
+    if !crate::vod_manifest::usable_duration(total_duration_secs) {
         return None;
     }
     let interval = f64::from(TRICKPLAY_INTERVAL_SECS);
@@ -349,8 +356,10 @@ pub(crate) fn thumb_args(input: &str, session_dir: &str, interval: u32, width: u
         "nokey".into(),
         "-threads".into(),
         "2".into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
-        input.into(),
+        media_core::launch::file_arg(input),
         "-map".into(),
         "0:v:0".into(),
         "-an".into(),
@@ -437,8 +446,10 @@ pub(crate) fn audio_renditions_args(
     a.extend([
         "-fflags".into(),
         "+genpts".into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
-        input.into(),
+        media_core::launch::file_arg(input),
     ]);
     for (audio_index, op) in tracks {
         a.extend([
@@ -521,6 +532,8 @@ pub(crate) fn thumb_jpeg_args(thumb_ts: &str, out_path: &str) -> Vec<String> {
         "-loglevel",
         "error",
         "-nostdin",
+        "-protocol_whitelist",
+        "file",
         "-i",
         thumb_ts,
         "-frames:v",
@@ -896,7 +909,7 @@ mod tests {
         let j = audio_rendition_args("/m.mkv", "/s", 1, &crate::plan::AudioOp::Copy).join(" ");
         assert_eq!(
             j,
-            "-hide_banner -loglevel warning -nostdin -fflags +genpts -i /m.mkv \
+            "-hide_banner -loglevel warning -nostdin -fflags +genpts -protocol_whitelist file -i /m.mkv \
              -map 0:a:1? -vn -sn -c:a copy -f hls -hls_time 2 -hls_list_size 0 \
              -hls_flags append_list -hls_playlist_type vod -hls_segment_type mpegts \
              -hls_segment_filename /s/audio_1_%05d.ts /s/audio_1.m3u8"
@@ -914,7 +927,7 @@ mod tests {
         assert_eq!(j.matches(" -i ").count(), 1, "{j}");
         assert!(
             j.starts_with(
-                "-hide_banner -loglevel warning -nostdin -ss 120 -fflags +genpts -i /m.mkv "
+                "-hide_banner -loglevel warning -nostdin -ss 120 -fflags +genpts -protocol_whitelist file -i /m.mkv "
             ),
             "{j}"
         );
@@ -959,7 +972,7 @@ mod tests {
     fn thumb_jpeg_args_convert_one_frame() {
         assert_eq!(
             thumb_jpeg_args("/s/thumb_00003.ts", "/s/thumb_00003.jpg.1.partial").join(" "),
-            "-hide_banner -loglevel error -nostdin -i /s/thumb_00003.ts -frames:v 1 \
+            "-hide_banner -loglevel error -nostdin -protocol_whitelist file -i /s/thumb_00003.ts -frames:v 1 \
              -c:v mjpeg -q:v 5 -f mjpeg -y /s/thumb_00003.jpg.1.partial"
         );
     }

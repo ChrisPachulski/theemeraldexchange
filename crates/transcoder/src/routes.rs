@@ -28,6 +28,7 @@ use emerald_contracts::internal_principal::InternalClaims;
 use media_core::auth::verify_principal;
 use media_core::capability::ClientCaps;
 use media_core::config::PrincipalMode;
+use media_core::launch::{self, Tool};
 use media_core::models::MediaFileRow;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -415,14 +416,8 @@ pub(crate) fn ffprobe_bin(ffmpeg_bin: &str) -> String {
     }
 }
 
-/// Best-effort Dolby Vision probe of `path`'s first video frame + streams.
-/// Returns true when the source carries DV (RPU side-data or a DOVI config
-/// record). Bounded by a timeout; ANY failure returns false (worst case is the
-/// prior copy behavior, never a panic). See the grant-time back-fill for why
-/// this is needed beyond media-core's stream-only scan probe.
-async fn probe_dolby_vision(ffmpeg_bin: &str, path: &str) -> bool {
-    let mut cmd = tokio::process::Command::new(ffprobe_bin(ffmpeg_bin));
-    cmd.args([
+pub(crate) fn dolby_args(path: &str) -> Vec<String> {
+    let mut a: Vec<String> = [
         "-v",
         "error",
         "-select_streams",
@@ -433,8 +428,26 @@ async fn probe_dolby_vision(ffmpeg_bin: &str, path: &str) -> bool {
         "-show_streams",
         "-print_format",
         "json",
-        path,
-    ]);
+        "-protocol_whitelist",
+        "file",
+        "-i",
+    ]
+    .map(String::from)
+    .into();
+    a.push(launch::file_arg(path));
+    a
+}
+
+/// Best-effort Dolby Vision probe of `path`'s first video frame + streams.
+/// Returns true when the source carries DV (RPU side-data or a DOVI config
+/// record). Bounded by a timeout; ANY failure returns false (worst case is the
+/// prior copy behavior, never a panic). See the grant-time back-fill for why
+/// this is needed beyond media-core's stream-only scan probe.
+async fn probe_dolby_vision(ffmpeg_bin: &str, path: &str) -> bool {
+    let Ok(mut cmd) = launch::command(Tool::Ffprobe, ffprobe_bin(ffmpeg_bin), &dolby_args(path))
+    else {
+        return false;
+    };
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     let output = match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
@@ -445,13 +458,8 @@ async fn probe_dolby_vision(ffmpeg_bin: &str, path: &str) -> bool {
     text.contains("Dolby Vision") || text.contains("DOVI configuration")
 }
 
-/// Start time (seconds) of every audio stream in `path`, keyed by absolute
-/// stream index. The probe window matches Plex's (20 s / 20 MB): ffmpeg's
-/// default 5 s window misses a track that starts at 5.4 s. Bounded by a
-/// timeout; ANY failure returns an empty map, which leaves the plan unchanged.
-async fn probe_audio_start_secs(ffmpeg_bin: &str, path: &str) -> HashMap<i64, f64> {
-    let mut cmd = tokio::process::Command::new(ffprobe_bin(ffmpeg_bin));
-    cmd.args([
+pub(crate) fn audio_start_args(path: &str) -> Vec<String> {
+    let mut a: Vec<String> = [
         "-v",
         "error",
         "-analyzeduration",
@@ -464,8 +472,28 @@ async fn probe_audio_start_secs(ffmpeg_bin: &str, path: &str) -> HashMap<i64, f6
         "stream=index,start_time",
         "-print_format",
         "json",
-        path,
-    ]);
+        "-protocol_whitelist",
+        "file",
+        "-i",
+    ]
+    .map(String::from)
+    .into();
+    a.push(launch::file_arg(path));
+    a
+}
+
+/// Start time (seconds) of every audio stream in `path`, keyed by absolute
+/// stream index. The probe window matches Plex's (20 s / 20 MB): ffmpeg's
+/// default 5 s window misses a track that starts at 5.4 s. Bounded by a
+/// timeout; ANY failure returns an empty map, which leaves the plan unchanged.
+async fn probe_audio_start_secs(ffmpeg_bin: &str, path: &str) -> HashMap<i64, f64> {
+    let Ok(mut cmd) = launch::command(
+        Tool::Ffprobe,
+        ffprobe_bin(ffmpeg_bin),
+        &audio_start_args(path),
+    ) else {
+        return HashMap::new();
+    };
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {

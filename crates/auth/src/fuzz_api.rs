@@ -18,7 +18,10 @@ pub fn tokens(data: &[u8]) {
     static KEY: std::sync::OnceLock<session::SessionKey> = std::sync::OnceLock::new();
     let key = KEY.get_or_init(|| session::SessionKey::from_secret("fuzz-secret-fuzz-secret-fuzz"));
     let s = text(data);
-    assert!(session::verify(key, &s, 0).is_none(), "a forged cookie verified");
+    assert!(
+        session::verify(key, &s, 0).is_none(),
+        "a forged cookie verified"
+    );
     let _ = ratelimit::unverified_jwt_sub(&s);
     assert!(jwks::header_len(&s) <= s.len());
     for part in s.split('.') {
@@ -52,7 +55,10 @@ pub fn headers(data: &[u8]) {
         assert!(!c.contains([';', '\\']));
     }
     if csrf::bearer_only(&h) || csrf::stream_token_only(&uri, &h) {
-        assert!(cookie.is_none_or(str::is_empty), "a cookie request skipped CSRF");
+        assert!(
+            cookie.is_none_or(str::is_empty),
+            "a cookie request skipped CSRF"
+        );
     }
     let _ = csrf::native_bootstrap(&uri, &h);
     let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok());

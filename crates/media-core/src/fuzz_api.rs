@@ -19,6 +19,29 @@ fn json(data: &[u8]) -> Option<Value> {
     serde_json::from_slice(data).ok()
 }
 
+/// Every argv media-core builds, with `v` as each value from outside: the
+/// file's name, its whole path, the requested language.
+pub fn launch_sites(v: &str) -> Vec<crate::launch::Site> {
+    use crate::launch::{Site, Tool};
+    let mut out = Vec::new();
+    for path in [v.to_string(), format!("/media/{v}.mkv")] {
+        let path = Path::new(&path);
+        let probe = crate::probe::probe_args(path);
+        out.push(Site::new("media-core probe", Some(Tool::Ffprobe), &probe));
+        let window = crate::dup_gate::window_plan(3_600_000).expect("an hour is long enough")[0];
+        let decode = crate::dup_gate::decode_args(path, window);
+        out.push(Site::new(
+            "media-core duplicate gate",
+            Some(Tool::Ffmpeg),
+            &decode,
+        ));
+        let lang = subtitles::sanitize_token(v);
+        let whisper = subtitles::whisper_args(path, Path::new("/subs/.w"), None, Some(&lang));
+        out.push(Site::new("media-core whisper", None, &whisper));
+    }
+    out
+}
+
 /// A downloaded SRT: advert stripping, then the WebVTT conversion.
 pub fn subtitle(data: &[u8]) {
     let srt = text(data);
@@ -67,7 +90,9 @@ pub fn library_path(data: &[u8]) {
         .unwrap_or_default();
     let dirs = |_: &Path| Some(vec![1i64, 2, 3]);
     for kind in [RootKind::Auto, RootKind::Movies, RootKind::Shows] {
-        for seasons in [&dirs as &dyn Fn(&Path) -> Option<Vec<i64>>, &|_: &Path| None] {
+        for seasons in [&dirs as &dyn Fn(&Path) -> Option<Vec<i64>>, &|_: &Path| {
+            None
+        }] {
             let _ = filename::classify_with(kind, &path, &name, seasons);
         }
     }
@@ -209,7 +234,8 @@ pub fn tmdb_json(data: &[u8]) {
 
 /// A bearer principal as a caller sends it, checked with a fixed test secret.
 pub fn principal(data: &[u8]) {
-    let forged = crate::auth::verify_principal("fuzz-secret-fuzz-secret-fuzz-secret", &text(data), 0);
+    let forged =
+        crate::auth::verify_principal("fuzz-secret-fuzz-secret-fuzz-secret", &text(data), 0);
     assert!(forged.is_err(), "an unsigned token was accepted");
 }
 

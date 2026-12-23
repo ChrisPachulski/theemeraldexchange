@@ -1050,14 +1050,24 @@ pub fn arr_accepted(r: &Value) -> bool {
         && field_f64(r, "size") > 0.0
 }
 
-/// Highest qualityWeight first; a stable sort, ties (and missing weights)
+/// Higher first, a missing (NaN) value last. A total order: `partial_cmp` with
+/// NaN read as "equal" to everything is not one, and `sort_by` panics on that.
+pub fn high_first(a: f64, b: f64) -> std::cmp::Ordering {
+    // `+ 0.0` makes -0 and 0 one value.
+    let key = |n: f64| {
+        if n.is_nan() {
+            f64::NEG_INFINITY
+        } else {
+            n + 0.0
+        }
+    };
+    key(b).total_cmp(&key(a))
+}
+
+/// Highest qualityWeight first, missing weights last; a stable sort, so ties
 /// keep their order.
 pub fn by_quality(mut v: Vec<&Value>) -> Vec<&Value> {
-    v.sort_by(|a, b| {
-        field_f64(b, "qualityWeight")
-            .partial_cmp(&field_f64(a, "qualityWeight"))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    v.sort_by(|a, b| high_first(field_f64(a, "qualityWeight"), field_f64(b, "qualityWeight")));
     v
 }
 

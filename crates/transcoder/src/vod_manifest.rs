@@ -27,6 +27,16 @@
 
 use crate::args::HLS_SEGMENT_SECS;
 
+/// The longest title a playlist is synthesised for: 100 hours. The length comes
+/// from the file's own header, and a playlist lists every segment, so a damaged
+/// or hostile header claiming centuries would otherwise ask for terabytes.
+const MAX_TITLE_SECS: f64 = 360_000.0;
+
+/// A length a playlist can be built for: positive, finite and not absurd.
+pub(crate) fn usable_duration(secs: f64) -> bool {
+    secs > 0.0 && secs <= MAX_TITLE_SECS
+}
+
 /// Build a complete VOD playlist covering `[start_secs, total_duration_secs)`.
 ///
 /// - `total_duration_secs` — full media duration (from the file probe).
@@ -39,7 +49,7 @@ use crate::args::HLS_SEGMENT_SECS;
 /// span is empty — callers then fall back to the on-disk (`EVENT`) playlist.
 pub(crate) fn synthesize(total_duration_secs: f64, start_secs: u64, fmp4: bool) -> Option<String> {
     let seg = f64::from(HLS_SEGMENT_SECS);
-    if !total_duration_secs.is_finite() || total_duration_secs <= 0.0 {
+    if !usable_duration(total_duration_secs) {
         return None;
     }
     // FULL [0, total] timeline, numbered by ABSOLUTE index. The transcode is
@@ -252,7 +262,7 @@ pub(crate) fn synthesize_copy(
     start_secs: u64,
     fmp4: bool,
 ) -> Option<String> {
-    if !total_duration_secs.is_finite() || total_duration_secs <= 0.0 || keyframes.is_empty() {
+    if !usable_duration(total_duration_secs) || keyframes.is_empty() {
         return None;
     }
     let hls = f64::from(HLS_SEGMENT_SECS);
@@ -325,6 +335,18 @@ pub(crate) fn synthesize_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fuzz regression: a header claiming an absurd length sized the playlist.
+    #[test]
+    fn an_absurd_duration_yields_no_playlist() {
+        for total in [1e12, f64::MAX, i64::MAX as f64, f64::NAN] {
+            assert!(synthesize(total, 0, false).is_none());
+            assert!(synthesize_copy(&[0.0, 5.0], total, 0, true).is_none());
+            assert!(crate::trickplay::iframe_playlist(total).is_none());
+            assert!(crate::subs_manifest::subs_playlist(total).is_none());
+        }
+        assert!(synthesize(48.0 * 3600.0, 0, false).is_some());
+    }
 
     #[test]
     fn unknown_or_nonpositive_duration_yields_none() {

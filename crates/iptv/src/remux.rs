@@ -17,10 +17,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
+use media_core::launch::{self, Tool};
 use regex::Regex;
 use reqwest::Url;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until};
@@ -512,14 +513,14 @@ impl Remux {
     fn spawn_capture(&self, args: Vec<String>, aux: Option<&mut Inner>) -> CaptureTask {
         let kill = CancellationToken::new();
         let _ = std::fs::create_dir_all(&self.0.tmp_dir);
-        let child = Command::new(&self.0.ffmpeg)
-            .args(args)
-            .current_dir(&self.0.tmp_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn();
+        let child = launch::command(Tool::Ffmpeg, &self.0.ffmpeg, &args).and_then(|mut cmd| {
+            cmd.current_dir(&self.0.tmp_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+        });
         let child = match child {
             Ok(c) => c,
             Err(e) => {
@@ -819,6 +820,16 @@ impl Remux {
 
     fn args(&self, p: &Plan, resume: bool) -> Vec<String> {
         let sh = &self.0;
+        Self::build_args(p, resume, &sh.preset, sh.threads, sh.max_height)
+    }
+
+    fn build_args(
+        p: &Plan,
+        resume: bool,
+        preset: &str,
+        threads: u64,
+        max_height: u64,
+    ) -> Vec<String> {
         let s = |v: &str| v.to_string();
         let mut a = vec![
             s("-hide_banner"),
@@ -861,7 +872,7 @@ impl Remux {
                     "-c:v",
                     "libx264",
                     "-preset",
-                    &sh.preset,
+                    preset,
                     "-pix_fmt",
                     "yuv420p",
                     "-g",
@@ -872,10 +883,10 @@ impl Remux {
                 ]
                 .map(s),
             );
-            a.push(sh.threads.to_string());
+            a.push(threads.to_string());
             a.push(s("-vf"));
             // Downscale only; the comma is escaped for the filtergraph parser.
-            let scale = format!("scale=-2:min({}\\,ih)", sh.max_height);
+            let scale = format!("scale=-2:min({max_height}\\,ih)");
             // Drop the repeated frame in each five: 30 fps back to 24.
             a.push(if p.film {
                 format!("decimate=cycle=5,{scale}")
@@ -929,8 +940,7 @@ impl Remux {
     }
 
     fn spawn(&self, p: &Plan, resume: bool) -> std::io::Result<(Child, u64)> {
-        let child = Command::new(&self.0.ffmpeg)
-            .args(self.args(p, resume))
+        let child = launch::command(Tool::Ffmpeg, &self.0.ffmpeg, &self.args(p, resume))?
             .current_dir(&p.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1311,6 +1321,36 @@ fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
 #[doc(hidden)]
 pub mod fuzz {
     use super::*;
+
+    /// Every argv this module starts ffmpeg with, `v` standing in for each
+    /// value from outside: the member, the provider URL's last part.
+    pub fn launch_sites(v: &str) -> Vec<launch::Site> {
+        let dir = PathBuf::from(format!("/tmp/remux_1_{}_1", safe_id_part(v)));
+        let site = |name, args: Vec<String>| launch::Site::new(name, Some(Tool::Ffmpeg), &args);
+        let mut out = Vec::new();
+        for (reencode, film) in [(false, false), (true, false), (true, true)] {
+            let plan = Plan {
+                session_id: format!("remux:1:{}:1", safe_id_part(v)),
+                stream_id: "1".into(),
+                manifest_path: dir.join("index.m3u8"),
+                dir: dir.clone(),
+                upstream: format!("http://host.example.test/live/{v}/1.ts"),
+                reencode,
+                film,
+                proxy: ["-http_proxy".into(), "http://127.0.0.1:1".into()],
+            };
+            for resume in [false, true] {
+                out.push(site(
+                    "iptv remux",
+                    Remux::build_args(&plan, resume, "veryfast", 2, 1080),
+                ));
+            }
+        }
+        let files = vec![dir.join("seg_00001.ts").to_string_lossy().into_owned()];
+        out.extend(cadence::args(&files).map(|a| site("iptv cadence", a)));
+        out.extend(picture::args(&files).map(|a| site("iptv picture", a)));
+        out
+    }
 
     pub fn picture(data: &[u8]) {
         picture::fuzz(data);

@@ -107,7 +107,10 @@ impl std::fmt::Display for Failure {
         match self {
             Failure::Panic(m) => write!(f, "panic: {m}"),
             Failure::Slow { took, limit } => {
-                write!(f, "slow: took {took:?}, limit {limit:?} for this input size")
+                write!(
+                    f,
+                    "slow: took {took:?}, limit {limit:?} for this input size"
+                )
             }
             Failure::Alloc { peak, limit } => write!(
                 f,
@@ -145,7 +148,9 @@ fn die(why: &str) -> ! {
     let saved = CURRENT.try_lock().ok().and_then(|cur| {
         let cur = cur.as_ref()?;
         let _ = std::fs::create_dir_all(&cur.dir);
-        let path = cur.dir.join(format!("fatal-{}", crate::corpus::hash_name(&cur.input)));
+        let path = cur
+            .dir
+            .join(format!("fatal-{}", crate::corpus::hash_name(&cur.input)));
         std::fs::write(&path, &cur.input).ok()?;
         Some((cur.target.clone(), path))
     });

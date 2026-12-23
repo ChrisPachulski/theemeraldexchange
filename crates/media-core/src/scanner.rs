@@ -5730,8 +5730,11 @@ pub struct PhotoMeta {
 /// dropped rather than stored unsortable.
 pub fn exif_datetime_to_sortable(raw: &str) -> Option<String> {
     let s = raw.trim();
+    // The datetime itself is ASCII; a camera that wrote anything else there
+    // wrote no date (and the slices below would land inside a character).
+    let s = s.get(..19).filter(|d| d.is_ascii())?;
     let bytes = s.as_bytes();
-    if s.len() < 19 || bytes[4] != b':' || bytes[7] != b':' || bytes[10] != b' ' {
+    if bytes[4] != b':' || bytes[7] != b':' || bytes[10] != b' ' {
         return None;
     }
     if !s[..4].chars().all(|c| c.is_ascii_digit()) {
@@ -8424,6 +8427,18 @@ mod tests {
         assert!(is_audiobook_file("book.m4b"));
         assert!(is_audiobook_file("book.mp3"));
         assert!(!is_audio_file("book.m4b"));
+    }
+
+    #[test]
+    fn exif_datetime_with_a_non_ascii_tail_is_no_date() {
+        // Fuzz regression: byte 19 fell inside the character and panicked.
+        for raw in [
+            "2023:06:14 10:20:3\u{e9}",
+            "2023:06:14 10:20\u{fffd}\u{fffd}",
+            "2023:06:14 \u{1F600}\u{1F600}",
+        ] {
+            assert_eq!(exif_datetime_to_sortable(raw), None, "{raw}");
+        }
     }
 
     #[test]

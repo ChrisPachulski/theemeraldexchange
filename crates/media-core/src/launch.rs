@@ -70,28 +70,102 @@ pub fn concat_operand(files: &[String]) -> Option<String> {
 
 /// Options that take no value.
 const FLAGS: &[&str] = &[
-    "hide_banner", "nostdin", "nostats", "y", "an", "vn", "sn", "dn", "re", "xerror", "encoders",
-    "version", "show_format", "show_streams", "show_chapters", "show_frames",
+    "hide_banner",
+    "nostdin",
+    "nostats",
+    "y",
+    "an",
+    "vn",
+    "sn",
+    "dn",
+    "re",
+    "xerror",
+    "encoders",
+    "version",
+    "show_format",
+    "show_streams",
+    "show_chapters",
+    "show_frames",
 ];
 
 /// Options followed by one value, without their `:stream` suffix. None of
 /// them makes ffmpeg read a file or run a script named by the value, except
 /// `vf`, whose only caller-influenced part is escaped by the transcoder.
 const VALUED: &[&str] = &[
-    "ac", "af", "analyzeduration", "ar", "avoid_negative_ts", "b", "bf", "bsf", "bufsize", "c",
-    "compression_level", "copytb", "dts_delta_threshold", "f", "fflags", "filter_hw_device",
-    "filter_threads", "force_key_frames", "fps_mode", "frames", "g", "global_quality", "hls_flags",
-    "hls_fmp4_init_filename", "hls_list_size", "hls_playlist_type", "hls_segment_filename",
-    "hls_segment_type", "hls_time", "http_proxy", "hwaccel", "hwaccel_device",
-    "hwaccel_output_format", "init_hw_device", "loglevel", "low_power", "map",
-    "max_muxing_queue_size", "maxrate", "movflags", "of", "output_ts_offset", "pix_fmt", "preset",
-    "print_format", "probesize", "profile", "protocol_whitelist", "q", "rc_mode",
-    "read_intervals", "rw_timeout", "select_streams", "show_entries", "skip_frame",
-    "skip_loop_filter", "ss", "start_number", "strict", "t", "tag", "threads", "user_agent", "v",
-    "vaapi_device", "vf",
+    "ac",
+    "af",
+    "analyzeduration",
+    "ar",
+    "avoid_negative_ts",
+    "b",
+    "bf",
+    "bsf",
+    "bufsize",
+    "c",
+    "compression_level",
+    "copytb",
+    "dts_delta_threshold",
+    "f",
+    "fflags",
+    "filter_hw_device",
+    "filter_threads",
+    "force_key_frames",
+    "fps_mode",
+    "frames",
+    "g",
+    "global_quality",
+    "hls_flags",
+    "hls_fmp4_init_filename",
+    "hls_list_size",
+    "hls_playlist_type",
+    "hls_segment_filename",
+    "hls_segment_type",
+    "hls_time",
+    "http_proxy",
+    "hwaccel",
+    "hwaccel_device",
+    "hwaccel_output_format",
+    "init_hw_device",
+    "loglevel",
+    "low_power",
+    "map",
+    "max_muxing_queue_size",
+    "maxrate",
+    "movflags",
+    "of",
+    "output_ts_offset",
+    "pix_fmt",
+    "preset",
+    "print_format",
+    "probesize",
+    "profile",
+    "protocol_whitelist",
+    "q",
+    "rc_mode",
+    "read_intervals",
+    "rw_timeout",
+    "select_streams",
+    "show_entries",
+    "skip_frame",
+    "skip_loop_filter",
+    "ss",
+    "start_number",
+    "strict",
+    "t",
+    "tag",
+    "threads",
+    "user_agent",
+    "v",
+    "vaapi_device",
+    "vf",
 ];
 
-fn check_input(value: &str, format: Option<&str>, whitelist: Option<&str>, proxied: bool) -> Result<(), String> {
+fn check_input(
+    value: &str,
+    format: Option<&str>,
+    whitelist: Option<&str>,
+    proxied: bool,
+) -> Result<(), String> {
     if format == Some("lavfi") {
         return if value.starts_with("color=c=black:") {
             Ok(())
@@ -104,7 +178,9 @@ fn check_input(value: &str, format: Option<&str>, whitelist: Option<&str>, proxi
     };
     let allows = |p: &str| list.split(',').any(|l| l == p);
     if value.starts_with('/') || value.starts_with("file:") {
-        return allows("file").then_some(()).ok_or_else(|| "a file input under a network whitelist".into());
+        return allows("file")
+            .then_some(())
+            .ok_or_else(|| "a file input under a network whitelist".into());
     }
     if let Some(files) = value.strip_prefix("concat:") {
         return (allows("concat") && files.split('|').all(|f| f.starts_with('/')))
@@ -120,8 +196,16 @@ fn check_input(value: &str, format: Option<&str>, whitelist: Option<&str>, proxi
 }
 
 fn check_output(value: &str) -> Result<(), String> {
-    const FIXED: &[&str] = &["-", "pipe:1", "[select=v:f=rawvideo]pipe:1|[f=framecrc]pipe:2"];
-    let scheme = value.split('/').next().unwrap_or("").contains([':', '|', ',']);
+    const FIXED: &[&str] = &[
+        "-",
+        "pipe:1",
+        "[select=v:f=rawvideo]pipe:1|[f=framecrc]pipe:2",
+    ];
+    let scheme = value
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .contains([':', '|', ',']);
     if FIXED.contains(&value)
         || value.starts_with('/')
         || (!value.is_empty() && !value.starts_with(['-', '[']) && !scheme)
@@ -156,9 +240,14 @@ pub fn check<S: AsRef<std::ffi::OsStr>>(tool: Tool, args: &[S]) -> Result<(), St
             // An option added without listing it here: a test failure, not a
             // reason to stop playback on a deployed server.
             if cfg!(debug_assertions) {
-                return Err(format!("unlisted option -{stem} (add it to media_core::launch)"));
+                return Err(format!(
+                    "unlisted option -{stem} (add it to media_core::launch)"
+                ));
             }
-            tracing::error!(option = stem, "unlisted ffmpeg option; argument check skipped");
+            tracing::error!(
+                option = stem,
+                "unlisted ffmpeg option; argument check skipped"
+            );
             return Ok(());
         }
         let Some(value) = it.next() else {
@@ -184,7 +273,11 @@ fn refuse(e: String) -> io::Error {
 }
 
 /// `bin args...`, checked. A blocking `std` command.
-pub fn std_command<S: AsRef<std::ffi::OsStr>>(tool: Tool, bin: impl AsRef<std::ffi::OsStr>, args: &[S]) -> io::Result<Command> {
+pub fn std_command<S: AsRef<std::ffi::OsStr>>(
+    tool: Tool,
+    bin: impl AsRef<std::ffi::OsStr>,
+    args: &[S],
+) -> io::Result<Command> {
     check(tool, args).map_err(refuse)?;
     let mut cmd = Command::new(bin);
     cmd.args(args);
@@ -192,16 +285,49 @@ pub fn std_command<S: AsRef<std::ffi::OsStr>>(tool: Tool, bin: impl AsRef<std::f
 }
 
 /// `bin args...`, checked.
-pub fn command<S: AsRef<std::ffi::OsStr>>(tool: Tool, bin: impl AsRef<std::ffi::OsStr>, args: &[S]) -> io::Result<tokio::process::Command> {
+pub fn command<S: AsRef<std::ffi::OsStr>>(
+    tool: Tool,
+    bin: impl AsRef<std::ffi::OsStr>,
+    args: &[S],
+) -> io::Result<tokio::process::Command> {
     Ok(std_command(tool, bin, args)?.into())
 }
 
 /// `nice -n 19 bin args...`, checked: the child yields the CPU to transcodes.
-pub fn niced<S: AsRef<std::ffi::OsStr>>(tool: Tool, bin: &str, args: &[S]) -> io::Result<tokio::process::Command> {
+pub fn niced<S: AsRef<std::ffi::OsStr>>(
+    tool: Tool,
+    bin: &str,
+    args: &[S],
+) -> io::Result<tokio::process::Command> {
     check(tool, args).map_err(refuse)?;
     let mut cmd = tokio::process::Command::new("nice");
     cmd.args(["-n", "19", bin]).args(args);
     Ok(cmd)
+}
+
+/// One launch site's finished arguments, for the hostile-value harness in
+/// `crates/fuzz-harness/tests/launch_sites.rs`.
+#[doc(hidden)]
+pub struct Site {
+    pub name: &'static str,
+    /// None for a program that is not ffmpeg (whisper, yt-dlp).
+    pub tool: Option<Tool>,
+    pub args: Vec<String>,
+}
+
+#[doc(hidden)]
+impl Site {
+    pub fn new<S: AsRef<std::ffi::OsStr>>(
+        name: &'static str,
+        tool: Option<Tool>,
+        args: &[S],
+    ) -> Site {
+        let args = args
+            .iter()
+            .map(|a| a.as_ref().to_string_lossy().into_owned())
+            .collect();
+        Site { name, tool, args }
+    }
 }
 
 #[cfg(test)]
@@ -214,32 +340,108 @@ mod tests {
 
     #[test]
     fn plain_inputs_pass() {
-        ffmpeg(&["-nostdin", "-protocol_whitelist", "file", "-i", "/lib/a -i b: |.mkv", "-c:v", "copy", "/s/i.m3u8"]).unwrap();
-        ffmpeg(&["-protocol_whitelist", "file,concat", "-i", "concat:/a.ts|/b.ts", "-f", "s16le", "pipe:1"]).unwrap();
-        ffmpeg(&["-protocol_whitelist", "http,tcp", "-http_proxy", "http://127.0.0.1:1", "-i", "http://h/1.ts", "-"]).unwrap();
-        ffmpeg(&["-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.1", "-f", "null", "-"]).unwrap();
-        check(Tool::Ffprobe, &["-v", "error", "-protocol_whitelist", "file", "-i", "file:-x.mkv"]).unwrap();
+        ffmpeg(&[
+            "-nostdin",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+            "/lib/a -i b: |.mkv",
+            "-c:v",
+            "copy",
+            "/s/i.m3u8",
+        ])
+        .unwrap();
+        ffmpeg(&[
+            "-protocol_whitelist",
+            "file,concat",
+            "-i",
+            "concat:/a.ts|/b.ts",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ])
+        .unwrap();
+        ffmpeg(&[
+            "-protocol_whitelist",
+            "http,tcp",
+            "-http_proxy",
+            "http://127.0.0.1:1",
+            "-i",
+            "http://h/1.ts",
+            "-",
+        ])
+        .unwrap();
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=64x64:d=0.1",
+            "-f",
+            "null",
+            "-",
+        ])
+        .unwrap();
+        check(
+            Tool::Ffprobe,
+            &[
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-i",
+                "file:-x.mkv",
+            ],
+        )
+        .unwrap();
     }
 
     #[test]
     fn inputs_that_mean_more_than_a_file_are_refused() {
         for input in [
-            "-y", "relative.mkv", "concat:/a|http://h/", "subfile,,start,0,end,9,,:/etc/passwd", "pipe:0", "data:,x",
-            "http://h/a b", "HTTP://h/", "http:///x", "", "@list", "concat:relative.ts", "crypto:/x", "lavfi",
+            "-y",
+            "relative.mkv",
+            "concat:/a|http://h/",
+            "subfile,,start,0,end,9,,:/etc/passwd",
+            "pipe:0",
+            "data:,x",
+            "http://h/a b",
+            "HTTP://h/",
+            "http:///x",
+            "",
+            "@list",
+            "concat:relative.ts",
+            "crypto:/x",
+            "lavfi",
         ] {
-            assert!(ffmpeg(&["-protocol_whitelist", "file,concat,http", "-i", input, "/o"]).is_err(), "{input}");
+            assert!(
+                ffmpeg(&["-protocol_whitelist", "file,concat,http", "-i", input, "/o"]).is_err(),
+                "{input}"
+            );
         }
         assert!(ffmpeg(&["-i", "/a.mkv", "/o"]).is_err(), "no whitelist");
         // The whitelist belongs to one input, as in ffmpeg.
         assert!(ffmpeg(&["-protocol_whitelist", "file", "-i", "/a", "-i", "/b", "/o"]).is_err());
-        assert!(ffmpeg(&["-protocol_whitelist", "http", "-i", "http://h/1.ts", "/o"]).is_err(), "no proxy");
+        assert!(
+            ffmpeg(&["-protocol_whitelist", "http", "-i", "http://h/1.ts", "/o"]).is_err(),
+            "no proxy"
+        );
         assert!(ffmpeg(&["-f", "lavfi", "-i", "movie=/etc/passwd", "-"]).is_err());
     }
 
     #[test]
     fn stray_operands_and_options_are_refused() {
-        for out in ["-filter_script", "http://h/x", "tee:x", "[f=x]/y", "", "a:b"] {
-            assert!(ffmpeg(&["-protocol_whitelist", "file", "-i", "/a", out]).is_err(), "{out}");
+        for out in [
+            "-filter_script",
+            "http://h/x",
+            "tee:x",
+            "[f=x]/y",
+            "",
+            "a:b",
+        ] {
+            assert!(
+                ffmpeg(&["-protocol_whitelist", "file", "-i", "/a", out]).is_err(),
+                "{out}"
+            );
         }
         assert!(ffmpeg(&["-map"]).is_err());
         assert!(check(Tool::Ffprobe, &["-v", "error", "/a.mkv"]).is_err());
@@ -250,7 +452,10 @@ mod tests {
         assert_eq!(file_operand("/a/-i"), "/a/-i");
         assert_eq!(file_operand("-i"), "file:-i");
         assert_eq!(file_arg("http://h/"), "file:http://h/");
-        assert_eq!(concat_operand(&["/a".into(), "/b".into()]).as_deref(), Some("concat:/a|/b"));
+        assert_eq!(
+            concat_operand(&["/a".into(), "/b".into()]).as_deref(),
+            Some("concat:/a|/b")
+        );
         assert_eq!(concat_operand(&["/a|http://h".into()]), None);
         assert_eq!(concat_operand(&["-a".into()]), None);
         assert_eq!(concat_operand(&[]), None);

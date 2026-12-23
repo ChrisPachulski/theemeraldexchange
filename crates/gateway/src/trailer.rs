@@ -14,6 +14,7 @@
 //! - [`check_ffmpeg`] is the boot gate: ffprobe >= 6 or the process exits.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
+use media_core::launch::{self, Tool};
 use serde::Deserialize;
 use tokio::process::Command;
 
@@ -48,6 +50,28 @@ pub fn valid_youtube_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `eex-ytresolve`'s one argument. None for an id that starts with a dash (a
+/// legal YouTube id): it would read as an option. The caller falls back to
+/// yt-dlp, which takes the id inside a URL.
+pub(crate) fn ytresolve_args(id: &str) -> Option<[String; 1]> {
+    (valid_youtube_id(id) && !id.starts_with('-')).then(|| [id.into()])
+}
+
+/// yt-dlp's arguments; the id only ever appears inside the watch URL.
+pub(crate) fn ytdlp_args(id: &str) -> Option<Vec<String>> {
+    let url = valid_youtube_id(id).then(|| format!("https://www.youtube.com/watch?v={id}"))?;
+    let fixed = [
+        "--no-cache-dir",
+        "--no-playlist",
+        "--quiet",
+        "-f",
+        YTDLP_FORMAT,
+        "-g",
+        &url,
+    ];
+    Some(fixed.map(String::from).into())
 }
 
 /// `eex-ytresolve <id>`'s JSON line (the ytresolve crate's `Resolved`).
@@ -82,8 +106,11 @@ impl Trailers {
         {
             return Ok(r.clone());
         }
+        let Some(args) = ytresolve_args(id) else {
+            return Err("eex-ytresolve cannot take this id".into());
+        };
         let out = run(
-            Command::new(&ext.ytresolve_bin).arg(id),
+            Command::new(&ext.ytresolve_bin).args(args),
             RESOLVE_TIMEOUT,
             RESOLVE_MAX_OUTPUT,
         )
@@ -116,11 +143,7 @@ impl Trailers {
             return Some(url.clone());
         }
         let mut cmd = Command::new(&ext.ytdlp_bin);
-        cmd.args(["--no-cache-dir", "--no-playlist", "--quiet", "-f"])
-            .arg(YTDLP_FORMAT)
-            .arg("-g")
-            .arg(format!("https://www.youtube.com/watch?v={id}"))
-            .env("TMPDIR", "/tmp");
+        cmd.args(ytdlp_args(id)?).env("TMPDIR", "/tmp");
         let out = match run(&mut cmd, RESOLVE_TIMEOUT, YTDLP_MAX_OUTPUT).await {
             Ok(out) => out,
             Err(e) => {
@@ -209,6 +232,22 @@ async fn fresh(path: &Path) -> bool {
     meta.len() > 0 && age.is_some_and(|a| a < CACHE_TTL)
 }
 
+/// ffmpeg's arguments to join the two downloaded streams. Both are files we
+/// wrote from someone else's bytes, so each may open nothing but files.
+pub(crate) fn mux_args(video: &Path, audio: &Path, out: &Path) -> Vec<OsString> {
+    let mut a: Vec<OsString> = ["-nostdin", "-loglevel", "error"].map(Into::into).into();
+    for input in [video, audio] {
+        a.extend(launch::FILE_ONLY.map(OsString::from));
+        a.push("-i".into());
+        a.push(launch::file_operand(input));
+    }
+    a.extend(["-map", "0:v:0", "-map", "1:a:0", "-c", "copy"].map(OsString::from));
+    // The output is a .part temp, so ffmpeg cannot infer mp4.
+    a.extend(["-movflags", "+faststart", "-f", "mp4", "-y"].map(OsString::from));
+    a.push(out.into());
+    a
+}
+
 async fn mux(
     client: &reqwest::Client,
     ext: &External,
@@ -233,16 +272,12 @@ async fn mux(
         let (v, a) = (v?, a?);
         let (wv, wa) = tokio::join!(tokio::fs::write(&v_tmp, v), tokio::fs::write(&a_tmp, a));
         wv.and(wa).map_err(|e| e.to_string())?;
-        let mut cmd = Command::new(&ext.ffmpeg_bin);
-        cmd.args(["-nostdin", "-loglevel", "error", "-i"])
-            .arg(&v_tmp)
-            .arg("-i")
-            .arg(&a_tmp)
-            .args(["-map", "0:v:0", "-map", "1:a:0", "-c", "copy"])
-            .args(["-movflags", "+faststart"])
-            // The output is a .part temp, so ffmpeg cannot infer mp4.
-            .args(["-f", "mp4", "-y"])
-            .arg(&out_tmp);
+        let mut cmd = launch::command(
+            Tool::Ffmpeg,
+            &ext.ffmpeg_bin,
+            &mux_args(&v_tmp, &a_tmp, &out_tmp),
+        )
+        .map_err(|e| e.to_string())?;
         run(&mut cmd, MUX_TIMEOUT, YTDLP_MAX_OUTPUT)
             .await
             .map_err(|e| format!("ffmpeg mux failed: {e}"))?;
@@ -375,8 +410,10 @@ pub enum FfmpegOk {
 /// `found:` text for `ffmpeg >=6.0 required; found: <...>` and the reason.
 pub async fn check_ffmpeg(ffprobe: &str) -> Result<FfmpegOk, (String, String)> {
     let missing = |why: &str| Err(("missing".to_string(), why.to_string()));
-    let mut cmd = Command::new(ffprobe);
-    cmd.arg("-version").stdin(Stdio::null()).kill_on_drop(true);
+    let Ok(mut cmd) = launch::command(Tool::Ffprobe, ffprobe, &["-version"]) else {
+        return missing("ffmpeg not found");
+    };
+    cmd.stdin(Stdio::null()).kill_on_drop(true);
     let output = match tokio::time::timeout(FFPROBE_TIMEOUT, cmd.output()).await {
         Ok(Ok(out)) => {
             let mut text = String::from_utf8_lossy(&out.stdout).into_owned();

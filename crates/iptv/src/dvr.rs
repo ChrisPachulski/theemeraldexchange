@@ -25,11 +25,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use chrono::{DateTime, Utc};
 use emerald_contracts::stream_token::StreamKind;
+use media_core::launch::{self, Tool};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, BufReader};
-use tokio::process::Command;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -625,13 +625,13 @@ impl Recorder for FfmpegRecorder {
             secs,
             &proxy,
         );
-        let child = Command::new(&sh.ffmpeg)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn();
+        let child = launch::command(Tool::Ffmpeg, &sh.ffmpeg, &args).and_then(|mut cmd| {
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+        });
         let child = match child {
             Ok(c) => c,
             Err(e) => {

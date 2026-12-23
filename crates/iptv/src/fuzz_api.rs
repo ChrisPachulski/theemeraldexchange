@@ -16,6 +16,38 @@ fn text(data: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(data)
 }
 
+/// Every ffmpeg argv iptv builds, with `v` as each value from outside.
+pub fn launch_sites(v: &str) -> Vec<media_core::launch::Site> {
+    use media_core::launch::{Site, Tool};
+    let proxy = ["-http_proxy".to_string(), "http://127.0.0.1:1".to_string()];
+    let creds = xtream::Creds {
+        host: "http://host.example.test".into(),
+        username: v.into(),
+        password: v.into(),
+    };
+    let url = crate::dvr::live_url(&creds, 42);
+    // The provider's own text as the whole URL, too: refused unless it is one.
+    let raw = v.to_string();
+    let mut out = crate::remux::fuzz::launch_sites(v);
+    for u in [&url, &raw] {
+        let record = crate::dvr::build_record_args(u, "/dvr/01J.ts", 60.0, &proxy);
+        out.push(Site::new("iptv dvr", Some(Tool::Ffmpeg), &record));
+        let live = crate::fingerprint::live_capture_args(u, 15, "ua", &proxy);
+        out.push(Site::new(
+            "iptv feed check (live)",
+            Some(Tool::Ffmpeg),
+            &live,
+        ));
+    }
+    let segs = crate::fingerprint::segment_capture_args(&["/tmp/a/seg_00001.ts".into()]);
+    out.push(Site::new(
+        "iptv feed check (segments)",
+        Some(Tool::Ffmpeg),
+        &segs,
+    ));
+    out
+}
+
 fn xmltv_run(
     data: &[u8],
     chunk: usize,
@@ -70,7 +102,10 @@ pub fn xmltv(data: &[u8]) {
 pub fn xmltv_time(data: &[u8]) {
     let s = text(data);
     if let Some(iso) = xmltv::xmltv_time_to_iso(&s) {
-        assert!(iso.is_ascii() && iso.ends_with('Z') && iso.len() >= 24, "{iso}");
+        assert!(
+            iso.is_ascii() && iso.ends_with('Z') && iso.len() >= 24,
+            "{iso}"
+        );
     }
     let id = xmltv::normalize_epg_channel_id(&s);
     assert_eq!(id, xmltv::normalize_epg_channel_id(&id));
@@ -188,7 +223,10 @@ pub fn m3u(data: &[u8]) {
     }
     let allowed = vec!["https://tv.example.test".to_string()];
     let base = playlist::public_base_url(&headers, &allowed);
-    assert_eq!(base, "https://tv.example.test", "an unlisted host was echoed");
+    assert_eq!(
+        base, "https://tv.example.test",
+        "an unlisted host was echoed"
+    );
     let open = playlist::public_base_url(&headers, &[]);
     assert!(open.starts_with("http://") || open.starts_with("https://"));
     let host = s.lines().next().unwrap_or("");
@@ -203,7 +241,8 @@ pub fn m3u(data: &[u8]) {
 pub fn hls_manifest(data: &[u8]) {
     let s = text(data);
     let (base, manifest) = s.split_once('\n').unwrap_or(("", &s));
-    let owner = hls::parse_owner(Some("vod"), Some(base)).or_else(|| hls::parse_owner(Some("series"), Some("7")));
+    let owner = hls::parse_owner(Some("vod"), Some(base))
+        .or_else(|| hls::parse_owner(Some("series"), Some("7")));
     let sign = |u: &str| crate::streams::encode_uri_component(u);
     for owner in [None, owner.as_ref()] {
         let out = hls::rewrite_manifest(manifest, base, sign, "/p", owner);
@@ -213,7 +252,10 @@ pub fn hls_manifest(data: &[u8]) {
         for (i, o) in inp.iter().zip(&outp) {
             let i = i.strip_suffix('\r').unwrap_or(i);
             if !i.is_empty() && !i.starts_with('#') {
-                assert!(o.starts_with("/p?u="), "a media line escaped the proxy: {o}");
+                assert!(
+                    o.starts_with("/p?u="),
+                    "a media line escaped the proxy: {o}"
+                );
                 assert!(!o.contains([' ', '\r', '"']), "{o}");
             }
         }

@@ -42,7 +42,10 @@ fn every_target_survives_its_corpus_and_a_fixed_burst() {
             ));
         }
     }
-    assert!(guard::allocator_installed(), "the memory bound was not checked");
+    assert!(
+        guard::allocator_installed(),
+        "the memory bound was not checked"
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     eprintln!("{} targets in {:?}", targets::ALL.len(), started.elapsed());
 }
@@ -56,7 +59,10 @@ fn every_corpus_folder_names_a_target() {
         };
         for e in rd.flatten().filter(|e| e.path().is_dir()) {
             let name = e.file_name().to_string_lossy().into_owned();
-            assert!(targets::find(&name).is_some(), "fuzz/{sub}/{name} has no target");
+            assert!(
+                targets::find(&name).is_some(),
+                "fuzz/{sub}/{name} has no target"
+            );
         }
     }
 }
@@ -80,7 +86,9 @@ fn the_guard_reports_each_kind_of_failure() {
     let dir = std::env::temp_dir();
     let run = |f: fn(&[u8])| guard::execute("guard", f, b"x", &limits, &dir).failure;
     assert!(run(|_| {}).is_none());
-    assert!(matches!(run(|_| panic!("boom")), Some(guard::Failure::Panic(m)) if m.contains("boom")));
+    assert!(
+        matches!(run(|_| panic!("boom")), Some(guard::Failure::Panic(m)) if m.contains("boom"))
+    );
     assert!(matches!(
         run(|_| std::thread::sleep(Duration::from_millis(120))),
         Some(guard::Failure::Slow { .. })

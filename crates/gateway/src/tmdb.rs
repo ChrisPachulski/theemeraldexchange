@@ -704,6 +704,13 @@ fn sort_key(r: &Value, k: &str) -> f64 {
     }
 }
 
+/// Popularity then rating, highest first.
+fn by_popularity(a: &Value, b: &Value) -> Ordering {
+    use crate::arr::shared::high_first;
+    high_first(sort_key(a, "popularity"), sort_key(b, "popularity"))
+        .then_with(|| high_first(sort_key(a, "vote_average"), sort_key(b, "vote_average")))
+}
+
 /// Movie and TV roles with a title or name, popularity then rating first,
 /// capped, projected onto the fields the apps render.
 pub(crate) fn project_person_cast(cast: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
@@ -716,15 +723,7 @@ pub(crate) fn project_person_cast(cast: &[Value]) -> Vec<IndexMap<&'static str, 
             ) && (r.get("title").is_some_and(truthy) || r.get("name").is_some_and(truthy))
         })
         .collect();
-    rows.sort_by(|a, b| {
-        let pop = sort_key(b, "popularity") - sort_key(a, "popularity");
-        let d = if pop != 0.0 && !pop.is_nan() {
-            pop
-        } else {
-            sort_key(b, "vote_average") - sort_key(a, "vote_average")
-        };
-        d.partial_cmp(&0.0).unwrap_or(Ordering::Equal)
-    });
+    rows.sort_by(|a, b| by_popularity(a, b));
     rows.into_iter()
         .take(PERSON_CAST_CAP)
         .map(|r| {
@@ -754,7 +753,7 @@ pub(crate) fn project_person_cast(cast: &[Value]) -> Vec<IndexMap<&'static str, 
 /// directing first, then popularity and rating, capped, projected onto the
 /// cast row's fields with `job` for `character` (the apps' PersonCredit;
 /// "More by {director}" reads the Director rows). One row per (title, job).
-fn project_person_crew(crew: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
+pub(crate) fn project_person_crew(crew: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
     let titled = |r: &&Value| {
         matches!(
             r.get("media_type").and_then(Value::as_str),
@@ -769,15 +768,9 @@ fn project_person_crew(crew: &[Value]) -> Vec<IndexMap<&'static str, Value>> {
     let directing = |r: &Value| r.get("job").and_then(Value::as_str) == Some("Director");
     let mut rows: Vec<&Value> = crew.iter().filter(titled).collect();
     rows.sort_by(|a, b| {
-        directing(b).cmp(&directing(a)).then_with(|| {
-            let pop = sort_key(b, "popularity") - sort_key(a, "popularity");
-            let d = if pop != 0.0 && !pop.is_nan() {
-                pop
-            } else {
-                sort_key(b, "vote_average") - sort_key(a, "vote_average")
-            };
-            d.partial_cmp(&0.0).unwrap_or(Ordering::Equal)
-        })
+        directing(b)
+            .cmp(&directing(a))
+            .then_with(|| by_popularity(a, b))
     });
     let mut seen: Vec<(String, String, String)> = Vec::new();
     rows.into_iter()

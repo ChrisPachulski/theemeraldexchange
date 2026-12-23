@@ -428,7 +428,18 @@ fn split_at_programme_ends(text: &[u8], n: usize) -> Vec<&[u8]> {
 /// partial one (or a short carry for a tag split across chunks).
 fn sniff_channels(buf: &mut Vec<u8>, out: &mut Vec<ChannelDef>) {
     let mut last_end = 0;
-    for m in CHANNEL_RE.captures_iter(buf) {
+    // Each </channel> closes the nearest <channel before it. Matching from the
+    // first one instead gave an unclosed channel the next channel's names, or
+    // not, depending on where the download was cut into chunks.
+    for close in memchr::memmem::find_iter(buf, b"</channel>") {
+        let block = &buf[last_end..close + 10];
+        last_end = close + 10;
+        let Some(open) = memchr::memmem::rfind(block, b"<channel") else {
+            continue;
+        };
+        let Some(m) = CHANNEL_RE.captures(&block[open..]) else {
+            continue;
+        };
         let names = DISPLAY_NAME_RE
             .captures_iter(&m[2])
             .map(|d| {
@@ -442,7 +453,6 @@ fn sniff_channels(buf: &mut Vec<u8>, out: &mut Vec<ChannelDef>) {
             id: String::from_utf8_lossy(&m[1]).into_owned(),
             names,
         });
-        last_end = m.get(0).unwrap().end();
     }
     buf.drain(..last_end);
     // The last "<channel", found with the forward (SIMD) searcher: the reverse
@@ -838,6 +848,22 @@ mod tests {
                 .filter_map(|p| p.title)
                 .collect();
             assert_eq!(titles, ["Before", "After"]);
+        }
+    }
+
+    /// Fuzz regression: an unclosed channel took the next one's names when both
+    /// arrived in one chunk, and not when they did not.
+    #[test]
+    fn an_unclosed_channel_never_takes_the_next_ones_names() {
+        let feed = b"<tv><channel id=\"a\"><display-name>A</display-name>\
+            <channel id=\"b\"><display-name>B</display-name></channel></tv>";
+        for chunk in [1, 7, 60, usize::MAX] {
+            let chans = run(feed, chunk).1;
+            assert_eq!(chans.len(), 1, "chunk {chunk}");
+            assert_eq!(
+                (chans[0].id.as_str(), &chans[0].names[..]),
+                ("b", &["B".to_string()][..])
+            );
         }
     }
 

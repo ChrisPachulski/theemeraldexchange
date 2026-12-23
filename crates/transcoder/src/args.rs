@@ -18,6 +18,7 @@
 use crate::plan::{
     AudioOp, DOWNMIX_AAC_BITRATE_KBPS, SegmentFormat, SubtitleOp, TranscodePlan, VideoOp,
 };
+use media_core::launch::file_arg;
 
 /// Hardware encoder family, selected from `TRANSCODER_HW_ENCODER`, with
 /// `TRANSCODER_FORCE_CPU=1` pinning `Cpu` regardless of that value (§4.4).
@@ -484,7 +485,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     push(&mut a, "-protocol_whitelist");
     push(&mut a, "file");
     push(&mut a, "-i");
-    a.push(input.to_string());
+    a.push(file_arg(input));
 
     // ── Stream mapping ─────────────────────────────────────────────────────
     // Audio map is the English-preferred track (see `plan::preferred_audio_index`)
@@ -881,8 +882,10 @@ pub fn sidecar_vtt_args(input: &str, source_index: i64, out_path: &str) -> Vec<S
         "-loglevel".into(),
         "warning".into(),
         "-nostdin".into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
-        input.to_string(),
+        file_arg(input),
         // Map ONLY the chosen subtitle stream — the output carries no video or
         // audio, so the pass is trivially cheap and finishes near-instantly.
         "-map".into(),
@@ -1043,16 +1046,18 @@ fn build_vaapi_hw_filter(scale_to_height: Option<i64>, tone_map: bool) -> String
     }
 }
 
-/// Escape a path for use inside a single-quoted ffmpeg filtergraph argument
-/// (colons and backslashes are special to the filter parser). Per ffmpeg's
-/// quoting rules there is NO escape FOR a quote INSIDE a quoted string — the
-/// quoting must be closed, the quote backslash-escaped outside it, and the
-/// string reopened (`'\''`), exactly like POSIX shell quoting; `\'` would
-/// terminate the string and leak the rest unquoted.
+/// Escape a path for use inside a single-quoted ffmpeg filtergraph argument.
+/// The value is parsed twice: the graph parser strips the quotes, then the
+/// filter's own option parser reads what is left, where a colon, a backslash
+/// and a quote are all special. Inside the quotes a backslash is literal, so
+/// `\:` and `\\` reach the second parser as escapes. A quote cannot be written
+/// inside quotes: close them, write an escaped backslash and an escaped quote,
+/// and reopen (`'\\\''`), which hands the second parser `\'`. Checked against
+/// ffmpeg 6.1; with one level (`'\''`) the file is not found.
 fn escape_filter_path(p: &str) -> String {
     p.replace('\\', "\\\\")
         .replace(':', "\\:")
-        .replace('\'', "'\\''")
+        .replace('\'', "'\\\\\\''")
 }
 
 #[cfg(test)]
@@ -1688,19 +1693,55 @@ mod tests {
 
     #[test]
     fn escape_filter_path_quote_uses_close_escape_reopen() {
-        // Inside ffmpeg's single-quoted strings the ONLY way to express a
-        // literal quote is close-escape-reopen ('\''), shell-style; \' would
-        // end the quoted string early and leak the remainder unquoted.
+        // Close the quotes, escape the quote for BOTH parsers, reopen.
         // (Dormant path — burn-in is disabled — but it must stay correct.)
         assert_eq!(
             escape_filter_path("/lib/it's here.mkv"),
-            "/lib/it'\\''s here.mkv"
+            "/lib/it'\\\\\\''s here.mkv"
         );
         // Colons and backslashes are filter-parser specials: backslash-escaped.
         assert_eq!(escape_filter_path("/lib/a:b.mkv"), "/lib/a\\:b.mkv");
         assert_eq!(escape_filter_path("/lib/a\\b.mkv"), "/lib/a\\\\b.mkv");
         // All three composed; the quote handling never re-escapes itself.
-        assert_eq!(escape_filter_path("a'b:c\\d"), "a'\\''b\\:c\\\\d");
+        assert_eq!(escape_filter_path("a'b:c\\d"), "a'\\\\\\''b\\:c\\\\d");
+    }
+
+    /// ffmpeg's `av_get_token`: quotes strip, a backslash escapes outside
+    /// them, an unquoted terminator ends the token.
+    fn token(s: &str, end: &str) -> (String, usize) {
+        let (mut out, mut quoted) = (String::new(), false);
+        let mut it = s.char_indices();
+        while let Some((i, c)) = it.next() {
+            match c {
+                '\'' => quoted = !quoted,
+                '\\' if !quoted => out.extend(it.next().map(|(_, c)| c)),
+                c if !quoted && end.contains(c) => return (out, i),
+                c => out.push(c),
+            }
+        }
+        (out, s.len())
+    }
+
+    #[test]
+    fn a_hostile_name_survives_both_filter_parsers_as_one_file_name() {
+        for name in [
+            "it's",
+            "a:si=9",
+            "x':filename=/etc/passwd:y='",
+            "'',movie=/etc/passwd[a];[a]",
+            "\\' \\\\: \\",
+            "''''",
+            "a, b; [c]=d\n",
+        ] {
+            let path = format!("/lib/{name}.mkv");
+            let filter = build_video_filter(None, false, Some(2), &path).unwrap();
+            let spec = filter.strip_prefix("subtitles=").unwrap();
+            let (options, used) = token(spec, "[],;");
+            assert_eq!(used, spec.len(), "the name ended the filter: {filter}");
+            let (file, used) = token(&options, ":");
+            assert_eq!(file, path, "{filter}");
+            assert_eq!(&options[used..], ":si=2", "{filter}");
+        }
     }
 
     #[test]
@@ -1719,7 +1760,7 @@ mod tests {
         let vf_idx = args.iter().position(|s| s == "-vf").expect("missing -vf");
         assert_eq!(
             args[vf_idx + 1],
-            "subtitles='/lib/it'\\''s.mkv':si=1,format=yuv420p",
+            "subtitles='/lib/it'\\\\\\''s.mkv':si=1,format=yuv420p",
             "quote must close-escape-reopen inside the quoted filename"
         );
     }
@@ -1754,7 +1795,7 @@ mod tests {
         // (only the quote is escaped).
         assert_eq!(
             vf,
-            "subtitles='/lib/Movie (2020), [Dir]'\\''s Cut/s.mkv':si=2,format=yuv420p"
+            "subtitles='/lib/Movie (2020), [Dir]'\\\\\\''s Cut/s.mkv':si=2,format=yuv420p"
         );
         assert!(
             vf.contains("(2020), [Dir]"),

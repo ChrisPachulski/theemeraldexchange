@@ -51,9 +51,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
+use std::ffi::OsString;
 use std::process::Command;
 
 use crate::db::Db;
+use crate::launch;
 
 /// Version of the fingerprint recipe. Bumping it re-fingerprints every file
 /// once and drops flags found under the old recipe. Rule 1 put both windows
@@ -376,23 +378,30 @@ pub(crate) fn from_blob(blob: &[u8]) -> Vec<u32> {
         .collect()
 }
 
+/// ffmpeg's arguments to decode `window` of `path`'s first audio stream.
+pub(crate) fn decode_args(path: &Path, window: WindowSpec) -> Vec<OsString> {
+    let secs = |ms: u64| format!("{:.3}", ms as f64 / 1000.0);
+    let mut args: Vec<OsString> = ["-nostdin", "-v", "error", "-ss"].map(Into::into).into();
+    args.push(secs(window.start_ms).into());
+    args.extend(launch::FILE_ONLY.map(OsString::from));
+    args.push("-i".into());
+    args.push(launch::file_operand(path));
+    args.extend(["-t".into(), secs(window.len_ms).into()]);
+    args.extend(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar"].map(OsString::from));
+    args.push(SAMPLE_RATE.to_string().into());
+    args.extend(["-f", "s16le", "pipe:1"].map(OsString::from));
+    args
+}
+
 /// Decode one window of the first audio stream to mono PCM with `ffmpeg_bin`.
 pub async fn decode_window(
     ffmpeg_bin: &str,
     path: &Path,
     window: WindowSpec,
 ) -> Result<Vec<i16>, String> {
-    let mut cmd = Command::new(ffmpeg_bin);
-    cmd.arg("-nostdin")
-        .args(["-v", "error"])
-        .args(["-ss", &format!("{:.3}", window.start_ms as f64 / 1000.0)])
-        .arg("-i")
-        .arg(path)
-        .args(["-t", &format!("{:.3}", window.len_ms as f64 / 1000.0)])
-        .args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1"])
-        .args(["-ar", &SAMPLE_RATE.to_string()])
-        .args(["-f", "s16le", "pipe:1"])
-        .stdin(std::process::Stdio::null())
+    let mut cmd = launch::std_command(launch::Tool::Ffmpeg, ffmpeg_bin, &decode_args(path, window))
+        .map_err(|e| format!("ffmpeg spawn failed: {e}"))?;
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let out = tokio::task::spawn_blocking(move || run_reaped(cmd, DECODE_TIMEOUT))

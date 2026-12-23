@@ -1,11 +1,11 @@
 //! Detect repeated pictures using only the viewer's already published segments.
 
 use super::{Plan, Remux, memory};
+use media_core::launch::{self, Tool};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
 
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(6);
 const FRAME: usize = 64 * 36;
@@ -57,9 +57,9 @@ pub(super) fn window(text: &str, after: Option<u64>) -> Option<(u64, Vec<&str>)>
 /// the other receives timestamps (framecrc) for those frames and the copied
 /// audio packets. No audio decode, second provider connection or disk output.
 /// Constant-fps output would make repeated frames from a single sample.
-fn args(files: &[String]) -> Vec<String> {
-    let input = format!("concat:{}", files.join("|"));
-    [
+pub(super) fn args(files: &[String]) -> Option<Vec<String>> {
+    let input = launch::concat_operand(files)?;
+    let args = [
         "-v",
         "quiet", // stderr is the framecrc data pipe; -xerror fails a bad sample.
         "-nostdin",
@@ -95,8 +95,8 @@ fn args(files: &[String]) -> Vec<String> {
         "tee",
         "[select=v:f=rawvideo]pipe:1|[f=framecrc]pipe:2",
     ]
-    .map(String::from)
-    .to_vec()
+    .map(String::from);
+    Some(args.to_vec())
 }
 
 async fn bounded(pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
@@ -127,8 +127,8 @@ async fn sample(remux: &Remux, plan: &Plan, after: &mut Option<u64>) -> Option<S
     if !memory::room_for(1) {
         return None;
     }
-    let mut child = Command::new(&remux.0.ffmpeg)
-        .args(args(&files))
+    let mut child = launch::command(Tool::Ffmpeg, &remux.0.ffmpeg, &args(&files)?)
+        .ok()?
         .current_dir(&plan.dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -474,7 +474,10 @@ mod tests {
                     std::fs::write(file, missing).unwrap();
                 }
             }
-            let out = Command::new("ffmpeg").args(args(&files)).output().unwrap();
+            let out = Command::new("ffmpeg")
+                .args(args(&files).unwrap())
+                .output()
+                .unwrap();
             assert!(
                 out.status.success(),
                 "{}",

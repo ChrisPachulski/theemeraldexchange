@@ -319,7 +319,15 @@ mod tests {
         let run = |seed| {
             let mut rng = Rng::new(seed);
             (0..50)
-                .map(|_| mutate(b"#EXTM3U\n#EXTINF:4.0,\nseg_00001.ts\n", &mut rng, &[], b"abc", 4096))
+                .map(|_| {
+                    mutate(
+                        b"#EXTM3U\n#EXTINF:4.0,\nseg_00001.ts\n",
+                        &mut rng,
+                        &[],
+                        b"abc",
+                        4096,
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         assert_eq!(run(7), run(7));

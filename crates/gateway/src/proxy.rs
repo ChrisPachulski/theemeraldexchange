@@ -240,8 +240,10 @@ pub fn decode_uri_component(s: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
+            // from_str_radix alone also takes a sign ("%+f").
+            let digit = |b: u8| char::from(b).to_digit(16);
+            let hex = bytes.get(i + 1..i + 3)?;
+            out.push((digit(hex[0])? * 16 + digit(hex[1])?) as u8);
             i += 3;
         } else {
             out.push(bytes[i]);

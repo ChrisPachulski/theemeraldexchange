@@ -2,13 +2,139 @@
 //! produce (ffmpeg/ffprobe/whisper output, grant bodies, asset names) and the
 //! playlists built from them. Driven by `crates/fuzz-harness`.
 
+use media_core::launch::{Site, Tool};
 use serde_json::Value;
 
-use crate::{encoders, keyframes, langid, plan, routes, session, subs_manifest, trickplay};
+use crate::args::{self, HwEncoder};
 use crate::vod_manifest as vod;
+use crate::{encoders, keyframes, langid, plan, routes, session, subs_manifest, trickplay};
 
 fn text(data: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(data)
+}
+
+/// Every argv the transcoder builds, with `v` as each value from outside: the
+/// source path, the media kind, the codec name.
+pub fn launch_sites(v: &str) -> Vec<Site> {
+    let ffmpeg = |name, a: Vec<String>| Site::new(name, Some(Tool::Ffmpeg), &a);
+    let ffprobe = |name, a: Vec<String>| Site::new(name, Some(Tool::Ffprobe), &a);
+    let dir = format!("/scratch/{}_1", session::sanitize(v));
+    let row = |codec: &str, hdr: Option<&str>| media_core::models::MediaFileRow {
+        id: 1,
+        path: v.into(),
+        size_bytes: 1 << 30,
+        mtime: String::new(),
+        container: Some("mkv".into()),
+        duration_secs: Some(3600),
+        video_codec: Some(codec.into()),
+        video_height: Some(2160),
+        video_profile: Some(v.into()),
+        video_codec_tag: Some(v.into()),
+        hdr_format: hdr.map(String::from),
+        audio_tracks_json:
+            r#"[{"index":1,"codec":"eac3","channels":6},{"index":2,"codec":"aac","channels":2}]"#
+                .into(),
+        subtitle_tracks_json: "[]".into(),
+        scanned_at: String::new(),
+    };
+    let mut out = Vec::new();
+    for input in [v.to_string(), format!("/media/{v}.mkv")] {
+        for codec in ["h264", "hevc", "av1", v] {
+            for hdr in [None, Some("HDR10"), Some("Dolby Vision (P5)"), Some(v)] {
+                for native in [false, true] {
+                    let caps = media_core::capability::ClientCaps {
+                        video_codecs: vec!["h264".into(), "hevc".into()],
+                        max_height: Some(1080),
+                        native_hls: native,
+                        hls_fmp4_hevc: native,
+                        alt_audio: !native,
+                        ..Default::default()
+                    };
+                    let row = row(codec, hdr);
+                    let plan = plan::plan_transcode_forced(&row, &caps);
+                    for encoder in [
+                        HwEncoder::Cpu,
+                        HwEncoder::VideoToolbox,
+                        HwEncoder::Nvenc,
+                        HwEncoder::Vaapi,
+                        HwEncoder::Qsv,
+                    ] {
+                        for (hw_decode, media_kind) in [(false, v), (true, "live"), (true, "movie")]
+                        {
+                            out.push(ffmpeg(
+                                "transcoder session",
+                                args::ffmpeg_args_for(&args::ArgSpec {
+                                    plan: &plan,
+                                    input: &input,
+                                    session_dir: &dir,
+                                    start_secs: 7,
+                                    encoder,
+                                    hw_decode,
+                                    source_codec: Some(codec),
+                                    media_kind,
+                                    start_number: 3,
+                                    source_avg_kbps: Some(9000),
+                                    client_max_kbps: Some(4000),
+                                }),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        out.push(ffmpeg(
+            "transcoder sidecar subtitle",
+            args::sidecar_vtt_args(&input, 2, &format!("{dir}/subtitles.vtt.partial")),
+        ));
+        out.push(ffmpeg(
+            "transcoder thumbnails",
+            trickplay::thumb_args(&input, &dir, 10, 320),
+        ));
+        for op in [
+            plan::AudioOp::Copy,
+            plan::AudioOp::EncodeAac { bitrate_kbps: 192 },
+        ] {
+            out.push(ffmpeg(
+                "transcoder audio rendition",
+                trickplay::audio_rendition_args(&input, &dir, 1, &op),
+            ));
+            out.push(ffmpeg(
+                "transcoder audio renditions",
+                trickplay::audio_renditions_args(&input, &dir, &[(1, op.clone()), (2, op)], 7, 10),
+            ));
+        }
+        out.push(ffprobe(
+            "transcoder keyframes",
+            keyframes::packet_args(std::path::Path::new(&input))
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect(),
+        ));
+        out.push(ffprobe(
+            "transcoder dolby vision probe",
+            routes::dolby_args(&input),
+        ));
+        out.push(ffprobe(
+            "transcoder audio start probe",
+            routes::audio_start_args(&input),
+        ));
+        out.push(ffprobe(
+            "transcoder language probe",
+            langid::probe_args(&input),
+        ));
+        out.push(ffmpeg(
+            "transcoder language window",
+            langid::window_args(&input, 0, 1000, 30_000, "/tmp/langid-1-0.wav"),
+        ));
+    }
+    out.push(ffmpeg(
+        "transcoder thumbnail jpeg",
+        trickplay::thumb_jpeg_args(
+            &format!("{dir}/thumb_00001.ts"),
+            &format!("{dir}/thumb_00001.jpg.1.partial"),
+        ),
+    ));
+    out
 }
 
 /// Every tag line of `m` carries exactly one attribute list on one line, and
@@ -17,7 +143,11 @@ fn check_playlist(m: &str) {
     assert!(m.starts_with("#EXTM3U\n") && m.ends_with('\n'));
     for line in m.lines() {
         if line.starts_with('#') {
-            assert_eq!(line.matches('"').count() % 2, 0, "unbalanced quotes: {line}");
+            assert_eq!(
+                line.matches('"').count() % 2,
+                0,
+                "unbalanced quotes: {line}"
+            );
         } else {
             assert!(
                 !line.is_empty()
@@ -56,9 +186,12 @@ pub fn keyframe_csv(data: &[u8]) {
         }
         let _ = vod::copy_segment_start(&kf, total, start);
     }
-    for m in [trickplay::iframe_playlist(total), subs_manifest::subs_playlist(total)]
-        .into_iter()
-        .flatten()
+    for m in [
+        trickplay::iframe_playlist(total),
+        subs_manifest::subs_playlist(total),
+    ]
+    .into_iter()
+    .flatten()
     {
         check_playlist(&m);
     }
@@ -107,7 +240,13 @@ pub fn grant_body(data: &[u8]) {
         .enumerate()
         .map(|(i, t)| session::rendition_from(Some(t), i, i == 0, (i > 0).then_some(i)))
         .collect::<Vec<_>>();
-    check_playlist(&trickplay::master(1, Some((1, 1)), true, subs.as_ref(), &audio));
+    check_playlist(&trickplay::master(
+        1,
+        Some((1, 1)),
+        true,
+        subs.as_ref(),
+        &audio,
+    ));
     check_playlist(&trickplay::audio_master(1, &audio));
 }
 

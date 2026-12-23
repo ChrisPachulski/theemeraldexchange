@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::corpus;
 use crate::engine::{Rng, mutate, parse_dict};
 use crate::guard::{self, Failure};
 use crate::targets::Target;
-use crate::corpus;
 
 pub const MAX_LEN: usize = 64 * 1024;
 
@@ -67,7 +67,13 @@ pub fn run(target: &Target, opts: &Options) -> Report {
     let mut found: BTreeMap<String, Found> = BTreeMap::new();
     let start = Instant::now();
     let mut one = |input: &[u8], report: &mut Report| {
-        let out = guard::execute(target.name, target.run, input, &target.limits, &opts.artifacts);
+        let out = guard::execute(
+            target.name,
+            target.run,
+            input,
+            &target.limits,
+            &opts.artifacts,
+        );
         report.execs += 1;
         report.max_ms = report.max_ms.max(out.took.as_secs_f64() * 1e3);
         report.max_peak = report.max_peak.max(out.peak);
@@ -122,7 +128,13 @@ fn shrink(target: &Target, input: &[u8], want: &str, opts: &Options) -> Vec<u8> 
             }
             let mut cand = best.clone();
             cand.drain(at..(at + size).min(best.len()));
-            let out = guard::execute(target.name, target.run, &cand, &target.limits, &opts.artifacts);
+            let out = guard::execute(
+                target.name,
+                target.run,
+                &cand,
+                &target.limits,
+                &opts.artifacts,
+            );
             if out.failure.is_some_and(|f| key(&f) == want) {
                 best = cand;
             } else {
