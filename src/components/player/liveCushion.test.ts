@@ -54,6 +54,9 @@ describe('canStart', () => {
     ['nothing fetched yet', { buffered: 0, ahead: 8, listed: [2, 2, 2, 2], sinceNews: 0 }, false],
     ['a burst already listed', { buffered: 1, ahead: 3, listed: [1, 1, 1], sinceNews: 0 }, true],
     ['a full window, a segment fetched', { buffered: 2, ahead: 13, listed: [0.6, 3.7, 2.1, 3.4], sinceNews: 0 }, true],
+    ['eight seconds listed at once, uneven', { buffered: 1, ahead: 6.1, listed: [1, 7], sinceNews: 0 }, true],
+    ['eight seconds in one segment', { buffered: 8, ahead: 8, listed: [8], sinceNews: 0 }, true],
+    ['just under eight, the same shape', { buffered: 1, ahead: 5.9, listed: [1, 6.8], sinceNews: 0 }, false],
     ['the same with too little fetched', { buffered: 0.4, ahead: 13, listed: [0.6, 3.7, 2.1, 3.4], sinceNews: 0 }, false],
     ['two even segments, the next not yet due', { buffered: 3.1, ahead: 3.1, listed: [2.002, 2.002], sinceNews: 0 }, true],
     ['one even segment and a part, too early', { buffered: 1.2, ahead: 1.2, listed: [1, 1], sinceNews: 0.7 }, false],
@@ -106,6 +109,16 @@ describe('createLiveHold', () => {
     list([2, 3.4, 0.6, 2, 3.7, 2, 1.3], 30)
     video.currentTime = 15
     video.buffered = ranges([14.9, 17])
+    vi.advanceTimersByTime(HOLD_CHECK_MS)
+    expect(play).toHaveBeenCalledOnce()
+  })
+
+  it.each([[[2, 2, 2, 2]], [[3.7, 0.6, 3.7]], [[1, 7]]])('passes a first playlist of eight seconds (%j) at once', (secs) => {
+    const { video, play, list } = setup()
+    list(secs, 8)
+    vi.advanceTimersByTime(1000)
+    expect(play).not.toHaveBeenCalled() // nothing fetched yet
+    video.buffered = ranges([0, secs[0]])
     vi.advanceTimersByTime(HOLD_CHECK_MS)
     expect(play).toHaveBeenCalledOnce()
   })

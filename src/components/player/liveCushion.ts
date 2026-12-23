@@ -78,7 +78,11 @@ export function canStart({ buffered, ahead, listed, sinceNews }: HoldView): bool
   const longest = Math.max(...listed)
   const even = listed.length > 1 && longest - Math.min(...listed) < HOLD_EVEN_SECS
   const next = even ? longest : Math.max(longest, HOLD_IRREGULAR_SECS)
-  return ahead + sinceNews >= next + HOLD_MARGIN_SECS && buffered >= Math.min(HOLD_BUFFER_SECS, ahead - 0.1)
+  // The engine lists a full cushion at once for a channel it does not trust to
+  // deliver evenly: it has done the waiting.
+  const waitedFor = listed.reduce((sum, d) => sum + d, 0) >= CUSHION_TARGET_SECS
+  const safe = waitedFor || ahead + sinceNews >= next + HOLD_MARGIN_SECS
+  return safe && buffered >= Math.min(HOLD_BUFFER_SECS, ahead - 0.1)
 }
 
 export type CushionVideo = Pick<
