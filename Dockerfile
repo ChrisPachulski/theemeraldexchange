@@ -12,6 +12,13 @@
 # (the SPA is on Netlify) never runs a vite build.
 ARG BUNDLE_SPA=off
 
+# BIN_SOURCE: 'builder' (default) compiles the binary in this Dockerfile, the
+# NAS fallback and tagged-release path. CI passes 'prebuilt': it compiles all
+# five service binaries once in one shared target directory
+# (scripts/ci-build-binaries.sh) and stages them in prebuilt/, so BuildKit
+# skips the builder stage here.
+ARG BIN_SOURCE=builder
+
 # Digest-pinned for reproducible builds. Resolve a new digest with:
 #   docker buildx imagetools inspect rust:1.98-slim-bookworm
 FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS builder
@@ -36,6 +43,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     if [ -z "${CARGO_BUILD_JOBS:-}" ]; then unset CARGO_BUILD_JOBS; fi \
  && cargo build --release -p gateway --bin eex-gateway \
  && cp /build/target/release/eex-gateway /usr/local/bin/
+
+# Prebuilt binary from the build context (see BIN_SOURCE above). The same cargo
+# command, compiler image and profile produce it, so the bytes match.
+FROM scratch AS prebuilt
+COPY --chmod=0755 prebuilt/eex-gateway /usr/local/bin/eex-gateway
+
+FROM ${BIN_SOURCE} AS bin
 
 # ---------------------------------------------------------------------------
 # SPA build: the SELF-HOST image serves the web client same-origin from
@@ -99,7 +113,7 @@ COPY --from=mwader/static-ffmpeg:7.1@sha256:a8090df5f5608daef387e1b2e93b98aaacb4
 COPY --chmod=0755 bin/eex-ytresolve /usr/local/bin/eex-ytresolve
 ENV EEX_YTRESOLVE_BIN=/usr/local/bin/eex-ytresolve
 
-COPY --from=builder /usr/local/bin/eex-gateway /usr/local/bin/
+COPY --from=bin /usr/local/bin/eex-gateway /usr/local/bin/
 
 # SPA bundle: empty dir when BUNDLE_SPA=off (SERVE_SPA auto-off), the vite
 # build when 'on' (self-host: the gateway serves it same-origin at /).

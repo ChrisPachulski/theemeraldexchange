@@ -390,34 +390,31 @@ mod tests {
     // timeout but left the ffprobe running (no kill_on_drop).
     #[tokio::test]
     async fn a_timed_out_probe_is_killed() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("pid");
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg(format!("echo $$ > {}; exec sleep 30", pid_file.display()));
+        use std::io::Write;
+
+        // The child's stdin is the read end of a pipe, so a write to the other
+        // end fails with EPIPE exactly when the child is gone. (The test used
+        // to have `sh` write its pid to a file and read it back after the
+        // timeout; on a loaded machine the kill landed before `sh` had run.)
+        let (stdin, mut probe_alive) = std::io::pipe().unwrap();
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30").stdin(stdin);
         assert!(
             output_within(&mut cmd, Duration::from_millis(300))
                 .await
                 .is_none()
         );
-        let pid = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let alive = || {
-            std::process::Command::new("kill")
-                .args(["-0", &pid])
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        };
-        for _ in 0..50 {
-            if !alive() {
+        drop(cmd); // our own copy of the read end
+        for _ in 0..200 {
+            if probe_alive
+                .write(b"x")
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+            {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("timed-out probe {pid} is still running");
+        panic!("timed-out probe is still running");
     }
 
     #[test]

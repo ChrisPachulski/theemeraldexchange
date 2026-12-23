@@ -44,6 +44,8 @@ pub struct Config {
     pub iptv_max_concurrent_streams: u64,
     pub iptv_max_upstream_connections: u64,
     pub iptv_feed_check: bool,
+    /// Channels that deliver evenly may start early (remux::delivery).
+    pub iptv_early_start: bool,
     pub iptv_feed_sweep_hours_utc: String,
     pub iptv_stream_token_ttl_secs: u64,
     pub iptv_live_token_ttl_secs: u64,
@@ -154,6 +156,7 @@ impl Config {
             iptv_max_concurrent_streams: pos("IPTV_MAX_CONCURRENT_STREAMS", 4)?,
             iptv_max_upstream_connections: pos("IPTV_MAX_UPSTREAM_CONNECTIONS", 2)?,
             iptv_feed_check: get("IPTV_FEED_CHECK").as_deref() != Some("0"),
+            iptv_early_start: get("IPTV_EARLY_START").as_deref() == Some("1"),
             iptv_feed_sweep_hours_utc: raw("IPTV_FEED_SWEEP_HOURS_UTC", "9-15"),
             iptv_stream_token_ttl_secs: pos("IPTV_STREAM_TOKEN_TTL_SECS", 300)?,
             iptv_live_token_ttl_secs: pos("IPTV_LIVE_TOKEN_TTL_SECS", 43_200)?,
@@ -252,6 +255,7 @@ mod tests {
         assert_eq!(c.iptv_list_timeout_ms, 30_000);
         assert_eq!(c.iptv_max_upstream_connections, 2);
         assert!(c.iptv_feed_check && !c.iptv_disabled && !c.dvr_enabled);
+        assert!(!c.iptv_early_start, "off unless asked for");
         assert!(!c.sync_enabled(), "no creds, no sync");
         let c = test_config(&[
             ("XTREAM_HOST", "http://p"),

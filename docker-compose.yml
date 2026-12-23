@@ -445,6 +445,8 @@ services:
       IPTV_EPG_PATH: "${IPTV_EPG_PATH:-/xmltv.php}"
       # IPTV_FEED_CHECK=0 in .env turns feed checks off.
       IPTV_FEED_CHECK: "${IPTV_FEED_CHECK:-1}"
+      # IPTV_EARLY_START=1 in .env lets channels that deliver evenly start early.
+      IPTV_EARLY_START: "${IPTV_EARLY_START:-0}"
       IPTV_FEED_SWEEP_HOURS_UTC: "${IPTV_FEED_SWEEP_HOURS_UTC:-9-15}"
       # Stream tokens are minted here and verified by the backend too; the
       # principal secret and posture match media-core's. Values MUST match the

@@ -1888,12 +1888,17 @@ async fn session_titles_join_series_and_episode_with_fallbacks() {
 use crate::remux::tests::{Fake, LIVE, SEGS, until};
 
 async fn remux_setup(run: &str) -> (T, Fake) {
+    remux_setup_early(run, "1").await
+}
+
+async fn remux_setup_early(run: &str, early: &str) -> (T, Fake) {
     let fake = Fake::new(run);
     let pairs = fake.pairs();
-    let p: Vec<(&str, &str)> = pairs
+    let mut p: Vec<(&str, &str)> = pairs
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
+    p.push(("IPTV_EARLY_START", early));
     (setup_with(Router::new(), &p).await, fake)
 }
 
@@ -1970,6 +1975,15 @@ impl T {
         assert_eq!(g.status, StatusCode::OK, "{}", g.text());
         self.get(&manifest_uri(id, "plex:42")).await
     }
+    /// As the web player asks: it holds the picture itself.
+    async fn watch_web(&self, id: &str) -> Res {
+        let g = self
+            .post(&format!("/api/iptv/stream/live/{id}/grant?client=avplayer"))
+            .await;
+        assert_eq!(g.status, StatusCode::OK, "{}", g.text());
+        let uri = manifest_uri(id, "plex:42");
+        self.get(&format!("{uri}&start=1")).await
+    }
     fn remux_session(&self, id: &str) -> Option<String> {
         self.state
             .streams
@@ -1998,6 +2012,74 @@ async fn the_manifest_refuses_a_bad_id_or_token() {
         "no reservation"
     );
     assert!(fake.pids().is_empty());
+}
+
+/// Two seconds of media at once, eight seconds half a second later.
+fn slow_window() -> String {
+    format!(
+        "echo 'Stream mapping:' >&2\nprintf '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\nseg_00000.ts\n#EXTINF:1.0,\nseg_00001.ts\n' > index.m3u8\n\
+         sleep 0.5\n{SEGS}{LIVE}"
+    )
+}
+
+#[tokio::test]
+async fn only_the_web_player_on_a_proven_channel_starts_with_little_in_reserve() {
+    let listed = |r: &Res| r.text().matches("#EXTINF").count();
+    let (t, _fake) = remux_setup(&slow_window()).await;
+    assert_eq!(listed(&t.watch_web("10").await), 4, "unproven");
+
+    let (t, _fake) = remux_setup(&slow_window()).await;
+    t.state.streams.live.remux.earn("10");
+    assert_eq!(listed(&t.watch_web("10").await), 2, "proven");
+
+    let (t, _fake) = remux_setup(&slow_window()).await;
+    t.state.streams.live.remux.earn("10");
+    assert_eq!(listed(&t.watch("10").await), 4, "proven, but cannot hold");
+
+    let (t, _fake) = remux_setup(&slow_window()).await;
+    t.state.streams.live.remux.earn("10");
+    let remux = &t.state.streams.live.remux;
+    remux.note_gap("10", Duration::from_secs(7));
+    assert_eq!(
+        listed(&t.watch_web("10").await),
+        4,
+        "eight seconds cover seven"
+    );
+}
+
+#[tokio::test]
+async fn as_shipped_no_channel_starts_early_and_the_web_player_is_not_told_to() {
+    for (early, listed) in [("", 4), ("1", 2)] {
+        let (t, _fake) = remux_setup_early(&slow_window(), early).await;
+        t.state.streams.live.remux.earn("10");
+        let g = t
+            .post("/api/iptv/stream/live/10/grant?client=avplayer")
+            .await;
+        assert_eq!(
+            g.json()["earlyStart"].as_bool(),
+            (early == "1").then_some(true)
+        );
+        let r = t.watch_web("10").await;
+        assert_eq!(r.text().matches("#EXTINF").count(), listed);
+    }
+}
+
+#[tokio::test]
+async fn a_pause_seen_mid_watch_does_not_hold_back_the_playlist() {
+    let (t, _fake) = remux_setup(&format!(
+        "echo 'Stream mapping:' >&2\nprintf '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\nseg_00000.ts\n#EXTINF:1.0,\nseg_00001.ts\n' > index.m3u8\n{LIVE}"
+    ))
+    .await;
+    t.state.streams.live.remux.earn("10");
+    assert_eq!(t.watch_web("10").await.status, StatusCode::OK);
+    let remux = &t.state.streams.live.remux;
+    remux.note_gap("10", Duration::from_secs(7));
+    let asked = Instant::now();
+    assert_eq!(
+        t.get(&manifest_uri("10", "plex:42")).await.status,
+        StatusCode::OK
+    );
+    assert!(asked.elapsed() < Duration::from_secs(2));
 }
 
 #[tokio::test]

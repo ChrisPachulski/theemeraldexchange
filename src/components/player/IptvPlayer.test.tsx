@@ -186,6 +186,12 @@ describe('buildHlsConfig', () => {
     expect(vod).not.toHaveProperty('liveSyncDuration')
     expect(vod).not.toHaveProperty('liveMaxLatencyDuration')
   })
+
+  // The live cushion sets playbackRate; hls.js's latency controller writes it
+  // too, on every timeupdate, unless both of these hold it off.
+  it('keeps hls.js from changing the playback speed of a live channel', () => {
+    expect(buildHlsConfig(false)).toMatchObject({ lowLatencyMode: false, maxLiveSyncPlaybackRate: 1 })
+  })
 })
 
 describe('selectHlsEngine', () => {

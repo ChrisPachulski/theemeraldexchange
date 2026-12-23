@@ -5274,8 +5274,9 @@ async fn replaces_vanished_file(db: &Db, existing: i64, incoming: i64) -> Result
 }
 
 /// Video extensions the scanner considers. Shared so tests and the walker
-/// agree.
-pub const VIDEO_EXTENSIONS: &[&str] = &["mkv", "mp4", "m4v", "mov", "avi", "ts", "webm"];
+/// agree. A `.m2ts` is a whole film copied off a Blu-ray as one file; the
+/// numbered clips of a full disc copy sit under `BDMV` ([`EXTRAS_DIRS`]).
+pub const VIDEO_EXTENSIONS: &[&str] = &["mkv", "mp4", "m4v", "mov", "avi", "ts", "m2ts", "webm"];
 
 pub fn is_video_file(name: &str) -> bool {
     name.rsplit_once('.')
@@ -5285,7 +5286,9 @@ pub fn is_video_file(name: &str) -> bool {
 
 /// Bonus-content directory names (matched case-insensitively as whole path
 /// components below the library root). The list is Plex's local-extras
-/// folder convention plus "Plex Versions" (Plex's optimized-transcode cache).
+/// folder convention plus "Plex Versions" (Plex's optimized-transcode cache)
+/// and "BDMV", a full Blu-ray disc copy: menus, trailers and film pieces under
+/// numbers ("00001.m2ts"), none of them a title of its own.
 /// "Specials" is deliberately absent — it is the season-0 convention for TV.
 const EXTRAS_DIRS: &[&str] = &[
     "featurettes",
@@ -5300,6 +5303,7 @@ const EXTRAS_DIRS: &[&str] = &[
     "sample",
     "samples",
     "plex versions",
+    "bdmv",
 ];
 
 /// `true` for a release's sample clip ("show.s08.special.sample.mkv",
@@ -8968,6 +8972,7 @@ mod tests {
             "/media/Movies/Some Movie (2002)/extras/thing.mkv",
             "/media/Movies/.quarantine/Season 2/ep.avi",
             "/media/Movies/Some Movie (2002)/.grab/thing.mkv",
+            "/media/Movies/Some Movie (2002)/BDMV/STREAM/00001.m2ts",
         ] {
             assert!(in_extras_dir(Path::new(p), root), "should skip: {p}");
         }
@@ -8997,6 +9002,7 @@ mod tests {
         assert!(is_video_file("clip.mp4"));
         assert!(is_video_file("UPPER.MKV"));
         assert!(is_video_file("Trailer.MP4"));
+        assert!(is_video_file("Film.2006.BluRay.1080p.DTS-MA.m2ts"));
         assert!(!is_video_file("subtitles.srt"));
         assert!(!is_video_file("notes.txt"));
         assert!(!is_video_file("metadata.nfo"));

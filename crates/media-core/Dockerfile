@@ -10,6 +10,13 @@
 # must be present at runtime. The Rust binary is glibc-linked, so the
 # runtime base matches the bookworm builder.
 
+# BIN_SOURCE: 'builder' (default) compiles the binary in this Dockerfile, the
+# NAS fallback and tagged-release path. CI passes 'prebuilt': it compiles all
+# five service binaries once in one shared target directory
+# (scripts/ci-build-binaries.sh) and stages them in prebuilt/, so BuildKit
+# skips the builder stage here.
+ARG BIN_SOURCE=builder
+
 FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS builder
 
 WORKDIR /build
@@ -40,6 +47,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
  && cargo build --release -p media-core \
  && cp /build/target/release/media-core /usr/local/bin/media-core-bin
 
+# Prebuilt binary from the build context (see BIN_SOURCE above). The same cargo
+# command, compiler image and profile produce it, so the bytes match.
+FROM scratch AS prebuilt
+COPY --chmod=0755 prebuilt/media-core /usr/local/bin/media-core-bin
+
+FROM ${BIN_SOURCE} AS bin
+
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS runtime
 
@@ -58,7 +72,7 @@ RUN apt-get update \
  && useradd --system --uid 10002 --gid mediacore --home-dir /srv --no-create-home mediacore \
  && chown -R mediacore:mediacore /data /srv
 
-COPY --from=builder /usr/local/bin/media-core-bin /usr/local/bin/media-core
+COPY --from=bin /usr/local/bin/media-core-bin /usr/local/bin/media-core
 
 # Bind 0.0.0.0 inside the container so the backend can reach it over the
 # docker network; compose publishes the port to the host's loopback only.

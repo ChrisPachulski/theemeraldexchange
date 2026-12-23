@@ -24,6 +24,13 @@
 # CPU (graceful: the boot smoke-test demotes VAAPI→libx264), so the image is safe
 # even on a box with no iGPU.
 
+# BIN_SOURCE: 'builder' (default) compiles the binary in this Dockerfile, the
+# NAS fallback and tagged-release path. CI passes 'prebuilt': it compiles all
+# five service binaries once in one shared target directory
+# (scripts/ci-build-binaries.sh) and stages them in prebuilt/, so BuildKit
+# skips the builder stage here.
+ARG BIN_SOURCE=builder
+
 FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS builder
 
 WORKDIR /build
@@ -55,6 +62,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     if [ -z "${CARGO_BUILD_JOBS:-}" ]; then unset CARGO_BUILD_JOBS; fi \
  && cargo build --release -p transcoder \
  && cp /build/target/release/transcoder /usr/local/bin/transcoder-bin
+
+# Prebuilt binary from the build context (see BIN_SOURCE above). The same cargo
+# command, compiler image and profile produce it, so the bytes match.
+FROM scratch AS prebuilt
+COPY --chmod=0755 prebuilt/transcoder /usr/local/bin/transcoder-bin
+
+FROM ${BIN_SOURCE} AS bin
 
 # ---------------------------------------------------------------------------
 # whisper.cpp for spoken-language identification (src/langid.rs, media-core's
@@ -133,7 +147,7 @@ RUN apt-get update \
 
 # From the persisted copy made in the builder (the `target/` cache mount that
 # produced it is ephemeral and not present in the builder layer).
-COPY --from=builder /usr/local/bin/transcoder-bin /usr/local/bin/transcoder
+COPY --from=bin /usr/local/bin/transcoder-bin /usr/local/bin/transcoder
 # Language identification (see the whisper stage): binary and model, read-only.
 COPY --from=whisper /usr/local/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=whisper /opt/whisper /opt/whisper

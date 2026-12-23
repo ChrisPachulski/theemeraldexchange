@@ -26,8 +26,10 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/e2e-integration.yml'
+  # Not on a draft pull request: see ci.yml's `on:` for the rule.
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'crates/**'
       - 'Cargo.toml'
@@ -52,6 +54,7 @@ concurrency:
 
 jobs:
   e2e-integration:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 

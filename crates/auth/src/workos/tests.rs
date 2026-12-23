@@ -344,19 +344,21 @@ async fn exchange_maps_4xx_to_code_invalid_and_5xx_or_network_to_unavailable() {
     );
 }
 
+// The fake would answer 200 with a valid user an hour from now, so an answer
+// of ProviderUnavailable is the timeout and nothing else. (This used to bound
+// the elapsed wall-clock time as well, which measures the runner.)
 #[tokio::test]
 async fn exchange_gives_up_after_the_timeout() {
     let fake = fake_workos().await;
-    fake.delay_ms.store(2_000, Ordering::SeqCst);
+    fake.delay_ms.store(3_600_000, Ordering::SeqCst);
     let mut w = Workos::at(&fake.url);
     assert_eq!(w.timeout, Duration::from_secs(15));
     w.timeout = Duration::from_millis(100);
-    let started = Instant::now();
     assert_eq!(
         w.exchange(&config(&workos_env()), "x", None).await,
         Err(ExchangeError::ProviderUnavailable)
     );
-    assert!(started.elapsed() < Duration::from_millis(1_500));
+    assert_eq!(fake.calls.lock().unwrap().len(), 1, "the request was sent");
 }
 
 #[tokio::test]

@@ -6,7 +6,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use media_core::cron::{every, parse_cron};
+use chrono::{DateTime, Local};
+use media_core::cron::{every_on, parse_cron};
 use sqlx::SqlitePool;
 use tokio::task::JoinHandle;
 
@@ -18,8 +19,27 @@ pub const NIGHTLY_CRON: &str = "0 4 * * *";
 pub const HOURLY_CRON: &str = "0 * * * *";
 
 /// Wire the three jobs to their schedules. The hourly job also runs once now.
-pub fn spawn<O, OF, N, NF, H, HF>(optimize: O, nightly: N, mut hourly: H) -> Vec<JoinHandle<()>>
+pub fn spawn<O, OF, N, NF, H, HF>(optimize: O, nightly: N, hourly: H) -> Vec<JoinHandle<()>>
 where
+    O: FnMut() -> OF + Send + 'static,
+    OF: Future<Output = ()> + Send + 'static,
+    N: FnMut() -> NF + Send + 'static,
+    NF: Future<Output = ()> + Send + 'static,
+    H: FnMut() -> HF + Send + 'static,
+    HF: Future<Output = ()> + Send + 'static,
+{
+    spawn_on(Local::now, optimize, nightly, hourly)
+}
+
+/// [`spawn`] reading the wall clock from `now` (see [`every_on`]).
+fn spawn_on<C, O, OF, N, NF, H, HF>(
+    now: C,
+    optimize: O,
+    nightly: N,
+    mut hourly: H,
+) -> Vec<JoinHandle<()>>
+where
+    C: Fn() -> DateTime<Local> + Clone + Send + 'static,
     O: FnMut() -> OF + Send + 'static,
     OF: Future<Output = ()> + Send + 'static,
     N: FnMut() -> NF + Send + 'static,
@@ -29,11 +49,11 @@ where
 {
     let cron = |e: &str| parse_cron(e).expect("schedule constants parse");
     vec![
-        tokio::spawn(every(cron(OPTIMIZE_CRON), optimize)),
-        tokio::spawn(every(cron(NIGHTLY_CRON), nightly)),
+        tokio::spawn(every_on(now.clone(), cron(OPTIMIZE_CRON), optimize)),
+        tokio::spawn(every_on(now.clone(), cron(NIGHTLY_CRON), nightly)),
         tokio::spawn(async move {
             hourly().await;
-            every(cron(HOURLY_CRON), hourly).await;
+            every_on(now, cron(HOURLY_CRON), hourly).await;
         }),
     ]
 }
@@ -102,8 +122,6 @@ async fn nightly(pool: &SqlitePool, config: &Config) {
 mod tests {
     use std::sync::Mutex;
 
-    use chrono::Local;
-
     use super::*;
 
     // The cron strings say what the old host crontab said.
@@ -139,8 +157,14 @@ mod tests {
                 async move { log.lock().unwrap().push(name) }
             }
         };
+        // The schedule reads a wall clock that advances with the paused tokio
+        // clock. On the system clock the jobs computed their first occurrence
+        // from a later "now" than this test did: a different hour if the test
+        // straddled one, and early fires by however long it was stalled.
         let now = Local::now();
-        let handles = spawn(job("optimize"), job("nightly"), job("hourly"));
+        let start = tokio::time::Instant::now();
+        let clock = move || now + start.elapsed();
+        let handles = spawn_on(clock, job("optimize"), job("nightly"), job("hourly"));
         tokio::task::yield_now().await;
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         assert_eq!(
@@ -168,7 +192,6 @@ mod tests {
         })
         .collect();
         firsts.sort();
-        let start = tokio::time::Instant::now();
         let second = std::time::Duration::from_secs(1);
         for (at, name) in firsts {
             let due = start + (at - now).to_std().unwrap();
