@@ -67,7 +67,7 @@ $ curl -fsS http://localhost:3001/api/health
 
 Then **make yourself the owner**: the installer ends by printing a one-time claim code. Open the
 server in a browser, enter the code, choose a name and password, and invite your household from
-the avatar menu. No sign-in provider is needed. Until it is claimed the server answers nothing but health, the
+the avatar menu. No sign-in provider is needed. Until it is claimed the server answers nothing but health, its version, the
 claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
 `apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
 
