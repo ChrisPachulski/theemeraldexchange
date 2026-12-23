@@ -4,9 +4,10 @@
 //! AVPlayer; anything else needs the session. Either way the forward carries
 //! an internal principal, which the transcoder's owner binding relies on.
 //!
-//! `/grant` and `/warm` are server-to-server control paths: the transcoder
-//! trusts the principal and validates neither (`/grant` streams any file
-//! path back, `/warm` demuxes one), and media-core calls them directly, so a
+//! `/grant`, `/warm` and `/subtext` are server-to-server control paths: the
+//! transcoder trusts the principal and validates none (`/grant` streams any
+//! file path back, `/warm` demuxes one, `/subtext` gives its subtitles without
+//! a rating check), and media-core calls them directly, so a
 //! browser never reaches them through here (404, compared decoded, before any
 //! principal is minted).
 
@@ -37,7 +38,7 @@ const FORWARD_REQUEST: &[&str] = &[
     "user-agent",
 ];
 
-const BLOCKED_CONTROL_PATHS: &[&str] = &["/grant", "/warm"];
+const BLOCKED_CONTROL_PATHS: &[&str] = &["/grant", "/warm", "/subtext"];
 
 pub fn router() -> Router<AppState> {
     Router::new()

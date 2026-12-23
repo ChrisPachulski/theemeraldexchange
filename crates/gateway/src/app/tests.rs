@@ -293,6 +293,7 @@ async fn limits_flags_follow_the_config() {
             "youtubeEnabled": false, "sonarrEnabled": false, "radarrEnabled": false,
             "sabEnabled": false, "accountDeletionEnabled": true, "dvrEnabled": false,
             "themeMusicEnabled": false, "plainSearchEnabled": false,
+            "momentsEnabled": false,
         })
     );
     // Music and YouTube need the media proxy too.
@@ -341,6 +342,21 @@ async fn limits_flags_follow_the_config() {
     ] {
         assert_eq!(
             limits_body(&env, false).await["plainSearchEnabled"],
+            json!(on),
+            "{env:?}"
+        );
+    }
+    // Remembered lines are media-core's.
+    for (env, on) in [
+        (vec![("USE_MEDIA_CORE", "1")], false),
+        (vec![("MOMENTS_ENABLED", "1")], false),
+        (
+            vec![("USE_MEDIA_CORE", "1"), ("MOMENTS_ENABLED", "1")],
+            true,
+        ),
+    ] {
+        assert_eq!(
+            limits_body(&env, false).await["momentsEnabled"],
             json!(on),
             "{env:?}"
         );

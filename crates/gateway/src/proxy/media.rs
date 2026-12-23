@@ -10,6 +10,8 @@
 //!   capped profile cannot skip the grant.
 //! - `/subtitles/{movie,episode}/<id>/...` and `/chapters/{movie,episode,video}/<id>`:
 //!   the session and the rating cap (dialogue is the blocked content).
+//! - `/moments/search`: nobody. It answers with lines of any title; the route
+//!   that applies the cap is `/api/search/moments` ([`crate::moments`]).
 //! - `/youtube/...`: the session; an unrated catalog, hidden from any cap.
 //! - everything else: the session.
 
@@ -122,6 +124,9 @@ async fn gate(
         Some("") | None => "/",
         Some(rest) => rest,
     };
+    if subpath.starts_with("/moments/") {
+        return Err(err(StatusCode::NOT_FOUND, "not_found"));
+    }
     let pairs = query_pairs(uri);
     let token = query_first(&pairs, "t").filter(|t| !t.is_empty());
     if let Some((kind, id)) = kind_id(subpath, "/stream", None) {
