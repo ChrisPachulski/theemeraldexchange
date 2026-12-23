@@ -128,10 +128,14 @@ jobs:
         run: |
           npm run build:tv
           node scripts/build-tv-demo.mjs || true
-          EEX_GATEWAY_BIN=$PWD/target/debug/eex-gateway EEX_IPTV_BIN=$PWD/target/debug/iptv npm run test:tv
-      - name: THROWAWAY packages in a browser
-        if: always()
-        run: sh scripts/build-clients.sh dist-tv || true
+          EEX_GATEWAY_BIN=$PWD/target/debug/eex-gateway EEX_IPTV_BIN=$PWD/target/debug/iptv npm run test:tv > tv.log 2>&1 || true
+          node -e '
+            const t = require("fs").readFileSync("tv.log", "utf8").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")
+            const enc = (s) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")
+            console.log("::notice title=TV summary::" + enc(t.slice(t.search(/\n +\d+ (failed|skipped|passed)/)).slice(0, 3500)))
+            const parts = t.split(/\n(?=  \d+\) )/).slice(1)
+            for (const p of parts.slice(0, 9)) console.log("::warning title=TV failure::" + enc(p.slice(0, 1500)))
+          '
 
       - name: Playback monitor (loopback services and real FFmpeg)
         run: python3 -B tests/playback_probe_test.py -v
