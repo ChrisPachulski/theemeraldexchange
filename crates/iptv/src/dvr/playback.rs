@@ -45,7 +45,6 @@ pub(crate) fn parse_range(h: Option<&str>, size: u64) -> Option<Result<(u64, u64
     Some(Ok((start as u64, end as u64)))
 }
 
-
 /// The files that make up the recording at `path` and how many bytes of each
 /// play: a directory's non-empty parts in order (a torn trailing TS packet
 /// left off), or the one file.

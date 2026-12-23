@@ -232,26 +232,68 @@ fn the_same_episode_is_told_by_the_strongest_thing_both_airings_carry() {
 
 #[test]
 fn rules_parse_validate_and_update() {
-    let r = parse_rule(&json!({ "title": " The Show ", "channel_stream_id": 7 }), None).unwrap();
-    assert_eq!((r.title.as_str(), r.title_norm.as_str()), ("The Show", "the show"));
+    let r = parse_rule(
+        &json!({ "title": " The Show ", "channel_stream_id": 7 }),
+        None,
+    )
+    .unwrap();
     assert_eq!(
-        (r.pad_start_secs, r.pad_stop_secs, r.extend_secs, r.extend_mode.as_str()),
+        (r.title.as_str(), r.title_norm.as_str()),
+        ("The Show", "the show")
+    );
+    assert_eq!(
+        (
+            r.pad_start_secs,
+            r.pad_stop_secs,
+            r.extend_secs,
+            r.extend_mode.as_str()
+        ),
         (60, 180, 3600, "auto")
     );
     assert!(r.enabled && !r.new_only && !r.any_channel && r.keep_last.is_none());
     for (body, code) in [
         (json!({ "channel_stream_id": 7 }), "missing_title"),
-        (json!({ "title": "!!", "channel_stream_id": 7 }), "missing_title"),
+        (
+            json!({ "title": "!!", "channel_stream_id": 7 }),
+            "missing_title",
+        ),
         (json!({ "title": "x" }), "missing_channel"),
-        (json!({ "title": "x", "channel_stream_id": 0 }), "invalid_channel"),
-        (json!({ "title": "x", "channel_stream_id": "abc" }), "invalid_channel"),
-        (json!({ "title": "x", "channel_stream_id": 7, "keep_last": 0 }), "invalid_keep_last"),
-        (json!({ "title": "x", "channel_stream_id": 7, "priority": 101 }), "invalid_priority"),
-        (json!({ "title": "x", "channel_stream_id": 7, "pad_start_secs": -1 }), "invalid_padding"),
-        (json!({ "title": "x", "channel_stream_id": 7, "pad_stop_secs": 3601 }), "invalid_padding"),
-        (json!({ "title": "x", "channel_stream_id": 7, "extend_secs": 10801 }), "invalid_padding"),
-        (json!({ "title": "x", "channel_stream_id": 7, "extend_mode": "x" }), "invalid_extend_mode"),
-        (json!({ "title": "x", "channel_stream_id": 7, "new_only": "yes" }), "invalid_flag"),
+        (
+            json!({ "title": "x", "channel_stream_id": 0 }),
+            "invalid_channel",
+        ),
+        (
+            json!({ "title": "x", "channel_stream_id": "abc" }),
+            "invalid_channel",
+        ),
+        (
+            json!({ "title": "x", "channel_stream_id": 7, "keep_last": 0 }),
+            "invalid_keep_last",
+        ),
+        (
+            json!({ "title": "x", "channel_stream_id": 7, "priority": 101 }),
+            "invalid_priority",
+        ),
+        (
+            json!({ "title": "x", "channel_stream_id": 7, "pad_start_secs": -1 }),
+            "invalid_padding",
+        ),
+        (
+            json!({ "title": "x", "channel_stream_id": 7, "pad_stop_secs": 3601 }),
+            "invalid_padding",
+        ),
+        (
+            json!({ "title": "x", "channel_stream_id": 7, "extend_secs": 10801 }),
+            "invalid_padding",
+        ),
+        (
+            json!({ "title": "x", "channel_stream_id": 7, "extend_mode": "x" }),
+            "invalid_extend_mode",
+        ),
+        (
+            json!({ "title": "x", "channel_stream_id": 7, "new_only": "yes" }),
+            "invalid_flag",
+        ),
     ] {
         assert_eq!(parse_rule(&body, None).unwrap_err(), code, "{body}");
     }
@@ -264,7 +306,15 @@ fn rules_parse_validate_and_update() {
     assert!(any.any_channel && any.channel_stream_id.is_none());
     // An update keeps what it does not name.
     let u = parse_rule(&json!({ "new_only": true, "priority": 5 }), Some(&r)).unwrap();
-    assert_eq!((u.title.as_str(), u.channel_stream_id, u.new_only, u.priority), ("The Show", Some(7), true, 5));
+    assert_eq!(
+        (
+            u.title.as_str(),
+            u.channel_stream_id,
+            u.new_only,
+            u.priority
+        ),
+        ("The Show", Some(7), true, 5)
+    );
     let u = parse_rule(&json!({ "keep_last": null }), Some(&any)).unwrap();
     assert_eq!(u.keep_last, None);
 }
@@ -302,18 +352,37 @@ async fn expansion_schedules_each_episode_once_on_its_earliest_airing_and_is_ide
     let first = at_start(&pool, "20:00").await;
     assert_eq!(first.rule_id.as_deref(), Some(r.id.as_str()));
     assert_eq!(first.program_key.as_deref(), Some("e:the show:s1e1"));
-    assert_eq!((first.channel_stream_id, first.channel_name.as_str()), (7, "Seven"));
-    assert_eq!((first.pad_start_secs, first.pad_stop_secs, first.priority), (30, 180, 3));
-    assert_eq!((first.season, first.episode, first.status.as_str()), (Some(1), Some(1), "scheduled"));
+    assert_eq!(
+        (first.channel_stream_id, first.channel_name.as_str()),
+        (7, "Seven")
+    );
+    assert_eq!(
+        (first.pad_start_secs, first.pad_stop_secs, first.priority),
+        (30, 180, 3)
+    );
+    assert_eq!(
+        (first.season, first.episode, first.status.as_str()),
+        (Some(1), Some(1), "scheduled")
+    );
     // Again, and again after a sync re-inserted the same guide: nothing.
-    let ids: Vec<String> = list(&pool).await.unwrap().into_iter().map(|r| r.id).collect();
+    let ids: Vec<String> = list(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     for _ in 0..2 {
         let again = expand(&pool, &rec, t(NOW)).await.unwrap();
         assert!(!again.changed(), "{again:?}");
         let rows: Vec<GuideRow> = vec![se("20:00", 1, 1), se("21:00", 1, 2), se("23:00", 1, 1)];
         resync(&pool, &rows).await;
     }
-    let after: Vec<String> = list(&pool).await.unwrap().into_iter().map(|r| r.id).collect();
+    let after: Vec<String> = list(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     assert_eq!(after, ids);
 }
 
@@ -348,7 +417,10 @@ async fn an_episode_already_recorded_scheduled_or_turned_down_is_not_scheduled_a
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM dvr_rule_history").execute(&pool).await.unwrap();
+        sqlx::query("DELETE FROM dvr_rule_history")
+            .execute(&pool)
+            .await
+            .unwrap();
         set(&pool, &first.id, "partial = 0, gap_secs = NULL").await;
         set(&pool, &first.id, state).await;
         let report = expand(&pool, &rec, t(NOW)).await.unwrap();
@@ -364,10 +436,16 @@ async fn an_episode_already_recorded_scheduled_or_turned_down_is_not_scheduled_a
         .await
         .unwrap();
     expand(&pool, &rec, t(NOW)).await.unwrap();
-    sqlx::query("DELETE FROM dvr_recordings").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM dvr_recordings")
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(expand(&pool, &rec, t(NOW)).await.unwrap().created, 0);
     // A one-off recording of the same showing also counts.
-    sqlx::query("DELETE FROM dvr_rule_history").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM dvr_rule_history")
+        .execute(&pool)
+        .await
+        .unwrap();
     let manual = NewRecording {
         title: "The Show".into(),
         ..input(7.0, &at("+1 20:00"), &at("+1 20:30"))
@@ -393,8 +471,12 @@ async fn new_only_rules_skip_repeats_and_all_rules_take_them() {
             flagged("14:00", 1, &|r| r.is_repeat = true),
             flagged("15:00", 2, &|r| r.is_new = true),
             // No flags: first aired months ago / first aired today / unknown.
-            flagged("16:00", 3, &|r| r.original_air_date = Some("20260101".into())),
-            flagged("17:00", 4, &|r| r.original_air_date = Some("20260617".into())),
+            flagged("16:00", 3, &|r| {
+                r.original_air_date = Some("20260101".into())
+            }),
+            flagged("17:00", 4, &|r| {
+                r.original_air_date = Some("20260617".into())
+            }),
             flagged("18:00", 5, &|_| {}),
             // New on its first showing, a repeat later: one episode.
             flagged("19:00", 6, &|r| r.is_new = true),
@@ -404,9 +486,15 @@ async fn new_only_rules_skip_repeats_and_all_rules_take_them() {
     .await;
     let r = rule(&pool, json!({ "new_only": true })).await;
     expand(&pool, &rec, t(NOW)).await.unwrap();
-    assert_eq!(starts(&slots(&pool).await), ["15:00", "17:00", "18:00", "19:00"]);
+    assert_eq!(
+        starts(&slots(&pool).await),
+        ["15:00", "17:00", "18:00", "19:00"]
+    );
     // The same rule recording everything.
-    sqlx::query("DELETE FROM dvr_recordings").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM dvr_recordings")
+        .execute(&pool)
+        .await
+        .unwrap();
     let all = parse_rule(&json!({ "new_only": false }), Some(&r)).unwrap();
     save_rule(&pool, &all, t(NOW)).await.unwrap();
     expand(&pool, &rec, t(NOW)).await.unwrap();
@@ -434,10 +522,15 @@ async fn a_new_only_rule_takes_the_repeat_of_an_episode_it_lost() {
     let mut old = se("22:00", 1, 7);
     old.is_repeat = true;
     resync(&pool, &[repeat, old]).await;
-    expand(&pool, &rec, t("2026-06-17T14:00:00.000Z")).await.unwrap();
+    expand(&pool, &rec, t("2026-06-17T14:00:00.000Z"))
+        .await
+        .unwrap();
     assert_eq!(
         slots(&pool).await,
-        [("12:30".into(), "missed".into()), ("23:00".into(), "scheduled".into())]
+        [
+            ("12:30".into(), "missed".into()),
+            ("23:00".into(), "scheduled".into())
+        ]
     );
 }
 
@@ -451,7 +544,9 @@ async fn a_rolling_short_guide_schedules_what_each_refresh_shows() {
     assert_eq!(starts(&slots(&pool).await), ["20:00"]);
     // Six hours on: the guide has rolled past nothing yet, and shows more.
     resync(&pool, &[se("20:00", 1, 1), se("+1 02:00", 1, 2)]).await;
-    expand(&pool, &rec, t("2026-06-17T18:00:00.000Z")).await.unwrap();
+    expand(&pool, &rec, t("2026-06-17T18:00:00.000Z"))
+        .await
+        .unwrap();
     assert_eq!(starts(&slots(&pool).await), ["20:00", "02:00"]);
     // Later the guide no longer lists tonight's (it has rolled past it) and
     // adds the next: nothing scheduled is dropped for having left the guide.
@@ -475,7 +570,10 @@ async fn a_moved_programme_is_followed_and_a_removed_one_is_unscheduled() {
     rule(&pool, json!({})).await;
     resync(&pool, &[se("20:00", 1, 1), se("21:00", 1, 2)]).await;
     expand(&pool, &rec, t(NOW)).await.unwrap();
-    let (one, two) = (at_start(&pool, "20:00").await, at_start(&pool, "21:00").await);
+    let (one, two) = (
+        at_start(&pool, "20:00").await,
+        at_start(&pool, "21:00").await,
+    );
     // The sync after: episode 1 moved 45 minutes and runs longer; episode 2
     // was replaced by something else in its slot.
     let mut moved = se("20:45", 1, 1);
@@ -492,12 +590,18 @@ async fn a_moved_programme_is_followed_and_a_removed_one_is_unscheduled() {
     assert_eq!((report.updated, report.removed, report.created), (1, 1, 0));
     // The same recording, at the new time.
     let one_now = status(&pool, &one.id).await;
-    assert_eq!((one_now.start_utc, one_now.stop_utc), (at("20:45"), at("21:30")));
+    assert_eq!(
+        (one_now.start_utc, one_now.stop_utc),
+        (at("20:45"), at("21:30"))
+    );
     assert!(get_recording(&pool, &two.id).await.unwrap().is_none());
     assert!(!expand(&pool, &rec, t(NOW)).await.unwrap().changed());
     // A programme with nothing to know it by (no episode data) that moves is
     // re-scheduled at its new time rather than followed.
-    sqlx::query("DELETE FROM dvr_recordings").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM dvr_recordings")
+        .execute(&pool)
+        .await
+        .unwrap();
     resync(&pool, &[prog("22:00")]).await;
     expand(&pool, &rec, t(NOW)).await.unwrap();
     let news = GuideRow {
@@ -551,8 +655,15 @@ async fn a_rule_records_from_its_channel_or_from_any_channel_carrying_the_show()
     assert_eq!(at_start(&pool, "20:00").await.channel_stream_id, 7);
     // Any channel: the other network's episode too, each episode once (not
     // once per duplicate feed), on the rule's own channel where it can.
-    sqlx::query("DELETE FROM dvr_recordings").execute(&pool).await.unwrap();
-    let any = parse_rule(&json!({ "any_channel": true, "channel_stream_id": 9 }), Some(&single)).unwrap();
+    sqlx::query("DELETE FROM dvr_recordings")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let any = parse_rule(
+        &json!({ "any_channel": true, "channel_stream_id": 9 }),
+        Some(&single),
+    )
+    .unwrap();
     save_rule(&pool, &any, t(NOW)).await.unwrap();
     expand(&pool, &rec, t(NOW)).await.unwrap();
     assert_eq!(starts(&slots(&pool).await), ["18:00", "20:00"]);
@@ -634,10 +745,16 @@ async fn with_no_repeat_the_lower_priority_loses_and_is_marked_missed_with_the_r
     let high = schedule(&pool, &high, t(NOW)).await.unwrap();
     let low = sched(&pool, 2, S11, "2026-06-17T12:30:00.000Z").await;
     tick(&pool, &rec, t(NOW)).await.unwrap();
-    assert_eq!(rec.started(), [high.id.clone()], "only the winner takes the tuner");
+    assert_eq!(
+        rec.started(),
+        std::slice::from_ref(&high.id),
+        "only the winner takes the tuner"
+    );
     assert_eq!(status(&pool, &low.id).await.status, "scheduled");
     // Its programme ends unrecorded: missed, and it says to whom.
-    tick(&pool, &rec, t("2026-06-17T12:31:00.000Z")).await.unwrap();
+    tick(&pool, &rec, t("2026-06-17T12:31:00.000Z"))
+        .await
+        .unwrap();
     let low = status(&pool, &low.id).await;
     assert_eq!(low.status, "missed");
     assert_eq!(
@@ -651,8 +768,10 @@ async fn a_higher_priority_recording_takes_the_tuner_from_one_in_progress() {
     let (pool, _d, mut rec) = world().await;
     rec.cap = Some(1);
     let low = sched(&pool, 1, S11, S13).await;
-    tick(&pool, &rec, t("2026-06-17T11:30:00.000Z")).await.unwrap();
-    assert_eq!(rec.started(), [low.id.clone()]);
+    tick(&pool, &rec, t("2026-06-17T11:30:00.000Z"))
+        .await
+        .unwrap();
+    assert_eq!(rec.started(), std::slice::from_ref(&low.id));
     let high = NewRecording {
         priority: 5,
         pad_start_secs: Some(0),
@@ -660,15 +779,23 @@ async fn a_higher_priority_recording_takes_the_tuner_from_one_in_progress() {
     };
     let high = schedule(&pool, &high, t(NOW)).await.unwrap();
     let info = tick(&pool, &rec, t(NOW)).await.unwrap();
-    assert_eq!(rec.stopped(), [low.id.clone()], "suspended, not finished");
+    assert_eq!(
+        rec.stopped(),
+        std::slice::from_ref(&low.id),
+        "suspended, not finished"
+    );
     assert_eq!(rec.started(), [low.id.clone(), high.id.clone()]);
     assert_eq!(status(&pool, &low.id).await.status, "recording");
     assert_eq!(info.active, 2);
     // The winner's window (hard stop plus 3 min) closes: the suspended one
     // resumes for the rest of its own.
-    tick(&pool, &rec, t("2026-06-17T12:34:00.000Z")).await.unwrap();
+    tick(&pool, &rec, t("2026-06-17T12:34:00.000Z"))
+        .await
+        .unwrap();
     assert_eq!(status(&pool, &high.id).await.status, "completed");
-    tick(&pool, &rec, t("2026-06-17T12:34:01.000Z")).await.unwrap();
+    tick(&pool, &rec, t("2026-06-17T12:34:01.000Z"))
+        .await
+        .unwrap();
     assert_eq!(rec.started().last(), Some(&low.id));
     assert_eq!(status(&pool, &low.id).await.status, "recording");
 }
@@ -680,8 +807,10 @@ async fn back_to_back_on_one_channel_hands_the_single_tuner_over_at_the_boundary
     let first = sched(&pool, 7, S11, "2026-06-17T12:00:00.000Z").await;
     let second = sched(&pool, 7, "2026-06-17T12:00:00.000Z", S13).await;
     // 11:58: the first is on, the second's one-minute pre-roll has no tuner.
-    tick(&pool, &rec, t("2026-06-17T11:59:30.000Z")).await.unwrap();
-    assert_eq!(rec.started(), [first.id.clone()]);
+    tick(&pool, &rec, t("2026-06-17T11:59:30.000Z"))
+        .await
+        .unwrap();
+    assert_eq!(rec.started(), std::slice::from_ref(&first.id));
     // Its end padding yields to the next programme: it runs to 12:00 sharp.
     assert_eq!(
         rec.untils.lock().unwrap().last().unwrap().1,
@@ -689,7 +818,7 @@ async fn back_to_back_on_one_channel_hands_the_single_tuner_over_at_the_boundary
     );
     // 12:00: one tick finishes the first, then starts the second.
     let info = tick(&pool, &rec, t(NOW)).await.unwrap();
-    assert_eq!(rec.stopped(), [first.id.clone()]);
+    assert_eq!(rec.stopped(), std::slice::from_ref(&first.id));
     assert_eq!(rec.started(), [first.id.clone(), second.id.clone()]);
     assert_eq!(status(&pool, &first.id).await.status, "completed");
     assert_eq!(status(&pool, &second.id).await.status, "recording");
@@ -699,12 +828,11 @@ async fn back_to_back_on_one_channel_hands_the_single_tuner_over_at_the_boundary
     rec.cap = Some(2);
     let first = sched(&pool, 7, S11, "2026-06-17T12:00:00.000Z").await;
     let second = sched(&pool, 7, "2026-06-17T12:00:00.000Z", S13).await;
-    tick(&pool, &rec, t("2026-06-17T11:59:30.000Z")).await.unwrap();
+    tick(&pool, &rec, t("2026-06-17T11:59:30.000Z"))
+        .await
+        .unwrap();
     assert_eq!(rec.started(), [first.id, second.id]);
-    assert_eq!(
-        rec.untils.lock().unwrap()[0].1,
-        "2026-06-17T12:03:00.000Z"
-    );
+    assert_eq!(rec.untils.lock().unwrap()[0].1, "2026-06-17T12:03:00.000Z");
 }
 
 #[tokio::test]
@@ -719,10 +847,15 @@ async fn the_tick_says_when_to_come_back() {
     let soon = sched(&pool, 1, "2026-06-17T12:01:10.000Z", S13).await;
     let info = tick(&pool, &rec, t(NOW)).await.unwrap();
     assert_eq!(info.next_due, Some(t("2026-06-17T12:00:10.000Z")));
-    assert_eq!(next_delay(TICK_EVERY, &info, t(NOW)), Duration::from_secs(10));
+    assert_eq!(
+        next_delay(TICK_EVERY, &info, t(NOW)),
+        Duration::from_secs(10)
+    );
     assert!(rec.started().is_empty());
     // Exactly then it starts, and while it records the tick is every second.
-    let info = tick(&pool, &rec, t("2026-06-17T12:00:10.000Z")).await.unwrap();
+    let info = tick(&pool, &rec, t("2026-06-17T12:00:10.000Z"))
+        .await
+        .unwrap();
     assert_eq!(rec.started(), [soon.id]);
     assert_eq!(info.active, 1);
     assert_eq!(next_delay(TICK_EVERY, &info, t(NOW)), ACTIVE_TICK);
@@ -742,7 +875,9 @@ async fn sports_and_live_programmes_get_room_to_run_over() {
         &pool,
         &[
             with("14:00", 1, &|_| {}),
-            with("15:00", 2, &|r| r.category = Some("News|Sports event".into())),
+            with("15:00", 2, &|r| {
+                r.category = Some("News|Sports event".into())
+            }),
             with("16:00", 3, &|r| r.is_live = true),
         ],
     )
@@ -758,7 +893,11 @@ async fn sports_and_live_programmes_get_room_to_run_over() {
         v
     };
     let hours = |a: i64, b: i64, c: i64| {
-        vec![("14:00".to_string(), a), ("15:00".to_string(), b), ("16:00".to_string(), c)]
+        vec![
+            ("14:00".to_string(), a),
+            ("15:00".to_string(), b),
+            ("16:00".to_string(), c),
+        ]
     };
     // auto: +60 minutes for the sports and the live one only.
     assert_eq!(ext(list(&pool).await.unwrap()), hours(0, 3600, 3600));
@@ -768,15 +907,24 @@ async fn sports_and_live_programmes_get_room_to_run_over() {
         ("never", 3600, hours(0, 0, 0)),
         ("auto", 5400, hours(0, 5400, 5400)),
     ] {
-        sqlx::query("DELETE FROM dvr_recordings").execute(&pool).await.unwrap();
-        let changed = parse_rule(&json!({ "extend_mode": mode, "extend_secs": secs }), Some(&r)).unwrap();
+        sqlx::query("DELETE FROM dvr_recordings")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let changed = parse_rule(
+            &json!({ "extend_mode": mode, "extend_secs": secs }),
+            Some(&r),
+        )
+        .unwrap();
         save_rule(&pool, &changed, t(NOW)).await.unwrap();
         expand(&pool, &rec, t(NOW)).await.unwrap();
         assert_eq!(ext(list(&pool).await.unwrap()), want, "{mode}");
     }
     // The capture window is the programme plus padding plus the extension.
     let game = at_start(&pool, "15:00").await;
-    tick(&pool, &rec, t("2026-06-17T15:10:00.000Z")).await.unwrap();
+    tick(&pool, &rec, t("2026-06-17T15:10:00.000Z"))
+        .await
+        .unwrap();
     let untils = rec.untils.lock().unwrap().clone();
     let until = &untils.iter().find(|(id, _)| *id == game.id).unwrap().1;
     // 15:30 + 3 min + 90 min.
@@ -793,26 +941,43 @@ async fn a_recording_follows_the_guide_when_its_programme_runs_long() {
     rule(&pool, json!({ "extend_mode": "never" })).await;
     expand(&pool, &rec, t(NOW)).await.unwrap();
     let row = at_start(&pool, "12:00").await;
-    tick(&pool, &rec, t("2026-06-17T12:30:00.000Z")).await.unwrap();
+    tick(&pool, &rec, t("2026-06-17T12:30:00.000Z"))
+        .await
+        .unwrap();
     assert_eq!(status(&pool, &row.id).await.status, "recording");
-    assert_eq!(rec.untils.lock().unwrap().last().unwrap().1, "2026-06-17T14:03:00.000Z");
+    assert_eq!(
+        rec.untils.lock().unwrap().last().unwrap().1,
+        "2026-06-17T14:03:00.000Z"
+    );
     // Overtime: the guide moves the end to 14:40 while it records.
     game.stop_utc = at("14:40");
     resync(&pool, &[game.clone()]).await;
-    let report = expand(&pool, &rec, t("2026-06-17T13:50:00.000Z")).await.unwrap();
+    let report = expand(&pool, &rec, t("2026-06-17T13:50:00.000Z"))
+        .await
+        .unwrap();
     assert_eq!(report.updated, 1);
     let got = status(&pool, &row.id).await;
-    assert_eq!((got.start_utc.clone(), got.stop_utc.clone()), (at("12:00"), at("14:40")));
+    assert_eq!(
+        (got.start_utc.clone(), got.stop_utc.clone()),
+        (at("12:00"), at("14:40"))
+    );
     // The running capture is told its new end; nothing is restarted.
     rec.run.lock().unwrap().insert(row.id.clone());
-    tick(&pool, &rec, t("2026-06-17T14:10:00.000Z")).await.unwrap();
-    assert_eq!(rec.untils.lock().unwrap().last().unwrap().1, "2026-06-17T14:43:00.000Z");
+    tick(&pool, &rec, t("2026-06-17T14:10:00.000Z"))
+        .await
+        .unwrap();
+    assert_eq!(
+        rec.untils.lock().unwrap().last().unwrap().1,
+        "2026-06-17T14:43:00.000Z"
+    );
     assert_eq!(rec.started().len(), 1);
     assert!(rec.stopped().is_empty());
     // A guide that later claims it ended in the past changes nothing.
     game.stop_utc = at("13:00");
     resync(&pool, &[game]).await;
-    let report = expand(&pool, &rec, t("2026-06-17T14:10:00.000Z")).await.unwrap();
+    let report = expand(&pool, &rec, t("2026-06-17T14:10:00.000Z"))
+        .await
+        .unwrap();
     assert_eq!(report.updated, 0);
     assert_eq!(status(&pool, &row.id).await.stop_utc, at("14:40"));
 }
@@ -842,8 +1007,18 @@ async fn a_one_off_picked_from_the_guide_follows_it_too() {
     resync(&pool, &[prog("20:00")]).await;
     assert!(!expand(&pool, &rec, t(NOW)).await.unwrap().changed());
     // No guide row at that start, or no such channel: nothing to follow.
-    assert!(rules::programme_at(&pool, 7, &at("20:01")).await.unwrap().is_none());
-    assert!(rules::programme_at(&pool, 99, &at("20:00")).await.unwrap().is_none());
+    assert!(
+        rules::programme_at(&pool, 7, &at("20:01"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        rules::programme_at(&pool, 99, &at("20:00"))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 // ---- retention -----------------------------------------------------------------------------
@@ -865,7 +1040,11 @@ async fn keep_last_n_prunes_the_oldest_finished_and_never_one_in_progress_or_pro
                 start_utc: start.clone(),
                 ..se("20:00", 1, day)
             }),
-            ..input(7.0, &start, &format!("2026-06-{:02}T20:30:00.000Z", 10 + day))
+            ..input(
+                7.0,
+                &start,
+                &format!("2026-06-{:02}T20:30:00.000Z", 10 + day),
+            )
         };
         let row = schedule(&pool, &row, t(NOW)).await.unwrap();
         let dir = files.path().join(&row.id);
@@ -881,7 +1060,12 @@ async fn keep_last_n_prunes_the_oldest_finished_and_never_one_in_progress_or_pro
     let report = expand(&pool, &rec, t(NOW)).await.unwrap();
     // Finished and unprotected: days 3, 4, 5. Keep the newest two.
     assert_eq!(report.pruned, 1);
-    let left: HashSet<String> = list(&pool).await.unwrap().into_iter().map(|r| r.id).collect();
+    let left: HashSet<String> = list(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     let kept = |i: usize| left.contains(&ids[i]);
     assert!(kept(0), "protected");
     assert!(kept(1), "only completed recordings are pruned");
@@ -936,7 +1120,14 @@ async fn series_app(extra: &[(&str, &str)]) -> App {
 #[tokio::test]
 async fn rule_routes_create_list_update_and_delete_and_only_for_an_admin() {
     let a = series_app(&[]).await;
-    air(&a.pool, &[show(&hours_from_now(2), 1, 1), show(&hours_from_now(5), 1, 2)]).await;
+    air(
+        &a.pool,
+        &[
+            show(&hours_from_now(2), 1, 1),
+            show(&hours_from_now(5), 1, 2),
+        ],
+    )
+    .await;
     let body = json!({ "title": "The Show", "channel_stream_id": 7, "priority": 2 }).to_string();
     // Members read; only an admin changes anything.
     for (method, uri) in [
@@ -947,16 +1138,27 @@ async fn rule_routes_create_list_update_and_delete_and_only_for_an_admin() {
         (Method::DELETE, "/api/dvr/rules/x"),
         (Method::PATCH, "/api/dvr/recordings/x"),
     ] {
-        let res = a.call(method, uri, Some(("plex:7", "user")), &[], &body).await;
+        let res = a
+            .call(method, uri, Some(("plex:7", "user")), &[], &body)
+            .await;
         assert_eq!(res.status, StatusCode::FORBIDDEN, "{uri}");
         assert_eq!(res.json()["reason"], "admin_only");
     }
     let res = a.admin(Method::POST, "/api/dvr/rules", "{nope").await;
     assert_eq!(res.json()["error"], "invalid_json");
-    let res = a.admin(Method::POST, "/api/dvr/rules", r#"{"title":"x"}"#).await;
-    assert_eq!((res.status, res.json()["error"].clone()), (StatusCode::BAD_REQUEST, json!("missing_channel")));
     let res = a
-        .admin(Method::POST, "/api/dvr/rules", r#"{"title":"x","channel_stream_id":999}"#)
+        .admin(Method::POST, "/api/dvr/rules", r#"{"title":"x"}"#)
+        .await;
+    assert_eq!(
+        (res.status, res.json()["error"].clone()),
+        (StatusCode::BAD_REQUEST, json!("missing_channel"))
+    );
+    let res = a
+        .admin(
+            Method::POST,
+            "/api/dvr/rules",
+            r#"{"title":"x","channel_stream_id":999}"#,
+        )
         .await;
     assert_eq!(res.json()["error"], "unknown_channel");
 
@@ -982,12 +1184,21 @@ async fn rule_routes_create_list_update_and_delete_and_only_for_an_admin() {
     assert!(listed["rules"][0].get("title_norm").is_none());
     let one = a.get(&format!("/api/dvr/rules/{id}")).await.json();
     assert_eq!(one["rule"]["new_only"], false);
-    assert_eq!(a.get("/api/dvr/rules/nope").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        a.get("/api/dvr/rules/nope").await.status,
+        StatusCode::NOT_FOUND
+    );
     let upcoming = a.get(&format!("/api/dvr/rules/{id}/upcoming")).await.json();
     let up = upcoming["recordings"].as_array().unwrap();
     assert_eq!(up.len(), 2);
-    assert!(up[0]["start_utc"].as_str() < up[1]["start_utc"].as_str(), "soonest first");
-    assert_eq!(a.get("/api/dvr/rules/nope/upcoming").await.status, StatusCode::NOT_FOUND);
+    assert!(
+        up[0]["start_utc"].as_str() < up[1]["start_utc"].as_str(),
+        "soonest first"
+    );
+    assert_eq!(
+        a.get("/api/dvr/rules/nope/upcoming").await.status,
+        StatusCode::NOT_FOUND
+    );
 
     // Update: padding and priority reach what is scheduled.
     let res = a
@@ -1003,20 +1214,30 @@ async fn rule_routes_create_list_update_and_delete_and_only_for_an_admin() {
     assert_eq!(up["recordings"][0]["pad_stop_secs"], 600);
     assert_eq!(up["recordings"][0]["priority"], 7);
     let res = a
-        .admin(Method::PATCH, &format!("/api/dvr/rules/{id}"), r#"{"priority":1000}"#)
+        .admin(
+            Method::PATCH,
+            &format!("/api/dvr/rules/{id}"),
+            r#"{"priority":1000}"#,
+        )
         .await;
     assert_eq!(res.json()["error"], "invalid_priority");
     assert_eq!(
-        a.admin(Method::PATCH, "/api/dvr/rules/nope", "{}").await.status,
+        a.admin(Method::PATCH, "/api/dvr/rules/nope", "{}")
+            .await
+            .status,
         StatusCode::NOT_FOUND
     );
 
     // Delete: its scheduled recordings go with it.
-    let res = a.admin(Method::DELETE, &format!("/api/dvr/rules/{id}"), "").await;
+    let res = a
+        .admin(Method::DELETE, &format!("/api/dvr/rules/{id}"), "")
+        .await;
     assert_eq!(res.json(), json!({ "status": "deleted", "removed": 2 }));
     assert!(list(&a.pool).await.unwrap().is_empty());
     assert_eq!(
-        a.admin(Method::DELETE, &format!("/api/dvr/rules/{id}"), "").await.status,
+        a.admin(Method::DELETE, &format!("/api/dvr/rules/{id}"), "")
+            .await
+            .status,
         StatusCode::NOT_FOUND
     );
 }
@@ -1037,20 +1258,33 @@ async fn record_series_from_a_programme_and_preview_what_a_rule_would_take() {
     let res = a.admin(Method::POST, "/api/dvr/rules/preview", &body).await;
     assert_eq!(res.status, StatusCode::OK);
     let airings = res.json()["airings"].as_array().unwrap().clone();
-    assert_eq!(airings.len(), 2, "two episodes, the repeat folded into the first");
+    assert_eq!(
+        airings.len(),
+        2,
+        "two episodes, the repeat folded into the first"
+    );
     assert_eq!(airings[0]["start_utc"], first.as_str());
     assert_eq!(airings[0]["airings"], 2);
     assert_eq!(airings[0]["would_record"], true);
     assert_eq!(airings[0]["program_key"], "e:01234567:s1e1");
     assert_eq!(airings[1]["start_utc"], second.as_str());
     assert!(list(&a.pool).await.unwrap().is_empty());
-    assert!(a.get("/api/dvr/rules").await.json()["rules"].as_array().unwrap().is_empty());
-    let res = a.admin(Method::POST, "/api/dvr/rules/preview", r#"{"title":""}"#).await;
+    assert!(
+        a.get("/api/dvr/rules").await.json()["rules"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let res = a
+        .admin(Method::POST, "/api/dvr/rules/preview", r#"{"title":""}"#)
+        .await;
     assert_eq!(res.json()["error"], "missing_title");
 
     // "Record series" on the guide entry.
     let body = json!({ "channel_stream_id": 7, "start_utc": first, "new_only": true }).to_string();
-    let res = a.admin(Method::POST, "/api/dvr/rules/from-programme", &body).await;
+    let res = a
+        .admin(Method::POST, "/api/dvr/rules/from-programme", &body)
+        .await;
     assert_eq!(res.status, StatusCode::CREATED);
     let made = res.json();
     assert_eq!(made["rule"]["title"], "The Show");
@@ -1061,15 +1295,35 @@ async fn record_series_from_a_programme_and_preview_what_a_rule_would_take() {
     assert_eq!(made["recordings"][0]["sub_title"], Value::Null);
     assert_eq!(made["recordings"][0]["season"], 1);
     for (body, status, code) in [
-        (json!({ "channel_stream_id": 7, "start_utc": hours_from_now(3) }), StatusCode::NOT_FOUND, "programme_not_found"),
-        (json!({ "channel_stream_id": 7, "start_utc": "soon" }), StatusCode::BAD_REQUEST, "invalid_time"),
-        (json!({ "start_utc": first }), StatusCode::BAD_REQUEST, "invalid_channel"),
+        (
+            json!({ "channel_stream_id": 7, "start_utc": hours_from_now(3) }),
+            StatusCode::NOT_FOUND,
+            "programme_not_found",
+        ),
+        (
+            json!({ "channel_stream_id": 7, "start_utc": "soon" }),
+            StatusCode::BAD_REQUEST,
+            "invalid_time",
+        ),
+        (
+            json!({ "start_utc": first }),
+            StatusCode::BAD_REQUEST,
+            "invalid_channel",
+        ),
         (json!([1]), StatusCode::BAD_REQUEST, "invalid_channel"),
     ] {
         let res = a
-            .admin(Method::POST, "/api/dvr/rules/from-programme", &body.to_string())
+            .admin(
+                Method::POST,
+                "/api/dvr/rules/from-programme",
+                &body.to_string(),
+            )
             .await;
-        assert_eq!((res.status, res.json()["error"].as_str()), (status, Some(code)), "{body}");
+        assert_eq!(
+            (res.status, res.json()["error"].as_str()),
+            (status, Some(code)),
+            "{body}"
+        );
     }
     // After it, the preview of the same rule has nothing new to add.
     let body = json!({ "title": "The Show", "channel_stream_id": 7 }).to_string();
@@ -1097,14 +1351,19 @@ async fn conflicts_show_on_the_recording_and_the_conflicts_route_days_ahead() {
         json!({ "lost_to": film["recording"]["id"], "lost_to_title": "Film", "reason": "no_tuner" })
     );
     // The winner's window, with its padding.
-    assert!(film["recording"]["record_start_utc"].as_str() < film["recording"]["start_utc"].as_str());
+    assert!(
+        film["recording"]["record_start_utc"].as_str() < film["recording"]["start_utc"].as_str()
+    );
     assert_eq!(film["recording"]["padding_trimmed_secs"], 0);
     // A third that fits, but only without its padding: the film's end
     // padding yields to its programme, and its start padding to the film.
     let late = a.post(&post(8, "Late", 74, 75, 0)).await.json();
     assert_eq!(late["recording"]["conflict"], Value::Null);
     assert_eq!(late["recording"]["padding_trimmed_secs"], 60);
-    assert_eq!(late["recording"]["record_start_utc"], late["recording"]["start_utc"]);
+    assert_eq!(
+        late["recording"]["record_start_utc"],
+        late["recording"]["start_utc"]
+    );
 
     let res = a.get("/api/dvr/conflicts").await;
     assert_eq!(res.status, StatusCode::OK);
@@ -1131,13 +1390,18 @@ async fn conflicts_show_on_the_recording_and_the_conflicts_route_days_ahead() {
     // Raising the loser's priority swaps them.
     let id = quiz["recording"]["id"].as_str().unwrap();
     let res = a
-        .admin(Method::PATCH, &format!("/api/dvr/recordings/{id}"), r#"{"priority":9}"#)
+        .admin(
+            Method::PATCH,
+            &format!("/api/dvr/recordings/{id}"),
+            r#"{"priority":9}"#,
+        )
         .await;
     assert_eq!(res.json()["recording"]["conflict"], Value::Null);
     let c = a.get("/api/dvr/conflicts").await.json();
     assert_eq!(c["conflicts"][0]["recording"]["title"], "Film");
     // Cancelling the winner clears it.
-    a.admin(Method::DELETE, &format!("/api/dvr/recordings/{id}"), "").await;
+    a.admin(Method::DELETE, &format!("/api/dvr/recordings/{id}"), "")
+        .await;
     let c = a.get("/api/dvr/conflicts").await.json();
     assert!(c["conflicts"].as_array().unwrap().is_empty());
 }
@@ -1159,10 +1423,17 @@ async fn a_recordings_padding_is_edited_and_the_dto_carries_its_coverage() {
     let made = a.post(&body).await.json()["recording"].clone();
     let id = made["id"].as_str().unwrap().to_string();
     assert_eq!(
-        (made["pad_start_secs"].as_i64(), made["pad_stop_secs"].as_i64(), made["extend_secs"].as_i64()),
+        (
+            made["pad_start_secs"].as_i64(),
+            made["pad_stop_secs"].as_i64(),
+            made["extend_secs"].as_i64()
+        ),
         (Some(60), Some(180), Some(3600))
     );
-    assert_eq!((made["partial"].clone(), made["protected"].clone()), (json!(false), json!(false)));
+    assert_eq!(
+        (made["partial"].clone(), made["protected"].clone()),
+        (json!(false), json!(false))
+    );
     assert_eq!(made["parts"], json!([]));
     assert_eq!(made["gaps"], json!([]));
     assert_eq!(made["captured_secs"], Value::Null);
@@ -1179,17 +1450,25 @@ async fn a_recordings_padding_is_edited_and_the_dto_carries_its_coverage() {
     bad_body["extend_secs"] = json!(10801);
     bad_body["start_utc"] = json!(hours_from_now(40));
     bad_body["stop_utc"] = json!(hours_from_now(41));
-    assert_eq!(a.post(&bad_body.to_string()).await.json()["error"], "invalid_padding");
+    assert_eq!(
+        a.post(&bad_body.to_string()).await.json()["error"],
+        "invalid_padding"
+    );
 
     let patch = |body: &str| {
         let (a, uri, body) = (&a, format!("/api/dvr/recordings/{id}"), body.to_string());
         async move { a.admin(Method::PATCH, &uri, &body).await }
     };
-    let res = patch(r#"{"pad_start_secs":300,"pad_stop_secs":0,"extend_secs":0,"protected":true}"#).await;
+    let res =
+        patch(r#"{"pad_start_secs":300,"pad_stop_secs":0,"extend_secs":0,"protected":true}"#).await;
     assert_eq!(res.status, StatusCode::OK);
     let got = res.json()["recording"].clone();
     assert_eq!(
-        (got["pad_start_secs"].as_i64(), got["pad_stop_secs"].as_i64(), got["extend_secs"].as_i64()),
+        (
+            got["pad_start_secs"].as_i64(),
+            got["pad_stop_secs"].as_i64(),
+            got["extend_secs"].as_i64()
+        ),
         (Some(300), Some(0), Some(0))
     );
     assert_eq!(got["protected"], true);
@@ -1203,16 +1482,31 @@ async fn a_recordings_padding_is_edited_and_the_dto_carries_its_coverage() {
         ("nope", "invalid_json"),
     ] {
         let res = patch(body).await;
-        assert_eq!((res.status, res.json()["error"].as_str()), (StatusCode::BAD_REQUEST, Some(code)), "{body}");
+        assert_eq!(
+            (res.status, res.json()["error"].as_str()),
+            (StatusCode::BAD_REQUEST, Some(code)),
+            "{body}"
+        );
     }
     assert_eq!(
-        a.admin(Method::PATCH, "/api/dvr/recordings/nope", "{}").await.status,
+        a.admin(Method::PATCH, "/api/dvr/recordings/nope", "{}")
+            .await
+            .status,
         StatusCode::NOT_FOUND
     );
     // Finished: protection can still change, timing cannot.
     let cov = journal::Coverage {
-        parts: vec![journal::Interval { part: 1, start: 1_000, stop: 61_000, bytes: 10 }],
-        gaps: vec![journal::Gap { start: 61_000, stop: 71_500, reason: "stall: no data for 6s".into() }],
+        parts: vec![journal::Interval {
+            part: 1,
+            start: 1_000,
+            stop: 61_000,
+            bytes: 10,
+        }],
+        gaps: vec![journal::Gap {
+            start: 61_000,
+            stop: 71_500,
+            reason: "stall: no data for 6s".into(),
+        }],
         captured_secs: 60.0,
         gap_secs: 10.5,
         bytes: 10,
@@ -1227,11 +1521,23 @@ async fn a_recordings_padding_is_edited_and_the_dto_carries_its_coverage() {
     .await
     .unwrap();
     let res = patch(r#"{"pad_stop_secs":60}"#).await;
-    assert_eq!((res.status, res.json()["error"].clone()), (StatusCode::CONFLICT, json!("already_finished")));
-    assert_eq!(patch(r#"{"protected":false}"#).await.json()["recording"]["protected"], false);
+    assert_eq!(
+        (res.status, res.json()["error"].clone()),
+        (StatusCode::CONFLICT, json!("already_finished"))
+    );
+    assert_eq!(
+        patch(r#"{"protected":false}"#).await.json()["recording"]["protected"],
+        false
+    );
     let got = a.get(&format!("/api/dvr/recordings/{id}")).await.json()["recording"].clone();
-    assert_eq!((got["captured_secs"].clone(), got["gap_secs"].clone()), (json!(60.0), json!(10.5)));
-    assert_eq!((got["partial"].clone(), got["bytes"].clone()), (json!(true), json!(10)));
+    assert_eq!(
+        (got["captured_secs"].clone(), got["gap_secs"].clone()),
+        (json!(60.0), json!(10.5))
+    );
+    assert_eq!(
+        (got["partial"].clone(), got["bytes"].clone()),
+        (json!(true), json!(10))
+    );
     assert_eq!(
         got["parts"],
         json!([{ "part": 1, "start_utc": "1970-01-01T00:00:01.000Z",
@@ -1243,7 +1549,12 @@ async fn a_recordings_padding_is_edited_and_the_dto_carries_its_coverage() {
                  "secs": 10.5, "reason": "stall: no data for 6s" }])
     );
     // Internal columns stay internal.
-    for hidden in ["coverage_json", "epg_channel_id", "series_key", "program_id"] {
+    for hidden in [
+        "coverage_json",
+        "epg_channel_id",
+        "series_key",
+        "program_id",
+    ] {
         assert!(got.get(hidden).is_none(), "{hidden}");
     }
 }
@@ -1256,13 +1567,19 @@ async fn cancelling_a_rules_episode_keeps_it_cancelled_until_the_row_is_deleted(
     let made = a.admin(Method::POST, "/api/dvr/rules", &body).await.json();
     let id = made["recordings"][0]["id"].as_str().unwrap().to_string();
     let uri = format!("/api/dvr/recordings/{id}");
-    assert_eq!(a.admin(Method::DELETE, &uri, "").await.json()["status"], "cancelled");
+    assert_eq!(
+        a.admin(Method::DELETE, &uri, "").await.json()["status"],
+        "cancelled"
+    );
     // The expander ran in that request and did not put it back.
     let rows = list(&a.pool).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status, "cancelled");
     // Deleting the cancelled row forgets the decision.
-    assert_eq!(a.admin(Method::DELETE, &uri, "").await.json()["status"], "deleted");
+    assert_eq!(
+        a.admin(Method::DELETE, &uri, "").await.json()["status"],
+        "deleted"
+    );
     let rows = list(&a.pool).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status, "scheduled");

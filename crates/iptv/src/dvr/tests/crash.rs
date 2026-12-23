@@ -27,7 +27,9 @@ fn reasons(dir: &std::path::Path, part: u32) -> Vec<String> {
     journal::read(dir)
         .into_iter()
         .filter_map(|e| match e {
-            Event::End { part: p, reason, .. } if p == part => Some(reason),
+            Event::End {
+                part: p, reason, ..
+            } if p == part => Some(reason),
             _ => None,
         })
         .collect()
@@ -94,7 +96,44 @@ async fn a_part_the_journal_never_heard_of_is_never_overwritten() {
     hands.set(AFTER_WINDOW);
     tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
     assert_eq!(status(&r.pool, &row.id).await.status, "completed");
-    assert!(play_all(&r, &row.id).await.starts_with(b"one\nfour\ndata\n"));
+    assert!(
+        play_all(&r, &row.id)
+            .await
+            .starts_with(b"one\nfour\ndata\n")
+    );
+}
+
+#[tokio::test]
+async fn a_recording_begun_before_parts_keeps_its_file_as_the_first_part() {
+    // In flight across the upgrade: `<DVR_DIR>/<id>.ts`, the old layout.
+    let hands = Hands::at(NOW);
+    let r = rig_clock(WRITER, hands.clock(), &[]).await;
+    let row = sched(&r.pool, 7, S11, S13).await;
+    let legacy = PathBuf::from(r.stub.rec_dir()).join(format!("{}.ts", row.id));
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    std::fs::write(&legacy, b"old layout\n").unwrap();
+    mark_status(&r.pool, &row.id, "recording", legacy.to_str(), None, t(NOW))
+        .await
+        .unwrap();
+    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
+    let dir = r.rec.file_path_for(&row.id);
+    wait_for(|| dir.join("part-0002.ts").exists()).await;
+    assert!(!legacy.exists());
+    assert_eq!(
+        std::fs::read(dir.join("part-0001.ts")).unwrap(),
+        b"old layout\n"
+    );
+    assert_eq!(
+        status(&r.pool, &row.id).await.file_path.as_deref(),
+        dir.to_str()
+    );
+    hands.set(AFTER_WINDOW);
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    assert!(
+        play_all(&r, &row.id)
+            .await
+            .starts_with(b"old layout\ndata\n")
+    );
 }
 
 #[tokio::test]
@@ -118,13 +157,24 @@ async fn a_corrupt_or_torn_journal_costs_timing_not_the_recording() {
         assert!(play_all(&r, &row.id).await.starts_with(b"one\ntwo\ndata\n"));
         // Records written after the damage are intact lines of their own.
         let events = journal::read(&dir);
-        assert!(events.iter().any(|e| matches!(e, Event::Start { part: 3, .. })));
-        assert!(events.iter().any(|e| matches!(e, Event::End { part: 3, .. })));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Start { part: 3, .. }))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::End { part: 3, .. }))
+        );
         assert!(events.iter().any(|e| matches!(e, Event::Final { .. })));
         // The unjournalled parts still count, timed from their files.
         let cov: journal::Coverage =
             serde_json::from_str(got.coverage_json.as_deref().unwrap()).unwrap();
-        assert_eq!(cov.parts.iter().map(|p| p.part).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(
+            cov.parts.iter().map(|p| p.part).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
     }
 }
 
@@ -147,7 +197,10 @@ async fn a_window_that_closed_while_the_service_was_down_is_settled_from_disk() 
     tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
     let got = status(&r.pool, &row.id).await;
     assert_eq!(got.status, "failed");
-    assert_eq!(got.error.as_deref(), Some("no data captured: never started"));
+    assert_eq!(
+        got.error.as_deref(),
+        Some("no data captured: never started")
+    );
 }
 
 #[tokio::test]
@@ -172,7 +225,10 @@ async fn a_crash_during_finalize_is_finished_by_the_next_tick() {
     // Finishing again (a crash right after the row update) changes nothing.
     r.rec.finish(&row.id).await;
     let again = status(&r.pool, &row.id).await;
-    assert_eq!((again.status, again.updated_at), (got.status, got.updated_at));
+    assert_eq!(
+        (again.status, again.updated_at),
+        (got.status, got.updated_at)
+    );
     let finals = journal::read(&dir)
         .iter()
         .filter(|e| matches!(e, Event::Final { .. }))
@@ -249,13 +305,9 @@ async fn reconnects_back_off_and_a_failed_spawn_is_retried() {
 
 /// A completed recording whose parts hold `parts`.
 async fn multi(a: &App, parts: &[&[u8]]) -> (String, PathBuf) {
-    let r = schedule(
-        &a.pool,
-        &input(42.0, FUTURE_START, FUTURE_STOP),
-        Utc::now(),
-    )
-    .await
-    .unwrap();
+    let r = schedule(&a.pool, &input(42.0, FUTURE_START, FUTURE_STOP), Utc::now())
+        .await
+        .unwrap();
     let dir = a.state.dvr.as_ref().unwrap().file_path_for(&r.id);
     std::fs::create_dir_all(&dir).unwrap();
     for (n, bytes) in parts.iter().enumerate() {
@@ -282,7 +334,10 @@ async fn play_serves_the_parts_as_one_ranged_resource() {
         for end in start..16 {
             let res = a.play(&id, Some(&format!("bytes={start}-{end}"))).await;
             assert_eq!(res.status, StatusCode::PARTIAL_CONTENT);
-            assert_eq!(res.header("content-range"), format!("bytes {start}-{end}/16"));
+            assert_eq!(
+                res.header("content-range"),
+                format!("bytes {start}-{end}/16")
+            );
             assert_eq!(&res.body[..], &whole[start..=end], "{start}-{end}");
         }
     }
@@ -308,7 +363,10 @@ async fn play_leaves_out_a_torn_ts_packet_at_the_end_of_a_killed_part() {
     let (id, _) = multi(&a, &[&one, &two]).await;
     let res = a.play(&id, None).await;
     assert_eq!(res.body.len(), 188 * 3);
-    assert!(res.body.chunks(188).all(|p| p[0] == 0x47), "packets stay aligned");
+    assert!(
+        res.body.chunks(188).all(|p| p[0] == 0x47),
+        "packets stay aligned"
+    );
     assert_eq!(res.body[188 * 2 + 1], 4);
 }
 

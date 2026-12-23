@@ -48,7 +48,10 @@ pub fn part_name(n: u32) -> String {
 }
 
 fn part_number(name: &str) -> Option<u32> {
-    name.strip_prefix("part-")?.strip_suffix(".ts")?.parse().ok()
+    name.strip_prefix("part-")?
+        .strip_suffix(".ts")?
+        .parse()
+        .ok()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -266,7 +269,7 @@ pub fn coverage(events: &[Event], parts: &[PartFile], window: (i64, i64), now: i
             ends.push((*at, reason.clone()));
         }
     }
-    ends.sort_by(|a, b| a.0.cmp(&b.0));
+    ends.sort_by_key(|e| e.0);
 
     // The union of the intervals, for the captured total and the gaps.
     let mut spans: Vec<(i64, i64)> = cov.parts.iter().map(|i| (i.start, i.stop)).collect();
@@ -407,7 +410,7 @@ mod tests {
         let mut raw = std::fs::read(&path).unwrap();
         raw.extend_from_slice(b"{\"e\":\"data\",\"part\":1,\"a");
         std::fs::write(&path, &raw).unwrap();
-        assert_eq!(read(&dir), [start.clone()]);
+        assert_eq!(read(&dir), std::slice::from_ref(&start));
         assert_eq!(open_part(&read(&dir)), Some(1));
         // Reopening repairs the tail, so the next record is its own line.
         let mut j = Journal::open(&dir).unwrap();
@@ -416,7 +419,12 @@ mod tests {
         assert_eq!(open_part(&read(&dir)), None);
         // Garbage, binary and an unknown record type are skipped.
         let mut raw = std::fs::read(&path).unwrap();
-        raw.splice(0..0, b"\xff\xfe\x00junk\n{\"e\":\"future\",\"x\":1}\n[]\n\n".iter().copied());
+        raw.splice(
+            0..0,
+            b"\xff\xfe\x00junk\n{\"e\":\"future\",\"x\":1}\n[]\n\n"
+                .iter()
+                .copied(),
+        );
         std::fs::write(&path, &raw).unwrap();
         assert_eq!(read(&dir), [start, end]);
         // No journal at all.
@@ -436,10 +444,7 @@ mod tests {
                 at: 1_000,
                 pid: 1,
             },
-            Event::Data {
-                part: 1,
-                at: 2_000,
-            },
+            Event::Data { part: 1, at: 2_000 },
             Event::End {
                 part: 1,
                 at: 11_000,
@@ -497,7 +502,10 @@ mod tests {
                 (20_000, 30_000, "stop"),
             ]
         );
-        assert_eq!((cov.captured_secs, cov.gap_secs, cov.bytes), (17.0, 13.0, 150));
+        assert_eq!(
+            (cov.captured_secs, cov.gap_secs, cov.bytes),
+            (17.0, 13.0, 150)
+        );
         // While the programme is on, the window ends at `now`.
         let live = coverage(&events, &[p1.clone(), p2.clone()], (0, 30_000), 20_000);
         assert_eq!(live.gaps.len(), 2);
@@ -512,7 +520,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p1 = part(d.path(), 1, &[1; 10]);
         let empty = part(d.path(), 2, b"");
-        let cov = coverage(&[], &[p1.clone(), empty], (0, p1.modified_ms + 5_000), i64::MAX);
+        let cov = coverage(
+            &[],
+            &[p1.clone(), empty],
+            (0, p1.modified_ms + 5_000),
+            i64::MAX,
+        );
         assert_eq!(cov.parts.len(), 1, "an empty part is no interval");
         assert_eq!(cov.bytes, 10);
         assert!(cov.parts[0].start <= cov.parts[0].stop);
@@ -525,7 +538,7 @@ mod tests {
             at: p1.modified_ms - 3_000,
             pid: 1,
         }];
-        let cov = coverage(&started, &[p1.clone()], (0, 1), i64::MAX);
+        let cov = coverage(&started, std::slice::from_ref(&p1), (0, 1), i64::MAX);
         assert_eq!(cov.captured_secs, 3.0);
         // A failed attempt with no bytes still names the reason for its gap.
         let failed = [Event::End {

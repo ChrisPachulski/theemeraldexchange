@@ -6,14 +6,14 @@
 use super::capture::{Clock, Tuning, record_session_id};
 use super::*;
 use crate::api::{AppState, router};
-use crate::concurrency::{Acquire, Kind};
-use axum::body::Body;
-use std::sync::{Arc, Mutex};
 use crate::catalog::tests::pool;
+use crate::concurrency::{Acquire, Kind};
 use crate::config::test_config;
+use axum::body::Body;
 use axum::http::Method;
 use emerald_contracts::internal_principal::{self, InternalClaims};
 use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
 const NOW: &str = "2026-06-17T12:00:00.000Z";
@@ -281,7 +281,12 @@ fn after<'a>(a: &'a [String], flag: &str) -> &'a str {
 
 #[test]
 fn record_args_copy_to_a_new_mpegts_part_with_a_read_timeout_and_proxied() {
-    let a = build_record_args("https://x/live/u/p/42.ts", "/rec/r/part-0001.ts", 1800.7, &proxy());
+    let a = build_record_args(
+        "https://x/live/u/p/42.ts",
+        "/rec/r/part-0001.ts",
+        1800.7,
+        &proxy(),
+    );
     assert_eq!(after(&a, "-i"), "https://x/live/u/p/42.ts");
     assert_eq!(after(&a, "-c"), "copy");
     assert_eq!(after(&a, "-f"), "mpegts");
@@ -346,7 +351,10 @@ impl Recorder for FakeRecorder {
         if self.throw_on_start {
             return Err("spawn_failed".into());
         }
-        self.untils.lock().unwrap().push((rec.id.clone(), iso(until)));
+        self.untils
+            .lock()
+            .unwrap()
+            .push((rec.id.clone(), iso(until)));
         self.started.lock().unwrap().push(rec.id.clone());
         self.run.lock().unwrap().insert(rec.id.clone());
         Ok(Some(format!("/rec/{}.ts", rec.id)))
@@ -724,9 +732,19 @@ async fn an_early_exit_inside_the_window_is_a_reconnect_not_completed() {
     let r = rig_clock("echo x > \"$out\"\nexit 0\n", hands.clock(), &[]).await;
     let row = r.started().await;
     let dir = r.rec.file_path_for(&row.id);
-    wait_for(|| journal::list_parts(&dir).iter().filter(|p| p.bytes > 0).count() >= 3).await;
+    wait_for(|| {
+        journal::list_parts(&dir)
+            .iter()
+            .filter(|p| p.bytes > 0)
+            .count()
+            >= 3
+    })
+    .await;
     let got = status(&r.pool, &row.id).await;
-    assert_eq!(got.status, "recording", "a clean exit mid-window is not the end");
+    assert_eq!(
+        got.status, "recording",
+        "a clean exit mid-window is not the end"
+    );
     assert!(r.rec.running().contains(&row.id));
     // Coverage is kept current while it records.
     wait_for(|| attempts(&dir) >= 5).await;
@@ -739,7 +757,11 @@ async fn an_early_exit_inside_the_window_is_a_reconnect_not_completed() {
     assert!(!r.rec.running().contains(&row.id));
     let parts = journal::list_parts(&dir);
     assert!(parts.len() >= 5);
-    assert!(parts.iter().all(|p| std::fs::read(&p.path).unwrap() == b"x\n"));
+    assert!(
+        parts
+            .iter()
+            .all(|p| std::fs::read(&p.path).unwrap() == b"x\n")
+    );
     assert_eq!(got.bytes, Some(2 * parts.len() as i64));
     // The clock stood at 12:00 throughout, so almost none of 11:00-13:00 is
     // covered: completed, and marked partial rather than silently short.
@@ -777,15 +799,27 @@ async fn a_killed_ffmpeg_inside_the_window_is_redialled_into_a_new_part() {
     let first = r.stub.pid();
     kill(first, libc::SIGKILL);
     wait_for(|| r.stub.try_pid().is_some_and(|p| p != first)).await;
-    wait_for(|| journal::list_parts(&dir).iter().filter(|p| p.bytes > 0).count() == 2).await;
+    wait_for(|| {
+        journal::list_parts(&dir)
+            .iter()
+            .filter(|p| p.bytes > 0)
+            .count()
+            == 2
+    })
+    .await;
     assert_eq!(status(&r.pool, &row.id).await.status, "recording");
     assert!(r.rec.running().contains(&row.id));
-    assert!(r.slot_held(&row.id), "the tuner is kept across the reconnect");
+    assert!(
+        r.slot_held(&row.id),
+        "the tuner is kept across the reconnect"
+    );
     assert_eq!(std::fs::read(dir.join("part-0001.ts")).unwrap(), b"x\n");
     let ends: Vec<String> = journal::read(&dir)
         .into_iter()
         .filter_map(|e| match e {
-            journal::Event::End { part: 1, reason, .. } => Some(reason),
+            journal::Event::End {
+                part: 1, reason, ..
+            } => Some(reason),
             _ => None,
         })
         .collect();
@@ -1760,9 +1794,7 @@ fn captured(rec_dir: &str, id: &str) -> Vec<u8> {
     }
     let mut files = Vec::new();
     walk(std::path::Path::new(rec_dir), &mut files);
-    files.retain(|p| {
-        p.to_string_lossy().contains(id) && p.extension().is_some_and(|e| e == "ts")
-    });
+    files.retain(|p| p.to_string_lossy().contains(id) && p.extension().is_some_and(|e| e == "ts"));
     files.sort();
     files
         .iter()
@@ -1840,14 +1872,19 @@ async fn a_resumed_recording_keeps_what_it_captured_before_the_interruption() {
     );
     let kept = before.iter().filter(|ts| played.contains(ts)).count();
     let lost = before.len() - kept;
-    let lost_secs = (before.last().unwrap() - before.first().unwrap()) as f64 / 1e9
-        * lost as f64
+    let lost_secs = (before.last().unwrap() - before.first().unwrap()) as f64 / 1e9 * lost as f64
         / before.len() as f64;
     println!(
         "MEASURED pre-interruption records={} lost={} lost_secs={lost_secs:.2}",
         before.len(),
         lost
     );
-    assert_eq!(lost, 0, "{lost_secs:.2} s recorded before the interruption were lost");
-    assert!(played.iter().any(|ts| *ts > resumed_at), "the resumed part plays too");
+    assert_eq!(
+        lost, 0,
+        "{lost_secs:.2} s recorded before the interruption were lost"
+    );
+    assert!(
+        played.iter().any(|ts| *ts > resumed_at),
+        "the resumed part plays too"
+    );
 }

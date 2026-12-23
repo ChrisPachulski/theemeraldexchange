@@ -117,7 +117,9 @@ fn lead(i: &Item) -> Option<&Airing> {
     if i.active {
         i.airings.first()
     } else {
-        i.airings.iter().min_by_key(|a| (a.start, a.stop, a.channel))
+        i.airings
+            .iter()
+            .min_by_key(|a| (a.start, a.stop, a.channel))
     }
 }
 
@@ -203,9 +205,8 @@ pub fn assign(items: &[Item], capacity: &impl Capacity) -> BTreeMap<String, Outc
         } else {
             choices.sort_by(|&a, &b| {
                 let (x, y) = (&item.airings[a], &item.airings[b]);
-                (x.start, x.channel, &x.group, x.stop, a).cmp(&(
-                    y.start, y.channel, &y.group, y.stop, b,
-                ))
+                (x.start, x.channel, &x.group, x.stop, a)
+                    .cmp(&(y.start, y.channel, &y.group, y.stop, b))
             });
         }
         let fit = choices.iter().copied().find(|&a| {

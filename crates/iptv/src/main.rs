@@ -36,7 +36,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // when nobody has watched for 30 minutes (IPTV_FEED_CHECK=0 turns it off).
     let _sweep = feed_sweep::enabled(&config)
         .then(|| feed_sweep::spawn(sync.clone(), state.streams.clone(), config.clone()));
-    // DVR: a tick now, then every 20 s (DVR_ENABLED; state.dvr is None otherwise).
+    // DVR: a tick now (resuming anything in flight), then per second while a
+    // window is open and every 20 s otherwise (DVR_ENABLED; state.dvr is None
+    // otherwise).
     let dvr_job = state
         .dvr
         .clone()
@@ -69,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .drain(std::time::Duration::from_secs(5))
         .await;
     // Stop scheduling, then SIGTERM every recording and wait (bounded). An open
-    // window stays 'recording' and resumes on the next boot.
+    // window stays 'recording' and resumes into a new part on the next boot.
     if let Some(job) = dvr_job {
         job.abort();
     }

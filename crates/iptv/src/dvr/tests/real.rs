@@ -77,7 +77,11 @@ async fn live(
             return Some((Ok(chunk), (rx, fault, cut, false)));
         }
     });
-    ([(header::CONTENT_TYPE, "video/mpeg")], Body::from_stream(body)).into_response()
+    (
+        [(header::CONTENT_TYPE, "video/mpeg")],
+        Body::from_stream(body),
+    )
+        .into_response()
 }
 
 impl Broadcast {
@@ -193,7 +197,12 @@ impl World {
             .enable_all()
             .build()
             .unwrap();
-        let db_path = self.db.path().join("iptv.db").to_string_lossy().into_owned();
+        let db_path = self
+            .db
+            .path()
+            .join("iptv.db")
+            .to_string_lossy()
+            .into_owned();
         let config = Arc::new(test_config(&[
             ("MEDIA_INTERNAL_PRINCIPAL_MODE", "enforce"),
             ("INTERNAL_PRINCIPAL_SECRET", PRINCIPAL_SECRET),
@@ -246,7 +255,10 @@ impl World {
 
     /// Bytes on disk for the recording, across parts.
     fn bytes(&self, id: &str) -> u64 {
-        journal::list_parts(&self.dir(id)).iter().map(|p| p.bytes).sum()
+        journal::list_parts(&self.dir(id))
+            .iter()
+            .map(|p| p.bytes)
+            .sum()
     }
 
     async fn recorded(&self, id: &str, at_least: u64) {
@@ -346,7 +358,10 @@ async fn loss(world: &World, svc: &Service, id: &str) -> Loss {
         sent.len(),
         "every broadcast frame is distinct"
     );
-    let first = sent.iter().position(|h| recorded.contains(h)).expect("recorded something");
+    let first = sent
+        .iter()
+        .position(|h| recorded.contains(h))
+        .expect("recorded something");
     let last = sent.iter().rposition(|h| recorded.contains(h)).unwrap();
     let mut gaps = Vec::new();
     let (mut run, mut lost, mut longest) = (0usize, 0usize, 0usize);
@@ -486,17 +501,26 @@ async fn a_service_crash_resumes_on_the_first_tick_after_boot() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     svc.crash();
     // Dead: the journal has an open part and the row still says recording.
-    assert_eq!(journal::open_part(&journal::read(&world.dir(&rec.id))), Some(1));
+    assert_eq!(
+        journal::open_part(&journal::read(&world.dir(&rec.id))),
+        Some(1)
+    );
     let died = Instant::now();
     let svc = world.boot().await;
     assert_eq!(svc.row(&rec.id).await.status, "recording");
     // Resumed by the boot tick, not a 20 s interval later.
     let start = Instant::now();
     while journal::list_parts(&world.dir(&rec.id)).len() < 2 {
-        assert!(start.elapsed() < Duration::from_secs(3), "not resumed at boot");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "not resumed at boot"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    println!("MEASURED service crash: part 2 spawned {:?} after the crash", died.elapsed());
+    println!(
+        "MEASURED service crash: part 2 spawned {:?} after the crash",
+        died.elapsed()
+    );
     let row = svc.completed(&rec.id).await;
     let l = loss(&world, &svc, &rec.id).await;
     report("service crash", &l, &row);
@@ -505,7 +529,11 @@ async fn a_service_crash_resumes_on_the_first_tick_after_boot() {
     // The interrupted part is explained in the coverage.
     let cov: journal::Coverage =
         serde_json::from_str(row.coverage_json.as_deref().unwrap()).unwrap();
-    assert!(cov.gaps.iter().any(|g| g.reason == "interrupted"), "{:?}", cov.gaps);
+    assert!(
+        cov.gaps.iter().any(|g| g.reason == "interrupted"),
+        "{:?}",
+        cov.gaps
+    );
 }
 
 /// The host goes down for a while (here 4 s) with the recording in flight.
@@ -524,7 +552,10 @@ async fn a_host_restart_loses_the_downtime_and_no_more() {
     let l = loss(&world, &svc, &rec.id).await;
     report("host down 4s", &l, &row);
     let gap = l.longest as f64 / FPS;
-    assert!(gap >= down.as_secs_f64() - 0.5, "the downtime itself is lost: {gap}");
+    assert!(
+        gap >= down.as_secs_f64() - 0.5,
+        "the downtime itself is lost: {gap}"
+    );
     assert!(gap < down.as_secs_f64() + 3.0, "and little more: {gap}");
     // Completed, and honest about it.
     assert!(row.partial, "gap_secs {:?}", row.gap_secs);
@@ -562,7 +593,10 @@ async fn a_stalled_upstream_is_detected_and_recording_continues_when_it_returns(
     let stalled = Instant::now();
     // Detected: the first part is closed well before the outage ends.
     while journal::open_part(&journal::read(&world.dir(&rec.id))) == Some(1) {
-        assert!(stalled.elapsed() < Duration::from_secs(8), "stall not detected");
+        assert!(
+            stalled.elapsed() < Duration::from_secs(8),
+            "stall not detected"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     println!("MEASURED stall: detected after {:?}", stalled.elapsed());
@@ -572,7 +606,10 @@ async fn a_stalled_upstream_is_detected_and_recording_continues_when_it_returns(
     println!("coverage {}", row.coverage_json.as_deref().unwrap_or(""));
     let gap = l.longest as f64 / FPS;
     assert!(gap >= outage.as_secs_f64() - 0.5, "{gap}");
-    assert!(gap < outage.as_secs_f64() + 3.0, "back within seconds of the signal: {gap}");
+    assert!(
+        gap < outage.as_secs_f64() + 3.0,
+        "back within seconds of the signal: {gap}"
+    );
     assert!(parts_of(&row).len() >= 2);
     assert!(row.partial);
 }

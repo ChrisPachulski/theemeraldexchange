@@ -282,7 +282,40 @@ and on-demand surfaces are absent when IPTV is disabled.
 | GET | `/api/dvr/recordings/:id` | session + section(live) | One recording's detail. |
 | DELETE | `/api/dvr/recordings/:id` | admin | Cancel an in-flight recording (stops ffmpeg) or delete a terminal one (removes the file). |
 | POST | `/api/dvr/recordings/:id/grant` | session + section(live) + rating cap | Mint a playback stream token for a completed recording. |
-| GET | `/api/dvr/recordings/:id/play` | stream token (`?t=`, kind `recording`) or session + section(live) + rating cap | Range-serve the recorded `.ts` file. |
+| PATCH | `/api/dvr/recordings/:id` | admin | Edit `pad_start_secs`, `pad_stop_secs`, `extend_secs`, `priority` (while scheduled or recording) or `protected`. |
+| GET | `/api/dvr/recordings/:id/play` | stream token (`?t=`, kind `recording`) or session + section(live) + rating cap | Range-serve the recording as one resource, however many parts it was captured in. |
+| GET | `/api/dvr/conflicts` | session + section(live) | Pending recordings with no tuner (`conflicts`: the recording, `lost_to`, `reason`) and those whose padding was trimmed (`trimmed`), over the whole future schedule. |
+| GET | `/api/dvr/rules` | session + section(live) | List series rules, each with `scheduled` and `recorded` counts. |
+| POST | `/api/dvr/rules` | admin | Create a series rule and schedule what the guide shows of it. `409 rule_exists` (with `rule_id`) for the same series on the same channel scope. |
+| POST | `/api/dvr/rules/preview` | admin | Which airings a rule (same body as create, not saved) would record now. |
+| POST | `/api/dvr/rules/from-programme` | admin | "Record series": create a rule from the guide entry at `channel_stream_id` + `start_utc` (other rule fields optional). `404 programme_not_found`. |
+| GET | `/api/dvr/rules/:id` | session + section(live) | One rule. |
+| PATCH | `/api/dvr/rules/:id` | admin | Update a rule; absent fields keep their value. |
+| DELETE | `/api/dvr/rules/:id` | admin | Delete a rule and the recordings it scheduled that have not started. |
+| GET | `/api/dvr/rules/:id/upcoming` | session + section(live) | What the rule has scheduled or is recording, soonest first. |
+
+### Recording fields
+
+`POST /api/dvr/recordings` takes `channel_stream_id`, `channel_name`, `title`, `start_utc`, `stop_utc` and optionally `pad_start_secs` (default 60), `pad_stop_secs` (default 180), `extend_secs` (default 3600 when the guide marks the programme live or sports, else 0; at most 10800) and `priority` (-100..100, default 0). `start_utc`/`stop_utc` are the hard programme time; padding and extension are extra capture time that yields to another recording's programme time when tuners are short.
+
+A recording carries, in addition to its original fields:
+
+| Field | Meaning |
+|---|---|
+| `pad_start_secs`, `pad_stop_secs`, `extend_secs`, `priority`, `protected` | As set. `protected` exempts it from keep-last-N. |
+| `rule_id`, `program_key`, `sub_title`, `season`, `episode`, `original_air_date`, `is_live` | The series rule that scheduled it and the episode it is (null for a one-off with no guide entry). |
+| `captured_secs`, `gap_secs`, `bytes` | Wall-clock seconds on disk (padding included), seconds of the programme window that are not, and size. Null until it starts. |
+| `partial` | `completed`, but with more than 2 s of the programme missing. |
+| `parts` | `[{part, start_utc, stop_utc, bytes}]`: each capture attempt's interval. |
+| `gaps` | `[{start_utc, stop_utc, secs, reason}]`: each stretch of the programme not captured and why (`not_started`, `interrupted`, `stall: ...`, `ffmpeg exited ...`, `stop`). |
+| `conflict` | `null`, or `{lost_to, lost_to_title, reason}` when it has no tuner as scheduled. |
+| `record_start_utc`, `record_stop_utc`, `padding_trimmed_secs`, `padding_trimmed_by` | For a pending recording with a tuner: the window it will really capture, and how much padding yielded to which recording. |
+
+`status` is unchanged (`scheduled`, `recording`, `completed`, `failed`, `missed`, `cancelled`). A recording interrupted inside its window stays `recording` and resumes; it is `failed` only when its window closed with nothing captured, and `missed` carries `error: "conflict: no_tuner, lost to <id>"` when it lost its tuner. Cancelling an episode a rule scheduled keeps the row as `cancelled` so the rule does not schedule that episode again; deleting the cancelled row forgets that.
+
+### Rule fields
+
+`title` (required unless created from a programme), `series_id` (the feed's series id; matched instead of the title when the guide row has one), `channel_stream_id` + `channel_name`, `any_channel` (record from any channel carrying it, preferring `channel_stream_id`), `new_only`, `keep_last` (null keeps all), `priority`, `pad_start_secs`, `pad_stop_secs`, `extend_mode` (`auto` | `always` | `never`), `extend_secs`, `enabled`.
 
 ## /api/users, /api/users/policies, /api/users/:sub/policy
 

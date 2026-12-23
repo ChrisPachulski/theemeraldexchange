@@ -119,6 +119,9 @@ struct Shared {
     now: Clock,
     tuning: Tuning,
     children: Mutex<HashMap<String, Ctl>>,
+    /// Recordings waiting for a free connection, so the wait is logged once
+    /// and not on every (per-second) tick.
+    deferred: Mutex<HashSet<String>>,
     wake: Arc<tokio::sync::Notify>,
 }
 
@@ -168,6 +171,7 @@ impl FfmpegRecorder {
             now,
             tuning,
             children: Mutex::default(),
+            deferred: Mutex::default(),
             wake: Arc::default(),
         }))
     }
@@ -238,6 +242,12 @@ impl FfmpegRecorder {
         let creds = sh.creds.clone()?;
         let dir = self.file_path_for(&rec.id);
         std::fs::create_dir_all(&dir).map_err(|e| format!("dvr dir: {e}"))?;
+        // A recording begun before parts wrote `<DVR_DIR>/<id>.ts`. Resumed
+        // now, that file becomes its first part instead of being left behind.
+        let legacy = sh.dir.join(format!("{}.ts", rec.id));
+        if legacy.is_file() && journal::list_parts(&dir).is_empty() {
+            let _ = std::fs::rename(&legacy, dir.join(journal::part_name(1)));
+        }
         let part = journal::next_part(&dir);
         let path = dir.join(journal::part_name(part));
         let secs = (until_ms - self.now_ms()) as f64 / 1000.0;
@@ -621,12 +631,14 @@ impl Recorder for FfmpegRecorder {
         if sh.cap > 0 && self.upstream_in_use() >= sh.cap {
             // A feed check's capture never delays a recording past the next tick.
             sh.remux.preempt_aux("dvr");
-            tracing::warn!(
-                recording_id = rec.id,
-                in_use = self.upstream_in_use(),
-                cap = sh.cap,
-                "upstream busy; deferring recording"
-            );
+            if sh.deferred.lock().unwrap().insert(rec.id.clone()) {
+                tracing::warn!(
+                    recording_id = rec.id,
+                    in_use = self.upstream_in_use(),
+                    cap = sh.cap,
+                    "upstream busy; deferring recording"
+                );
+            }
             return Ok(None);
         }
         if sh.remux.proxy_args().is_none() {
@@ -648,14 +660,17 @@ impl Recorder for FfmpegRecorder {
             kind_cap: None,
             replace_live: false,
         }) {
-            tracing::warn!(
-                recording_id = rec.id,
-                limit = l.limit,
-                current = l.current,
-                "concurrency slot denied; deferring recording"
-            );
+            if sh.deferred.lock().unwrap().insert(rec.id.clone()) {
+                tracing::warn!(
+                    recording_id = rec.id,
+                    limit = l.limit,
+                    current = l.current,
+                    "concurrency slot denied; deferring recording"
+                );
+            }
             return Ok(None);
         }
+        sh.deferred.lock().unwrap().remove(&rec.id);
         let dir = self.file_path_for(&rec.id);
         // A part the journal never closed: the last process died under it.
         // Close it at the file's last write so the gap after it is explained.

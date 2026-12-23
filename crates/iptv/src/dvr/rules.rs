@@ -132,7 +132,7 @@ impl GuideRow {
 
 /// Decorations guides put around a title, dropped before matching.
 const DECORATIONS: [&str; 10] = [
-    "\u{1d3a}\u{1d49}\u{02b7}", // superscript "New"
+    "\u{1d3a}\u{1d49}\u{02b7}",         // superscript "New"
     "\u{1d38}\u{1da6}\u{1d5b}\u{1d49}", // superscript "Live"
     "(new)",
     "[new]",
@@ -362,8 +362,8 @@ pub fn parse_rule(body: &Value, base: Option<&Rule>) -> Result<Rule, &'static st
         r.title = js_string(body.get("title")).trim().to_string();
     }
     if body.get("series_id").is_some() {
-        r.series_id = Some(js_string(body.get("series_id")).trim().to_string())
-            .filter(|s| !s.is_empty());
+        r.series_id =
+            Some(js_string(body.get("series_id")).trim().to_string()).filter(|s| !s.is_empty());
     }
     if body.get("channel_stream_id").is_some() {
         r.channel_stream_id = opt_int(body, "channel_stream_id").map_err(|()| "invalid_channel")?;
@@ -507,12 +507,13 @@ pub async fn delete_rule(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<u64
     if gone == 0 {
         return Ok(None);
     }
-    let removed =
-        sqlx::query("DELETE FROM dvr_recordings WHERE rule_id = ? AND status IN ('scheduled','cancelled')")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
+    let removed = sqlx::query(
+        "DELETE FROM dvr_recordings WHERE rule_id = ? AND status IN ('scheduled','cancelled')",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     sqlx::query("UPDATE dvr_recordings SET rule_id = NULL WHERE rule_id = ?")
         .bind(id)
         .execute(&mut *tx)
@@ -598,8 +599,9 @@ pub async fn candidates(
     {
         // Streamed: the guide is hundreds of thousands of rows, a rule's
         // share a handful.
-        let mut rows =
-            sqlx::query_as::<_, GuideRow>(sqlx::AssertSqlSafe(sql)).bind(iso(now)).fetch(pool);
+        let mut rows = sqlx::query_as::<_, GuideRow>(sqlx::AssertSqlSafe(sql))
+            .bind(iso(now))
+            .fetch(pool);
         while let Some(row) = rows.next().await {
             let row = row?;
             let norm = normalize_title(row.title.as_deref().unwrap_or(""));
@@ -1215,10 +1217,13 @@ fn not_found() -> crate::api::ApiError {
     error(StatusCode::NOT_FOUND, "not_found")
 }
 
-/// Admin, under the same mutate bucket as the recording routes.
-fn admin(s: &AppState, claims: &Claims) -> Result<(), axum::response::Response> {
-    require_admin(s, claims).map_err(IntoResponse::into_response)?;
-    s.dvr_limit.check(&crate::api::limit_key(claims))
+/// The refusal for a caller who may not change the schedule: not an admin,
+/// or past the mutate bucket the recording routes share.
+fn denied(s: &AppState, claims: &Claims) -> Option<axum::response::Response> {
+    if let Err(e) = require_admin(s, claims) {
+        return Some(e.into_response());
+    }
+    s.dvr_limit.check(&crate::api::limit_key(claims)).err()
 }
 
 fn json_body(body: &Bytes) -> Result<Value, crate::api::ApiError> {
@@ -1244,11 +1249,12 @@ async fn rule_dto(pool: &SqlitePool, rule: &Rule) -> sqlx::Result<Value> {
 /// The rule's channel must exist; its name is filled in when not given.
 async fn with_channel(pool: &SqlitePool, mut rule: Rule) -> Result<Rule, crate::api::ApiError> {
     if let Some(id) = rule.channel_stream_id {
-        let name: Option<String> = sqlx::query_scalar("SELECT name FROM channels WHERE stream_id = ?")
-            .bind(id)
-            .fetch_optional(pool)
-            .await
-            .map_err(db)?;
+        let name: Option<String> =
+            sqlx::query_scalar("SELECT name FROM channels WHERE stream_id = ?")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(db)?;
         match (name, &rule.channel_name) {
             (Some(n), None) => rule.channel_name = Some(n),
             (None, None) => return Err(bad("unknown_channel")),
@@ -1328,7 +1334,7 @@ async fn get_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResu
 
 /// Create a series rule (admin) and schedule what the guide shows of it.
 async fn create_route(State(s): State<AppState>, claims: Claims, body: Bytes) -> ApiResult {
-    if let Err(r) = admin(&s, &claims) {
+    if let Some(r) = denied(&s, &claims) {
         return Ok(r);
     }
     let rule = parse_rule(&json_body(&body)?, None).map_err(bad)?;
@@ -1339,7 +1345,7 @@ async fn create_route(State(s): State<AppState>, claims: Claims, body: Bytes) ->
 /// `start_utc` on `channel_stream_id` names the series (its feed series id
 /// when it has one) and the rule's channel. Other fields as in a rule.
 async fn from_programme_route(State(s): State<AppState>, claims: Claims, body: Bytes) -> ApiResult {
-    if let Err(r) = admin(&s, &claims) {
+    if let Some(r) = denied(&s, &claims) {
         return Ok(r);
     }
     let body = json_body(&body)?;
@@ -1364,7 +1370,7 @@ async fn from_programme_route(State(s): State<AppState>, claims: Claims, body: B
 
 /// Which airings a rule (given as in create, not saved) would record.
 async fn preview_route(State(s): State<AppState>, claims: Claims, body: Bytes) -> ApiResult {
-    if let Err(r) = admin(&s, &claims) {
+    if let Some(r) = denied(&s, &claims) {
         return Ok(r);
     }
     let rule = parse_rule(&json_body(&body)?, None).map_err(bad)?;
@@ -1381,7 +1387,7 @@ async fn patch_route(
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult {
-    if let Err(r) = admin(&s, &claims) {
+    if let Some(r) = denied(&s, &claims) {
         return Ok(r);
     }
     let old = get_rule(&s.pool, &id)
@@ -1413,7 +1419,7 @@ async fn delete_route(
     claims: Claims,
     Path(id): Path<String>,
 ) -> ApiResult {
-    if let Err(r) = admin(&s, &claims) {
+    if let Some(r) = denied(&s, &claims) {
         return Ok(r);
     }
     let removed = delete_rule(&s.pool, &id)
@@ -1433,4 +1439,3 @@ async fn upcoming_route(State(s): State<AppState>, Path(id): Path<String>) -> Ap
     let recordings = upcoming(&s, &id).await.map_err(db)?;
     Ok(json_ok(&json!({ "recordings": recordings })))
 }
-

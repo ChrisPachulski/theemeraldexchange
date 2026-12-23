@@ -873,7 +873,10 @@ mod tests {
 
         let p = &progs[3];
         assert_eq!(p.title.as_deref(), Some("Plain"));
-        assert_eq!((p.sub_title.clone(), p.season, p.episode), (None, None, None));
+        assert_eq!(
+            (p.sub_title.clone(), p.season, p.episode),
+            (None, None, None)
+        );
         assert!(p.is_repeat);
         assert_eq!(p.original_air_date, None);
         // Chunk boundaries inside the new elements change nothing.

@@ -60,7 +60,10 @@ fn everything_records_when_tuners_suffice_with_full_padding() {
     let out = assign(&items, &cap(2));
     let a = rec(&out, "a");
     assert_eq!((a.start, a.stop), (-MIN, 63 * MIN));
-    assert_eq!((a.trimmed_start, a.trimmed_stop, &a.trimmed_by), (0, 0, &None));
+    assert_eq!(
+        (a.trimmed_start, a.trimmed_stop, &a.trimmed_by),
+        (0, 0, &None)
+    );
     let b = rec(&out, "b");
     assert_eq!((b.airing, b.start, b.stop), (0, 29 * MIN, 93 * MIN));
 }
@@ -139,9 +142,15 @@ fn back_to_back_on_one_channel_needs_one_tuner() {
     let (a, b) = (rec(&out, "first"), rec(&out, "second"));
     // Padding is trimmed at the boundary; neither hard window is touched.
     assert_eq!((a.start, a.stop), (-MIN, 60 * MIN));
-    assert_eq!((a.trimmed_stop, a.trimmed_by.as_deref()), (3 * MIN, Some("second")));
+    assert_eq!(
+        (a.trimmed_stop, a.trimmed_by.as_deref()),
+        (3 * MIN, Some("second"))
+    );
     assert_eq!((b.start, b.stop), (60 * MIN, 123 * MIN));
-    assert_eq!((b.trimmed_start, b.trimmed_by.as_deref()), (MIN, Some("first")));
+    assert_eq!(
+        (b.trimmed_start, b.trimmed_by.as_deref()),
+        (MIN, Some("first"))
+    );
     // With a spare tuner both keep their padding.
     let out = assign(&items, &cap(2));
     assert_eq!(rec(&out, "first").stop, 63 * MIN);
@@ -163,7 +172,10 @@ fn padding_yields_to_programme_time_but_programme_time_never_yields() {
     let (game, show) = (rec(&out, "game"), rec(&out, "show"));
     // The extension is cut where the show's programme starts...
     assert_eq!(game.stop, 150 * MIN);
-    assert_eq!((game.trimmed_stop, game.trimmed_by.as_deref()), (30 * MIN, Some("show")));
+    assert_eq!(
+        (game.trimmed_stop, game.trimmed_by.as_deref()),
+        (30 * MIN, Some("show"))
+    );
     // ...and the show's own pre-roll yields to the extension granted before it.
     assert_eq!((show.start, show.stop), (150 * MIN, 183 * MIN));
     assert_eq!(show.trimmed_by.as_deref(), Some("game"));
@@ -259,14 +271,16 @@ fn arb_items(max: usize) -> impl Strategy<Value = Vec<Item>> {
     .prop_map(|v| {
         v.into_iter()
             .enumerate()
-            .map(|(n, (priority, active, pad_start, pad_stop, airings))| Item {
-                id: format!("r{n:02}"),
-                priority,
-                active,
-                pad_start: pad_start * 5 * MIN,
-                pad_stop: pad_stop * 15 * MIN,
-                airings,
-            })
+            .map(
+                |(n, (priority, active, pad_start, pad_stop, airings))| Item {
+                    id: format!("r{n:02}"),
+                    priority,
+                    active,
+                    pad_start: pad_start * 5 * MIN,
+                    pad_stop: pad_stop * 15 * MIN,
+                    airings,
+                },
+            )
             .collect()
     })
 }

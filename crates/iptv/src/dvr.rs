@@ -708,9 +708,14 @@ pub fn build_record_args(
 ) -> Vec<String> {
     let secs = duration_secs.max(1.0).floor() as u64 + ORPHAN_BOUND_SECS;
     let s = String::from;
-    let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-nostats", "-protocol_whitelist"]
-        .map(s)
-        .into();
+    let mut a: Vec<String> = [
+        "-hide_banner",
+        "-nostdin",
+        "-nostats",
+        "-protocol_whitelist",
+    ]
+    .map(s)
+    .into();
     a.push(FFMPEG_PROXIED_PROTOCOLS.into());
     a.extend_from_slice(proxy);
     a.extend(
@@ -762,7 +767,6 @@ pub fn live_url(c: &Creds, stream_id: i64) -> String {
         encode_uri_component(&c.password)
     )
 }
-
 
 // ---- routes -----------------------------------------------------------------------
 
@@ -1060,7 +1064,8 @@ async fn patch_route(
         Some(Value::Bool(b)) => Some(*b),
         Some(_) => return Err(bad("invalid_protected")),
     };
-    let timing = pad_start.is_some() || pad_stop.is_some() || extend.is_some() || priority.is_some();
+    let timing =
+        pad_start.is_some() || pad_stop.is_some() || extend.is_some() || priority.is_some();
     if timing && !matches!(rec.status.as_str(), "scheduled" | "recording") {
         return Err(error(StatusCode::CONFLICT, "already_finished"));
     }
