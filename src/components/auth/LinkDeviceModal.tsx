@@ -1,26 +1,25 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { claimDeviceLink } from '../../lib/api/deviceLink'
 import { useModalA11y } from '../../lib/hooks/useModalA11y'
 import './LinkDeviceModal.css'
 
 // Claims a TV/phone pairing code for the signed-in member. Opened automatically
 // when the app is entered via `#/link/CODE` (the QR the device displays), and
-// from the user menu for hand-typed codes. A scanned code needs no second
-// confirmation: `autoSubmit` claims it as soon as the member is signed in.
+// from the user menu for hand-typed codes. Opening a link never claims it:
+// anyone can send one, and the device it names gets the member's account.
 const isFullCode = (code: string) => code.replace(/[\s-]/g, '').length === 8
 
 export function LinkDeviceModal({
   initialCode,
   onClose,
-  autoSubmit = false,
 }: {
   initialCode: string
   onClose: () => void
-  autoSubmit?: boolean
 }) {
   const [code, setCode] = useState(initialCode)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const opened = isFullCode(initialCode)
   const [done, setDone] = useState<string | null>(null)
   const ref = useModalA11y<HTMLDivElement>(onClose)
 
@@ -42,20 +41,11 @@ export function LinkDeviceModal({
     void claim()
   }
 
-  // One automatic claim per scanned code; a failure leaves the form to retry.
-  const autoClaimed = useRef(false)
-  useEffect(() => {
-    if (!autoSubmit || autoClaimed.current || !isFullCode(initialCode)) return
-    autoClaimed.current = true
-    void claim()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoSubmit, initialCode])
-
   return (
     <div ref={ref} className="link-device" role="dialog" aria-modal="true" aria-labelledby="link-device-title" tabIndex={-1}>
       <form className="link-device__panel" onSubmit={submit}>
         <p className="link-device__eyebrow">Link a device</p>
-        <h2 id="link-device-title">{done ? 'Linked' : 'Enter the code on your TV or phone'}</h2>
+        <h2 id="link-device-title">{done ? 'Linked' : opened ? 'Sign in this device as you?' : 'Enter the code on your TV or phone'}</h2>
         {done ? (
           <p className="link-device__body">{done} is signed in as you. You can close this.</p>
         ) : (
@@ -71,6 +61,11 @@ export function LinkDeviceModal({
               spellCheck={false}
               aria-label="Device code"
             />
+            {opened && (
+              <p className="link-device__body">
+                Only link it if this code is on your own TV or phone right now. That device gets full use of your account.
+              </p>
+            )}
             {error && <p className="link-device__error" role="alert">{error}</p>}
           </>
         )}
