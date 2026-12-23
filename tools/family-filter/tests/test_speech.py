@@ -117,6 +117,12 @@ class ConfirmedHitsTest(unittest.TestCase):
         plain = [self.seg("Get", "your", "got", "hands", "off", "me")]
         self.assertEqual(self.terms(plain, [self.seg("Get", "your", "goddamn", "hands", "off", "me")]), ["goddamn"])
 
+    def test_an_unlikely_word_in_good_surroundings_is_not_believed(self):
+        plain = [self.seg("not", "even", "that", "because", "people", "are", "not")]
+        primed = self.seg("not", "even", "that", "fuck", "people", "are", "not")
+        primed["words"][3]["prob"] = 0.1
+        self.assertEqual(self.terms(plain, [primed]), [])
+
     def test_the_prompt_repeated_over_ordinary_speech_is_not_believed(self):
         plain = [self.seg("because", "they", "are", "going", "to", "advocate", "for", "you", "there")]
         primed = [self.seg("God", "damn", "it,", "you", "son", "of", "a", "bitch.")]
