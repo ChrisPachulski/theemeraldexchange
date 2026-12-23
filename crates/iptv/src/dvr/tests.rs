@@ -949,7 +949,7 @@ async fn a_recorder_killed_inside_the_window_resumes_after_what_it_recorded() {
 
 #[tokio::test]
 async fn redials_wait_longer_each_time_and_stop_at_the_bound() {
-    let r = rig(&format!("{COUNTED}exit 1\n"), NOW, &[]).await;
+    let r = rig(&format!("{COUNTED}{NO_FILE}exit 1\n"), NOW, &[]).await;
     let row = r.started().await;
     for (n, wait) in [10, 20, 40, 80, 160, 300, 300].into_iter().enumerate() {
         let got = r.exited(&row.id).await;
@@ -968,6 +968,46 @@ async fn redials_wait_longer_each_time_and_stop_at_the_bound() {
     r.tick_after(600).await;
     assert_eq!(r.spawns(), 8);
     assert!(!r.slot_held(&row.id));
+}
+
+/// Every redial until the recorder gives up, an hour before the window closes.
+async fn given_up(r: &Rig) -> Recording {
+    let row = r.started().await;
+    for deaths in 1..MAX_DEATHS {
+        assert_eq!(r.exited(&row.id).await.status, "recording");
+        r.tick_after(retry_delay(deaths).num_seconds()).await;
+        wait_for(|| r.spawns() == deaths as usize + 1).await;
+    }
+    r.exited(&row.id).await
+}
+
+/// An event channel that goes off air before its padded window closes: every
+/// redial is answered and ends at once, with ffmpeg exiting 0.
+#[tokio::test]
+async fn a_channel_that_goes_off_air_early_leaves_a_playable_recording() {
+    // The first ffmpeg records; the redials get nothing more.
+    let run = format!("{COUNTED}[ \"$out\" = pipe:1 ] || cat \"$c/media\" > \"$out\"\nexit 0\n");
+    let r = rig(&run, NOW, &[]).await;
+    std::fs::write(r.stub.dir.path().join("ctl/media"), ts_packet(90)).unwrap();
+    let got = given_up(&r).await;
+    // No error: the web app shows one on any row that has it.
+    assert_eq!((got.status.as_str(), got.error), ("completed", None));
+    let file = std::fs::read(got.file_path.unwrap()).unwrap();
+    assert_eq!(file, ts_packet(90));
+    r.tick_after(600).await;
+    assert_eq!(r.spawns(), MAX_DEATHS as usize);
+    assert!(!r.slot_held(&got.id));
+}
+
+#[tokio::test]
+async fn a_channel_that_never_sent_anything_fails_with_the_reason() {
+    let r = rig(&format!("{COUNTED}{NO_FILE}exit 0\n"), NOW, &[]).await;
+    let got = given_up(&r).await;
+    assert_eq!(got.status, "failed");
+    assert_eq!(
+        got.error.as_deref(),
+        Some("the channel's stream ended early (gave up after 8 tries)")
+    );
 }
 
 #[tokio::test]

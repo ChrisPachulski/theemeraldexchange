@@ -78,8 +78,8 @@ async fn file_len(path: impl AsRef<std::path::Path>) -> u64 {
         .map_or(0, |m| if m.is_file() { m.len() } else { 0 })
 }
 
-/// Deaths in a row, none after a healthy run, that end a recording as
-/// `failed`: the provider blocks accounts that keep reconnecting.
+/// Deaths in a row, none after a healthy run, that end a recording early: the
+/// provider blocks accounts that keep reconnecting.
 const MAX_DEATHS: u32 = 8;
 /// A recorder that ran this long before it died starts the count over.
 const HEALTHY_RUN: chrono::Duration = chrono::Duration::minutes(5);
@@ -802,8 +802,11 @@ impl FfmpegRecorder {
     }
 
     /// ffmpeg died inside the window. The row stays `recording` and a tick
-    /// after the delay dials again; too many deaths in a row fail it (what
-    /// was recorded stays on disk until the row is deleted).
+    /// after the delay dials again, until too many deaths in a row. Then it
+    /// ends like one whose window closed: `completed` over the media it has
+    /// (an event channel off air before its padded window is over), `failed`
+    /// with the reason without any. The reason is only logged for a completed
+    /// row: clients show a stored error whatever the status.
     async fn interrupted(&self, id: &str, exit: &Exit, now: DateTime<Utc>) -> sqlx::Result<()> {
         let sh = &self.0;
         let died_of = exit.describe();
@@ -838,7 +841,17 @@ impl FfmpegRecorder {
             );
             return Ok(());
         }
-        tracing::warn!(recording_id = id, died_of, deaths, "dvr recording given up");
+        let media = has_media(self.file_path_for(id)).await;
+        tracing::warn!(
+            recording_id = id,
+            died_of,
+            deaths,
+            media,
+            "dvr recording given up"
+        );
+        if media {
+            return mark_status(&sh.pool, id, "completed", None, None, now).await;
+        }
         let error = format!("{died_of} (gave up after {deaths} tries)");
         mark_status(&sh.pool, id, "failed", None, Some(&error), now).await
     }
