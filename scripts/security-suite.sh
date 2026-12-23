@@ -23,6 +23,9 @@
 #        NOT RUN | a part, or some of one, with the reason
 #        NOTE    | context, not a finding
 #
+# A broken and a repaired copy prove each rule read from the source:
+#   node --test scripts/security/suite/sites.test.mjs
+#
 # Exit: 0 clean, 1 findings, 2 nothing could be run there.
 # Everything stays on 127.0.0.1; only npm and cargo use the network.
 # SECURITY_SUITE_OUT (default: a directory under the target dir) gets
