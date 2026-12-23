@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, it, expect } from 'vitest'
 import { normalizeRootFolderPath, pickDefaultRootFolder } from './pickDefaultRootFolder'
 
@@ -26,8 +26,8 @@ const folders = fc
 describe('pickDefaultRootFolder properties', () => {
   // Fix 0c16892 (exact before normalized): a normalized-only match pre-filled
   // /data/Media for a curated /data/media when the upstream listed it first.
-  it('picks a configured folder the upstream lists verbatim, never a variant of it', () => {
-    fc.assert(
+  it('picks a configured folder the upstream lists verbatim, never a variant of it', async () => {
+    await fc.assert(
       fc.property(folders, fc.nat(), (fs, n) => {
         const want = fs[n % fs.length].path
         expect(pickDefaultRootFolder(fs, want)).toBe(want)
@@ -35,8 +35,8 @@ describe('pickDefaultRootFolder properties', () => {
     )
   })
 
-  it('falls back to the slash- and case-insensitive match, then to the first folder', () => {
-    fc.assert(
+  it('falls back to the slash- and case-insensitive match, then to the first folder', async () => {
+    await fc.assert(
       fc.property(folders, spelling, (fs, want) => {
         const verbatim = fs.find((f) => f.path === want)
         const loose = fs.find((f) => normalizeRootFolderPath(f.path) === normalizeRootFolderPath(want))
