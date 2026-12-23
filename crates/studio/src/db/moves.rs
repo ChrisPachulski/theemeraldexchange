@@ -681,7 +681,10 @@ impl Settle {
                 _ => None,
             };
             if price.is_none() {
-                why.push("price_unknown".to_string());
+                why.extend(p.needs_human.clone());
+                if p.needs_human.is_empty() {
+                    why.push("price_unknown".to_string());
+                }
                 me.out.questions.push(json!({
                     "ask": "price", "plan": i.id, "name": name, "interval": p.interval,
                     "currency": p.currency,
@@ -1389,15 +1392,23 @@ impl Settle {
                 continue;
             }
             let mut t = targets.remove(&i.id).unwrap_or(Target::Hold(vec![]));
-            if i.absent && i.fix.is_none() && matches!(t, Target::Renew { .. }) {
-                let until = i.written.get("at").and_then(Value::as_i64);
-                t = Target::Access {
-                    until: until.or(x.next_renewal_at.as_deref().and_then(parse_utc)),
-                    why: vec!["absent_from_newer_export".into()],
-                };
+            if i.absent && i.fix.is_none() {
+                let absent = "absent_from_newer_export".to_string();
+                match &mut t {
+                    Target::Renew { at, .. } => {
+                        t = Target::Access {
+                            until: Some(i.written["at"].as_i64().unwrap_or(*at)),
+                            why: vec![absent],
+                        };
+                    }
+                    Target::Hold(why) => {
+                        why.retain(|w| w != "renewal_date_has_passed");
+                        why.insert(0, absent);
+                    }
+                    _ => {}
+                }
             }
-            if matches!(t, Target::Renew { .. }) {
-            } else if x.coupon.is_some() {
+            if x.coupon.is_some() && !matches!(t, Target::Renew { .. }) {
                 self.out
                     .missing("coupon codes of members who do not renew here", 1);
             }

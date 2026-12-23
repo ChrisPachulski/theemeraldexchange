@@ -323,6 +323,13 @@ async fn held(h: &Harness, s: &Studio) -> HashMap<(String, String), Value> {
                 i["why"].as_array().is_some_and(|w| !w.is_empty()),
                 "held without a reason: {i}"
             );
+            for w in i["why"].as_array().unwrap() {
+                let says = w["says"].as_str().unwrap();
+                assert!(
+                    says.ends_with('.') || says.contains("Billing"),
+                    "no words for {w}"
+                );
+            }
             assert!(all.insert(key, i.clone()).is_none(), "listed twice: {i}");
         }
         match r["next"].as_str() {
@@ -647,7 +654,7 @@ fn words(s: &Option<String>) -> String {
         .join(" ")
 }
 
-async fn everything(s: &Studio) -> studio::db::Work {
+pub async fn everything(s: &Studio) -> studio::db::Work {
     s.db.billing_read(&Want {
         everything: true,
         ..Want::default()

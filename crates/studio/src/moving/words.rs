@@ -76,6 +76,37 @@ pub fn reason(code: &str) -> String {
         "price_differs_here" => {
             "The member pays another price on the old platform than the plan costs here."
         }
+        // The mover's finer reasons.
+        "date_empty" => "It has no date in the export.",
+        "date_unparseable" => "Its date is not readable.",
+        "date_ambiguous_day_month" => "In its date, day and month cannot be told apart.",
+        "date_invalid_date" => "Its date does not exist in the calendar.",
+        "date_date_only" => "The export gives the day but not the time of day.",
+        "date_no_seconds" => "The export gives the time without the seconds.",
+        "date_no_time_zone" => {
+            "Its time has no time zone. Choosing a time zone for the file settles this for everybody."
+        }
+        "date_dst_ambiguous" => "Its time happened twice, on the night the clocks went back.",
+        "date_dst_gap" => {
+            "Its time never happened: it falls in the hour skipped when the clocks went forward."
+        }
+        "date_sub_second" => "Its time has fractions of a second.",
+        "date_excel_serial" => "A spreadsheet turned its date into a day number.",
+        "price_disagrees" => "The export gives two different prices for it.",
+        "currency_unknown" => "The export does not say in which currency its price is.",
+        "price_units_or_cents" => "Its price could be in whole units or in cents.",
+        "price_separator_ambiguous" => {
+            "In its price, the decimal sign cannot be told from the thousands sign."
+        }
+        "price_unreadable" => "Its price is not readable.",
+        "price_missing" => "It has no price in the export.",
+        "product_not_in_export" => "Members refer to it, but it is not in the export itself.",
+        "only_seen_in_damaged_rows" => "Every row of this member in the export is damaged.",
+        "name_unreadable" => "The first and last name of this member cannot be told apart.",
+        "schedule_unreadable" => "It was scheduled, and the date it goes live is not readable.",
+        "product_conflict" | "collection_conflict" => {
+            "It appears twice in the export with different content."
+        }
         _ => "",
     };
     if !own.is_empty() {
