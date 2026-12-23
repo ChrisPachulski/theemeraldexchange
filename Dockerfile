@@ -60,7 +60,7 @@ FROM ${BIN_SOURCE} AS bin
 # prebuilt platform packages). VITE_API_BASE_URL is deliberately UNSET:
 # apiUrl() then falls back to window.location.origin, which is exactly right
 # for same-origin serving.
-FROM node:26-slim@sha256:aa8fa825983c9ce8c794de92beb9c5402572e07fb0b4b80164856497894cc722 AS spa-on
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS spa-on
 WORKDIR /spa
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
