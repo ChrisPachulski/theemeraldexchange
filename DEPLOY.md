@@ -628,6 +628,107 @@ The image does NOT bake an operator holdout in — it's household history,
 not source code. Grow it as `rec_log` + `rec_outcomes` accumulate; the
 optimizer's evaluation only gets sharper as the set grows.
 
+### Public-ratings prior (optional, owner-run, off until activated)
+
+The `ranker` recipe knows a film only by its TMDB metadata. `ranker_prior` is
+the same ranker plus what public users watched together: item vectors and
+popularity / quality scalars learned from a MovieLens-format dataset
+(`crates/recommender/src/prior.rs`). Films only; shows are unaffected.
+
+**Nothing here happens by itself.** The dataset is not downloaded by any
+script, image or CI job; migration `0011_title_prior` creates two empty
+tables; with no prior loaded `ranker_prior` is the ranker, call for call; and
+`ranker_prior` is never the default and never proposed by the optimizer.
+Loading a prior changes nothing that is served until you make `ranker_prior`
+the active recipe.
+
+**Licence.** GroupLens publishes the MovieLens datasets for non-commercial
+research use, and redistributing the data needs their permission (read the
+README inside the archive you download; it is the authority, and it asks for
+a citation). The prior file holds item-level aggregates only (per-title
+vectors, rating counts and means; no user rows, ids or timestamps), and
+records the dataset name and the SHA-256 of the files it was built from.
+Whether such derived vectors may leave your machines is your call: keep the
+dataset and the prior file on your workstation and the NAS, and do not commit
+them, bake them into an image or publish them unless you decide to.
+
+1. **Download** `ml-32m.zip` (or `ml-25m.zip`) yourself from
+   <https://grouplens.org/datasets/movielens/> and unzip it. Only
+   `ratings.csv` and `links.csv` are read.
+
+2. **Build**, on your workstation (not the NAS; it is a multi-minute,
+   multi-core compile-and-crunch):
+
+   ```bash
+   cargo run --release -p recommender --bin eex-recommender -- build-prior \
+     --movielens ~/ml-32m --out ~/eex-prior/ml-32m.prior \
+     --dim 64 --holdout-users 0.10 --seed 15
+   ```
+
+   It streams the ratings once (about 1 GB of RAM for the 32M set), splits
+   users by a seeded hash of `userId` (5% brand-new-household, 10% held-out,
+   2% calibration, the rest train; held-out and brand-new users never touch
+   training), factorizes the training users with implicit-feedback ALS on at
+   most 4 threads (`--threads`), and writes the prior plus
+   `ml-32m.prior.split.json` (the hash rule, seed and per-slice user counts;
+   no user data). Same input and flags, same bytes. `--alpha`, `--reg`,
+   `--iters`, `--min-count` are there to tune; the defaults come from the
+   literature, not from a search on this data.
+
+3. **Evaluate** on the users the build never saw:
+
+   ```bash
+   eex() { cargo run --release -q -p recommender --bin eex-recommender -- "$@"; }
+   eex prior-eval --movielens ~/ml-32m --prior ~/eex-prior/ml-32m.prior --slice heldout
+   eex prior-eval --movielens ~/ml-32m --prior ~/eex-prior/ml-32m.prior --slice newhousehold
+   ```
+
+   `heldout` folds each user's first 80% of ratings in as a household and
+   scores the rest; `newhousehold` gives the prior only 0, 3, 5 or 10 liked
+   titles. Each prints recall@20, nDCG@10 and AUC (4 stars and up against 2
+   and down) for the prior, for public popularity and for no prior, with
+   bootstrap 95% intervals by user. "No prior" there is an uninformed
+   ranking (MovieLens has no TMDB metadata for the content ranker); the
+   household's own before/after is step 4. While iterating on build flags,
+   add `--seal`: it refuses the `newhousehold` slice and leaves out the last
+   half of the held-out users (`--sealed-fraction` at build time), so they
+   stay untouched for one final `--grader` run, which scores only those
+   reserved users and prints totals only.
+
+4. **Check it on your own household**, offline, against a replay snapshot
+   (a copy of `exchange.db`; see `eex-recommender replay-eval`):
+
+   ```bash
+   eex load-prior ~/eex-prior/ml-32m.prior --db ~/eex-recsys-snap/exchange.db
+   export EEX_OWNER_SUB=...   # the household sub to replay
+   eex replay-eval --kind movie --recipe ranker
+   eex replay-eval --kind movie --recipe ranker_prior
+   ```
+
+5. **Load** it on the NAS (seconds; no rebuild, no restart needed):
+
+   ```bash
+   scp ~/eex-prior/ml-32m.prior theemeraldexchange:/mnt/user/appdata/exchange-backend/recommender-db/
+   ssh theemeraldexchange 'docker exec exchange-recommender eex-recommender load-prior /data/ml-32m.prior'
+   ```
+
+   The server reads a newly loaded prior at its next hourly warm or restart,
+   and only if `ranker_prior` is active. `eex-recommender unload-prior`
+   empties both tables again.
+
+6. **Activate**, when you are satisfied: `ranker_prior` goes live only as
+   the active `model_config` row, or as `RECOMMENDER_DEFAULT_RECIPE` when no
+   row is active. Once it is active and a film prior is loaded, a household
+   with a library but no judgments is ranked with the folded-in prior, and
+   one with nothing at all by public quality and popularity, instead of the
+   trending fallback. To go back, re-activate the previous recipe; the prior
+   tables can stay.
+
+Deploy order: migration `0011` assumes `0009` and `0010` ship in the same or
+an earlier image. The migrator applies only versions above the highest one
+already applied, so an image carrying `0011` without them would skip them
+for good.
+
 ### Rolling back
 
 ```bash
