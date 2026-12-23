@@ -673,3 +673,19 @@ async fn a_token_row_without_the_flag_keeps_the_members_role() {
     let me = call(&crate::router(st), "GET", "/api/me", &headers, None).await;
     assert_eq!(me.json()["user"]["role"], "admin", "{}", me.text);
 }
+
+#[test]
+fn a_network_is_an_ipv4_address_or_an_ipv6_64() {
+    let of = |v: &str, trust| {
+        let mut h = HeaderMap::new();
+        h.insert("cf-connecting-ip", v.parse().unwrap());
+        network(&h, trust)
+    };
+    assert_eq!(of("198.51.100.7", true).as_deref(), Some("198.51.100.7"));
+    assert_eq!(of("::ffff:198.51.100.7", true), of("198.51.100.7", true));
+    assert_eq!(of("2001:db8:1:2::9", true), of("2001:db8:1:2:f::1", true));
+    assert_ne!(of("2001:db8:1:3::9", true), of("2001:db8:1:2::9", true));
+    assert_eq!(of("nonsense", true), None);
+    assert_eq!(of("198.51.100.7", false), None);
+    assert_eq!(network(&HeaderMap::new(), true), None);
+}

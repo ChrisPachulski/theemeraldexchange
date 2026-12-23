@@ -9,6 +9,8 @@
 //!   POST /api/auth/device/link/claim  {code, typed, allow_admin}  (RequireAuth)
 //!   POST /api/auth/device/link/poll   {code, device_id}
 
+use std::net::{IpAddr, Ipv6Addr};
+
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
@@ -254,8 +256,22 @@ async fn start_inner(
     .into_response())
 }
 
+/// The network a trusted client address is on: an IPv4 address, or an IPv6
+/// /64 (the block one household gets). None when the address is untrusted,
+/// absent or not an address.
+fn network(headers: &HeaderMap, trust_proxy_headers: bool) -> Option<String> {
+    let (_, address) = client_address::trusted(headers, trust_proxy_headers)?;
+    Some(match address.parse::<IpAddr>().ok()?.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let [a, b, c, d, ..] = v6.segments();
+            format!("{}/64", Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
+        }
+    })
+}
+
 fn member_network(st: &AuthState, headers: &HeaderMap) -> Option<String> {
-    client_address::network(headers, st.config.trust_client_ip_headers)
+    network(headers, st.config.trust_client_ip_headers)
 }
 
 fn already_claimed() -> Response {
