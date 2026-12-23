@@ -1609,7 +1609,7 @@ mod real_ffmpeg {
         // MPEG-2 on the same PIDs and stays there; a new connection carries
         // MPEG-2 from its first packet. The copy session kept publishing
         // segments labelled H.264 that held MPEG-2.
-        let mpeg2 = Command::new("ffmpeg")
+        let mpeg2 = tokio::process::Command::new("ffmpeg")
             .args(["-v", "error", "-f", "lavfi", "-i"])
             .arg("testsrc2=size=160x90:rate=30")
             .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"])
@@ -1649,7 +1649,7 @@ mod real_ffmpeg {
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         for name in &segments[..2] {
-            let out = Command::new("ffmpeg")
+            let out = tokio::process::Command::new("ffmpeg")
                 .args(["-v", "error", "-xerror", "-i"])
                 .arg(s.dir.join(name))
                 .args(["-map", "0:v:0", "-f", "framecrc", "pipe:1"])
