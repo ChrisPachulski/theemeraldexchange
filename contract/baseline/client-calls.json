@@ -43,6 +43,11 @@
       "source": "deviceLink.claimDeviceLink"
     },
     {
+      "method": "POST",
+      "path": "/api/auth/device/link/inspect",
+      "source": "deviceLink.inspectDeviceLink"
+    },
+    {
       "method": "URL",
       "path": "/api/auth/device/link/poll",
       "source": "src/tv/packaged.ts"
