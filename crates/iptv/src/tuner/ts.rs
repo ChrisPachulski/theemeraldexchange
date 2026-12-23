@@ -956,6 +956,16 @@ pub(crate) mod tests {
             self.pes(V, pts, &es);
         }
 
+        /// Tables, an I picture and two more, each behind its sound.
+        pub fn gop(&mut self, interlaced: bool, five_one: bool) {
+            self.tables(0x81);
+            for f in 0..3 {
+                let pts = 900_000 + self.frame * 3003;
+                self.ac3(pts, five_one);
+                self.picture(f == 0, interlaced, 400);
+            }
+        }
+
         pub fn ac3(&mut self, pts: u64, five_one: bool) {
             let mut es = vec![0x0B, 0x77, 0, 0, 0x1C, 0x40];
             // acmod 7 + lfe, or acmod 2 without it.

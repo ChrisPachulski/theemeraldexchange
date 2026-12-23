@@ -76,6 +76,8 @@ async fn setup(pairs: &[(&str, &str)]) -> T {
     let mut all = vec![
         ("MEDIA_INTERNAL_PRINCIPAL_MODE", "enforce"),
         ("INTERNAL_PRINCIPAL_SECRET", PRINCIPAL_SECRET),
+        // Warm holds have tests of their own.
+        ("IPTV_TUNER_WARM", "0"),
     ];
     all.extend_from_slice(pairs);
     let (db, dir) = pool().await;
@@ -1171,7 +1173,10 @@ async fn a_grant_needs_a_free_tuner_and_says_who_has_them() {
             "{gone}"
         );
     }
-    assert!(dev.stream_hits().is_empty(), "a grant dials nothing");
+    // A grant tunes at once; a refused one never reached the device.
+    let mut dialed = dev.stream_hits();
+    dialed.dedup();
+    assert_eq!(dialed, ["v5.1", "v8.1"]);
 }
 
 #[tokio::test]
@@ -1187,8 +1192,8 @@ async fn a_second_device_with_the_channel_takes_the_overflow() {
         .add_host(&t.db, &second.host, "manual")
         .await
         .unwrap();
-    let ch = id_of(1, "5.1");
-    assert_eq!(t.grant(ch, "plex:7", "").await.status, StatusCode::OK);
+    let (ch, fox) = (id_of(1, "5.1"), id_of(1, "8.1"));
+    assert_eq!(t.grant(fox, "plex:7", "").await.status, StatusCode::OK);
     let g = t.grant(ch, "plex:8", "").await;
     assert_eq!(g.status, StatusCode::OK, "{:?}", g.body);
     let held: Vec<(String, i64)> = t
@@ -1201,7 +1206,7 @@ async fn a_second_device_with_the_channel_takes_the_overflow() {
     assert_eq!(
         held,
         [
-            ("10A1B2C3".to_string(), ch),
+            ("10A1B2C3".to_string(), fox),
             ("20D4E5F6".to_string(), id_of(2, "5.1"))
         ]
     );
@@ -1219,7 +1224,26 @@ async fn a_second_device_with_the_channel_takes_the_overflow() {
         second.stream_hits() == ["v5.1"]
     })
     .await;
-    // Both busy: the refusal names both devices.
+    // Someone else on the same channel shares that tuner.
+    let shared = t.grant(ch, "plex:9", "").await;
+    assert_eq!(shared.status, StatusCode::OK, "{:?}", shared.body);
+    assert_eq!(second.stream_hits().len(), 1);
+    assert_eq!(t.tuners().leases.in_use("20D4E5F6"), 1);
+    // Both busy with other channels: the refusal names both devices.
+    let rec = t.tuners().leases.join("20D4E5F6", 1, Purpose::Record, "r");
+    assert!(rec.is_err());
+    let sid = shared.json()["sessionId"].as_str().unwrap().to_string();
+    t.state.streams.tracker.release(&sid);
+    drop(g);
+    t.state
+        .streams
+        .tracker
+        .release_by_resource("plex:8", Kind::Live, &ch.to_string());
+    let _rec = t
+        .tuners()
+        .leases
+        .join("20D4E5F6", 1, Purpose::Record, "r")
+        .unwrap();
     let b = t.grant(ch, "plex:9", "").await.json();
     assert_eq!(b["devices"].as_array().unwrap().len(), 2);
     assert_eq!(b["holders"].as_array().unwrap().len(), 2);
@@ -1308,7 +1332,8 @@ async fn the_raw_proxy_streams_from_the_device_and_gives_the_tuner_back() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(&first[..], b"\x47\x40\x00\x10");
+    // The tables first, then from a picture on, in whole packets.
+    assert_eq!((&first[..3], first.len()), (&b"\x47\x40\x00"[..], 376));
     assert_eq!(dev.stream_hits(), ["v5.1"]);
     assert_eq!(dev.active(), 1);
     assert_eq!(t.tuners().leases.in_use("10A1B2C3"), 1);
@@ -1409,8 +1434,14 @@ fn fake_ffmpeg_that(dir: &std::path::Path, first: &str) -> (String, String) {
     (bin.display().to_string(), tmp.display().to_string())
 }
 
+/// The media playlist URL of a grant (a native player's grant points at the
+/// master playlist, whose one variant this is).
+fn media_url(grant: &Value) -> String {
+    grant["url"].as_str().unwrap().replace("&master=1", "")
+}
+
 #[tokio::test]
-async fn a_tuner_remux_dials_the_lineup_url_and_reencodes_mpeg2_from_the_start() {
+async fn a_tuner_remux_reads_the_hub_and_encodes_what_the_hub_saw() {
     let scratch = tempfile::tempdir().unwrap();
     let (bin, tmp) = fake_ffmpeg(scratch.path());
     let (t, dev) = with_device(
@@ -1421,20 +1452,19 @@ async fn a_tuner_remux_dials_the_lineup_url_and_reencodes_mpeg2_from_the_start()
         ],
     )
     .await;
-    let argv = async |number: &str, sub: &str| -> Vec<String> {
+    let argv = async |number: &str, sub: &str, client: &str| -> Vec<String> {
         let _ = std::fs::remove_file(scratch.path().join("argv"));
-        let g = t.grant(id_of(1, number), sub, "?client=avplayer").await;
+        let q = format!("?client={client}");
+        let g = t.grant(id_of(1, number), sub, &q).await;
         assert_eq!(g.status, StatusCode::OK, "{:?}", g.body);
         let m = t
-            .send(
-                "GET",
-                g.json()["url"].as_str().unwrap(),
-                (sub, "member"),
-                None,
-            )
+            .send("GET", &media_url(&g.json()), (sub, "member"), None)
             .await;
         assert_eq!(m.status, StatusCode::OK, "{:?}", m.body);
-        assert!(String::from_utf8_lossy(&m.body).contains("/remux/seg?t="));
+        let text = String::from_utf8_lossy(&m.body).into_owned();
+        assert!(text.contains("/remux/seg?t="), "{text}");
+        // Only the web player is offered blocking reloads.
+        assert_eq!(text.contains("CAN-BLOCK-RELOAD=YES"), client == "web");
         std::fs::read_to_string(scratch.path().join("argv"))
             .unwrap()
             .lines()
@@ -1444,24 +1474,115 @@ async fn a_tuner_remux_dials_the_lineup_url_and_reencodes_mpeg2_from_the_start()
     let after =
         |a: &[String], flag: &str| a.iter().position(|x| x == flag).map(|i| a[i + 1].clone());
 
-    let mpeg2 = argv("5.1", "plex:7").await;
-    assert_eq!(after(&mpeg2, "-i"), Some(dev.stream_url("5.1")));
+    let web = argv("5.1", "plex:7", "web").await;
+    assert_eq!(after(&web, "-i").as_deref(), Some("pipe:0"));
     assert_eq!(
-        after(&mpeg2, "-c:v").as_deref(),
-        Some("libx264"),
-        "{mpeg2:?}"
+        after(&web, "-protocol_whitelist").as_deref(),
+        Some("file,pipe"),
+        "ffmpeg opens no socket of its own"
     );
-    assert_eq!(
-        after(&mpeg2, "-http_proxy"),
-        Some(t.state.streams.live.remux.proxy_args().unwrap()[1].clone())
-    );
-    // H.264 from the tuner is copied, like a provider feed.
-    let h264 = argv("8.1", "plex:8").await;
-    assert_eq!(after(&h264, "-i"), Some(dev.stream_url("8.1")));
-    assert_eq!(after(&h264, "-c:v").as_deref(), Some("copy"));
-    // Neither counts as a provider connection.
+    assert_eq!(after(&web, "-c:v").as_deref(), Some("libx264"));
+    assert_eq!(after(&web, "-c:a").as_deref(), Some("aac"));
+    // Apple's player takes the AC-3 as it was sent.
+    let native = argv("5.1", "plex:8", "avplayer").await;
+    assert_eq!(after(&native, "-c:a").as_deref(), Some("copy"));
+    // Two viewers, one connection, one tuner, no provider connection.
+    assert_eq!(dev.stream_hits(), ["v5.1"]);
+    assert_eq!(t.tuners().leases.in_use("10A1B2C3"), 1);
     assert_eq!(t.state.streams.live_upstream_count(), 0);
-    assert_eq!(t.tuners().leases.in_use("10A1B2C3"), 2);
+    t.state
+        .streams
+        .live
+        .remux
+        .drain(Duration::from_secs(2))
+        .await;
+}
+
+#[tokio::test]
+async fn a_native_player_gets_a_master_playlist_that_announces_the_captions() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (bin, tmp) = fake_ffmpeg(scratch.path());
+    let env = [
+        ("IPTV_FFMPEG_BIN", bin.as_str()),
+        ("IPTV_REMUX_TMP_DIR", tmp.as_str()),
+    ];
+    let (t, _dev) = with_device(1, &env).await;
+    let ch = id_of(1, "5.1");
+    let g = t.grant(ch, "plex:7", "?client=avplayer").await.json();
+    let who = ("plex:7", "member");
+    let m = t.send("GET", g["url"].as_str().unwrap(), who, None).await;
+    let text = String::from_utf8_lossy(&m.body).into_owned();
+    assert!(text.contains("TYPE=CLOSED-CAPTIONS") && text.contains("INSTREAM-ID=\"CC1\""));
+    assert!(text.contains("CLOSED-CAPTIONS=\"cc\""));
+    let variant = text.lines().last().unwrap();
+    let url = format!("/api/iptv/stream/live/{ch}/remux/{variant}");
+    let m = t.send("GET", &url, who, None).await;
+    assert!(
+        String::from_utf8_lossy(&m.body).contains("#EXTINF"),
+        "{:?}",
+        m.body
+    );
+}
+
+#[tokio::test]
+async fn flipping_back_finds_the_encoder_where_it_was_left() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (bin, tmp) = fake_ffmpeg(scratch.path());
+    let (t, _dev) = with_device(
+        3,
+        &[
+            ("IPTV_FFMPEG_BIN", bin.as_str()),
+            ("IPTV_REMUX_TMP_DIR", tmp.as_str()),
+            ("IPTV_TUNER_WARM", "2"),
+        ],
+    )
+    .await;
+    let who = ("plex:7", "member");
+    let open = async |number: &str| {
+        let g = t.grant(id_of(1, number), "plex:7", "?client=web").await;
+        assert_eq!(g.status, StatusCode::OK, "{:?}", g.body);
+        let m = t.send("GET", &media_url(&g.json()), who, None).await;
+        assert_eq!(m.status, StatusCode::OK, "{:?}", m.body);
+    };
+    let sessions = || {
+        let mut v: Vec<(String, bool)> = t
+            .state
+            .streams
+            .live
+            .remux
+            .list()
+            .iter()
+            .map(|s| {
+                (
+                    s.session_id.clone(),
+                    t.state.streams.live.remux.is_paused(&s.session_id),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    open("5.1").await;
+    let first = sessions()[0].0.clone();
+    open("5.2").await;
+    let now = sessions();
+    assert_eq!(now.len(), 2);
+    assert!(
+        now.contains(&(first.clone(), true)),
+        "left, and frozen: {now:?}"
+    );
+    open("5.1").await;
+    assert!(
+        sessions().contains(&(first.clone(), false)),
+        "the same one again"
+    );
+    // Only the channel left last is kept.
+    open("8.1").await;
+    eventually("one running, one frozen", || {
+        let s = sessions();
+        s.len() == 2 && s.contains(&(first.clone(), true))
+    })
+    .await;
     t.state
         .streams
         .live
@@ -1472,7 +1593,6 @@ async fn a_tuner_remux_dials_the_lineup_url_and_reencodes_mpeg2_from_the_start()
 
 #[tokio::test]
 async fn a_remux_the_device_refuses_reports_tuner_busy_not_an_endless_warm_up() {
-    // ffmpeg gets the device's 805 as a failed open: it exits with no playlist.
     let scratch = tempfile::tempdir().unwrap();
     let (bin, tmp) = fake_ffmpeg_that(scratch.path(), "exit 1");
     let (t, dev) = with_device(
@@ -1483,23 +1603,185 @@ async fn a_remux_the_device_refuses_reports_tuner_busy_not_an_endless_warm_up() 
         ],
     )
     .await;
+    // An encoder that keeps dying: an ordinary warming retry.
+    let who = ("plex:7", "member");
     let g = t
         .grant(id_of(1, "8.1"), "plex:7", "?client=avplayer")
         .await
         .json();
-    let url = g["url"].as_str().unwrap();
-    // The device still has a free tuner: an ordinary warming retry.
-    let warming = t.send("GET", url, ("plex:7", "member"), None).await;
+    let warming = t.send("GET", &media_url(&g), who, None).await;
     assert_eq!(warming.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(warming.json()["error"], "remux_warming");
     // Another app holds every tuner: say so.
     dev.occupy(2);
-    let busy = t.send("GET", url, ("plex:7", "member"), None).await;
+    let g = t
+        .grant(id_of(1, "5.1"), "plex:7", "?client=avplayer")
+        .await
+        .json();
+    let busy = t.send("GET", &media_url(&g), who, None).await;
     assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         (&busy.json()["error"], &busy.json()["external"]),
         (&json!("tuner_busy"), &json!(true))
     );
+}
+
+// ---- warm channels ----------------------------------------------------------------
+
+#[tokio::test]
+async fn idle_tuners_hold_the_neighbours_and_what_the_client_points_at() {
+    let (t, dev) = with_device(4, &[("IPTV_TUNER_WARM", "2")]).await;
+    let (a, b, c) = (id_of(1, "5.1"), id_of(1, "5.2"), id_of(1, "8.1"));
+    let held = || t.tuners().warmer.held("10A1B2C3");
+    // Nobody watches: nothing is held. A hint alone is enough for one.
+    t.tuners().warm(&t.db).await.unwrap();
+    assert!(held().is_empty());
+    let hint = t.grant(c, "plex:7", "?intent=warm").await;
+    assert_eq!(hint.json(), json!({"ok": true, "warm": true}));
+    eventually("the hinted channel is held", || held() == [c]).await;
+    assert_eq!(t.state.streams.tracker.size(), 0, "a hint takes no slot");
+    // The provider's channels and unknown ones: nothing to hold, no error.
+    for id in [10, id_of(1, "19.1"), id_of(1, "77.7")] {
+        let hint = t.grant(id, "plex:7", "?intent=warm").await;
+        assert_eq!(
+            (hint.status, &hint.json()["warm"]),
+            (StatusCode::OK, &json!(false))
+        );
+    }
+
+    assert_eq!(t.grant(a, "plex:7", "").await.status, StatusCode::OK);
+    // The other two; ATSC 3.0 is never held (its sound cannot be decoded).
+    eventually("the neighbours are held", || held() == [b, c]).await;
+    eventually("all are tuned", || dev.active() == 3).await;
+    let d = t.admin("GET", "/api/iptv/tuners", None).await.json();
+    let d = &d["devices"][0];
+    assert_eq!(d["warm"], json!({"max": 2, "spare": 0, "held": [b, c]}));
+    assert_eq!(d["streams"].as_array().unwrap().len(), 3);
+    assert_eq!(d["streams"][0]["purpose"], "live");
+    assert_eq!(d["streams"][1]["purpose"], "warm");
+    // Watching a held channel takes no further connection.
+    let hits = dev.stream_hits().len();
+    assert_eq!(t.grant(b, "plex:8", "").await.status, StatusCode::OK);
+    assert_eq!(dev.stream_hits().len(), hits);
+}
+
+#[tokio::test]
+async fn warm_holds_leave_a_tuner_for_a_recording_about_to_start_and_for_other_apps() {
+    let (t, dev) = with_device(3, &[("IPTV_TUNER_WARM", "3")]).await;
+    let (a, b, c) = (id_of(1, "5.1"), id_of(1, "5.2"), id_of(1, "8.1"));
+    let held = || t.tuners().warmer.held("10A1B2C3");
+    assert_eq!(t.grant(a, "plex:7", "").await.status, StatusCode::OK);
+    eventually("both idle tuners hold a channel", || held() == [b, c]).await;
+    let at = |m: i64| {
+        (chrono::Utc::now() + chrono::TimeDelta::minutes(m))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let record = async |id: &str, start: i64| {
+        sqlx::query(
+            "INSERT INTO dvr_recordings (id, channel_stream_id, channel_name, title, start_utc,
+             stop_utc, status, created_at, updated_at) VALUES (?, ?, 'n', 't', ?, ?, 'scheduled', '', '')",
+        )
+        .bind(id)
+        .bind(c)
+        .bind(at(start))
+        .bind(at(start + 30))
+        .execute(&t.db)
+        .await
+        .unwrap();
+    };
+    record("later", 60).await;
+    t.tuners().warm(&t.db).await.unwrap();
+    assert_eq!(held().len(), 2);
+    record("soon", 3).await;
+    t.tuners().warm(&t.db).await.unwrap();
+    assert_eq!(held(), [b]);
+    assert_eq!(t.tuners().leases.free("10A1B2C3"), 1);
+
+    // It starts, on the channel somebody watches: no tuner more.
+    let ch = t.tuners().candidates(&t.db, a).await.unwrap().remove(0);
+    let mut rec = t
+        .tuners()
+        .record(&ch, "record:1", hub::Join::Oldest)
+        .unwrap();
+    assert!(rec.next().await.is_some());
+    assert_eq!(
+        t.tuners().leases.purpose_of("10A1B2C3", a),
+        Some(Purpose::Record)
+    );
+    let used = t.tuners().leases.tuners_in_use("10A1B2C3").len();
+    assert_eq!(used, 2);
+    // Two more recordings: the warm hold is gone within the call.
+    for id in [b, c] {
+        let ch = t.tuners().candidates(&t.db, id).await.unwrap().remove(0);
+        std::mem::forget(
+            t.tuners()
+                .record(&ch, &format!("record:{id}"), hub::Join::Oldest)
+                .unwrap(),
+        );
+    }
+    eventually("three connections", || dev.active() == 3).await;
+    t.tuners().warm(&t.db).await.unwrap();
+    assert!(held().is_empty());
+}
+
+#[tokio::test]
+async fn warming_stays_off_a_device_another_app_has_filled_and_off_a_scan() {
+    let (t, dev) = with_device(2, &[("IPTV_TUNER_WARM", "1")]).await;
+    let held = || t.tuners().warmer.held("10A1B2C3");
+    assert_eq!(
+        t.grant(id_of(1, "5.1"), "plex:7", "").await.status,
+        StatusCode::OK
+    );
+    eventually("one is held", || held().len() == 1).await;
+    eventually("and tuned", || dev.active() == 2).await;
+    dev.occupy(2);
+    dev.cut();
+    let hub = t.tuners().hubs.get("10A1B2C3", held()[0]).unwrap();
+    eventually("the warm channel is refused", || hub.refusal().is_some()).await;
+    t.tuners().warm(&t.db).await.unwrap();
+    assert!(held().is_empty());
+    dev.occupy(0);
+    t.tuners().warm(&t.db).await.unwrap();
+    assert!(held().is_empty(), "not right away again");
+}
+
+#[test]
+fn shared_leases_are_one_tuner_with_the_strongest_purpose() {
+    let pool = TunerPool::new(None);
+    pool.set_capacity("A", 2);
+    let warm = pool.join("A", 1, Purpose::Warm, "warm").unwrap();
+    let live = pool.join("A", 1, Purpose::Live, "live:1").unwrap();
+    let rec = pool.join("A", 1, Purpose::Record, "record:1").unwrap();
+    assert_eq!((pool.in_use("A"), pool.free("A")), (1, 1));
+    assert_eq!(pool.tuners_in_use("A"), [(1, Purpose::Record)]);
+    // Someone with their own connection is another tuner, same channel or not.
+    let own = pool.try_lease("A", 1, Purpose::Live, "live:2").unwrap();
+    assert_eq!(pool.in_use("A"), 2);
+    assert!(pool.join("A", 2, Purpose::Live, "live:3").is_err());
+    assert!(pool.would_join("A", 1, &[]) && !pool.would_join("A", 2, &[]));
+    // A shared tuner is free only when all who share it leave.
+    assert!(!pool.would_join("A", 2, &["live:1".into()]));
+    assert!(pool.would_join("A", 2, &["live:1".into(), "record:1".into()]));
+    assert!(
+        pool.preempt_for_record("A").is_none(),
+        "a recording and an active viewer"
+    );
+    drop((own, rec));
+    assert_eq!(pool.tuners_in_use("A"), [(1, Purpose::Live)]);
+    drop(live);
+    assert_eq!(pool.tuners_in_use("A"), [(1, Purpose::Warm)]);
+    // Full of warm holds: anybody gets a tuner, a further warm hold does not.
+    let other = pool.join("A", 2, Purpose::Warm, "warm2").unwrap();
+    assert!(pool.join("A", 3, Purpose::Warm, "warm3").is_err());
+    assert!(pool.would_join("A", 3, &[]));
+    let a = pool.try_lease("A", 3, Purpose::Record, "record:2").unwrap();
+    let b = pool.join("A", 4, Purpose::Preview, "live:4").unwrap();
+    assert!(!pool.is_held("A", 1) && !pool.is_held("A", 2));
+    drop((warm, other));
+    assert_eq!(pool.in_use("A"), 2);
+    assert_eq!(pool.preempt_for_record("A").unwrap().holder, "live:4");
+    drop((a, b));
+    assert_eq!(pool.in_use("A"), 0);
 }
 
 // ---- scan, enable/disable -----------------------------------------------------------
@@ -1697,7 +1979,7 @@ async fn the_service_serves_tuner_channels_with_no_xtream_credentials() {
         )
         .await;
     assert_eq!(res.status, StatusCode::OK);
-    eventually("the tuner is dialed", || dev.stream_hits() == ["v8.1"]).await;
+    assert_eq!(dev.stream_hits()[0], "v8.1");
     // An Xtream id is refused exactly as it was before there were tuners.
     channel(&t.db, 10, 1, "CNN", None, Some("cnn.us"), 1).await;
     let x = t.grant(10, "plex:7", "").await;

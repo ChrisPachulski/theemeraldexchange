@@ -960,14 +960,20 @@ async fn tuner_busy(s: &AppState, device_ids: &[String], external: bool) -> Resp
             .ok()
             .flatten()
             .and_then(|d| d.name);
-        let held = pool.leases(Some(id));
+        // A warm hold would have given way: it is never the reason.
+        let warm = |p: Purpose| p == Purpose::Warm;
+        let in_use = pool.tuners_in_use(id);
         devices.push(json!({
             "deviceId": id,
             "name": name,
             "tunerCount": pool.capacity(id),
-            "inUse": held.len(),
+            "inUse": in_use.iter().filter(|(_, p)| !warm(*p)).count(),
         }));
-        for l in held {
+        for l in pool
+            .leases(Some(id))
+            .into_iter()
+            .filter(|l| !warm(l.purpose))
+        {
             let title = match l.title {
                 Some(t) => Some(t),
                 None => session_title(s, Kind::Live, &l.channel.to_string()).await,
@@ -1453,8 +1459,8 @@ async fn tuner_manifest(
     let mut body = live.rewrite(&text, id, &session, sub);
     if web {
         body = body.replacen(
-            "#EXT-X-TARGETDURATION:",
-            "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXT-X-TARGETDURATION:",
+            "#EXTM3U\n",
+            "#EXTM3U\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n",
             1,
         );
     }

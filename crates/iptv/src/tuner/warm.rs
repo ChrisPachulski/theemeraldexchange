@@ -185,7 +185,7 @@ impl Warmer {
 async fn recordings_soon(db: &SqlitePool) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM dvr_recordings WHERE status = 'scheduled' AND channel_stream_id >= ?1 \
-         AND julianday(start_utc) <= julianday('now', ?2) AND julianday(stop_utc) > julianday('now')",
+         AND julianday(start_utc) - COALESCE(pad_start_secs, 0) / 86400.0 <= julianday('now', ?2) AND julianday(stop_utc) > julianday('now')",
     )
     .bind(super::TUNER_ID_BASE)
     .bind(RECORDING_SOON)

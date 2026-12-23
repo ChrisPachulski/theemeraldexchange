@@ -68,7 +68,7 @@ async fn describe(s: &AppState, d: store::DeviceRow) -> Value {
     v["tuners"] = json!(status.unwrap_or_default());
     v["inUse"] = json!(tuners.leases.in_use(&d.device_id));
     v["leases"] = json!(tuners.leases.leases(Some(&d.device_id)));
-    v["channels"] = json!(tuners.hubs.status(&d.device_id));
+    v["streams"] = json!(tuners.hubs.status(&d.device_id));
     v["warm"] = json!({
         "max": tuners.warmer.policy.max,
         "spare": tuners.warmer.policy.spare,
