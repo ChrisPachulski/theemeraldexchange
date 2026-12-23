@@ -7,6 +7,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 use crate::args::HwEncoder;
 use crate::encoders;
+use crate::plan::ReencodePolicy;
 use crate::{AppState, build_router};
 
 /// Resolve the encoder, sweep the scratch dir and serve until `shutdown`
@@ -81,6 +82,43 @@ pub async fn serve(
         }
     }
 
+    // Opt-in HEVC/AV1 re-encode (TRANSCODER_REENCODE_CODECS, default h264 =
+    // off). Each requested codec is smoke-tested on the RESOLVED family with
+    // the production encoder options; one that fails is dropped (logged once,
+    // inside the probe) and its sessions stay H.264. Nothing runs when the
+    // flag is unset.
+    let requested = ReencodePolicy::requested_from_env();
+    if !requested.is_empty() {
+        let policy = encoders::probe_reencode_codecs(&ffmpeg_bin, resolved, &requested).await;
+        tracing::info!(
+            ?requested,
+            usable = ?policy.codecs,
+            "re-encode codecs beyond H.264 (clients must also advertise fMP4 decode)"
+        );
+        state.sessions.set_reencode_policy(policy);
+    }
+
+    // Pre-encode store (TRANSCODER_PREENCODE_DIR; unset = feature fully off).
+    // Opened BEFORE the scratch boot-sweep so a store placed inside the scratch
+    // root is recognized and kept. A store that cannot be opened disables the
+    // feature for this boot; playback is unaffected.
+    let preencode = match crate::preencode::Config::from_env() {
+        Some(cfg) => match crate::preencode::Store::open(cfg.dir.clone(), cfg.max_bytes).await {
+            Ok(store) => {
+                state
+                    .sessions
+                    .set_preencode(crate::preencode::Handle::new(store.clone()));
+                store.spawn_guard();
+                Some((store, cfg.worker))
+            }
+            Err(e) => {
+                tracing::error!(dir = %cfg.dir.display(), error = %e, "pre-encode store unavailable; feature disabled");
+                None
+            }
+        },
+        None => None,
+    };
+
     // Durable scratch (not RAM tmpfs anymore): clear any session dirs orphaned
     // by a prior crash/restart before serving, so disk stays bounded by ACTIVE
     // sessions and a finished VOD title's segments never linger across restarts.
@@ -99,6 +137,12 @@ pub async fn serve(
         tracing::info!("keyframe warmer disabled via TRANSCODER_KEYFRAME_WARM=0");
         None
     };
+
+    // Overnight pre-encode worker: encodes queued titles into the store inside
+    // TRANSCODER_PREENCODE_WINDOW (no window = serve-only, the task exits).
+    let _preencode_worker = preencode.map(|(store, worker_cfg)| {
+        crate::preencode::Worker::new(state.sessions.clone(), store, worker_cfg).spawn()
+    });
 
     let host = std::env::var("TRANSCODER_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let port: u16 = std::env::var("TRANSCODER_PORT")

@@ -170,6 +170,19 @@ describe('buildHlsConfig', () => {
   it('keeps hls.js from changing the playback speed of a live channel', () => {
     expect(buildHlsConfig(false)).toMatchObject({ lowLatencyMode: false, maxLiveSyncPlaybackRate: 1 })
   })
+
+  it('leaves codec selection to the stream, so a re-encoded fMP4 HEVC plays like a copy', () => {
+    // fMP4 segments are appended as-is (no transmux), and the codec comes
+    // from the init segment or the master's CODECS. Nothing here may pin or
+    // filter codecs: a transcoder HEVC/AV1 re-encode must be accepted exactly
+    // like the HEVC copy-remux the same config already plays.
+    for (const vodHls of [false, true]) {
+      const config = buildHlsConfig(vodHls) as Record<string, unknown>
+      for (const key of ['videoPreference', 'audioPreference', 'defaultAudioCodec', 'capLevelToPlayerSize']) {
+        expect(config).not.toHaveProperty(key)
+      }
+    }
+  })
 })
 
 describe('selectHlsEngine', () => {

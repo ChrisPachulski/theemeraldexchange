@@ -523,6 +523,44 @@ async fn the_time_budget_covers_the_whole_redirect_chain() {
     assert!(started.elapsed() < Duration::from_millis(600));
 }
 
+/// Post a body to a peer that takes the connection and reads only after eight
+/// seconds, as media-core does with a recording that waits its turn.
+#[cfg(target_os = "linux")]
+async fn post_to_a_late_reader(allowed: Duration) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const BODY: u64 = 32 << 20;
+    let peer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", peer.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut conn, _) = peer.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        let _ = tokio::io::copy(&mut (&mut conn).take(BODY), &mut tokio::io::sink()).await;
+        let _ = conn
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+            .await;
+    });
+    let f = InternalFetcher::builder()
+        .origin(&base)
+        .unread_timeout(allowed)
+        .build()
+        .unwrap();
+    f.post(&base)
+        .body(vec![0u8; BODY as usize])
+        .send()
+        .await
+        .is_ok()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_body_left_unread_survives_as_long_as_it_is_allowed_to() {
+    let (short, long) = tokio::join!(
+        post_to_a_late_reader(Duration::from_secs(1)),
+        post_to_a_late_reader(Duration::from_secs(60)),
+    );
+    assert_eq!((short, long), (false, true));
+}
+
 /// `SONARR_URL=http://host` behind a proxy that sends http to https works on
 /// main (reqwest follows it), so it has to keep working.
 #[tokio::test]
