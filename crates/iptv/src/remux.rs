@@ -32,6 +32,7 @@ use crate::egress::{Egress, FFMPEG_PROXIED_PROTOCOLS};
 use crate::fingerprint::{FP_FPS, FP_FRAME_BYTES};
 use crate::streams::{DEAD_FEED_CLEAN_EOF, DeadFeeds, UPSTREAM_USER_AGENT, encode_uri_component};
 
+pub mod boot_sweep;
 mod cadence;
 mod history;
 pub(crate) mod memory;
@@ -771,7 +772,7 @@ impl Remux {
         let film = self.0.picture_checks && self.is_film(stream_id);
         let ms = chrono::Utc::now().timestamp_millis();
         let session_id = format!("remux:{stream_id}:{}:{ms}", safe_id_part(sub));
-        let dir = sh.tmp_dir.join(session_id.replace([':', '/'], "_"));
+        let dir = sh.tmp_dir.join(boot_sweep::session_dir_name(&session_id));
         std::fs::create_dir_all(&dir).map_err(|e| format!("remux dir: {e}"))?;
         let plan = Plan {
             session_id: session_id.clone(),
@@ -1024,7 +1025,7 @@ async fn read_frames(
 }
 
 fn remove_dir(dir: &Path) {
-    // Best effort; a stale dir is swept by the next session's exit at worst.
+    // Best effort; what a failure leaves is swept at the next boot.
     let _ = std::fs::remove_dir_all(dir);
 }
 

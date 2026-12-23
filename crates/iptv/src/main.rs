@@ -31,6 +31,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(Config::from_env().inspect_err(|e| tracing::error!("iptv config error: {e}"))?);
     let pool = db::open(&config.iptv_db_path).await?;
     let state = api::AppState::new(pool.clone(), config.clone());
+    // Before anything can tune or capture: the session dirs, and any ffmpeg
+    // still writing into one, of a process that died without its cleanup.
+    state.streams.live.remux.sweep_stale().await;
     let sync = CatalogSync::new(pool.clone(), config.clone());
     // Idle feed checks: every minute, only in the overnight window and only
     // when nobody has watched for 30 minutes (IPTV_FEED_CHECK=0 turns it off).
