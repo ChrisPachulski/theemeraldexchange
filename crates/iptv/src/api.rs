@@ -965,12 +965,16 @@ async fn internal_erase_member(
 /// How many streams and recordings this service is carrying, for media-core's
 /// background work to give way to. A count only, so any principal may ask.
 async fn internal_activity(State(s): State<AppState>) -> ApiResult {
-    let recording = s.dvr.as_ref().map_or(0, |d| {
-        use crate::dvr::Recorder;
-        d.running().len()
-    });
-    let active =
-        s.streams.tracker.list().len().max(recording) + s.streams.live.remux.live_upstream_count();
+    use crate::concurrency::Kind;
+    // The remux's count has the live streams and recordings, each once.
+    let on_demand = s
+        .streams
+        .tracker
+        .list()
+        .iter()
+        .filter(|x| matches!(x.kind, Kind::Vod | Kind::Series | Kind::Catchup))
+        .count();
+    let active = s.streams.live.remux.live_upstream_count() + on_demand;
     Ok(json_ok(&json!({ "active": active })))
 }
 
