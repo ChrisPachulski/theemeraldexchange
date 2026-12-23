@@ -1,4 +1,4 @@
-//! Proof against throwaway listeners: 127.0.0.2 / 127.0.0.3 stand in for
+//! Proof against throwaway listeners: a second loopback address stands in for
 //! public hosts (via the seam), 127.0.0.1 stays private. No live host is used.
 
 use std::collections::VecDeque;
@@ -12,7 +12,12 @@ use tokio::net::TcpListener;
 use super::*;
 use crate::resolve::{Lookup, LookupFuture};
 
+#[cfg(not(target_os = "macos"))]
 const PUBLIC_A: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+/// macOS puts only 127.0.0.1 and ::1 on its loopback interface.
+#[cfg(target_os = "macos")]
+const PUBLIC_A: IpAddr = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+/// Nothing listens here.
 const PUBLIC_B: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 3));
 const PRIVATE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -443,10 +448,10 @@ async fn redirects_are_capped_and_can_be_handed_back() {
 
 #[tokio::test]
 async fn credentials_stay_behind_on_a_cross_origin_hop() {
-    let dest = serve(PUBLIC_B, |_| ok("ok")).await;
+    let dest = serve(PUBLIC_A, |_| ok("ok")).await;
     let to = format!("http://b.example.com:{}/", dest.addr.port());
     let first = serve(PUBLIC_A, move |_| redirect(302, &to)).await;
-    public(&Script::new([vec![PUBLIC_A], vec![PUBLIC_B]]))
+    public(&Script::new([vec![PUBLIC_A], vec![PUBLIC_A]]))
         .get(format!("http://a.example.com:{}/", first.addr.port()))
         .bearer_auth("sekrit")
         .header("x-api-key", "sekrit")
@@ -522,8 +527,10 @@ async fn the_time_budget_covers_the_whole_redirect_chain() {
 /// main (reqwest follows it), so it has to keep working.
 #[tokio::test]
 async fn a_services_own_upgrade_to_https_is_followed_with_its_key() {
-    let tls = serve(PRIVATE, |_| ok("not really TLS")).await;
-    let port = tls.addr.port();
+    // Hangs up on the handshake.
+    let tls = TcpListener::bind((PRIVATE, 0)).await.unwrap();
+    let port = tls.local_addr().unwrap().port();
+    let dialed = tokio::spawn(async move { tls.accept().await.is_ok() });
     let origin = serve(PRIVATE, move |_| {
         redirect(301, &format!("https://127.0.0.1:{port}/api"))
     })
@@ -531,9 +538,8 @@ async fn a_services_own_upgrade_to_https_is_followed_with_its_key() {
     let base = format!("http://{}", origin.addr);
     let f = InternalFetcher::builder().origin(&base).build().unwrap();
     let err = f.get(&base).send().await.unwrap_err();
-    // Dialed: what fails is the handshake with this plain listener.
     assert!(err.blocked().is_none(), "{err:?}");
-    assert_eq!(tls.connections(), 1);
+    assert!(dialed.await.unwrap(), "https was dialed");
 
     let url = |s: &str| Url::parse(s).unwrap();
     for (from, to, same) in [

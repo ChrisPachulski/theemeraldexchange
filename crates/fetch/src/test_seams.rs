@@ -39,8 +39,8 @@ pub fn treat_url_as_private(base: &str) {
     PUBLIC.write().unwrap().retain(|(_, p)| *p != port);
 }
 
-/// Treat every port of `ip` as public, including as a DNS answer (which has
-/// no port to match). For scripted-resolver tests.
+/// Treat `ip` as public when it is a DNS answer (which has no port to match).
+/// Written in a URL it stays refused. For scripted-resolver tests.
 pub fn treat_ip_as_public(ip: IpAddr) {
     PUBLIC.write().unwrap().push((ip, None));
 }
@@ -50,5 +50,5 @@ pub(crate) fn exempt(ip: IpAddr, port: Option<u16>) -> bool {
         .read()
         .unwrap()
         .iter()
-        .any(|(i, p)| *i == ip && (p.is_none() || *p == port))
+        .any(|(i, p)| *i == ip && *p == port)
 }
