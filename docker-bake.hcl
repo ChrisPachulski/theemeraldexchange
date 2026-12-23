@@ -13,7 +13,7 @@
 //
 // Layer cache lives in the registry (CACHE_BASE-<service>:buildcache), not in
 // the 10 GB Actions cache, which is left to cargo. CACHE_WRITE=true only on
-// main pushes; PRs read it.
+// main pushes; PRs read it. A failed cache export never fails the push.
 
 variable "BASE" { default = "theemeraldexchange" }
 variable "SHA_TAG" { default = "sha-dev" }
@@ -31,7 +31,7 @@ function "cache_from" {
 }
 function "cache_to" {
   params = [svc]
-  result = CACHE_BASE != "" && CACHE_WRITE == "true" ? ["type=registry,ref=${CACHE_BASE}-${svc}:buildcache,mode=max"] : []
+  result = CACHE_BASE != "" && CACHE_WRITE == "true" ? ["type=registry,ref=${CACHE_BASE}-${svc}:buildcache,mode=max,ignore-error=true"] : []
 }
 
 target "_common" {

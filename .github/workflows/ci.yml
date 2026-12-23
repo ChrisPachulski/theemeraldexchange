@@ -132,6 +132,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job's token can write, and it runs dependency code.
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch, 2026-03-27; explicit `toolchain` input pins the actual compiler
         with:
@@ -262,6 +265,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job's token can write, and it runs dependency code.
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -341,11 +347,14 @@ jobs:
       - name: Record advisories in one issue (main only)
         # One open issue, rewritten each time, instead of a red main. Its
         # title is the key; close it once the dependency is bumped.
-        if: github.ref == 'refs/heads/main' && hashFiles(format('{0}/advisories.md', runner.temp)) != ''
+        # The file is tested in the shell: hashFiles() sees only the workspace,
+        # so on runner.temp it is always empty and the step never ran.
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           ADVISORIES: ${{ runner.temp }}/advisories.md
         run: |
+          [ -s "$ADVISORIES" ] || { echo "no advisories to record"; exit 0; }
           title="Dependency advisories"
           { echo "Found by CI on ${GITHUB_SHA} ($(date -u +%F)). The commit did not touch the dependency files, so the deploy gate was not blocked. Bump or replace the affected dependency, then close this issue."; echo; cat "$ADVISORIES"; } > body.md
           n=$(gh api "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" \
@@ -384,19 +393,26 @@ jobs:
     # Not on a draft pull request (see `on:` above).
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: ubuntu-latest
-    # A cold compile of all five binaries (new compiler image, evicted cache)
-    # takes about as long as the old job did; a normal run is minutes.
-    timeout-minutes: 30
+    # A cold run (first one, new compiler image, evicted cache) compiles all
+    # five binaries and every image layer, and exports the layer cache: longer
+    # than the old job, and a timeout would leave the commit without images. A
+    # normal run is minutes.
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
       # Deleting the superseded compile cache (see "Drop the cache" below).
       actions: write
     env:
-      PUSH: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+      # A manual run on main pushes too: that is what it is for (see `on:`),
+      # and the deploy gate counts it as this commit's verdict.
+      PUSH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job's token can write, and it runs dependency code.
+          persist-credentials: false
 
       - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
 
@@ -574,6 +590,9 @@ jobs:
       # there could ship a stale binary, so its rules are tested on every run.
       - name: Compile-cache freshness test
         run: scripts/test-ci-cargo-mtimes.sh
+
+      - name: Shared compile planning test
+        run: scripts/test-ci-build-binaries.sh
 
       - name: Owner sign-in command test
         run: scripts/test-let-me-in.sh
