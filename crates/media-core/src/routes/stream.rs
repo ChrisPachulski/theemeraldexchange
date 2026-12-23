@@ -196,6 +196,9 @@ impl StreamCapsQuery {
             native_hls: self.native_hls,
             alt_audio: self.alt_audio,
             dolby_vision: self.dolby_vision,
+            // Settled by the grant. A request that reaches the handoff wants a
+            // conversion, so the ordinary profile decides it.
+            original_file: false,
         }
     }
 }
