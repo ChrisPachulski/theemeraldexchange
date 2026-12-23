@@ -3,6 +3,7 @@
 // pass could drive is judged by the rules here, and marked `static`.
 import fs from 'node:fs'
 import path from 'node:path'
+import { composeDefault, defined, ffmpegGiven, fnOf, option, redirectOf, rustPolicy, split, unfolded } from './given.mjs'
 import { balanced, isRustTest, lineOf, production, walk } from './inventory.mjs'
 
 const VENDOR = /['"`]https:\/\/([a-z0-9.-]+)/i
@@ -29,6 +30,36 @@ const RS_FN = /\bfn\s+(\w+)/g
 
 // ── the Node server ─────────────────────────────────────────────────────────
 
+const near = (s, at) => { const [f, l] = (at ?? '').split(':'); return f === s.file && Math.abs(Number(l) - s.line) <= 2 }
+
+/** Every function that hands one of its own parameters to fetch, however
+ *  deep: name -> what its own code says about redirects. */
+function wrapping(texts) {
+  const found = new Map()
+  for (let round = 0; round < 4; round++) {
+    const before = found.size
+    for (const [file, text] of texts) for (const m of text.matchAll(/(?:function\*?\s+|(?:const|let)\s+)([A-Za-z_$][\w$]*)\s*(?:<[^>(]*>)?\s*(?:\(|(?::[^=\n]+)?=\s*(?:async\s*)?\()/g)) {
+      const f = !found.has(m[1]) && fnOf(text.slice(m.index), m[1])
+      if (!f) continue
+      for (const c of f.body.matchAll(/(?<![\w.$])([A-Za-z_$][\w$]*)\(/g)) {
+        if (c[1] !== 'fetch' && !found.has(c[1])) continue
+        const args = split(balanced(f.body.slice(c.index + c[0].length)) ?? '')
+        const first = args[0]?.match(/^[\w$]+/)?.[0]
+        if (!f.params.includes(first) || !/url|uri|input|href|endpoint|target|link|path|req/i.test(first) || !/^[\w$]+(\.(toString\(\)|href))?$/.test(args[0])) continue
+        const inner = found.get(c[1])
+        const scope = { text, at: m.index + f.from + c.index, near: f.body, param: (n) => f.params.includes(n) }
+        let said = redirectOf(args[inner ? inner.init : 1], scope, inner?.said?.otherwise)
+        if (inner?.said === 'never') said = 'never'
+        const init = typeof said === 'object' ? f.params.indexOf(said.param) : f.params.findIndex((p) => /init|opt/i.test(p))
+        found.set(m[1], { file, said, init: init < 0 ? 1 : init })
+        break
+      }
+    }
+    if (found.size === before) break
+  }
+  return found
+}
+
 /** `passes`: what outbound.mjs saw. Returns { sites, findings }. */
 export function nodeSites(tree, passes) {
   const files = walk(path.join(tree, 'server'), ['.ts']).filter((f) => !/\.test\.ts$|\/(test|mocks|scripts|__fixtures__)\//.test(f))
@@ -42,15 +73,17 @@ export function nodeSites(tree, passes) {
   guards = guards.filter((g) => !unused.includes(g))
   const consts = {}
   for (const t of texts.values()) for (const m of t.matchAll(/const (\w+)\s*(?::[^=\n]+)?=\s*(?:new URL\(\s*)?(['"`]https?:\/\/[^'"`]+)/g)) consts[m[1]] = m[2]
+  const wrappers = wrapping(texts)
   const sites = []
   for (const [file, text] of texts) {
     const add = (index, via, args) => {
       const line = lineOf(text, index)
       const fn = enclosing(text, index, TS_FN)
-      sites.push({ file, line, fn: fn.name, via, args, file_text: text, body: text.slice(fn.from, index + (args?.length ?? 0) + 400), language: 'ts' })
+      sites.push({ file, line, fn: fn.name, via, args, index, from: fn.from, body: text.slice(fn.from, index + (args?.length ?? 0) + 400), language: 'ts' })
     }
-    for (const m of text.matchAll(/(?<![\w.$]|function )(fetch|\w*[fF]etch\w*)\(/g)) {
-      if (m[1] !== 'fetch' && !/^(fetchWithTimeout|fetchStreamWithConnectTimeout|fetchJsonWithTimeout)$/.test(m[1]) && !guarded.has(m[1])) continue
+    for (const m of text.matchAll(/(?<![\w.$]|function )([A-Za-z_$][\w$]*)(?:<[\w<>[\]{}:;,'"| ]*>)?\(/g)) {
+      if (m[1] !== 'fetch' && !wrappers.has(m[1]) && !guarded.has(m[1])) continue
+      if (/(function|async)\s*$/.test(text.slice(Math.max(0, m.index - 12), m.index)) && fnOf(text.slice(m.index - 12), m[1])) continue
       add(m.index, m[1], balanced(text.slice(m.index + m[0].length)))
     }
     for (const m of text.matchAll(/new Anthropic\(|createRemoteJWKSet\(|(?<![\w.])https?\.(?:request|get)\(|new WebSocket\(|net\.(?:connect|createConnection)\(/g)) add(m.index, m[0].slice(0, -1), balanced(text.slice(m.index + m[0].length)))
@@ -58,9 +91,12 @@ export function nodeSites(tree, passes) {
   }
   for (const s of sites) {
     const at = `${s.file}:${s.line}`
-    const near = (x) => { const [f, l] = (x ?? '').split(':'); return f === s.file && Math.abs(Number(l) - s.line) <= 2 }
-    const own = seen.filter((x) => near(x.site))
-    const through = seen.filter((x) => x.chain.some(near))
+    // A library sends on its own time, with none of this code on the stack:
+    // what it sent is its one client's.
+    const kit = s.via === 'new Anthropic' && sites.filter((x) => x.via === s.via).length === 1
+    if (kit) for (const x of seen) if (!x.site && /(^|\.)anthropic\.com$/.test(x.host ?? '')) x.site = s.site = `${s.file}:${s.line}`
+    const own = seen.filter((x) => near(s, x.site))
+    const through = seen.filter((x) => x.chain.some((c) => near(s, c)))
     const all = own.length ? own : through
     s.at = at
     s.hosts = [...new Set(all.map((x) => x.spawn ?? x.host))]
@@ -72,19 +108,24 @@ export function nodeSites(tree, passes) {
       Object.assign(s, { verdict: 'open', proof: 'behaviour', what: what.join('; ') })
     } else if (all.some((x) => x.asked)) Object.assign(s, { verdict: 'checked', proof: 'behaviour', what: 'offered a redirect to loopback and refused it' })
     else if (all.length && all.every((x) => x.operator)) Object.assign(s, { verdict: 'operator', proof: 'behaviour', what: "goes only to the operator's own services" })
-    else Object.assign(s, staticTs(s, consts, guarded))
+    else Object.assign(s, staticTs(s, { consts, guarded, wrappers, texts, probed: new Set(passes.flatMap((p) => p.guards ?? []).map((g) => g.site.split(':')[0])) }))
   }
   // A second call in a function already shown open is the same hole.
   for (const s of sites) if (s.verdict === 'wrapper') { const o = sites.find((x) => x.file === s.file && x.fn === s.fn && x.verdict === 'open'); if (o) Object.assign(s, { verdict: 'open', what: `${o.what} (as at line ${o.line})`, again: true }) }
-  for (const s of sites) { delete s.file_text; delete s.body; delete s.args }
+  for (const s of sites) { delete s.body; delete s.args; delete s.index; delete s.from }
   const findings = []
-  // A wrapper's callers are the wrapper's finding.
-  for (const s of sites.filter((x) => x.verdict === 'open' && !x.again).sort((a, b) => (a.proof === 'static') - (b.proof === 'static'))) {
-    if (s.proof === 'behaviour' && !seen.some((x) => x.hit && x.site && x.site.startsWith(`${s.file}:`) && Math.abs(Number(x.site.split(':')[1]) - s.line) <= 2)) continue
-    if (findings.some((f) => f.where.startsWith(`${s.at} `))) continue
-    const inner = s.proof === 'static' && /^fetch\w+Timeout$/.test(s.via) && findings.find((f) => f.where.endsWith(` ${s.via}`))
-    if (inner) { inner.what = inner.what.replace(/\)?$/, (x) => `, ${s.what.match(/so (\S+) can/)?.[1] ?? 'a third party'} from ${s.at} by reading${x || ')'}`); continue }
-    findings.push({ part: 'outbound', kind: 'site', where: `${s.at} ${s.fn}`, what: `${s.what}${s.callers.length ? ` (${s.callers.join(', ')})` : ''}`, proof: s.proof })
+  // One line per site, and for a function that fetches what its caller names
+  // one per caller: each is repaired, or not, on its own.
+  const say = (f) => { if (!findings.some((x) => x.where === f.where && x.what === f.what)) findings.push({ part: 'outbound', kind: 'site', ...f }) }
+  for (const s of sites.filter((x) => x.verdict === 'open' && !x.again)) {
+    if (s.proof === 'static') { say({ where: `${s.at} ${s.fn}`, what: s.what, proof: 'static' }); continue }
+    const own = seen.filter((x) => x.hit && near(s, x.site))
+    if (!wrappers.has(s.fn)) { if (own.length) say({ where: `${s.at} ${s.fn}`, what: `${s.what}${s.callers.length ? ` (${s.callers.join(', ')})` : ''}`, proof: 'behaviour' }); continue }
+    for (const x of own) {
+      const [file, line] = (x.caller ?? '').split(':')
+      const c = sites.find((o) => o.file === file && Math.abs(o.line - Number(line)) <= 2)
+      say({ where: `${x.caller ?? s.at} ${c?.fn ?? ''}`.trim(), what: `${s.what} (${x.host ?? 'a stream'}, through ${s.fn} at ${s.at})`, proof: 'behaviour' })
+    }
   }
   for (const g of guards) {
     const all = [...new Set([...g.literal, ...g.resolved])]
@@ -92,42 +133,70 @@ export function nodeSites(tree, passes) {
     if (all.length || spelled) {
       const names = all.filter((a) => !g.literal.includes(a))
       const what = `the address guard lets through ${all.length} refused addresses: ${all.join(' ')}${names.length ? ` (${names.join(' ')} only when a name resolves there)` : ''}${spelled}`
-      const same = findings.find((f) => f.kind === 'address' && f.what === what)
-      if (same) same.where += `, ${g.site} ${g.fn}`
-      else findings.push({ part: 'outbound', kind: 'address', where: `${g.site} ${g.fn}`, what, proof: 'behaviour' })
+      findings.push({ part: 'outbound', kind: 'address', where: `${g.site} ${g.fn}`, what, proof: 'behaviour' })
     }
     if (g.rebind) {
       const what = 'the guard checks one DNS answer and connects to another'
-      const same = findings.find((f) => f.kind === 'rebind' && f.what === what)
-      if (same) same.where += `, ${g.site} ${g.fn}`
-      else findings.push({ part: 'outbound', kind: 'rebind', where: `${g.site} ${g.fn}`, what, proof: 'behaviour' })
+      findings.push({ part: 'outbound', kind: 'rebind', where: `${g.site} ${g.fn}`, what, proof: 'behaviour' })
     }
   }
   return { sites, findings, guards: guards.length, unused: unused.map((g) => `${g.site} ${g.fn}`) }
 }
 
-function staticTs(s, consts, guarded) {
+function staticTs(s, { consts, guarded, wrappers, texts, probed }) {
   const args = s.args ?? ''
   const ok = (what) => ({ verdict: 'checked', proof: 'static', what })
+  const text = texts.get(s.file)
+  const elsewhere = (n) => { for (const [f, t] of texts) if (f !== s.file && new RegExp(`export (?:const|function|async function) ${n.replace(/\$/g, '\\$')}\\b`).test(t)) return t; return null }
+  const scope = { text, at: s.index, near: s.body, other: (n) => { const t = elsewhere(n); return t && defined(t, n) }, fn: (n) => { const t = elsewhere(n); return t && fnOf(t, n) } }
+  const list = split(args)
+  /** How a function used in place of fetch treats a redirect. */
+  const standIn = (expr) => {
+    const name = expr.match(/^[\w$]+$/)?.[0]
+    if (name && guarded.has(name)) return 'never'
+    if (name && wrappers.has(name)) return wrappers.get(name).said
+    const f = name ? fnOf(text, name) ?? scope.fn(name) : { body: expr, params: [...(expr.match(/^(?:async\s*)?\(?([^)=]*)\)?\s*=>/)?.[1] ?? '').matchAll(/[\w$]+/g)].map((m) => m[0]) }
+    if (!f) return 'unknown'
+    const calls = [...f.body.matchAll(/(?<![\w.$])([A-Za-z_$][\w$]*)\(/g)].filter((c) => c[1] === 'fetch' || wrappers.has(c[1]) || guarded.has(c[1]))
+    if (!calls.length) return 'unknown'
+    return calls.every((c) => guarded.has(c[1]) || wrappers.get(c[1])?.said === 'never' || redirectOf(split(balanced(f.body.slice(c.index + c[0].length)) ?? '')[wrappers.get(c[1])?.init ?? 1], { ...scope, near: f.body, param: (n) => f.params.includes(n) }, wrappers.get(c[1])?.said?.otherwise) === 'never') ? 'never' : 'follows'
+  }
   if (guarded.has(s.via)) return ok('goes through the guard')
-  if (/redirect:\s*['"](manual|error)['"]/.test(args)) return ok('never follows a redirect itself')
-  const first = args.split(',')[0].trim()
-  const target = args.split(/,\s*\{/)[0]
+  if (s.via === 'createRemoteJWKSet') return ok('the library never follows a redirect')
+  if (s.via === 'new Anthropic') {
+    const own = option(list[0], 'fetch', scope)
+    const how = own ? standIn(own) : null
+    const opts = option(list[0], 'fetchOptions', scope)
+    if (how === 'never' || (opts && how !== 'follows' && redirectOf(opts, scope) === 'never')) return ok('its client is told never to follow a redirect')
+    if (how === 'unknown') return { verdict: 'unjudged', proof: 'static', what: 'its client is given a fetch of its own that could not be read' }
+    return { verdict: 'open', proof: 'static', what: 'the client follows redirects, so api.anthropic.com can send the request on to any address' }
+  }
+  if (/^(spawn|exec)/.test(s.via)) {
+    const g = /ffmpeg/i.test(s.via) ? ffmpegGiven(args, scope) : { url: false }
+    if (!g.url) return ok(g.piped ? 'ffmpeg reads only what it is piped' : 'runs a local program on a fixed site or a local file')
+    if (g.proxied) return ok('ffmpeg dials through a checking proxy')
+    if (g.local) return ok('ffmpeg may open no network protocol')
+    return { verdict: 'open', proof: 'static', what: "gives ffmpeg a provider's URL, and ffmpeg follows the provider's redirects to any address" }
+  }
+  const w = wrappers.get(s.via)
+  const enclosing = fnOf(text.slice(s.from), s.fn)
+  const said = w?.said === 'never' ? 'never' : redirectOf(list[w ? w.init : 1], { ...scope, param: (n) => enclosing?.params.includes(n) }, w?.said?.otherwise)
+  if (said === 'never') {
+    // Told not to, so whoever follows is this code. A guard that was probed
+    // has shown what it does; anything else nobody drove is not known.
+    const byHand = /headers\.get\(\s*['"]location['"]/i.test(enclosing?.body ?? s.body)
+    return byHand && !probed.has(s.file) ? { verdict: 'unjudged', proof: 'static', what: 'follows redirects by its own code, which nothing here could drive' } : ok('never follows a redirect itself')
+  }
+  if (option(list[w ? w.init : 1], 'dispatcher', scope)) return { verdict: 'unjudged', proof: 'static', what: 'dials through an agent of its own, which nothing here could drive' }
+  const first = list[0] ?? ''
   let dest = first
   for (let i = 0; i < 3; i++) { const m = dest.match(/^(\w+)$/) && s.body.match(new RegExp(`(?:const|let) ${dest}\\s*(?::[^=\\n]+)?=\\s*([^\\n]+)`)); if (!m) break; dest = m[1] }
-  const named = [...`${dest} ${target}`.matchAll(/\b([A-Z][A-Z_]+)\b/g)].map((m) => consts[m[1]]).filter(Boolean)
+  const named = [...`${dest} ${first}`.matchAll(/\b([A-Z][A-Z_]+)\b/g)].map((m) => consts[m[1]]).filter(Boolean)
   const host = (dest.match(VENDOR) ?? named.join(' ').match(VENDOR))?.[1]
-  if (s.via === 'createRemoteJWKSet') return ok('the library never follows a redirect')
-  if (s.via === 'new Anthropic') return { verdict: 'open', proof: 'static', what: 'the client follows redirects, so api.anthropic.com can send the request on to any address' }
-  if (/^(spawn|exec)/.test(s.via)) {
-    if (/ffmpeg/i.test(s.via) && /['"]-(user_agent|rw_timeout|reconnect|protocol_whitelist)['"]|spawnUpstream|UpstreamUrl|upstreamUrl/.test(s.file_text)) {
-      return /http_proxy/.test(s.file_text) ? ok('ffmpeg dials through a checking proxy')
-        : { verdict: 'open', proof: 'static', what: "gives ffmpeg a provider's URL, and ffmpeg follows the provider's redirects to any address" }
-    }
-    return ok('runs a local program on a fixed site or a local file')
-  }
   if (host) return { verdict: 'open', proof: 'static', what: `follows redirects, so ${host} can send the request on to any address` }
-  if (/dsn/i.test(s.file_text) && /storeUrl|dsn/i.test(dest)) return { verdict: 'operator', proof: 'static', what: "goes to the operator's own crash reporting" }
+  if (/\b(creds|panel|xtream)\b/i.test(unfolded(dest, scope, 2))) return { verdict: 'open', proof: 'static', what: 'follows redirects, so the IPTV provider can send the request on to any address' }
+  if (/dsn/i.test(unfolded(dest, scope, 3)) || (/dsn/i.test(text) && /storeUrl/.test(dest))) return { verdict: 'operator', proof: 'static', what: "goes to the operator's own crash reporting" }
+  if (enclosing?.params.includes(first.match(/^\w+/)?.[0]) && wrappers.has(s.fn)) return { verdict: 'wrapper', proof: 'static', what: 'fetches what its caller names; see the callers' }
   if (/env\.\w*(url|host|dsn)/i.test(dest) || /\benv\.\w*(Url|URL|HOST)\b/.test(s.body)) return { verdict: 'operator', proof: 'static', what: "goes to the operator's own service" }
   if (/^(url|input|currentUrl|requestUrl|initialUrl)$/.test(first)) return { verdict: 'wrapper', proof: 'static', what: 'fetches what its caller names; see the callers' }
   return { verdict: 'unjudged', proof: 'static', what: `destination not understood: ${dest.slice(0, 60)}` }
@@ -142,6 +211,7 @@ export function rustSites(tree, driven) {
   const fetchCrate = fs.existsSync(path.join(tree, 'crates/fetch'))
   const sites = []
   const texts = files.map((f) => ({ file: path.relative(tree, f), crate: path.relative(path.join(tree, 'crates'), f).split('/')[0], text: stripComments(production(fs.readFileSync(f, 'utf8'))) }))
+  const crateText = (c) => texts.filter((t) => t.crate === c).map((t) => t.text).join('\n')
   // Each client a crate builds, and whether it follows redirects by itself.
   const clients = []
   for (const t of texts) {
@@ -149,8 +219,8 @@ export function rustSites(tree, driven) {
       if (!/reqwest/.test(t.text)) continue
       const chain = t.text.slice(m.index, m.index + 900).split(/\.build\(\)/)[0]
       if (m[2] === 'builder' && !/\.build\(\)/.test(t.text.slice(m.index, m.index + 900))) continue
-      const pol = m[2] === 'builder' ? chain.match(/\.redirect\(([^;]*?)\)\s*(?:\.|$)/s)?.[1] : null
-      clients.push({ ...t, line: lineOf(t.text, m.index), fn: enclosing(t.text, m.index, RS_FN).name, follows: !/Policy::none|redirect::Policy::none/.test(pol ?? '') })
+      const policy = rustPolicy(chain, crateText(t.crate))
+      clients.push({ ...t, line: lineOf(t.text, m.index), fn: enclosing(t.text, m.index, RS_FN).name, policy, follows: policy === 'follows' })
     }
   }
   for (const t of texts) {
@@ -171,7 +241,7 @@ export function rustSites(tree, driven) {
   }
   const findings = []
   for (const s of sites.filter((x) => x.verdict === 'open' && !x.reported)) {
-    const key = `${s.client ?? s.at}`
+    const key = `${s.client ?? s.at} ${s.fn}`
     const same = findings.find((f) => f.key === key)
     if (same) { same.lines.push(s.line); continue }
     findings.push({ key, lines: [s.line], file: s.file, part: 'outbound', kind: 'site', what: s.what, proof: 'static', fn: s.fn })
@@ -192,10 +262,11 @@ function staticRust(s, t, body, clients, fetchCrate) {
   const use = inFile.length ? inFile : clients
   if (!use.length) return { verdict: 'unjudged', proof: 'static', what: 'its client was not found' }
   const c = use.find((x) => x.follows)
-  if (!c) return ok(/guard/.test(t.text) ? 'follows no redirect itself; hops go through the guard' : 'never follows a redirect')
+  if (!c && use.some((x) => x.policy === 'unknown')) return { verdict: 'unjudged', proof: 'static', what: "its client's redirect policy could not be read" }
+  if (!c) return ok(use.every((x) => x.policy === 'checks') ? 'its client checks where each redirect goes' : /\bLOCATION\b/.test(body) ? 'follows no redirect itself; its own code looks at each hop' : 'never follows a redirect')
   s.client = `${c.file}:${c.line}`
   const operator = /transcoder_url|media_core_url|sonarr|radarr|sab_url|plex_server|recommender_url|iptv_service|config\.\w*_url/i
-  const vendor = t.text.match(/"https:\/\/([a-z0-9.-]+)/)?.[1]
+  const vendor = body.match(/"https:\/\/([a-z0-9.-]+)/)?.[1] ?? [...body.matchAll(/\b([A-Z][A-Z_]{3,})\b/g)].map((m) => t.text.match(new RegExp(`const ${m[1]}\\b[^=]*=\\s*"https://([a-z0-9.-]+)`))?.[1]).find(Boolean) ?? t.text.match(/"https:\/\/([a-z0-9.-]+)/)?.[1]
   if (operator.test(body) && !VENDOR.test(body)) return ok("goes to the operator's own service", 'operator')
   if (vendor) return { verdict: 'open', proof: 'static', what: `the client built at ${c.file}:${c.line} follows redirects, so ${vendor} can send the request on to any address` }
   return ok("goes to the operator's own service", 'operator')
@@ -210,9 +281,17 @@ export function pythonSites(tree) {
     if (/\/(tests|eval|research)\//.test(f)) continue
     const text = fs.readFileSync(f, 'utf8')
     const file = path.relative(tree, f)
-    for (const m of text.matchAll(/httpx\.(AsyncClient|Client|get|post)\(|requests\.(get|post|Session)\(|urllib\.request\.urlopen\(/g)) {
+    for (const m of text.matchAll(/\b(?:httpx\.(?:AsyncClient|Client|get|post|request|stream)|requests\.(?:get|post|request|Session)|aiohttp\.ClientSession|urllib\.request\.urlopen)\(/g)) {
       const args = balanced(text.slice(m.index + m[0].length)) ?? ''
-      const follows = m[0].startsWith('httpx') ? /follow_redirects\s*=\s*True/.test(args) : !/allow_redirects\s*=\s*False/.test(args)
+      const lib = m[0].match(/^\w+/)[0]
+      // A client's own calls may say otherwise than it does.
+      const client = /Client|Session/.test(m[0]) && (text.slice(0, m.index).match(/([\w.]+)\s*(?::[^=\n]+)?=\s*(?:await\s+)?$/)?.[1] ?? text.slice(m.index + m[0].length + args.length).match(/^\)\s+as\s+(\w+)/)?.[1])
+      const calls = client ? [...text.matchAll(new RegExp(`(?<![\\w.])${client.replace(/\./g, '\\.')}\\.(?:get|post|put|request|stream|send)\\(`, 'g'))].map((c) => balanced(text.slice(c.index + c[0].length)) ?? '') : []
+      const word = lib === 'httpx' ? 'follow_redirects' : 'allow_redirects'
+      const says = (a) => (pyTrue(a, word, text) ?? null)
+      const byDefault = says(args) ?? lib !== 'httpx'
+      const capped = client && new RegExp(`${client.replace(/\./g, '\\.')}\\.max_redirects\\s*=\\s*0\\b`).test(text)
+      const follows = !capped && (calls.length ? calls.some((a) => says(a) ?? byDefault) : byDefault)
       const s = { file, line: lineOf(text, m.index), at: `${file}:${lineOf(text, m.index)}`, fn: '', language: 'python', via: m[0].slice(0, -1), hosts: [], proof: 'static',
         verdict: follows ? 'open' : 'checked', what: follows ? 'follows redirects anywhere' : 'never follows a redirect' }
       sites.push(s)
@@ -220,6 +299,14 @@ export function pythonSites(tree) {
     }
   }
   return { sites, findings }
+}
+
+/** Whether a keyword argument is true; undefined when it is not given. */
+function pyTrue(args, word, text) {
+  const v = args.match(new RegExp(`\\b${word}\\s*=\\s*(\\w+)`))?.[1]
+  if (v === undefined) return undefined
+  if (/^(True|False)$/.test(v)) return v === 'True'
+  return text.match(new RegExp(`^\\s*${v}\\s*(?::[^=\\n]+)?=\\s*(True|False)`, 'm'))?.[1] !== 'False'
 }
 
 /** ARCHITECTURE.md section 3: the compose defaults enforce the principal, and
@@ -234,10 +321,12 @@ export function compose(tree) {
       const s = l.match(/^ {2}([\w-]+):\s*$/)
       if (s) service = s[1]
       if (/^\s*#/.test(l)) return
-      const mode = l.match(/(\w*INTERNAL_PRINCIPAL_MODE):\s*"?(?:\$\{\w+:-(\w*)\}|(\w+))/)
-      if (mode && (mode[2] ?? mode[3]) !== 'enforce') findings.push({ part: 'sidecars', kind: 'posture', where: `${file}:${i + 1} ${service}`, what: `runs with ${mode[1]}=${(mode[2] ?? mode[3]) || 'unset'} by default: it answers callers with no valid principal`, proof: 'static' })
-      const pub = l.match(/^\s*-\s*"?(?:\$\{[^}]*\}:)?(\d+\.\d+\.\d+\.\d+:)?(\d+):(8002|8003|8004|8000)"?\s*$/)
-      if (pub && !/^127\./.test(pub[1] ?? '')) findings.push({ part: 'sidecars', kind: 'posture', where: `${file}:${i + 1} ${service}`, what: `publishes port ${pub[2]} on every interface`, proof: 'static' })
+      const mode = l.match(/^\s*(?:-\s*)?["']?(\w*INTERNAL_PRINCIPAL_MODE)\s*[:=]\s*(.*?)["']?\s*(?:#.*)?$/)
+      const value = mode && composeDefault(mode[2])
+      if (mode && !/^(enforce|MUST-BE-SET)$/.test(value)) findings.push({ part: 'sidecars', kind: 'posture', where: `${file}:${i + 1} ${service}`, what: `runs with ${mode[1]}=${value || 'unset'} by default: it answers callers with no valid principal`, proof: 'static' })
+      const pub = l.match(/^\s*-\s*(["']?[\d.${}:?\w-]+["']?)\s*(?:#.*)?$/)
+      const port = pub && composeDefault(pub[1]).match(/^(?:(\[?[\w.:]*\]?):)?(\d+):(8000|8002|8003|8004)(?:\/tcp)?$/)
+      if (port && !/^(127\.|localhost|\[?::1)/.test(port[1] ?? '')) findings.push({ part: 'sidecars', kind: 'posture', where: `${file}:${i + 1} ${service}`, what: `publishes port ${port[2]} on every interface`, proof: 'static' })
     })
   }
   return findings

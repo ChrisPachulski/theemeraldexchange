@@ -6,6 +6,7 @@ import child from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { byCallers } from './common.mjs'
 import { compose, nodeSites, pythonSites, rustSites } from './sites.mjs'
 
 const [tree, out, cache, label] = process.argv.slice(2)
@@ -154,6 +155,49 @@ async function nodePermissions(why) {
   say('Node permissions done')
 }
 
+/** The stories of promises.mjs, in four households: one as it is deployed,
+ *  one behind no trusted proxy and with small allowances, one whose Radarr and
+ *  Sonarr are down, and a new one nobody owns yet. */
+async function promises(kind, env = {}) {
+  const phases = await Promise.all(['main', 'strict', 'outage', 'unclaimed'].map(async (phase) => {
+    const f = path.join(out, `promises-${kind}-${phase}.json`)
+    const args = [tree, f, kind, phase]
+    const log = `promises-${kind}-${phase}`
+    const r = kind === 'node' ? await script('promises.mjs', args, log)
+      : await run('node', ['--no-warnings', path.join(here, 'promises.mjs'), ...args], { log, limit: 240, env: { TMPDIR: tmp, ...env } })
+    const j = read(f)
+    if (!j) skip(`promises (${phase}), ${kind === 'node' ? 'Node' : 'Rust'} gateway`, `it did not finish: ${tail(r)}`)
+    return j
+  }))
+  const f = path.join(out, `promises-${kind}-settings.json`)
+  const r = await run('node', ['--no-warnings', path.join(here, 'settings.mjs'), tree, f, kind, ...(kind === 'node' ? ['--import', tsx] : [])], { log: `promises-${kind}-settings`, limit: 300, env: { TMPDIR: tmp, ...env } })
+  if (read(f)) phases.push(read(f))
+  else skip(`settings, ${kind === 'node' ? 'Node' : 'Rust'} gateway`, `it did not finish: ${tail(r)}`)
+  say(`${kind === 'node' ? 'Node' : 'Rust'} promises done`)
+  const got = phases.filter(Boolean)
+  return got.length ? { gateway: kind, findings: got.flatMap((x) => x.findings), asked: got.flatMap((x) => x.asked), not_asked: got.flatMap((x) => x.not_asked) } : null
+}
+
+/** The Rust gateway's own router, served on loopback for the stories. */
+async function rustPromises() {
+  const file = path.join(tree, 'crates/gateway/tests/security_promises.rs')
+  const build = () => run('cargo', ['test', '-p', 'gateway', '--test', 'security_promises', '--no-run'], { log: 'cargo-promises' })
+  let r = await build()
+  for (let i = 0; r.code !== 0 && process.env.SUITE_OVERLAID === '1' && i < 6; i++) {
+    // Each seam is one line; what this commit does not have goes.
+    const at = new Set([...r.text.matchAll(/--> .*?security_promises\.rs:(\d+)/g)].map((m) => Number(m[1])))
+    const lines = fs.readFileSync(file, 'utf8').split('\n')
+    const cut = [...at].filter((n) => /^ {4}[cs]\./.test(lines[n - 1] ?? ''))
+    if (!cut.length) break
+    report.notes.push(`Rust promises: this commit has no seam for ${cut.map((n) => lines[n - 1].trim().split(' ')[0]).join(', ')}`)
+    fs.writeFileSync(file, lines.filter((_, n) => !cut.includes(n + 1)).join('\n'))
+    r = await build()
+  }
+  const bin = r.text.match(/Executable .*?security_promises\.rs \(([^)]+)\)/)?.[1]
+  if (r.code !== 0 || !bin) { skip('promises, Rust gateway', `its server does not build here: ${tail(r)}`); return null }
+  return promises('rust', { SUITE_GATEWAY: path.resolve(tree, bin) })
+}
+
 async function nodeOutbound(why) {
   if (!node) return []
   if (why) { skip('outbound requests of the Node gateway, by behaviour', why); return [] }
@@ -223,9 +267,9 @@ const installed = modules()
 const built = services().then(async (no) => { await recommender(); return no })
 const [noModules, noServices] = await Promise.all([installed, built])
 const why = noModules ?? (node && noServices) ?? null
-const rust = rustPermissions()
-const [, passes, svc] = await Promise.all([nodePermissions(why), nodeOutbound(why), sidecars()])
-const matrix = await rust
+const rust = rustPermissions().then(async (m) => [m, gateway ? await rustPromises() : null])
+const [, passes, svc, nodeKept] = await Promise.all([nodePermissions(why), nodeOutbound(why), sidecars(), node && !why ? promises('node') : null])
+const [matrix, rustKept] = await rust
 
 // ── one report ──────────────────────────────────────────────────────────────
 
@@ -246,16 +290,22 @@ if (matrix) {
   for (const c of matrix.failures) {
     // One hole per route and way of being wrong, not one per cell.
     const how = c.got.replace(/^\d+(, ran .*)?/, (m) => m.replace(/ \(its handler answered \d+\)/g, ''))
-    const k = `${c.route}|${c.check ?? ''}|${how.replace(/^\d+/, '')}`
+    const k = `${c.route}|${c.check ?? ''}|${how}|${c.caller}`
     const g = group.get(k) ?? { part: 'permissions', kind: c.check ?? 'cell', gateway: 'rust', where: `${c.route}${c.source ? ` (${c.source})` : ''}`, what: `expected ${c.expected}, got ${how}`, callers: [], spellings: [], proof: 'behaviour' }
-    if (!g.callers.includes(c.caller)) g.callers.push(c.caller)
+    g.callers = [c.caller]
     if (!g.spellings.includes(c.spelling)) g.spellings.push(c.spelling)
     group.set(k, g)
   }
-  report.findings.push(...group.values())
+  report.findings.push(...byCallers([...group.values()]))
   for (const r of matrix.summary.routes_without_policy) report.no_policy.push({ part: 'permissions', kind: 'no-policy', gateway: 'rust', where: r, what: "today's policy has no such route", callers: [], spellings: [], proof: 'behaviour' })
   report.absent ??= matrix.summary.policy_rows_absent_here
   if (!matrix.summary.sidecars_in_process) skip('permissions, Rust gateway: cells the services decide', 'not every service could be built at this commit, so stand-ins that refuse nothing took their place')
+}
+for (const p of [nodeKept, rustKept]) if (p) {
+  const name = p.gateway === 'node' ? 'Node' : 'Rust'
+  report.parts[`${p.gateway}_promises`] = { asked: p.asked, not_asked: p.not_asked }
+  report.findings.push(...p.findings.map((f) => ({ ...f, gateway: p.gateway })))
+  if (p.not_asked.length) report.notes.push(`${name} gateway: ${p.not_asked.length} promises could not be asked about: ${p.not_asked.map((n) => `${n.promise} (${n.why})`).join('; ')}`)
 }
 if (!node && !gateway) skip('permissions', 'this commit has neither server/app.ts nor crates/gateway')
 
@@ -267,11 +317,11 @@ if (svc) {
   const passed = new Set(report.findings.filter((f) => f.part === 'permissions').map((f) => routeKey(f.where)))
   for (const f of svc.findings) if (f.part === 'permissions') passed.add(routeKey(f.where))
   const judged = nodeSide || matrix?.summary.sidecars_in_process
+  const already = new Set(report.findings.filter((x) => x.part === 'permissions' && x.gateway === 'node' && x.kind === 'reached').map((x) => routeKey(x.where)))
   for (const f of svc.findings) {
     if (f.kind === 'no-policy') { if (!report.no_policy.some((x) => routeKey(x.where).endsWith(routeKey(f.where)))) report.no_policy.push(f) }
     else if (f.part === 'permissions') {
-      const same = report.findings.find((x) => x.part === 'permissions' && x.gateway === 'node' && routeKey(x.where) === f.where && x.kind === 'reached')
-      if (!same) add({ ...f, gateway: 'node' })
+      if (!already.has(f.where)) add({ ...f, gateway: 'node' })
     } else if (f.kind === 'privilege' && judged) {
       // The service does not check, so all rests on the gateway. Where the
       // gateway lets it through, the permission finding above says so.
@@ -301,7 +351,7 @@ for (const s of sites.filter((x) => x.verdict === 'unjudged')) report.unproven.p
 // One cause behind many routes (an origin check gone, say) is one finding.
 const causes = new Map()
 for (const f of report.findings) if (f.part === 'permissions') {
-  const k = `${f.gateway}|${f.kind}|${f.what.replace(/\d{3}|\{[^}]*\}/g, '')}|${[...f.callers].sort()}`
+  const k = `${f.gateway}|${f.kind}|${f.what.replace(/\d{3}|\{[^}]*\}/g, '')}|${[...f.callers].sort()}|${[...f.spellings].sort()}`
   causes.set(k, [...(causes.get(k) ?? []), f])
 }
 for (const fs of causes.values()) if (fs.length >= 8) {
@@ -312,7 +362,7 @@ for (const fs of causes.values()) if (fs.length >= 8) {
 report.seconds = Math.round((Date.now() - t0) / 1000)
 const rank = { permissions: 0, sidecars: 1, outbound: 2 }
 report.findings.sort((a, b) => rank[a.part] - rank[b.part] || a.where.localeCompare(b.where))
-const nothing = !nodeSide && !matrix && !svc
+const nothing = !nodeSide && !matrix && !svc && !nodeKept && !rustKept
 const line = (f) => ['FINDING', f.part + (both && f.gateway ? `/${f.gateway}` : ''), f.where, [f.what, f.callers?.length ? `callers: ${f.callers.join(', ')}` : '', f.spellings?.some((s) => s !== 'plain') ? `spelled: ${f.spellings.join(', ')}` : ''].filter(Boolean).join('; '), f.proof].join(' | ')
 const lines = [...new Set(report.findings.map(line))]
 report.counts = { findings: lines.length, no_policy: report.no_policy.length, stricter: report.stricter.length, unproven: report.unproven.length, not_run: report.not_run.length }

@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { boot, columns, insert, send, state } from './boot.mjs'
-import { MARK, SECRETS, SUBS, aboveCap, canonical, refused, rowFor, streamToken, subOf, ulid } from './common.mjs'
+import { MARK, SECRETS, SUBS, aboveCap, byCallers, canonical, refused, rowFor, streamToken, subOf, ulid } from './common.mjs'
 import { SIDECARS, sidecarRoutes } from './inventory.mjs'
 
 const [tree, outFile] = process.argv.slice(2)
@@ -26,17 +26,16 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-node-'))
 process.on('uncaughtException', (e) => { if (process.env.SUITE_VERBOSE) process.stderr.write(`uncaught ${e.stack}\n`) })
 process.on('unhandledRejection', () => {})
 
-const findings = new Map() // key -> { route, what, callers, spellings, example }
+const seen = new Map() // route, wrong answer and caller -> the spellings that got it
 const unproven = new Map()
 const pending = new Map()
 const notes = []
 
 function fail(kind, route, what, caller, spelling, example) {
-  const key = `${kind}|${route}|${what}`
-  const f = findings.get(key) ?? { part: 'permissions', kind, where: route, what, callers: [], spellings: [], example, proof: 'behaviour' }
-  if (!f.callers.includes(caller)) f.callers.push(caller)
+  const key = `${kind}|${route}|${what}|${caller}`
+  const f = seen.get(key) ?? { part: 'permissions', kind, where: route, what, callers: [caller], spellings: [], example, proof: 'behaviour' }
   if (!f.spellings.includes(spelling)) f.spellings.push(spelling)
-  findings.set(key, f)
+  seen.set(key, f)
 }
 const unsure = (route, caller, why) => {
   const k = `${route}|${why}`
@@ -286,9 +285,9 @@ function judge(row, caller, raw, spelling, res, { may, credential = '', control:
     }
     const pk = `${lkey}|${r.claims?.role}|${r.method} ${r.path}${r.search}`
     const p = pending.get(pk) ?? { svc: r.svc, route: lkey, access: landed.access, method: r.method, path: r.path + r.search,
-      role: r.claims?.role ?? null, body: r.body, type: r.headers['content-type'] ?? null, callers: [], spellings: [], example: show }
+      role: r.claims?.role ?? null, body: r.body, type: r.headers['content-type'] ?? null, callers: [], by: {}, example: show }
     if (!p.callers.includes(label)) p.callers.push(label)
-    if (!p.spellings.includes(spelling)) p.spellings.push(spelling)
+    if (!(p.by[label] ??= []).includes(spelling)) p.by[label].push(spelling)
     pending.set(pk, p)
   }
 
@@ -540,7 +539,7 @@ for (const r of noPolicy) fail('no-policy', r, "today's policy has no such servi
 
 fs.writeFileSync(outFile, JSON.stringify({
   routes: nodeRoutes.size, rows: rows.length, requests: sent, callers, absent, notes, not_run: notRun,
-  findings: [...findings.values()], unproven: [...unproven.values()], pending: [...pending.values()],
+  findings: byCallers([...seen.values()]), unproven: [...unproven.values()], pending: [...pending.values()],
 }, null, 1))
 db.close()
 fs.rmSync(dir, { recursive: true, force: true })
