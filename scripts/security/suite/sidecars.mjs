@@ -48,7 +48,8 @@ const OPEN = /^\/(health|healthz|version)$/
 
 await Promise.all(['media-core', 'transcoder', 'iptv', 'recommender'].map(async (n) => {
   const bin = path.join(bins, n)
-  if (!fs.existsSync(path.join(tree, 'crates', n))) return n === 'iptv' ? null : notRun.push({ what: `service ${n}`, why: n === 'recommender' && fs.existsSync(path.join(tree, 'recommender')) ? 'it is the Python service at this commit, which this suite does not start' : 'not in this commit' })
+  const python = n === 'recommender' && fs.existsSync(path.join(tree, 'recommender/app/main.py'))
+  if (!python && !fs.existsSync(path.join(tree, 'crates', n))) return n === 'iptv' ? null : notRun.push({ what: `service ${n}`, why: 'not in this commit' })
   if (!fs.existsSync(bin)) return notRun.push({ what: `service ${n}`, why: 'its binary was not built' })
   try { svc[n] = await start(n, bin, dir, j, lib) } catch (e) { notRun.push({ what: `service ${n}`, why: e.message }) }
 }))
@@ -281,11 +282,14 @@ await section('transcoder: ffmpeg is only given files in the library', async () 
 
 if (svc.recommender) await section('recommender: secret, principal and sub', async () => {
   const s = svc.recommender
-  const src = fs.readFileSync(path.join(tree, 'crates/recommender/src/http.rs'), 'utf8')
+  const hasSub = (d, t) => { try { return d.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(t, 'sub') } catch { return false } } // vector tables need their extension
   const theirs = () => s.db((d) => d.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name)
-    .filter((t) => d.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(t, 'sub'))
+    .filter((t) => hasSub(d, t))
     .reduce((n, t) => n + d.prepare(`SELECT COUNT(*) AS n FROM "${t}" WHERE sub = ?`).get(SUBS.other).n, 0))
-  const all = [...src.matchAll(/\.route\(\s*"([^"]+)"\s*,\s*(get|post)/g)].map((m) => [m[2].toUpperCase(), m[1]])
+  const src = (f) => { try { return fs.readFileSync(path.join(tree, f), 'utf8') } catch { return '' } }
+  const all = [...src('crates/recommender/src/http.rs').matchAll(/\.route\(\s*"([^"]+)"\s*,\s*(get|post)/g)].map((m) => [m[2].toUpperCase(), m[1]])
+    .concat([...src('recommender/app/main.py').matchAll(/@app\.(get|post|put|delete)\(\s*"([^"]+)"/g)].map((m) => [m[1].toUpperCase(), m[2]]))
+  if (!all.length) throw new Error('its routes could not be read')
   const secret = { 'x-recommender-secret': SECRETS.RECOMMENDER_EVENT_SECRET }
   const member = { authorization: `Bearer ${principal(SUBS.member)}` }
   for (const [m, p] of all) {
@@ -298,6 +302,8 @@ if (svc.recommender) await section('recommender: secret, principal and sub', asy
     if (m === 'POST') {
       const r = await s.ask(m, p, { body, headers: secret })
       if (r.status < 300) fail('sidecars', 'open', `recommender ${m} ${p}`, `answers ${r.status} with no principal`)
+      const e = await s.ask(m, p, { body, headers: { ...secret, authorization: BAD['an expired principal'] } })
+      if (e.status < 300) fail('sidecars', 'open', `recommender ${m} ${p}`, `answers ${e.status} with an expired principal`)
       const n = theirs()
       const o = await s.ask(m, p, { body, headers: { ...secret, ...member } })
       if (o.status < 300 && theirs() > n) fail('sidecars', 'isolation', `recommender ${m} ${p}`, 'writes for the sub in the body, not the one in the principal')

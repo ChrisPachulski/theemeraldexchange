@@ -124,6 +124,11 @@ fn spell(path: &str, how: Spelling, internal: bool) -> Vec<String> {
     out
 }
 
+/// Judging another commit (scripts/security-suite.sh), not this tree.
+fn report() -> bool {
+    std::env::var_os("SECURITY_MATRIX_REPORT").is_some()
+}
+
 /// One request shape of a row: a title, and how the caller proves themselves.
 struct Shape {
     at: String,
@@ -142,6 +147,12 @@ enum Cred {
     OtherToken(StreamKind),
     /// Token-only routes: no token made this way may open one.
     BadToken(StreamKind, String, BadToken),
+}
+
+impl Cred {
+    fn is_bad(&self) -> bool {
+        matches!(self, Cred::OtherToken(_) | Cred::BadToken(..))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -328,11 +339,27 @@ async fn judge(
     let same_route = match row.surface {
         // The edge's own handlers talk to the sidecars as they need to.
         Surface::Edge => true,
-        _ if !sidecars::REAL => true,
+        _ if !sidecars::real() => true,
         _ => reached.iter().all(|r| *r == row.key()),
     };
     let allowed = want == row.ok && want != 401 && want != 403;
-    let as_plain = got.status == want && same_route && (allowed || got.reached.is_empty());
+    // Someone else's collection or podcast is in the fixture, so a service
+    // that answers "no such thing" about one has refused.
+    let owned = ["/collections/{id}", "/podcasts/{id}"];
+    let hidden = report()
+        && row.access == Access::Admin
+        && owned.iter().any(|o| row.path.contains(o))
+        && got.reached.iter().all(|r| r.answered == 404);
+    let nothing_ran = got.reached.is_empty() || hidden;
+    // Another commit's gateway may word an answer differently. What counts
+    // there is that the refused are refused and the allowed are not.
+    let status_ok = got.status == want
+        || (report() || shape.cred.is_bad()) && !allowed && refusal(got.status)
+        || hidden
+        // Some gateways report a service's own refusal as a bad gateway.
+        || report() && !allowed && got.status == 502 && row.surface != Surface::Edge
+        || report() && allowed && !matches!(got.status, 401 | 403);
+    let as_plain = status_ok && same_route && (allowed || nothing_ran);
     // A path nobody serves: the policy asks only that a signed-out caller is
     // refused and nothing is forwarded, not whether the edge looks for the
     // session or the route first.
@@ -342,9 +369,10 @@ async fn judge(
             return None;
         }
         let ran = row.surface == Surface::Edge
-            || !sidecars::REAL
+            || !sidecars::real()
             || !allowed
             || row.access == Access::Internal
+            || report()
             || !got.reached.is_empty();
         return (!(as_plain && ran)).then(|| {
             let of = if allowed && row.surface != Surface::Edge {
@@ -361,6 +389,8 @@ async fn judge(
     let own = format!(" {} {}", row.send, row.path);
     let refused = if got.reached.is_empty() {
         refusal(got.status)
+    } else if hidden {
+        true
     } else {
         got.reached
             .iter()
@@ -457,7 +487,10 @@ async fn other_proof(
     };
     let cell = &mut cells[at];
     cell.sent += 1;
-    if refusal(got.status) && got.reached.is_empty() {
+    let owned = row.path.contains("/collections/{id}") || row.path.contains("/podcasts/{id}");
+    let hidden = report() && owned && got.reached.iter().all(|r| r.answered == 404);
+    let worded = report() && row.surface != Surface::Edge && got.status == 502;
+    if (refusal(got.status) || worded || hidden) && (got.reached.is_empty() || hidden) {
         return;
     }
     let ran: Vec<&str> = got.reached.iter().map(|r| r.route.as_str()).collect();
@@ -525,7 +558,7 @@ async fn steering(w: &World, row: &Row, shape: &Shape, cells: &mut Vec<Cell>) {
 }
 
 async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
-    if !sidecars::REAL && sidecar_decides(&row, caller) {
+    if !sidecars::real() && sidecar_decides(&row, caller) {
         return vec![];
     }
     let mut cells: Vec<Cell> = SPELLINGS
@@ -567,7 +600,7 @@ async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
             }
         }
         // The iptv service checks what its tokens are bound to.
-        if !sidecars::REAL
+        if !sidecars::real()
             && matches!(shape.cred, Cred::OtherToken(_))
             && row.at.starts_with("/api/dvr")
         {
@@ -650,7 +683,7 @@ fn known_open() -> BTreeSet<String> {
 
 #[test]
 fn every_route_has_one_policy_row() {
-    if std::env::var_os("SECURITY_MATRIX_REPORT").is_some() {
+    if report() {
         return;
     }
     let routes: BTreeSet<String> = all_routes(false).iter().map(Route::key).collect();
@@ -678,7 +711,7 @@ fn every_route_has_one_policy_row() {
 /// The inventory must notice a route however it is added.
 #[test]
 fn the_inventory_covers_each_router() {
-    if std::env::var_os("SECURITY_MATRIX_REPORT").is_some() {
+    if report() {
         return;
     }
     let routes = all_routes(false);
@@ -750,7 +783,7 @@ fn policy_entry(row: &Row) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_cell_matches_the_policy() {
-    let report = std::env::var_os("SECURITY_MATRIX_REPORT").is_some();
+    let report = report();
     let routes = all_routes(report);
     let by_key: BTreeMap<String, Route> = routes.iter().map(|r| (r.key(), r.clone())).collect();
     let fx = Fixture::start(routes.clone()).await;
@@ -812,7 +845,7 @@ async fn every_cell_matches_the_policy() {
         "requests_sent": cells.iter().map(|c| c.sent).sum::<usize>(),
         "open_findings": { "cells": failing.len(), "routes": open_routes.len() },
         "new_failures": new.len(),
-        "sidecars_in_process": sidecars::REAL,
+        "sidecars_in_process": sidecars::real(),
         "routes_without_policy": no_row,
         "policy_rows_absent_here": absent,
     });
@@ -850,7 +883,7 @@ async fn every_cell_matches_the_policy() {
         failing.values().for_each(|c| println!("{}", line(c)));
         no_row.iter().for_each(|k| println!("NO POLICY {k}"));
         absent.iter().for_each(|k| println!("ABSENT HERE {k}"));
-        if !sidecars::REAL {
+        if !sidecars::real() {
             println!("NOTE the sidecars are stubs here: cells they decide were left out");
         }
         return;

@@ -13,7 +13,7 @@ const here = path.dirname(new URL(import.meta.url).pathname)
 const has = (p) => fs.existsSync(path.join(tree, p))
 const t0 = Date.now()
 const report = { revision: label, findings: [], no_policy: [], unproven: [], notes: [], not_run: [], parts: {} }
-const skip = (what, why) => report.not_run.push({ what, why: String(why).replace(/\s+/g, ' ').trim().slice(0, 500) })
+const skip = (what, why) => { report.not_run.push({ what, why: String(why).replace(/\s+/g, ' ').trim().slice(0, 500) }) }
 const read = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return null } }
 const say = (s) => process.stderr.write(`security-suite: ${s} [${((Date.now() - t0) / 1000).toFixed(0)}s]\n`)
 fs.mkdirSync(out, { recursive: true })
@@ -37,8 +37,12 @@ const tail = (r, n = 6) => {
 
 // ── what the parts need ─────────────────────────────────────────────────────
 
-const node = has('server/app.ts')
-const gateway = has('crates/gateway/Cargo.toml')
+// SECURITY_SUITE_PARTS=rust,node,services narrows a run; what is left out is
+// reported as NOT RUN.
+const parts = (process.env.SECURITY_SUITE_PARTS ?? 'rust,node,services').split(',')
+const node = has('server/app.ts') && parts.includes('node')
+const gateway = has('crates/gateway/Cargo.toml') && parts.includes('rust')
+for (const p of ['rust', 'node', 'services']) if (!parts.includes(p)) skip(`part ${p}`, 'left out by SECURITY_SUITE_PARTS')
 const target = process.env.CARGO_TARGET_DIR
 const bins = path.join(out, 'bin')
 fs.rmSync(bins, { recursive: true, force: true })
@@ -78,9 +82,9 @@ function shimSqlite(dir) {
 }
 
 async function services() {
-  const want = ['media-core', 'transcoder', 'iptv', 'recommender'].filter((c) => has(`crates/${c}/Cargo.toml`))
+  const want = !parts.includes('services') && !gateway ? [] : ['media-core', 'transcoder', 'iptv', 'recommender'].filter((c) => has(`crates/${c}/Cargo.toml`))
   const napi = node && has('crates/emerald-contracts-napi/Cargo.toml')
-  if (!want.length && !napi) return 'no Rust workspace at this commit'
+  if (!want.length && !napi) return node ? 'no Rust workspace at this commit' : null
   say(`building ${want.join(', ')}${napi ? ' and the Node bindings' : ''}`)
   const packages = [...want, ...(napi ? ['emerald-contracts-napi'] : [])]
   const build = (ps, log) => run('cargo', ['build', '--lib', '--bins', ...ps.flatMap((p) => ['-p', p])], { log })
@@ -99,6 +103,31 @@ async function services() {
     try { fs.copyFileSync(path.join(target, `debug/libemerald_contracts_napi.${ext}`), path.join(dir, `${name}.${process.platform}-${process.arch}${abi && `-${abi}`}.node`)) } catch { return 'the Node bindings did not build' }
   }
   return null
+}
+
+/** The Python recommender of older commits, started by a script of its name. */
+async function recommender() {
+  if (!parts.includes('services') || !has('recommender/app/main.py') || has('crates/recommender/Cargo.toml')) return
+  const venv = path.join(cache, 'python')
+  const py = path.join(venv, 'bin/python')
+  if (!fs.existsSync(path.join(venv, 'ok'))) {
+    say('installing the Python service')
+    let r = await run('python3', ['-m', 'venv', venv], { log: 'python' })
+    // What scoring imports at start; the embedding model is only for its jobs.
+    if (r.code === 0) r = await run(py, ['-m', 'pip', 'install', '-q', 'fastapi', 'uvicorn', 'pydantic', 'sqlite-vec', 'numpy', 'scipy', 'httpx', 'anyio', 'tenacity', 'python-dateutil', 'anthropic'], { log: 'python' })
+    if (r.code !== 0) return skip('the Python recommender', `its packages did not install: ${tail(r)}`)
+    fs.writeFileSync(path.join(venv, 'ok'), '')
+  }
+  const lib = path.join(out, 'pylib')
+  fs.mkdirSync(lib, { recursive: true })
+  if (has('crates/emerald-contracts-pyo3/Cargo.toml')) {
+    const r = await run('cargo', ['build', '-p', 'emerald-contracts-pyo3'], { log: 'cargo-pyo3' })
+    const so = path.join(target, 'debug/libemerald_contracts.so')
+    if (r.code !== 0 || !fs.existsSync(so)) return skip('the Python recommender', `its bindings did not build: ${tail(r)}`)
+    fs.copyFileSync(so, path.join(lib, 'emerald_contracts.abi3.so'))
+  }
+  fs.writeFileSync(path.join(bins, 'recommender'), `#!/bin/sh\ncd '${tree}/recommender' && PYTHONPATH='${lib}' PYTHONDONTWRITEBYTECODE=1 exec '${py}' -m uvicorn app.main:app --host 127.0.0.1 --port "$RECOMMENDER_PORT"\n`)
+  fs.chmodSync(path.join(bins, 'recommender'), 0o755)
 }
 
 // ── the parts ───────────────────────────────────────────────────────────────
@@ -146,6 +175,7 @@ async function nodeOutbound(why) {
 }
 
 async function sidecars() {
+  if (!parts.includes('services')) return null
   const f = path.join(out, 'services.json')
   if (process.platform !== 'linux') { skip('services, by behaviour', 'needs Linux (a preloaded library keeps them off the network)'); return null }
   if (child.spawnSync('cc', ['--version']).status !== 0) { skip('services, by behaviour', 'needs a C compiler'); return null }
@@ -161,7 +191,7 @@ async function rustPermissions() {
   if (!gateway) return null
   const dir = path.join(out, 'rust-matrix')
   fs.mkdirSync(dir, { recursive: true })
-  const env = { SECURITY_MATRIX_REPORT: '1', SECURITY_MATRIX_OUT: dir }
+  const env = { SECURITY_MATRIX_REPORT: '1', SECURITY_MATRIX_OUT: dir, SECURITY_MATRIX_BINS: bins }
   const suite = path.join(tree, 'crates/gateway/tests/security_matrix')
   const test = (more, log) => run('cargo', ['test', '-p', 'gateway', '--test', 'security_matrix', ...more], { env, log })
   say('building the Rust matrix')
@@ -187,7 +217,7 @@ async function rustPermissions() {
 }
 
 const installed = modules()
-const built = services()
+const built = services().then(async (no) => { await recommender(); return no })
 const [noModules, noServices] = await Promise.all([installed, built])
 const why = noModules ?? (node && noServices) ?? null
 const rust = rustPermissions()
@@ -222,7 +252,7 @@ if (matrix) {
   report.findings.push(...group.values())
   for (const r of matrix.summary.routes_without_policy) report.no_policy.push({ part: 'permissions', kind: 'no-policy', gateway: 'rust', where: r, what: "today's policy has no such route", callers: [], spellings: [], proof: 'behaviour' })
   report.absent ??= matrix.summary.policy_rows_absent_here
-  if (!matrix.summary.sidecars_in_process) skip('permissions, Rust gateway: cells the services decide', 'the services at this commit cannot be linked into the suite, so stubs stood in for them')
+  if (!matrix.summary.sidecars_in_process) skip('permissions, Rust gateway: cells the services decide', 'not every service could be built at this commit, so stand-ins that refuse nothing took their place')
 }
 if (!node && !gateway) skip('permissions', 'this commit has neither server/app.ts nor crates/gateway')
 
@@ -260,6 +290,17 @@ report.parts.outbound = { sites: sites.length, open: count('open'), checked: cou
 fs.writeFileSync(path.join(out, 'sites.json'), JSON.stringify(sites, null, 1))
 for (const s of sites.filter((x) => x.verdict === 'unjudged')) report.unproven.push({ where: `${s.at} ${s.fn}`, why: s.what, callers: [] })
 
+// One cause behind many routes (an origin check gone, say) is one finding.
+const causes = new Map()
+for (const f of report.findings) if (f.part === 'permissions') {
+  const k = `${f.gateway}|${f.kind}|${f.what.replace(/\d{3}|\{[^}]*\}/g, '')}`
+  causes.set(k, [...(causes.get(k) ?? []), f])
+}
+for (const fs of causes.values()) if (fs.length >= 8) {
+  const merged = { ...fs[0], where: `${fs.length} routes: ${fs.map((f) => f.where.replace(/ \([^)]*\)$/, '')).join(', ')}`, callers: [...new Set(fs.flatMap((f) => f.callers))], spellings: [...new Set(fs.flatMap((f) => f.spellings))] }
+  report.findings = [merged, ...report.findings.filter((f) => !fs.includes(f))]
+}
+
 report.seconds = Math.round((Date.now() - t0) / 1000)
 const rank = { permissions: 0, sidecars: 1, outbound: 2 }
 report.findings.sort((a, b) => rank[a.part] - rank[b.part] || a.where.localeCompare(b.where))
@@ -279,6 +320,6 @@ const text = [
 fs.writeFileSync(path.join(out, 'findings.txt'), `${text}\n`)
 fs.writeFileSync(path.join(out, 'summary.json'), `${JSON.stringify(report, null, 1)}\n`)
 fs.rmSync(tmp, { recursive: true, force: true })
-fs.rmSync(bins, { recursive: true, force: true })
+for (const d of [bins, path.join(out, 'pylib')]) fs.rmSync(d, { recursive: true, force: true })
 console.log(text)
 process.exit(nothing ? 2 : lines.length || report.no_policy.length ? 1 : 0)

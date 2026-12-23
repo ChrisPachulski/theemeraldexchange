@@ -329,11 +329,12 @@ impl Fixture {
             let path = "/api/auth/device/link/poll";
             let got = call("POST", path, Caller::Anonymous, poll).await;
             let token = find_token(&got).unwrap_or_else(|| panic!("no device token in {got}"));
-            let jti = sqlx::query_scalar("SELECT jti FROM device_tokens WHERE device_id = ?")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            let jti: String =
+                sqlx::query_scalar("SELECT jti FROM device_tokens WHERE device_id = ?")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
             (token, jti)
         };
         for (c, by) in [

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 const TEST_FILES: &[&str] = &[
     "gateway/src/playback_probe_test.rs",
     "gateway/src/proxy/goldens.rs",
+    "gateway/tests/security_matrix/sidecars_process.rs",
 ];
 
 /// Single lines inside `#[cfg(test)]` modules: (file, exact trimmed line).
