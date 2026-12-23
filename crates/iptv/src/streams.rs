@@ -1817,10 +1817,11 @@ async fn on_demand_bytes(
     }
 }
 
-/// Starting window the first manifest response waits for.
-pub(crate) const START_SEGMENTS: usize = 4;
-/// Well inside the client's 25 s readiness watchdog; a cold HEVC probe (10M
-/// analyzeduration) can push the first segment past 8 s.
+/// Segments the first manifest response waits for. A native player may reject
+/// a live playlist with one segment; hls.js plays it, and asks with `start=1`.
+pub(crate) const START_SEGMENTS: usize = 2;
+/// Well inside the client's 25 s readiness watchdog. A feed that declares a
+/// track late is probed twice, the second time for ten seconds.
 pub(crate) const MANIFEST_WAIT: Duration = Duration::from_secs(15);
 
 /// 503 for a missing session: terminal when every candidate feed is dead,
@@ -1980,11 +1981,14 @@ async fn remux_manifest(
     {
         start_feed_check(&s, creds, &entry);
     }
+    let wanted = if param(&q, "start") == Some("1") {
+        1
+    } else {
+        START_SEGMENTS
+    };
     let deadline = Instant::now() + MANIFEST_WAIT;
-    while !remux_map::manifest_ready(&entry.manifest_path, START_SEGMENTS)
-        && Instant::now() < deadline
-    {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    while !remux_map::manifest_ready(&entry.manifest_path, wanted) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
         if !owns() {
             return json_error(StatusCode::GONE, "session_gone");
         }

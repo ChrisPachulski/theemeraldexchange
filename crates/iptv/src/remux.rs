@@ -42,6 +42,19 @@ const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
 /// A channel seen padding film to 30 fps is decimated back to 24 this long.
 /// Shorter than a day: a general channel moves on to 30 fps shows.
 const FILM_MEMORY: Duration = Duration::from_secs(3 * 3600);
+
+/// A feed the short probe could not describe is opened with the long one for
+/// this long.
+const PATIENT_MEMORY: Duration = Duration::from_secs(6 * 3600);
+
+/// FFmpeg reads MPEG-TS for this whole time on every feed, however early the
+/// codecs are known, so it is the largest part of a channel's start.
+const PROBE_FAST: &str = "1M";
+/// For feeds that declare a track late. Mapping is fixed once the probe ends:
+/// a track it could not describe stays missing for the whole launch.
+const PROBE_PATIENT: &str = "10M";
+/// Media a feed must have published for an early stall to earn a retry.
+const EARLY_RETRY_SECONDS: f64 = 8.0;
 /// A provider can send keepalives forever without a single playable frame.
 /// Allow the 15 s playlist wait and one Retry-After interval for a slow start.
 const FIRST_SEGMENT_LIMIT: Duration = Duration::from_secs(18);
@@ -60,6 +73,10 @@ static VIDEO_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Stream #\d+:\d+.*: Video: (\w+)").unwrap());
 static SEG_OPEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Opening '[^']*seg_\d+\.ts' for writing").unwrap());
+static INPUT_STREAM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*Stream #0:\d+.*?: (Audio|Video): ").unwrap());
+static RATE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r", [1-9]\d* Hz\b").unwrap());
+static SIZE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r", [1-9]\d*x[1-9]\d*\b").unwrap());
 static JUMP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"timestamp discontinuity \(stream id=\d+\): (-?\d+)").unwrap());
 static HTTP_ERROR_RE: LazyLock<Regex> =
@@ -162,6 +179,8 @@ pub(crate) enum Verdict {
     Log { arm_stall: bool },
     /// A copy session's input is not H.264: remember the channel, kill.
     Reencode(String),
+    /// The short probe left a track undescribed: probe again for longer.
+    Patient,
     /// FFmpeg reports corrections too. Only stalled output calls for a redial.
     WatchClock(String),
 }
@@ -172,6 +191,10 @@ pub(crate) struct Probe {
     storm_window: Duration,
     pub saw_output: bool,
     codec_decided: bool,
+    /// The short probe is in use, and its result has not been judged yet.
+    judge_probe: bool,
+    audio_described: bool,
+    video_described: bool,
     storm_count: u32,
     storm_start: Option<Instant>,
     input_opened: bool,
@@ -180,9 +203,12 @@ pub(crate) struct Probe {
 }
 
 impl Probe {
-    pub fn new(reencode: bool, storm_window: Duration) -> Self {
+    pub fn new(reencode: bool, patient: bool, storm_window: Duration) -> Self {
         Probe {
             reencode,
+            judge_probe: !patient,
+            audio_described: false,
+            video_described: false,
             storm_window,
             saw_output: false,
             codec_decided: false,
@@ -214,6 +240,29 @@ impl Probe {
         self.got_bytes |= MEDIA_COMPLAINT_RE.is_match(line);
         if let Some(c) = HTTP_ERROR_RE.captures(line) {
             self.http_status = c[1].parse().ok();
+        }
+        if self.judge_probe && self.input_opened {
+            if let Some(c) = INPUT_STREAM_RE.captures(line) {
+                // FFmpeg prints no sample rate or picture size for a track
+                // it could not describe. H.264 needs neither to be copied.
+                match &c[1] {
+                    "Audio" => self.audio_described |= RATE_RE.is_match(line),
+                    _ => {
+                        self.video_described |= SIZE_RE.is_match(line)
+                            || (!self.reencode && line.contains("Video: h264"))
+                    }
+                }
+            }
+            let mapped = line.starts_with("Stream mapping:")
+                || line.starts_with("Output #")
+                || SEG_OPEN_RE.is_match(line);
+            let unknown = VIDEO_RE.captures(line).is_some_and(|c| &c[1] == "none");
+            if mapped || unknown {
+                self.judge_probe = false;
+                if !(self.audio_described && self.video_described) {
+                    return Verdict::Patient;
+                }
+            }
         }
         // The Output dump has a "Video:" line too; only the INPUT codec counts.
         if line.starts_with("Output #") {
@@ -357,6 +406,8 @@ struct Shared {
     inner: Mutex<Inner>,
     reencode: Mutex<HashMap<String, Instant>>,
     film: Mutex<HashMap<String, Instant>>,
+    /// Feeds that declare a track after the short probe has ended.
+    patient: Mutex<HashMap<String, Instant>>,
     activity: Mutex<Instant>,
     ids: AtomicU64,
 }
@@ -375,6 +426,8 @@ struct Plan {
     reencode: bool,
     /// Re-encode with `decimate`: the channel pads 24 fps film to 30.
     film: bool,
+    /// Probe for ten seconds: this feed declares a track late.
+    patient: bool,
     proxy: [String; 2],
 }
 
@@ -440,6 +493,7 @@ impl Remux {
             inner: Mutex::default(),
             reencode: Mutex::default(),
             film: Mutex::default(),
+            patient: Mutex::default(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
             ids: AtomicU64::new(0),
@@ -815,6 +869,7 @@ impl Remux {
             upstream: upstream.into(),
             reencode: reencode || film,
             film,
+            patient: remembered(&sh.patient, stream_id),
             proxy,
         };
         let started = Started {
@@ -877,11 +932,10 @@ impl Remux {
                 "+discardcorrupt+genpts",
                 "-dts_delta_threshold",
                 "1",
-                // Ceilings for late-declaring HEVC channels, not fixed waits.
                 "-probesize",
                 "10M",
                 "-analyzeduration",
-                "10M",
+                if p.patient { PROBE_PATIENT } else { PROBE_FAST },
                 // Per-read timeout: a half-open socket exits instead of wedging.
                 "-rw_timeout",
                 "15000000",
@@ -947,6 +1001,10 @@ impl Remux {
                 "hls",
                 "-hls_time",
                 "2",
+                // Until the window first fills, cut at the first keyframe
+                // after one second. FFmpeg ignores this with append_list.
+                "-hls_init_time",
+                "1",
                 // About an 80 s window for the provider's irregular keyframes.
                 "-hls_list_size",
                 "40",
@@ -958,7 +1016,7 @@ impl Remux {
         a.push(s(if resume {
             "delete_segments+append_list+omit_endlist+discont_start"
         } else {
-            "delete_segments+append_list+omit_endlist"
+            "delete_segments+omit_endlist"
         }));
         a.extend(["-hls_segment_filename", "seg_%05d.ts"].map(s));
         a.push(p.manifest_path.to_string_lossy().into_owned());
@@ -1080,7 +1138,7 @@ async fn supervise(
         let spawned = Instant::now();
         let pid = child.id();
         let mut lines = BufReader::new(child.stderr.take().expect("stderr piped")).split(b'\n');
-        let mut probe = Probe::new(plan.reencode, t.storm_window);
+        let mut probe = Probe::new(plan.reencode, plan.patient, t.storm_window);
         let first_segment_deadline = spawned + FIRST_SEGMENT_LIMIT;
         let mut stall: Option<Instant> = None;
         let mut term_kill: Option<Instant> = None;
@@ -1094,6 +1152,7 @@ async fn supervise(
         let static_picture = std::sync::atomic::AtomicBool::new(false);
         let mut watch_cadence = sh.picture_checks && !plan.film;
         let mut film_found = false;
+        let mut patient_found = false;
         // A block, so the watchers' borrows of `plan` end before a relaunch edits it.
         let status = {
             let watch = picture::watch(&remux, &plan, !initial_launch, &static_picture);
@@ -1157,6 +1216,20 @@ async fn supervise(
                                 stall = None;
                                 let _ = child.start_kill();
                             }
+                            Verdict::Patient => {
+                                // Same source and slot. Nothing is published
+                                // yet, so the viewer only waits longer, once.
+                                run.outcome = "probe";
+                                patient_found = true;
+                                relaunch = true;
+                                sh.patient
+                                    .lock()
+                                    .unwrap()
+                                    .insert(plan.stream_id.clone(), Instant::now() + PATIENT_MEMORY);
+                                kill(&plan, &mut child, "a track was not described by the short probe; probing for longer", true, spawned);
+                                killed = true;
+                                stall = None;
+                            }
                             Verdict::WatchClock(reason) => {
                                 run.clock_warning = true;
                                 // Only an actual new segment can extend the deadline.
@@ -1168,6 +1241,10 @@ async fn supervise(
                                 if arm_stall {
                                     run.first_segment_ms.get_or_insert_with(|| spawned.elapsed().as_millis() as i64);
                                     run.segments += 1;
+                                    // Opening the second file lists the first.
+                                    if run.segments == 2 {
+                                        run.first_listed_ms = Some(spawned.elapsed().as_millis() as i64);
+                                    }
                                     stall = Some(Instant::now() + t.stall);
                                 }
                                 tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
@@ -1187,9 +1264,9 @@ async fn supervise(
                         // must never qualify the next short-lived child for a retry.
                         relaunch = stall.is_some() && probe.saw_output
                             && (spawned.elapsed() >= t.relaunch_floor
-                                || (initial_launch && crate::remux_map::manifest_ready(
-                                    &plan.manifest_path, crate::streams::START_SEGMENTS,
-                                )));
+                                || (initial_launch && crate::remux_map::listed_seconds(
+                                    &plan.manifest_path,
+                                ) >= EARLY_RETRY_SECONDS));
                         kill(&plan, &mut child, &reason, relaunch, spawned);
                         killed = true;
                         stall = None;
@@ -1217,9 +1294,8 @@ async fn supervise(
                 }
             }
         };
-        if film_found {
-            plan.film = true;
-            plan.reencode = true;
+        if patient_found {
+            plan.patient = true;
         }
         let lived = spawned.elapsed();
         // The exit can win the select while the child's last lines still sit in
@@ -1243,6 +1319,16 @@ async fn supervise(
                             .insert(plan.stream_id.clone(), Instant::now() + REENCODE_MEMORY);
                         break;
                     }
+                    Verdict::Patient => {
+                        run.outcome = "probe";
+                        patient_found = true;
+                        relaunch = true;
+                        sh.patient
+                            .lock()
+                            .unwrap()
+                            .insert(plan.stream_id.clone(), Instant::now() + PATIENT_MEMORY);
+                        break;
+                    }
                     Verdict::WatchClock(_) => run.clock_warning = true,
                     Verdict::Log { arm_stall } => {
                         if arm_stall {
@@ -1254,6 +1340,10 @@ async fn supervise(
                     }
                 }
             }
+        }
+        if film_found {
+            plan.film = true;
+            plan.reencode = true;
         }
         let (code, signal) = match &status {
             Ok(st) => (st.code(), exit_signal(st)),
@@ -1294,7 +1384,7 @@ async fn supervise(
                 .is_some_and(|s| s.child == child_id);
             if relaunch && live {
                 // Same dir and manifest: append_list continues the playlist.
-                match remux.spawn(&plan, true) {
+                match remux.spawn(&plan, !patient_found || !initial_launch) {
                     Ok((c, id)) => {
                         if let Some(s) = inner.sessions.get_mut(&plan.session_id) {
                             s.child = id;
@@ -1339,7 +1429,8 @@ async fn supervise(
         }
         match next {
             Some((c, id)) => {
-                initial_launch = false;
+                // Nothing was published before a longer probe.
+                initial_launch &= patient_found;
                 child = c;
                 child_id = id;
             }

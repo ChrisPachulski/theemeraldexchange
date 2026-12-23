@@ -1,5 +1,7 @@
 """Offline timeline fixtures. No NAS access or real playback."""
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -72,6 +74,46 @@ class TimelineTest(unittest.TestCase):
             "worker episode lookups paused", "worker trying another feed next", "worker guide recovery started",
             "worker guide recovery finished", "worker idle check failed",
         ])
+
+    def test_start_percentiles_and_stall_rates_overall_and_per_day(self):
+        day = 86400000
+        runs = [  # ended_ms, lived_ms, first_segment_ms, resumed, outcome
+            (1000, 1800000, 2000, 0, "stop"),
+            (2000, 900000, 4000, 0, "stall"),
+            (3000, 900000, 1500, 1, "stop"),
+            (day + 1000, 1800000, 10000, 0, "freeze"),
+            (day + 2000, 18000, None, 0, "startup_timeout"),
+            (day + 3000, 1782000, 6000, 0, "eof"),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            db, export = Path(d) / "iptv.db", Path(d) / "export.csv"
+            schema = Path(__file__).resolve().parents[1] / "crates/iptv/migrations/0013_remux_runs.sql"
+            with sqlite3.connect(db) as conn:
+                self.assertEqual(live.summary(live.remux_runs(db)), ["summary overall launches=0"])
+                conn.executescript(schema.read_text())
+                conn.executemany("INSERT INTO remux_runs (ended_ms,lived_ms,first_segment_ms,resumed,outcome) "
+                                 "VALUES (?,?,?,?,?)", runs)
+            export.write_text("id,ended_ms,lived_ms,first_segment_ms,segments,resumed,outcome\n" + "".join(
+                "%d,%d,%d,%s,0,%d,%s\n" % (i, end, age, "" if first is None else first, resumed, outcome)
+                for i, (end, age, first, resumed, outcome) in enumerate(runs)))
+            want = [
+                "summary overall launches=5 relaunches=1 first_segment_ms_p50=5000 first_segment_ms_p95=9400 "
+                "started=4 startup_timeouts=1 stalls=2 viewing_hours=2.00 stalls_per_hour=1.00 relaunches_per_hour=0.50",
+                "summary 1970-01-01 launches=2 relaunches=1 first_segment_ms_p50=3000 first_segment_ms_p95=3900 "
+                "started=2 startup_timeouts=0 stalls=1 viewing_hours=1.00 stalls_per_hour=1.00 relaunches_per_hour=1.00",
+                "summary 1970-01-02 launches=3 relaunches=0 first_segment_ms_p50=8000 first_segment_ms_p95=9800 "
+                "started=2 startup_timeouts=1 stalls=1 viewing_hours=1.00 stalls_per_hour=1.00 relaunches_per_hour=0.00",
+            ]
+            # The database copy and its CSV export score the same.
+            self.assertEqual(live.summary(live.remux_runs(db)), want)
+            self.assertEqual(live.summary(live.remux_runs(export)), want)
+            self.assertEqual(live.summary(live.remux_runs(export, 86400)), ["summary overall " + want[2][19:], want[2]])
+            cli = subprocess.run([sys.executable, "-B", live.__file__, "--remux-runs", str(export)],
+                                 capture_output=True, text=True)
+            self.assertEqual((cli.returncode, cli.stdout.splitlines()), (0, want))
+            bad = subprocess.run([sys.executable, "-B", live.__file__, "--remux-runs", str(Path(d) / "missing.csv")],
+                                 capture_output=True, text=True)
+            self.assertEqual((bad.returncode, bad.stdout), (1, ""))
 
     def test_window_keeps_duration_and_timestamp_support(self):
         self.assertEqual(live.cutoff("1h30m", 6000), 600)

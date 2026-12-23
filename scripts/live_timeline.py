@@ -1,6 +1,14 @@
-"""Run on the NAS. Print only fixed labels, times, counts and HTTP statuses."""
+"""Run on the NAS. Print only fixed labels, times, counts and HTTP statuses.
+
+Off the NAS, score an exported copy of the launch summaries (a CSV with a
+header row, e.g. `sqlite3 -header -csv iptv.db 'SELECT * FROM remux_runs'`,
+or a copy of iptv.db):
+
+    python3 scripts/live_timeline.py --remux-runs export.csv [since]
+"""
 from collections import deque
 from contextlib import closing
+import csv
 from datetime import datetime, timezone
 from pathlib import Path
 import re
@@ -89,6 +97,82 @@ def history(database, since):
                          f"provider_sent={sent or '-'} http={http if http is not None else '-'}")
 
 
+RUN_COLUMNS = ("ended_ms", "lived_ms", "first_segment_ms", "segments", "resumed", "outcome")
+# A launch that ended because the picture stopped moving for the viewer.
+STALLED = ("stall", "freeze")
+
+
+def remux_runs(source, since=0):
+    """Launch summaries from iptv.db (or a copy), or from a CSV export of the table."""
+    source = Path(source)
+    with open(source, "rb") as head:
+        is_db = head.read(16) == b"SQLite format 3\0"
+    if is_db:
+        with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remux_runs'").fetchone():
+                return []
+            found = [dict(zip(RUN_COLUMNS, row)) for row in conn.execute(
+                "SELECT %s FROM remux_runs ORDER BY id" % ",".join(RUN_COLUMNS))]
+    else:
+        with open(source, newline="") as text:
+            found = list(csv.DictReader(text))
+    rows = []
+    for row in found:
+        first = row.get("first_segment_ms")
+        run = {
+            "ended_ms": int(row["ended_ms"]),
+            "lived_ms": int(row["lived_ms"]),
+            "first_segment_ms": None if first in (None, "", "NULL") else int(first),
+            "resumed": int(row.get("resumed") or 0),
+            "outcome": str(row["outcome"]),
+        }
+        if run["ended_ms"] >= since * 1000:
+            rows.append(run)
+    return rows
+
+
+def percentile(values, p):
+    """Linear interpolation between ranks, as the start benchmark computes it."""
+    values = sorted(values)
+    rank = p * (len(values) - 1)
+    low = int(rank)
+    high = min(low + 1, len(values) - 1)
+    return values[low] + (values[high] - values[low]) * (rank - low)
+
+
+def score(rows):
+    """One line of start and stall figures for a set of launch summaries.
+
+    first_segment_ms is the time from an ffmpeg launch to its first segment
+    being opened, for first launches only: the source connect and probe, not
+    the wait for the starting playlist. A relaunch is a resumed row (ffmpeg
+    restarted in place under a viewer). The table has no channel column, so
+    there is no per-channel figure.
+    """
+    starts = [r["first_segment_ms"] for r in rows if not r["resumed"] and r["first_segment_ms"] is not None]
+    launches = sum(1 for r in rows if not r["resumed"])
+    relaunches = len(rows) - launches
+    stalls = sum(1 for r in rows if r["outcome"] in STALLED)
+    hours = sum(r["lived_ms"] for r in rows) / 3600000
+    rate = lambda count: "%.2f" % (count / hours) if hours > 0 else "-"
+    p50, p95 = ("%d" % round(percentile(starts, p)) for p in (0.5, 0.95)) if starts else ("-", "-")
+    return (f"launches={launches} relaunches={relaunches} first_segment_ms_p50={p50} first_segment_ms_p95={p95} "
+            f"started={len(starts)} startup_timeouts={sum(1 for r in rows if r['outcome'] == 'startup_timeout')} "
+            f"stalls={stalls} viewing_hours={hours:.2f} stalls_per_hour={rate(stalls)} "
+            f"relaunches_per_hour={rate(relaunches)}")
+
+
+def summary(rows):
+    """Overall, then per UTC day of the launch's end."""
+    if not rows:
+        return ["summary overall launches=0"]
+    days = {}
+    for row in rows:
+        day = datetime.fromtimestamp(row["ended_ms"] / 1000, timezone.utc).strftime("%Y-%m-%d")
+        days.setdefault(day, []).append(row)
+    return ["summary overall " + score(rows)] + [f"summary {day} {score(days[day])}" for day in sorted(days)]
+
+
 def provider_checks(database, since):
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_checks'").fetchone():
@@ -125,10 +209,18 @@ def main(window, gateway, iptv):
     timeline.extend(provider_checks(Path(mount) / "iptv.db", since))
     for stamp, label in sorted(timeline, key=lambda row: row[0]):
         print(stamp, label)
+    for line in summary(remux_runs(Path(mount) / "iptv.db", since)):
+        print(line)
 
 
 if __name__ == "__main__":
     try:
-        main(*sys.argv[1:])
-    except (OSError, RuntimeError, ValueError, OverflowError, sqlite3.Error, subprocess.SubprocessError):
-        sys.exit("Timeline unavailable. Check the time window, containers and IPTV database.")
+        if sys.argv[1:2] == ["--remux-runs"]:
+            path, window = sys.argv[2], (sys.argv[3:4] or ["0"])[0]
+            for line in summary(remux_runs(path, cutoff(window, time.time()))):
+                print(line)
+        else:
+            main(*sys.argv[1:])
+    except (OSError, RuntimeError, ValueError, KeyError, IndexError, OverflowError, csv.Error, sqlite3.Error,
+            subprocess.SubprocessError):
+        sys.exit("Timeline unavailable. Check the time window, containers and IPTV database (or the export file).")
