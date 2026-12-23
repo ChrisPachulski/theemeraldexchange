@@ -195,7 +195,7 @@ function staticTs(s, { consts, guarded, wrappers, texts, probed }) {
   const host = (dest.match(VENDOR) ?? named.join(' ').match(VENDOR))?.[1]
   if (host) return { verdict: 'open', proof: 'static', what: `follows redirects, so ${host} can send the request on to any address` }
   if (/\b(creds|panel|xtream)\b/i.test(unfolded(dest, scope, 2))) return { verdict: 'open', proof: 'static', what: 'follows redirects, so the IPTV provider can send the request on to any address' }
-  if (/dsn/i.test(text) && /storeUrl|dsn/i.test(dest)) return { verdict: 'operator', proof: 'static', what: "goes to the operator's own crash reporting" }
+  if (/dsn/i.test(unfolded(dest, scope, 3)) || (/dsn/i.test(text) && /storeUrl/.test(dest))) return { verdict: 'operator', proof: 'static', what: "goes to the operator's own crash reporting" }
   if (enclosing?.params.includes(first.match(/^\w+/)?.[0]) && wrappers.has(s.fn)) return { verdict: 'wrapper', proof: 'static', what: 'fetches what its caller names; see the callers' }
   if (/env\.\w*(url|host|dsn)/i.test(dest) || /\benv\.\w*(Url|URL|HOST)\b/.test(s.body)) return { verdict: 'operator', proof: 'static', what: "goes to the operator's own service" }
   if (/^(url|input|currentUrl|requestUrl|initialUrl)$/.test(first)) return { verdict: 'wrapper', proof: 'static', what: 'fetches what its caller names; see the callers' }
