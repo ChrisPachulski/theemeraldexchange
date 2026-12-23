@@ -476,3 +476,27 @@ jobs:
 
       - name: Exposure monitor test
         run: scripts/test-exposure-monitor.sh
+
+  release-gate:
+    # The release pre-flight (scripts/release/preflight.sh), on every push and
+    # PR — so a tree that could not be released is caught long before a tag:
+    # compose validity per profile, healthcheck probes vs image contents,
+    # capabilities vs entrypoints, tunnel reachability, immutable image refs,
+    # required env, "every bundle image is in the publish matrix", and the
+    # deploy script run against a simulated server with faults injected.
+    # Then the gate itself is regression-tested by replaying five past
+    # incidents: each pre-fix commit must be refused, each fix accepted
+    # (tests/release-replay/run.sh). No images are pulled.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the replay checks out historical commits
+
+      - name: Release gate on this tree
+        run: scripts/release/preflight.sh --stage shell --stage static --stage deploy-sim
+
+      - name: Replay past incidents against the gate
+        run: tests/release-replay/run.sh --no-boot

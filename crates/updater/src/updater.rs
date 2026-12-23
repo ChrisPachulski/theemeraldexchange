@@ -6,7 +6,7 @@
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::driver::Driver;
 use crate::error::{Error, Result};
@@ -408,7 +408,11 @@ impl Updater {
     fn await_health(&mut self, mut state: State) -> Result<Outcome> {
         let p = state.pending.clone().expect("pending");
         let version = Version::parse(&p.version).map_err(|e| Error::State(e.to_string()))?;
-        let deadline = p.deadline_unix_ms.unwrap_or(0);
+        // The journaled deadline is wall-clock so it survives a restart; the
+        // wait in THIS process is bounded by a monotonic clock, so a
+        // wall-clock step can never stretch it past the configured deadline.
+        let left = Duration::from_millis(p.deadline_unix_ms.unwrap_or(0).saturating_sub(now_ms()));
+        let until = Instant::now() + left.min(self.cfg.health_deadline);
         self.fp.hit("health:begin")?;
         loop {
             if self.health.healthy(&version) {
@@ -430,7 +434,7 @@ impl Updater {
                     to: p.version,
                 });
             }
-            if now_ms() >= deadline {
+            if Instant::now() >= until {
                 return self.go_back(
                     state,
                     format!(

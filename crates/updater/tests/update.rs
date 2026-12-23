@@ -488,3 +488,62 @@ fn scheduled_loop_picks_up_a_release_published_later_and_survives_errors() {
     assert!(seen[2].contains("UpToDate"), "{seen:?}");
     assert_eq!(inst.live_text().as_bytes(), binary_bytes("1.1.0", true));
 }
+
+#[test]
+fn a_wall_clock_that_jumped_cannot_stretch_the_health_wait() {
+    // Journal says "verifying until ten hours from now" (as it would after
+    // the clock was set back mid-update). The broken version must still be
+    // sent back after the configured deadline, not after ten hours.
+    let (_t, rel, inst) = setup("1.0.0");
+    rel.publish("1.1.0", 1000, false);
+    let points = {
+        let fp = FailPoints::recording();
+        let tmp = tempfile::tempdir().unwrap();
+        let i2 = BinInstall::new(tmp.path(), "1.0.0");
+        let mut up = i2
+            .updater(
+                &rel.manifest_path(),
+                rel.signer.public(),
+                "1.0.0",
+                fp.clone(),
+            )
+            .unwrap();
+        up.apply().unwrap();
+        fp.seen()
+    };
+    let at = points.iter().position(|p| p == "health:begin").unwrap();
+    let mut up = inst
+        .updater(
+            &rel.manifest_path(),
+            rel.signer.public(),
+            "1.0.0",
+            FailPoints::crash_at(at),
+        )
+        .unwrap();
+    assert!(matches!(up.apply(), Err(Error::Crash(_))));
+    drop(up);
+
+    let journal = inst.state_dir.join("state.json");
+    let mut st: serde_json::Value = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    let far = st["pending"]["deadline_unix_ms"].as_u64().unwrap() + 10 * 3600 * 1000;
+    st["pending"]["deadline_unix_ms"] = far.into();
+    fs::write(&journal, serde_json::to_vec(&st).unwrap()).unwrap();
+
+    let mut up = inst
+        .updater(
+            &rel.manifest_path(),
+            rel.signer.public(),
+            "1.0.0",
+            FailPoints::none(),
+        )
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    let out = up.recover().unwrap();
+    assert!(matches!(out, Some(Outcome::WentBack { .. })), "{out:?}");
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "waited {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(inst.live_text().as_bytes(), binary_bytes("1.0.0", true));
+}

@@ -115,6 +115,11 @@ stage_shell() {
       *) sh -n "$TREE/$f" 2>/dev/null || refuse "$f does not parse (sh -n)" ;;
     esac
   done
+  for f in "$TREE"/scripts/release/*.py; do
+    [[ -e "$f" ]] || continue
+    python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f" 2>/dev/null \
+      || refuse "${f#"$TREE"/} does not parse (python)"
+  done
   if command -v shellcheck >/dev/null 2>&1; then
     local out
     if ! out=$(cd "$TREE" && shellcheck --severity=error --format=gcc "${files[@]}" 2>&1); then
