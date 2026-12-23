@@ -750,7 +750,11 @@ pub async fn admin_delete_video(
 }
 
 /// Stream a request body to a temp file, refusing anything over `max`.
-async fn spool(state: &AppState, body: Body, max: u64) -> ApiResult<(std::path::PathBuf, u64)> {
+pub(crate) async fn spool(
+    state: &AppState,
+    body: Body,
+    max: u64,
+) -> ApiResult<(std::path::PathBuf, u64)> {
     let path = state
         .work_dir
         .join(format!("upload-{}", crate::ids::new_id("tmp")));

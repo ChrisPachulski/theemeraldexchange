@@ -24,6 +24,10 @@ pub struct Inner {
     pub usage: UsageMeter,
     pub job_wake: tokio::sync::Notify,
     pub work_dir: PathBuf,
+    /// Uploaded exports, by tenant.
+    pub moves_dir: PathBuf,
+    /// Reading an export takes memory: one at a time for the whole server.
+    pub moving: tokio::sync::Semaphore,
 }
 
 #[derive(Clone)]
@@ -83,6 +87,8 @@ impl AppState {
         let work_dir = cfg.data_dir.join("work");
         let _ = std::fs::remove_dir_all(&work_dir);
         std::fs::create_dir_all(&work_dir)?;
+        let moves_dir = cfg.data_dir.join("moves");
+        std::fs::create_dir_all(&moves_dir)?;
         let secret = load_or_create_secret(&cfg.data_dir)?;
         db.platform().requeue_interrupted_jobs().await?;
         Ok(AppState(Arc::new(Inner {
@@ -97,6 +103,8 @@ impl AppState {
             usage: UsageMeter::default(),
             job_wake: tokio::sync::Notify::new(),
             work_dir,
+            moves_dir,
+            moving: tokio::sync::Semaphore::new(1),
         })))
     }
 

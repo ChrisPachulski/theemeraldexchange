@@ -108,6 +108,8 @@ pub enum Link {
     Offer,
     /// An imported subscription row to the engine subscription it became.
     Import,
+    /// A coupon code of an imported member, with its terms.
+    Coupon,
 }
 
 impl Link {
@@ -117,12 +119,19 @@ impl Link {
             Link::Plan => "plan",
             Link::Offer => "offer",
             Link::Import => "import",
+            Link::Coupon => "coupon",
         }
     }
     fn parse(s: &str) -> Option<Link> {
-        [Link::User, Link::Plan, Link::Offer, Link::Import]
-            .into_iter()
-            .find(|l| l.as_str() == s)
+        [
+            Link::User,
+            Link::Plan,
+            Link::Offer,
+            Link::Import,
+            Link::Coupon,
+        ]
+        .into_iter()
+        .find(|l| l.as_str() == s)
     }
 }
 
@@ -244,8 +253,9 @@ impl Work {
     /// The server id behind an engine number.
     pub fn key_of(&self, kind: Link, engine_id: u64) -> Option<&str> {
         self.links
-            .iter()
-            .find(|((k, _), id)| *k == kind && **id == engine_id)
+            .range((kind, String::new())..)
+            .take_while(|((k, _), _)| *k == kind)
+            .find(|(_, id)| **id == engine_id)
             .map(|((_, key), _)| key.as_str())
     }
 
@@ -377,6 +387,7 @@ pub struct MemberBilling {
 // indexes are named because the planner, without statistics, prefers the
 // primary key and reads the tenant through.
 pub(super) const LINKS: &str = "SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND kind = 'plan' \
+     UNION ALL SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND kind = 'coupon' \
      UNION ALL SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND kind = 'user' AND key IN (SELECT value FROM json_each(?2)) \
      UNION ALL SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND kind = 'offer' AND key IN (SELECT value FROM json_each(?3)) \
      UNION ALL SELECT kind, key, engine_id FROM billing_links WHERE tenant_id = ?1 AND kind = 'import' AND key IN (SELECT value FROM json_each(?4))";
@@ -397,7 +408,7 @@ pub(super) const RECORDS: &str = "SELECT kind, id, member, doc FROM billing_reco
      UNION ALL SELECT kind, id, member, doc FROM billing_records WHERE tenant_id = ?1 AND kind = 'product' AND id IN (SELECT value FROM json_each(?3))";
 const RECORDS_ALL: &str = "SELECT kind, id, member, doc FROM billing_records WHERE tenant_id = ?1 AND ?2 = ?2 AND ?3 = ?3";
 
-fn json(v: &impl Serialize) -> DbResult<String> {
+pub(super) fn json(v: &impl Serialize) -> DbResult<String> {
     serde_json::to_string(v).map_err(|_| DbError::Invalid("billing json"))
 }
 
@@ -450,7 +461,7 @@ impl TenantDb {
         Ok(w)
     }
 
-    async fn billing_load_in(
+    pub(super) async fn billing_load_in(
         &self,
         c: &mut SqliteConnection,
         want: &Want,
@@ -721,7 +732,7 @@ impl TenantDb {
         Ok(())
     }
 
-    async fn billing_write(&self, c: &mut SqliteConnection, w: &Work) -> DbResult<()> {
+    pub(super) async fn billing_write(&self, c: &mut SqliteConnection, w: &Work) -> DbResult<()> {
         if !w.open {
             return Ok(());
         }
@@ -1017,7 +1028,7 @@ impl TenantDb {
 }
 
 /// The key under which an import ends a subscription it had started.
-fn import_stop_key(row_id: &str, engine_sub: u64) -> String {
+pub(super) fn import_stop_key(row_id: &str, engine_sub: u64) -> String {
     format!("import-stop-{row_id}-{engine_sub}")
 }
 
@@ -1129,7 +1140,7 @@ fn import_one(
 
 /// The provider an import runs with: every request fails, and none can be
 /// mistaken for one that might have gone through.
-struct Refuse;
+pub(super) struct Refuse;
 
 fn no() -> ProviderError {
     ProviderError::new("not_during_import", "an import never contacts the provider")

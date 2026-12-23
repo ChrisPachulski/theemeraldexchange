@@ -121,7 +121,7 @@ fn clean_text(s: &str, max: usize) -> String {
         .to_string()
 }
 
-fn clean_tag(s: &str) -> Option<String> {
+pub(super) fn clean_tag(s: &str) -> Option<String> {
     let t: String = s
         .trim()
         .to_lowercase()
@@ -1632,6 +1632,19 @@ impl TenantDb {
                 "SELECT * FROM billing_pending WHERE tenant_id = ?1",
             ),
             ("jobs", "SELECT * FROM jobs WHERE tenant_id = ?1"),
+            ("moves", "SELECT * FROM moves WHERE tenant_id = ?1"),
+            (
+                "move_files",
+                "SELECT * FROM move_files WHERE tenant_id = ?1",
+            ),
+            (
+                "move_settings",
+                "SELECT * FROM move_settings WHERE tenant_id = ?1",
+            ),
+            (
+                "move_items",
+                "SELECT * FROM move_items WHERE tenant_id = ?1",
+            ),
             (
                 "watch_progress",
                 "SELECT * FROM watch_progress WHERE tenant_id = ?1",

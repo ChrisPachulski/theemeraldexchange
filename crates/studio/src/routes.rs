@@ -6,6 +6,7 @@
 
 use crate::api;
 use crate::billing_api as bill;
+use crate::move_api as mv;
 use crate::state::AppState;
 use crate::web;
 use axum::Router;
@@ -344,6 +345,103 @@ fn table() -> RouteSet {
     );
     r.add(get.clone(), "/api/admin/usage", Staff, api::admin_usage);
     r.add(post.clone(), "/api/admin/import", Owner, api::admin_import);
+
+    // Moving a customer over: the same handlers for both.
+    r.add(get.clone(), "/api/admin/move", Owner, mv::get);
+    r.add(post.clone(), "/api/admin/move", Owner, mv::start);
+    r.add(
+        put.clone(),
+        "/api/admin/move/{item}/files",
+        Owner,
+        mv::upload,
+    );
+    r.add(
+        post.clone(),
+        "/api/admin/move/{item}/preview",
+        Owner,
+        mv::preview,
+    );
+    r.add(
+        post.clone(),
+        "/api/admin/move/{item}/apply",
+        Owner,
+        mv::apply,
+    );
+    r.add(
+        get.clone(),
+        "/api/admin/move/{item}/report",
+        Owner,
+        mv::report,
+    );
+    r.add(delete.clone(), "/api/admin/move/{item}", Owner, mv::discard);
+    r.add(get.clone(), "/api/admin/held", Owner, mv::held);
+    r.add(
+        post.clone(),
+        "/api/admin/held/{kind}/{item}",
+        Owner,
+        mv::resolve,
+    );
+    r.add(put.clone(), "/api/admin/move-decisions", Owner, mv::decide);
+    r.add(
+        get.clone(),
+        "/api/platform/tenants/{id}/move",
+        Platform,
+        mv::get,
+    );
+    r.add(
+        post.clone(),
+        "/api/platform/tenants/{id}/move",
+        Platform,
+        mv::start,
+    );
+    r.add(
+        put.clone(),
+        "/api/platform/tenants/{id}/move/{item}/files",
+        Platform,
+        mv::upload,
+    );
+    r.add(
+        post.clone(),
+        "/api/platform/tenants/{id}/move/{item}/preview",
+        Platform,
+        mv::preview,
+    );
+    r.add(
+        post.clone(),
+        "/api/platform/tenants/{id}/move/{item}/apply",
+        Platform,
+        mv::apply,
+    );
+    r.add(
+        get.clone(),
+        "/api/platform/tenants/{id}/move/{item}/report",
+        Platform,
+        mv::report,
+    );
+    r.add(
+        delete.clone(),
+        "/api/platform/tenants/{id}/move/{item}",
+        Platform,
+        mv::discard,
+    );
+    r.add(
+        get.clone(),
+        "/api/platform/tenants/{id}/held",
+        Platform,
+        mv::held,
+    );
+    r.add(
+        post.clone(),
+        "/api/platform/tenants/{id}/held/{kind}/{item}",
+        Platform,
+        mv::resolve,
+    );
+    r.add(
+        put.clone(),
+        "/api/platform/tenants/{id}/move-decisions",
+        Platform,
+        mv::decide,
+    );
 
     r.add(
         get,

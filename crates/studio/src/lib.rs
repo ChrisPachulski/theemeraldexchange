@@ -12,6 +12,8 @@ pub mod entitlements;
 pub mod error;
 pub mod ids;
 pub mod media;
+pub mod move_api;
+pub mod moving;
 pub mod routes;
 pub mod state;
 pub mod tenancy;

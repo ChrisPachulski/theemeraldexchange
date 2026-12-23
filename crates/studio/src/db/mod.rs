@@ -21,6 +21,7 @@
 //! second fence behind this module.
 
 mod billing;
+mod moves;
 mod platform;
 mod tenant;
 mod tenant_id;
@@ -29,6 +30,7 @@ pub use billing::{
     BillingShared, Link, MemberBilling, Offer, OfferSpec, PendingOp, PlanSpec, SELF, Want, Work,
     engine_video, plan_spec, webhook_refs,
 };
+pub use moves::*;
 pub use platform::{ClaimedJob, PlatformDb, TenantRecord, UsageTotals};
 pub use tenant::*;
 pub use tenant_id::TenantId;
@@ -75,6 +77,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         2,
         "0002_billing",
         include_str!("../../migrations/0002_billing.sql"),
+    ),
+    (
+        3,
+        "0003_moves",
+        include_str!("../../migrations/0003_moves.sql"),
     ),
 ];
 
@@ -234,6 +241,10 @@ mod tests {
             assert!(
                 !include_str!("billing.rs").contains(needle),
                 "billing.rs runs `{needle}` outside the tenant-scoped helpers"
+            );
+            assert!(
+                !include_str!("moves.rs").contains(needle),
+                "moves.rs runs `{needle}` outside the tenant-scoped helpers"
             );
         }
     }

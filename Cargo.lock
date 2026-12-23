@@ -3984,6 +3984,7 @@ dependencies = [
  "argon2",
  "axum",
  "base64 0.23.1",
+ "chrono-tz",
  "futures-util",
  "hmac 0.12.1",
  "media-core",
@@ -3994,6 +3995,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "studio-billing",
+ "studio-mover",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
@@ -4003,6 +4005,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "transcoder",
+ "zip",
 ]
 
 [[package]]
@@ -5184,6 +5187,7 @@ checksum = "df3845f734baabdd02de353a20580e30ceccd03897def44a4eb8e9654992e294"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
  "indexmap",
  "libc",
@@ -5192,6 +5196,7 @@ dependencies = [
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",
+ "zopfli",
 ]
 
 [[package]]
@@ -5205,6 +5210,18 @@ name = "zmij"
 version = "1.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
+
+[[package]]
+name = "zopfli"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zune-core"

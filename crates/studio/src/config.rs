@@ -25,6 +25,8 @@ pub struct Config {
     pub auth_rate_window_secs: u64,
     pub session_ttl_secs: i64,
     pub max_upload_bytes: u64,
+    /// All files of one export together, unpacked.
+    pub max_export_bytes: u64,
     pub package_concurrency: usize,
     pub ffmpeg_bin: String,
     pub ffprobe_bin: String,
@@ -58,6 +60,7 @@ impl Default for Config {
             auth_rate_window_secs: 300,
             session_ttl_secs: 30 * 86_400,
             max_upload_bytes: 20 * 1024 * 1024 * 1024,
+            max_export_bytes: 512 * 1024 * 1024,
             package_concurrency: 1,
             ffmpeg_bin: "ffmpeg".into(),
             ffprobe_bin: "ffprobe".into(),
@@ -143,6 +146,7 @@ impl Config {
                 .unwrap_or(d.auth_rate_window_secs),
             session_ttl_secs: d.session_ttl_secs,
             max_upload_bytes: env_parse("STUDIO_MAX_UPLOAD_BYTES").unwrap_or(d.max_upload_bytes),
+            max_export_bytes: env_parse("STUDIO_MAX_EXPORT_BYTES").unwrap_or(d.max_export_bytes),
             package_concurrency: env_parse("STUDIO_PACKAGE_CONCURRENCY")
                 .filter(|n| *n > 0)
                 .unwrap_or(d.package_concurrency),
