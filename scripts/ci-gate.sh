@@ -51,18 +51,30 @@ fi
 # One line: "pass <n>[ allowed red: ...]" | "fail <name (conclusion), ...>" |
 # "pending <done>/<total>". A check named in CI_GATE_ALLOW_RED never fails the
 # verdict and is reported; it must still have completed.
+#
+# A workflow run never changes what started it, so the run list is asked for
+# again only when a check names a run it does not hold. Asking on every poll
+# doubled the calls: 52 in one full wait, so the next deploy in the same hour
+# hit the 60 req/h limit and could not get a verdict.
+wf_cache="$(mktemp)"
+trap 'rm -f "$wf_cache"' EXIT
 verdict() {
-  local checks wf
+  local checks id
   checks=$(curl -fsS -H 'Accept: application/vnd.github+json' \
     "$api/repos/$repo/commits/$sha/check-runs?per_page=100") || return 1
-  wf=$(curl -fsS -H 'Accept: application/vnd.github+json' \
-    "$api/repos/$repo/actions/runs?head_sha=$sha&per_page=100") || return 1
-  CHECKS="$checks" WF="$wf" python3 -c '
+  for id in $(grep -oE '/actions/runs/[0-9]+' <<<"$checks" | grep -oE '[0-9]+' | sort -u || true); do
+    grep -Eq "\"id\": ?${id}[,}]" "$wf_cache" && continue
+    curl -fsS -H 'Accept: application/vnd.github+json' \
+      "$api/repos/$repo/actions/runs?head_sha=$sha&per_page=100" > "$wf_cache.new" || { rm -f "$wf_cache.new"; return 1; }
+    mv "$wf_cache.new" "$wf_cache"
+    break
+  done
+  CHECKS="$checks" WF="$(cat "$wf_cache")" python3 -c '
 import json, os, re, sys
 runs = json.loads(os.environ["CHECKS"])["check_runs"]
 # Workflow run id -> does a push of this sha (or a manual ci.yml run) own it?
 gating = {}
-for w in json.loads(os.environ["WF"]).get("workflow_runs", []):
+for w in json.loads(os.environ["WF"] or "{}").get("workflow_runs", []):
     gating[str(w["id"])] = w.get("event") == "push" or (
         w.get("event") == "workflow_dispatch" and str(w.get("path", "")).endswith("/ci.yml"))
 def counts(r):

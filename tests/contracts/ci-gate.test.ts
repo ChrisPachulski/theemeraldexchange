@@ -21,6 +21,7 @@ let wfBody = '{"workflow_runs":[]}'
 let wfStatus = 200
 let lastPath = ''
 let wfPath = ''
+let wfCalls = 0
 
 beforeAll(async () => {
   server = createServer((req, res) => {
@@ -28,6 +29,7 @@ beforeAll(async () => {
     res.setHeader('content-type', 'application/json')
     if (url.includes('/actions/runs')) {
       wfPath = url
+      wfCalls += 1
       res.statusCode = wfStatus
       res.end(wfBody)
       return
@@ -192,11 +194,21 @@ describe('scripts/ci-gate.sh', () => {
   })
 
   it('stays pending, never passes, when the workflow-run lookup fails', async () => {
-    checkRuns([ok('test')])
+    checkRuns([{ ...ok('test'), details_url: jobUrl(1) }])
     wfStatus = 500
     const r = await run()
     expect(r.status).toBe(2)
     expect(r.stderr).toContain('API unreachable')
+  })
+
+  it('asks for the workflow runs once, not on every poll (60 anonymous calls an hour)', async () => {
+    checkRuns([{ name: 'rust', status: 'in_progress', conclusion: null, details_url: jobUrl(1) }])
+    workflowRuns([{ id: 1, event: 'push', path: '.github/workflows/ci.yml' }])
+    wfCalls = 0
+    const r = await run()
+    expect(r.status).toBe(2)
+    expect(r.stdout.match(/polling again/g)?.length).toBeGreaterThan(1)
+    expect(wfCalls).toBe(1)
   })
 
   it('SKIP_CI_GATE=1 bypasses a red verdict loudly', async () => {
