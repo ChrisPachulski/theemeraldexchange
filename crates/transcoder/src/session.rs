@@ -7173,6 +7173,15 @@ mod tests {
         (stub, passes)
     }
 
+    #[test]
+    fn picture_subtitles_are_read_during_playback_only_when_asked_for() {
+        for off in [None, Some(""), Some("off"), Some("0"), Some("fast")] {
+            assert!(PlayOcr::from_setting(off).is_none(), "{off:?}");
+        }
+        let rules = PlayOcr::from_setting(Some(" 50 ")).unwrap();
+        assert_eq!(rules.bytes_per_sec, 50_000_000);
+    }
+
     fn text_stream(index: i64) -> TextStream {
         TextStream {
             index,

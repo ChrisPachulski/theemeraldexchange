@@ -180,7 +180,7 @@ pub async fn prepare(
         retry = Some("no text stream could be extracted".to_string());
     }
     stage_ocr(env, req, &cached, made_from, &mut tracks, &mut retry).await;
-    tracks.extend(stage_external(env, req).await);
+    tracks.extend(stage_external(req).await);
     let mut audio = Audio::NotHeard;
     stage_sync(env, req, &mut audio, &mut tracks).await;
     let mut generation = None;
@@ -319,7 +319,7 @@ async fn stage_embedded(
 // stage: external
 /// Subtitle files beside the video ([`super::external`]), read afresh each
 /// time: they can change while the video does not.
-async fn stage_external(env: PrepareEnv<'_>, req: &PrepareRequest) -> Vec<PreparedTrack> {
+async fn stage_external(req: &PrepareRequest) -> Vec<PreparedTrack> {
     let video = Path::new(&req.path);
     let Some(dir) = video.parent() else {
         return Vec::new();
