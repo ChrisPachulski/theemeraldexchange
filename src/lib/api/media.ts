@@ -803,6 +803,8 @@ export const mediaApi = {
       unreadable: raw.last_report?.unreadable ?? 0,
       unreadableSample: raw.last_report?.unreadable_sample ?? null,
     })),
+  /** Scan the media folder now (administrators; otherwise it is hourly). */
+  startScan: () => post<unknown, object>('/scan', {}),
   episodes: (showId: number, req?: RequestOpts) =>
     get<RawListResponse<RawEpisodeRow>>(`/shows/${showId}/episodes`, undefined, req).then(
       (raw) => normList(raw, normEpisode),

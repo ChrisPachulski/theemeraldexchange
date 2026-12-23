@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const { api } = vi.hoisted(() => ({
-  api: { allMovies: vi.fn(), allShows: vi.fn(), episodes: vi.fn(), watch: vi.fn(), scanStatus: vi.fn() },
+  api: { allMovies: vi.fn(), allShows: vi.fn(), episodes: vi.fn(), watch: vi.fn(), scanStatus: vi.fn(), startScan: vi.fn() },
 }))
 vi.mock('../../lib/api/media', () => ({ mediaApi: api }))
 vi.mock('../../lib/auth', () => ({ useAuth: () => ({ isAdmin: true }) }))
@@ -69,5 +69,8 @@ describe('LocalLibraryTab', () => {
     api.allMovies.mockResolvedValue([])
     mount('movies')
     expect(await screen.findByText(/No movies in your media folder yet/)).toBeInTheDocument()
+    api.startScan.mockResolvedValue(undefined)
+    fireEvent.click(screen.getByRole('button', { name: 'Look again' }))
+    expect(api.startScan).toHaveBeenCalledOnce()
   })
 })

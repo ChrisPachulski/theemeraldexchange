@@ -130,8 +130,17 @@ function EmptyLibrary({ what }: { what: string }) {
           ? `The server is not allowed to read ${closed === 1 ? 'a file or folder' : `${closed} files or folders`} in your media folder. Give every user read access to it, then run the installer again.`
           : scan.data?.scanning
             ? 'Looking through your media folder…'
-            : `No ${what} in your media folder yet. Titles appear here by themselves.`}
+            : `No ${what} in your media folder yet.`}
       </p>
+      {isAdmin && !scan.data?.scanning && (
+        <button
+          type="button"
+          className="iptv-tab__retry"
+          onClick={() => void mediaApi.startScan().finally(() => scan.refetch())}
+        >
+          Look again
+        </button>
+      )}
       {closed > 0 && scan.data?.unreadableSample && (
         <p className="tv-tab__error-detail">First one: {scan.data.unreadableSample}</p>
       )}
