@@ -504,6 +504,7 @@ fn synthetic(n: usize, n_prior: usize, dim: usize) -> (Catalog, PriorIndex) {
             })
             .collect(),
         ncols,
+        ..Default::default()
     };
     let f = |salt: u64| {
         (0..n)
@@ -534,6 +535,7 @@ fn synthetic(n: usize, n_prior: usize, dim: usize) -> (Catalog, PriorIndex) {
         available: vec![true; n],
         collection: vec![0; n],
         key: vec![None; n],
+        key_id: Default::default(),
         cast: sparse(9 << 40, 10, 50_000),
         crew: sparse(10 << 40, 4, 20_000),
         kw: sparse(11 << 40, 8, 10_000),

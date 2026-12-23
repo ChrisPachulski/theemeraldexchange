@@ -232,11 +232,14 @@ impl World {
     }
 }
 
+/// (name, wall ms, CPU ms)
+type Phases = Vec<(&'static str, f64, f64)>;
+
 /// Wall and process-CPU milliseconds per phase of one request.
 #[derive(Default)]
 struct Laps {
     at: Option<(Instant, f64)>,
-    phases: Vec<(&'static str, f64, f64)>,
+    phases: Phases,
 }
 
 impl Laps {
@@ -349,7 +352,9 @@ async fn timed_request(
         );
         laps.lap("model + fold-in");
         (rows, src) = if new {
-            candidates(&cat, &refs, &model, &ok, pool_size, k_max, &st, extra)
+            let near = caches.near(&sig.sub, "movie", &cat, &refs, k_max, pool_size);
+            let base = ranker::candidates_near(&cat, &refs, &model.base(), &ok, pool_size, &near);
+            fuse(&cat, &ok, &st, extra, base)
         } else {
             old_prior::candidates(&cat, &refs, &model, &ok, pool_size, k_max, &st, extra)
         };
@@ -367,7 +372,8 @@ async fn timed_request(
         let model = caches.model(&sig.sub, "movie", &cat, &refs, ridge);
         laps.lap("model + fold-in");
         (rows, src) = if new {
-            ranker::candidates(&cat, &refs, &model, &ok, pool_size, k_max)
+            let near = caches.near(&sig.sub, "movie", &cat, &refs, k_max, pool_size);
+            ranker::candidates_near(&cat, &refs, &model, &ok, pool_size, &near)
         } else {
             old::candidates(&cat, &refs, &model, &ok, pool_size, k_max)
         };
@@ -425,11 +431,24 @@ async fn timed_warm_requests() {
     let req = w.household(7, 300, 40);
     w.show(&req.sub, (0..100).map(|i| FIRST_ID + i * 211)).await;
     let caches = Arc::new(Caches::default());
+    let cat = caches.catalog(&w.pool, "movie", false).await.unwrap();
+    let ctx = load_user_context(&w.pool, &req, true).await.unwrap();
+    let refs = Signals::from(&ctx).refs(&cat);
+    eligible(&Signals::from(&ctx), &cat, 50);
+    let near = caches.near("size", "movie", &cat, &refs, 12, 600);
+    println!(
+        "kept beside a {:.1} MB embedding matrix: {:.0} KB for the catalog, \
+         {:.0} KB per household (at most {})",
+        cat.emb.len() as f64 * 4.0 / 1e6,
+        cat.derived_bytes() as f64 / 1e3,
+        near.bytes() as f64 / 1e3,
+        ranker::NEAR_HOUSEHOLDS,
+    );
     for prior in [false, true] {
         let name = if prior { NAME } else { "ranker" };
         // (label, new code, one more like than the request before)
         for (label, liked) in [("warm", false), ("after one new like", true)] {
-            let mut runs: [Vec<Vec<(&str, f64, f64)>>; 2] = [vec![], vec![]];
+            let mut runs: [Vec<Phases>; 2] = [vec![], vec![]];
             let mut whole = vec![];
             for i in 0..repeats + 2 {
                 let mut req = w.household(7, 300, 40);
@@ -437,17 +456,22 @@ async fn timed_warm_requests() {
                     let extra = FIRST_ID + 17 + i as i64 * 37;
                     req.feedback.as_mut().unwrap().push((extra, "like"));
                 }
-                for new in [false, true] {
+                // The run before must not have paid for this household's work.
+                let forget = || {
                     if liked {
-                        // The other path must not have paid for this fold-in.
                         caches.prior_states.lock().unwrap().clear();
+                        *caches.near.lock().unwrap() = Default::default();
                     }
+                };
+                for new in [false, true] {
+                    forget();
                     let mut laps = Laps::default();
                     timed_request(&w, &caches, &req, prior, new, &mut laps).await;
                     if i >= 2 {
                         runs[usize::from(new)].push(laps.phases);
                     }
                 }
+                forget();
                 // The served path itself, spawn_blocking and diag included.
                 let (t, c) = (Instant::now(), cpu_ms());
                 let ctx = load_user_context(&w.pool, &req, true).await.unwrap();
@@ -533,13 +557,14 @@ fn assert_items(got: &[ScoredItem], want: &[ScoredItem], what: &str) {
 /// household's signals change under a warm cache.
 #[tokio::test]
 async fn requests_equal_the_reference_bit_for_bit() {
-    for seed in 0..3u64 {
+    // An unoptimized build runs a slice of what a release build does.
+    let quick = cfg!(debug_assertions);
+    let sizes = [(1, 0), (40, 12), (130, 40), (9, 3), (330, 25)];
+    let sizes = &sizes[..if quick { 3 } else { 5 }];
+    for seed in 0..if quick { 1 } else { 3u64 } {
         let w = world(1200 + 400 * seed as usize, seed).await;
         let caches = Arc::new(Caches::default());
-        for (h, (pos, neg)) in [(1, 0), (9, 3), (40, 12), (130, 40), (330, 25)]
-            .into_iter()
-            .enumerate()
-        {
+        for (h, &(pos, neg)) in sizes.iter().enumerate() {
             let mut req = w.household(seed * 100 + h as u64, pos, neg);
             for step in 0..4 {
                 match step {
@@ -603,4 +628,105 @@ async fn fits_equal_the_reference_bit_for_bit() {
         assert_eq!(bits(&got.mean), bits(&want.mean));
         assert_eq!(bits(&got.std), bits(&want.std));
     }
+}
+
+/// The kept neighbour lists hold only titles nearest an interest; when the
+/// filters eat them all the quota still fills with exactly the reference's
+/// titles.
+#[tokio::test]
+async fn a_short_neighbour_list_falls_back_to_the_whole_catalog() {
+    let w = world(1500, 21).await;
+    let caches = Caches::default();
+    let cat = caches.catalog(&w.pool, "movie", false).await.unwrap();
+    let ctx = load_user_context(&w.pool, &w.household(5, 120, 20), true)
+        .await
+        .unwrap();
+    let refs = Signals::from(&ctx).refs(&cat);
+    let model = ranker::fit_model("s", &cat, &refs, 10.0);
+    let (pool, k_max) = (60, 12);
+    let near = caches.near("s", "movie", &cat, &refs, k_max, pool);
+    // Nothing the lists keep is eligible; then every other title of them.
+    for keep in [0, 2] {
+        let mut ok = vec![true; cat.ids.len()];
+        for (i, r) in near.listed().into_iter().enumerate() {
+            ok[r] = keep != 0 && i % keep == 0;
+        }
+        let got = ranker::candidates_near(&cat, &refs, &model, &ok, pool, &near);
+        let want = old::candidates(&cat, &refs, &model, &ok, pool, k_max);
+        assert!(!got.0.is_empty());
+        assert_eq!(got, want, "keep {keep}");
+        let uncached = ranker::candidates(&cat, &refs, &model, &ok, pool, k_max);
+        assert_eq!(uncached, want, "keep {keep}, no cache");
+    }
+}
+
+#[tokio::test]
+async fn cached_interests_follow_feedback_and_the_catalog_and_stay_bounded() {
+    let w = world(1200, 31).await;
+    let caches = Arc::new(Caches::default());
+    let cat = caches.catalog(&w.pool, "movie", false).await.unwrap();
+    let mut req = w.household(5, 90, 20);
+    let refs_of = async |req: &Score, cat: &Catalog| {
+        let ctx = load_user_context(&w.pool, req, true).await.unwrap();
+        Signals::from(&ctx).refs(cat)
+    };
+    let refs = refs_of(&req, &cat).await;
+    let near = |cat: &Arc<Catalog>, refs: &Refs| caches.near("a", "movie", cat, refs, 12, 600);
+    let first = near(&cat, &refs);
+    assert!(Arc::ptr_eq(&first, &near(&cat, &refs)), "warm");
+    // The params it depends on.
+    let other = caches.near("a", "movie", &cat, &refs, 2, 600);
+    assert!(!Arc::ptr_eq(&first, &other));
+    // Another member or kind has its own entry.
+    let first = near(&cat, &refs);
+    caches.near("b", "movie", &cat, &refs, 12, 600);
+    caches.near("a", "tv", &cat, &refs, 12, 600);
+    assert!(Arc::ptr_eq(&first, &near(&cat, &refs)));
+
+    // A new like changes the positives; a dislike does not touch them.
+    req.feedback
+        .as_mut()
+        .unwrap()
+        .push((FIRST_ID + 7, "dislike"));
+    let soured = refs_of(&req, &cat).await;
+    assert_ne!(soured.neg, refs.neg);
+    assert!(Arc::ptr_eq(&first, &near(&cat, &soured)));
+    req.feedback.as_mut().unwrap().push((FIRST_ID + 8, "like"));
+    let grown = refs_of(&req, &cat).await;
+    assert_ne!(grown.pos, refs.pos);
+    let second = near(&cat, &grown);
+    assert!(!Arc::ptr_eq(&first, &second));
+
+    // The catalog moves under the same positives: new vectors, same rows.
+    request(&w, &caches, &req, false, true).await;
+    for (a, b) in [(20, 900), (21, 901), (22, 902), (900, 5), (901, 6)] {
+        sqlx::query(
+            "UPDATE title_features SET computed_at = 'z', embedding =
+               (SELECT embedding FROM title_features WHERE tmdb_id = ?) WHERE tmdb_id = ?",
+        )
+        .bind(FIRST_ID + a)
+        .bind(FIRST_ID + b)
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    }
+    let moved = caches.catalog(&w.pool, "movie", true).await.unwrap();
+    assert!(!Arc::ptr_eq(&cat, &moved));
+    let same_pos = refs_of(&req, &moved).await;
+    assert_eq!(same_pos.pos, grown.pos);
+    assert!(!Arc::ptr_eq(&second, &near(&moved, &same_pos)));
+    for prior in [false, true] {
+        let got = request(&w, &caches, &req, prior, true).await;
+        let want = request(&w, &caches, &req, prior, false).await;
+        assert_same(&got, &want, "after a catalog change");
+    }
+
+    // Bounded, least recently used out first.
+    let keep = near(&moved, &same_pos);
+    for i in 0..100 {
+        let sub = format!("m{i}");
+        caches.near(&sub, "movie", &moved, &same_pos, 12, 600);
+        assert!(Arc::ptr_eq(&keep, &near(&moved, &same_pos)), "in use, kept");
+    }
+    assert!(caches.near.lock().unwrap().len() <= ranker::NEAR_HOUSEHOLDS);
 }

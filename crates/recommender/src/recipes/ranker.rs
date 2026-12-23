@@ -21,14 +21,15 @@
 //! so features, weights and slates match the Python recipe.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use chrono::Datelike;
 use serde_json::{Map, Value, json};
 use sqlx::{Row, SqlitePool};
 
-use super::fused::{KEY_CREW_JOBS_SQL, dot, is_kids};
+use super::fused::{KEY_CREW_JOBS_SQL, is_kids};
+use super::vecmath::{dot, dots};
 use super::{Caches, Def, EMBED_EPS, P, RecipeResult, ScoredItem, cold_start_result, diag};
 use crate::config::Config;
 use crate::context::{
@@ -115,6 +116,8 @@ const CALIBRATION_SMOOTHING: f64 = 0.01;
 pub struct Sparse {
     pub rows: Vec<Vec<(usize, f32)>>,
     pub ncols: usize,
+    /// Each column's mean over all rows, worked out on first use.
+    pub share: OnceLock<Vec<f32>>,
 }
 
 impl Sparse {
@@ -138,6 +141,7 @@ impl Sparse {
         Self {
             rows,
             ncols: ncols.max(1),
+            share: OnceLock::new(),
         }
     }
 
@@ -166,6 +170,18 @@ impl Sparse {
         }
         out
     }
+
+    /// Each column's share of the rows: the same for every household, so
+    /// the whole matrix is summed once per catalog.
+    fn share(&self) -> &[f32] {
+        self.share.get_or_init(|| {
+            let nrows = self.rows.len().max(1) as f32;
+            self.col_sums(0..self.rows.len())
+                .iter()
+                .map(|s| s / nrows)
+                .collect()
+        })
+    }
 }
 
 pub struct Catalog {
@@ -193,6 +209,9 @@ pub struct Catalog {
     /// TMDB collection id, 0 = none.
     pub collection: Vec<i64>,
     pub key: Vec<Option<String>>,
+    /// `key` as small integers (equal exactly when the keys are, NO_KEY for
+    /// none), worked out on first use.
+    pub key_id: OnceLock<Vec<u32>>,
     /// IDF-weighted, L2-normalized top-billed cast / key crew / keywords.
     pub cast: Sparse,
     pub crew: Sparse,
@@ -203,7 +222,32 @@ impl Catalog {
     pub fn emb(&self, r: usize) -> &[f32] {
         &self.emb[r * self.dim..(r + 1) * self.dim]
     }
+
+    /// The unit rows of `rows`, flattened.
+    fn gather(&self, rows: &[usize]) -> Vec<f32> {
+        let mut out = Vec::with_capacity(rows.len() * self.dim);
+        rows.iter()
+            .for_each(|r| out.extend_from_slice(self.emb(*r)));
+        out
+    }
+
+    fn key_id(&self) -> &[u32] {
+        self.key_id.get_or_init(|| {
+            let mut seen: HashMap<&str, u32> = HashMap::new();
+            self.key
+                .iter()
+                .map(|k| {
+                    let next = seen.len() as u32;
+                    k.as_deref()
+                        .map_or(NO_KEY, |k| *seen.entry(k).or_insert(next))
+                })
+                .collect()
+        })
+    }
 }
+
+/// A title whose name has no key.
+const NO_KEY: u32 = u32::MAX;
 
 /// Catalog-aligned rows of IDF-weighted, L2-normalized people or keywords
 /// (float32 throughout, as scipy computed them).
@@ -412,6 +456,7 @@ pub async fn build_catalog(
             available: raw.iter().map(|r| r.available).collect(),
             collection: raw.iter().map(|r| r.collection).collect(),
             key: raw.iter().map(|r| normalize_title_key(&r.title)).collect(),
+            key_id: OnceLock::new(),
             cast: creators(&cast, &row, n),
             crew: creators(&crew, &row, n),
             kw: creators(&kw, &row, n),
@@ -509,12 +554,7 @@ pub struct Refs {
 /// class's rate is the share itself), and the result is shrunk by the
 /// category's evidence. float32, as numpy computed it.
 pub fn logodds(m: &Sparse, pos: &[usize], neg: &[usize]) -> [Vec<f32>; 3] {
-    let nrows = m.rows.len().max(1) as f32;
-    let share: Vec<f32> = m
-        .col_sums(0..m.rows.len())
-        .iter()
-        .map(|s| s / nrows)
-        .collect();
+    let share = m.share();
     let cp = m.col_sums(pos.iter().copied());
     let cn = m.col_sums(neg.iter().copied());
     let (n_p, n_n) = (pos.len() as f64, neg.len() as f64);
@@ -602,21 +642,30 @@ fn sim_stats(sim: &[f32], own: Option<usize>, fill: f32) -> (f32, f32) {
     if sim.is_empty() {
         return (0.0, 0.0);
     }
-    let mut s = sim.to_vec();
-    if let Some(c) = own {
-        s[c] = fill;
-    }
-    let k = TOPK.min(s.len());
-    let mut top: Vec<f32> = Vec::with_capacity(k + 1);
-    for &v in &s {
-        if top.len() < k || v > top[k - 1] {
-            let at = top.partition_point(|t| *t >= v);
-            top.insert(at, v);
-            top.truncate(k);
+    let k = TOPK.min(sim.len());
+    // Descending; `n` of them so far.
+    let mut top = [0f32; TOPK];
+    let mut n = 0;
+    for (c, &v) in sim.iter().enumerate() {
+        let v = if own == Some(c) { fill } else { v };
+        if n < k || v > top[k - 1] {
+            let at = top[..n].partition_point(|t| *t >= v);
+            n = (n + 1).min(k);
+            top.copy_within(at..n - 1, at + 1);
+            top[at] = v;
         }
     }
-    let mean = (top.iter().map(|v| f64::from(*v)).sum::<f64>() / k as f64) as f32;
+    let mean = (top[..k].iter().map(|v| f64::from(*v)).sum::<f64>() / k as f64) as f32;
     (top[0], mean)
+}
+
+/// Row max with the row's own column set to 0.
+fn overlap_max(overlap: &[f32], own: Option<usize>) -> f32 {
+    let at = |c: usize| if own == Some(c) { 0.0 } else { overlap[c] };
+    if overlap.is_empty() {
+        return 0.0;
+    }
+    (1..overlap.len()).fold(at(0), |m, c| if at(c) > m { at(c) } else { m })
 }
 
 /// column -> [(reference index, value)] over the reference rows.
@@ -630,20 +679,15 @@ fn inverted(m: &Sparse, refs: &[usize]) -> HashMap<usize, Vec<(usize, f32)>> {
     inv
 }
 
-/// The overlap (sparse dot, float32) of catalog row `r` with every reference.
-fn overlap(
-    m: &Sparse,
-    r: usize,
-    inv: &HashMap<usize, Vec<(usize, f32)>>,
-    n_refs: usize,
-) -> Vec<f32> {
-    let mut out = vec![0f32; n_refs];
+/// The overlap (sparse dot, float32) of catalog row `r` with every
+/// reference, into `out`.
+fn overlap(m: &Sparse, r: usize, inv: &HashMap<usize, Vec<(usize, f32)>>, out: &mut [f32]) {
+    out.fill(0.0);
     for &(c, v) in &m.rows[r] {
         for &(j, w) in inv.get(&c).map(Vec::as_slice).unwrap_or(&[]) {
             out[j] += v * w;
         }
     }
-    out
 }
 
 /// The feature rows of `rows`, plus each row's affinity to every positive
@@ -654,14 +698,18 @@ pub fn features(cat: &Catalog, refs: &Refs, rows: &[usize]) -> (Vec<[f64; NF]>, 
     let inv_pos: Vec<_> = mats.iter().map(|m| inverted(m, &refs.pos)).collect();
     let inv_neg: Vec<_> = mats.iter().map(|m| inverted(m, &refs.neg)).collect();
     let (np_, nn) = (refs.pos.len(), refs.neg.len());
+    let (emb_pos, emb_neg) = (cat.gather(&refs.pos), cat.gather(&refs.neg));
+    let mut s_neg = vec![0f32; nn];
+    let (mut ov_pos, mut ov_neg) = (vec![0f32; np_], vec![0f32; nn]);
     let mut xs = Vec::with_capacity(rows.len());
     let mut affinity = Vec::with_capacity(rows.len());
     for &r in rows {
         let own_p = refs.pos_col.get(&r).copied();
         let own_n = refs.neg_col.get(&r).copied();
         let e = cat.emb(r);
-        let s_pos: Vec<f32> = refs.pos.iter().map(|&p| dot(e, cat.emb(p))).collect();
-        let s_neg: Vec<f32> = refs.neg.iter().map(|&q| dot(e, cat.emb(q))).collect();
+        let mut s_pos = vec![0f32; np_];
+        dots(&emb_pos, e, &mut s_pos);
+        dots(&emb_neg, e, &mut s_neg);
         let (pos_max, pos_topk) = sim_stats(&s_pos, own_p, -1.0);
         let (neg_max, neg_topk) = sim_stats(&s_neg, own_n, -1.0);
         let mut x = [0f64; NF];
@@ -673,10 +721,10 @@ pub fn features(cat: &Catalog, refs: &Refs, rows: &[usize]) -> (Vec<[f64; NF]>, 
         }
         let mut aff = s_pos;
         for (k, m) in mats.iter().enumerate() {
-            let ov_pos = overlap(m, r, &inv_pos[k], np_);
-            let ov_neg = overlap(m, r, &inv_neg[k], nn);
-            x[4 + 2 * k] = f64::from(sim_stats(&ov_pos, own_p, 0.0).0);
-            x[5 + 2 * k] = f64::from(sim_stats(&ov_neg, own_n, 0.0).0);
+            overlap(m, r, &inv_pos[k], &mut ov_pos);
+            overlap(m, r, &inv_neg[k], &mut ov_neg);
+            x[4 + 2 * k] = f64::from(overlap_max(&ov_pos, own_p));
+            x[5 + 2 * k] = f64::from(overlap_max(&ov_neg, own_n));
             aff.iter_mut().zip(&ov_pos).for_each(|(a, o)| *a += 0.5 * o);
         }
         let variant = if own_p.is_some() {
@@ -925,11 +973,13 @@ impl Caches {
 
 // --- candidates --------------------------------------------------------------
 
-/// Indices of the `k` largest of `v` (argpartition's set; ties to the
-/// earlier index).
+/// Indices of the `k` largest of `v`, in no order (argpartition's set; ties
+/// to the earlier index).
 fn top_k(v: &[f64], k: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..v.len()).collect();
-    idx.sort_by(|a, b| v[*b].total_cmp(&v[*a]));
+    if k > 0 && k < v.len() {
+        idx.select_nth_unstable_by(k - 1, |a, b| v[*b].total_cmp(&v[*a]).then(a.cmp(b)));
+    }
     idx.truncate(k);
     idx
 }
@@ -943,12 +993,26 @@ pub fn interests(cat: &Catalog, rows: &[usize], k: usize) -> (Vec<Vec<f32>>, Vec
         .into_iter()
         .map(|i| cat.emb(rows[i]).to_vec())
         .collect();
-    let mut assign = vec![0usize; rows.len()];
+    let emb = cat.gather(rows);
+    let mut sims = vec![0f32; rows.len()];
+    let mut assign = vec![usize::MAX; rows.len()];
     for _ in 0..15 {
-        for (a, &r) in assign.iter_mut().zip(rows) {
-            let e = cat.emb(r);
-            *a = argmax(cent.iter().map(|c| f64::from(dot(e, c))));
+        // Each row's best centroid: the first of the maxima.
+        let mut next = vec![(0usize, f32::NEG_INFINITY); rows.len()];
+        for (c, centroid) in cent.iter().enumerate() {
+            dots(&emb, centroid, &mut sims);
+            for (best, &s) in next.iter_mut().zip(&sims) {
+                if c == 0 || s > best.1 {
+                    *best = (c, s);
+                }
+            }
         }
+        if assign.iter().zip(&next).all(|(a, n)| *a == n.0) {
+            // The same clusters give the same centroids, now and in every
+            // iteration left.
+            break;
+        }
+        assign.iter_mut().zip(&next).for_each(|(a, n)| *a = n.0);
         for (c, centroid) in cent.iter_mut().enumerate() {
             let mut v: Option<Vec<f32>> = None;
             for (_, &r) in assign.iter().zip(rows).filter(|(a, _)| **a == c) {
@@ -967,6 +1031,172 @@ pub fn interests(cat: &Catalog, rows: &[usize], k: usize) -> (Vec<Vec<f32>>, Vec
     let mut sizes = vec![0usize; k];
     assign.iter().for_each(|a| sizes[*a] += 1);
     (cent, sizes)
+}
+
+// --- the household's interests, cached ---------------------------------------
+
+/// Households (per kind) whose interests are kept, least recently used out
+/// first. One entry is about 100 KB (300 positives, 12 interests).
+pub(super) const NEAR_HOUSEHOLDS: usize = 32;
+
+/// The positives' interests and the catalog titles nearest each: everything
+/// in the candidate stage that depends only on the positives and the catalog.
+pub struct Near {
+    /// The catalog the rows index. A Weak: it keeps the address from being
+    /// reused, not the catalog in memory.
+    cat: Weak<Catalog>,
+    pos: Vec<usize>,
+    k_max: usize,
+    depth: usize,
+    interests: Vec<Interest>,
+}
+
+struct Interest {
+    centroid: Vec<f32>,
+    size: usize,
+    /// The `depth` nearest catalog rows, eligible or not, nearest first (ties
+    /// to the earlier row).
+    rows: Vec<u32>,
+}
+
+/// How many nearest titles to keep: any quota a request can ask for (at most
+/// `pool`) still fills after dropping the positives and as many again.
+fn near_depth(refs: &Refs, pool: usize) -> usize {
+    2 * pool + refs.pos.len()
+}
+
+fn near(cat: &Catalog, refs: &Refs, k_max: usize, depth: usize) -> Near {
+    let n = cat.ids.len();
+    let k = k_max.min((refs.pos.len() / 25).max(1));
+    let (cent, sizes) = interests(cat, &refs.pos, k);
+    let mut sims = vec![vec![0f32; n]; cent.len()];
+    // A block of titles against every centroid while the block is in cache.
+    const BLOCK: usize = 64;
+    for (b, rows) in cat.emb.chunks(BLOCK * cat.dim).enumerate() {
+        for (s, c) in sims.iter_mut().zip(&cent) {
+            let to = (b * BLOCK + BLOCK).min(n);
+            dots(rows, c, &mut s[b * BLOCK..to]);
+        }
+    }
+    let interests = cent
+        .into_iter()
+        .zip(sizes)
+        .zip(&sims)
+        .map(|((centroid, size), s)| {
+            let by = |a: &u32, b: &u32| {
+                let (x, y) = (s[*a as usize], s[*b as usize]);
+                y.total_cmp(&x).then(a.cmp(b))
+            };
+            let mut rows: Vec<u32> = (0..n as u32).collect();
+            if depth > 0 && depth < n {
+                rows.select_nth_unstable_by(depth - 1, by);
+            }
+            rows.truncate(depth);
+            rows.sort_unstable_by(by);
+            rows.shrink_to_fit();
+            Interest {
+                centroid,
+                size,
+                rows,
+            }
+        })
+        .collect();
+    Near {
+        cat: Weak::new(),
+        pos: refs.pos.clone(),
+        k_max,
+        depth,
+        interests,
+    }
+}
+
+#[cfg(test)]
+impl Near {
+    /// Every row a list keeps, ascending.
+    pub(super) fn listed(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = (self.interests.iter())
+            .flat_map(|i| i.rows.iter().map(|r| *r as usize))
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        let lists = self.interests.iter();
+        size_of::<Self>()
+            + self.pos.capacity() * size_of::<usize>()
+            + lists
+                .map(|i| size_of::<Interest>() + 4 * (i.rows.capacity() + i.centroid.capacity()))
+                .sum::<usize>()
+    }
+}
+
+#[cfg(test)]
+impl Catalog {
+    /// What the derived columns (`share`, `key_id`) hold.
+    pub(super) fn derived_bytes(&self) -> usize {
+        let shares = [&self.genre, &self.lang, &self.decade];
+        4 * self.key_id().len() + shares.map(|m| 4 * m.share().len()).iter().sum::<usize>()
+    }
+}
+
+/// The households' [`Near`], most recently used last.
+#[derive(Default)]
+pub struct NearCache(Vec<((String, &'static str), Arc<Near>)>);
+
+impl NearCache {
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn touch(&mut self, sub: &str, kind: &str) -> Option<Arc<Near>> {
+        let at = self.0.iter().position(|(k, _)| k.0 == sub && k.1 == kind)?;
+        let e = self.0.remove(at);
+        let near = e.1.clone();
+        self.0.push(e);
+        Some(near)
+    }
+
+    fn put(&mut self, sub: &str, kind: &'static str, near: Arc<Near>) {
+        self.0.retain(|(k, _)| !(k.0 == sub && k.1 == kind));
+        if self.0.len() >= NEAR_HOUSEHOLDS {
+            self.0.remove(0);
+        }
+        self.0.push(((sub.to_string(), kind), near));
+    }
+}
+
+impl Caches {
+    /// The household's interests, rebuilt when its positives, the catalog or
+    /// the params they depend on changed. The key is those inputs themselves,
+    /// so nothing has to remember to invalidate it.
+    pub(super) fn near(
+        &self,
+        sub: &str,
+        kind: &'static str,
+        cat: &Arc<Catalog>,
+        refs: &Refs,
+        k_max: usize,
+        pool: usize,
+    ) -> Arc<Near> {
+        let depth = near_depth(refs, pool);
+        let this = Arc::downgrade(cat);
+        if let Some(e) = self.near.lock().unwrap().touch(sub, kind)
+            && e.cat.ptr_eq(&this)
+            && e.pos == refs.pos
+            && (e.k_max, e.depth) == (k_max, depth)
+        {
+            return e;
+        }
+        let e = Arc::new(Near {
+            cat: this,
+            ..near(cat, refs, k_max, depth)
+        });
+        self.near.lock().unwrap().put(sub, kind, e.clone());
+        e
+    }
 }
 
 /// The first index of the maximum.
@@ -1032,16 +1262,16 @@ pub fn eligible(sig: &Signals, cat: &Catalog, min_votes: i64) -> Vec<bool> {
             }
         }
     }
-    let owned: HashSet<&str> = sig
-        .library
-        .iter()
-        .filter_map(|t| cat.row.get(t).and_then(|r| cat.key[*r].as_deref()))
-        .collect();
-    if !owned.is_empty() {
-        for (o, k) in ok.iter_mut().zip(&cat.key) {
-            if k.as_deref().is_some_and(|k| owned.contains(k)) {
-                *o = false;
-            }
+    let keys = cat.key_id();
+    let mut owned = vec![false; keys.len()];
+    for r in sig.library.iter().filter_map(|t| cat.row.get(t)) {
+        if keys[*r] != NO_KEY {
+            owned[keys[*r] as usize] = true;
+        }
+    }
+    for (o, k) in ok.iter_mut().zip(keys) {
+        if *k != NO_KEY && owned[*k as usize] {
+            *o = false;
         }
     }
     ok
@@ -1056,33 +1286,60 @@ pub fn candidates(
     pool: usize,
     k_max: usize,
 ) -> (Vec<usize>, Map<String, Value>) {
+    let near = near(cat, refs, k_max, near_depth(refs, pool));
+    candidates_near(cat, refs, model, ok, pool, &near)
+}
+
+/// [`candidates`] with the household's interests already at hand.
+pub(super) fn candidates_near(
+    cat: &Catalog,
+    refs: &Refs,
+    model: &Model,
+    ok: &[bool],
+    pool: usize,
+    near: &Near,
+) -> (Vec<usize>, Map<String, Value>) {
     let elig: Vec<usize> = (0..ok.len()).filter(|r| ok[*r]).collect();
     if elig.is_empty() {
         return (elig, Map::new());
     }
-    let mut picked: HashSet<usize> = HashSet::new();
+    let mut picked = vec![false; ok.len()];
     // learned-cheap: the model's cheap half over every eligible title
     let cheap_score: Vec<f64> = elig
         .iter()
         .map(|&r| model.z_cheap(&cheap(cat, refs, r, 0)))
         .collect();
     let n_cheap = elig.len().min(pool / 2);
-    picked.extend(top_k(&cheap_score, n_cheap).into_iter().map(|i| elig[i]));
+    for i in top_k(&cheap_score, n_cheap) {
+        picked[elig[i]] = true;
+    }
     // multi-interest content neighbours, quota ~ sqrt(interest size)
-    let k = k_max.min((refs.pos.len() / 25).max(1));
-    let (cent, sizes) = interests(cat, &refs.pos, k);
-    let roots: Vec<f64> = sizes.iter().map(|s| (*s as f64).sqrt()).collect();
+    let roots: Vec<f64> = near
+        .interests
+        .iter()
+        .map(|i| (i.size as f64).sqrt())
+        .collect();
     let total = roots.iter().sum::<f64>().max(f64::from(EMBED_EPS));
-    for (c, centroid) in cent.iter().enumerate() {
-        let share = roots[c] / total;
+    for (interest, root) in near.interests.iter().zip(&roots) {
+        let share = root / total;
         let q = elig
             .len()
             .min(((share * (pool - n_cheap) as f64).round_ties_even() as usize).max(1));
-        let sims: Vec<f64> = elig
-            .iter()
-            .map(|&r| f64::from(dot(cat.emb(r), centroid)))
-            .collect();
-        picked.extend(top_k(&sims, q).into_iter().map(|i| elig[i]));
+        let mut found = 0;
+        for &r in interest.rows.iter().filter(|r| ok[**r as usize]).take(q) {
+            picked[r as usize] = true;
+            found += 1;
+        }
+        if found < q {
+            // Too few eligible titles in the kept list: rank them all.
+            let sims: Vec<f64> = elig
+                .iter()
+                .map(|&r| f64::from(dot(cat.emb(r), &interest.centroid)))
+                .collect();
+            for i in top_k(&sims, q) {
+                picked[elig[i]] = true;
+            }
+        }
     }
     // fresh: the best recent releases by the cheap model, so the slate's
     // fresh floor has stock
@@ -1090,12 +1347,13 @@ pub fn candidates(
     let n_fresh = fresh.len().min(pool / 8);
     if n_fresh > 0 {
         let fs: Vec<f64> = fresh.iter().map(|i| cheap_score[*i]).collect();
-        picked.extend(top_k(&fs, n_fresh).into_iter().map(|i| elig[fresh[i]]));
+        for i in top_k(&fs, n_fresh) {
+            picked[elig[fresh[i]]] = true;
+        }
     }
-    let mut rows: Vec<usize> = picked.into_iter().collect();
-    rows.sort_unstable();
+    let rows: Vec<usize> = (0..ok.len()).filter(|r| picked[*r]).collect();
     let src = diag(json!({
-        "cheap": n_cheap, "interests": cent.len(), "fresh": n_fresh, "pool": rows.len(),
+        "cheap": n_cheap, "interests": near.interests.len(), "fresh": n_fresh, "pool": rows.len(),
     }));
     (rows, src)
 }
@@ -1379,7 +1637,8 @@ pub(super) async fn score(
             return Stage::NoPositives;
         }
         let ok = eligible(&sig, &cat, min_votes);
-        let (rows, src) = candidates(&cat, &refs, &model, &ok, pool_size, k_max);
+        let near = caches2.near(&sig.sub, sig.kind, &cat, &refs, k_max, pool_size);
+        let (rows, src) = candidates_near(&cat, &refs, &model, &ok, pool_size, &near);
         if rows.is_empty() {
             return Stage::EmptyPool;
         }

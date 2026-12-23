@@ -6,6 +6,7 @@ pub mod fused;
 pub mod ranker;
 pub mod ranker_prior;
 pub mod tonight;
+mod vecmath;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -99,6 +100,7 @@ pub struct Caches {
     catalog_build: tokio::sync::Mutex<()>,
     models: Mutex<HashMap<(String, &'static str), Arc<ranker::Model>>>,
     model_fit: Mutex<()>,
+    near: Mutex<ranker::NearCache>,
     idf: Mutex<fused::IdfCache>,
     /// The Tonight row's per-member taste.
     pub tonight: tonight::TasteCache,
