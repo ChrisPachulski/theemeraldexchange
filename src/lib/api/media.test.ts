@@ -497,9 +497,9 @@ describe('mediaApi playback + watch', () => {
 
   it('subtitleTracks() is an empty, settled list when the lookup fails', async () => {
     fetchMock.mockResolvedValueOnce(new Response('', { status: 404 }))
-    expect(await mediaApi.subtitleTracks('http://localhost/x?t=TOK')).toEqual({ tracks: [], pending: false })
+    expect(await mediaApi.subtitleTracks('http://localhost/x?t=TOK')).toEqual({ tracks: [], pending: false, failed: true })
     fetchMock.mockRejectedValueOnce(new Error('offline'))
-    expect(await mediaApi.subtitleTracks('http://localhost/x?t=TOK')).toEqual({ tracks: [], pending: false })
+    expect(await mediaApi.subtitleTracks('http://localhost/x?t=TOK')).toEqual({ tracks: [], pending: false, failed: true })
   })
 
   it('stop() POSTs the tokenised stop url with keepalive', async () => {

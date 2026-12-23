@@ -16,13 +16,14 @@ import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MediaPlayer } from './MediaPlayer'
 import { HEARTBEAT_INTERVAL_MS } from './playbackSession'
-import { setPlaybackPrefs } from '../../lib/playbackPrefs'
-import type { MediaEpisode, PlaybackGrant } from '../../lib/api/media'
+import { setPlaybackPrefs, showTrackMemory } from '../../lib/playbackPrefs'
+import type { MediaEpisode, PlaybackGrant, PlaybackSubtitleTrack } from '../../lib/api/media'
 
-const { playbackMock, heartbeatMock, stopMock, flushWatchMock, markersMock, chaptersMock, reportMock, engineProps } = vi.hoisted(() => ({
+const { playbackMock, heartbeatMock, stopMock, flushWatchMock, markersMock, chaptersMock, subtitleTracksMock, reportMock, engineProps } = vi.hoisted(() => ({
   playbackMock: vi.fn(),
   markersMock: vi.fn(),
   chaptersMock: vi.fn(),
+  subtitleTracksMock: vi.fn(),
   heartbeatMock: vi.fn(),
   stopMock: vi.fn(),
   flushWatchMock: vi.fn(),
@@ -33,6 +34,8 @@ const { playbackMock, heartbeatMock, stopMock, flushWatchMock, markersMock, chap
       onPositionUpdate?: (positionSecs: number, durationSecs: number | null) => void
       onEnded?: () => void
       onDeliveryStruggling?: () => void
+      subtitle?: { url: string; label: string; offsetSecs: number } | null
+      onAudioLanguage?: (language: string | null) => void
     },
   },
 }))
@@ -50,6 +53,7 @@ vi.mock('../../lib/api/media', () => ({
     flushWatch: flushWatchMock,
     markers: markersMock,
     chapters: chaptersMock,
+    subtitleTracks: subtitleTracksMock,
   },
 }))
 vi.mock('../../lib/hooks/useMediaLibrary', () => ({
@@ -106,6 +110,7 @@ beforeEach(() => {
   markersMock.mockResolvedValue([])
   chaptersMock.mockReset()
   chaptersMock.mockResolvedValue([])
+  subtitleTracksMock.mockReset()
   reportMock.mockReset()
   engineProps.current = null
 })
@@ -608,5 +613,198 @@ describe('MediaPlayer (mounted) — binge flow', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Keep watching' }))
     expect(onPlayEpisode).toHaveBeenLastCalledWith(episodes[3])
+  })
+})
+
+// ── Subtitles ────────────────────────────────────────────────────────
+//
+// The engine stub shows which track the player was handed (`subtitle`); the
+// menu itself is covered in MediaControls.dom.test.tsx.
+describe('MediaPlayer (mounted) — subtitles', () => {
+  const LIST_URL = 'https://api.example/subtitles?t=tok'
+  const track = (key: string, over: Partial<PlaybackSubtitleTrack> = {}): PlaybackSubtitleTrack => ({
+    key,
+    url: `https://api.example/subs/${key}.vtt?t=tok`,
+    language: 'eng',
+    title: null,
+    forced: false,
+    sdh: false,
+    source: 'embedded',
+    shifted: false,
+    ...over,
+  })
+  const EN = track('emb-2')
+  const SDH = track('emb-3', { sdh: true })
+  const ES = track('emb-4', { language: 'spa' })
+  const ep = (id: number): MediaEpisode => ({
+    id, showId: 5, season: 1, episode: id, title: null, airDate: null, fileId: id,
+  })
+  const shown = () => engineProps.current?.subtitle?.url ?? null
+  const mount = (props: { id?: number; startPositionSecs?: number } = {}) =>
+    render(
+      <MediaPlayer
+        kind="episode"
+        id={props.id ?? 1}
+        title="S"
+        episodes={[ep(1), ep(2)]}
+        onPlayEpisode={() => {}}
+        startPositionSecs={props.startPositionSecs}
+        autoResume
+        onClose={() => {}}
+      />,
+    )
+  const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+  /** The engine stub renders no <video>; hand the player one, as it would. */
+  const attachVideo = (ownTracks: Array<Partial<TextTrack>> = []) => {
+    const props = engineProps.current as unknown as { onVideoElement: (v: HTMLVideoElement) => void }
+    const video = document.createElement('video')
+    const list = Object.assign(new EventTarget(), { length: ownTracks.length }, ownTracks)
+    Object.defineProperty(video, 'textTracks', { value: list })
+    act(() => props.onVideoElement(video))
+    return list as unknown as EventTarget
+  }
+  const radio = (name: string) => screen.getByRole('radio', { name, hidden: true })
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+  })
+  afterEach(() => localStorage.clear())
+
+  it('falls back to the single legacy track when the list is absent or empty', async () => {
+    setPlaybackPrefs({ subtitleMode: 'always' })
+    const subtitle = { url: 'https://api.example/subtitles.vtt?t=tok', language: 'eng', forced: false }
+    for (const subtitles of [undefined, []]) {
+      playbackMock.mockResolvedValue(hlsGrant({ subtitle, subtitles }))
+      const { unmount } = mount()
+      await tick(0)
+      expect(shown()).toBe(subtitle.url)
+      unmount()
+    }
+    playbackMock.mockResolvedValue(hlsGrant({ subtitle, subtitles: [EN] }))
+    mount()
+    await tick(0)
+    expect(shown()).toBe(EN.url)
+    expect(subtitleTracksMock).not.toHaveBeenCalled()
+  })
+
+  it('picks from the menu, remembers the variant for the show, and keeps it across a re-grant', async () => {
+    playbackMock.mockResolvedValue({ ...progressiveGrant(), subtitles: [EN, SDH, ES] })
+    mount()
+    await tick(0)
+    expect(shown()).toBeNull()
+    attachVideo()
+    fireEvent.click(radio('English · SDH'))
+    expect(shown()).toBe(SDH.url)
+    expect(showTrackMemory(5)).toEqual({ subtitleLanguage: 'eng', subtitleSdh: true })
+    // The engine keeps its grant object: a new one would rebuild it.
+    const grantBefore = engineProps.current?.grant
+    fireEvent.click(radio('Spanish'))
+    expect(engineProps.current?.grant).toBe(grantBefore)
+
+    // The stall escalation re-grants; that session names its tracks anew.
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [track('x-1'), track('x-2', { language: 'spa' })] }))
+    act(() => engineProps.current?.onDeliveryStruggling?.())
+    await tick(0)
+    expect(shown()).toBe('https://api.example/subs/x-2.vtt?t=tok')
+
+    fireEvent.click(radio('Off'))
+    expect(shown()).toBeNull()
+    expect(showTrackMemory(5)).toEqual({ subtitleOff: true })
+  })
+
+  it('asks for late tracks until the list is complete, without disturbing the engine', async () => {
+    setPlaybackPrefs({ subtitleMode: 'always' })
+    heartbeatMock.mockResolvedValue(204)
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [], subtitlesUrl: LIST_URL }))
+    subtitleTracksMock
+      .mockResolvedValueOnce({ tracks: [], pending: true })
+      .mockResolvedValueOnce({ tracks: [], pending: false, failed: true })
+      .mockResolvedValueOnce({ tracks: [track('gen-1', { source: 'generated' })], pending: true })
+      .mockResolvedValue({ tracks: [track('gen-1', { source: 'generated', url: 'https://api.example/new' }), EN], pending: false })
+    mount()
+    await tick(0)
+    attachVideo()
+    const grantBefore = engineProps.current?.grant
+    await tick(1000)
+    expect(screen.getByRole('button', { name: 'Subtitles: Off' })).toBeInTheDocument()
+    await tick(2000)
+    await tick(4000)
+    // A known track keeps its URL, so the one on screen would not reload.
+    expect(shown()).toBe('https://api.example/subs/gen-1.vtt?t=tok')
+    expect(radio('English Auto-generated')).toBeChecked()
+    await tick(8000)
+    // A person's track arrived and the viewer had not chosen: take it.
+    expect(shown()).toBe(EN.url)
+    expect(engineProps.current?.grant).toBe(grantBefore)
+    expect(playbackMock).toHaveBeenCalledTimes(1)
+    await tick(600_000)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('a late track does not override the viewer, and closing the player stops asking', async () => {
+    setPlaybackPrefs({ subtitleMode: 'always' })
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [ES], subtitlesUrl: LIST_URL }))
+    subtitleTracksMock.mockResolvedValue({ tracks: [ES, EN], pending: true })
+    const { unmount } = mount()
+    await tick(0)
+    attachVideo()
+    fireEvent.click(radio('Spanish'))
+    await tick(1000)
+    expect(radio('English')).not.toBeChecked()
+    expect(shown()).toBe(ES.url)
+    unmount()
+    await tick(600_000)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('foreign-audio mode follows the audio language the engine reports', async () => {
+    setPlaybackPrefs({ subtitleMode: 'foreignOnly' })
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [EN] }))
+    mount()
+    await tick(0)
+    expect(shown()).toBeNull()
+    act(() => engineProps.current?.onAudioLanguage?.('jpn'))
+    expect(shown()).toBe(EN.url)
+    act(() => engineProps.current?.onAudioLanguage?.('eng'))
+    expect(shown()).toBeNull()
+  })
+
+  it('a resumed HLS session shifts the cues by its start; direct play does not', async () => {
+    setPlaybackPrefs({ subtitleMode: 'always' })
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [EN] }))
+    const { unmount } = mount({ startPositionSecs: 600 })
+    await tick(0)
+    expect(engineProps.current?.subtitle?.offsetSecs).toBe(600)
+    unmount()
+    playbackMock.mockResolvedValue({ ...progressiveGrant(), subtitles: [EN] })
+    mount({ startPositionSecs: 600 })
+    await tick(0)
+    expect(engineProps.current?.subtitle?.offsetSecs).toBe(0)
+  })
+
+  // Safari lists the subtitles inside an HLS manifest or an mp4 by itself.
+  it('hides the browser\'s own copies of offered tracks, and offers them when there is nothing else', async () => {
+    const own = { kind: 'subtitles' as const, language: 'eng', label: '', mode: 'showing' as TextTrackMode }
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [EN] }))
+    const { unmount } = mount()
+    await tick(0)
+    const list = attachVideo([own])
+    expect(own.mode).toBe('disabled')
+    expect(screen.getAllByRole('radio', { hidden: true })).toHaveLength(2) // Off, English
+    own.mode = 'showing'
+    act(() => void list.dispatchEvent(new Event('change')))
+    expect(own.mode).toBe('disabled')
+    unmount()
+
+    playbackMock.mockResolvedValue(progressiveGrant())
+    mount()
+    await tick(0)
+    attachVideo([own])
+    fireEvent.click(radio('English'))
+    expect(own.mode).toBe('showing')
+    expect(shown()).toBeNull()
+    fireEvent.click(radio('Off'))
+    expect(own.mode).toBe('disabled')
   })
 })

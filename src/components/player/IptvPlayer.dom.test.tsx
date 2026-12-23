@@ -12,8 +12,8 @@
 
 import '@testing-library/jest-dom/vitest'
 import { act, render, screen, waitFor, cleanup } from '@testing-library/react'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import IptvPlayer, { SidecarSubtitleTrack, subtitleRetryDelayMs } from './IptvPlayer'
+import { afterEach, beforeEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import IptvPlayer, { MAX_SUBTITLE_LOAD_ATTEMPTS, SidecarSubtitleTrack, shiftCues, subtitleRetryDelayMs } from './IptvPlayer'
 import type { StreamGrant } from '../../lib/api/iptv'
 
 // ── hls.js module mock ───────────────────────────────────────────────
@@ -371,95 +371,115 @@ describe('IptvPlayer (mounted) — NETWORK_ERROR retry', () => {
   })
 })
 
-// ── Sidecar subtitle <track> reload retry ────────────────────────────
+// ── Sidecar subtitle ─────────────────────────────────────────────────
 //
-// The .vtt is produced by a slow one-shot ffmpeg pass that demuxes the whole
-// container, so it lands tens of seconds AFTER the grant; the transcoder
-// publishes it atomically, so the asset 404s until every cue is present. A bare
-// <track> fetches once and would give up on that early 404, leaving subtitles
-// permanently empty on large files. SidecarSubtitleTrack re-mounts the <track>
-// on each failed load (backoff) so the browser re-fetches until the cues land.
-// jsdom does not fetch <track> srcs, so we drive error/load by hand.
+// The .vtt can land tens of seconds after the grant and 404s until then, so
+// the load retries. It is fetched here and mounted as a same-origin blob; a
+// `crossorigin` attribute appearing on the <video> would reload the media.
+// jsdom has no text tracks or object URLs, so those are stubbed; cue painting
+// is covered in tests/e2e/subtitles.spec.ts.
 
-const SUB = { url: 'http://api.test/s/sid/subtitles.vtt?t=TOK', language: 'eng', forced: true }
+const SUB = { url: 'http://api.test/subs/emb-2.vtt?t=TOK', language: 'eng', label: 'English', offsetSecs: 0 }
+const VTT = 'WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n'
 
-describe('SidecarSubtitleTrack reload retry', () => {
-  function renderTrack(subtitle = SUB) {
-    // A <track> is only valid inside a media element; wrap it for jsdom.
+describe('SidecarSubtitleTrack', () => {
+  const fetchMock = vi.fn()
+  const textTrack = { mode: 'disabled', cues: [], removeCue: vi.fn() }
+  beforeEach(() => {
+    vi.useFakeTimers()
+    fetchMock.mockReset()
+    textTrack.mode = 'disabled'
+    vi.stubGlobal('fetch', fetchMock)
+    URL.createObjectURL = vi.fn(() => 'blob:http://localhost/1')
+    URL.revokeObjectURL = vi.fn()
+    Object.defineProperty(HTMLTrackElement.prototype, 'track', { configurable: true, get: () => textTrack })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(HTMLTrackElement.prototype, 'track')
+  })
+  const mount = () => {
     const utils = render(
       <video>
-        <SidecarSubtitleTrack subtitle={subtitle} />
+        <SidecarSubtitleTrack subtitle={SUB} />
       </video>,
     )
     return { ...utils, track: () => utils.container.querySelector('track') }
   }
+  const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
 
-  it('renders the track with the sidecar src and forced default', () => {
-    const { track } = renderTrack()
-    const el = track()
-    expect(el).not.toBeNull()
-    expect(el).toHaveAttribute('src', SUB.url)
-    expect(el).toHaveAttribute('srclang', 'eng')
-    expect(el?.hasAttribute('default')).toBe(true)
+  it('retries a 404 with backoff, then mounts the track and shows it once parsed', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 404 }))
+    fetchMock.mockRejectedValueOnce(new Error('offline'))
+    fetchMock.mockResolvedValueOnce(new Response(VTT))
+    const { track, unmount } = mount()
+    await tick(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(track()).toBeNull()
+    await tick(subtitleRetryDelayMs(0))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await tick(subtitleRetryDelayMs(1))
+
+    expect(track()).toHaveAttribute('src', 'blob:http://localhost/1')
+    expect(track()).toHaveAttribute('srclang', 'eng')
+    expect(track()).toHaveAttribute('label', 'English')
+    expect(textTrack.mode).toBe('hidden')
+    act(() => void track()?.dispatchEvent(new Event('load')))
+    expect(textTrack.mode).toBe('showing')
+
+    await tick(60_000)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    unmount()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/1')
   })
 
-  it('re-mounts the track after a failed load so the browser re-fetches', () => {
-    vi.useFakeTimers()
-    const { track } = renderTrack()
-    const first = track()
+  it('gives up after the bounded attempt budget, and stops at unmount', async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(new Response('', { status: 404 })))
+    const first = mount()
+    await tick(10 * 60_000)
+    expect(fetchMock).toHaveBeenCalledTimes(MAX_SUBTITLE_LOAD_ATTEMPTS)
+    first.unmount()
 
-    // Still 404 (extraction in flight) → the element errors; the reload is
-    // scheduled on a backoff, so nothing changes immediately.
-    act(() => {
-      first?.dispatchEvent(new Event('error'))
-    })
-    expect(track()).toBe(first)
-
-    act(() => {
-      vi.advanceTimersByTime(subtitleRetryDelayMs(0))
-    })
-    // A fresh <track> node mounted (key bumped) → a new fetch of the same src,
-    // which now (atomically published) can succeed.
-    const second = track()
-    expect(second).not.toBe(first)
-    expect(second).toHaveAttribute('src', SUB.url)
+    const second = mount()
+    await tick(0)
+    const before = fetchMock.mock.calls.length
+    second.unmount()
+    await tick(10 * 60_000)
+    expect(fetchMock).toHaveBeenCalledTimes(before)
   })
 
-  it('stops retrying once the track loads', () => {
-    vi.useFakeTimers()
-    const { track } = renderTrack()
-    const first = track()
-
-    act(() => {
-      first?.dispatchEvent(new Event('load'))
-    })
-    act(() => {
-      vi.advanceTimersByTime(10_000)
-    })
-    expect(track()).toBe(first)
-  })
-
-  it('gives up after the bounded attempt budget (no runaway)', () => {
-    vi.useFakeTimers()
-    const { track } = renderTrack()
-
-    // Drive well past the cap: every error is followed by its full backoff.
-    for (let i = 0; i < 40; i += 1) {
-      const el = track()
-      act(() => {
-        el?.dispatchEvent(new Event('error'))
-      })
-      act(() => {
-        vi.advanceTimersByTime(5000)
-      })
+  it('swapping the subtitle leaves the <video> element and its source alone', async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(VTT)))
+    const grant: StreamGrant = { delivery: 'progressive', url: '/api/media/stream/movie/9?t=tok' }
+    const { rerender, container } = render(<IptvPlayer grant={grant} />)
+    const video = screen.getByTestId('iptv-player-video')
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined)
+    load.mockClear()
+    for (const subtitle of [SUB, { ...SUB, url: 'http://api.test/subs/emb-3.vtt?t=TOK' }, null]) {
+      rerender(<IptvPlayer grant={grant} subtitle={subtitle} />)
+      await tick(0)
+      expect(container.querySelectorAll('track')).toHaveLength(subtitle ? 1 : 0)
+      expect(screen.getByTestId('iptv-player-video')).toBe(video)
+      expect(video).not.toHaveAttribute('crossorigin')
     }
-    // A further error no longer schedules a reload: the node is now stable.
-    const settled = track()
-    act(() => {
-      settled?.dispatchEvent(new Event('error'))
-      vi.advanceTimersByTime(60_000)
-    })
-    expect(track()).toBe(settled)
+    expect(load).not.toHaveBeenCalled()
+    load.mockRestore()
+  })
+})
+
+describe('shiftCues', () => {
+  it('moves title-time cues onto a session that starts at the resume point', () => {
+    const cues = [
+      { startTime: 10, endTime: 12 },
+      { startTime: 58, endTime: 62 },
+      { startTime: 70, endTime: 71 },
+    ]
+    const track = { cues, removeCue: (c: unknown) => cues.splice(cues.indexOf(c as (typeof cues)[0]), 1) }
+    shiftCues(track as never, 60)
+    expect(cues).toEqual([
+      { startTime: 0, endTime: 2 },
+      { startTime: 10, endTime: 11 },
+    ])
   })
 })
 
