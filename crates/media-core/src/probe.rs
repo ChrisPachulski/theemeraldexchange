@@ -100,6 +100,7 @@ async fn ffprobe_with_bin_timeout(
             .arg("10000000")
             .arg("-probesize")
             .arg("50000000")
+            .args(crate::local_input::LOCAL_INPUT)
             .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

@@ -214,7 +214,11 @@ const SEPARATORS: [&str; 12] = ["-", ":", ".", ",", "!", "?", "/", "(", ")", "["
 /// finds "US: CNN" but not "Music".
 const RUN_TOGETHER_MIN: usize = 4;
 
-/// Lowercase alphanumeric search words: apostrophes join ("What's" is
+/// Words of a query that are used; the rest are ignored. Each costs a pass over
+/// every row, and no title needs more to be found.
+const MAX_SEARCH_WORDS: usize = 10;
+
+/// Lowercase alphanumeric search words, the first [`MAX_SEARCH_WORDS`]: apostrophes join ("What's" is
 /// "whats") and "&" is the word "and".
 fn search_words(q: &str) -> Vec<String> {
     q.to_lowercase()
@@ -222,6 +226,7 @@ fn search_words(q: &str) -> Vec<String> {
         .replace('&', " and ")
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
+        .take(MAX_SEARCH_WORDS)
         .map(String::from)
         .collect()
 }
@@ -250,8 +255,10 @@ fn word_match(col: &str, q: &str, run_together: bool) -> (String, Vec<Arg>) {
             format!("REPLACE({e}, '{c}', ' ')")
         });
     let mut args = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut clause = words
         .iter()
+        .filter(|w| seen.insert(w.as_str()))
         .map(|w| {
             args.push(Arg::Text(format!("%{w}%")));
             args.push(Arg::Text(format!("% {w}%")));
@@ -1448,5 +1455,14 @@ pub(crate) mod tests {
                 case["id"]
             );
         }
+    }
+    #[test]
+    fn a_search_uses_its_first_ten_words_once_each() {
+        let clauses = |q: &str| word_match("name", q, false).1.len() / 2;
+        assert_eq!(clauses("law and order"), 3);
+        assert_eq!(clauses("tick tick boom"), 2);
+        let long: Vec<String> = (0..500).map(|i| format!("w{i}")).collect();
+        assert_eq!(clauses(&long.join(" ")), MAX_SEARCH_WORDS);
+        assert_eq!(clauses(&"a ".repeat(500)), 1);
     }
 }

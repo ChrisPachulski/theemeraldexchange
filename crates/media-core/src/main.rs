@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicBool;
 use media_core::{
     AppState, artwork::Store as ArtworkStore, build_router, config::Config, db::Db,
     spawn_codec_tag_backfill, spawn_duplicate_gate, spawn_language_gate, spawn_scheduler,
-    spawn_subtitle_prep, tmdb::TmdbClient,
+    spawn_subtitle_prep, spawn_text_gate, tmdb::TmdbClient,
 };
 
 #[tokio::main]
@@ -30,7 +30,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let db = Db::connect(&config.db_path).await?;
     let port = config.port;
-    let tmdb = TmdbClient::new(config.tmdb_api_key.clone());
+    // MEDIA_SECOND_READING (off | dry-run | on), read once: how far the path
+    // parser's second reading of a file acts. Default dry-run: list only.
+    let second_reading = media_core::config::SecondReading::from_env();
+    tracing::info!(mode = second_reading.as_str(), "second reading");
+    let tmdb = TmdbClient::new(config.tmdb_api_key.clone()).with_second_reading(second_reading);
     // Seeds the image-cache byte counter with one walk of <data>/images/cache.
     let artwork = Arc::new(ArtworkStore::open(
         config.images_dir.clone(),
@@ -70,6 +74,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Prepare every title's subtitle tracks inside the nightly window; idle
     // until MEDIA_SUBTITLE_WINDOW names one.
     let _subtitle_prep = spawn_subtitle_prep(state.clone());
+    // Read existing subtitle text against TMDB's episode overviews: place
+    // unnumbered files, flag wrong ones. Opt-in (MEDIA_TEXT_GATE=on).
+    let _text_gate = spawn_text_gate(state.clone());
 
     let app = build_router(state);
     let ip: std::net::IpAddr = host

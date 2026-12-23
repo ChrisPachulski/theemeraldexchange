@@ -108,6 +108,17 @@ async fn a_missing_binary_empty_output_or_bad_json_is_an_error() {
     assert!(t.resolve(&ext, "testid12345").await.is_err());
 }
 
+#[tokio::test]
+async fn an_id_with_a_leading_dash_is_left_to_yt_dlp() {
+    let stubs = Stubs::new();
+    let ext = ext(&stubs, "http://127.0.0.1:9");
+    stubs.resolve("-estid12345", &pair_json("http://g", "v", "a"));
+    let t = Trailers::default();
+    assert!(valid_youtube_id("-estid12345"));
+    assert!(t.resolve(&ext, "-estid12345").await.is_err());
+    assert!(stubs.take("ytresolve").is_empty());
+}
+
 // --- yt-dlp ----------------------------------------------------------------------------
 
 #[tokio::test]
@@ -226,10 +237,11 @@ async fn muxes_the_pair_into_one_file_and_reuses_it_while_fresh() {
     want.extend(pattern(100, 3));
     assert_eq!(std::fs::read(&path).unwrap(), want);
     let mux = ext.mux_dir.to_str().unwrap();
+    let local = media_core::local_input::LOCAL_INPUT.join(" ");
     assert_eq!(
         stubs.take("ffmpeg"),
         [format!(
-            "-nostdin -loglevel error -i {mux}/muxAAAAAAAA.v.part -i {mux}/muxAAAAAAAA.a.part \
+            "-nostdin -loglevel error {local} -i {mux}/muxAAAAAAAA.v.part {local} -i {mux}/muxAAAAAAAA.a.part \
              -map 0:v:0 -map 1:a:0 -c copy -movflags +faststart -f mp4 -y {mux}/muxAAAAAAAA.out.part"
         )]
     );

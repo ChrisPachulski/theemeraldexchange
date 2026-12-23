@@ -149,6 +149,21 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     ),
     (
         29,
+        "0029_episode_text_gate",
+        include_str!("../migrations/0029_episode_text_gate.sql"),
+    ),
+    (
+        30,
+        "0030_second_reading_proposals",
+        include_str!("../migrations/0030_second_reading_proposals.sql"),
+    ),
+    (
+        31,
+        "0031_second_reading_standing_id",
+        include_str!("../migrations/0031_second_reading_standing_id.sql"),
+    ),
+    (
+        29,
         "0029_subtitle_prep",
         include_str!("../migrations/0029_subtitle_prep.sql"),
     ),
@@ -187,6 +202,9 @@ impl Db {
             .foreign_keys(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
+            // No ping per acquire: a local file has no peer that can hang up, and the
+            // pool still pings each connection when it is handed back.
+            .test_before_acquire(false)
             .connect_with(opts)
             .await?;
         let db = Db { pool };

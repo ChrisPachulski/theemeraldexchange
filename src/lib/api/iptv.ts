@@ -101,6 +101,9 @@ export type StreamGrant = {
   delivery: StreamDelivery
   sessionId?: string
   mime?: string
+  /** Live remux only: the engine may answer with a single segment, so the
+   *  player asks for it and holds the picture itself. */
+  earlyStart?: boolean
 }
 
 export type SessionKind = 'live' | 'vod' | 'series' | 'catchup' | 'remux'

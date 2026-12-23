@@ -79,7 +79,7 @@ pub(crate) fn renditions(offers: &[Offer]) -> Vec<SubtitleRendition> {
 /// The single rendition of a session that has only the one sidecar file
 /// (`subtitles.vtt`), named by its language tag as before.
 pub(crate) fn sidecar_rendition(subs: &SidecarSubtitle) -> SubtitleRendition {
-    let lang = attr_value(subs.language.as_deref().unwrap_or(""));
+    let lang = quoted(subs.language.as_deref().unwrap_or(""));
     SubtitleRendition {
         name: if lang.is_empty() {
             "Subtitles".to_string()
@@ -93,14 +93,15 @@ pub(crate) fn sidecar_rendition(subs: &SidecarSubtitle) -> SubtitleRendition {
     }
 }
 
-/// A value safe inside a quoted attribute: no quote, no line break.
-fn attr_value(value: &str) -> String {
-    value
+/// `value` as it may stand inside a quoted playlist attribute, which has no
+/// escape for a quote or a line break.
+pub(crate) fn quoted(value: &str) -> String {
+    let kept: String = value
         .chars()
-        .filter(|c| !c.is_control() && *c != '"')
-        .collect::<String>()
-        .trim()
-        .to_string()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| *c != '"')
+        .collect();
+    kept.trim().to_string()
 }
 
 /// The `#EXT-X-MEDIA` line advertising one subtitle rendition.
@@ -110,9 +111,9 @@ fn attr_value(value: &str) -> String {
 /// track so AVPlayer can auto-apply forced narrative subs. An SDH track
 /// carries the accessibility characteristic.
 pub(crate) fn media_tag(rendition: &SubtitleRendition) -> String {
-    let name = attr_value(&rendition.name);
+    let name = quoted(&rendition.name);
     let name = if name.is_empty() { "Subtitles" } else { &name };
-    let language_attr = match rendition.language.as_deref().map(attr_value) {
+    let language_attr = match rendition.language.as_deref().map(quoted) {
         Some(lang) if !lang.is_empty() => format!("LANGUAGE=\"{lang}\","),
         _ => String::new(),
     };
@@ -141,7 +142,7 @@ pub(crate) fn track_playlist(total_duration_secs: f64, key: &str) -> Option<Stri
 }
 
 fn playlist_for(total_duration_secs: f64, vtt_uri: &str) -> Option<String> {
-    if !total_duration_secs.is_finite() || total_duration_secs <= 0.0 {
+    if !crate::vod_manifest::usable_duration(total_duration_secs) {
         return None;
     }
     let target = total_duration_secs.ceil() as u64;
@@ -274,5 +275,28 @@ mod tests {
         assert!(subs_playlist(-3.0).is_none());
         assert!(subs_playlist(f64::NAN).is_none());
         assert!(track_playlist(0.0, "emb-2").is_none());
+    }
+
+    #[test]
+    fn a_track_name_stays_inside_its_attribute() {
+        let name = "The \"Director's\"\ncut";
+        let subs = SidecarSubtitle {
+            source_index: 2,
+            language: Some(name.into()),
+            forced: false,
+        };
+        let audio = crate::trickplay::AudioRendition {
+            name: name.into(),
+            language: Some(name.into()),
+            is_default: true,
+            uri: None,
+        };
+        for line in [
+            media_tag(&sidecar_rendition(&subs)),
+            crate::trickplay::audio_media_tag(&audio),
+        ] {
+            assert!(line.contains("NAME=\"The Director's cut\""), "{line}");
+            assert_eq!(line.matches('\n').count(), 1, "{line}");
+        }
     }
 }

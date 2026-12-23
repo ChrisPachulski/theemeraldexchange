@@ -8,7 +8,14 @@
 # channels), feed-check captures and DVR recordings. CPU encode only: the iGPU
 # belongs to the transcoder. CI builds this image; the NAS never compiles it.
 
-FROM rust:1.98-slim-bookworm@sha256:1469a27c125cb5a3aebfa4f4e4665d935b02fb72cc093b2c974b3d740e43f157 AS builder
+# BIN_SOURCE: 'builder' (default) compiles the binary in this Dockerfile, the
+# NAS fallback and tagged-release path. CI passes 'prebuilt': it compiles all
+# five service binaries once in one shared target directory
+# (scripts/ci-build-binaries.sh) and stages them in prebuilt/, so BuildKit
+# skips the builder stage here.
+ARG BIN_SOURCE=builder
+
+FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder
 
 WORKDIR /build
 
@@ -31,8 +38,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
  && cargo build --release -p iptv \
  && cp /build/target/release/iptv /usr/local/bin/iptv-bin
 
+# Prebuilt binary from the build context (see BIN_SOURCE above). The same cargo
+# command, compiler image and profile produce it, so the bytes match.
+FROM scratch AS prebuilt
+COPY --chmod=0755 prebuilt/iptv /usr/local/bin/iptv-bin
+
+FROM ${BIN_SOURCE} AS bin
+
 # ---------------------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 WORKDIR /srv
 
@@ -47,7 +61,7 @@ RUN apt-get update \
  && useradd --system --uid 10004 --gid iptv --home-dir /srv --no-create-home iptv \
  && chown -R iptv:iptv /data /srv
 
-COPY --from=builder /usr/local/bin/iptv-bin /usr/local/bin/iptv
+COPY --from=bin /usr/local/bin/iptv-bin /usr/local/bin/iptv
 
 # 0.0.0.0 so the backend reaches it over the docker network; compose publishes
 # the port to the host loopback only.

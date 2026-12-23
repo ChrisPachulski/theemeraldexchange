@@ -204,6 +204,7 @@ const MEDIA: &[(&str, &str, For)] = &[
     ("POST", "/api/media/match/{kind}/{id}", For::Admins),
     ("GET", "/api/media/duplicates", For::Admins),
     ("GET", "/api/media/language-checks", For::Admins),
+    ("GET", "/api/media/second-reading", For::Admins),
     (
         "GET",
         "/api/media/stream/{kind}/{id}",
@@ -706,6 +707,14 @@ fn the_services_register_routes_only_from_their_tables() {
         let mut files = vec![];
         sources(&crates.join(service).join("src"), &mut files);
         for (name, text) in files {
+            // The live start benchmark's fake provider and driver: exempt only
+            // while no shipped build has the module.
+            if name.contains("iptv/src/livestart_bench") {
+                let lib = include_str!("../../../../iptv/src/lib.rs");
+                assert_eq!(lib.matches("mod livestart_bench").count(), 1);
+                assert!(lib.contains("#[cfg(test)]\nmod livestart_bench;"), "{name}");
+                continue;
+            }
             if name.ends_with("media-core/src/route_table.rs") {
                 assert_eq!(text.matches(".route(").count(), 1, "{name}");
                 seen += 1;

@@ -191,6 +191,9 @@ services:
       # backend and iptv; unset keeps it off. Recordings go to /data/recordings
       # (the image's DVR_DIR), on the iptv data volume.
       DVR_ENABLED: "${DVR_ENABLED:-}"
+      # Formats the Apple apps may decode on the device: dts,truehd,dolbyVision7.
+      # Unset, the server converts them.
+      ORIGINAL_DECODERS: "${ORIGINAL_DECODERS:-}"
 
   recommender:
     # The Rust recommender (crates/recommender, bin eex-recommender). Context is
@@ -381,6 +384,15 @@ services:
       # ever generated; the rest order the menu, and any other language a file
       # has follows. The transcoder reads the same setting.
       MEDIA_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
+      # Second reading (src/scanner/second_reading.rs): off | dry-run | on.
+      # The scanner reads a file name a second way to number episodes filed
+      # at episode 0 and to search TMDB once more for unmatched films and
+      # shows. dry-run (default) changes nothing and lists what it would
+      # change at GET /api/media/second-reading; on applies it; off skips it.
+      # The same setting covers a matched title its files' length would move
+      # to a same-name film or series: listed under dry-run, moved under on.
+      # Titles an admin fixed are never touched in any mode.
+      MEDIA_SECOND_READING: "${MEDIA_SECOND_READING:-dry-run}"
       RUST_LOG: "${MEDIA_CORE_LOG:-media_core=info}"
 
   # ── iptv — Rust live TV / EPG / DVR service ───────────────────────────────
@@ -439,6 +451,8 @@ services:
       IPTV_EPG_PATH: "${IPTV_EPG_PATH:-/xmltv.php}"
       # IPTV_FEED_CHECK=0 in .env turns feed checks off.
       IPTV_FEED_CHECK: "${IPTV_FEED_CHECK:-1}"
+      # IPTV_EARLY_START=1 in .env lets channels that deliver evenly start early.
+      IPTV_EARLY_START: "${IPTV_EARLY_START:-0}"
       IPTV_FEED_SWEEP_HOURS_UTC: "${IPTV_FEED_SWEEP_HOURS_UTC:-9-15}"
       # Stream tokens are minted here and verified by the backend too; the
       # principal secret and posture match media-core's. Values MUST match the

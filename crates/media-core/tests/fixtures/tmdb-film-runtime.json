@@ -1,0 +1,41 @@
+{
+ "_comment": "TMDB-shaped /search/movie and /movie/{id} documents, trimmed to the fields media-core reads, for same-name films told apart by runtime. Hand-written in TMDB's shape, not fetched: the well-known films carry their real ids and runtimes as best recalled, the rest (and the 'Stub' entries, which cover a missing runtime) are illustrative.",
+ "search": {
+  "Aladdin": {
+   "results": [
+    {"id": 812, "title": "Aladdin", "release_date": "1992-11-25"},
+    {"id": 420817, "title": "Aladdin", "release_date": "2019-05-22"},
+    {"id": 11238, "title": "Aladdin and the King of Thieves", "release_date": "1996-08-13"}
+   ]
+  },
+  "The Lion King": {
+   "results": [
+    {"id": 8587, "title": "The Lion King", "release_date": "1994-06-24"},
+    {"id": 420818, "title": "The Lion King", "release_date": "2019-07-12"}
+   ]
+  },
+  "Interstellar": {
+   "results": [
+    {"id": 157336, "title": "Interstellar", "release_date": "2014-11-05"},
+    {"id": 301959, "title": "Interstellar: Nolan's Odyssey", "release_date": "2014-11-05"}
+   ]
+  },
+  "Stub": {
+   "results": [
+    {"id": 9001, "title": "Stub", "release_date": "1980-01-01"},
+    {"id": 9002, "title": "Stub", "release_date": "2010-01-01"}
+   ]
+  }
+ },
+ "movie": {
+  "812": {"id": 812, "title": "Aladdin", "release_date": "1992-11-25", "runtime": 90},
+  "420817": {"id": 420817, "title": "Aladdin", "release_date": "2019-05-22", "runtime": 128},
+  "11238": {"id": 11238, "title": "Aladdin and the King of Thieves", "release_date": "1996-08-13", "runtime": 81},
+  "8587": {"id": 8587, "title": "The Lion King", "release_date": "1994-06-24", "runtime": 89},
+  "420818": {"id": 420818, "title": "The Lion King", "release_date": "2019-07-12", "runtime": 118},
+  "157336": {"id": 157336, "title": "Interstellar", "release_date": "2014-11-05", "runtime": 169},
+  "301959": {"id": 301959, "title": "Interstellar: Nolan's Odyssey", "release_date": "2014-11-05", "runtime": 74},
+  "9001": {"id": 9001, "title": "Stub", "release_date": "1980-01-01", "runtime": 0},
+  "9002": {"id": 9002, "title": "Stub", "release_date": "2010-01-01", "runtime": 128}
+ }
+}

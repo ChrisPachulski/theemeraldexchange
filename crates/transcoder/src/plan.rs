@@ -99,6 +99,18 @@ pub enum AudioOp {
     Copy,
     /// `-c:a aac -b:a <kbps>k`.
     EncodeAac { bitrate_kbps: u32 },
+    /// AAC re-encode of a track that ends before the video does, followed by
+    /// silence up to the video's end (see [`pad_short_audio`]); only ever set
+    /// after a packet read confirmed where the track ends. Times are
+    /// whole seconds of SOURCE time: the track's last second rounded down,
+    /// the video's end rounded to the nearest.
+    EncodeAacPadded {
+        bitrate_kbps: u32,
+        /// Output channel count (`-ac`): 2 unless the client takes more.
+        channels: u32,
+        audio_end_secs: u32,
+        pad_to_secs: u32,
+    },
 }
 
 /// What to do with subtitles.
@@ -752,6 +764,130 @@ pub fn reencode_late_packet_configured_audio(
     changed
 }
 
+/// The primary audio track is padded when it ends more than this many seconds
+/// before the video. Ordinary files differ by a frame or two; a second is far
+/// outside that and well inside one HLS segment.
+pub const SHORT_AUDIO_GAP_SECS: f64 = 1.0;
+
+/// Where each stream of a source ends, in seconds from the file start (from
+/// the grant-time probe). `audio` is keyed by ABSOLUTE stream index, the same
+/// as [`AudioTrack::index`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StreamEnds {
+    pub video: Option<f64>,
+    pub audio: std::collections::HashMap<i64, f64>,
+}
+
+/// A primary audio track whose container header says it ends well before the
+/// video (see [`short_primary_audio`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShortAudio {
+    /// ABSOLUTE stream index of the track ([`AudioTrack::index`]).
+    pub stream_index: i64,
+    /// Where the header says the track ends, seconds from the file start.
+    pub audio_end: f64,
+    /// Where the video ends.
+    pub video_end: f64,
+}
+
+/// The plan's primary audio track, when the header says it ends more than
+/// [`SHORT_AUDIO_GAP_SECS`] before the video. `None` for direct play, for a
+/// file with no such track, and whenever either end is unknown.
+///
+/// This is only a CLAIM. Matroska's `DURATION` is a statistics tag that
+/// remuxing tools often leave stale, so the caller must confirm that no
+/// packet of the track exists past the claimed end before it acts on it.
+pub fn short_primary_audio(
+    plan: &TranscodePlan,
+    file: &MediaFileRow,
+    ends: &StreamEnds,
+) -> Option<ShortAudio> {
+    let TranscodePlan::Transcode { audio_index, .. } = plan else {
+        return None;
+    };
+    let tracks = file.audio_tracks();
+    let track = tracks.get(*audio_index)?;
+    let video_end = ends.video?;
+    let audio_end = ends.audio.get(&track.index).copied()?;
+    (audio_end > 0.0 && video_end - audio_end > SHORT_AUDIO_GAP_SECS).then_some(ShortAudio {
+        stream_index: track.index,
+        audio_end,
+        video_end,
+    })
+}
+
+/// Channel count for a padded AAC re-encode: the source's, up to what the
+/// client proved it can append as AAC (`caps.aac_max_channels`, 2 unless it
+/// probed more), never less than stereo. AAC has no 7-channel layout.
+fn padded_aac_channels(track: &AudioTrack, caps: &ClientCaps) -> u32 {
+    let max = caps.aac_max_channels.clamp(2, 8);
+    match track.channels.unwrap_or(2).clamp(2, max) {
+        7 => 6,
+        c => c as u32,
+    }
+}
+
+/// Re-encode the primary audio track with trailing silence up to the video's
+/// end. `short` must be CONFIRMED (see [`short_primary_audio`]). Returns true
+/// when the plan changed.
+///
+/// A MediaSource can only play up to the end of its SHORTEST track until the
+/// stream is ended, and hls.js ends it only after buffering the last fragment.
+/// With 8 s of video and 3 s of audio it never gets there: the buffered range
+/// stops at 3.09 s, hls.js stops loading (3 of 4 fragments), and playback
+/// freezes for good with a non-fatal `bufferStalledError`. Nothing the page
+/// can do supplies the missing audio, so the transcoder writes it. A copy
+/// cannot be padded, so a copied track becomes an AAC re-encode; it keeps its
+/// channel count when the client can take more than stereo.
+///
+/// `extra_audio` and `alt_audio` renditions are left alone.
+pub fn pad_short_audio(
+    plan: &mut TranscodePlan,
+    file: &MediaFileRow,
+    caps: &ClientCaps,
+    short: &ShortAudio,
+) -> bool {
+    let TranscodePlan::Transcode {
+        audio, audio_index, ..
+    } = plan
+    else {
+        return false;
+    };
+    let tracks = file.audio_tracks();
+    let Some(track) = tracks.get(*audio_index) else {
+        return false;
+    };
+    if track.index != short.stream_index {
+        return false;
+    }
+    let channels = padded_aac_channels(track, caps);
+    let bitrate_kbps = if channels > 2 {
+        // 64 kbps a channel: 384k for 5.1, the usual AAC surround rate.
+        64 * channels
+    } else {
+        match audio {
+            AudioOp::EncodeAac { bitrate_kbps } | AudioOp::EncodeAacPadded { bitrate_kbps, .. } => {
+                *bitrate_kbps
+            }
+            AudioOp::Copy => match encode_aac_for(track) {
+                AudioOp::EncodeAac { bitrate_kbps } => bitrate_kbps,
+                _ => DEFAULT_AAC_BITRATE_KBPS,
+            },
+        }
+    };
+    *audio = AudioOp::EncodeAacPadded {
+        bitrate_kbps,
+        channels,
+        audio_end_secs: short.audio_end.floor() as u32,
+        // Nearest second, not rounded up: ffmpeg 5.1 tags a 6.000 s video
+        // 6.023 s, and rounding that up left a second of sound after the
+        // last picture. Within half a second either way is inside the last
+        // segment, where a short track no longer stalls the player.
+        pad_to_secs: short.video_end.round() as u32,
+    };
+    true
+}
+
 /// The ADDITIONAL audio tracks to mux after the primary (English-preferred) one,
 /// as `(audio-relative index, per-track op)` in menu order. Empty unless the
 /// client is a `native_hls` player (AVPlayer exposes in-band alt-audio) AND the
@@ -1086,6 +1222,145 @@ mod tests {
             } => (audio.clone(), extra_audio.clone()),
             other => panic!("expected transcode, got {other:?}"),
         }
+    }
+
+    fn ends(video: Option<f64>, audio: &[(i64, f64)]) -> StreamEnds {
+        StreamEnds {
+            video,
+            audio: audio.iter().copied().collect(),
+        }
+    }
+
+    fn h264_aac_mkv() -> MediaFileRow {
+        file(
+            Some("mkv"),
+            Some("h264"),
+            Some(1080),
+            None,
+            vec![audio_lang(1, Some("eng"))],
+            vec![],
+        )
+    }
+
+    #[test]
+    fn audio_that_ends_early_is_reencoded_with_trailing_silence() {
+        // Rig case a-audio-shorter-mkv: 8 s of video, 3.02 s of AAC, both
+        // copied. The browser froze at 3.04 s for good.
+        let f = h264_aac_mkv();
+        let caps = caps_h264_1080_sdr();
+        let mut plan = plan_transcode(&f, &caps);
+        assert_eq!(audio_ops(&plan).0, AudioOp::Copy);
+        let short = short_primary_audio(&plan, &f, &ends(Some(8.0), &[(1, 3.021)]))
+            .expect("3 s of audio under 8 s of video is short");
+        assert_eq!(
+            short,
+            ShortAudio {
+                stream_index: 1,
+                audio_end: 3.021,
+                video_end: 8.0
+            }
+        );
+        assert!(pad_short_audio(&mut plan, &f, &caps, &short));
+        assert_eq!(
+            audio_ops(&plan).0,
+            AudioOp::EncodeAacPadded {
+                bitrate_kbps: DEFAULT_AAC_BITRATE_KBPS,
+                channels: 2,
+                audio_end_secs: 3,
+                pad_to_secs: 8,
+            }
+        );
+    }
+
+    #[test]
+    fn pad_target_is_the_nearest_second_to_the_video_end() {
+        // The same 6 s video as two ffmpeg versions tag it (5.1: 6.023 s).
+        let f = h264_aac_mkv();
+        let caps = caps_h264_1080_sdr();
+        for (video_end, want) in [(6.0, 6), (6.023, 6), (6.6, 7)] {
+            let mut plan = plan_transcode(&f, &caps);
+            let short = ShortAudio {
+                stream_index: 1,
+                audio_end: 2.023,
+                video_end,
+            };
+            assert!(pad_short_audio(&mut plan, &f, &caps, &short));
+            match audio_ops(&plan).0 {
+                AudioOp::EncodeAacPadded { pad_to_secs, .. } => {
+                    assert_eq!(pad_to_secs, want, "video end {video_end}")
+                }
+                other => panic!("expected a padded encode, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn audio_about_as_long_as_the_video_is_not_short() {
+        let f = h264_aac_mkv();
+        let plan = plan_transcode(&f, &caps_h264_1080_sdr());
+        // A frame or two short, a hair long, and exactly at the threshold.
+        for audio_end in [7199.95, 7200.4, 7199.0] {
+            assert_eq!(
+                short_primary_audio(&plan, &f, &ends(Some(7200.0), &[(1, audio_end)])),
+                None
+            );
+        }
+        // Unknown ends: the probe is best-effort.
+        assert_eq!(
+            short_primary_audio(&plan, &f, &ends(None, &[(1, 3.0)])),
+            None
+        );
+        assert_eq!(short_primary_audio(&plan, &f, &ends(Some(8.0), &[])), None);
+    }
+
+    #[test]
+    fn padded_surround_keeps_its_channels_when_the_client_takes_them() {
+        let surround = |channels| {
+            file(
+                Some("mkv"),
+                Some("h264"),
+                Some(1080),
+                None,
+                vec![AudioTrack {
+                    index: 1,
+                    codec: Some("aac".into()),
+                    channels: Some(channels),
+                    language: Some("eng".into()),
+                    title: None,
+                }],
+                vec![],
+            )
+        };
+        let short = ShortAudio {
+            stream_index: 1,
+            audio_end: 3.0,
+            video_end: 8.0,
+        };
+        let padded = |f: &MediaFileRow, caps: &ClientCaps| {
+            let mut plan = plan_transcode(f, caps);
+            assert!(pad_short_audio(&mut plan, f, caps, &short));
+            match audio_ops(&plan).0 {
+                AudioOp::EncodeAacPadded {
+                    channels,
+                    bitrate_kbps,
+                    ..
+                } => (channels, bitrate_kbps),
+                other => panic!("expected a padded encode, got {other:?}"),
+            }
+        };
+        // A client that proved a 6-channel AAC append keeps 5.1.
+        let six = ClientCaps {
+            aac_max_channels: 6,
+            ..caps_h264_1080_sdr()
+        };
+        assert_eq!(padded(&surround(6), &six), (6, 384));
+        // 7.1 is capped to what it proved.
+        assert_eq!(padded(&surround(8), &six), (6, 384));
+        // The default client only ever gets stereo.
+        assert_eq!(
+            padded(&surround(6), &caps_h264_1080_sdr()),
+            (2, DOWNMIX_AAC_BITRATE_KBPS)
+        );
     }
 
     #[test]

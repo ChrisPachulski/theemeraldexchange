@@ -60,6 +60,7 @@ impl AppState {
     pub fn new(pool: SqlitePool, config: Arc<Config>) -> Self {
         let streams = Arc::new(crate::streams::Streams::new(&config));
         streams.live.remux.keep_history(&pool);
+        streams.live.remux.keep_delivery(&pool);
         let dvr = (config.dvr_enabled && !config.iptv_disabled).then(|| {
             crate::dvr::FfmpegRecorder::new(
                 pool.clone(),
@@ -71,6 +72,8 @@ impl AppState {
         AppState {
             http: reqwest::Client::builder()
                 .timeout(MIRROR_TIMEOUT)
+                // Never take the recommender secret to wherever a redirect points.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("reqwest client builds"),
             // A read, not an indexer budget: a literal 10 req/s per caller.
@@ -408,7 +411,7 @@ async fn categories(State(s): State<AppState>, Query(q): Params) -> ApiResult {
 fn list_opts(q: &[(String, String)]) -> ListOpts {
     ListOpts {
         category_id: int_or_undef(param(q, "categoryId")),
-        q: param(q, "q").map(String::from),
+        q: search_term(q).map(String::from),
         limit: int_or_undef(param(q, "limit")),
         offset: int_or_undef(param(q, "offset")),
     }

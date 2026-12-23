@@ -49,6 +49,7 @@ mod playlists;
 mod podcasts;
 mod refresh;
 mod scan;
+mod second_reading;
 mod stores;
 mod stream;
 mod subtitles;
@@ -90,6 +91,7 @@ use self::podcasts::{
 };
 use self::refresh::refresh_title;
 use self::scan::{scan_status, trigger_scan};
+use self::second_reading::list_second_reading;
 use self::stream::{play_grant, stream_file, stream_subtitle_track, stream_subtitles};
 use self::subtitles::{
     download_subtitle, list_subtitles, subtitle_coverage, subtitle_file, subtitle_job_status,
@@ -208,6 +210,7 @@ fn handler(id: MediaRoute, m: MethodFilter) -> MethodRouter<AppState> {
         MediaRoute::FixMatch => on(m, fix_match),
         MediaRoute::ListDuplicates => on(m, list_duplicates),
         MediaRoute::ListLanguageChecks => on(m, list_language_checks),
+        MediaRoute::ListSecondReading => on(m, list_second_reading),
         MediaRoute::StreamFile => on(m, stream_file),
         MediaRoute::StreamSubtitles => on(m, stream_subtitles),
         MediaRoute::StreamSubtitleTrack => on(m, stream_subtitle_track),

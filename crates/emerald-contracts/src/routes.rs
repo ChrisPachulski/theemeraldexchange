@@ -197,6 +197,7 @@ route_table! {
         FixMatch = Post "/api/media/match/{kind}/{id}",
         ListDuplicates = Get "/api/media/duplicates",
         ListLanguageChecks = Get "/api/media/language-checks",
+        ListSecondReading = Get "/api/media/second-reading",
         StreamFile = Get "/api/media/stream/{kind}/{id}",
         StreamSubtitles = Get "/api/media/stream/{kind}/{id}/subtitles",
         StreamSubtitleTrack = Get "/api/media/stream/{kind}/{id}/subs/{file}",

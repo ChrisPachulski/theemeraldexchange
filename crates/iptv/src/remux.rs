@@ -7,7 +7,8 @@
 //! and whoever needs it preempts it.
 //!
 //! Each child has one supervisor task that reads its stderr (codec probe,
-//! timestamp storm and single-jump detectors, segment-stall watchdog), signals
+//! timestamp storm and single-jump detectors, segment-stall watchdog), checks
+//! that a copy session's segments still decode once ffmpeg complains, signals
 //! it, and on exit tags dead feeds, relaunches in place or cleans up.
 
 use std::collections::{HashMap, HashSet};
@@ -32,7 +33,9 @@ use crate::egress::{Egress, FFMPEG_PROXIED_PROTOCOLS};
 use crate::fingerprint::{FP_FPS, FP_FRAME_BYTES};
 use crate::streams::{DEAD_FEED_CLEAN_EOF, DeadFeeds, UPSTREAM_USER_AGENT, encode_uri_component};
 
+pub mod boot_sweep;
 mod cadence;
+mod delivery;
 mod history;
 pub(crate) mod memory;
 mod picture;
@@ -42,6 +45,19 @@ const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
 /// A channel seen padding film to 30 fps is decimated back to 24 this long.
 /// Shorter than a day: a general channel moves on to 30 fps shows.
 const FILM_MEMORY: Duration = Duration::from_secs(3 * 3600);
+
+/// A feed the short probe could not describe is opened with the long one for
+/// this long.
+const PATIENT_MEMORY: Duration = Duration::from_secs(6 * 3600);
+
+/// FFmpeg reads MPEG-TS for this whole time on every feed, however early the
+/// codecs are known, so it is the largest part of a channel's start.
+const PROBE_FAST: &str = "1M";
+/// For feeds that declare a track late. Mapping is fixed once the probe ends:
+/// a track it could not describe stays missing for the whole launch.
+const PROBE_PATIENT: &str = "10M";
+/// Media a feed must have published for an early stall to earn a retry.
+const EARLY_RETRY_SECONDS: f64 = 8.0;
 /// A provider can send keepalives forever without a single playable frame.
 /// Allow the 15 s playlist wait and one Retry-After interval for a slow start.
 const FIRST_SEGMENT_LIMIT: Duration = Duration::from_secs(18);
@@ -60,7 +76,16 @@ const MAX_FRAME_BYTES: usize = FP_FRAME_BYTES * FP_FPS * 120;
 static VIDEO_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Stream #\d+:\d+.*: Video: (\w+)").unwrap());
 static SEG_OPEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Opening '[^']*seg_\d+\.ts' for writing").unwrap());
+    LazyLock::new(|| Regex::new(r"Opening '[^']*seg_(\d+)\.ts' for writing").unwrap());
+static INPUT_STREAM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*Stream #0:\d+.*?: (Audio|Video): ").unwrap());
+static RATE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r", [1-9]\d* Hz\b").unwrap());
+/// The H.264 parser of a video-copy session refusing what it is given.
+static H264_COMPLAINT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[(NULL|h264) @ ").unwrap());
+/// Closed segments checked after one warning: the one being written when it
+/// came may still start with a good picture, the next cannot.
+const OUTPUT_CHECKS: u8 = 2;
 static JUMP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"timestamp discontinuity \(stream id=\d+\): (-?\d+)").unwrap());
 static HTTP_ERROR_RE: LazyLock<Regex> =
@@ -163,8 +188,13 @@ pub(crate) enum Verdict {
     Log { arm_stall: bool },
     /// A copy session's input is not H.264: remember the channel, kill.
     Reencode(String),
+    /// The short probe left a track undescribed: probe again for longer.
+    Patient,
     /// FFmpeg reports corrections too. Only stalled output calls for a redial.
     WatchClock(String),
+    /// A copy session's H.264 parser rejects packet after packet: the
+    /// provider may have changed codec on the open connection.
+    WatchOutput(String),
 }
 
 /// The stderr reader's state for one ffmpeg launch.
@@ -173,22 +203,33 @@ pub(crate) struct Probe {
     storm_window: Duration,
     pub saw_output: bool,
     codec_decided: bool,
+    /// The short probe is in use, and its result has not been judged yet.
+    judge_probe: bool,
+    audio_described: bool,
+    video_described: bool,
     storm_count: u32,
     storm_start: Option<Instant>,
+    complaints: u32,
+    complaints_start: Option<Instant>,
     input_opened: bool,
     got_bytes: bool,
     http_status: Option<u16>,
 }
 
 impl Probe {
-    pub fn new(reencode: bool, storm_window: Duration) -> Self {
+    pub fn new(reencode: bool, patient: bool, storm_window: Duration) -> Self {
         Probe {
             reencode,
+            judge_probe: !patient,
+            audio_described: false,
+            video_described: false,
             storm_window,
             saw_output: false,
             codec_decided: false,
             storm_count: 0,
             storm_start: None,
+            complaints: 0,
+            complaints_start: None,
             input_opened: false,
             got_bytes: false,
             http_status: None,
@@ -210,11 +251,43 @@ impl Probe {
         }
     }
 
+    /// The launch will not be thrown away for a longer probe.
+    pub fn settled(&self) -> bool {
+        !self.judge_probe
+    }
+
+    /// The input was read as H.264 and is being copied, so every published
+    /// segment is promised to hold H.264 pictures.
+    pub fn copies_h264(&self) -> bool {
+        !self.reencode && self.codec_decided
+    }
+
     pub fn line(&mut self, line: &str, now: Instant) -> Verdict {
         self.input_opened |= line.starts_with("Input #");
         self.got_bytes |= MEDIA_COMPLAINT_RE.is_match(line);
         if let Some(c) = HTTP_ERROR_RE.captures(line) {
             self.http_status = c[1].parse().ok();
+        }
+        if self.judge_probe {
+            if let Some(c) = INPUT_STREAM_RE.captures(line) {
+                // FFmpeg prints no sample rate for sound it could not
+                // describe, and then drops it. Video needs only its codec: a
+                // copy carries the rest, a decoder learns it.
+                match &c[1] {
+                    "Audio" => self.audio_described |= RATE_RE.is_match(line),
+                    _ => self.video_described |= !line.contains("Video: none"),
+                }
+            }
+            let mapped = line.starts_with("Stream mapping:")
+                || line.starts_with("Output #")
+                || SEG_OPEN_RE.is_match(line);
+            let unknown = VIDEO_RE.captures(line).is_some_and(|c| &c[1] == "none");
+            if mapped || unknown {
+                self.judge_probe = false;
+                if self.input_opened && !(self.audio_described && self.video_described) {
+                    return Verdict::Patient;
+                }
+            }
         }
         // The Output dump has a "Video:" line too; only the INPUT codec counts.
         if line.starts_with("Output #") {
@@ -232,6 +305,24 @@ impl Probe {
             }
         }
         let arm_stall = SEG_OPEN_RE.is_match(line);
+        // Before the output starts these come from the input probe's decoder
+        // joining mid-GOP. A re-encode's decoder conceals its own errors.
+        if self.saw_output && self.copies_h264() && H264_COMPLAINT_RE.is_match(line) {
+            if self
+                .complaints_start
+                .is_none_or(|s| now.duration_since(s) > self.storm_window)
+            {
+                self.complaints_start = Some(now);
+                self.complaints = 0;
+            }
+            self.complaints += 1;
+            if self.complaints == TS_STORM_LINES {
+                return Verdict::WatchOutput(format!(
+                    "H.264 parser rejecting the copied video (lines={})",
+                    self.complaints
+                ));
+            }
+        }
         if line.contains("timestamp discontinuity") {
             let jump: f64 = JUMP_RE
                 .captures(line)
@@ -272,6 +363,8 @@ struct Session {
     sub: String,
     started_at: Instant,
     last_seen: Instant,
+    /// See [`Remux::is_settled`].
+    settled: bool,
     child: u64,
     ctl: UnboundedSender<Sig>,
 }
@@ -339,6 +432,7 @@ pub struct Listed {
 struct Shared {
     ffmpeg: PathBuf,
     picture_checks: bool,
+    early_start: bool,
     picture_slot: tokio::sync::Semaphore,
     history: std::sync::OnceLock<tokio::sync::mpsc::Sender<history::Run>>,
     tmp_dir: PathBuf,
@@ -355,6 +449,9 @@ struct Shared {
     inner: Mutex<Inner>,
     reencode: Mutex<HashMap<String, Instant>>,
     film: Mutex<HashMap<String, Instant>>,
+    delivery: delivery::Delivery,
+    /// Feeds that declare a track after the short probe has ended.
+    patient: Mutex<HashMap<String, Instant>>,
     activity: Mutex<Instant>,
     ids: AtomicU64,
 }
@@ -373,6 +470,9 @@ struct Plan {
     reencode: bool,
     /// Re-encode with `decimate`: the channel pads 24 fps film to 30.
     film: bool,
+    /// Probe for ten seconds: this feed declares a track late, or has not
+    /// earned an early start.
+    patient: bool,
     proxy: [String; 2],
 }
 
@@ -422,6 +522,7 @@ impl Remux {
         let shared = Arc::new(Shared {
             ffmpeg: PathBuf::from(&config.iptv_ffmpeg_bin),
             picture_checks: config.iptv_feed_check,
+            early_start: config.iptv_early_start,
             picture_slot: tokio::sync::Semaphore::new(1),
             history: std::sync::OnceLock::new(),
             tmp_dir: PathBuf::from(&config.iptv_remux_tmp_dir),
@@ -438,6 +539,8 @@ impl Remux {
             inner: Mutex::default(),
             reencode: Mutex::default(),
             film: Mutex::default(),
+            delivery: Default::default(),
+            patient: Mutex::default(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
             ids: AtomicU64::new(0),
@@ -618,6 +721,13 @@ impl Remux {
         remembered(&self.0.film, stream_id)
     }
 
+    /// False while the short probe's result is unread: its launch may still be
+    /// thrown away, so its playlist must not reach a player.
+    pub fn is_settled(&self, session_id: &str) -> bool {
+        let inner = self.0.inner.lock().unwrap();
+        inner.sessions.get(session_id).is_none_or(|s| s.settled)
+    }
+
     pub fn is_dead(&self, stream_id: &str) -> bool {
         self.0.dead.is_dead(stream_id)
     }
@@ -771,7 +881,7 @@ impl Remux {
         let film = self.0.picture_checks && self.is_film(stream_id);
         let ms = chrono::Utc::now().timestamp_millis();
         let session_id = format!("remux:{stream_id}:{}:{ms}", safe_id_part(sub));
-        let dir = sh.tmp_dir.join(session_id.replace([':', '/'], "_"));
+        let dir = sh.tmp_dir.join(boot_sweep::session_dir_name(&session_id));
         std::fs::create_dir_all(&dir).map_err(|e| format!("remux dir: {e}"))?;
         let plan = Plan {
             session_id: session_id.clone(),
@@ -781,6 +891,7 @@ impl Remux {
             upstream: upstream.into(),
             reencode: reencode || film,
             film,
+            patient: self.full_start(stream_id).is_some() || remembered(&sh.patient, stream_id),
             proxy,
         };
         let started = Started {
@@ -799,6 +910,7 @@ impl Remux {
                         sub: sub.into(),
                         started_at: now,
                         last_seen: now,
+                        settled: plan.patient,
                         child: id,
                         ctl: tx,
                     },
@@ -843,11 +955,10 @@ impl Remux {
                 "+discardcorrupt+genpts",
                 "-dts_delta_threshold",
                 "1",
-                // Ceilings for late-declaring HEVC channels, not fixed waits.
                 "-probesize",
                 "10M",
                 "-analyzeduration",
-                "10M",
+                if p.patient { PROBE_PATIENT } else { PROBE_FAST },
                 // Per-read timeout: a half-open socket exits instead of wedging.
                 "-rw_timeout",
                 "15000000",
@@ -923,9 +1034,16 @@ impl Remux {
         // discont_start on a relaunch marks the timestamp reset as a seam.
         a.push(s(if resume {
             "delete_segments+append_list+omit_endlist+discont_start"
-        } else {
+        } else if p.patient {
             "delete_segments+append_list+omit_endlist"
+        } else {
+            "delete_segments+omit_endlist"
         }));
+        if !p.patient {
+            // Until the window first fills, cut at the first keyframe after
+            // one second. FFmpeg ignores this with append_list.
+            a.extend(["-hls_init_time", "1"].map(s));
+        }
         a.extend(["-hls_segment_filename", "seg_%05d.ts"].map(s));
         a.push(p.manifest_path.to_string_lossy().into_owned());
         a
@@ -1023,8 +1141,15 @@ async fn read_frames(
     }
 }
 
+/// Remove what a launch wrote, keeping the directory the next one runs in.
+fn clear_dir(dir: &Path) {
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_file(file.path());
+    }
+}
+
 fn remove_dir(dir: &Path) {
-    // Best effort; a stale dir is swept by the next session's exit at worst.
+    // Best effort; what a failure leaves is swept at the next boot.
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1046,9 +1171,11 @@ async fn supervise(
         let spawned = Instant::now();
         let pid = child.id();
         let mut lines = BufReader::new(child.stderr.take().expect("stderr piped")).split(b'\n');
-        let mut probe = Probe::new(plan.reencode, t.storm_window);
+        let mut probe = Probe::new(plan.reencode, plan.patient, t.storm_window);
         let first_segment_deadline = spawned + FIRST_SEGMENT_LIMIT;
         let mut stall: Option<Instant> = None;
+        let mut last_segment: Option<Instant> = None;
+        let mut beat = delivery::Beat::default();
         let mut term_kill: Option<Instant> = None;
         let mut stderr_open = true;
         let mut killed = false;
@@ -1062,12 +1189,17 @@ async fn supervise(
         let static_picture = std::sync::atomic::AtomicBool::new(false);
         let mut watch_cadence = sh.picture_checks && !plan.film;
         let mut film_found = false;
+        let mut patient_found = false;
+        // Closed segments still to check after a warning on a copy session.
+        let mut output_checks = 0u8;
+        let mut undecodable = false;
         // A block, so the watchers' borrows of `plan` end before a relaunch edits it.
         let status = {
             let watch = picture::watch(&remux, &plan, !initial_launch, &static_picture);
             tokio::pin!(watch);
             let cadence = cadence::watch(&remux, &plan, !initial_launch);
             tokio::pin!(cadence);
+            let mut output_check = None;
             loop {
                 tokio::select! {
                     st = child.wait(), if exited.is_none() => {
@@ -1111,6 +1243,23 @@ async fn supervise(
                         killed = true;
                         stall = None;
                     }
+                    ok = async { output_check.as_mut().expect("guarded").await },
+                        if output_check.is_some() && !killed && term_kill.is_none() =>
+                    {
+                        output_check = None;
+                        if ok == Some(false) {
+                            // Segments keep appearing, so no stall would ever end
+                            // this. Same source, slot and playlist; the next child
+                            // decodes whatever the provider sends now.
+                            output_checks = 0;
+                            undecodable = true;
+                            relaunch = true;
+                            run.outcome = "reencode";
+                            kill(&plan, &mut child, "copied segments no longer hold H.264 pictures; re-encoding", true, spawned);
+                            killed = true;
+                            stall = None;
+                        }
+                    }
                     seg = lines.next_segment(), if stderr_open => {
                         let Ok(Some(raw)) = seg else {
                             stderr_open = false;
@@ -1130,7 +1279,14 @@ async fn supervise(
                         if line.is_empty() {
                             continue;
                         }
-                        match probe.line(line, Instant::now()) {
+                        let judging = !probe.settled();
+                        let verdict = probe.line(line, Instant::now());
+                        if judging && probe.settled() && verdict != Verdict::Patient
+                            && let Some(s) = sh.inner.lock().unwrap().sessions.get_mut(&plan.session_id)
+                        {
+                            s.settled = true;
+                        }
+                        match verdict {
                             Verdict::Reencode(codec) => {
                                 run.outcome = "reencode";
                                 sh.reencode
@@ -1142,18 +1298,58 @@ async fn supervise(
                                 stall = None;
                                 let _ = child.start_kill();
                             }
+                            Verdict::Patient => {
+                                // Same source and slot. Nothing is published
+                                // yet, so the viewer only waits longer, once.
+                                run.outcome = "probe";
+                                patient_found = true;
+                                relaunch = true;
+                                sh.patient
+                                    .lock()
+                                    .unwrap()
+                                    .insert(plan.stream_id.clone(), Instant::now() + PATIENT_MEMORY);
+                                kill(&plan, &mut child, "a track was not described by the short probe; probing for longer", true, spawned);
+                                killed = true;
+                                stall = None;
+                            }
                             Verdict::WatchClock(reason) => {
                                 run.clock_warning = true;
                                 // Only an actual new segment can extend the deadline.
                                 // Reopening here can replay the very same damaged packet.
                                 stall.get_or_insert_with(|| first_segment_deadline.min(Instant::now() + t.stall));
+                                // A new segment is progress only if it still plays.
+                                if probe.copies_h264() {
+                                    output_checks = OUTPUT_CHECKS;
+                                }
                                 tracing::warn!(session_id = plan.session_id, "{reason}; watching segment progress");
+                            }
+                            Verdict::WatchOutput(reason) => {
+                                output_checks = OUTPUT_CHECKS;
+                                tracing::warn!(session_id = plan.session_id, "{reason}; checking the next segments");
                             }
                             Verdict::Log { arm_stall } => {
                                 if arm_stall {
                                     run.first_segment_ms.get_or_insert_with(|| spawned.elapsed().as_millis() as i64);
                                     run.segments += 1;
+                                    if let Some(at) = last_segment.replace(Instant::now()) {
+                                        let gap = at.elapsed();
+                                        remux.note_gap(&plan.stream_id, gap);
+                                        if beat.late(gap, run.segments) {
+                                            remux.note_failure(&plan.stream_id);
+                                        }
+                                    }
+                                    // Opening the second file lists the first.
+                                    if run.segments == 2 {
+                                        run.first_listed_ms = Some(spawned.elapsed().as_millis() as i64);
+                                    }
                                     stall = Some(Instant::now() + t.stall);
+                                    // Opening segment N closed segment N-1.
+                                    if output_checks > 0 && output_check.is_none()
+                                        && let Some(closed) = opened_segment(line).and_then(|n| n.checked_sub(1))
+                                    {
+                                        output_checks -= 1;
+                                        output_check = Some(Box::pin(picture::decodes(&remux, &plan, closed)));
+                                    }
                                 }
                                 tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
                             }
@@ -1161,6 +1357,9 @@ async fn supervise(
                     }
                     _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if !killed && term_kill.is_none() && exited.is_none() => {
                         run.outcome = if run.segments == 0 { "startup_timeout" } else { "stall" };
+                        if let Some(at) = last_segment {
+                            remux.note_gap(&plan.stream_id, at.elapsed());
+                        }
                         let reason = if stall.is_none() {
                             format!("no first segment (startupMs={})", FIRST_SEGMENT_LIMIT.as_millis())
                         } else {
@@ -1172,9 +1371,14 @@ async fn supervise(
                         // must never qualify the next short-lived child for a retry.
                         relaunch = stall.is_some() && probe.saw_output
                             && (spawned.elapsed() >= t.relaunch_floor
-                                || (initial_launch && crate::remux_map::manifest_ready(
-                                    &plan.manifest_path, crate::streams::START_SEGMENTS,
-                                )));
+                                || (initial_launch && if plan.patient {
+                                    crate::remux_map::manifest_ready(
+                                        &plan.manifest_path, crate::streams::START_SEGMENTS,
+                                    )
+                                } else {
+                                    crate::remux_map::listed_seconds(&plan.manifest_path)
+                                        >= EARLY_RETRY_SECONDS
+                                }));
                         kill(&plan, &mut child, &reason, relaunch, spawned);
                         killed = true;
                         stall = None;
@@ -1206,11 +1410,26 @@ async fn supervise(
             plan.film = true;
             plan.reencode = true;
         }
+        if undecodable {
+            plan.reencode = true;
+            // The short probe may not describe the new codec, and a second try
+            // would clear the playlist this viewer is playing from.
+            plan.patient = true;
+        }
         let lived = spawned.elapsed();
         let (code, signal) = match &status {
             Ok(st) => (st.code(), exit_signal(st)),
             Err(_) => (None, None),
         };
+        if patient_found {
+            plan.patient = true;
+            if signal.is_none() {
+                // It had ended by itself before the kill: the feed's own exit.
+                patient_found = false;
+                relaunch = false;
+                run.outcome = "";
+            }
+        }
         let next = {
             let mut inner = sh.inner.lock().unwrap();
             // ffmpeg traps SIGTERM and exits (0, none), the same shape as a
@@ -1239,16 +1458,30 @@ async fn supervise(
                 http_status = probe.http_status,
                 "ffmpeg exited"
             );
+            if matches!(
+                run.outcome,
+                "stall" | "freeze" | "startup_timeout" | "eof" | "error"
+            ) {
+                remux.note_failure(&plan.stream_id);
+                // The retry is a full start's too.
+                plan.patient = true;
+            }
             let live = inner
                 .sessions
                 .get(&plan.session_id)
                 .is_some_and(|s| s.child == child_id);
             if relaunch && live {
+                if patient_found {
+                    // The short probe's launch can have listed a segment that
+                    // lacks a track. No player was given it; none may be.
+                    clear_dir(&plan.dir);
+                }
                 // Same dir and manifest: append_list continues the playlist.
-                match remux.spawn(&plan, true) {
+                match remux.spawn(&plan, !patient_found || !initial_launch) {
                     Ok((c, id)) => {
                         if let Some(s) = inner.sessions.get_mut(&plan.session_id) {
                             s.child = id;
+                            s.settled = true;
                         }
                         Some((c, id))
                     }
@@ -1290,7 +1523,8 @@ async fn supervise(
         }
         match next {
             Some((c, id)) => {
-                initial_launch = false;
+                // Nothing was published before a longer probe.
+                initial_launch &= patient_found;
                 child = c;
                 child_id = id;
             }
@@ -1300,6 +1534,11 @@ async fn supervise(
             }
         }
     }
+}
+
+/// The sequence number in ffmpeg's "Opening 'seg_00012.ts' for writing".
+fn opened_segment(line: &str) -> Option<u64> {
+    SEG_OPEN_RE.captures(line)?[1].parse().ok()
 }
 
 /// Stop the stalled process. Its replacement, if any, waits for it to exit.
