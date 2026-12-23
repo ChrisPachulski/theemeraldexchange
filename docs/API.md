@@ -418,6 +418,14 @@ Poll and command operations require membership in the relevant group.
 | GET | `/api/recommender/metrics` | admin | Funnel metrics (impressions to added/clicked/dot-feedback with Wilson CIs). |
 | POST | `/api/recommender/event` | session | Mirror a `clicked` client-side conversion signal to the local recommender. |
 
+## /api/search
+
+[`crates/gateway/src/plain_search.rs`](../crates/gateway/src/plain_search.rs)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| POST | `/api/search/plain` | session | Plain-language title search: `{query}` to `{scope, parsed, results}`, answered by the local recommender. Only with `PLAIN_SEARCH_ENABLED=1` and `USE_LOCAL_RECOMMENDER=1` (`/api/limits` says `plainSearchEnabled`). The member and their rating cap come from the session, never the body. "we", "us" and "our" mean every member whose access is not revoked, under the strictest cap among them. 503 `plain_search_disabled` / `plain_search_not_ready`, 502 `plain_search_unavailable`: the app then shows its title search alone. |
+
 ## /api/telemetry
 
 [`crates/gateway/src/telemetry.rs`](../crates/gateway/src/telemetry.rs)

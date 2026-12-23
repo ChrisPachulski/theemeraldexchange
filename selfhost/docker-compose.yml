@@ -107,6 +107,9 @@ services:
       USE_LOCAL_RECOMMENDER: "1"
       RECOMMENDER_URL: "http://recommender:8000"
       RECOMMENDER_EVENT_SECRET: "${RECOMMENDER_EVENT_SECRET}"
+      # Plain-language search in the app's search box: PLAIN_SEARCH_ENABLED=1 in
+      # .env turns it on; unset keeps it off. Needs the local recommender.
+      PLAIN_SEARCH_ENABLED: "${PLAIN_SEARCH_ENABLED:-}"
       SERVER_DB_PATH: "/app/data/server.db"
       GRAB_LOG_PATH: "/app/data/grabs.jsonl"
 
