@@ -756,9 +756,18 @@ async fn one_open_window_matches_replay_eval() {
         |_| None,
     )
     .unwrap();
-    let out = run_with(&RecipeEngine { pool: &pool }, &pool, &opts, owner, "now")
-        .await
-        .unwrap();
+    let out = run_with(
+        &RecipeEngine {
+            pool: &pool,
+            shared: None,
+        },
+        &pool,
+        &opts,
+        owner,
+        "now",
+    )
+    .await
+    .unwrap();
     for case in g["cases"].as_array().unwrap() {
         if case["cutoff"] != "2026-07-01" || !case["params"].as_object().unwrap().is_empty() {
             continue;

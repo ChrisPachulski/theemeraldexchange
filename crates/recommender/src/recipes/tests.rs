@@ -1,8 +1,8 @@
 //! recommender/tests/test_scoring_path.py, the cases for the code ported so
 //! far (retrieval, user context, baseline_cosine, mmr_diverse,
 //! cold_start_trending, fused, ranker; the pure ranker/fused helper cases sit
-//! beside their modules). item_knn is not ported; the optimizer and
-//! featurize cases come with S7/S5.
+//! beside their modules). item_knn is not ported; the featurize
+//! cases sit beside featurize.
 
 use std::collections::HashSet;
 

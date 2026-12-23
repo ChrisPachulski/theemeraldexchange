@@ -80,7 +80,7 @@ pub const REGISTRY: &[Recipe] = &[
         defaults: ranker::DEFAULTS,
     },
     // The ranker plus the public-ratings prior. Owner-activated only: never
-    // the default, never proposed by the optimizer; the ranker itself when no
+    // the default, never switched on by the tuner; the ranker itself when no
     // prior is loaded.
     Recipe {
         name: ranker_prior::NAME,
@@ -109,6 +109,20 @@ pub struct Caches {
     prior_models: Mutex<HashMap<(String, &'static str), Arc<ranker_prior::Model>>>,
     /// Pins the catalog's "this year" (goldens); None is the UTC year.
     pub this_year: Option<i32>,
+}
+
+impl Caches {
+    /// New caches over the same loaded catalogs, priors and IDF maps, with no
+    /// household state: what a replay cell needs, at no extra memory.
+    pub(crate) fn fork(&self) -> Self {
+        Caches {
+            catalogs: Mutex::new(self.catalogs.lock().unwrap().clone()),
+            priors: Mutex::new(self.priors.lock().unwrap().clone()),
+            idf: Mutex::new(self.idf.lock().unwrap().clone()),
+            this_year: self.this_year,
+            ..Default::default()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -232,6 +246,57 @@ pub async fn fused_score_batch(
     Ok(res.items.iter().map(|i| (i.tmdb_id, i.score)).collect())
 }
 
+/// baseline_cosine's and mmr_diverse's relevance for exactly `batch`'s
+/// candidates (the diversity pass reorders a slate, it does not score).
+/// Empty for a household with no positive embedding.
+pub(crate) fn cosine_score_batch(
+    ctx: &UserContext,
+    batch: &crate::retrieval::CandidateBatch,
+    recipe: &'static Recipe,
+    params: &Params,
+) -> HashMap<i64, f64> {
+    let p = P {
+        defaults: recipe.defaults,
+        params,
+    };
+    let Some(query) = cosine_query(ctx, p.num("negative_weight")) else {
+        return HashMap::new();
+    };
+    let pop_w = p.num("popularity_weight");
+    let pop_max = pop_max(&batch.candidates);
+    batch
+        .candidates
+        .iter()
+        .map(|c| {
+            let unit = normalize(c.embedding.clone());
+            let sim: f32 = unit.iter().zip(&query).map(|(a, b)| a * b).sum();
+            let score = f64::from(sim) + pop_w * (c.title.popularity / pop_max);
+            (c.title.tmdb_id, score)
+        })
+        .collect()
+}
+
+/// The positive centroid minus a share of the negative one, unit length.
+fn cosine_query(ctx: &UserContext, neg_w: f64) -> Option<Vec<f32>> {
+    let pos = ctx.positive_centroid()?;
+    Some(match ctx.negative_centroid() {
+        // float32, as numpy: pos - float32(neg_w) * neg.
+        Some(neg) => {
+            let w = neg_w as f32;
+            normalize(pos.iter().zip(&neg).map(|(a, b)| a - w * b).collect())
+        }
+        None => normalize(pos),
+    })
+}
+
+fn pop_max(candidates: &[Candidate]) -> f64 {
+    let max = candidates
+        .iter()
+        .map(|c| c.title.popularity)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if max == 0.0 { 1.0 } else { max }
+}
+
 /// The popularity pool as "trending" items: cold_start_trending, and the
 /// fallback of a recipe whose household has no positive embedding.
 pub async fn cold_start_result(
@@ -276,16 +341,8 @@ async fn cosine(
     let min_votes = p.int("min_vote_count");
     let tau = p.num("personalized_threshold");
 
-    let Some(pos) = ctx.positive_centroid() else {
+    let Some(query) = cosine_query(ctx, neg_w) else {
         return cold_start_result(pool, ctx, n, min_votes, "cold_start").await;
-    };
-    let query = match ctx.negative_centroid() {
-        // float32, as numpy: pos - float32(neg_w) * neg.
-        Some(neg) => {
-            let w = neg_w as f32;
-            normalize(pos.iter().zip(&neg).map(|(a, b)| a - w * b).collect())
-        }
-        None => normalize(pos),
     };
     let batch = retrieve_candidates(pool, ctx.kind, &query, ctx, pool_size, min_votes).await?;
     if batch.candidates.is_empty() {
@@ -297,12 +354,7 @@ async fn cosine(
     }
 
     // sqlite-vec gives cosine distance (0 = identical); back to similarity.
-    let pop_max = batch
-        .candidates
-        .iter()
-        .map(|c| c.title.popularity)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let pop_max = if pop_max == 0.0 { 1.0 } else { pop_max };
+    let pop_max = pop_max(&batch.candidates);
     let mut scored: Vec<(f64, f64, &Candidate)> = batch
         .candidates
         .iter()
