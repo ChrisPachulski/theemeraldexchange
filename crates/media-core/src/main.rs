@@ -15,6 +15,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|_| "media_core=info,tower_http=info".into()),
         )
         .init();
+    // Before the first connection: see the function.
+    media_core::db::stop_counting_allocations();
 
     let config = Config::from_env().map_err(|e| {
         tracing::error!("media-core config error: {e}");
