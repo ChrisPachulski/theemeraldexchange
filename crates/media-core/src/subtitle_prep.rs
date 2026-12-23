@@ -835,7 +835,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Bench {
-            db: Db::connect(&format!("sqlite://{}", dir.path().join("t.db").display()))
+            db: Db::connect(&dir.path().join("t.db").to_string_lossy())
                 .await
                 .unwrap(),
             dir,
