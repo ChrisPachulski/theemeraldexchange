@@ -35,11 +35,34 @@ pub fn launch_sites(v: &str) -> Vec<crate::launch::Site> {
             Some(Tool::Ffmpeg),
             &decode,
         ));
+        // Only the data directory is not ours; the layout is one of three.
+        let room = room();
+        for impulses in [None, Some((path, &room))] {
+            let programme =
+                crate::routes::programme_args(room.layout(), path, impulses, Path::new("/room/p"));
+            out.push(Site::new(
+                "media-core room programme",
+                Some(Tool::Ffmpeg),
+                &programme,
+            ));
+        }
+        out.push(Site::new(
+            "media-core room probe",
+            Some(Tool::Ffmpeg),
+            &crate::room::probe_args(2, 512),
+        ));
         let lang = subtitles::sanitize_token(v);
         let whisper = subtitles::whisper_args(path, Path::new("/subs/.w"), None, Some(&lang));
         out.push(Site::new("media-core whisper", None, &whisper));
     }
     out
+}
+
+/// A room correction that changes nothing.
+pub fn room() -> crate::room::PlayableRoom {
+    use crate::room::{FilterMatrix, FirGain, Layout, PlayableRoom, RoomMatrix};
+    let matrix = RoomMatrix::new(Layout::Stereo, &FilterMatrix::identity(2, 8));
+    PlayableRoom::new(matrix.expect("fits"), FirGain::new(1.0).expect("sane"))
 }
 
 /// A downloaded SRT: advert stripping, then the WebVTT conversion.

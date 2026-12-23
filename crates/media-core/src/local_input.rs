@@ -56,7 +56,8 @@ mod tests {
         for (name, text, inputs) in [
             ("probe", include_str!("probe.rs"), 1),
             ("dup_gate", include_str!("dup_gate.rs"), 1),
-            ("args", include_str!("../../transcoder/src/args.rs"), 2),
+            ("args", include_str!("../../transcoder/src/args.rs"), 3),
+            ("room", include_str!("routes/room.rs"), 2),
             (
                 "trickplay",
                 include_str!("../../transcoder/src/trickplay.rs"),

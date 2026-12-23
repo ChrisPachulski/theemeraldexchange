@@ -23,6 +23,8 @@ use media_core::launch::{self, Tool};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+use media_core::room::FirProbe;
+
 use crate::args::{ArgSpec, HwEncoder, ffmpeg_args_for, sidecar_vtt_args};
 use crate::concurrency::{Busy, Caps, Limiter, Permit};
 use crate::plan::{SegmentFormat, SidecarSubtitle, TranscodePlan};
@@ -1056,6 +1058,8 @@ pub struct SessionManager {
     /// Sessions with a backfill seek in flight: AVPlayer asks for several
     /// segments at once, and each must not start its own respawn.
     backfilling: Arc<Mutex<std::collections::HashSet<SessionId>>>,
+    /// Measures this ffmpeg's `afir` when a room profile is first played.
+    fir_probe: Arc<FirProbe>,
 }
 
 impl SessionManager {
@@ -1071,6 +1075,7 @@ impl SessionManager {
         SessionManager {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             limiter,
+            fir_probe: Arc::new(FirProbe::new(ffmpeg_bin.clone())),
             ffmpeg_bin,
             tmp_root,
             encoder,
@@ -1084,6 +1089,17 @@ impl SessionManager {
             stderr_watch: Arc::new(std::sync::Mutex::new(HashMap::new())),
             backfilling: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
+    }
+
+    pub fn fir_probe(&self) -> &FirProbe {
+        &self.fir_probe
+    }
+
+    /// Use an answered probe: tests run a stub instead of ffmpeg.
+    #[cfg(test)]
+    pub(crate) fn with_fir_probe(mut self, probe: FirProbe) -> Self {
+        self.fir_probe = Arc::new(probe);
+        self
     }
 
     /// Record `dir` as a recently-played source directory (newest-first, deduped,
@@ -1680,6 +1696,13 @@ impl SessionManager {
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(|e| StartError::Io(e.to_string()))?;
+
+        if let Some(room) = opts.plan.room() {
+            let wav = dir.join(crate::args::ROOM_IMPULSES_NAME);
+            tokio::fs::write(wav, room.impulse_wav())
+                .await
+                .map_err(|e| StartError::Io(e.to_string()))?;
+        }
 
         // Kick the one-shot sidecar subtitle extraction (best-effort, detached):
         // a SEPARATE short ffmpeg pass writes a complete subtitles.vtt beside the

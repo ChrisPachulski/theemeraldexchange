@@ -106,6 +106,11 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
                 audio_end_secs: 30,
                 pad_to_secs: 60,
             },
+            plan::AudioOp::RoomCorrected {
+                source_channels: 6,
+                bitrate_kbps: 256,
+                room: std::sync::Arc::new(media_core::fuzz_api::room()),
+            },
         ] {
             out.push(ffmpeg(
                 "transcoder audio rendition",

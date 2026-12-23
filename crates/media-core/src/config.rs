@@ -191,6 +191,8 @@ pub struct Config {
     pub images_dir: PathBuf,
     /// Theme tunes by show id (`routes/themes.rs`).
     pub themes_dir: PathBuf,
+    /// Encoded room-correction test programmes: `<db dir>/room`.
+    pub room_dir: PathBuf,
     /// Disk cap for the image cache (`MEDIA_IMAGE_CACHE_MB`, default 2048).
     pub image_cache_bytes: u64,
     /// TMDB image origin, [`crate::artwork::TMDB_ORIGIN`]. Tests point it at
@@ -281,6 +283,7 @@ impl Config {
         let artwork_dir = data_sibling_dir(&db_path, "artwork");
         let images_dir = data_sibling_dir(&db_path, "images");
         let themes_dir = data_sibling_dir(&db_path, "themes");
+        let room_dir = data_sibling_dir(&db_path, "room");
         let image_cache_bytes = std::env::var("MEDIA_IMAGE_CACHE_MB")
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
@@ -314,6 +317,7 @@ impl Config {
             artwork_dir,
             images_dir,
             themes_dir,
+            room_dir,
             image_cache_bytes,
             tmdb_image_base: crate::artwork::TMDB_ORIGIN.to_string(),
         })

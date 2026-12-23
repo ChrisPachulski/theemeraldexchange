@@ -448,6 +448,13 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         ),
     };
     let fmp4 = segment_format == SegmentFormat::Fmp4;
+    // The rate cap already sets aside the largest plain AAC track; a corrected
+    // surround track is larger.
+    let client_max_kbps = match audio {
+        AudioOp::RoomCorrected { bitrate_kbps, .. } => client_max_kbps
+            .map(|cap| cap.saturating_sub(bitrate_kbps.saturating_sub(DOWNMIX_AAC_BITRATE_KBPS))),
+        _ => client_max_kbps,
+    };
 
     let mut a: Vec<String> = Vec::new();
     let push = |a: &mut Vec<String>, s: &str| a.push(s.to_string());
@@ -600,6 +607,11 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     push(&mut a, "-i");
     a.push(file_arg(input));
 
+    let audio_slots: Vec<(usize, &AudioOp)> = std::iter::once((audio_index, audio))
+        .chain(extra_audio.iter().map(|(i, op)| (*i, op)))
+        .collect();
+    push_room_filters(&mut a, session_dir, &audio_slots);
+
     // ── Stream mapping ─────────────────────────────────────────────────────
     // Audio map is the English-preferred track (see `plan::preferred_audio_index`)
     // — not blindly `0:a:0`, which played a DEFAULT-flagged foreign track.
@@ -615,15 +627,15 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
             if start_secs >= u64::from(*audio_end_secs));
     if !audio_already_over {
         push(&mut a, "-map");
-        a.push(format!("0:a:{audio_index}?"));
+        a.push(audio_map(audio_index, audio));
     }
     // Native (AVPlayer) clients also get the remaining audio tracks muxed in for
     // in-band language switching; the primary above stays first, so it's default.
     // Empty for browser/MSE (single track) — the single-audio path below is then
     // byte-for-byte what it always was.
-    for (idx, _) in extra_audio.iter() {
+    for (idx, op) in extra_audio.iter() {
         push(&mut a, "-map");
-        a.push(format!("0:a:{idx}?"));
+        a.push(audio_map(*idx, op));
     }
 
     // ── Video ────────────────────────────────────────────────────────────
@@ -910,6 +922,13 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                 push(&mut a, "-af");
                 a.push(padded_audio_filter(*pad_to_secs, start_secs));
             }
+            // The filter graph already has the right channels.
+            AudioOp::RoomCorrected { bitrate_kbps, .. } => {
+                push(&mut a, "-c:a");
+                push(&mut a, "aac");
+                push(&mut a, "-b:a");
+                a.push(format!("{bitrate_kbps}k"));
+            }
         }
     } else {
         // Multiple audio tracks (native in-band switching): the primary is output
@@ -952,6 +971,12 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                     a.push(format!("{bitrate_kbps}k"));
                     a.push(format!("-filter:a:{i}"));
                     a.push(padded_audio_filter(*pad_to_secs, start_secs));
+                }
+                AudioOp::RoomCorrected { bitrate_kbps, .. } => {
+                    a.push(format!("-c:a:{i}"));
+                    push(&mut a, "aac");
+                    a.push(format!("-b:a:{i}"));
+                    a.push(format!("{bitrate_kbps}k"));
                 }
             }
         }
@@ -1038,6 +1063,54 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     a.push(format!("{session_dir}/index.m3u8"));
 
     a
+}
+
+/// Filename, in the session dir, of the room-correction impulse responses.
+/// The session writes it before it starts any ffmpeg.
+pub(crate) const ROOM_IMPULSES_NAME: &str = "room.wav";
+
+/// The `-map` value of one audio track: the input stream, or the output of its
+/// room-correction graph.
+pub(crate) fn audio_map(audio_index: usize, op: &AudioOp) -> String {
+    match op {
+        AudioOp::RoomCorrected { .. } => format!("[room{audio_index}]"),
+        _ => format!("0:a:{audio_index}?"),
+    }
+}
+
+/// For the corrected tracks among `slots` (audio-relative index, op), add the
+/// impulse responses as input 1 and the filter graphs [`audio_map`] names. Goes
+/// right after the source's `-i`; adds nothing without a corrected track.
+pub(crate) fn push_room_filters(
+    a: &mut Vec<String>,
+    session_dir: &str,
+    slots: &[(usize, &AudioOp)],
+) {
+    let graphs: Vec<String> = slots
+        .iter()
+        .filter_map(|(index, op)| match op {
+            AudioOp::RoomCorrected {
+                source_channels,
+                room,
+                ..
+            } => Some(room.graph(
+                &format!("0:a:{index}"),
+                *source_channels,
+                "1:a:0",
+                &format!("room{index}"),
+                *index,
+            )),
+            _ => None,
+        })
+        .collect();
+    if graphs.is_empty() {
+        return;
+    }
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.push("-i".into());
+    a.push(file_arg(&format!("{session_dir}/{ROOM_IMPULSES_NAME}")));
+    a.push("-filter_complex".into());
+    a.push(graphs.join(";"));
 }
 
 /// Build the ffmpeg argument vector for the **sidecar subtitle** one-shot
