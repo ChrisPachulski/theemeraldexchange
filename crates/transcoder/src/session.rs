@@ -211,6 +211,12 @@ struct Session {
     /// a keyframe map is numbered from its resume point, so it keeps serving
     /// its on-disk playlist even after the cache warms.
     on_grid: bool,
+    /// A client was handed the synthesized WHOLE-TITLE playlist (native
+    /// clients, see [`SessionManager::vod_manifest`]). It lists every segment
+    /// of the film up front on the source's keyframe grid and is not read
+    /// again, so the session's segments must stay on that grid: a damage
+    /// repair, which cuts every 2 s, is not done for such a session.
+    whole_title_playlist_served: bool,
     /// Highest main-pipeline segment a client has fetched. A damage repair
     /// never replaces a segment at or below it.
     max_served_segment: Option<u64>,
@@ -1648,6 +1654,7 @@ impl SessionManager {
             start_secs: eff_start,
             requested_start_secs: opts.start_secs,
             crash_junctions: Vec::new(),
+            whole_title_playlist_served: false,
             max_served_segment: None,
             tolerant: false,
             repair_resume_secs: None,
@@ -1981,9 +1988,17 @@ impl SessionManager {
         // episode on detail open), using the seconds the user spends on the detail
         // page so the cache is hot by the time Play is pressed.
         match crate::keyframes::load(&self.cache_root, std::path::Path::new(&input_path)).await {
-            Some(kf) => mark(crate::vod_manifest::synthesize_copy(
-                &kf, duration, start_secs, fmp4,
-            )),
+            Some(kf) => {
+                let list = mark(crate::vod_manifest::synthesize_copy(
+                    &kf, duration, start_secs, fmp4,
+                ));
+                if list.is_some()
+                    && let Some(s) = self.sessions.lock().await.get_mut(id)
+                {
+                    s.whole_title_playlist_served = true;
+                }
+                list
+            }
             None => {
                 self.spawn_keyframe_warm(input_path);
                 None
@@ -2609,6 +2624,16 @@ impl SessionManager {
                 }
             );
             if s.tolerant || !damaged || !ts_copy || crate::args::is_live_media_kind(&s.info_kind) {
+                return false;
+            }
+            if s.whole_title_playlist_served {
+                // The client's playlist announces the rest of the film on the
+                // keyframe grid; 2 s re-encoded segments under those names
+                // would play at the wrong positions. Plain crash respawn.
+                tracing::warn!(
+                    session = %id,
+                    "source is damaged, but a client holds this session's whole-title playlist; not repairing"
+                );
                 return false;
             }
             (
@@ -4192,6 +4217,39 @@ mod tests {
         assert!(playlist.ends_with("seg_00001.ts\n"), "{playlist}");
         mgr.stop(&id).await;
         assert!(mgr.stderr_watch.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn damage_is_not_repaired_under_a_whole_title_playlist() {
+        // A native client that already holds the synthesized whole-title
+        // playlist (keyframe grid, never re-read) must not get 2 s re-encoded
+        // segments under the names it was promised: the session keeps the
+        // plain crash respawn, a stream copy.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("sessions")).unwrap();
+        let hold = tmp.path().join("sessions").join("hold");
+        std::fs::write(&hold, b"").unwrap();
+        let mgr = manager_with_stub(&tmp, write_damage_stub(tmp.path()));
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        wait_for(|| dir.join("index.m3u8").exists()).await;
+        mgr.sessions
+            .lock()
+            .await
+            .get_mut(&id)
+            .unwrap()
+            .whole_title_playlist_served = true;
+        std::fs::remove_file(&hold).unwrap();
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i"))
+            .await
+            .join("\n");
+        assert!(args.contains("-c:v\ncopy\n-c:a\ncopy\n"), "{args}");
+        let guard = mgr.sessions.lock().await;
+        let s = guard.get(&id).expect("session still there");
+        assert!(!s.tolerant);
+        assert!(!s._permit.is_cpu());
+        drop(guard);
+        mgr.stop(&id).await;
     }
 
     #[tokio::test]
