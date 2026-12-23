@@ -91,9 +91,8 @@ form above does not redirect.
 
 `.env.production.example` carries an annotated list of the common keys, but it is
 **not** complete — the backend reads a number of keys that never appear in it,
-including `USE_MEDIA_CORE`, `USE_LOCAL_RECOMMENDER`, `MEDIA_LIBRARY_HOST_PATH`,
-and `ANTHROPIC_OPTIMIZER_KEY`, all four of which the procedures below tell you to
-set. `crates/auth/src/config.rs` and `crates/gateway/src/config.rs` are the
+including `USE_MEDIA_CORE`, `USE_LOCAL_RECOMMENDER` and `MEDIA_LIBRARY_HOST_PATH`,
+all three of which the procedures below tell you to set. `crates/auth/src/config.rs` and `crates/gateway/src/config.rs` are the
 authoritative list. The deploy script validates all required keys (and the
 `SESSION_SECRET` strength gate) before anything ships.
 
@@ -657,11 +656,11 @@ in at the pinned revision; `deploy-nas.sh` pulls it like the other images.
   refresh. No Claude call, no per-request cost.
 * **Scheduled jobs (in process)** — the container runs its own jobs, in the
   container's local time (UTC unless `TZ` is set on the service): the
-  optimizer at 03:30 (one Claude call reviews the day's outcomes and proposes
-  config patches; auto-promotes only if the patch beats the held-out eval set;
-  weight changes clamped to ±20% per night), TMDB changes then featurize at
-  04:00, and the rec_log retention sweep plus ranker warm every hour and once
-  at boot. There is no host cron.
+  tuner at 03:30 (replays the household's own history on the box and at most
+  recommends a config; see "The nightly tuner" below), TMDB changes then
+  featurize at 04:00, and the retention sweep plus ranker warm every hour and once
+  at boot. The sweep trims `recently_shown` at 30 days; the suggestion log (`rec_log`) is
+  kept forever unless `RECOMMENDER_REC_LOG_RETENTION_DAYS` is set above 0. There is no host cron.
 
 ### Bootstrap (one-time, multi-hour)
 
@@ -685,7 +684,6 @@ non-zero `titles` and `title_vectors`, edit `.env.production`:
 
 ```
 USE_LOCAL_RECOMMENDER=1
-ANTHROPIC_OPTIMIZER_KEY=sk-ant-...
 ```
 
 then redeploy with `scripts/deploy-nas.sh`. The backend will now skip
@@ -706,8 +704,6 @@ rm -f /etc/cron.d/exchange-recommender /boot/config/exchange-recommender.cron
 
 `/data/hf-cache` (the Python image's model download) and the old
 `recommender/` build-context dir under the appdata root are no longer read.
-Move any operator `recommender/eval/holdout.jsonl` to
-`recommender-db/holdout.jsonl` (see below) before deleting that dir.
 
 Then confirm the first boot: `docker logs exchange-recommender` shows the
 migrations (none on the existing DB) and the ranker warm, and
@@ -734,21 +730,208 @@ docker exec exchange-recommender eex-recommender ingest \
 `--retry-errors` is also available on `--mode bootstrap` and
 `--mode changes` for a one-off run that sweeps errors as well.
 
-### Wiring up the optimizer's eval gate
+### The nightly tuner
 
-The optimizer's auto-promotion path is gated by an evaluation set. It reads
-`RECOMMENDER_HOLDOUT_PATH` inside the container (default
-`/data/holdout.jsonl`, i.e. `recommender-db/holdout.jsonl` on the NAS); when
-that file is absent it uses the vetted seed compiled into the binary
-(`crates/recommender/holdout.seed.jsonl`). The optimizer stays record-only
-until the set has **at least 30 usable rows** (`MIN_HOLDOUT_SIZE`,
-`crates/recommender/src/holdout.rs`). The set is one JSON object per line,
-in the seed's shape (`sub`, `kind`, `library`, `positives`, `negatives`).
-`/health` with the event secret reports its mode and row count.
+At 03:30 the recommender asks whether another ranking config would have suited
+this household better than the active one, using only `exchange.db`. It calls no
+other service, and it cannot change what is served: its whole output is a
+report and, at most, an inactive `model_config` row. Read it with:
 
-The image does NOT bake an operator holdout in — it's household history,
-not source code. Grow it as `rec_log` + `rec_outcomes` accumulate; the
-optimizer's evaluation only gets sharper as the set grows.
+```bash
+ssh theemeraldexchange 'docker exec exchange-recommender eex-recommender tuner-report'
+```
+
+What to expect:
+
+* **"cannot tell yet: N judged titles, about 140 needed"**: too little history.
+  A judged title is one a member added, clicked, watched or disliked; at least
+  20 dislikes are needed as well. The tuner replays the member who has judged
+  most, and needs one strip load after the upgrade (the gateway sends the
+  library and its dates with it).
+* **"... is being checked on titles from DATE on: N judged titles, about M
+  needed"**: a candidate looked better on older titles. It is tested once, on
+  M titles the search never saw. Nights until then only count.
+* **"candidate `X` beats the active config by +0.04 AUC [low, high]"**: a
+  recommendation. The report prints the command that starts it as the
+  interleaving challenger, and the one that turns it down. It stands, and the
+  tuner rests, until you activate something or delete the row.
+
+The candidates are a short fixed list of single moves from the active config
+(the regularization looser or firmer, a more varied strip, `ranker_prior`
+when a prior is loaded). Trying several and looking every night would crown a
+lucky one sooner or later, so the search and the confirmation never share a
+judgment, each confirmation is looked at once, and its error budget shrinks:
+over the whole life of an active config the chance of recommending something no
+better is at most 5%. The design is in `crates/recommender/src/tuner.rs`.
+"Cannot tell" is the normal answer for one household; only large gains show.
+
+With a challenger running, `tuner-report` also shows how the household votes:
+the challenger's share of the strips where one arm drew more engagement. That
+interval is anytime-valid (a 95% confidence sequence), so read it as often as
+you like and stop the trial the day it leaves 0.5. To activate a config (this
+is the only way one goes live):
+
+```bash
+sqlite3 /mnt/user/appdata/exchange-backend/recommender-db/exchange.db \
+  "BEGIN; UPDATE model_config SET active = 0, challenger = 0;
+   UPDATE model_config SET active = 1 WHERE version = '<version>'; COMMIT"
+```
+
+A night with nothing newly judged is skipped. A scoring night uses one thread,
+idles a third of the time and gives up after 20 minutes. `docker exec
+exchange-recommender eex-recommender tune` runs it now; as a second process it
+loads its own copy of the catalog, so prefer the scheduled run on a box short of
+memory. (`optimize`, the old name, still works.) `/health` with the event
+secret shows the last status under `tuner`.
+
+This replaces the optimizer that asked Claude for config patches. After
+upgrading, delete `ANTHROPIC_OPTIMIZER_KEY`, `RECOMMENDER_HOLDOUT_PATH`,
+`RECOMMENDER_OPTIMIZER_MODEL`, `RECOMMENDER_OPTIMIZER_MAX_DRIFT_PCT` and
+`RECOMMENDER_OPTIMIZER_MAX_TOKENS` from `.env.production` and revoke that API
+key; `recommender-db/holdout.jsonl` is no longer read. The active
+`model_config` row is kept as it is, whoever activated it.
+
+### Impression ids and the funnel
+
+Every `/score` response mints an impression id. The gateway logs it on the
+`rec_log` rows of the picks it serves, each strip card carries it, and the
+SPA sends it back with a card's click, add, like or dislike and with the
+visibility report (`rec_log.seen_at`, set once a card is at least half on
+screen). `/metrics/funnel` (admin: `/api/recommender/metrics`) then splits
+its rates by `model_version`, over seen picks wherever visibility data
+exists. Rows logged before migration `0009`, and outcomes from a client that
+sent no id, keep the old last-touch attribution; the funnel counts them
+(`attribution`, `legacy_rows`, `legacy_attributed_outcomes`) and lists a
+caveat only while such rows are inside the window.
+
+### Interleaving a challenger (owner opt-in)
+
+Off by default, and nothing in the service turns it on: the tuner never
+sets the flag, and flagging a challenger does not change which config is
+active. To let a second, inactive `model_config` share the strip with the
+active one (team-draft: the arms alternate picks, each credited to the arm
+that drafted it), the owner flags exactly one row by hand, with any SQLite
+client that can reach the file (the `sqlite3` CLI shown here):
+
+```bash
+# Pick a non-active version, then (one challenger at a time):
+sqlite3 /mnt/user/appdata/exchange-backend/recommender-db/exchange.db \
+  "UPDATE model_config SET challenger = 1 WHERE version = '<version>' AND active = 0"
+# Stop:
+sqlite3 /mnt/user/appdata/exchange-backend/recommender-db/exchange.db \
+  "UPDATE model_config SET challenger = 0"
+```
+
+While a challenger is flagged `/score` runs both rankers (roughly twice the
+scoring time) and the funnel adds `by_arm` and `arm_comparison`: arm `b`
+minus arm `a` in add, click and veto rate with a 95% interval, and how many
+interleaved strips each arm won. Cold-start households are never interleaved.
+`eex-recommender tuner-report` reads the same trial with a rule that says when
+to stop (see "The nightly tuner": do not stop on the funnel's plain intervals).
+
+### Public-ratings prior (optional, owner-run, off until activated)
+
+The `ranker` recipe knows a film only by its TMDB metadata. `ranker_prior` is
+the same ranker plus what public users watched together: item vectors and
+popularity / quality scalars learned from a MovieLens-format dataset
+(`crates/recommender/src/prior.rs`). Films only; shows are unaffected.
+
+**Nothing here happens by itself.** The dataset is not downloaded by any
+script, image or CI job; migration `0010_title_prior` creates two empty
+tables; with no prior loaded `ranker_prior` is the ranker, call for call; and
+`ranker_prior` is never the default and never switched on by the service.
+Loading a prior changes nothing that is served (the tuner may recommend
+`ranker_prior` once one is loaded) until you make `ranker_prior`
+the active recipe.
+
+**Licence.** GroupLens publishes the MovieLens datasets for non-commercial
+research use, and redistributing the data needs their permission (read the
+README inside the archive you download; it is the authority, and it asks for
+a citation). The prior file holds item-level aggregates only (per-title
+vectors, rating counts and means; no user rows, ids or timestamps), and
+records the dataset name and the SHA-256 of the files it was built from.
+Whether such derived vectors may leave your machines is your call: keep the
+dataset and the prior file on your workstation and the NAS, and do not commit
+them, bake them into an image or publish them unless you decide to.
+
+1. **Download** `ml-32m.zip` (or `ml-25m.zip`) yourself from
+   <https://grouplens.org/datasets/movielens/> and unzip it. Only
+   `ratings.csv` and `links.csv` are read.
+
+2. **Build**, on your workstation (not the NAS; it is a multi-minute,
+   multi-core compile-and-crunch):
+
+   ```bash
+   cargo run --release -p recommender --bin eex-recommender -- build-prior \
+     --movielens ~/ml-32m --out ~/eex-prior/ml-32m.prior \
+     --dim 64 --holdout-users 0.10 --seed 15
+   ```
+
+   It streams the ratings once (under 1 GB of RAM at 32M ratings), splits
+   users by a seeded hash of `userId` (5% brand-new-household, 10% held-out,
+   2% calibration, the rest train; held-out and brand-new users never touch
+   training), factorizes the training users with implicit-feedback ALS on at
+   most 4 threads (`--threads`), and writes the prior plus
+   `ml-32m.prior.split.json` (the hash rule, seed and per-slice user counts;
+   no user data). Same input and flags, same
+   bytes, whatever the thread count; the dataset name is part of the file, and
+   it is the folder's own name (`ml-32m` here) unless `--dataset NAME` sets it. `--alpha`, `--reg`,
+   `--iters`, `--min-count` are there to tune; the defaults come from the
+   literature, not from a search on this data.
+
+3. **Evaluate** on the users the build never saw:
+
+   ```bash
+   eex() { cargo run --release -q -p recommender --bin eex-recommender -- "$@"; }
+   eex prior-eval --movielens ~/ml-32m --prior ~/eex-prior/ml-32m.prior --slice heldout
+   eex prior-eval --movielens ~/ml-32m --prior ~/eex-prior/ml-32m.prior --slice newhousehold
+   ```
+
+   `heldout` folds each user's first 80% of ratings in as a household and
+   scores the rest; `newhousehold` gives the prior only 0, 3, 5 or 10 liked
+   titles. Each prints recall@20, nDCG@10 and AUC (4 stars and up against 2
+   and down) for the prior, for public popularity and for no prior, with
+   bootstrap 95% intervals by user. "No prior" there is an uninformed
+   ranking (MovieLens has no TMDB metadata for the content ranker); the
+   household's own before/after is step 4. While iterating on build flags,
+   add `--seal`: it refuses the `newhousehold` slice and leaves out the last
+   half of the held-out users (`--sealed-fraction` at build time), so they
+   stay untouched for one final `--grader` run, which scores only those
+   reserved users and prints totals only.
+
+4. **Check it on your own household**, offline, against a replay snapshot
+   (a copy of `exchange.db`; see `eex-recommender replay-eval`):
+
+   ```bash
+   eex load-prior ~/eex-prior/ml-32m.prior --db ~/eex-recsys-snap/exchange.db
+   export EEX_OWNER_SUB=...   # the household sub to replay
+   eex replay-eval --kind movie --recipe ranker
+   eex replay-eval --kind movie --recipe ranker_prior
+   ```
+
+5. **Load** it on the NAS (seconds; no rebuild, no restart needed):
+
+   ```bash
+   scp ~/eex-prior/ml-32m.prior theemeraldexchange:/mnt/user/appdata/exchange-backend/recommender-db/
+   ssh theemeraldexchange 'docker exec exchange-recommender eex-recommender load-prior /data/ml-32m.prior'
+   ```
+
+   The server reads a newly loaded prior at its next hourly warm or restart,
+   and only if `ranker_prior` is active. `eex-recommender unload-prior`
+   empties both tables again.
+
+6. **Activate**, when you are satisfied: `ranker_prior` goes live only as
+   the active `model_config` row, or as `RECOMMENDER_DEFAULT_RECIPE` when no
+   row is active. Once it is active and a film prior is loaded, a household
+   with a library but no judgments is ranked with the folded-in prior, and
+   one with nothing at all by public quality and popularity, instead of the
+   trending fallback. To go back, re-activate the previous recipe; the prior
+   tables can stay.
+
+Deploy order: migration `0010` assumes `0009` ships in the same or
+an earlier image. The migrator applies only versions above the highest one
+already applied, so an image carrying `0010` without it would skip it
+for good.
 
 ### Rolling back
 

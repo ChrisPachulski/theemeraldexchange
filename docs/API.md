@@ -446,6 +446,16 @@ Poll and command operations require membership in the relevant group.
 |---|---|---|---|
 | GET | `/api/recommender/metrics` | admin | Funnel metrics (impressions to added/clicked/dot-feedback with Wilson CIs). |
 | POST | `/api/recommender/event` | session | Mirror a `clicked` client-side conversion signal to the local recommender. |
+| POST | `/api/recommender/seen` | session | Report which cards of one suggestion lineup came on screen. |
+
+## /api/tonight
+
+[`crates/gateway/src/tonight.rs`](../crates/gateway/src/tonight.rs)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/tonight` | session | Owned titles nobody in the room has finished, best first. `members` (handles from `household`) names the room; only an admin can add others unless `TONIGHT_SHARED_PICKER=1`. |
+| POST | `/api/tonight/event` | session | Record that playback started from the row. |
 
 ## /api/telemetry
 

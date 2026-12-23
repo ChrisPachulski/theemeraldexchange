@@ -29,7 +29,6 @@ pub struct Config {
     pub tmdb_api_key: Option<String>,
     /// TMDB_READ_ACCESS_TOKEN: bearer auth, preferred over the api_key.
     pub tmdb_read_access_token: Option<String>,
-    pub anthropic_api_key: Option<String>,
     pub event_secret: Option<String>,
     pub internal_principal_secret: Option<String>,
     /// RECOMMENDER_INTERNAL_PRINCIPAL_MODE; unset means enforce in production
@@ -37,13 +36,9 @@ pub struct Config {
     pub principal_mode: PrincipalMode,
     pub cold_start_threshold: i64,
     pub default_recipe: String,
-    /// RECOMMENDER_OPTIMIZER_MODEL: the Claude model the nightly optimizer asks.
-    pub optimizer_model: String,
-    pub optimizer_max_drift_pct: f64,
-    pub optimizer_max_tokens: i64,
+    /// RECOMMENDER_REC_LOG_RETENTION_DAYS: prune older suggestions no outcome
+    /// references. 0 (the default) or less keeps the log forever.
     pub rec_log_retention_days: i64,
-    /// RECOMMENDER_HOLDOUT_PATH; when unset or missing the embedded seed is used.
-    pub holdout_path: Option<PathBuf>,
     /// RECOMMENDER_MODEL_DIR: the pinned MiniLM files the image bakes in.
     pub model_dir: PathBuf,
 }
@@ -122,25 +117,13 @@ impl Config {
                 .map_err(|e| format!("RECOMMENDER_DB_PATH {db_path:?}: {e}"))?,
             tmdb_api_key: opt("TMDB_API_KEY"),
             tmdb_read_access_token: opt("TMDB_READ_ACCESS_TOKEN"),
-            anthropic_api_key: opt("ANTHROPIC_API_KEY"),
             event_secret,
             internal_principal_secret,
             principal_mode,
             cold_start_threshold: int("RECOMMENDER_COLD_START_THRESHOLD", 10)?,
             default_recipe: get("RECOMMENDER_DEFAULT_RECIPE")
                 .unwrap_or_else(|| "mmr_diverse".into()),
-            // Python os.environ.get(k, default): an empty value stays empty.
-            optimizer_model: get("RECOMMENDER_OPTIMIZER_MODEL")
-                .unwrap_or_else(|| "claude-haiku-4-5-20251001".into()),
-            optimizer_max_drift_pct: match get("RECOMMENDER_OPTIMIZER_MAX_DRIFT_PCT") {
-                None => 0.20,
-                Some(v) => v.trim().parse().map_err(|_| {
-                    format!("invalid RECOMMENDER_OPTIMIZER_MAX_DRIFT_PCT: {v:?} is not a number")
-                })?,
-            },
-            optimizer_max_tokens: int("RECOMMENDER_OPTIMIZER_MAX_TOKENS", 8000)?,
-            rec_log_retention_days: int("RECOMMENDER_REC_LOG_RETENTION_DAYS", 90)?,
-            holdout_path: opt("RECOMMENDER_HOLDOUT_PATH").map(PathBuf::from),
+            rec_log_retention_days: int("RECOMMENDER_REC_LOG_RETENTION_DAYS", 0)?,
             model_dir: model_dir(&get),
         })
     }
@@ -264,21 +247,16 @@ mod tests {
         assert!(c.db_path.is_absolute() && c.db_path.ends_with("data/exchange.db"));
         assert_eq!(c.cold_start_threshold, 10);
         assert_eq!(c.default_recipe, "mmr_diverse");
-        assert_eq!(c.optimizer_max_drift_pct, 0.20);
-        assert_eq!(c.optimizer_max_tokens, 8000);
-        assert_eq!(c.optimizer_model, "claude-haiku-4-5-20251001");
-        assert_eq!(c.rec_log_retention_days, 90);
+        assert_eq!(c.rec_log_retention_days, 0);
         assert_eq!(c.model_dir, PathBuf::from("/srv/minilm"));
-        assert!(c.tmdb_api_key.is_none() && c.anthropic_api_key.is_none());
+        assert!(c.tmdb_api_key.is_none());
         assert!(c.tmdb_read_access_token.is_none());
         let c = load(&[
             ("RECOMMENDER_DB_PATH", "/data/exchange.db"),
             ("RECOMMENDER_COLD_START_THRESHOLD", "3"),
             ("RECOMMENDER_DEFAULT_RECIPE", "ranker"),
-            ("RECOMMENDER_OPTIMIZER_MAX_DRIFT_PCT", "0.5"),
             ("TMDB_API_KEY", "k"),
             ("TMDB_READ_ACCESS_TOKEN", ""),
-            ("ANTHROPIC_API_KEY", ""),
             ("RECOMMENDER_MODEL_DIR", "/m"),
         ])
         .unwrap();
@@ -286,10 +264,8 @@ mod tests {
         assert_eq!(c.db_path, PathBuf::from("/data/exchange.db"));
         assert_eq!(c.cold_start_threshold, 3);
         assert_eq!(c.default_recipe, "ranker");
-        assert_eq!(c.optimizer_max_drift_pct, 0.5);
         assert_eq!(c.tmdb_api_key.as_deref(), Some("k"));
         assert!(c.tmdb_read_access_token.is_none(), "empty is unset");
-        assert!(c.anthropic_api_key.is_none());
         assert!(load(&[("RECOMMENDER_COLD_START_THRESHOLD", "ten")]).is_err());
     }
 }

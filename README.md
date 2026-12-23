@@ -33,16 +33,15 @@ admin panels use them.
 
 ## Features
 
-- **You own the box** — self-hosted on your NAS; household signals stay on it (one opt-in
-  exception, below).
+- **You own the box** — self-hosted on your NAS; household signals stay on it.
 - **Live + on-demand** — an IPTV core with smoothed live cable, alongside a scanned,
   metadata-rich media library.
 - **One membership list** — the server can offer Plex, Sign in with Apple,
   Google and WorkOS AuthKit. An existing member can approve a TV from their phone.
 - **Hardware transcoding** — HEVC→H.264 via Intel VAAPI on the NAS iGPU, software fallback off-box.
-- **Local-first recommendations** — a Rust + sqlite-vec scoring sidecar ranks on the box. The
-  exception is opt-in: with an Anthropic key set (owner deployment only), the nightly optimizer
-  sends Claude 24 hours of outcome counts and the TMDB IDs of its best and worst picks.
+- **Local-first recommendations** — a Rust + sqlite-vec scoring sidecar ranks on the box. A
+  nightly tuner replays the household's own history there and recommends better settings; the
+  owner decides.
 - **Native Apple clients** — EmeraldMobile and EmeraldTV share the server with
   the web app. The Apple clients and their SDK live in a separate repository.
 
@@ -223,8 +222,8 @@ The web and Apple clients share the services described in [ARCHITECTURE.md](ARCH
   TV, guide, DVR), `transcoder` (ffmpeg-HLS sessions) and `recommender`.
 - **Recommender** (`crates/recommender`, binary `eex-recommender`) — sqlite-vec retrieval, a
   per-household learned ranker and MiniLM embeddings (candle), with its TMDB ingest, featurize
-  and nightly optimizer jobs scheduled in process. Local-first: household signals stay on
-  the NAS, except the opt-in optimizer exchange described under Features.
+  and nightly tuner jobs scheduled in process. Local-first: household signals stay on
+  the NAS.
 
 ## Authentication
 

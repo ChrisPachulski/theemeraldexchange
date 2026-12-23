@@ -99,6 +99,9 @@ services:
       # backend and iptv; unset keeps it off. Recordings go to /data/recordings
       # (the image's DVR_DIR), on the iptv data volume.
       DVR_ENABLED: "${DVR_ENABLED:-}"
+      # Tonight's "Who's watching?": only admins can add other members unless
+      # this is 1, because it shows members' names to each other.
+      TONIGHT_SHARED_PICKER: "${TONIGHT_SHARED_PICKER:-}"
       # Formats the Apple apps may decode on the device: dts,truehd,dolbyVision7.
       # Unset, the server converts them.
       ORIGINAL_DECODERS: "${ORIGINAL_DECODERS:-}"

@@ -784,6 +784,33 @@ pub fn rows() -> Vec<Row> {
             "the caller's click on a suggestion",
         )
         .body(json!({"kind": "movie", "tmdbId": 5, "signal": "clicked"})),
+        row(
+            Edge,
+            "POST",
+            "/api/recommender/seen",
+            Member,
+            "which suggestion cards the caller had on screen",
+        )
+        .body(json!({
+            "kind": "movie",
+            "impressionId": "0123456789abcdef0123456789abcdef",
+            "tmdbIds": [5]
+        })),
+        row(
+            Edge,
+            "GET",
+            "/api/tonight",
+            Member,
+            "owned titles the caller has not finished",
+        ),
+        row(
+            Edge,
+            "POST",
+            "/api/tonight/event",
+            Member,
+            "the caller pressed play in the Tonight row",
+        )
+        .body(json!({"kind": "movie", "tmdbId": 5, "mediaKind": "movie", "mediaId": 1})),
         row(Edge, "GET", "/api/tmdb/credits", Member, "cast and crew")
             .at("/api/tmdb/credits?type=movie&tmdbId=5"),
         row(Edge, "GET", "/api/tmdb/stills", Member, "episode images")
