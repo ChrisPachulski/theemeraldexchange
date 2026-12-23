@@ -1556,12 +1556,13 @@ pub(crate) async fn remux_manifest(
         START_SEGMENTS
     };
     let deadline = Instant::now() + MANIFEST_WAIT;
-    // A channel known to pause waits for a window that covers it, but only
-    // before this session's first answer: a player that has started would be
-    // starved by the wait. Asked anew each time round, as a sibling feed may
-    // have taken over.
+    // A channel not yet known to deliver evenly waits for a window that rides
+    // out a pause, but only before this session's first answer: a player that
+    // has started would be starved by the wait. Asked anew each time round, as
+    // a sibling feed may have taken over.
     let ready = |e: &remux_map::Entry| {
-        remux_map::manifest_ready(&e.manifest_path, wanted)
+        live.remux.is_settled(&e.session_id)
+            && remux_map::manifest_ready(&e.manifest_path, wanted)
             && (live.has_served(&id, &sub, &e.session_id)
                 || remux_map::listed_seconds(&e.manifest_path)
                     >= live.remux.start_seconds(&e.dialed_stream_id))
@@ -1591,8 +1592,8 @@ pub(crate) async fn remux_manifest(
     // A slow channel serves what it has; only a missing manifest is a retry,
     // and the session is left running (forgetting it feeds respawn churn).
     let text = match tokio::fs::read_to_string(&entry.manifest_path).await {
-        Ok(t) => t,
-        Err(_) => return remux_unavailable(live, &candidates),
+        Ok(t) if live.remux.is_settled(&entry.session_id) => t,
+        _ => return remux_unavailable(live, &candidates),
     };
     if !owns() {
         return json_error(StatusCode::GONE, "session_gone");

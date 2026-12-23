@@ -1919,18 +1919,31 @@ async fn the_manifest_refuses_a_bad_id_or_token() {
 /// Two seconds of media at once, eight seconds half a second later.
 fn slow_window() -> String {
     format!(
-        "printf '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\nseg_00000.ts\n#EXTINF:1.0,\nseg_00001.ts\n' > index.m3u8\n\
+        "echo 'Stream mapping:' >&2\nprintf '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\nseg_00000.ts\n#EXTINF:1.0,\nseg_00001.ts\n' > index.m3u8\n\
          sleep 0.5\n{SEGS}{LIVE}"
     )
 }
 
+/// Ten minutes of viewing without a pause.
+fn prove(t: &T, id: &str) {
+    for _ in 0..200 {
+        let remux = &t.state.streams.live.remux;
+        remux.note_gap(id, Duration::from_secs(3));
+    }
+}
+
 #[tokio::test]
-async fn a_channel_known_to_pause_starts_on_a_window_that_covers_it() {
+async fn only_a_proven_channel_starts_with_little_in_reserve() {
     let listed = |r: &Res| r.text().matches("#EXTINF").count();
     let (t, _fake) = remux_setup(&slow_window()).await;
-    assert_eq!(listed(&t.watch("10").await), 2, "a clean channel");
+    assert_eq!(listed(&t.watch("10").await), 4, "unproven: eight seconds");
 
     let (t, _fake) = remux_setup(&slow_window()).await;
+    prove(&t, "10");
+    assert_eq!(listed(&t.watch("10").await), 2, "proven");
+
+    let (t, _fake) = remux_setup(&slow_window()).await;
+    prove(&t, "10");
     let remux = &t.state.streams.live.remux;
     remux.note_gap("10", Duration::from_secs(7));
     assert_eq!(listed(&t.watch("10").await), 4, "eight seconds cover seven");
@@ -1939,9 +1952,10 @@ async fn a_channel_known_to_pause_starts_on_a_window_that_covers_it() {
 #[tokio::test]
 async fn a_pause_seen_mid_watch_does_not_hold_back_the_playlist() {
     let (t, _fake) = remux_setup(&format!(
-        "printf '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\nseg_00000.ts\n#EXTINF:1.0,\nseg_00001.ts\n' > index.m3u8\n{LIVE}"
+        "echo 'Stream mapping:' >&2\nprintf '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\nseg_00000.ts\n#EXTINF:1.0,\nseg_00001.ts\n' > index.m3u8\n{LIVE}"
     ))
     .await;
+    prove(&t, "10");
     assert_eq!(t.watch("10").await.status, StatusCode::OK);
     let remux = &t.state.streams.live.remux;
     remux.note_gap("10", Duration::from_secs(7));

@@ -53,10 +53,14 @@ const PROBE_FAST: &str = "1M";
 /// For feeds that declare a track late. Mapping is fixed once the probe ends:
 /// a track it could not describe stays missing for the whole launch.
 const PROBE_PATIENT: &str = "10M";
-/// Longer than any keyframe spacing seen on these feeds: the source paused.
-const PAUSE_GAP: Duration = Duration::from_secs(5);
-/// A channel seen pausing starts on a deep window again for this long.
+/// Longer than the usual keyframe spacing: the source paused.
+const PAUSE_GAP: Duration = Duration::from_secs(4);
+/// A channel seen pausing starts on a window that covers it for this long.
 const PAUSE_MEMORY: Duration = Duration::from_secs(24 * 3600);
+/// Viewing without a pause after which a channel may start with no reserve.
+const STEADY_AFTER: Duration = Duration::from_secs(600);
+/// Media an unproven channel starts with: about what every start used to hold.
+const UNPROVEN_START_SECONDS: f64 = 8.0;
 /// The most media a start waits for, inside the 15 s playlist wait.
 const DEEP_START_SECONDS: f64 = 10.0;
 /// Media a feed must have published for an early stall to earn a retry.
@@ -83,7 +87,6 @@ static SEG_OPEN_RE: LazyLock<Regex> =
 static INPUT_STREAM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*Stream #0:\d+.*?: (Audio|Video): ").unwrap());
 static RATE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r", [1-9]\d* Hz\b").unwrap());
-static SIZE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r", [1-9]\d*x[1-9]\d*\b").unwrap());
 static JUMP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"timestamp discontinuity \(stream id=\d+\): (-?\d+)").unwrap());
 static HTTP_ERROR_RE: LazyLock<Regex> =
@@ -242,22 +245,25 @@ impl Probe {
         }
     }
 
+    /// The launch will not be thrown away for a longer probe.
+    pub fn settled(&self) -> bool {
+        !self.judge_probe
+    }
+
     pub fn line(&mut self, line: &str, now: Instant) -> Verdict {
         self.input_opened |= line.starts_with("Input #");
         self.got_bytes |= MEDIA_COMPLAINT_RE.is_match(line);
         if let Some(c) = HTTP_ERROR_RE.captures(line) {
             self.http_status = c[1].parse().ok();
         }
-        if self.judge_probe && self.input_opened {
+        if self.judge_probe {
             if let Some(c) = INPUT_STREAM_RE.captures(line) {
-                // FFmpeg prints no sample rate or picture size for a track
-                // it could not describe. H.264 needs neither to be copied.
+                // FFmpeg prints no sample rate for sound it could not
+                // describe, and then drops it. Video needs only its codec: a
+                // copy carries the rest, a decoder learns it.
                 match &c[1] {
                     "Audio" => self.audio_described |= RATE_RE.is_match(line),
-                    _ => {
-                        self.video_described |= SIZE_RE.is_match(line)
-                            || (!self.reencode && line.contains("Video: h264"))
-                    }
+                    _ => self.video_described |= !line.contains("Video: none"),
                 }
             }
             let mapped = line.starts_with("Stream mapping:")
@@ -266,7 +272,7 @@ impl Probe {
             let unknown = VIDEO_RE.captures(line).is_some_and(|c| &c[1] == "none");
             if mapped || unknown {
                 self.judge_probe = false;
-                if !(self.audio_described && self.video_described) {
+                if self.input_opened && !(self.audio_described && self.video_described) {
                     return Verdict::Patient;
                 }
             }
@@ -327,8 +333,18 @@ struct Session {
     sub: String,
     started_at: Instant,
     last_seen: Instant,
+    /// See [`Remux::is_settled`].
+    settled: bool,
     child: u64,
     ctl: UnboundedSender<Sig>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Delivery {
+    /// Viewing without a pause.
+    steady: Duration,
+    /// The longest recent gap between segments, and when to forget it.
+    pause: Option<(Duration, Instant)>,
 }
 
 #[derive(Default)]
@@ -410,8 +426,8 @@ struct Shared {
     inner: Mutex<Inner>,
     reencode: Mutex<HashMap<String, Instant>>,
     film: Mutex<HashMap<String, Instant>>,
-    /// Feeds that paused: the longest gap between segments, and its expiry.
-    pauses: Mutex<HashMap<String, (Duration, Instant)>>,
+    /// How evenly each feed has delivered since this process started.
+    delivery: Mutex<HashMap<String, Delivery>>,
     /// Feeds that declare a track after the short probe has ended.
     patient: Mutex<HashMap<String, Instant>>,
     activity: Mutex<Instant>,
@@ -499,7 +515,7 @@ impl Remux {
             inner: Mutex::default(),
             reencode: Mutex::default(),
             film: Mutex::default(),
-            pauses: Mutex::default(),
+            delivery: Mutex::default(),
             patient: Mutex::default(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
@@ -681,27 +697,41 @@ impl Remux {
         remembered(&self.0.film, stream_id)
     }
 
-    /// Remember a gap between two segments long enough to empty a player that
-    /// started early. Gaps inside the usual keyframe spacing are not pauses.
+    /// A feed's next segment came `gap` after the one before it.
     pub(crate) fn note_gap(&self, stream_id: &str, gap: Duration) {
+        let now = Instant::now();
+        let mut all = self.0.delivery.lock().unwrap();
+        let d = all.entry(stream_id.into()).or_default();
         if gap <= PAUSE_GAP {
+            d.steady += gap;
             return;
         }
-        let now = Instant::now();
-        let mut pauses = self.0.pauses.lock().unwrap();
-        let known = pauses.get(stream_id).filter(|p| p.1 > now).map(|p| p.0);
-        let longest = known.map_or(gap, |k| k.max(gap));
-        pauses.insert(stream_id.into(), (longest, now + PAUSE_MEMORY));
+        let known = d.pause.filter(|p| p.1 > now).map(|p| p.0);
+        d.pause = Some((known.map_or(gap, |k| k.max(gap)), now + PAUSE_MEMORY));
     }
 
-    /// Seconds of media a viewer of this channel should start with: none, or
-    /// enough to play through the longest pause it was lately seen to make.
+    /// Seconds of media a viewer of this channel should start with. A viewer
+    /// who starts early has little in reserve, so a channel earns it: none
+    /// once it has long delivered evenly, else enough to play through a pause.
     pub fn start_seconds(&self, stream_id: &str) -> f64 {
-        let pauses = self.0.pauses.lock().unwrap();
-        pauses
-            .get(stream_id)
+        let all = self.0.delivery.lock().unwrap();
+        let d = all.get(stream_id).copied().unwrap_or_default();
+        let pause = d
+            .pause
             .filter(|p| p.1 > Instant::now())
-            .map_or(0.0, |p| (p.0.as_secs_f64() + 1.0).min(DEEP_START_SECONDS))
+            .map_or(0.0, |p| (p.0.as_secs_f64() + 1.0).min(DEEP_START_SECONDS));
+        if d.steady >= STEADY_AFTER {
+            pause
+        } else {
+            pause.max(UNPROVEN_START_SECONDS)
+        }
+    }
+
+    /// False while the short probe's result is unread: its launch may still be
+    /// thrown away, so its playlist must not reach a player.
+    pub fn is_settled(&self, session_id: &str) -> bool {
+        let inner = self.0.inner.lock().unwrap();
+        inner.sessions.get(session_id).is_none_or(|s| s.settled)
     }
 
     pub fn is_dead(&self, stream_id: &str) -> bool {
@@ -886,6 +916,7 @@ impl Remux {
                         sub: sub.into(),
                         started_at: now,
                         last_seen: now,
+                        settled: plan.patient,
                         child: id,
                         ctl: tx,
                     },
@@ -1113,6 +1144,13 @@ async fn read_frames(
     }
 }
 
+/// Remove what a launch wrote, keeping the directory the next one runs in.
+fn clear_dir(dir: &Path) {
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_file(file.path());
+    }
+}
+
 fn remove_dir(dir: &Path) {
     // Best effort; a stale dir is swept by the next session's exit at worst.
     let _ = std::fs::remove_dir_all(dir);
@@ -1222,7 +1260,14 @@ async fn supervise(
                         if line.is_empty() {
                             continue;
                         }
-                        match probe.line(line, Instant::now()) {
+                        let judging = !probe.settled();
+                        let verdict = probe.line(line, Instant::now());
+                        if judging && probe.settled() && verdict != Verdict::Patient
+                            && let Some(s) = sh.inner.lock().unwrap().sessions.get_mut(&plan.session_id)
+                        {
+                            s.settled = true;
+                        }
+                        match verdict {
                             Verdict::Reencode(codec) => {
                                 run.outcome = "reencode";
                                 sh.reencode
@@ -1369,11 +1414,17 @@ async fn supervise(
                 .get(&plan.session_id)
                 .is_some_and(|s| s.child == child_id);
             if relaunch && live {
+                if patient_found {
+                    // The short probe's launch can have listed a segment that
+                    // lacks a track. No player was given it; none may be.
+                    clear_dir(&plan.dir);
+                }
                 // Same dir and manifest: append_list continues the playlist.
                 match remux.spawn(&plan, !patient_found || !initial_launch) {
                     Ok((c, id)) => {
                         if let Some(s) = inner.sessions.get_mut(&plan.session_id) {
                             s.child = id;
+                            s.settled = true;
                         }
                         Some((c, id))
                     }

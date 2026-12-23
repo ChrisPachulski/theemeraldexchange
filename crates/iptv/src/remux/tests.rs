@@ -15,7 +15,8 @@ wait
 "#;
 
 /// Writes a four-segment playlist, then runs like LIVE.
-pub(crate) const SEGS: &str = r#"for i in 0 1 2 3; do printf 'seg%s' "$i" > "seg_0000$i.ts"; done
+pub(crate) const SEGS: &str = r#"echo 'Stream mapping:' >&2
+for i in 0 1 2 3; do printf 'seg%s' "$i" > "seg_0000$i.ts"; done
 printf '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-DISCONTINUITY\n#EXTINF:2.0,\nseg_00000.ts\n#EXTINF:2.0,\nseg_00001.ts\n#EXTINF:2.0,\nseg_00002.ts\n#EXTINF:2.0,\nseg_00003.ts\n' > index.m3u8
 "#;
 
@@ -628,11 +629,8 @@ fn a_short_probe_that_misses_a_track_asks_for_the_long_one() {
     ] {
         assert_eq!(judged(false, false, missing), Some(Verdict::Patient));
     }
-    // Encoding does need the size.
-    assert_eq!(
-        judged(true, false, &[late_h264, audio]),
-        Some(Verdict::Patient)
-    );
+    // Nor does encoding: the decoder learns it from the first keyframe.
+    assert_eq!(judged(true, false, &[late_h264, audio]), None);
     // The long probe's answer is final: a silent channel plays.
     assert_eq!(judged(false, true, &[video]), None);
 }
@@ -643,11 +641,14 @@ async fn a_late_track_costs_one_longer_probe_and_is_remembered() {
         "case \"$*\" in *'-analyzeduration 1M'*) \
          echo \"Input #0, mpegts, from 'x':\" >&2\n\
          echo '  Stream #0:0[0x100]: Video: h264 (High), yuv420p, 768x432, 30 fps' >&2\n\
+         printf '#EXTINF:1.0,\nseg_00000.ts\n' > index.m3u8\nsleep 0.2\n\
          echo 'Stream mapping:' >&2;; esac\n{LIVE}"
     ));
     fake.again(LIVE);
     let r = remux_with(fake, &[], proven());
     let s = r.start("77", "plex:test").unwrap();
+    until("a segment is listed", || s.manifest_path.exists()).await;
+    assert!(!r.remux.is_settled(&s.session_id), "listed, not yet judged");
     r.launched(2).await;
     assert_eq!(r.ids(), vec![s.session_id.clone()], "same session and slot");
     assert!(!r.dead.is_dead("77"));
@@ -655,6 +656,11 @@ async fn a_late_track_costs_one_longer_probe_and_is_remembered() {
         let i = argv.iter().position(|a| a == "-analyzeduration").unwrap();
         argv[i + 1].clone()
     };
+    until("the second launch is settled", || {
+        r.remux.is_settled(&s.session_id)
+    })
+    .await;
+    assert!(!s.manifest_path.exists(), "the first launch's playlist");
     let argvs = r.fake.argvs();
     assert_eq!(probes(&argvs[0]), "1M");
     assert_eq!(probes(&argvs[1]), "10M");
@@ -667,17 +673,28 @@ async fn a_late_track_costs_one_longer_probe_and_is_remembered() {
 }
 
 #[tokio::test]
-async fn a_channel_that_paused_starts_deep_and_the_rest_start_early() {
+async fn a_channel_earns_an_early_start_by_delivering_evenly() {
     let r = r(LIVE);
     let secs = Duration::from_secs;
-    r.remux.note_gap("1", secs(4)); // keyframe spacing
+    let watch = |id: &str, seconds: u64| {
+        for _ in 0..seconds / 2 {
+            r.remux.note_gap(id, secs(2));
+        }
+    };
+    assert_eq!(r.remux.start_seconds("1"), UNPROVEN_START_SECONDS);
+    watch("1", 598);
+    assert_eq!(r.remux.start_seconds("1"), UNPROVEN_START_SECONDS);
+    watch("1", 2);
     assert_eq!(r.remux.start_seconds("1"), 0.0);
-    r.remux.note_gap("1", secs(7));
-    r.remux.note_gap("1", secs(6)); // the longest one counts
-    assert_eq!(r.remux.start_seconds("1"), 8.0);
-    r.remux.note_gap("2", secs(60)); // never past the playlist wait
-    assert_eq!(r.remux.start_seconds("2"), DEEP_START_SECONDS);
-    assert_eq!(r.remux.start_seconds("3"), 0.0);
+    // One pause and it waits for enough to ride out the longest.
+    r.remux.note_gap("1", secs(6));
+    r.remux.note_gap("1", secs(5));
+    assert_eq!(r.remux.start_seconds("1"), 7.0);
+    r.remux.note_gap("1", secs(60)); // never past the playlist wait
+    assert_eq!(r.remux.start_seconds("1"), DEEP_START_SECONDS);
+    // Unproven, a short pause does not shorten the wait.
+    r.remux.note_gap("2", secs(5));
+    assert_eq!(r.remux.start_seconds("2"), UNPROVEN_START_SECONDS);
 }
 
 #[tokio::test]
@@ -689,7 +706,7 @@ async fn a_stalled_feed_is_remembered_as_pausing() {
     let s = r.start("79", "plex:test").unwrap();
     r.launched(1).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(r.remux.start_seconds("79"), 0.0);
+    assert_eq!(r.remux.start_seconds("79"), UNPROVEN_START_SECONDS);
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(13)).await;
     tokio::time::resume();
@@ -1476,7 +1493,30 @@ mod real_ffmpeg {
         remux.stop(&s.session_id, "test");
     }
 
+    /// A relaunch joins between keyframes, where the short probe finds no
+    /// picture size. The encoder must start from the first one it can decode.
+    #[tokio::test]
+    async fn a_real_reencode_starts_from_a_feed_joined_between_keyframes() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = Command::new("ffmpeg")
+            .args("-v error -f lavfi -i testsrc2=size=160x90:rate=30 -f lavfi -i sine=frequency=440 -t 30 -c:v libx264 -preset ultrafast -threads 1 -g 90 -c:a aac -f mpegts pipe:1".split(' '))
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        // From a tenth of the way in: whole packets, no keyframe for a while.
+        let from = out.stdout.len() / 188 / 10 * 188;
+        let (remux, s) = play_as(dir.path(), out.stdout[from..].to_vec(), true).await;
+        published(&remux, &s, 4).await;
+        assert!(!remux.0.patient.lock().unwrap().contains_key("1"));
+        remux.stop(&s.session_id, "test");
+    }
+
     async fn play(dir: &Path, bytes: Vec<u8>) -> (Remux, Started) {
+        play_as(dir, bytes, false).await
+    }
+
+    async fn play_as(dir: &Path, bytes: Vec<u8>, reencode: bool) -> (Remux, Started) {
         // Pace the file over ~3 s, then hold the connection open. An EOF
         // would tear down the session and remove its segments mid-inspection.
         let app = axum::Router::new().fallback(move || {
@@ -1520,7 +1560,7 @@ mod real_ffmpeg {
                 "1",
                 "plex:real",
                 &format!("{provider}/live/u/p/1.ts"),
-                false,
+                reencode,
             )
             .unwrap()
             .unwrap();

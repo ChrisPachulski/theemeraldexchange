@@ -52,6 +52,9 @@
 //!   behind the live edge, the AVPlayer and hls.js default).
 //! - `LIVESTART_START=1`: ask for the playlist at its first segment, as the web
 //!   player does; unset waits for the native players' starting window.
+//! - `LIVESTART_PROVEN=1`: the engine has already watched the channel deliver
+//!   evenly for ten minutes, so it starts with no reserve. Unset, every run is
+//!   an unproven channel (until a run sees it pause: that is remembered).
 //! - `LIVESTART_FEED_CHECK=0` turns the engine's picture checks off (the
 //!   production default, on, is the bench default).
 //! - `LIVESTART_CATALOG` (5000): filler channels, so the sibling scan a dial
@@ -398,6 +401,12 @@ struct Plan<'a> {
 
 /// One cold start and the watch that follows it.
 async fn cold(e: &Engine, plan: &Plan<'_>) -> Value {
+    if env("LIVESTART_PROVEN").is_some() {
+        for _ in 0..200 {
+            let remux = &e.state.streams.live.remux;
+            remux.note_gap(plan.id, Duration::from_secs(4));
+        }
+    }
     let rows_before = e.last_run_id().await;
     if let Some(o) = &e.origin {
         o.arm(plan.id, plan.phase_ms);
