@@ -746,8 +746,9 @@ async fn sidecar(
         reached.lock().unwrap().entry(c.req_id).or_default().push(r);
     }
     let body = ran.unwrap_or_else(|| {
-        // Enough for the playback grant to carry on to a direct-play URL.
-        json!({"directPlay": true, "file": {"duration_secs": 60}})
+        // Enough for the playback grant to carry on to a direct-play URL, and
+        // for a subtitle list to be read as an empty one.
+        json!({"directPlay": true, "file": {"duration_secs": 60}, "subtitles": []})
             .to_string()
             .into()
     });
