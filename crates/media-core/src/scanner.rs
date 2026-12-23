@@ -1450,12 +1450,39 @@ pub async fn reconcile_show_matches(
             };
             report.checked += 1;
             let mut ev = tmdb.evidence_for_file(file).await;
-            ev.median_runtime_secs = folder_median_runtime(db, file).await?;
+            // The folder's median runtime is weighed for a show this scan
+            // first matched (its first file could not: one file is no
+            // median). A show that held its match before the scan keeps
+            // the pick made without it unless the second reading is `on`;
+            // a dry run lists what the runtime would pick instead.
+            let runtime = folder_median_runtime(db, file).await?;
+            let held = tmdb.second_reading() != SecondReading::On && !tmdb.is_new_show(stored);
+            ev.median_runtime_secs = runtime.filter(|_| !held);
             let mut extra = vec![stored];
             if let Some(folder) = crate::show_match::show_folder(file) {
                 extra.extend(folder_show_ids(db, &folder, Some(show_id)).await?);
             }
-            let picked = match tmdb.pick_show(&title, &ev, Some(stored), &extra).await {
+            let outcome = tmdb.pick_show(&title, &ev, Some(stored), &extra).await;
+            if let (true, SecondReading::DryRun, Some(secs)) =
+                (held, tmdb.second_reading(), runtime)
+            {
+                let plain = match &outcome {
+                    TmdbFetch::Found(m) => Some(m.tmdb_id),
+                    TmdbFetch::DefinitiveMiss => Some(stored),
+                    TmdbFetch::Transient => None,
+                };
+                // From the candidate documents the pick above fetched, or
+                // `on` would have.
+                let mut weighed = ev.clone();
+                weighed.median_runtime_secs = Some(secs);
+                if let (Some(plain), TmdbFetch::Found(m)) = (
+                    plain,
+                    tmdb.pick_show(&title, &weighed, Some(stored), &extra).await,
+                ) {
+                    second_reading::list_show_runtime(db, file, stored, plain, &m).await?;
+                }
+            }
+            let picked = match outcome {
                 TmdbFetch::Found(m) if m.tmdb_id != stored => m,
                 kept @ (TmdbFetch::Found(_) | TmdbFetch::DefinitiveMiss) => {
                     let name = match kept {
@@ -8198,6 +8225,437 @@ mod tests {
         second_reading::settle(&db, &dry).await.unwrap();
         assert_eq!(stub.total_hits(), before);
         assert_eq!(listed(&db).await, vec![]);
+    }
+
+    // ── Runtime evidence on a title that already has a match ──────────────
+
+    /// A TMDB stub for same-name titles told apart by length: films from
+    /// `tests/fixtures/tmdb-film-runtime.json` (two "Aladdin": 812 at 90
+    /// minutes, 420817 at 128), and two series named "Glass Harbor" (4242
+    /// at 22 minutes an episode, 4343 at 58).
+    fn runtime_stub() -> crate::tmdb::stub::StubServer {
+        let fx: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/tmdb-film-runtime.json"))
+                .expect("film runtime fixture parses");
+        let series = |id: i64, year: i64, minutes: i64| {
+            serde_json::json!({
+                "id": id, "name": "Glass Harbor", "first_air_date": format!("{year}-03-01"),
+                "episode_run_time": [minutes],
+                "seasons": [{ "season_number": 1, "episode_count": 10 }],
+            })
+        };
+        crate::tmdb::stub::StubServer::start(move |raw| {
+            let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
+            let q = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("query="))
+                .unwrap_or("")
+                .replace('+', " ")
+                .replace("%20", " ");
+            let hit = match path {
+                "/3/search/movie" => fx["search"].get(&q).cloned(),
+                "/3/search/tv" if q == "Glass Harbor" => Some(serde_json::json!({
+                    "results": [series(4242, 2019, 22), series(4343, 2005, 58)],
+                })),
+                "/3/tv/4242" => Some(series(4242, 2019, 22)),
+                "/3/tv/4343" => Some(series(4343, 2005, 58)),
+                _ => path
+                    .strip_prefix("/3/movie/")
+                    .and_then(|id| fx["movie"].get(id).cloned()),
+            };
+            match hit {
+                Some(doc) => (200, doc.to_string()),
+                None => (404, "{}".to_string()),
+            }
+        })
+    }
+
+    const ALADDIN: &str = "/lib/Aladdin/Aladdin.mkv";
+
+    fn aladdin() -> ParsedName {
+        ParsedName::Movie {
+            title: "Aladdin".into(),
+            year: None,
+        }
+    }
+
+    /// A probe of the 2019 film's length (2 h 8 min).
+    fn long_probe() -> FileProbe {
+        FileProbe {
+            duration_secs: Some(128 * 60 + 12),
+            ..sample_probe()
+        }
+    }
+
+    /// The Aladdin file on a row matched to the 1992 film (812).
+    async fn seed_aladdin_1992(db: &Db) -> i64 {
+        let file_id = seed_media_file(db, ALADDIN).await;
+        let matched = TmdbMatch {
+            tmdb_id: 812,
+            title: "Aladdin".into(),
+            year: Some(1992),
+            overview: None,
+            poster_path: None,
+            imdb_id: None,
+            tvdb_id: None,
+            content_rating: None,
+        };
+        upsert_movie(db, "Aladdin", None, file_id, "t", Some(&matched))
+            .await
+            .unwrap();
+        file_id
+    }
+
+    /// The file changed on disk: the scan indexes it again.
+    async fn reindex_aladdin(db: &Db, tmdb: &TmdbClient, mtime: &str) {
+        index_file(db, ALADDIN, 100, mtime, &long_probe(), &aladdin(), tmdb)
+            .await
+            .unwrap();
+    }
+
+    async fn film_ids(db: &Db) -> Vec<Option<i64>> {
+        sqlx::query_scalar("SELECT tmdb_id FROM movies ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+    }
+
+    /// `(path, kind, standing id, proposed id, first_seen)` of every row.
+    async fn moves(db: &Db) -> Vec<(String, String, Option<i64>, Option<i64>, String)> {
+        sqlx::query_as(
+            "SELECT path, kind, standing_tmdb_id, proposed_tmdb_id, first_seen \
+             FROM second_reading_proposals ORDER BY path",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+    }
+
+    fn details_read(stub: &crate::tmdb::stub::StubServer) -> usize {
+        stub.hits()
+            .iter()
+            .filter(|p| {
+                let path = p.split('?').next().unwrap_or_default();
+                path.strip_prefix("/3/movie/")
+                    .or(path.strip_prefix("/3/tv/"))
+                    .is_some_and(|id| !id.contains('/'))
+            })
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_matched_film_keeps_its_match_in_a_dry_run_and_the_runtime_pick_is_listed() {
+        let db = Db::connect_memory().await.unwrap();
+        seed_aladdin_1992(&db).await;
+        let stub = runtime_stub();
+        let dry = client(&stub, SecondReading::DryRun);
+        reindex_aladdin(&db, &dry, "t2").await;
+        assert_eq!(film_ids(&db).await, vec![Some(812)]);
+        let first = moves(&db).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            (
+                first[0].0.as_str(),
+                first[0].1.as_str(),
+                first[0].2,
+                first[0].3
+            ),
+            (ALADDIN, "film", Some(812), Some(420817))
+        );
+        // No more requests than `on` spends: the two films' details.
+        assert_eq!(details_read(&stub), 2);
+        assert_eq!(stub.hit_count_containing("/search/movie"), 1);
+        // The end of the scan keeps the row; the file changing again, and a
+        // scan that does not touch it, leave the one row.
+        second_reading::settle(&db, &dry).await.unwrap();
+        reindex_aladdin(&db, &dry, "t3").await;
+        let left = second_reading::settle(&db, &dry).await.unwrap();
+        assert_eq!((left.episode, left.film, left.show), (0, 1, 0));
+        let second = moves(&db).await;
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].4, first[0].4, "first_seen is kept");
+        assert_eq!(film_ids(&db).await, vec![Some(812)]);
+
+        // `on`: the listed pick is applied at the end of the next scan,
+        // though the file is unchanged and nothing searches it again.
+        let on = client(&stub, SecondReading::On);
+        let searches = stub.hit_count_containing("/search/");
+        let left = second_reading::settle(&db, &on).await.unwrap();
+        assert_eq!(stub.hit_count_containing("/search/"), searches);
+        assert_eq!(film_ids(&db).await, vec![Some(420817)]);
+        assert_eq!((left.episode, left.film, left.show), (0, 0, 0));
+        assert_eq!(moves(&db).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn off_reads_no_runtime_for_a_matched_film_and_on_applies_it() {
+        let db = Db::connect_memory().await.unwrap();
+        seed_aladdin_1992(&db).await;
+        let stub = runtime_stub();
+        let off = client(&stub, SecondReading::Off);
+        reindex_aladdin(&db, &off, "t2").await;
+        second_reading::settle(&db, &off).await.unwrap();
+        assert_eq!(film_ids(&db).await, vec![Some(812)]);
+        assert_eq!(moves(&db).await, vec![]);
+        assert_eq!(details_read(&stub), 0, "as before runtimes were read");
+        // `on`, with nothing listed first: the file's length decides.
+        let on = client(&stub, SecondReading::On);
+        reindex_aladdin(&db, &on, "t3").await;
+        second_reading::settle(&db, &on).await.unwrap();
+        assert_eq!(film_ids(&db).await, vec![Some(420817)]);
+        assert_eq!(moves(&db).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_new_film_is_picked_by_its_runtime_in_every_mode() {
+        for mode in [SecondReading::Off, SecondReading::DryRun, SecondReading::On] {
+            let db = Db::connect_memory().await.unwrap();
+            let stub = runtime_stub();
+            let tmdb = client(&stub, mode);
+            reindex_aladdin(&db, &tmdb, "t1").await;
+            second_reading::settle(&db, &tmdb).await.unwrap();
+            assert_eq!(film_ids(&db).await, vec![Some(420817)], "{mode:?}");
+            assert_eq!(moves(&db).await, vec![], "{mode:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bound_film_is_not_weighed_or_listed() {
+        let db = Db::connect_memory().await.unwrap();
+        let file_id = seed_aladdin_1992(&db).await;
+        let stub = runtime_stub();
+        let dry = client(&stub, SecondReading::DryRun);
+        // Listed, then bound by an admin: the row goes at the scan's end.
+        reindex_aladdin(&db, &dry, "t2").await;
+        assert_eq!(moves(&db).await.len(), 1);
+        sqlx::query("UPDATE movies SET match_locked = 1 WHERE file_id = ?")
+            .bind(file_id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        second_reading::settle(&db, &dry).await.unwrap();
+        assert_eq!(moves(&db).await, vec![]);
+        // And a bound film's changed file is not searched at all.
+        let before = stub.total_hits();
+        reindex_aladdin(&db, &dry, "t3").await;
+        second_reading::settle(&db, &client(&stub, SecondReading::On))
+            .await
+            .unwrap();
+        assert_eq!(stub.total_hits(), before);
+        assert_eq!(film_ids(&db).await, vec![Some(812)]);
+        assert_eq!(moves(&db).await, vec![]);
+    }
+
+    const HARBOR: &str = "/nowhere/tv/Glass Harbor";
+
+    fn harbor_file(episode: i64) -> String {
+        format!("{HARBOR}/Season 1/Glass.Harbor.S01E0{episode}.1080p.WEB.x264-GRP.mkv")
+    }
+
+    /// A show matched to the 22-minute series (4242), not yet checked under
+    /// the current rule, whose three files run 58 minutes.
+    async fn seed_harbor_on_the_short_series(db: &Db) -> i64 {
+        let matched = TmdbMatch {
+            tmdb_id: 4242,
+            title: "Glass Harbor".into(),
+            year: Some(2019),
+            overview: None,
+            poster_path: None,
+            imdb_id: None,
+            tvdb_id: None,
+            content_rating: None,
+        };
+        let show = upsert_show(db, "Glass Harbor", "t", Some(&matched))
+            .await
+            .unwrap();
+        for e in 1..=3 {
+            let file_id = seed_media_file(db, &harbor_file(e)).await;
+            sqlx::query("UPDATE media_files SET duration_secs = ? WHERE id = ?")
+                .bind(58 * 60 + e)
+                .bind(file_id)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            upsert_episode(db, show, 1, e, file_id, None).await.unwrap();
+        }
+        show
+    }
+
+    async fn show_ids(db: &Db) -> Vec<Option<i64>> {
+        sqlx::query_scalar("SELECT tmdb_id FROM shows ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_matched_series_keeps_its_match_in_a_dry_run_and_the_runtime_pick_is_listed() {
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_harbor_on_the_short_series(&db).await;
+        let stub = runtime_stub();
+        let dry = client(&stub, SecondReading::DryRun);
+        let report = reconcile_show_matches(&db, &dry).await.unwrap();
+        assert_eq!((report.checked, report.rematched), (1, 0));
+        assert_eq!(show_ids(&db).await, vec![Some(4242)]);
+        let first = moves(&db).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            (
+                first[0].0.as_str(),
+                first[0].1.as_str(),
+                first[0].2,
+                first[0].3
+            ),
+            (HARBOR, "show", Some(4242), Some(4343))
+        );
+        // The two candidates' details, as `on` reads them; nothing twice.
+        assert_eq!(details_read(&stub), 2);
+        let left = second_reading::settle(&db, &dry).await.unwrap();
+        assert_eq!((left.episode, left.film, left.show), (0, 0, 1));
+        // Later scans: the show is checked, a new file of it is indexed, the
+        // rule is bumped and it is checked again. One row throughout.
+        reconcile_show_matches(&db, &dry).await.unwrap();
+        let picked = second_reading::match_show(
+            &db,
+            &dry,
+            ("Glass Harbor", Path::new(&harbor_file(4))),
+            Some(4242),
+            &[],
+            Some(58 * 60),
+        )
+        .await
+        .unwrap();
+        assert_eq!(picked.map(|m| m.tmdb_id), Some(4242));
+        sqlx::query("UPDATE shows SET tmdb_match_rule = NULL WHERE id = ?")
+            .bind(show)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        reconcile_show_matches(&db, &dry).await.unwrap();
+        second_reading::settle(&db, &dry).await.unwrap();
+        let second = moves(&db).await;
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].4, first[0].4, "first_seen is kept");
+        assert_eq!(show_ids(&db).await, vec![Some(4242)]);
+
+        // `on`: the listed series is applied at the end of the next scan,
+        // though the show is checked and no pass would pick it again.
+        let on = client(&stub, SecondReading::On);
+        let left = second_reading::settle(&db, &on).await.unwrap();
+        assert_eq!(show_ids(&db).await, vec![Some(4343)]);
+        assert_eq!((left.episode, left.film, left.show), (0, 0, 0));
+        assert_eq!(moves(&db).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn off_reads_no_runtime_for_a_matched_series_and_on_applies_it() {
+        let db = Db::connect_memory().await.unwrap();
+        seed_harbor_on_the_short_series(&db).await;
+        let stub = runtime_stub();
+        let off = client(&stub, SecondReading::Off);
+        let report = reconcile_show_matches(&db, &off).await.unwrap();
+        assert_eq!((report.checked, report.rematched), (1, 0));
+        // A new file of the show, with the folder's median to hand.
+        let picked = second_reading::match_show(
+            &db,
+            &off,
+            ("Glass Harbor", Path::new(&harbor_file(4))),
+            Some(4242),
+            &[],
+            Some(58 * 60),
+        )
+        .await
+        .unwrap();
+        assert_eq!(picked.map(|m| m.tmdb_id), Some(4242));
+        second_reading::settle(&db, &off).await.unwrap();
+        assert_eq!(show_ids(&db).await, vec![Some(4242)]);
+        assert_eq!(moves(&db).await, vec![]);
+        assert_eq!(details_read(&stub), 0, "as before runtimes were read");
+
+        // `on`, with nothing listed first: the folder's runtime decides.
+        let db = Db::connect_memory().await.unwrap();
+        seed_harbor_on_the_short_series(&db).await;
+        let on = client(&stub, SecondReading::On);
+        let report = reconcile_show_matches(&db, &on).await.unwrap();
+        assert_eq!(report.rematched, 1);
+        second_reading::settle(&db, &on).await.unwrap();
+        assert_eq!(show_ids(&db).await, vec![Some(4343)]);
+        assert_eq!(moves(&db).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_bound_series_is_not_weighed_or_listed() {
+        let db = Db::connect_memory().await.unwrap();
+        let show = seed_harbor_on_the_short_series(&db).await;
+        let stub = runtime_stub();
+        let dry = client(&stub, SecondReading::DryRun);
+        // Listed, then bound by an admin: the row goes at the scan's end.
+        reconcile_show_matches(&db, &dry).await.unwrap();
+        assert_eq!(moves(&db).await.len(), 1);
+        sqlx::query("UPDATE shows SET match_locked = 1, tmdb_match_rule = NULL WHERE id = ?")
+            .bind(show)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        second_reading::settle(&db, &dry).await.unwrap();
+        assert_eq!(moves(&db).await, vec![]);
+        // Bound from the start: never picked again, never listed, and `on`
+        // has nothing to apply.
+        let before = stub.total_hits();
+        let report = reconcile_show_matches(&db, &dry).await.unwrap();
+        assert_eq!(report.checked, 0);
+        second_reading::settle(&db, &client(&stub, SecondReading::On))
+            .await
+            .unwrap();
+        assert_eq!(stub.total_hits(), before);
+        assert_eq!(show_ids(&db).await, vec![Some(4242)]);
+        assert_eq!(moves(&db).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_new_series_is_picked_by_its_runtime_in_a_dry_run() {
+        let db = Db::connect_memory().await.unwrap();
+        let stub = runtime_stub();
+        let dry = client(&stub, SecondReading::DryRun);
+        dry.begin_scan();
+        // A folder of 58-minute files with no show row yet.
+        let file = harbor_file(1);
+        let picked = second_reading::match_show(
+            &db,
+            &dry,
+            ("Glass Harbor", Path::new(&file)),
+            None,
+            &[],
+            Some(58 * 60),
+        )
+        .await
+        .unwrap();
+        assert_eq!(picked.map(|m| m.tmdb_id), Some(4343));
+        assert_eq!(moves(&db).await, vec![]);
+
+        // A show the scan's first file matched before the folder had a
+        // median (to the short series) is still being matched: its later
+        // files and the post-scan re-match weigh the folder straight away.
+        let db = Db::connect_memory().await.unwrap();
+        let dry = client(&stub, SecondReading::DryRun);
+        dry.begin_scan();
+        let first = second_reading::match_show(
+            &db,
+            &dry,
+            ("Glass Harbor", Path::new(&file)),
+            None,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.map(|m| m.tmdb_id), Some(4242));
+        seed_harbor_on_the_short_series(&db).await;
+        let report = reconcile_show_matches(&db, &dry).await.unwrap();
+        assert_eq!(report.rematched, 1);
+        second_reading::settle(&db, &dry).await.unwrap();
+        assert_eq!(show_ids(&db).await, vec![Some(4343)]);
+        assert_eq!(moves(&db).await, vec![]);
     }
 
     #[tokio::test]

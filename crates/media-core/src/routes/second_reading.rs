@@ -20,6 +20,7 @@ struct ProposalRow {
     proposed_episode: Option<i64>,
     proposed_tmdb_id: Option<i64>,
     proposed_tmdb_title: Option<String>,
+    standing_tmdb_id: Option<i64>,
     first_seen: String,
     last_seen: String,
 }
@@ -37,7 +38,7 @@ pub(super) async fn list_second_reading(
     let rows: Vec<ProposalRow> = sqlx::query_as(
         "SELECT path, kind, standing_title, standing_year, standing_season, standing_episode, \
          proposed_title, proposed_year, proposed_season, proposed_episode, proposed_tmdb_id, \
-         proposed_tmdb_title, first_seen, last_seen \
+         proposed_tmdb_title, standing_tmdb_id, first_seen, last_seen \
          FROM second_reading_proposals ORDER BY kind, path",
     )
     .fetch_all(&state.db.pool)
@@ -49,6 +50,11 @@ pub(super) async fn list_second_reading(
             json!({
                 "path": r.path,
                 "kind": r.kind,
+                // A title that holds a match is proposed another by its
+                // files' length (or, for a film, a second search); one
+                // without is proposed its first.
+                "moves_match": r.standing_tmdb_id.is_some(),
+                "standing_tmdb_id": r.standing_tmdb_id,
                 "standing": {
                     "title": r.standing_title,
                     "year": r.standing_year,

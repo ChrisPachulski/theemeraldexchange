@@ -157,6 +157,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0030_second_reading_proposals",
         include_str!("../migrations/0030_second_reading_proposals.sql"),
     ),
+    (
+        31,
+        "0031_second_reading_standing_id",
+        include_str!("../migrations/0031_second_reading_standing_id.sql"),
+    ),
 ];
 
 #[derive(Clone)]

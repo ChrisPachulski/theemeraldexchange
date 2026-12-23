@@ -103,6 +103,17 @@ pub struct ShowSearch {
     pub proposed: Option<(String, TmdbMatch)>,
 }
 
+/// A film search picked both ways ([`TmdbClient::match_movie_both`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilmPick {
+    /// The match without the file's length: the first title-tied candidate,
+    /// enriched.
+    pub plain: TmdbFetch<TmdbMatch>,
+    /// The candidate the file's length picks instead ([`TmdbClient::pick_film`]),
+    /// when it is another one. Unenriched.
+    pub by_runtime: Option<TmdbMatch>,
+}
+
 /// What one library scan has already asked TMDB and read from show folders,
 /// so a show is decided once per scan however many of its files are new:
 /// the GET responses a show pick issues (search, details, find; transient
@@ -114,6 +125,9 @@ struct ScanCache {
     json: HashMap<String, TmdbFetch<serde_json::Value>>,
     evidence: HashMap<PathBuf, ShowEvidence>,
     shows: HashMap<String, Option<TmdbMatch>>,
+    /// The series this scan gave a show that had no match
+    /// ([`TmdbClient::note_new_show`]).
+    new_shows: std::collections::HashSet<i64>,
     /// Beside `shows`, by the same key: what a dry run's second pick found.
     proposed_shows: HashMap<String, (String, TmdbMatch)>,
     /// Season listings by `(series, season)`, kept parsed: a
@@ -1131,6 +1145,25 @@ impl TmdbClient {
         }
     }
 
+    /// Note that this scan matched a show that had no match to series
+    /// `tmdb_id`. Until the next [`Self::begin_scan`] the show is still
+    /// being matched for the first time ([`Self::is_new_show`]): its later
+    /// files and the post-scan re-match weigh the whole folder, which the
+    /// first file could not.
+    pub(crate) fn note_new_show(&self, tmdb_id: i64) {
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.new_shows.insert(tmdb_id);
+        }
+    }
+
+    /// `true` when this scan first matched a show to series `tmdb_id`
+    /// ([`Self::note_new_show`]).
+    pub(crate) fn is_new_show(&self, tmdb_id: i64) -> bool {
+        self.scan_cache
+            .lock()
+            .is_ok_and(|cache| cache.new_shows.contains(&tmdb_id))
+    }
+
     /// A copy for one title's refresh: the same HTTP pool, credential and
     /// request counters, but an empty [`ScanCache`] of its own, so every
     /// TMDB answer it uses is fetched now while the running process's
@@ -1849,6 +1882,44 @@ impl TmdbClient {
             .picked
     }
 
+    /// The series the folder's median episode runtime picks for a show
+    /// that holds match `stored`: [`Self::pick_show`] with the runtime in
+    /// the evidence, for a dry run to set beside the pick made without it.
+    /// Unenriched; `None` on no match or a failure. Decided once per scan
+    /// per (title, folder, stored, siblings), apart from
+    /// [`Self::search_show_with`]'s own picks, and from the candidate
+    /// documents the scan has already fetched where it has.
+    pub(crate) async fn pick_show_by_runtime(
+        &self,
+        title: &str,
+        file: &Path,
+        stored: Option<i64>,
+        siblings: &[i64],
+        median_runtime_secs: i64,
+    ) -> Option<TmdbMatch> {
+        let folder = show_match::show_folder(file);
+        let key = format!("{title}\u{0}{folder:?}\u{0}{stored:?}\u{0}{siblings:?}\u{0}runtime");
+        let hit = self
+            .scan_cache
+            .lock()
+            .ok()
+            .and_then(|c| c.shows.get(&key).cloned());
+        if let Some(hit) = hit {
+            return hit;
+        }
+        let mut ev = self.evidence_for_file(file).await;
+        ev.median_runtime_secs = Some(median_runtime_secs);
+        let picked = match self.pick_show(title, &ev, stored, siblings).await {
+            TmdbFetch::Found(m) => Some(m),
+            TmdbFetch::DefinitiveMiss => None,
+            TmdbFetch::Transient => return None,
+        };
+        if let Ok(mut cache) = self.scan_cache.lock() {
+            cache.shows.insert(key, picked.clone());
+        }
+        picked
+    }
+
     /// [`Self::match_show_with`], and what a dry run's second pick found.
     ///
     /// The second pick: nothing under the name the scanner chose, for a
@@ -1969,16 +2040,27 @@ impl TmdbClient {
         duration_secs: Option<i64>,
     ) -> FilmSearch {
         let first = self.match_movie_outcome(title, year, duration_secs).await;
-        let other = (self.second_reading != SecondReading::Off
-            && first == TmdbFetch::DefinitiveMiss)
-            .then(|| reparsed_film(path, title))
-            .flatten();
-        let Some((other, other_year)) = other else {
-            return FilmSearch {
-                first,
-                second: None,
-            };
+        let second = match first {
+            TmdbFetch::DefinitiveMiss => self.search_movie_second(path, title, duration_secs).await,
+            _ => None,
         };
+        FilmSearch { first, second }
+    }
+
+    /// The second half of [`Self::search_movie_at`], for a film whose first
+    /// search (under `title`) was a definitive miss: the title and year the
+    /// path parser reads, and the search under them. `None` under
+    /// [`SecondReading::Off`] or when it reads no other title.
+    pub(crate) async fn search_movie_second(
+        &self,
+        path: &str,
+        title: &str,
+        duration_secs: Option<i64>,
+    ) -> Option<(String, Option<i64>, TmdbFetch<TmdbMatch>)> {
+        if self.second_reading == SecondReading::Off {
+            return None;
+        }
+        let (other, other_year) = reparsed_film(path, title)?;
         let second = self
             .match_movie_outcome(&other, other_year, duration_secs)
             .await;
@@ -1992,9 +2074,43 @@ impl TmdbClient {
                 "film matched under the path parser's title"
             );
         }
-        FilmSearch {
-            first,
-            second: Some((other, other_year, second)),
+        Some((other, other_year, second))
+    }
+
+    /// A film search picked with and without the file's length, for a film
+    /// that already has a match: the scan keeps or lists the runtime's pick
+    /// by the second reading's mode. One search, the details requests
+    /// [`Self::pick_film`] makes, and one enrichment (of the plain pick):
+    /// what [`Self::match_movie_outcome`] spends.
+    pub(crate) async fn match_movie_both(
+        &self,
+        title: &str,
+        year: Option<i64>,
+        duration_secs: Option<i64>,
+    ) -> FilmPick {
+        let pool = match self
+            .title_tied(&self.search_movie_url(), title, year, true, None)
+            .await
+        {
+            TmdbFetch::Found(pool) => pool,
+            TmdbFetch::DefinitiveMiss => {
+                return FilmPick {
+                    plain: TmdbFetch::DefinitiveMiss,
+                    by_runtime: None,
+                };
+            }
+            TmdbFetch::Transient => {
+                return FilmPick {
+                    plain: TmdbFetch::Transient,
+                    by_runtime: None,
+                };
+            }
+        };
+        let first = pool[0].clone();
+        let weighed = self.pick_film(pool, duration_secs).await;
+        FilmPick {
+            by_runtime: (weighed.tmdb_id != first.tmdb_id).then_some(weighed),
+            plain: TmdbFetch::Found(self.enrich("movie", first).await),
         }
     }
 
@@ -2080,6 +2196,34 @@ impl TmdbClient {
         duration_secs: Option<i64>,
     ) -> TmdbFetch<TmdbMatch> {
         let is_movie = kind == "movie";
+        let found = match self
+            .title_tied(url, title, year, is_movie, country_hint)
+            .await
+        {
+            TmdbFetch::Found(found) => found,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        // Same-name films are told apart by the file's length; anything else
+        // takes the first of the title-tied candidates, as before.
+        let found = if is_movie {
+            self.pick_film(found, duration_secs).await
+        } else {
+            found.into_iter().next().expect("non-empty pool")
+        };
+        TmdbFetch::Found(self.enrich(kind, found).await)
+    }
+
+    /// The title-tied candidates of a search, never empty when `Found`:
+    /// the search with `year`, then without it when that finds nothing.
+    async fn title_tied(
+        &self,
+        url: &str,
+        title: &str,
+        year: Option<i64>,
+        is_movie: bool,
+        country_hint: Option<&str>,
+    ) -> TmdbFetch<Vec<TmdbMatch>> {
         // No credential is a TRANSIENT state, not a definitive no-results: a
         // keyless deploy window must never stamp a match negcache and suppress a
         // title once the key returns. (search() collapses keyless to Ok(None),
@@ -2126,14 +2270,7 @@ impl TmdbClient {
         if found.is_empty() {
             return TmdbFetch::DefinitiveMiss;
         }
-        // Same-name films are told apart by the file's length; anything else
-        // takes the first of the title-tied candidates, as before.
-        let found = if is_movie {
-            self.pick_film(found, duration_secs).await
-        } else {
-            found.into_iter().next().expect("non-empty pool")
-        };
-        TmdbFetch::Found(self.enrich(kind, found).await)
+        TmdbFetch::Found(found)
     }
 
     /// Fill a search hit's `imdb_id`/`tvdb_id` (`/external_ids`) and US
