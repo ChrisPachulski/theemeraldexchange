@@ -32,6 +32,10 @@ fn input(channel: f64, start: &str, stop: &str) -> NewRecording {
         title: "The News at Ten".into(),
         start_utc: start.into(),
         stop_utc: stop.into(),
+        // Sent, as a client that wants padding sends it: a provider channel
+        // gets none by default.
+        pad_start_secs: Some(60),
+        pad_stop_secs: Some(180),
         ..NewRecording::default()
     }
 }
@@ -335,6 +339,15 @@ struct FakeRecorder {
     untils: Arc<Mutex<Vec<(String, String)>>>,
     /// Tuners; None is unlimited.
     cap: Option<usize>,
+    /// Tuners of one source group, where it differs from `cap`.
+    caps: HashMap<String, usize>,
+    /// The same channel on other devices, by stream id.
+    twins: HashMap<i64, Vec<(i64, String)>>,
+    /// Cancel the row while its capture is being started, as a request that
+    /// lands in the middle of a tick does.
+    cancel_in_start: Option<SqlitePool>,
+    /// The ids of each `prepare` call.
+    prepared: Arc<Mutex<Vec<Vec<String>>>>,
     dir: Option<PathBuf>,
 }
 
@@ -368,7 +381,29 @@ impl Recorder for FakeRecorder {
         rec: &Recording,
         until: DateTime<Utc>,
     ) -> impl Future<Output = Result<Option<String>, String>> + Send {
-        std::future::ready(self.start_now(rec, until))
+        let out = self.start_now(rec, until);
+        let (cancel, id) = (self.cancel_in_start.clone(), rec.id.clone());
+        async move {
+            if let Some(pool) = cancel {
+                sqlx::query("UPDATE dvr_recordings SET status = 'cancelled' WHERE id = ?")
+                    .bind(&id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            out
+        }
+    }
+    fn prepare(&self, soon: &[Recording]) -> impl Future<Output = ()> + Send {
+        self.prepared
+            .lock()
+            .unwrap()
+            .push(soon.iter().map(|r| r.id.clone()).collect());
+        async {}
+    }
+    fn elsewhere(&self, stream_id: i64) -> impl Future<Output = Vec<(i64, String)>> + Send {
+        let twins = self.twins.get(&stream_id).cloned().unwrap_or_default();
+        async move { twins }
     }
     fn stop(&self, id: &str) -> impl Future<Output = ()> + Send {
         self.stopped.lock().unwrap().push(id.into());
@@ -381,8 +416,12 @@ impl Recorder for FakeRecorder {
     fn extend(&self, id: &str, until: DateTime<Utc>) {
         self.untils.lock().unwrap().push((id.into(), iso(until)));
     }
-    fn capacity(&self, _group: &str) -> usize {
-        self.cap.unwrap_or(usize::MAX)
+    fn capacity(&self, group: &str) -> usize {
+        self.caps
+            .get(group)
+            .copied()
+            .or(self.cap)
+            .unwrap_or(usize::MAX)
     }
     fn dvr_dir(&self) -> Option<PathBuf> {
         self.dir.clone()
@@ -462,6 +501,172 @@ async fn tick_resumes_an_orphan_then_completes_it_when_the_window_closes() {
     tick(&pool, &rec, t(AFTER_WINDOW)).await.unwrap();
     assert_eq!(rec.stopped(), vec![a.id.clone()]);
     assert_eq!(status(&pool, &a.id).await.status, "completed");
+}
+
+#[tokio::test]
+async fn a_recording_cancelled_while_it_was_being_started_is_stopped() {
+    // The row was read, then cancelled, then its capture started: marking it
+    // `recording` changes no row, and nothing pending carries its id again.
+    let (pool, _d) = pool().await;
+    let a = sched(&pool, 1, S11, S13).await;
+    let rec = FakeRecorder {
+        cancel_in_start: Some(pool.clone()),
+        ..Default::default()
+    };
+    tick(&pool, &rec, t(NOW)).await.unwrap();
+    assert_eq!(status(&pool, &a.id).await.status, "cancelled");
+    assert_eq!(rec.started(), vec![a.id.clone()]);
+    assert_eq!(rec.stopped(), vec![a.id.clone()]);
+    assert!(rec.running().is_empty());
+}
+
+#[tokio::test]
+async fn a_tick_stops_every_capture_that_is_not_of_a_pending_recording() {
+    let (pool, _d) = pool().await;
+    let live = sched(&pool, 1, S11, S13).await;
+    mark_status(
+        &pool,
+        &live.id,
+        "recording",
+        Some("/rec/a.ts"),
+        None,
+        t(NOW),
+    )
+    .await
+    .unwrap();
+    let gone = sched(&pool, 2, S11, S13).await;
+    cancel(&pool, &gone.id, t(NOW)).await.unwrap();
+    let rec = FakeRecorder::default();
+    for id in [live.id.as_str(), gone.id.as_str(), "deleted-row"] {
+        rec.run.lock().unwrap().insert(id.to_string());
+    }
+    tick(&pool, &rec, t(NOW)).await.unwrap();
+    let mut stopped = rec.stopped();
+    stopped.sort();
+    let mut want = vec![gone.id.clone(), "deleted-row".to_string()];
+    want.sort();
+    assert_eq!(stopped, want);
+    assert_eq!(rec.running(), HashSet::from([live.id.clone()]));
+}
+
+#[tokio::test]
+async fn a_recording_in_progress_whose_resume_errors_is_retried_not_failed() {
+    let (pool, _d) = pool().await;
+    let a = sched(&pool, 1, S11, S13).await;
+    mark_status(&pool, &a.id, "recording", Some("/rec/a.ts"), None, t(NOW))
+        .await
+        .unwrap();
+    let rec = FakeRecorder {
+        throw_on_start: true,
+        ..Default::default()
+    };
+    tick(&pool, &rec, t(NOW)).await.unwrap();
+    let got = status(&pool, &a.id).await;
+    assert_eq!((got.status.as_str(), got.error), ("recording", None));
+    // The window closes: settled (by the recorder, from disk), not failed by
+    // the start that did not work.
+    tick(&pool, &rec, t(AFTER_WINDOW)).await.unwrap();
+    assert_eq!(status(&pool, &a.id).await.status, "completed");
+}
+
+#[tokio::test]
+async fn padding_nobody_sent_is_for_tuner_channels_only() {
+    let (pool, _d) = pool().await;
+    let plain = |channel: i64, start: &str, stop: &str| NewRecording {
+        channel_stream_id: channel as f64,
+        channel_name: "c".into(),
+        title: "t".into(),
+        start_utc: start.into(),
+        stop_utc: stop.into(),
+        ..NewRecording::default()
+    };
+    let sports = rules::GuideRow {
+        category: Some("Sports".into()),
+        ..rules::GuideRow::default()
+    };
+    let pads = |r: Recording| (r.pad_start_secs, r.pad_stop_secs, r.extend_secs);
+    // A provider channel: each minute holds one of the account's connections.
+    let provider = schedule(&pool, &plain(7, S11, S13), t(NOW)).await.unwrap();
+    assert_eq!(pads(provider), (0, 0, 0));
+    let game = NewRecording {
+        programme: Some(sports.clone()),
+        ..plain(8, S11, S13)
+    };
+    assert_eq!(
+        pads(schedule(&pool, &game, t(NOW)).await.unwrap()),
+        (0, 0, 0)
+    );
+    // Sent, it is kept.
+    let sent = NewRecording {
+        pad_start_secs: Some(30),
+        pad_stop_secs: Some(40),
+        extend_secs: Some(50),
+        ..plain(9, S11, S13)
+    };
+    assert_eq!(
+        pads(schedule(&pool, &sent, t(NOW)).await.unwrap()),
+        (30, 40, 50)
+    );
+    // A tuner channel keeps the defaults.
+    let antenna = crate::tuner::TUNER_ID_BASE + 5_001;
+    assert_eq!(
+        pads(
+            schedule(&pool, &plain(antenna, S11, S13), t(NOW))
+                .await
+                .unwrap()
+        ),
+        (60, 180, 0)
+    );
+    let game = NewRecording {
+        programme: Some(sports),
+        ..plain(antenna + 1, S11, S13)
+    };
+    assert_eq!(
+        pads(schedule(&pool, &game, t(NOW)).await.unwrap()),
+        (60, 180, 3600)
+    );
+}
+
+#[tokio::test]
+async fn a_tuner_channel_is_asked_for_ahead_of_its_recording_and_started_at_its_time() {
+    let (pool, _d) = pool().await;
+    let unpadded = |channel: i64, start: &str| NewRecording {
+        pad_start_secs: Some(0),
+        pad_stop_secs: Some(0),
+        ..input(channel as f64, start, S13)
+    };
+    let antenna = crate::tuner::TUNER_ID_BASE + 5_001;
+    let (in_10s, in_60s) = ("2026-06-17T12:00:10.000Z", "2026-06-17T12:01:00.000Z");
+    let soon = schedule(&pool, &unpadded(antenna, in_10s), t(NOW))
+        .await
+        .unwrap();
+    let later = schedule(&pool, &unpadded(antenna + 1, in_60s), t(NOW))
+        .await
+        .unwrap();
+    // A provider channel is dialled at its start, not before.
+    schedule(&pool, &unpadded(7, in_10s), t(NOW)).await.unwrap();
+    let rec = FakeRecorder::default();
+    let info = tick(&pool, &rec, t(NOW)).await.unwrap();
+    assert_eq!(*rec.prepared.lock().unwrap(), [vec![soon.id.clone()]]);
+    assert!(rec.started().is_empty());
+    // Back at the first one's start, exactly.
+    assert_eq!(info.next_due, Some(t(in_10s)));
+    // Then for the other one's lead, not only for its start.
+    let info = tick(&pool, &rec, t(in_10s)).await.unwrap();
+    assert_eq!(rec.started().len(), 2);
+    assert_eq!(rec.prepared.lock().unwrap()[1], Vec::<String>::new());
+    assert_eq!(
+        info.next_due,
+        Some(t(in_60s) - chrono::TimeDelta::milliseconds(TUNE_LEAD_MS))
+    );
+    let info = tick(&pool, &rec, t("2026-06-17T12:00:45.000Z"))
+        .await
+        .unwrap();
+    assert_eq!(
+        rec.prepared.lock().unwrap()[2],
+        std::slice::from_ref(&later.id)
+    );
+    assert_eq!(info.next_due, Some(t(in_60s)));
 }
 
 #[tokio::test]
