@@ -117,8 +117,7 @@ fn webp_frames_fit(bytes: &[u8]) -> bool {
         u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16
     }
     // Every chunk's frame size, descending into ANMF frames (one level: a
-    // frame holds no other frame, and following a file nested thousands deep
-    // would run off the end of the stack).
+    // frame holds no other frame).
     fn frames(
         mut b: &[u8],
         in_frame: bool,
@@ -1011,22 +1010,6 @@ mod tests {
     }
 
     /// [`open`] + [`decode`] of `bytes` written to a temp file.
-    /// An animation frame inside an animation frame, 200 000 deep: refused, not
-    /// followed until the stack ran out.
-    #[test]
-    fn a_deeply_nested_webp_is_refused() {
-        let depth = 200_000usize;
-        let mut b = b"RIFF\0\0\0\0WEBP".to_vec();
-        for i in 0..depth {
-            b.extend(b"ANMF");
-            b.extend(((depth - i) as u32 * 24 - 8).to_le_bytes());
-            b.extend([0; 16]);
-        }
-        let len = b.len() as u32 - 8;
-        b[4..8].copy_from_slice(&len.to_le_bytes());
-        assert!(!webp_frames_fit(&b));
-    }
-
     fn decode_bytes(bytes: &[u8]) -> Result<(DynamicImage, Orientation), ArtworkError> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("src");
@@ -1104,6 +1087,21 @@ mod tests {
         out.extend_from_slice(&vp8x);
         out.extend_from_slice(&vp8);
         out
+    }
+
+    #[test]
+    fn an_animation_frame_holds_no_other_frame() {
+        let chunk = |fourcc: &[u8], payload: &[u8]| {
+            let len = (payload.len() as u32).to_le_bytes();
+            [fourcc, &len, payload].concat()
+        };
+        let webp = |frame: Vec<u8>| {
+            let body = [b"WEBP".to_vec(), chunk(b"VP8X", &[0; 10]), frame].concat();
+            chunk(b"RIFF", &body)
+        };
+        let frame = |inner: &[u8]| chunk(b"ANMF", &[&[0; 16], inner].concat());
+        assert!(webp_frames_fit(&webp(frame(&[]))));
+        assert!(!webp_frames_fit(&webp(frame(&frame(&[])))));
     }
 
     #[test]
