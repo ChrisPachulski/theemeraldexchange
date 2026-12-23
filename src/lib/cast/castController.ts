@@ -670,9 +670,14 @@ export function createCastController(deps: CastDeps) {
   /** Ask the viewer for a device. False when they closed the picker. */
   const connect = async (): Promise<boolean> => {
     if (connected()) return true
-    if (!(await prepare())) return false
+    // A double click must not open two pickers and hand the title over twice.
+    if (snapshot.phase === 'connecting') return false
     const back = snapshot.phase === 'lost' ? snapshot : null
     set({ phase: 'connecting', error: null })
+    if (!(await prepare())) {
+      set(back ?? { phase: 'off' })
+      return false
+    }
     try {
       await castSdk().context.requestSession()
       attach()
