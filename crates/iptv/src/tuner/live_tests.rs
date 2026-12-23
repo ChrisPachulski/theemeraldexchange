@@ -483,12 +483,18 @@ mod encoder {
                 .output()
                 .unwrap();
             let log = String::from_utf8_lossy(&dup.stderr).into_owned();
+            // Else the last number in it is only how far it got.
+            assert!(dup.status.success(), "{:?} {log}", dup.status);
             let kept: usize = log
                 .rsplit("frame=")
                 .next()
                 .and_then(|l| l.split_whitespace().next()?.parse().ok())
                 .unwrap();
-            assert!(kept * 10 > rows.len() * 9, "{kept} of {}", rows.len());
+            assert!(
+                kept * 10 > rows.len() * 9,
+                "h264={h264}: {kept} of {}\n{log}",
+                rows.len()
+            );
             let a = probe(
                 &out,
                 &[
