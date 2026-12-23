@@ -106,6 +106,22 @@ export function judge(c, source, obs, plan, ctx) {
     if (c.reach != null && !(obs.max_clock >= c.reach)) {
       fails.push(`playback never reached source second ${c.reach}: the picture got to second ${obs.max_clock < 0 ? '?' : obs.max_clock} (seen ${JSON.stringify(obs.clock_seen)}), currentTime ${v.currentTime} of ${v.duration}, finished: ${obs.finished}, buffered ${JSON.stringify(v.buffered || [])}`)
     }
+    // continuity of the film by the clock strip (see `film` in matrix.mjs)
+    if (c.film) {
+      const seen = obs.clock_seen || []
+      const lost = new Set(c.film.lost || [])
+      const missing = []
+      for (let t = c.film.from; t <= c.film.to; t++) if (!lost.has(t) && !seen.includes(t % 16)) missing.push(t)
+      if (missing.length) fails.push(`film skipped: source second(s) ${missing.join(', ')} never shown (seen ${JSON.stringify(seen)})`)
+      // A step back counts when the picture then carries on from there
+      // (.., 8, 6, 7, ..). A lone odd value is a damaged frame whose strip
+      // was misread (.., 9, 1, 9, ..), not film shown again.
+      let back = 0
+      for (let i = 1; i < seen.length - 1; i++) {
+        if (seen[i] < seen[i - 1] && seen[i + 1] === seen[i] + 1) back = Math.max(back, seen[i - 1] - seen[i])
+      }
+      if (back > (c.film.maxRepeat ?? 2)) fails.push(`film repeated: the picture stepped back ${back} s, more than ${c.film.maxRepeat ?? 2} (seen ${JSON.stringify(seen)})`)
+    }
     // which second of the source is on screen
     const [lo, hi] = expectedFirstSec(c)
     if (f && f.clock == null) warns.push('clock strip unreadable in the first frame (position check skipped)')

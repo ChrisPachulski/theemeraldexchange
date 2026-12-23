@@ -13,6 +13,11 @@
 //             show (default [0, 1]; seek cases default to the offset window)
 //   reach:    N — keep playing until a frame shows SOURCE second N (cases
 //             whose trouble sits mid-file must be played through it)
+//   film:     { from, to, lost: [..], maxRepeat } — continuity by the clock
+//             strip: every SOURCE second from..to must be shown except the
+//             `lost` ones (a damaged stretch may be unreadable), and the
+//             picture may step BACK at most maxRepeat seconds (a repair may
+//             show up to one GOP again, never more). Clips up to 16 s only.
 //   warm:     true — ask the transcoder to cache the file's keyframes first
 //             (POST /api/transcode/warm, what media-core and the boot warmer
 //             do). A settled library is warm; a just-added file is cold. A
@@ -371,6 +376,36 @@ add('t-corrupt-keyframe-mkv', 'timestamps', 'mkv', async (h) => {
   await h.baseAv(f)
   await h.ff(['-i', f, '-c', 'copy', '-bsf:v', "noise=amount='if(between(pts*tb\\,1.9\\,2.1)\\,20\\,0)'", ...h.DET, h.out])
 }, { note: 'the 2 s keyframe itself is corrupted', reach: 6 })
+// A damaged title must lose the damaged stretch only: nothing after it may be
+// skipped and at most one GOP shown again. Resumed sessions are the hard case
+// (a copy starts on the keyframe BEFORE the offset asked for), and so is a
+// client that already holds a whole-title playlist (warm web grid, native).
+const CORRUPT_LONG = async (h) => {
+  const f = h.tmp('full.mkv')
+  await h.baseAv(f, { dur: 14 })
+  await h.ff(['-i', f, '-c', 'copy', '-bsf:v', "noise=amount='if(between(pts*tb\\,9\\,10)*not(key)\\,40\\,0)'", '-bsf:a', "noise=amount='if(between(pts*tb\\,9\\,10)\\,40\\,0)'", ...h.DET, h.out])
+}
+const FILM_RESUMED = { from: 5, to: 13, lost: [9, 10], maxRepeat: 2 }
+const FILM_START = { from: 0, to: 6, lost: [3, 4], maxRepeat: 2 }
+add('t-corrupt-resume-mkv-at-5', 'timestamps', 'mkv', CORRUPT_LONG,
+  { request: { start_secs: 5 }, reach: 13, film: FILM_RESUMED, note: '14 s, noise over 9–10 s, resumed at 5 s between keyframes (cold)' })
+add('t-corrupt-resume-warm-mkv-at-5', 'timestamps', 'mkv', null,
+  { same: 't-corrupt-resume-mkv-at-5', request: { start_secs: 5 }, warm: true, reach: 13, film: FILM_RESUMED, note: 'the same resume with the keyframe cache warm (session on the keyframe grid)' })
+add('t-corrupt-packets-warm-mkv', 'timestamps', 'mkv', null,
+  { same: 't-corrupt-packets-mkv', warm: true, reach: 6, film: FILM_START, note: 'damaged packets with the keyframe cache warm' })
+// The same with scene-cut GOPs: a re-encode cuts every 2 s, the copy it takes
+// over from cut at the source's keyframes (0, 0.7, 3.1, 3.6, 6.9, 9.2 s), so a
+// playlist announced on the keyframe grid no longer matches after the repair.
+const CORRUPT_IRREGULAR = async (h) => {
+  const f = h.tmp('full.mkv')
+  await h.ff([...h.vsrc({ dur: 14 }), ...h.asrc({ dur: 14 }), '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '250', '-force_key_frames', '0,0.7,3.1,3.6,6.9,9.2', ...h.aac(2), ...h.DET, f])
+  await h.ff(['-i', f, '-c', 'copy', '-bsf:v', "noise=amount='if(between(pts*tb\\,10\\,11)*not(key)\\,40\\,0)'", '-bsf:a', "noise=amount='if(between(pts*tb\\,10\\,11)\\,40\\,0)'", ...h.DET, h.out])
+}
+const FILM_IRREGULAR = { from: 0, to: 13, lost: [10, 11], maxRepeat: 4 }
+add('t-corrupt-irregular-gop-mkv', 'timestamps', 'mkv', CORRUPT_IRREGULAR,
+  { reach: 13, film: FILM_IRREGULAR, note: '14 s, scene-cut GOPs, noise over 10–11 s (cold)' })
+add('t-corrupt-irregular-gop-warm-mkv', 'timestamps', 'mkv', null,
+  { same: 't-corrupt-irregular-gop-mkv', warm: true, reach: 13, film: FILM_IRREGULAR, note: 'the same with the keyframe cache warm' })
 add('t-dropped-packets-mkv', 'timestamps', 'mkv', async (h) => {
   const f = h.tmp('full.mkv')
   await h.baseAv(f)
@@ -501,6 +536,14 @@ add('native-large-start-ts', 'native-manifest', 'ts', (h) =>
   h.ff([...h.vsrc(), ...h.asrc(), ...h.x264(), ...h.aac(2), ...h.DET, '-output_ts_offset', '86400', '-muxdelay', '0', h.out]), { request: NATIVE, warm: true, reach: 7 })
 add('native-hevc-hdr10-mkv', 'native-manifest', 'mkv', (h) => h.ff([...h.vsrc(), ...h.asrc(), ...x265(h, { pix: 'yuv420p10le', params: HDR10, extra: HDR10_TAGS }), ...h.aac(2), ...h.DET, h.out]), { request: NATIVE, reach: 7, note: 're-encode session: uniform 2 s grid' })
 add('native-hevc-hdr10-mkv-at-5', 'native-manifest', 'mkv', (h) => h.ff([...h.vsrc(L), ...h.asrc(L), ...x265(h, { pix: 'yuv420p10le', params: HDR10, extra: HDR10_TAGS }), ...h.aac(2), ...h.DET, h.out]), { request: { ...NATIVE, start_secs: 5 }, firstSec: [0, 6] })
+add('native-corrupt-packets-mkv', 'native-manifest', 'mkv', null,
+  { same: 't-corrupt-packets-mkv', request: NATIVE, warm: true, reach: 6, film: FILM_START, note: 'damage under a whole-title playlist built from the keyframe map' })
+add('native-corrupt-packets-mkv-cold', 'native-manifest', 'mkv', null,
+  { same: 't-corrupt-packets-mkv', request: NATIVE, reach: 6, film: FILM_START, note: 'damage, native client, no keyframe cache (on-disk playlist)' })
+add('native-corrupt-resume-mkv-at-5', 'native-manifest', 'mkv', null,
+  { same: 't-corrupt-resume-mkv-at-5', request: { ...NATIVE, start_secs: 5 }, warm: true, firstSec: [0, 6], reach: 13, film: { ...FILM_RESUMED, from: 6 }, note: 'damage after a resume, whole-title playlist' })
+add('native-corrupt-irregular-gop-mkv', 'native-manifest', 'mkv', null,
+  { same: 't-corrupt-irregular-gop-mkv', request: NATIVE, warm: true, reach: 13, film: FILM_IRREGULAR, note: 'damage under a whole-title playlist on the keyframe grid; the repair cuts every 2 s' })
 add('native-ac3-51-mkv', 'native-manifest', 'mkv', withAudio(['-c:a', 'ac3', '-b:a', '448k'], { ch: 6 }), { request: NATIVE, warm: true, reach: 7 })
 
 /** Dolby Vision needs an RPU generator ffmpeg does not have: dovi_tool
