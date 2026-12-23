@@ -2304,7 +2304,7 @@ Dialogue: Marked=0,0:00:01.00,0:00:02.00,Default,NTP,0000,0000,0000,,Old style\n
         }
         // Quadratic, this took hours; the bound is generous for a busy box.
         assert!(
-            started.elapsed() < Duration::from_secs(20),
+            started.elapsed() < std::time::Duration::from_secs(20),
             "{:?}",
             started.elapsed()
         );
