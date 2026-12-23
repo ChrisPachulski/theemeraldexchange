@@ -192,7 +192,11 @@ describe('IptvPlayer (mounted) — hls.js engine wiring', () => {
 })
 
 describe('IptvPlayer (mounted) — live remux start', () => {
-  const remux: StreamGrant = { delivery: 'hls', url: '/api/iptv/stream/live/10/remux/index.m3u8?t=tok' }
+  const remux: StreamGrant = {
+    delivery: 'hls',
+    url: '/api/iptv/stream/live/10/remux/index.m3u8?t=tok',
+    earlyStart: true,
+  }
   const early = `${remux.url}&start=1`
 
   async function mountLive(grant: StreamGrant, vodHls = false) {
@@ -246,7 +250,8 @@ describe('IptvPlayer (mounted) — live remux start', () => {
 
   it.each([
     ['a VOD title', hlsGrant(), true],
-    ['another HLS route', hlsGrant(), false],
+    ['another HLS route', { ...hlsGrant(), earlyStart: true }, false],
+    ['a live channel with early starts off', { ...remux, earlyStart: undefined }, false],
   ])('leaves %s alone', async (_name, grant, vodHls) => {
     const { hls, video } = await mountLive(grant, vodHls)
     expect(hls.loadSource).toHaveBeenCalledWith(grant.url)

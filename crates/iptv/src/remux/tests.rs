@@ -163,6 +163,7 @@ pub(crate) fn remux_with(fake: Fake, extra: &[(&str, &str)], t: Timings) -> R {
         ("XTREAM_USERNAME", "testuser"),
         ("XTREAM_PASSWORD", "secret123"),
         ("IPTV_MAX_UPSTREAM_CONNECTIONS", "10"),
+        ("IPTV_EARLY_START", "1"),
     ]);
     all.extend_from_slice(extra);
     let config = test_config(&all);
@@ -306,8 +307,6 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
         "hls",
         "-hls_time",
         "2",
-        "-hls_init_time",
-        "1",
         "-hls_list_size",
         "40",
         "-hls_flags",
@@ -330,10 +329,12 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
     r.remux.earn("12");
     let s = r.start("12", "plex:test").unwrap();
     r.launched(2).await;
-    let mut early = expected;
+    let mut early = expected.clone();
     early[16] = "1M".into();
     let n = early.len();
     early[n - 4] = "delete_segments+omit_endlist".into();
+    early.splice(n - 3..n - 3, ["-hls_init_time", "1"].map(String::from));
+    let n = early.len();
     early[n - 1] = s.manifest_path.display().to_string();
     assert_eq!(r.fake.argvs()[1], early);
     // A pause takes it away again.
@@ -341,6 +342,57 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
     r.start("12", "plex:other").unwrap();
     r.launched(3).await;
     assert_eq!(r.fake.argvs()[2][16], "10M");
+
+    // As shipped, earning it changes nothing.
+    let off = remux_with(
+        Fake::new(LIVE),
+        &[("IPTV_EARLY_START", "")],
+        Timings::default(),
+    );
+    off.remux.earn("12");
+    let s = off.start("12", "plex:test").unwrap();
+    off.launched(1).await;
+    let mut today = expected;
+    today[8] = off.remux.0.egress.proxy_args().unwrap()[1].clone();
+    let n = today.len();
+    today[n - 1] = s.manifest_path.display().to_string();
+    assert_eq!(off.fake.argvs()[0], today);
+}
+
+/// The feed fails once on a channel that had earned an early start: the retry
+/// and every later start that day are full ones.
+#[tokio::test]
+async fn the_first_failure_takes_an_early_start_away() {
+    let r = remux_with(
+        Fake::new(&format!(
+            "{OUTPUT}echo \"Opening 'seg_00000.ts' for writing\" >&2\n{LIVE}"
+        )),
+        &[],
+        proven(),
+    );
+    r.fake.again(LIVE);
+    r.remux.earn("80");
+    let s = r.start("80", "plex:test").unwrap();
+    r.launched(2).await;
+    assert_eq!(flag(&r.fake.argvs()[0], "-analyzeduration"), "1M");
+    assert_eq!(flag(&r.fake.argvs()[1], "-analyzeduration"), "10M", "retry");
+    assert!(r.remux.full_start("80").is_some());
+    r.remux.stop(&s.session_id, "test");
+
+    // A feed that closes, and one the viewer leaves.
+    let r = remux_with(Fake::new("exit 0\n"), &[], Timings::default());
+    r.remux.earn("81");
+    let s = r.start("81", "plex:test").unwrap();
+    r.gone(&s.session_id).await;
+    assert_eq!(r.remux.full_start("81"), Some(0.0));
+    let r = remux_with(Fake::new(LIVE), &[], Timings::default());
+    r.remux.earn("82");
+    let s = r.start("82", "plex:test").unwrap();
+    r.launched(1).await;
+    r.remux.stop(&s.session_id, "test");
+    r.gone(&s.session_id).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(r.remux.full_start("82"), None, "leaving is not a failure");
 }
 
 #[tokio::test]
@@ -1550,6 +1602,7 @@ mod real_ffmpeg {
             ("XTREAM_HOST", provider.as_str()),
             ("XTREAM_USERNAME", "u"),
             ("XTREAM_PASSWORD", "p"),
+            ("IPTV_EARLY_START", "1"),
             ("IPTV_REMUX_TMP_DIR", tmp.to_str().unwrap()),
         ]);
         let remux = Remux::new(

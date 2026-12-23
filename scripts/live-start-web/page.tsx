@@ -10,7 +10,7 @@ const r = (n: number, digits = 0) => Math.round(n * 10 ** digits) / 10 ** digits
 
 /** Give the player a channel, watch it for `watchMs` after its picture moves
  *  (or give up after 40 s without one), and return what the viewer got. */
-async function watch(url: string, watchMs: number) {
+async function watch(url: string, watchMs: number, earlyStart: boolean) {
   const out = {
     /** First presented frame, moving or not. */
     still_ms: null as number | null,
@@ -62,7 +62,7 @@ async function watch(url: string, watchMs: number) {
     v.requestVideoFrameCallback(onFrame)
   }
   const root = createRoot(document.getElementById('root')!)
-  const grant = { url, delivery: 'hls' as const }
+  const grant = { url, delivery: 'hls' as const, earlyStart }
   root.render(
     <IptvPlayer grant={grant} autoPlay onVideoElement={onVideo} onLiveLost={(why: string) => out.lost.push(why)} />,
   )

@@ -63,11 +63,13 @@ def engine_args(upstream, manifest="index.m3u8", reencode=False, resume=False, f
     a += ["-c:a", "aac", "-ac", "2", "-b:a", "160k",
           "-af", "aresample=async=1:min_hard_comp=0.020",
           "-avoid_negative_ts", "make_zero", "-max_muxing_queue_size", "1024",
-          "-f", "hls", "-hls_time", "2", "-hls_init_time", "1", "-hls_list_size", "40", "-hls_flags",
+          "-f", "hls", "-hls_time", "2", "-hls_list_size", "40", "-hls_flags",
           "delete_segments+append_list+omit_endlist+discont_start" if resume
           else "delete_segments+append_list+omit_endlist" if patient
-          else "delete_segments+omit_endlist",
-          "-hls_segment_filename", "seg_%05d.ts", manifest]
+          else "delete_segments+omit_endlist"]
+    if not patient:
+        a += ["-hls_init_time", "1"]
+    a += ["-hls_segment_filename", "seg_%05d.ts", manifest]
     return a
 
 

@@ -56,6 +56,8 @@
 //!   evenly for ten minutes, so it starts early. Unset, every run is
 //!   an unproven channel (until a run sees it pause: that is remembered).
 //!   `serve` honours it too.
+//! - `LIVESTART_EARLY=0` runs the engine as shipped, with `IPTV_EARLY_START`
+//!   unset: every start is a full one.
 //! - `LIVESTART_FEED_CHECK=0` turns the engine's picture checks off (the
 //!   production default, on, is the bench default).
 //! - `LIVESTART_CATALOG` (5000): filler channels, so the sibling scan a dial
@@ -171,6 +173,10 @@ impl Engine {
             (
                 "IPTV_FEED_CHECK",
                 &env_or("LIVESTART_FEED_CHECK", "1".to_string()),
+            ),
+            (
+                "IPTV_EARLY_START",
+                &env_or("LIVESTART_EARLY", "1".to_string()),
             ),
         ]);
         let state = AppState::new(pool, std::sync::Arc::new(config));

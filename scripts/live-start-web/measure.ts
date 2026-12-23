@@ -106,8 +106,13 @@ try {
       await sleep(age * 1000)
     }
     const seen = await tab.evaluate(
-      ([u, w]) => (window as unknown as { watchChannel: (u: string, w: number) => Promise<Record<string, unknown>> }).watchChannel(u, w),
-      [engine + grant.url, watchS * 1000] as [string, number],
+      ([u, w, e]) =>
+        (
+          window as unknown as {
+            watchChannel: (u: string, w: number, e: boolean) => Promise<Record<string, unknown>>
+          }
+        ).watchChannel(u, w, e),
+      [engine + grant.url, watchS * 1000, grant.earlyStart === true] as [string, number, boolean],
     )
     clearInterval(alive)
     await tab.close()

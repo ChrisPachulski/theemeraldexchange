@@ -130,6 +130,8 @@ def remux_runs(source, since=0):
             "first_listed_ms": listed,
             "resumed": int(row.get("resumed") or 0),
             "outcome": str(row["outcome"]),
+            # The table has no channel column. An export joined with one may.
+            "channel": row.get("stream_id") or None,
         }
         if run["ended_ms"] >= since * 1000:
             rows.append(run)

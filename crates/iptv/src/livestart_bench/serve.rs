@@ -50,7 +50,9 @@ async fn grant(State(e): State<Arc<Engine>>, Query(q): Params) -> Response {
     e.prove(&id);
     let rows = e.last_run_id().await;
     let (url, slot, _) = e.grant(&id).await;
-    axum::Json(json!({"url": url, "sessionId": slot, "rows": rows})).into_response()
+    axum::Json(json!({"url": url, "sessionId": slot, "rows": rows,
+        "earlyStart": e.state.config.iptv_early_start}))
+    .into_response()
 }
 
 async fn release(State(e): State<Arc<Engine>>, Query(q): Params) -> Response {

@@ -3,11 +3,15 @@
 //! An early start leaves a player little in reserve, and a feed that arrives
 //! in real time never lets it catch up: a pause then shows as a stall. So a
 //! channel earns its early start by delivering without a pause, and loses it
-//! by pausing. Every other start is a full one: the long probe, then four
+//! at its first pause or failure, for the rest of that day and the next. Every
+//! other start is a full one: the long probe, then four
 //! segments. The probe's ten seconds are reserve too, held by the source and
 //! the playlist, which a short probe with a longer playlist does not match.
 //! Learned only from what already flows, viewers and recordings;
 //! nothing is dialed to find out.
+//!
+//! `IPTV_EARLY_START=1` lets channels start early. Without it every start is a
+//! full one, and this only keeps the record that would decide.
 
 use super::Remux;
 use sqlx::SqlitePool;
@@ -32,12 +36,43 @@ const KEEP_DAYS: i64 = 14;
 /// How often a recording's file is looked at.
 const FILE_POLL: Duration = Duration::from_secs(1);
 
+/// Gaps that agree this closely are a feed's beat, not chance.
+const EVEN: Duration = Duration::from_millis(600);
+/// Beyond the beat by this much, an early start that trusted it runs dry.
+const LATE: Duration = Duration::from_millis(750);
+
+/// One launch's last few gaps. On a feed with an even beat a gap well past it
+/// is a fault, though short of a pause: damaged keyframes, for one. A feed
+/// with irregular keyframes has no beat to miss.
+#[derive(Default)]
+pub(super) struct Beat(Vec<Duration>);
+
+impl Beat {
+    /// Note the gap that ends as segment `opened` is opened; true when late.
+    pub(super) fn late(&mut self, gap: Duration, opened: i64) -> bool {
+        // The opening segments give way to full ones as the window fills.
+        if (40..=42).contains(&opened) {
+            self.0.clear();
+            return false;
+        }
+        let longest = self.0.iter().max().copied().unwrap_or_default();
+        let even = self.0.len() == 5 && longest - self.0.iter().min().copied().unwrap() < EVEN;
+        let late = even && gap > longest.max(Duration::from_secs(2)) + LATE;
+        if self.0.len() == 5 {
+            self.0.remove(0);
+        }
+        self.0.push(gap);
+        late
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Feed {
     steady: Duration,
     /// `steady` when last saved.
     saved: Duration,
     /// The longest pause that still counts, up to and including `pause_until`.
+    /// Zero there: the feed failed without a pause.
     pause: Duration,
     pause_until: i64,
     seen: i64,
@@ -80,10 +115,21 @@ impl Feed {
         save
     }
 
+    /// The feed closed, errored, froze or stopped.
+    fn fail(&mut self, day: i64) {
+        if self.pause_until < day {
+            self.pause = Duration::ZERO;
+        }
+        self.pause_until = day + 1;
+        self.seen = day;
+        self.saved = self.steady;
+    }
+
     fn full_start(&self, day: i64) -> Option<f64> {
-        if self.pause_until >= day && !self.pause.is_zero() {
+        let bad = self.pause_until >= day;
+        if bad && !self.pause.is_zero() {
             Some((self.pause.as_secs_f64() + 1.0).min(DEEP_START_SECONDS))
-        } else if self.steady < STEADY_AFTER {
+        } else if bad || self.steady < STEADY_AFTER {
             Some(0.0)
         } else {
             None
@@ -94,11 +140,24 @@ impl Feed {
 impl Remux {
     /// A feed's next segment came `gap` after the one before it.
     pub(crate) fn note_gap(&self, stream_id: &str, gap: Duration) {
+        self.learn(stream_id, |feed| feed.note(gap, today()));
+    }
+
+    /// A feed failed under a viewer, or never started.
+    pub(super) fn note_failure(&self, stream_id: &str) {
+        self.learn(stream_id, |feed| {
+            feed.fail(today());
+            true
+        });
+    }
+
+    /// Change what is known of a feed; saved when `change` says it is worth it.
+    fn learn(&self, stream_id: &str, change: impl FnOnce(&mut Feed) -> bool) {
         let d = &self.0.delivery;
         let feed = {
             let mut feeds = d.feeds.lock().unwrap();
             let feed = feeds.entry(stream_id.into()).or_default();
-            if !feed.note(gap, today()) {
+            if !change(feed) {
                 return;
             }
             *feed
@@ -110,9 +169,17 @@ impl Remux {
         }
     }
 
+    /// Whether channels may start early at all.
+    pub fn early_starts(&self) -> bool {
+        self.0.early_start
+    }
+
     /// None when this channel has earned an early start. Otherwise the media,
     /// in seconds, that a full start on it must hold besides its segments.
     pub fn full_start(&self, stream_id: &str) -> Option<f64> {
+        if !self.0.early_start {
+            return Some(0.0);
+        }
         let feeds = self.0.delivery.feeds.lock().unwrap();
         let feed = feeds.get(stream_id).copied().unwrap_or_default();
         feed.full_start(today())
@@ -245,9 +312,40 @@ mod tests {
         assert_eq!(f.full_start(110), Some(6.0));
         f.note(SECS(60), 110);
         assert_eq!(f.full_start(110), Some(DEEP_START_SECONDS));
+        // A failure without a pause: today's start, today and tomorrow.
+        f.fail(200);
+        assert_eq!(f.full_start(201), Some(0.0));
+        assert_eq!(f.full_start(202), None);
+        // It does not hide a pause seen the same day.
+        f.note(SECS(6), 210);
+        f.fail(210);
+        assert_eq!(f.full_start(211), Some(7.0));
         let mut g = Feed::default();
         g.note(SECS(5), 100);
         assert_eq!(g.full_start(100), Some(6.0));
+    }
+
+    #[test]
+    fn a_gap_is_late_by_the_channels_own_beat() {
+        let late = |gaps: &[u64], from: i64| {
+            let mut b = Beat::default();
+            let at = |(n, ms): (usize, &u64)| {
+                b.late(Duration::from_millis(*ms), from + n as i64)
+                    .then_some(n)
+            };
+            gaps.iter().enumerate().find_map(at)
+        };
+        // Damaged keyframes on an even feed, after its opening burst.
+        assert_eq!(
+            late(&[20, 10, 990, 940, 1180, 910, 960, 1160, 2990], 2),
+            Some(8)
+        );
+        assert_eq!(late(&[2000, 2050, 1950, 2040, 2000, 2700], 2), None);
+        let irregular = [3520, 3280, 890, 1200, 2600, 3260, 960, 1150, 3550, 3500];
+        assert_eq!(late(&irregular, 2), None);
+        // 1.5 s keyframes: opening segments of 1.5 s, then full ones of 3 s.
+        let grows = [1500, 1500, 1500, 1500, 1500, 1500, 3000, 3000, 3000, 3000];
+        assert_eq!(late(&grows, 35), None);
     }
 
     #[tokio::test]

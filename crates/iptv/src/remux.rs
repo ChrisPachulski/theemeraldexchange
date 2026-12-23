@@ -393,6 +393,7 @@ pub struct Listed {
 struct Shared {
     ffmpeg: PathBuf,
     picture_checks: bool,
+    early_start: bool,
     picture_slot: tokio::sync::Semaphore,
     history: std::sync::OnceLock<tokio::sync::mpsc::Sender<history::Run>>,
     tmp_dir: PathBuf,
@@ -482,6 +483,7 @@ impl Remux {
         let shared = Arc::new(Shared {
             ffmpeg: PathBuf::from(&config.iptv_ffmpeg_bin),
             picture_checks: config.iptv_feed_check,
+            early_start: config.iptv_early_start,
             picture_slot: tokio::sync::Semaphore::new(1),
             history: std::sync::OnceLock::new(),
             tmp_dir: PathBuf::from(&config.iptv_remux_tmp_dir),
@@ -983,11 +985,6 @@ impl Remux {
                 "hls",
                 "-hls_time",
                 "2",
-                // Until the window first fills, cut at the first keyframe
-                // after one second. FFmpeg ignores this with append_list, so
-                // only a short-probe launch does it.
-                "-hls_init_time",
-                "1",
                 // About an 80 s window for the provider's irregular keyframes.
                 "-hls_list_size",
                 "40",
@@ -1003,6 +1000,11 @@ impl Remux {
         } else {
             "delete_segments+omit_endlist"
         }));
+        if !p.patient {
+            // Until the window first fills, cut at the first keyframe after
+            // one second. FFmpeg ignores this with append_list.
+            a.extend(["-hls_init_time", "1"].map(s));
+        }
         a.extend(["-hls_segment_filename", "seg_%05d.ts"].map(s));
         a.push(p.manifest_path.to_string_lossy().into_owned());
         a
@@ -1134,6 +1136,7 @@ async fn supervise(
         let first_segment_deadline = spawned + FIRST_SEGMENT_LIMIT;
         let mut stall: Option<Instant> = None;
         let mut last_segment: Option<Instant> = None;
+        let mut beat = delivery::Beat::default();
         let mut term_kill: Option<Instant> = None;
         let mut stderr_open = true;
         let mut killed = false;
@@ -1261,7 +1264,11 @@ async fn supervise(
                                     run.first_segment_ms.get_or_insert_with(|| spawned.elapsed().as_millis() as i64);
                                     run.segments += 1;
                                     if let Some(at) = last_segment.replace(Instant::now()) {
-                                        remux.note_gap(&plan.stream_id, at.elapsed());
+                                        let gap = at.elapsed();
+                                        remux.note_gap(&plan.stream_id, gap);
+                                        if beat.late(gap, run.segments) {
+                                            remux.note_failure(&plan.stream_id);
+                                        }
                                     }
                                     // Opening the second file lists the first.
                                     if run.segments == 2 {
@@ -1289,9 +1296,14 @@ async fn supervise(
                         // must never qualify the next short-lived child for a retry.
                         relaunch = stall.is_some() && probe.saw_output
                             && (spawned.elapsed() >= t.relaunch_floor
-                                || (initial_launch && crate::remux_map::listed_seconds(
-                                    &plan.manifest_path,
-                                ) >= EARLY_RETRY_SECONDS));
+                                || (initial_launch && if plan.patient {
+                                    crate::remux_map::manifest_ready(
+                                        &plan.manifest_path, crate::streams::START_SEGMENTS,
+                                    )
+                                } else {
+                                    crate::remux_map::listed_seconds(&plan.manifest_path)
+                                        >= EARLY_RETRY_SECONDS
+                                }));
                         kill(&plan, &mut child, &reason, relaunch, spawned);
                         killed = true;
                         stall = None;
@@ -1365,6 +1377,14 @@ async fn supervise(
                 http_status = probe.http_status,
                 "ffmpeg exited"
             );
+            if matches!(
+                run.outcome,
+                "stall" | "freeze" | "startup_timeout" | "eof" | "error"
+            ) {
+                remux.note_failure(&plan.stream_id);
+                // The retry is a full start's too.
+                plan.patient = true;
+            }
             let live = inner
                 .sessions
                 .get(&plan.session_id)

@@ -829,6 +829,10 @@ pub(crate) async fn live_grant(
     if let Some(sid) = session_id {
         body["sessionId"] = json!(sid);
     }
+    // The web player may ask for one segment, and must then hold the picture.
+    if remux && s.config.iptv_early_start {
+        body["earlyStart"] = json!(true);
+    }
     axum::Json(body).into_response()
 }
 
@@ -1565,6 +1569,9 @@ pub(crate) async fn remux_manifest(
     let ready = |e: &remux_map::Entry| {
         live.remux.is_settled(&e.session_id)
             && match live.remux.full_start(&e.dialed_stream_id) {
+                _ if !live.remux.early_starts() => {
+                    remux_map::manifest_ready(&e.manifest_path, START_SEGMENTS)
+                }
                 _ if live.has_served(&id, &sub, &e.session_id) => {
                     remux_map::manifest_ready(&e.manifest_path, later)
                 }

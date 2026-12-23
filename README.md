@@ -341,6 +341,8 @@ LIVESTART_BENCH=1 LIVESTART_OUT=/tmp/livestart.json \
 
 `python3 scripts/live_timeline.py --remux-runs export.csv` scores an export of
 the production launch summaries (`remux_runs`) the same way off the NAS.
+`python3 scripts/early_start_worth.py export.csv` answers from the same export
+whether `IPTV_EARLY_START=1` is worth it for the household.
 
 See [Playback check](DEPLOY.md#playback-check) for the NAS watchdog.
 

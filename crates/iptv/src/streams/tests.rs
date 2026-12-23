@@ -1855,12 +1855,17 @@ async fn session_titles_join_series_and_episode_with_fallbacks() {
 use crate::remux::tests::{Fake, LIVE, SEGS, until};
 
 async fn remux_setup(run: &str) -> (T, Fake) {
+    remux_setup_early(run, "1").await
+}
+
+async fn remux_setup_early(run: &str, early: &str) -> (T, Fake) {
     let fake = Fake::new(run);
     let pairs = fake.pairs();
-    let p: Vec<(&str, &str)> = pairs
+    let mut p: Vec<(&str, &str)> = pairs
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
+    p.push(("IPTV_EARLY_START", early));
     (setup_with(Router::new(), &p).await, fake)
 }
 
@@ -1956,6 +1961,23 @@ async fn only_the_web_player_on_a_proven_channel_starts_with_little_in_reserve()
         4,
         "eight seconds cover seven"
     );
+}
+
+#[tokio::test]
+async fn as_shipped_no_channel_starts_early_and_the_web_player_is_not_told_to() {
+    for (early, listed) in [("", 4), ("1", 2)] {
+        let (t, _fake) = remux_setup_early(&slow_window(), early).await;
+        t.state.streams.live.remux.earn("10");
+        let g = t
+            .post("/api/iptv/stream/live/10/grant?client=avplayer")
+            .await;
+        assert_eq!(
+            g.json()["earlyStart"].as_bool(),
+            (early == "1").then_some(true)
+        );
+        let r = t.watch_web("10").await;
+        assert_eq!(r.text().matches("#EXTINF").count(), listed);
+    }
 }
 
 #[tokio::test]

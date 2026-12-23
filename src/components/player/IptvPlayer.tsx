@@ -991,7 +991,7 @@ export default function IptvPlayer({
           return
         }
         // engine === 'mse' — drive the <video> through hls.js below.
-        const live = !vodHls && isLiveRemux(grant.url)
+        const live = !vodHls && grant.earlyStart === true && isLiveRemux(grant.url)
         const sourceUrl = live ? withEarlyStart(grant.url) : grant.url
 
         // The last error response's body, read as it arrives: hls.js can abort
