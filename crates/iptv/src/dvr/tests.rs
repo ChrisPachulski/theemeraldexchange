@@ -783,9 +783,11 @@ async fn a_recording_that_never_captured_anything_fails_when_its_window_closes()
     tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
     let got = status(&r.pool, &row.id).await;
     assert_eq!(got.status, "failed");
-    assert_eq!(
-        got.error.as_deref(),
-        Some("no data captured: ffmpeg exited code=1 signal=")
+    // code=1, or SIGTERM when the close caught an attempt before its exit.
+    let error = got.error.unwrap();
+    assert!(
+        error.starts_with("no data captured: ffmpeg exited code="),
+        "{error}"
     );
     assert!(!r.slot_held(&row.id));
 }
