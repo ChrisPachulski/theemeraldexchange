@@ -182,6 +182,22 @@ const APPROVED: &[(&str, usize)] = &[
     ("transcoder/src/langid.rs", 1),
 ];
 
+/// `text` without its `#[cfg(test)] mod name { ... }` blocks, which may start
+/// what they like. rustfmt closes a top-level block with a lone `}`.
+fn without_test_modules(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let module = |l: &&str| l.contains("mod ") && l.ends_with('{');
+        if line == "#[cfg(test)]" && lines.peek().is_some_and(module) {
+            lines.by_ref().take_while(|l| *l != "}").for_each(drop);
+        } else {
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
 fn scan(dir: &Path, found: &mut BTreeMap<String, usize>, root: &Path) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let path = e.path();
@@ -196,10 +212,7 @@ fn scan(dir: &Path, found: &mut BTreeMap<String, usize>, root: &Path) {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        // The unit tests at the end of a file may start what they like.
-        let code = text
-            .split_once("#[cfg(test)]\nmod tests {")
-            .map_or(text.as_str(), |(c, _)| c);
+        let code = without_test_modules(&text);
         let n = code
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
