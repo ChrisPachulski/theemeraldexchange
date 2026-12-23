@@ -71,6 +71,14 @@ pub struct ClientCaps {
     /// receive raw DV (Profile 5 shows grossly wrong colors without the RPU).
     #[serde(default)]
     pub dolby_vision: bool,
+    /// True when the client opens the ORIGINAL file itself: it reads the
+    /// container (Matroska, transport stream, MP4), and handles every sound
+    /// format, disc subtitles and Dolby Vision on the device. Such a client gets
+    /// the file as it is, and asks again with `force_transcode` for the rare one
+    /// it cannot play. `max_bitrate` still applies. Defaults false: a browser
+    /// can do none of this, so its decision is unchanged.
+    #[serde(default)]
+    pub original_file: bool,
 }
 
 fn default_audio_codecs() -> Vec<String> {
@@ -97,6 +105,7 @@ impl Default for ClientCaps {
             native_hls: false,
             alt_audio: false,
             dolby_vision: false,
+            original_file: false,
         }
     }
 }
@@ -184,6 +193,17 @@ pub fn over_bitrate_cap(file: &MediaFileRow, caps: &ClientCaps) -> Option<i64> {
 
 /// Decide whether `file` can be sent as-is to a client with `caps`.
 pub fn decide(file: &MediaFileRow, caps: &ClientCaps) -> PlayDecision {
+    if caps.original_file {
+        return match (over_bitrate_cap(file, caps), caps.max_bitrate) {
+            (Some(avg_bps), Some(max)) => {
+                deny(format!("bitrate {avg_bps} exceeds client max {max}"))
+            }
+            _ => PlayDecision {
+                direct_play: true,
+                reason: "client plays the original file".to_string(),
+            },
+        };
+    }
     let container = match file.container.as_deref().map(str::trim) {
         Some(c) if !c.is_empty() => c,
         _ => return deny("unknown container"),
@@ -719,5 +739,41 @@ mod tests {
             serde_json::from_str(r#"{"containers":["mp4"],"video_codecs":["hevc"],"hdr":true}"#)
                 .unwrap();
         assert!(!caps.dolby_vision);
+    }
+
+    #[test]
+    fn original_file_client_gets_every_file_untouched() {
+        // The case a browser is refused on every count: Matroska, Dolby Vision,
+        // and a sound codec outside the advertised set.
+        let mut f = file(
+            Some("matroska"),
+            Some("hevc"),
+            Some(2160),
+            Some("Dolby Vision"),
+        );
+        f.audio_tracks_json = r#"[{"index":1,"codec":"truehd","channels":8}]"#.to_string();
+        let mut caps = h264_client();
+        assert!(!decide(&f, &caps).direct_play);
+        caps.original_file = true;
+        let d = decide(&f, &caps);
+        assert!(d.direct_play, "denied: {}", d.reason);
+    }
+
+    #[test]
+    fn original_file_still_honors_the_bitrate_cap() {
+        let mut f = file(Some("matroska"), Some("hevc"), Some(2160), None);
+        f.size_bytes = 50_000_000_000; // two hours: about 55 Mbit/s
+        let mut caps = h264_client();
+        caps.original_file = true;
+        caps.max_bitrate = Some(8_000_000);
+        assert!(!decide(&f, &caps).direct_play);
+        caps.max_bitrate = Some(80_000_000);
+        assert!(decide(&f, &caps).direct_play);
+    }
+
+    #[test]
+    fn original_file_defaults_false_in_serde() {
+        let caps: ClientCaps = serde_json::from_str("{}").expect("empty caps");
+        assert!(!caps.original_file);
     }
 }
