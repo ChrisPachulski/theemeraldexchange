@@ -128,3 +128,16 @@ export class Remote {
     await expect(osk).toHaveCount(0)
   }
 }
+
+/** Turn on the first subtitle track from the player's menu, by remote. */
+export async function pickSubtitle(remote: Remote, player: Page | Frame | Locator) {
+  const button = player.getByRole('button', { name: /^Subtitles:/ })
+  await remote.goTo(button)
+  await remote.ok()
+  const menu = player.getByRole('radiogroup', { name: 'Subtitle track' })
+  await remote.goTo(menu.getByRole('radio').nth(1))
+  await remote.ok()
+  if (await menu.isVisible()) await remote.back()
+  await expect(menu).toBeHidden()
+  await expect(button).toContainText('Subtitles on')
+}

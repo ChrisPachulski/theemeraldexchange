@@ -471,7 +471,14 @@ forward only the routes in the services' own tables
 policy stated in [`policy.rs`](../crates/gateway/src/proxy/policy.rs); any
 other path or method is a 404. Under `/api/media`, scanning, refreshing and
 matching titles, the duplicate and language reports, downloading or
-transcribing subtitles, and writing markers are admin-only.
+transcribing subtitles, the subtitle coverage count, and writing markers are
+admin-only.
+
+A title's prepared subtitle tracks are listed at
+`/stream/:kind/:id/subtitles` and served at `/stream/:kind/:id/subs/:key.vtt`,
+under the same token or session and rating cap as the bytes. A transcoder
+session has the same two under `/api/transcode/session/:sid/`. Both lists answer
+`{ subtitles, pending }`; `pending` means more tracks are being read.
 
 Watch state is per member. `GET /watch/next-up` lists the next unwatched
 episode of each show the member is between episodes of. `POST /watch/bulk`

@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from 'fs'
 import path from 'path'
 import type { AddressInfo } from 'net'
 import { test, expect, type Frame, type Page } from '@playwright/test'
-import { Remote } from './remote'
+import { pickSubtitle, Remote } from './remote'
 
 // The self-contained TV demo (scripts/build-tv-demo.mjs), proven the way it
 // is published: static files over http, inside an iframe of another page,
@@ -146,9 +146,7 @@ test('the demo, embedded and driven by posted keys: pair, open a title, play, su
 
   // Pick a subtitle, then the other audio track.
   await remote.press('ArrowDown') // from the picture onto the control bar
-  await remote.goTo(player.getByRole('button', { name: 'Turn on subtitles' }))
-  await remote.ok()
-  await expect(player.getByRole('button', { name: 'Turn off subtitles' })).toHaveAttribute('aria-pressed', 'true')
+  await pickSubtitle(remote, player)
   await expect
     .poll(() => video(frame).evaluate((v: HTMLVideoElement) => Array.from(v.textTracks).some((t) => t.mode === 'showing' && (t.cues?.length ?? 0) > 0)))
     .toBe(true)

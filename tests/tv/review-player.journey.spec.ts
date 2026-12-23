@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { installTvMocks } from './fixtures'
+import { pickSubtitle, Remote } from './remote'
 
 // Player faults found by driving the demo by hand. As in the other review
 // specs, nothing here walks to a control by name before the thing under
@@ -73,7 +74,7 @@ test('audio and subtitles sit together in the control bar, named, and arrows mov
   await expect.poll(() => focused(page)).toBe('BUTTON:Play')
   const bar = page.getByRole('group', { name: 'Playback controls' })
   const audio = bar.locator('.media-controls__tracks label', { hasText: /^Audio/ }).locator('select')
-  const subtitles = bar.getByRole('button', { name: 'Turn on subtitles' })
+  const subtitles = bar.getByRole('button', { name: /^Subtitles:/ })
   await expect(audio).toBeVisible()
   await expect(subtitles).toContainText('Subtitles off')
   // Same row as the rest of the bar, and next to each other.
@@ -93,7 +94,7 @@ test('audio and subtitles sit together in the control bar, named, and arrows mov
   }
   const ai = order.indexOf('SELECT:Audio')
   expect(ai, order.join(' > ')).toBeGreaterThan(-1)
-  expect(order[ai + 1]).toBe('BUTTON:Turn on subtitles')
+  expect(order[ai + 1]).toBe('BUTTON:Subtitles: Off')
   // Nothing above the bar but the title row: Up from Audio is Close, and
   // Down from the bar is the picture (there is no hidden row to fall into).
   for (let i = 0; i < 12 && (await focused(page)) !== 'SELECT:Audio'; i++) await page.keyboard.press('ArrowLeft')
@@ -108,9 +109,9 @@ test('audio and subtitles sit together in the control bar, named, and arrows mov
   for (let i = 0; i < 12 && (await focused(page)) !== 'SELECT:Audio'; i++) await page.keyboard.press('ArrowLeft')
   for (let i = 0; i < 12 && (await focused(page)) !== 'SELECT:Audio'; i++) await page.keyboard.press('ArrowRight')
   await page.keyboard.press('ArrowRight')
-  expect(await focused(page)).toBe('BUTTON:Turn on subtitles')
-  await page.keyboard.press('Enter')
-  await expect(bar.getByRole('button', { name: 'Turn off subtitles' })).toContainText('Subtitles on')
+  expect(await focused(page)).toBe('BUTTON:Subtitles: Off')
+  await pickSubtitle(new Remote(page), page)
+  await expect.poll(() => focused(page)).toMatch(/^BUTTON:Subtitles: /)
   await page.keyboard.press('ArrowLeft')
   expect(await focused(page)).toBe('SELECT:Audio')
   await page.keyboard.press('Enter')

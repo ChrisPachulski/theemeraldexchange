@@ -54,7 +54,8 @@ export function installFontFloor() {
     timer = window.setTimeout(scan, 400)
   }
   new MutationObserver(later).observe(document.head, { childList: true, subtree: true, characterData: true })
-  // Load events do not bubble. Capturing them also catches a screen's own
-  // stylesheet that takes longer than that to arrive.
-  window.addEventListener('load', later, true)
+  window.addEventListener('load', later)
+  // A screen's own stylesheet may take longer than that to arrive. Its load
+  // event does not bubble, and never reaches the window.
+  document.addEventListener('load', later, true)
 }

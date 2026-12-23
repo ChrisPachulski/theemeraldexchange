@@ -6,6 +6,7 @@ import { pathToFileURL } from 'url'
 import { EncryptJWT } from 'jose'
 import { test, expect, type Page, type Request } from '@playwright/test'
 import { E2E_ADMIN_SUB, E2E_SESSION_SECRET } from '../e2e/helpers/session'
+import { pickSubtitle, Remote } from './remote'
 
 // The packaged TV client against the REAL gateway: dist-tv/index.html opened
 // from file:// (Origin "null", what a Tizen/webOS package has), talking to a
@@ -191,9 +192,7 @@ test('a file:// TV pairs against the real gateway, plays HLS with its token, sur
   await page.keyboard.press('Enter')
   await expect(audio).toHaveValue('1')
   // A subtitle cue shows: the sidecar came through the gateway too.
-  const cc = bar.getByRole('button', { name: 'Turn on subtitles' })
-  await walkTo(() => cc.evaluate((el) => el === document.activeElement))
-  await page.keyboard.press('Enter')
+  await pickSubtitle(new Remote(page), page)
   await expect
     .poll(() =>
       video.evaluate((v: HTMLVideoElement) =>

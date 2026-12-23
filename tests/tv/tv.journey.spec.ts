@@ -4,7 +4,7 @@ import { pathToFileURL } from 'url'
 import { test, expect, type Page } from '@playwright/test'
 import { REGULAR_USER } from '../e2e/helpers/mockApi'
 import { installTvMocks, json } from './fixtures'
-import { Remote } from './remote'
+import { pickSubtitle, Remote } from './remote'
 
 // Remote-only journeys through TV mode (`?tv=1`) at 1920x1080 against the
 // mocked API. Every input goes through Remote (tests/tv/remote.ts): arrow
@@ -232,10 +232,7 @@ test('pick a subtitle and switch the audio track with the remote', async ({ page
   const player = page.getByRole('dialog').filter({ has: video(page) })
 
   // Subtitles: the CC control.
-  const cc = player.getByRole('button', { name: 'Turn on subtitles' })
-  await remote.goTo(cc)
-  await remote.ok()
-  await expect(player.getByRole('button', { name: 'Turn off subtitles' })).toHaveAttribute('aria-pressed', 'true')
+  await pickSubtitle(remote, player)
   await expect
     .poll(() => video(page).evaluate((v: HTMLVideoElement) => Array.from(v.textTracks).some((t) => t.mode === 'showing')))
     .toBe(true)

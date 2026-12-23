@@ -1322,6 +1322,10 @@ pub fn rows() -> Vec<Row> {
             .at("/api/media/play/{title}/grant").body(json!({})),
         m("GET", "/api/media/stream/{kind}/{id}", Rated, "a title's bytes, by grant or session")
             .at("/api/media/stream/{title}").or_token(K::Vod, "media:{title}"),
+        m("GET", "/api/media/stream/{kind}/{id}/subtitles", Rated, "the tracks of a title played directly: same rule as its bytes")
+            .at("/api/media/stream/{title}/subtitles").or_token(K::Vod, "media:{title}"),
+        m("GET", "/api/media/stream/{kind}/{id}/subs/{file}", Rated, "a title's dialogue, for the track beside its bytes")
+            .at("/api/media/stream/{title}/subs/emb-2.vtt").or_token(K::Vod, "media:{title}"),
         m("GET", "/api/media/subtitles/{kind}/{id}", Rated, "a title's subtitle list: the dialogue is the content")
             .at("/api/media/subtitles/{title}")
 .kinds(&["movie", "episode"]),
@@ -1402,6 +1406,7 @@ pub fn rows() -> Vec<Row> {
         m("GET", "/api/media/duplicates", Admin, "duplicate files, for cleanup"),
         m("GET", "/api/media/language-checks", Admin, "files the language gate flagged"),
         m("GET", "/api/media/second-reading", Admin, "matches the scanner would change, with library paths"),
+        m("GET", "/api/media/subtitles/coverage", Admin, "how much of the library has subtitles"),
     ]);
 
     // ---- transcoder ----------------------------------------------------------------------
@@ -1442,6 +1447,27 @@ pub fn rows() -> Vec<Row> {
         )
         .body(json!({"path": "/x", "windows": []})),
         t(
+            "POST",
+            "/api/transcode/subtitles/prepare",
+            Internal,
+            "media-core's nightly pass prepares a file path's subtitles",
+        )
+        .body(json!({"path": "/x"})),
+        t(
+            "POST",
+            "/api/transcode/subtitles/tracks",
+            Internal,
+            "media-core lists a file path's prepared subtitles",
+        )
+        .body(json!({"path": "/x"})),
+        t(
+            "POST",
+            "/api/transcode/subtitles/track",
+            Internal,
+            "media-core reads a file path's dialogue, whatever the rating",
+        )
+        .body(json!({"path": "/x", "key": "emb-2"})),
+        t(
             "GET",
             "/api/transcode/sessions",
             Member,
@@ -1454,6 +1480,22 @@ pub fn rows() -> Vec<Row> {
             "a session's manifest, by its grant or its owner",
         )
         .at("/api/transcode/session/s1/index.m3u8")
+        .or_token(hls.0, hls.1),
+        t(
+            "GET",
+            "/api/transcode/session/{id}/subtitles",
+            Member,
+            "a session's subtitle tracks, by its grant or its owner",
+        )
+        .at("/api/transcode/session/s1/subtitles")
+        .or_token(hls.0, hls.1),
+        t(
+            "GET",
+            "/api/transcode/session/{id}/subs/{file}",
+            Member,
+            "a session's dialogue, by its grant or its owner",
+        )
+        .at("/api/transcode/session/s1/subs/emb-2.vtt")
         .or_token(hls.0, hls.1),
         t(
             "GET",
