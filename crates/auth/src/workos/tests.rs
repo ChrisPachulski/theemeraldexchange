@@ -149,8 +149,8 @@ impl Reply {
             .map(String::as_str)
     }
 
-    fn location_url(&self) -> reqwest::Url {
-        reqwest::Url::parse(self.location.as_deref().expect("a Location")).unwrap()
+    fn location_url(&self) -> emerald_fetch::Url {
+        emerald_fetch::Url::parse(self.location.as_deref().expect("a Location")).unwrap()
     }
 }
 
@@ -206,7 +206,7 @@ fn with_device(mut body: Value) -> Value {
     body
 }
 
-fn param(url: &reqwest::Url, key: &str) -> Option<String> {
+fn param(url: &emerald_fetch::Url, key: &str) -> Option<String> {
     url.query_pairs()
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.into_owned())
@@ -233,8 +233,8 @@ async fn invite(h: &Harness) -> String {
 #[test]
 fn authorize_url_carries_client_id_registered_redirect_authkit_and_state() {
     let cfg = config(&workos_env());
-    let url =
-        reqwest::Url::parse(&Workos::new().authorize_url(&cfg, "nonce-1", None, None)).unwrap();
+    let url = emerald_fetch::Url::parse(&Workos::new().authorize_url(&cfg, "nonce-1", None, None))
+        .unwrap();
     assert_eq!(
         format!("{}{}", url.origin().ascii_serialization(), url.path()),
         "https://api.workos.com/user_management/authorize"
@@ -254,7 +254,7 @@ fn authorize_url_deep_links_google_and_apple_and_nothing_else() {
     let cfg = config(&workos_env());
     let w = Workos::new();
     let provider = |p| {
-        let url = reqwest::Url::parse(&w.authorize_url(&cfg, "n", Some(p), None)).unwrap();
+        let url = emerald_fetch::Url::parse(&w.authorize_url(&cfg, "n", Some(p), None)).unwrap();
         param(&url, "provider").unwrap()
     };
     assert_eq!(provider("google"), "GoogleOAuth");
@@ -863,7 +863,7 @@ async fn native_start_returns_an_authkit_url_bound_to_the_native_redirect_and_ch
     )
     .await;
     assert_eq!(r.status, 200);
-    let url = reqwest::Url::parse(r.body["url"].as_str().unwrap()).unwrap();
+    let url = emerald_fetch::Url::parse(r.body["url"].as_str().unwrap()).unwrap();
     assert_eq!(
         param(&url, "redirect_uri").as_deref(),
         Some("emerald://auth/workos")
@@ -883,7 +883,7 @@ async fn native_start_returns_an_authkit_url_bound_to_the_native_redirect_and_ch
         json!({ "code_challenge": CHALLENGE, "provider": "apple" }),
     )
     .await;
-    let url = reqwest::Url::parse(r.body["url"].as_str().unwrap()).unwrap();
+    let url = emerald_fetch::Url::parse(r.body["url"].as_str().unwrap()).unwrap();
     assert_eq!(param(&url, "provider").as_deref(), Some("AppleOAuth"));
 }
 

@@ -11,5 +11,6 @@ publish = false
 [dependencies]
 chrono = "0.4"
 regex.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+emerald-fetch = { path = "../fetch" }
 serde_json.workspace = true
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }

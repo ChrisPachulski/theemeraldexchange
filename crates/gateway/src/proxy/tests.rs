@@ -529,10 +529,11 @@ async fn playback_with_slow_probe(slow_path: Option<&str>) -> Vec<super::fake::C
     ]);
     let dir = tempfile::tempdir().unwrap();
     let mut st = state(&fake, &dir, &[]).await;
-    st.proxy = std::sync::Arc::new(Proxy::new(Timings {
+    let timings = Timings {
         ready_deadline: Duration::from_millis(400),
         ready_poll: Duration::from_millis(50),
-    }));
+    };
+    st.proxy = std::sync::Arc::new(Proxy::new(timings, &st.config));
     let cookie = member(&st, ADMIN, "admin", "admin").await;
     let app = crate::router(st);
     let started = Instant::now();
@@ -588,8 +589,10 @@ async fn an_unreachable_upstream_logs_no_url_or_token() {
         .local_addr()
         .unwrap()
         .port();
-    let url = format!("http://127.0.0.1:{port}/api/iptv/stream/1?t=SECRET-STREAM-TOKEN");
-    let r = Proxy::default()
+    let origin = format!("http://127.0.0.1:{port}");
+    let url = format!("{origin}/api/iptv/stream/1?t=SECRET-STREAM-TOKEN");
+    let config = crate::testutil::config(&[("IPTV_SERVICE_URL", &origin)]);
+    let r = Proxy::new(Timings::default(), &config)
         .dial(
             "iptv",
             Method::GET,

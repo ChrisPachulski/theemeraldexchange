@@ -89,6 +89,16 @@ The [self-host bundle](selfhost/docker-compose.yml) publishes the gateway for LA
   enforcement. [The recommender](crates/recommender/src/http.rs) also checks
   a dedicated event secret on its write endpoints.
 
+- [The fetcher](crates/fetch/src/lib.rs) carries every outbound request the
+  Rust services make. A `PublicFetcher` (URLs a member typed or an upstream
+  supplied) refuses private addresses and connects to the address it checked;
+  an `InternalFetcher` reaches only its configured origin. Its
+  [scan](crates/fetch/tests/no_bypass.rs) fails when a client is built
+  elsewhere.
+- [The content security policy](crates/gateway/src/csp.txt) for the web app is
+  sent by both Netlify and the gateway, report-only until switched on (see
+  `netlify.toml`).
+
 ### Playback and health
 
 A movie or episode playback request first goes to media-core. Compatible

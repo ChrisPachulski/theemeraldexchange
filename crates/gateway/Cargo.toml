@@ -18,7 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 auth = { path = "../auth" }
-# The migrator and ssrf_guard (later slices).
+# The migrator.
 media-core = { path = "../media-core" }
 # Internal principals and the telemetry scrubber.
 emerald-contracts = { path = "../emerald-contracts" }
@@ -29,6 +29,9 @@ tower-http = { version = "0.7", features = ["cors", "fs"] }
 http-body-util = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+# Every outbound request. reqwest below is for its URL and response types only;
+# emerald-fetch's no_bypass test refuses a client built from it.
+emerald-fetch = { path = "../fetch" }
 # stream: the media/transcode/iptv proxies pass bodies through unbuffered.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 serde.workspace = true
@@ -52,5 +55,6 @@ sentry = { version = "0.49", default-features = false, features = ["backtrace", 
 sentry-tracing = "0.49"
 
 [dev-dependencies]
+emerald-fetch = { path = "../fetch", features = ["test-seams"] }
 tempfile = "3"
 proptest.workspace = true

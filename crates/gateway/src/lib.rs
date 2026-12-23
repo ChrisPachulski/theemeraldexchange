@@ -88,7 +88,7 @@ impl AppState {
         AppState {
             auth: AuthState::new(pool, config.auth.clone()),
             spa_dir: config.auth.serve_spa.then(|| PathBuf::from("./dist")),
-            upstream: Upstream::default(),
+            upstream: Upstream::new(&config),
             stores: Arc::new(stores::Stores::new(&config)),
             item_locks: Arc::default(),
             syncplay: Arc::default(),
@@ -98,7 +98,7 @@ impl AppState {
             trailers: Arc::default(),
             suggestions: Arc::default(),
             usage: Arc::new(jsonl::JsonlLog::new(&config.usage_log_path)),
-            proxy: Arc::default(),
+            proxy: Arc::new(proxy::Proxy::new(proxy::Timings::default(), &config)),
             certs: Arc::default(),
             plex_links: Arc::default(),
             tunnel: Arc::new(telemetry::tunnel_limiter()),

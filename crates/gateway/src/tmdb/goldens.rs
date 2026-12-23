@@ -141,7 +141,7 @@ async fn replays_the_ts_tmdb_and_ratings_goldens() {
             }
             let path = match step.get("from_url") {
                 Some(from) => {
-                    let mut u = reqwest::Url::parse(last_url.as_deref().unwrap()).unwrap();
+                    let mut u = emerald_fetch::Url::parse(last_url.as_deref().unwrap()).unwrap();
                     if let Some(id) = from["id"].as_str() {
                         let p = trailer_id
                             .replace(u.path(), format!("/trailer/{id}/").as_str())

@@ -140,6 +140,11 @@ services:
       # loopback-only, so clients cannot forge these headers by reaching the
       # backend directly.
       TRUST_CLIENT_IP_HEADERS: "1"
+      # Sign-in requests per minute, per method and client address (empty =
+      # 10 / 20 / 300). See .env.example.
+      AUTH_RATE_LIMIT_PIN_PER_MINUTE: "${AUTH_RATE_LIMIT_PIN_PER_MINUTE:-}"
+      AUTH_RATE_LIMIT_OAUTH_PER_MINUTE: "${AUTH_RATE_LIMIT_OAUTH_PER_MINUTE:-}"
+      AUTH_RATE_LIMIT_CHECK_PER_MINUTE: "${AUTH_RATE_LIMIT_CHECK_PER_MINUTE:-}"
       # *arr / SAB are optional since plan 006 Phase 0: unset keys mean the
       # integration is not configured (typed 503 <service>_not_configured;
       # request features hidden) instead of a boot failure.

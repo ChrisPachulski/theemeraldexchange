@@ -80,7 +80,7 @@ pub enum ExchangeError {
 /// The WorkOS endpoints plus the in-flight native states. One per process.
 pub struct Workos {
     base: String,
-    http: reqwest::Client,
+    http: emerald_fetch::InternalFetcher,
     pub(crate) timeout: Duration,
     pub(crate) native_states: Nonces,
 }
@@ -94,10 +94,11 @@ impl Workos {
     pub fn at(base: &str) -> Workos {
         Workos {
             base: base.trim_end_matches('/').to_string(),
-            http: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+            http: emerald_fetch::InternalFetcher::builder()
+                .origin(base)
+                .no_redirects()
                 .build()
-                .expect("reqwest client builds"),
+                .expect("HTTP client builds"),
             timeout: EXCHANGE_TIMEOUT,
             native_states: Nonces::new(NATIVE_STATE_TTL),
         }
@@ -112,8 +113,9 @@ impl Workos {
         provider: Option<&str>,
         native: Option<(&str, &str)>,
     ) -> String {
-        let mut url = reqwest::Url::parse(&format!("{}/user_management/authorize", self.base))
-            .expect("WorkOS base URL parses");
+        let mut url =
+            emerald_fetch::Url::parse(&format!("{}/user_management/authorize", self.base))
+                .expect("WorkOS base URL parses");
         {
             let mut q = url.query_pairs_mut();
             q.append_pair(
@@ -331,7 +333,7 @@ fn spa_redirect(
         config.allowed_origins.first().cloned()
     };
     let location = match base
-        .and_then(|b| reqwest::Url::parse(&b).ok())
+        .and_then(|b| emerald_fetch::Url::parse(&b).ok())
         .and_then(|b| b.join("/").ok())
     {
         Some(mut url) => {

@@ -242,14 +242,15 @@ async fn call_claude(config: &Config, api_base: &str, user: String) -> Option<Va
         "messages": [{"role": "user", "content": user}],
     }))
     .expect("plain data serializes");
-    let client = reqwest::Client::builder()
+    let client = emerald_fetch::InternalFetcher::builder()
+        .origin(api_base)
         // Never forward the key to wherever a redirect points.
-        .redirect(reqwest::redirect::Policy::none())
+        .no_redirects()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(600))
         .build()
         .ok()?;
-    let mut api_key = reqwest::header::HeaderValue::from_str(key).ok()?;
+    let mut api_key = emerald_fetch::header::HeaderValue::from_str(key).ok()?;
     api_key.set_sensitive(true);
     let url = format!("{}/v1/messages", api_base.trim_end_matches('/'));
     let mut attempt = 0;
@@ -258,7 +259,7 @@ async fn call_claude(config: &Config, api_base: &str, user: String) -> Option<Va
             .post(&url)
             .header("x-api-key", api_key.clone())
             .header("anthropic-version", ANTHROPIC_VERSION)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(emerald_fetch::header::CONTENT_TYPE, "application/json")
             .body(body.clone())
             .send()
             .await;

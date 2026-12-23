@@ -1,18 +1,20 @@
 //! Sidecar subtitles: OpenSubtitles download + Whisper transcription.
 
 use super::*;
-use crate::ssrf_guard;
 
 /// Longer-lived client than [`transcoder_http`]: an OpenSubtitles search +
 /// download is three sequential internet round-trips, not a LAN hop.
-pub(super) fn subtitles_http() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .unwrap_or_default()
-    })
+/// Scoped to the configured API base.
+pub(super) fn subtitles_http(base: &str) -> emerald_fetch::InternalFetcher {
+    static CLIENT: std::sync::OnceLock<emerald_fetch::InternalFetcher> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            emerald_fetch::InternalFetcher::builder()
+                .timeout(std::time::Duration::from_secs(15))
+                .build()
+                .expect("HTTP client (TLS init)")
+        })
+        .for_origin(base)
 }
 
 /// Base URL for the OpenSubtitles REST API; overridable for tests/stubs.
@@ -135,7 +137,10 @@ pub(super) async fn list_subtitles(
 
 /// OpenSubtitles refused the call (bad key, daily limit): its status, not an
 /// empty result that would read as "no subtitles exist".
-fn opensubtitles_ok(resp: reqwest::Response, what: &str) -> AppResult<reqwest::Response> {
+fn opensubtitles_ok(
+    resp: emerald_fetch::Response,
+    what: &str,
+) -> AppResult<emerald_fetch::Response> {
     if resp.status().is_success() {
         return Ok(resp);
     }
@@ -176,137 +181,58 @@ pub(super) async fn subtitle_file(
         .into_response())
 }
 
-/// Reachability policy for the [`fetch_subtitle_link`] hop. Production is
-/// always `Guarded`. The size-cap and redirect tests below serve from a
-/// `127.0.0.1` listener -- an address the guard correctly refuses -- so the
-/// non-SSRF tests need the reachability check skipped to reach the
-/// streaming/decode paths they are actually about. The permissive variant is
-/// `#[cfg(test)]`: it does not exist in a release build, so this is a test
-/// seam, not a production bypass. `download_subtitle_rejects_redirect_to_loopback`
-/// pins that the public entry point still guards every hop.
-#[derive(Clone, Copy)]
-enum LinkReachability {
-    Guarded,
-    #[cfg(test)]
-    SkipForLoopbackTests,
-    /// Skip the guard on the first hop only -- the test harness runs entirely
-    /// on 127.0.0.1, which the guard correctly refuses -- while every
-    /// redirect target is still guarded for real. This is what proves
-    /// `guard_url` revalidates each `Location`, not just the initial URL.
-    #[cfg(test)]
-    SkipFirstHopForLoopbackTests,
-}
-
 /// Read a JSON body through the same declared-then-streamed size cap as the
 /// `.srt` body itself, rather than `.json()`, which buffers to EOF with no
 /// bound. `what` names the hop for the error message. These two hops go to
 /// `opensubtitles_base()` (operator config, not attacker input), so no SSRF
 /// guard applies here -- only the memory-exhaustion bound.
-async fn read_capped_json(mut resp: reqwest::Response, what: &str) -> AppResult<Value> {
+async fn read_capped_json(resp: emerald_fetch::Response, what: &str) -> AppResult<Value> {
     let cap = crate::subtitles::MAX_SUBTITLE_API_JSON_BYTES;
-    let too_big = || {
-        AppError::Internal(format!(
-            "opensubtitles {what} body exceeds {cap} byte limit"
-        ))
-    };
-    if let Some(len) = resp.content_length()
-        && len as usize > cap
-    {
-        return Err(too_big());
-    }
-    let mut body: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| AppError::Internal(format!("opensubtitles {what} body: {e}")))?
-    {
-        body.extend_from_slice(&chunk);
-        if body.len() > cap {
-            return Err(too_big());
-        }
-    }
+    let body = emerald_fetch::read_capped(resp, cap).await.map_err(|e| {
+        AppError::Internal(if e.is_too_large() {
+            format!("opensubtitles {what} body exceeds {cap} byte limit")
+        } else {
+            format!("opensubtitles {what} body: {e}")
+        })
+    })?;
     serde_json::from_slice(&body)
         .map_err(|e| AppError::Internal(format!("opensubtitles {what} body: {e}")))
 }
 
-/// Fetch the OpenSubtitles-supplied `link` -- attacker-influenced, since it
-/// comes back inside the download-lookup response -- through a redirect-
-/// revalidating SSRF guard, mirroring `podcasts::fetch_feed_inner`: a
-/// dedicated client with `redirect::Policy::none()` so every hop (the
-/// initial URL AND each `Location`) clears [`ssrf_guard::guard_url`] before
-/// we connect, plus the same declared-then-streamed byte cap used for the
-/// two JSON hops above.
-async fn fetch_subtitle_link(link: &str, reach: LinkReachability) -> AppResult<Vec<u8>> {
-    let mut current = reqwest::Url::parse(link).map_err(|_| {
+/// Fetch the OpenSubtitles-supplied `link`. It comes from a response body, so
+/// it is as untrusted as a typed URL: a public fetch, every hop checked, with
+/// the same byte cap as the JSON hops above.
+async fn fetch_subtitle_link(link: &str) -> AppResult<Vec<u8>> {
+    let url = emerald_fetch::Url::parse(link).map_err(|_| {
         AppError::Internal("opensubtitles download returned an invalid link".into())
     })?;
-    let client = reqwest::Client::builder()
+    let resp = emerald_fetch::PublicFetcher::builder()
         .timeout(std::time::Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|e| AppError::Internal(format!("subtitle client build failed: {e}")))?;
-
-    let cap = crate::subtitles::MAX_SUBTITLE_BYTES;
-    let too_big = || AppError::Internal(format!("subtitle body exceeds {cap} byte limit"));
-
-    for _hop in 0..=ssrf_guard::MAX_REDIRECTS {
-        let must_guard = match reach {
-            LinkReachability::Guarded => true,
-            #[cfg(test)]
-            LinkReachability::SkipForLoopbackTests => false,
-            #[cfg(test)]
-            LinkReachability::SkipFirstHopForLoopbackTests => _hop != 0,
-        };
-        if must_guard {
-            ssrf_guard::guard_url(&current)
-                .await
-                .map_err(AppError::Internal)?;
-        }
-        let mut resp = client
-            .get(current.clone())
-            .header("User-Agent", OPENSUBTITLES_USER_AGENT)
-            .send()
-            .await
-            .map_err(|e| AppError::Internal(format!("subtitle fetch failed: {e}")))?;
-
-        if resp.status().is_redirection() {
-            let location = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| {
-                    AppError::Internal("subtitle fetch failed: redirect without location".into())
-                })?;
-            current = current.join(location).map_err(|_| {
-                AppError::Internal(format!(
-                    "subtitle fetch failed: bad redirect target: {location}"
-                ))
-            })?;
-            continue;
-        }
-
-        if let Some(len) = resp.content_length()
-            && len as usize > cap
-        {
-            return Err(too_big());
-        }
-        let mut body: Vec<u8> = Vec::new();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| AppError::Internal(format!("subtitle fetch body: {e}")))?
-        {
-            body.extend_from_slice(&chunk);
-            if body.len() > cap {
-                return Err(too_big());
-            }
-        }
-        return Ok(body);
+        .map_err(|e| AppError::Internal(format!("subtitle client build failed: {e}")))?
+        .get(url)
+        .header("User-Agent", OPENSUBTITLES_USER_AGENT)
+        .send()
+        .await
+        .map_err(|e| {
+            AppError::Internal(match e.blocked() {
+                Some(refusal) => refusal.to_string(),
+                None => format!("subtitle fetch failed: {e}"),
+            })
+        })?;
+    if resp.status().is_redirection() {
+        return Err(AppError::Internal(
+            "subtitle fetch failed: redirect without location".into(),
+        ));
     }
-    Err(AppError::Internal(format!(
-        "subtitle fetch failed: too many redirects (>{})",
-        ssrf_guard::MAX_REDIRECTS
-    )))
+    let cap = crate::subtitles::MAX_SUBTITLE_BYTES;
+    emerald_fetch::read_capped(resp, cap).await.map_err(|e| {
+        AppError::Internal(if e.is_too_large() {
+            format!("subtitle body exceeds {cap} byte limit")
+        } else {
+            format!("subtitle fetch body: {e}")
+        })
+    })
 }
 
 pub(super) async fn download_subtitle(
@@ -315,15 +241,7 @@ pub(super) async fn download_subtitle(
     Path((kind, id)): Path<(String, i64)>,
     body: Option<Json<SubtitleLangBody>>,
 ) -> AppResult<Json<Value>> {
-    download_subtitle_inner(
-        state,
-        claims.map(|Extension(c)| c),
-        kind,
-        id,
-        body,
-        LinkReachability::Guarded,
-    )
-    .await
+    download_subtitle_inner(state, claims.map(|Extension(c)| c), kind, id, body).await
 }
 
 async fn download_subtitle_inner(
@@ -332,7 +250,6 @@ async fn download_subtitle_inner(
     kind: String,
     id: i64,
     body: Option<Json<SubtitleLangBody>>,
-    reach: LinkReachability,
 ) -> AppResult<Json<Value>> {
     require_admin(&claims, &state.config.principal_mode)?;
     let Some(api_key) = state.config.opensubtitles_api_key.clone() else {
@@ -361,7 +278,7 @@ async fn download_subtitle_inner(
     };
     search_url.push_str("&order_by=download_count&order_direction=desc");
 
-    let http = subtitles_http();
+    let http = subtitles_http(&base);
     let search_resp = http
         .get(&search_url)
         .header("Api-Key", &api_key)
@@ -390,7 +307,7 @@ async fn download_subtitle_inner(
             "opensubtitles download returned no link".into(),
         ));
     };
-    let body = fetch_subtitle_link(link, reach).await?;
+    let body = fetch_subtitle_link(link).await?;
     let srt = String::from_utf8_lossy(&body).into_owned();
 
     let vtt = crate::subtitles::srt_to_vtt(&crate::subtitles::strip_ads(&srt));
@@ -772,43 +689,26 @@ mod tests {
         (state, movie_id)
     }
 
-    /// Point `opensubtitles_base()` at `base` and run the handler with a
-    /// caller-chosen reachability policy, failing the test rather than
-    /// hanging if it does not settle. The budget is deliberately shorter than
-    /// `subtitles_http()`'s own 15s client timeout, so "bailed on the size
+    /// Point `opensubtitles_base()` at `base` (which stands in for a public
+    /// host) and run the handler, failing the test rather than hanging if it
+    /// does not settle. The budget is deliberately shorter than
+    /// `subtitles_http`'s own 15s client timeout, so "bailed on the size
     /// cap" cannot be confused with "gave up when the request timed out".
-    async fn download_subtitle_inner_bounded(
-        base: &str,
-        state: AppState,
-        movie_id: i64,
-        reach: LinkReachability,
-    ) -> AppResult<Json<Value>> {
-        let _guard = OPENSUBTITLES_ENV.lock().await;
-        unsafe { std::env::set_var("OPENSUBTITLES_API_URL", base) };
-        let out = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            download_subtitle_inner(state, None, "movie".to_string(), movie_id, None, reach),
-        )
-        .await;
-        unsafe { std::env::remove_var("OPENSUBTITLES_API_URL") };
-        out.expect("download_subtitle must settle on its own, not stall until the request timeout")
-    }
-
-    /// The plain-path helper used by every test that is not itself about the
-    /// SSRF guard: the `.srt` hop's reachability check is skipped because the
-    /// test server is on 127.0.0.1, which the guard correctly refuses.
     async fn download_subtitle_bounded(
         base: &str,
         state: AppState,
         movie_id: i64,
     ) -> AppResult<Json<Value>> {
-        download_subtitle_inner_bounded(
-            base,
-            state,
-            movie_id,
-            LinkReachability::SkipForLoopbackTests,
+        let _guard = OPENSUBTITLES_ENV.lock().await;
+        emerald_fetch::test_seams::treat_url_as_public(base);
+        unsafe { std::env::set_var("OPENSUBTITLES_API_URL", base) };
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            download_subtitle_inner(state, None, "movie".to_string(), movie_id, None),
         )
-        .await
+        .await;
+        unsafe { std::env::remove_var("OPENSUBTITLES_API_URL") };
+        out.expect("download_subtitle must settle on its own, not stall until the request timeout")
     }
 
     fn assert_subtitle_size_cap_error(err: &AppError) {
@@ -1090,27 +990,19 @@ mod tests {
         assert_subtitle_size_cap_error(&err);
     }
 
-    /// `guard_url` must revalidate every redirect hop, not just the initial
-    /// link -- a 302 the OpenSubtitles response's own `link` issues into
-    /// loopback/link-local space must be rejected before any connection to
-    /// that target is attempted. Only the first hop's guard is skipped here
-    /// (the test server itself is on 127.0.0.1); the `/redirect` target is
-    /// guarded for real, which is what proves per-hop revalidation rather
-    /// than just an initial-URL check.
+    /// The guard re-checks every redirect hop, not just the initial link: a
+    /// 302 the OpenSubtitles `link` issues into loopback/link-local space must
+    /// be refused before any connection. Only this test's own listener counts
+    /// as public; the redirect target is checked for real.
     #[tokio::test]
     async fn download_subtitle_rejects_redirect_to_loopback() {
         let tmp = tempfile::tempdir().unwrap();
         let (state, movie_id) = test_state_opensubtitles(tmp.path()).await;
         let base = spawn_opensubtitles_redirect_server("http://169.254.169.254/latest/meta-data/");
 
-        let err = download_subtitle_inner_bounded(
-            &base,
-            state,
-            movie_id,
-            LinkReachability::SkipFirstHopForLoopbackTests,
-        )
-        .await
-        .expect_err("a redirect into link-local space must be rejected");
+        let err = download_subtitle_bounded(&base, state, movie_id)
+            .await
+            .expect_err("a redirect into link-local space must be rejected");
         let msg = err.to_string();
         assert!(
             msg.contains("blocked private/reserved address")

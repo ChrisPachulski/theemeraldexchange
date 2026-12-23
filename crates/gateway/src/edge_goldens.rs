@@ -231,8 +231,13 @@ async fn replays_the_ts_edge_goldens() {
             "{name}: request id"
         );
         for h in ["content-security-policy", "x-frame-options"] {
+            let page = ts_ct.is_some_and(|c| c.starts_with("text/html"));
             if too_large {
                 assert!(header(h).is_some(), "{name}: {h}");
+            } else if page && h == "content-security-policy" {
+                // Pages have since gained directives; the recorded one stays.
+                let (got, ts) = (header(h).unwrap(), ts_header(h).unwrap());
+                assert!(got.contains(ts), "{name}: {h}: {got}");
             } else {
                 assert_eq!(header(h).as_deref(), ts_header(h), "{name}: {h}");
             }

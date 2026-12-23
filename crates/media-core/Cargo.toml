@@ -34,7 +34,8 @@ chrono = { version = "0.4", features = ["serde"] }
 # Snapshot/sync schedules (node-cron syntax), shared with iptv and the gateway.
 croner = "4"
 walkdir = "2"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# Every outbound request. No reqwest here, so no unchecked client either.
+emerald-fetch = { path = "../fetch" }
 sha2.workspace = true
 # Photo scan: EXIF taken-at/dimensions without spawning ffprobe per image.
 kamadak-exif = "0.6"
@@ -54,5 +55,6 @@ lofty = "0.25.4"
 libc = "0.2"
 
 [dev-dependencies]
+emerald-fetch = { path = "../fetch", features = ["test-seams"] }
 tempfile = "3"
 proptest.workspace = true

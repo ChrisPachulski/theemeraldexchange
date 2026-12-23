@@ -114,10 +114,10 @@ dependencies = [
  "chrono",
  "croner",
  "emerald-contracts",
+ "emerald-fetch",
  "media-core",
  "rand 0.10.4",
  "regex",
- "reqwest 0.12.28",
  "ring",
  "serde",
  "serde_json",
@@ -979,6 +979,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "emerald-fetch"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "reqwest 0.12.28",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "enum-as-inner"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1250,6 +1260,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "emerald-contracts",
+ "emerald-fetch",
  "futures-util",
  "http-body-util",
  "indexmap",
@@ -1903,6 +1914,7 @@ dependencies = [
  "chrono",
  "croner",
  "emerald-contracts",
+ "emerald-fetch",
  "flate2",
  "futures-util",
  "libc",
@@ -1911,7 +1923,6 @@ dependencies = [
  "proptest",
  "quick-xml 0.42.0",
  "regex",
- "reqwest 0.12.28",
  "sentry",
  "sentry-tracing",
  "serde",
@@ -2185,6 +2196,7 @@ dependencies = [
  "chrono",
  "croner",
  "emerald-contracts",
+ "emerald-fetch",
  "fast_image_resize",
  "http-body",
  "image",
@@ -2194,7 +2206,6 @@ dependencies = [
  "proptest",
  "quick-xml 0.41.0",
  "regex",
- "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2657,9 +2668,10 @@ name = "pin-staleness"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "emerald-fetch",
  "regex",
- "reqwest 0.12.28",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -3023,12 +3035,12 @@ dependencies = [
  "candle-transformers",
  "chrono",
  "emerald-contracts",
+ "emerald-fetch",
  "form_urlencoded",
  "libsqlite3-sys",
  "media-core",
  "rand_pcg",
  "rayon",
- "reqwest 0.12.28",
  "sentry",
  "sentry-tracing",
  "serde",
@@ -3092,7 +3104,6 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
- "futures-channel",
  "futures-core",
  "futures-util",
  "http",

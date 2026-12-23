@@ -301,7 +301,9 @@ pub(super) async fn warm_path(state: &AppState, claims: &Option<InternalClaims>,
         "{}/api/transcode/warm",
         transcoder_url.trim_end_matches('/')
     );
-    let mut request = transcoder_http().post(&url).json(&json!({ "path": path }));
+    let mut request = transcoder_http(transcoder_url)
+        .post(&url)
+        .json(&json!({ "path": path }));
     if let Some(bearer) = mint_transcoder_principal(state, claims) {
         request = request.bearer_auth(bearer);
     }

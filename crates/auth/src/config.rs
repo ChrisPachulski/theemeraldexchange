@@ -34,6 +34,8 @@ pub struct Config {
     pub serve_spa: bool,
     pub is_prod: bool,
     pub trust_client_ip_headers: bool,
+    /// Sign-in limits per client address and minute.
+    pub rate_limits: crate::ratelimit::Limits,
     pub apple_client_id: Option<String>,
     pub google_client_ids: Vec<String>,
     pub workos_client_id: Option<String>,
@@ -203,6 +205,23 @@ impl Config {
             );
         }
 
+        // A typo or a zero would silently change who can sign in: refuse it.
+        let per_minute = |k: &str, default: u32| {
+            match opt(k) {
+            None => Ok(default),
+            Some(v) => v.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                format!("Invalid {k}: {v:?}. Expected a whole number of requests per minute, at least 1.")
+            }),
+        }
+        };
+        let limits = crate::ratelimit::Limits::default();
+        let rate_limits = crate::ratelimit::Limits {
+            pin: per_minute("AUTH_RATE_LIMIT_PIN_PER_MINUTE", limits.pin)?,
+            oauth: per_minute("AUTH_RATE_LIMIT_OAUTH_PER_MINUTE", limits.oauth)?,
+            check: per_minute("AUTH_RATE_LIMIT_CHECK_PER_MINUTE", limits.check)?,
+            ..limits
+        };
+
         Ok(Config {
             session_secret,
             stream_token_secret,
@@ -213,6 +232,7 @@ impl Config {
             serve_spa,
             is_prod,
             trust_client_ip_headers: flag("TRUST_CLIENT_IP_HEADERS"),
+            rate_limits,
             apple_client_id,
             google_client_ids,
             workos_client_id,
@@ -493,6 +513,26 @@ mod tests {
             dev(&[("ADMIN_SUBS", "plex:12345")]).unwrap().admin_subs,
             ["plex:12345"]
         );
+    }
+
+    #[test]
+    fn sign_in_limits_default_and_override() {
+        let d = dev(&[]).unwrap().rate_limits;
+        assert_eq!((d.pin, d.oauth, d.check), (10, 20, 300));
+        let c = dev(&[
+            ("AUTH_RATE_LIMIT_PIN_PER_MINUTE", " 5 "),
+            ("AUTH_RATE_LIMIT_OAUTH_PER_MINUTE", "40"),
+            ("AUTH_RATE_LIMIT_CHECK_PER_MINUTE", ""),
+        ])
+        .unwrap()
+        .rate_limits;
+        assert_eq!((c.pin, c.oauth, c.check), (5, 40, 300));
+        for bad in ["0", "-1", "ten", "1.5"] {
+            let e = dev(&[("AUTH_RATE_LIMIT_PIN_PER_MINUTE", bad)])
+                .err()
+                .unwrap();
+            assert!(e.contains("AUTH_RATE_LIMIT_PIN_PER_MINUTE"), "{e}");
+        }
     }
 
     #[test]

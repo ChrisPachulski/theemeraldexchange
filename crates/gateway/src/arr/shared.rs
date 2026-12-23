@@ -398,7 +398,7 @@ pub fn query_pairs(uri: &axum::http::Uri) -> Vec<(String, String)> {
     let Some(q) = uri.query() else {
         return vec![];
     };
-    reqwest::Url::parse(&format!("http://q/?{q}"))
+    emerald_fetch::Url::parse(&format!("http://q/?{q}"))
         .map(|u| {
             u.query_pairs()
                 .map(|(k, v)| (k.into_owned(), v.into_owned()))

@@ -15,6 +15,10 @@ fn ext(stubs: &Stubs, fake: &str) -> External {
     ext
 }
 
+fn public() -> emerald_fetch::PublicFetcher {
+    emerald_fetch::PublicFetcher::builder().build().unwrap()
+}
+
 fn pattern(len: usize, seed: usize) -> Vec<u8> {
     (0..len).map(|i| ((i + seed) & 0xff) as u8).collect()
 }
@@ -152,7 +156,7 @@ async fn ytdlp_failure_no_https_line_or_a_bad_id_is_none() {
 async fn stitches_multiple_sub_cap_windows_back_into_the_stream() {
     let len = CHUNK + 524_288;
     let fake = Fake::start(vec![Route::stream("/gv/video", len, 0, 200)]).await;
-    let client = reqwest::Client::new();
+    let client = public();
     let out = fetch_ranged(
         &client,
         &format!("{}/gv/video?x=1", fake.url),
@@ -171,7 +175,7 @@ async fn stitches_multiple_sub_cap_windows_back_into_the_stream() {
 #[tokio::test]
 async fn a_stream_under_one_window_is_one_request() {
     let fake = Fake::start(vec![Route::stream("/gv/audio", 1000, 7, 200)]).await;
-    let client = reqwest::Client::new();
+    let client = public();
     let out = fetch_ranged(&client, &format!("{}/gv/audio", fake.url), MAX_STREAM_BYTES)
         .await
         .unwrap();
@@ -184,17 +188,40 @@ async fn a_stream_under_one_window_is_one_request() {
 #[tokio::test]
 async fn a_non_2xx_window_fails() {
     let fake = Fake::start(vec![Route::stream("/gv/x", 10, 0, 403)]).await;
-    let client = reqwest::Client::new();
+    let client = public();
     let e = fetch_ranged(&client, &format!("{}/gv/x", fake.url), MAX_STREAM_BYTES)
         .await
         .unwrap_err();
     assert_eq!(e, "range 0-1048575: HTTP 403");
 }
 
+/// The stream URLs come out of the resolver's output, so one naming an
+/// address inside the network is refused before anything is dialed.
+#[tokio::test]
+async fn a_stream_url_inside_the_network_is_never_dialed() {
+    let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = trap.local_addr().unwrap().port();
+    for host in [
+        "127.0.0.1",
+        "2130706433",
+        "[::1]",
+        "localhost",
+        "media-core",
+    ] {
+        let url = format!("http://{host}:{port}/v");
+        let e = fetch_ranged(&public(), &url, MAX_STREAM_BYTES)
+            .await
+            .unwrap_err();
+        assert!(e.contains("blocked"), "{host}: {e}");
+    }
+    let dialed = tokio::time::timeout(Duration::from_millis(50), trap.accept()).await;
+    assert!(dialed.is_err(), "something connected");
+}
+
 #[tokio::test]
 async fn a_stream_past_the_cap_fails() {
     let fake = Fake::start(vec![Route::stream("/gv/big", 3 * CHUNK, 0, 200)]).await;
-    let client = reqwest::Client::new();
+    let client = public();
     let e = fetch_ranged(&client, &format!("{}/gv/big", fake.url), 2 * CHUNK)
         .await
         .unwrap_err();
@@ -216,7 +243,7 @@ async fn muxes_the_pair_into_one_file_and_reuses_it_while_fresh() {
     stubs.resolve("muxAAAAAAAA", &pair_json(&fake.url, "v", "a"));
     let t = Trailers::default();
     let r = t.resolve(&ext, "muxAAAAAAAA").await.unwrap();
-    let client = reqwest::Client::new();
+    let client = public();
     let path = t
         .ensure_muxed(&client, &ext, "muxAAAAAAAA", &r)
         .await
@@ -259,7 +286,7 @@ async fn concurrent_requests_for_one_id_share_a_single_download() {
     stubs.resolve("oneAAAAAAAA", &pair_json(&fake.url, "v", "a"));
     let t = Arc::new(Trailers::default());
     let r = t.resolve(&ext, "oneAAAAAAAA").await.unwrap();
-    let client = reqwest::Client::new();
+    let client = public();
     let spawn = || {
         let (t, ext, r, client) = (t.clone(), ext.clone(), r.clone(), client.clone());
         tokio::spawn(async move { t.ensure_muxed(&client, &ext, "oneAAAAAAAA", &r).await })
@@ -287,7 +314,7 @@ async fn a_failed_mux_is_an_error_and_leaves_no_part_files() {
     stubs.resolve("ffxAAAAAAAA", &pair_json(&fake.url, "a", "a"));
     let t = Trailers::default();
     let r = t.resolve(&ext, "ffxAAAAAAAA").await.unwrap();
-    let client = reqwest::Client::new();
+    let client = public();
     let e = t
         .ensure_muxed(&client, &ext, "ffxAAAAAAAA", &r)
         .await
@@ -311,7 +338,7 @@ async fn only_an_adaptive_pair_with_a_valid_id_is_muxed() {
     let stubs = Stubs::new();
     let ext = ext(&stubs, "http://127.0.0.1:9");
     let t = Trailers::default();
-    let client = reqwest::Client::new();
+    let client = public();
     let progressive: Resolved = serde_json::from_str(
         r#"{"hls":null,"progressive":"https://p","video":{"url":"https://v"},"audio":null}"#,
     )

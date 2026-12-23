@@ -4,8 +4,7 @@
 //! re-checks every redirect hop with the SSRF guard.
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use media_core::ssrf_guard;
-use reqwest::Url;
+use emerald_fetch::{InternalFetcher, MAX_REDIRECTS, PublicFetcher, Response, Url, header};
 use serde_json::Value;
 
 use crate::config::Config;
@@ -382,7 +381,7 @@ impl Kind {
 
 pub struct Client {
     creds: Creds,
-    http: reqwest::Client,
+    http: Upstream,
     /// Bulk actions that would remove existing rows on an empty response.
     pub(crate) populated_lists: Vec<String>,
 }
@@ -408,11 +407,8 @@ pub(crate) fn retry_at(value: &str, now: i64) -> Option<i64> {
 
 impl Client {
     pub fn new(creds: Creds, timeout_ms: u64) -> Result<Self, String> {
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(timeout_ms))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| e.without_url().to_string())?;
+        let timeout = std::time::Duration::from_millis(timeout_ms);
+        let http = Upstream::new(&creds.host, Some(timeout), None)?;
         Ok(Client {
             creds,
             http,
@@ -443,13 +439,11 @@ impl Client {
                 other => Rejected(other.diagnostic(&label)),
             })?;
         let status = response.status();
-        if !status.is_success() || status == reqwest::StatusCode::PARTIAL_CONTENT {
+        if !status.is_success() || status == emerald_fetch::StatusCode::PARTIAL_CONTENT {
             let message = format!("{label}_{}", status.as_u16());
             return Err(
                 if matches!(status.as_u16(), 206 | 408 | 500 | 502 | 503 | 504)
-                    && !response
-                        .headers()
-                        .contains_key(reqwest::header::RETRY_AFTER)
+                    && !response.headers().contains_key(header::RETRY_AFTER)
                 {
                     Transient(message)
                 } else {
@@ -592,7 +586,7 @@ impl Client {
         };
         let status = res.status().as_u16();
         if !res.status().is_success() {
-            let retry = res.headers().get(reqwest::header::RETRY_AFTER);
+            let retry = res.headers().get(header::RETRY_AFTER);
             if matches!(status, 401 | 403 | 408 | 429 | 502 | 503 | 504) || retry.is_some() {
                 let until = retry
                     .and_then(|h| h.to_str().ok())
@@ -629,16 +623,46 @@ impl Client {
     }
 }
 
-/// GET a trusted, operator-configured URL (the panel, an external EPG feed;
-/// sometimes plain http) and return the first non-redirect response. A 30x is
-/// upstream-controlled, so every redirect target goes through the SSRF guard
-/// before it is dialed. `http` must not follow redirects itself. Errors never
-/// carry the URL: a panel URL holds the provider password.
-pub async fn send_guarded(
-    http: &reqwest::Client,
-    url: Url,
-    label: &str,
-) -> Result<reqwest::Response, String> {
+/// The two ways this service reaches the provider side: the operator's own
+/// URL (sometimes plain http, sometimes on the LAN) at exactly its origin, and
+/// everything a playlist or a redirect names, which must be public and is
+/// dialed at the address that was checked. Neither follows a redirect by
+/// itself: [`fetch_guarded`] moves a request from the first to the second.
+#[derive(Clone)]
+pub struct Upstream {
+    trusted: InternalFetcher,
+    public: PublicFetcher,
+}
+
+impl Upstream {
+    /// `trusted` is the CONFIGURED URL (XTREAM_HOST, an external EPG feed).
+    /// `timeout` bounds one hop including its body; None leaves the bound to
+    /// the caller. Errors carry no URL.
+    pub fn new(
+        trusted: &str,
+        timeout: Option<std::time::Duration>,
+        user_agent: Option<&str>,
+    ) -> Result<Upstream, String> {
+        let mut internal = InternalFetcher::builder().origin(trusted).no_redirects();
+        let mut public = PublicFetcher::builder().no_redirects();
+        if let Some(t) = timeout {
+            (internal, public) = (internal.timeout(t), public.timeout(t));
+        }
+        if let Some(ua) = user_agent {
+            (internal, public) = (internal.user_agent(ua), public.user_agent(ua));
+        }
+        Ok(Upstream {
+            trusted: internal.build().map_err(|e| e.without_url().to_string())?,
+            public: public.build().map_err(|e| e.without_url().to_string())?,
+        })
+    }
+}
+
+/// GET a trusted, operator-configured URL (the panel, an external EPG feed)
+/// and return the first non-redirect response. A 30x is upstream-controlled,
+/// so every redirect target must be public. Errors never carry the URL: a
+/// panel URL holds the provider password.
+pub async fn send_guarded(http: &Upstream, url: Url, label: &str) -> Result<Response, String> {
     fetch_guarded(http, url, None, false)
         .await
         .map_err(|e| e.diagnostic(label))
@@ -646,7 +670,7 @@ pub async fn send_guarded(
 
 #[derive(Debug)]
 pub enum FetchError {
-    /// The SSRF guard refused a hop.
+    /// The fetcher refused a hop.
     Blocked(String),
     /// A transport error (the message never carries the URL).
     Failed(String),
@@ -672,36 +696,43 @@ impl FetchError {
     }
 }
 
-/// GET with redirects driven by hand: every redirect hop goes through
-/// [`guard`], and so does the first unless it is the operator-trusted panel
-/// (`guard_first` false: guardedFetchTrustedOrigin; true: guardedFetch).
-/// `range` is forwarded as the Range header. The response's `url()` is the
-/// URL that answered, after any redirects.
+impl From<emerald_fetch::FetchError> for FetchError {
+    fn from(e: emerald_fetch::FetchError) -> Self {
+        if let Some(refusal) = e.blocked() {
+            FetchError::Blocked(refusal.to_string())
+        } else if e.is_timeout() {
+            FetchError::Timeout
+        } else {
+            FetchError::Failed(e.without_url().to_string())
+        }
+    }
+}
+
+/// GET with redirects driven by hand: every redirect hop is a public fetch,
+/// and so is the first unless it is the operator-trusted panel (`guard_first`
+/// false: guardedFetchTrustedOrigin; true: guardedFetch). `range` is forwarded
+/// as the Range header. The response's `url()` is the URL that answered, after
+/// any redirects.
 pub async fn fetch_guarded(
-    http: &reqwest::Client,
+    http: &Upstream,
     mut url: Url,
     range: Option<&str>,
     guard_first: bool,
-) -> Result<reqwest::Response, FetchError> {
-    for hop in 0..=ssrf_guard::MAX_REDIRECTS {
-        if hop > 0 || guard_first {
-            guard(&url).await.map_err(FetchError::Blocked)?;
-        }
-        let mut req = http.get(url.clone());
+) -> Result<Response, FetchError> {
+    for hop in 0..=MAX_REDIRECTS {
+        let mut req = if hop > 0 || guard_first {
+            http.public.get(url.clone())
+        } else {
+            http.trusted.get(url.clone())
+        };
         if let Some(r) = range {
-            req = req.header(reqwest::header::RANGE, r);
+            req = req.header(header::RANGE, r);
         }
-        let res = req.send().await.map_err(|e| {
-            if e.is_timeout() {
-                FetchError::Timeout
-            } else {
-                FetchError::Failed(e.without_url().to_string())
-            }
-        })?;
+        let res = req.send().await?;
         if res.status().is_redirection()
             && let Some(loc) = res
                 .headers()
-                .get(reqwest::header::LOCATION)
+                .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok())
         {
             url = url.join(loc).map_err(|_| FetchError::BadRedirect)?;
@@ -712,29 +743,11 @@ pub async fn fetch_guarded(
     Err(FetchError::TooManyRedirects)
 }
 
-/// The SSRF guard for every upstream hop that is not the trusted panel:
-/// http(s) only, no private/internal host, and a name must resolve public.
-pub async fn guard(url: &Url) -> Result<(), String> {
-    #[cfg(test)]
-    if url.host_str() == Some("127.0.0.1")
-        && url
-            .port()
-            .is_some_and(|p| TEST_PUBLIC_PORTS.lock().unwrap().contains(&p))
-    {
-        return Ok(());
-    }
-    ssrf_guard::guard_url(url).await
-}
-
-/// Loopback ports tests treat as public hosts (a fake CDN), so redirect and
-/// rewrite paths run against local servers. Never compiled into the binary.
-#[cfg(test)]
-static TEST_PUBLIC_PORTS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
-
+/// Treat the local server at `base` as a public host (a fake CDN), so
+/// redirect and rewrite paths run against it.
 #[cfg(test)]
 pub(crate) fn test_public(base: &str) {
-    let port = Url::parse(base).unwrap().port().unwrap();
-    TEST_PUBLIC_PORTS.lock().unwrap().push(port);
+    emerald_fetch::test_seams::treat_url_as_public(base);
 }
 
 #[cfg(test)]

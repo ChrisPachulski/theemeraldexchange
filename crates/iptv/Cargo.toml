@@ -17,7 +17,7 @@ name = "iptv"
 path = "src/lib.rs"
 
 [dependencies]
-# ssrf_guard, the schema_migrations migrator and verify_principal.
+# The schema_migrations migrator and verify_principal.
 media-core = { path = "../media-core" }
 # Stream tokens and internal principals.
 emerald-contracts = { path = "../emerald-contracts" }
@@ -25,7 +25,8 @@ ulid.workspace = true
 axum = { version = "0.8", features = ["json", "query", "macros"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync", "io-util", "process", "fs"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# Every outbound request. No reqwest here, so no unchecked client either.
+emerald-fetch = { path = "../fetch" }
 futures-util = { version = "0.3", default-features = false }
 tokio-util = { version = "0.7", features = ["io"] }
 # SIGTERM for a remux child (tokio only sends SIGKILL).
@@ -52,6 +53,7 @@ regex.workspace = true
 requires-ffmpeg = []
 
 [dev-dependencies]
+emerald-fetch = { path = "../fetch", features = ["test-seams"] }
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

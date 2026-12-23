@@ -18,8 +18,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use emerald_fetch::{FetchError, InternalFetcher};
 use regex::Regex;
 
+/// The only origin this tool fetches from.
+const HUB: &str = "https://hub.docker.com";
 const MAX_AGE_DAYS: i64 = 365;
 
 #[derive(Debug, PartialEq)]
@@ -60,7 +63,13 @@ fn age_days(pushed: &str, now: DateTime<Utc>) -> Option<i64> {
     Some((now - pushed.with_timezone(&Utc)).num_days())
 }
 
-fn main() -> ExitCode {
+async fn tag_info(client: &InternalFetcher, url: &str) -> Result<serde_json::Value, FetchError> {
+    let res = client.get(url).send().await?.error_for_status()?;
+    Ok(res.json().await?)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
     let file = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "docker-compose.yml".into());
@@ -78,7 +87,8 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    let client = match reqwest::blocking::Client::builder()
+    let client = match InternalFetcher::builder()
+        .origin(HUB)
         .timeout(Duration::from_secs(15))
         .build()
     {
@@ -94,13 +104,8 @@ fn main() -> ExitCode {
             println!("[pin-staleness] skip {repo}:{tag} (not a Docker Hub image)");
             continue;
         };
-        let url = format!("https://hub.docker.com/v2/repositories/{hub}/tags/{tag}");
-        let info: serde_json::Value = match client
-            .get(&url)
-            .send()
-            .and_then(|r| r.error_for_status())
-            .and_then(|r| r.json())
-        {
+        let url = format!("{HUB}/v2/repositories/{hub}/tags/{tag}");
+        let info: serde_json::Value = match tag_info(&client, &url).await {
             Ok(v) => v,
             Err(e) => {
                 eprintln!(

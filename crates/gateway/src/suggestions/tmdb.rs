@@ -55,7 +55,7 @@ pub fn configured(st: &AppState) -> bool {
 /// the 2.5 s budget. None on a network error or timeout.
 async fn get(st: &AppState, path: &str, params: &[(&str, &str)]) -> Option<(StatusCode, Value)> {
     let c = &st.config;
-    let mut url = reqwest::Url::parse(&format!("{}{path}", c.ext.tmdb_base)).ok()?;
+    let mut url = emerald_fetch::Url::parse(&format!("{}{path}", c.ext.tmdb_base)).ok()?;
     {
         let mut q = url.query_pairs_mut();
         for (k, v) in params {
@@ -70,7 +70,7 @@ async fn get(st: &AppState, path: &str, params: &[(&str, &str)]) -> Option<(Stat
     let send = || {
         let mut req = st
             .upstream
-            .client()
+            .service(&c.ext.tmdb_base)
             .get(url.clone())
             .header(header::ACCEPT, "application/json");
         if let Some(token) = &c.tmdb_read_access_token {

@@ -118,7 +118,7 @@ fn head(text: &[u8]) -> String {
 pub async fn mirror(st: &AppState, path: &str, body: Value, label: &str, caller: Option<&Caller>) {
     let req = st
         .upstream
-        .client()
+        .service(&st.config.recommender_url)
         .post(url(st, path))
         .headers(headers(st, caller).await)
         .body(body.to_string());
@@ -267,7 +267,7 @@ pub async fn score_once<T: DeserializeOwned>(
     let send = async {
         let res = st
             .upstream
-            .client()
+            .service(&st.config.recommender_url)
             .post(url(st, "/score"))
             .headers(headers(st, caller).await)
             .json(req)
@@ -304,7 +304,7 @@ pub async fn funnel_metrics(
     let wd = clamp_window(window_days);
     let req = st
         .upstream
-        .client()
+        .service(&st.config.recommender_url)
         .get(url(st, &format!("/metrics/funnel?window_days={wd}")))
         .headers(headers(st, caller).await);
     let reply = st

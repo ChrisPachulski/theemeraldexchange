@@ -29,7 +29,15 @@
 [[headers]]
   for = "/*"
   [headers.values]
-    Content-Security-Policy = "frame-ancestors 'none'"
+    # Enforced today: nothing here can break a screen.
+    Content-Security-Policy = "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    # The full policy, watched but not enforced (violations show in the browser
+    # console). To ENFORCE it, delete the Content-Security-Policy line above and
+    # drop "-Report-Only" from the key below; the gateway's switch is
+    # ENFORCE_SPA_CSP in crates/gateway/src/app.rs. The text is
+    # crates/gateway/src/csp.txt; tests/contracts/csp.contract.test.ts keeps the
+    # two equal, and tests/e2e/csp.spec.ts drives the built app with it enforced.
+    Content-Security-Policy-Report-Only = "default-src 'self'; script-src 'self' https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; media-src 'self' blob: https://api.theemeraldexchange.com; connect-src 'self' https://api.theemeraldexchange.com https://plex.tv; worker-src 'self' blob:; frame-src https://www.youtube-nocookie.com; form-action 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     X-Frame-Options = "DENY"
 
 [[headers]]

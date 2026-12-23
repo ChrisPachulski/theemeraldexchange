@@ -61,23 +61,22 @@ impl Default for Timings {
 }
 
 pub struct Proxy {
-    client: reqwest::Client,
+    client: emerald_fetch::InternalFetcher,
     pub timings: Timings,
 }
 
-impl Default for Proxy {
-    fn default() -> Self {
-        Proxy::new(Timings::default())
-    }
-}
-
 impl Proxy {
-    pub fn new(timings: Timings) -> Proxy {
+    pub fn new(timings: Timings, config: &crate::config::Config) -> Proxy {
         Proxy {
             // The services never redirect; a redirect is never followed to
             // wherever it points.
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+            client: emerald_fetch::InternalFetcher::builder()
+                .origins([
+                    config.media_core_url.as_str(),
+                    &config.transcoder_url,
+                    &config.auth.iptv_service_url,
+                ])
+                .no_redirects()
                 .build()
                 .expect("static client config"),
             timings,

@@ -275,15 +275,36 @@ fn user_agent(headers: &HeaderMap) -> String {
         .collect()
 }
 
+/// The SPA's content security policy; netlify.toml sends the same text.
+const SPA_CSP: &str = include_str!("csp.txt");
+/// The switch from watching SPA_CSP (violations show in the browser console)
+/// to enforcing it. netlify.toml's comment names its own switch.
+const ENFORCE_SPA_CSP: bool = false;
+
 /// SameSite=None cookies (split SPA/API) need the CSRF gate for requests and
-/// these headers so a hostile parent page cannot frame the signed-in UI.
+/// these headers so a hostile parent page cannot frame the signed-in UI. Pages
+/// also carry the script policy.
 async fn frame_headers(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
+    let page = h
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
+    let enforced = match (page, ENFORCE_SPA_CSP) {
+        (true, true) => SPA_CSP,
+        (true, false) => "object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        (false, _) => "frame-ancestors 'none'",
+    };
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("frame-ancestors 'none'"),
+        HeaderValue::from_static(enforced),
     );
+    if page && !ENFORCE_SPA_CSP {
+        h.insert(
+            header::CONTENT_SECURITY_POLICY_REPORT_ONLY,
+            HeaderValue::from_static(SPA_CSP),
+        );
+    }
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     res
 }

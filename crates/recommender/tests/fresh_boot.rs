@@ -48,7 +48,10 @@ async fn fresh_dir_boots_migrates_and_serves_health() {
             .unwrap(),
     );
 
-    let client = reqwest::Client::new();
+    let client = emerald_fetch::InternalFetcher::builder()
+        .origin(HEALTH)
+        .build()
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
     let body: serde_json::Value = loop {
         if let Some(status) = server.0.try_wait().unwrap() {
