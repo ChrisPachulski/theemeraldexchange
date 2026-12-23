@@ -1239,37 +1239,66 @@ async fn subtitles_prepare(
     if !state.sessions.is_source_path_allowed(&req.path) {
         return source_path_forbidden();
     }
-    let Some(_slot) = state.sessions.try_subprep_slot() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "subprep_busy" })),
-        )
-            .into_response();
+    let Some(slot) = state.sessions.try_subprep_slot() else {
+        return subprep_unavailable("subprep_busy");
     };
-    let cache_root = state.sessions.subtitle_cache_root();
-    let work_dir = state.sessions.subtitle_work_dir();
-    let env = PrepareEnv {
-        ffmpeg_bin: state.sessions.ffmpeg_bin(),
-        tools: &state.subtitle_tools,
-        cache_root: &cache_root,
-        work_dir: &work_dir,
+    // The stages keep to the budget where they can; this ends what cannot.
+    let limit = req.budget_secs.map_or(Duration::MAX, |b| {
+        Duration::from_secs(b).saturating_add(SUBPREP_GRACE)
+    });
+    let work = SubprepWork(state.sessions.subtitle_work_dir());
+    // On its own task, so a panic over one strange file is an answer about that
+    // file. Aborted when this handler is dropped: a caller that has gone must
+    // not leave the work, and the slot, running.
+    let mut task = tokio::task::JoinSet::new();
+    task.spawn(async move {
+        let _slot = slot;
+        let cache_root = state.sessions.subtitle_cache_root();
+        let env = PrepareEnv {
+            ffmpeg_bin: state.sessions.ffmpeg_bin(),
+            tools: &state.subtitle_tools,
+            cache_root: &cache_root,
+            work_dir: &work.0,
+        };
+        crate::subs::prepare::prepare(env, &req).await
+    });
+    let result = match tokio::time::timeout(limit, task.join_next()).await {
+        Err(_) | Ok(None) => return subprep_unavailable("subprep_deadline"),
+        Ok(Some(Ok(result))) => result,
+        Ok(Some(Err(e))) => {
+            tracing::error!(error = %e, "subtitle preparation died");
+            return subprep_failed(StatusCode::INTERNAL_SERVER_ERROR, "subprep_failed");
+        }
     };
-    match crate::subs::prepare::prepare(env, &req).await {
+    match result {
         Ok(summary) => Json(summary).into_response(),
-        Err(PrepareError::SourceMissing) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "source_missing" })),
-        )
-            .into_response(),
+        Err(PrepareError::SourceMissing) => subprep_failed(StatusCode::NOT_FOUND, "source_missing"),
+        Err(PrepareError::SourceChanged) => subprep_failed(StatusCode::CONFLICT, "source_changed"),
         Err(e) => {
             tracing::warn!(error = %e, "subtitle preparation failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "subprep_failed" })),
-            )
-                .into_response()
+            subprep_failed(StatusCode::INTERNAL_SERVER_ERROR, "subprep_failed")
         }
     }
+}
+
+/// How far past its budget a preparation may run before it is cut off.
+const SUBPREP_GRACE: Duration = Duration::from_secs(120);
+
+/// A preparation's scratch directory, removed however the preparation ends.
+struct SubprepWork(std::path::PathBuf);
+
+impl Drop for SubprepWork {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn subprep_failed(status: StatusCode, error: &str) -> Response {
+    (status, Json(json!({ "error": error }))).into_response()
+}
+
+fn subprep_unavailable(error: &str) -> Response {
+    subprep_failed(StatusCode::SERVICE_UNAVAILABLE, error)
 }
 
 /// `POST /api/transcode/subtitles/tracks` body: which prepared tracks does a

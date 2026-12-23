@@ -49,7 +49,7 @@ const FFMPEG_TIMEOUT: Duration = Duration::from_secs(60);
 const VIDEO_EXTS: &[&str] = &[
     "mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "mpg", "mpeg", "wmv", "flv", "ogm",
 ];
-const SUB_DIRS: &[&str] = &["subs", "sub", "subtitles", "subtitle"];
+use media_core::subtitle_prep::SUBTITLE_FOLDERS as SUB_DIRS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalKind {
@@ -410,16 +410,24 @@ pub async fn read(
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(ExternalError::TooLarge);
     }
-    let text = decode_text(&bytes);
-    let mut cues = match f.kind {
-        ExternalKind::Srt => parse_srt(&text),
-        ExternalKind::Vtt => vtt::parse(&text),
-        ExternalKind::Ass => parse_ass(&text),
-        ExternalKind::MicroDvd => parse_microdvd(&text),
-        ExternalKind::Sami => parse_sami(&text),
-        ExternalKind::VobSubPair => unreachable!("returned above"),
-    };
-    if cues.is_empty() && !text.trim().is_empty() {
+    // Off the async workers, and a parser that panics on a strange file costs
+    // that file, not the whole preparation.
+    let kind = f.kind;
+    let (mut cues, blank) = tokio::task::spawn_blocking(move || {
+        let text = decode_text(&bytes);
+        let cues = match kind {
+            ExternalKind::Srt => parse_srt(&text),
+            ExternalKind::Vtt => vtt::parse(&text),
+            ExternalKind::Ass => parse_ass(&text),
+            ExternalKind::MicroDvd => parse_microdvd(&text),
+            ExternalKind::Sami => parse_sami(&text),
+            ExternalKind::VobSubPair => Vec::new(),
+        };
+        (cues, text.trim().is_empty())
+    })
+    .await
+    .map_err(|_| ExternalError::Unreadable)?;
+    if cues.is_empty() && !blank {
         cues = via_ffmpeg(ffmpeg_bin, &path).await.unwrap_or_default();
     }
     if cues.is_empty() {
@@ -1148,7 +1156,7 @@ fn clean_markup(text: &str) -> String {
                 continue;
             }
             '<' => {
-                if let Some(end) = rest.find('>') {
+                if let Some(end) = find_within(rest, '>', MAX_TAG_BYTES) {
                     let tag = rest[1..end].trim().to_lowercase();
                     let name = tag.trim_start_matches('/');
                     if matches!(name, "i" | "b" | "u") {
@@ -1204,14 +1212,25 @@ fn clean_markup(text: &str) -> String {
     )
 }
 
+/// Longest `<…>` taken for a tag. A bound keeps a file of nothing but `<`
+/// linear to read.
+const MAX_TAG_BYTES: usize = 512;
+
+/// `text.find(needle)`, looking no further than byte `limit`.
+fn find_within(text: &str, needle: char, limit: usize) -> Option<usize> {
+    text.char_indices()
+        .take_while(|(at, _)| *at <= limit)
+        .find(|(_, c)| *c == needle)
+        .map(|(at, _)| at)
+}
+
 /// `{y:i}` (MicroDVD) and `{i}`-style one-letter tags.
 fn looks_like_brace_tag(rest: &str) -> bool {
-    let Some(end) = rest.find('}') else {
+    let Some(end) = find_within(rest, '}', 13) else {
         return false;
     };
     let inner = &rest[1..end];
-    inner.len() <= 12
-        && (inner.len() <= 2 || inner.as_bytes().get(1) == Some(&b':'))
+    (inner.len() <= 2 || inner.as_bytes().get(1) == Some(&b':'))
         && inner
             .chars()
             .next()
@@ -1296,12 +1315,15 @@ fn parse_ass(text: &str) -> Vec<Cue> {
         let idx =
             |name: &str, default: usize| fields.iter().position(|f| f == name).unwrap_or(default);
         let (Some(start_ms), Some(end_ms)) = (
-            parse_time(parts[idx("start", 1)]),
-            parse_time(parts[idx("end", 2)]),
+            parts.get(idx("start", 1)).and_then(|t| parse_time(t)),
+            parts.get(idx("end", 2)).and_then(|t| parse_time(t)),
         ) else {
             continue;
         };
-        let text = clean_markup(&ass_text(parts[idx("text", n - 1)]));
+        let Some(raw) = parts.get(idx("text", n - 1)) else {
+            continue;
+        };
+        let text = clean_markup(&ass_text(raw));
         if end_ms > start_ms && !text.is_empty() {
             cues.push(Cue {
                 start_ms,
@@ -1431,7 +1453,9 @@ fn parse_microdvd(text: &str) -> Vec<Cue> {
 /// holding only `&nbsp;` clears the screen. When a file carries several
 /// language classes, the first class seen is the one read.
 fn parse_sami(text: &str) -> Vec<Cue> {
-    let lower = text.to_lowercase();
+    // ASCII only: full lowercasing can change a letter's length (`İ`), and
+    // the offsets found here index the original.
+    let lower = text.to_ascii_lowercase();
     let mut blocks: Vec<(u64, String)> = Vec::new();
     let mut class: Option<String> = None;
     let mut at = 0;
@@ -2300,5 +2324,34 @@ Dialogue: Marked=0,0:00:01.00,0:00:02.00,Default,NTP,0000,0000,0000,,Old style\n
         .await
         .unwrap();
         assert_eq!(cues, [cue(1000, 2000, "From ffmpeg")]);
+    }
+
+    #[test]
+    fn letters_that_change_length_in_lower_case_do_not_shift_a_sami_file() {
+        let sami = "<SAMI><BODY>\n<SYNC Start=1000><P>İİİİİİİİ İstanbul\n<SYNC Start=3000><P>&nbsp;\n</BODY>";
+        let cues = parse_sami(sami);
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "İİİİİİİİ İstanbul");
+    }
+
+    #[test]
+    fn an_ass_file_whose_format_line_is_short_yields_nothing() {
+        let ass = "[Events]\nFormat: Text\nDialogue: hello\nDialogue: 0,0:00:01.00,0:00:02.00,x\n";
+        assert!(parse_ass(ass).is_empty());
+    }
+
+    #[test]
+    fn a_file_of_nothing_but_brackets_is_read_in_linear_time() {
+        let started = std::time::Instant::now();
+        for c in ["<", "{", "{\\"] {
+            let text = format!("1\n00:00:01,000 --> 00:00:02,000\n{}\n", c.repeat(400_000));
+            parse_srt(&text);
+        }
+        // Quadratic, this took hours; the bound is generous for a busy box.
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
     }
 }

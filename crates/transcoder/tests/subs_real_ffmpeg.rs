@@ -366,6 +366,9 @@ async fn a_title_with_only_picture_subtitles_shows_text_after_preparation() {
         "1:a",
         "-map",
         "2:0",
+        // A second picture track, read out of the same pass.
+        "-map",
+        "2:0",
         "-c:v",
         "libx264",
         "-preset",
@@ -380,7 +383,10 @@ async fn a_title_with_only_picture_subtitles_shows_text_after_preparation() {
     .chain([movie.to_string_lossy().into_owned()])
     .collect();
     run_ffmpeg(&args);
-    let tracks = json!([{ "index": 2, "codec": "hdmv_pgs_subtitle", "language": "eng" }]);
+    let tracks = json!([
+        { "index": 2, "codec": "hdmv_pgs_subtitle", "language": "eng" },
+        { "index": 3, "codec": "hdmv_pgs_subtitle", "language": "eng", "title": "Commentary" },
+    ]);
     let app = build_router(state(&tmp.path().join("scratch")));
     let before = grant(&app, grant_body(&movie, 20, &tracks)).await;
     assert_eq!(before["subtitles"], json!([]));
@@ -403,10 +409,12 @@ async fn a_title_with_only_picture_subtitles_shows_text_after_preparation() {
     let first: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(first["tracks"][0]["key"], "ocr-2");
     assert_eq!(first["tracks"][0]["cues"], 3, "{text}");
+    assert_eq!(first["tracks"][1]["key"], "ocr-3");
+    assert_eq!(first["tracks"][1]["cues"], 3, "{text}");
 
     let after = grant(&app, grant_body(&movie, 20, &tracks)).await;
     let listed = after["subtitles"].as_array().unwrap();
-    assert_eq!(listed.len(), 1);
+    assert_eq!(listed.len(), 2);
     assert_eq!(listed[0]["source"], "ocr");
     assert_eq!(listed[0]["language"], "eng");
     let (status, vtt) = call(&app, "GET", listed[0]["url"].as_str().unwrap(), false, None).await;

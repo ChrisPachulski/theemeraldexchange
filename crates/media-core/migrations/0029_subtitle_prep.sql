@@ -12,13 +12,15 @@
 --   generation        none    a usable track exists, nothing to generate
 --                     pending no usable track; transcribe the audio
 --                     done    transcribed
---                     failed  transcription was tried and gave nothing usable;
---                             not retried until the file changes
+--                     failed  nothing more to try until the file changes
+--                     retry   preparation hit an error that may pass; asked for
+--                             again, after everything else
+--   attempts          failures in a row on this version of the file. At
+--                     MAX_ATTEMPTS (src/subtitle_prep.rs) it is left alone.
 --   offered           tracks a viewer can choose.
 --   tracks_json       the transcoder's summary, one entry per track with its
 --                     source, language, cue count and sync verdict (no text).
---   error             why preparation failed; not retried until the file or
---                     the rule changes.
+--   error             the last failure.
 CREATE TABLE media_subtitle_prep (
   file_id INTEGER PRIMARY KEY REFERENCES media_files(id) ON DELETE CASCADE,
   rule INTEGER NOT NULL,
@@ -26,6 +28,7 @@ CREATE TABLE media_subtitle_prep (
   mtime TEXT NOT NULL,
   sidecars TEXT NOT NULL,
   generation TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
   offered INTEGER NOT NULL,
   tracks_json TEXT NOT NULL,
   seconds REAL NOT NULL,

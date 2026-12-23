@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use super::external;
 use super::generate::{self, GenError, GenTools};
-use super::ocr::{self, ImageCodec, OcrTools};
+use super::ocr::{self, ImageCodec, OcrError, OcrTools};
 use super::offer::{is_valid_key, source_label};
 use super::sync::{self, SpeechActivity};
 use super::{Manifest, PreparedTrack, SyncVerdict, TrackSource, embedded, vtt};
@@ -57,8 +57,9 @@ pub struct PrepareRequest {
     /// The household's first subtitle language, the only one generated.
     #[serde(default)]
     pub language: Option<String>,
-    /// How long a transcription may run. Its progress is kept, and the next
-    /// request for this file continues it.
+    /// How long the whole preparation may take. A transcription stops in time
+    /// and reports `partial`; its progress is kept, and the next request for
+    /// this file continues it.
     #[serde(default)]
     pub budget_secs: Option<u64>,
 }
@@ -115,6 +116,8 @@ pub struct TrackSummary {
     pub cues: usize,
     /// Whether a viewer can choose it.
     pub offered: bool,
+    /// Whether it carries the whole dialogue ([`is_full`]).
+    pub full: bool,
     pub sync: SyncVerdict,
 }
 
@@ -127,6 +130,9 @@ pub struct PrepareSummary {
     /// What became of the transcription; `None` when it was not allowed or
     /// not needed.
     pub generation: Option<Generation>,
+    /// A stage failed in a way that may pass (a full disk, a killed process):
+    /// worth asking again. What did work is stored and will be reused.
+    pub retry: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -134,6 +140,9 @@ pub enum PrepareError {
     /// The source file is not there (deleted or renamed since the scan).
     #[error("source file not found")]
     SourceMissing,
+    /// The file was replaced while it was being read.
+    #[error("source file changed during preparation")]
+    SourceChanged,
     /// The scratch directory could not be used.
     #[error("scratch unavailable: {0}")]
     Scratch(String),
@@ -156,16 +165,27 @@ pub async fn prepare(
     {
         return Err(PrepareError::SourceMissing);
     }
+    let made_from = crate::subcache::source_identity(source)
+        .await
+        .ok_or(PrepareError::SourceMissing)?;
 
+    let mut retry = None;
     let cached = cached_tracks(env, req).await;
     let mut tracks = stage_embedded(env, req, &cached).await?;
+    if !tracks.is_empty()
+        && tracks
+            .iter()
+            .all(|t| matches!(t.sync, SyncVerdict::Rejected { .. }) && t.cues == 0)
+    {
+        retry = Some("no text stream could be extracted".to_string());
+    }
+    stage_ocr(env, req, &cached, made_from, &mut tracks, &mut retry).await;
     tracks.extend(stage_external(env, req).await);
-    tracks.extend(stage_ocr(env, req, &cached).await);
     let mut audio = Audio::NotHeard;
     stage_sync(env, req, &mut audio, &mut tracks).await;
     let mut generation = None;
     if !has_full_track(&tracks, req.wanted()) {
-        let (track, outcome) = stage_generate(env, req, &cached).await;
+        let (track, outcome) = stage_generate(env, req, &cached, started).await;
         let mut generated: Vec<PreparedTrack> = track.into_iter().collect();
         stage_sync(env, req, &mut audio, &mut generated).await;
         generation = match outcome {
@@ -182,15 +202,22 @@ pub async fn prepare(
         tracks: tracks.iter().map(summarize).collect(),
         seconds: 0.0,
         generation,
+        retry,
     };
     let manifest = Manifest {
         tracks,
         complete: true,
         rule: req.rule,
     };
-    if !crate::subcache::store_manifest(env.cache_root, source, &manifest).await {
-        return Err(PrepareError::Store);
+    if !crate::subcache::store_manifest(env.cache_root, source, &manifest, made_from).await {
+        return Err(
+            match crate::subcache::source_identity(source).await == Some(made_from) {
+                true => PrepareError::Store,
+                false => PrepareError::SourceChanged,
+            },
+        );
     }
+    crate::subcache::clear_progress(env.cache_root, source).await;
     Ok(PrepareSummary {
         seconds: started.elapsed().as_secs_f64(),
         ..summary
@@ -205,20 +232,28 @@ fn summarize(track: &PreparedTrack) -> TrackSummary {
         forced: track.forced,
         cues: track.cues,
         offered: track.offered(),
+        full: is_full(track),
         sync: track.sync.clone(),
     }
 }
 
 /// Finished tracks of an earlier preparation of this same file under the same
-/// rule. Reading images and transcribing cost minutes to hours, so a file that
+/// rule, and those of one that was cut off. Reading images and transcribing cost minutes to hours, so a file that
 /// is prepared again for another reason (a new subtitle file beside it) keeps
 /// them.
 async fn cached_tracks(env: PrepareEnv<'_>, req: &PrepareRequest) -> Vec<PreparedTrack> {
-    crate::subcache::load_manifest(env.cache_root, Path::new(&req.path))
+    let path = Path::new(&req.path);
+    let finished = crate::subcache::load_manifest(env.cache_root, path)
         .await
-        .filter(|m| m.complete && m.rule == req.rule)
-        .map(|m| m.tracks.into_iter().filter(|t| t.cues > 0).collect())
-        .unwrap_or_default()
+        .filter(|m| m.complete);
+    let unfinished = crate::subcache::load_progress(env.cache_root, path).await;
+    [finished, unfinished]
+        .into_iter()
+        .flatten()
+        .filter(|m| m.rule == req.rule)
+        .flat_map(|m| m.tracks)
+        .filter(|t| t.cues > 0)
+        .collect()
 }
 
 // stage: embedded
@@ -319,58 +354,91 @@ fn not_checked() -> SyncVerdict {
 }
 
 // stage: ocr
-/// Image subtitle streams read into text ([`super::ocr`]). A stream that could
-/// not be read is recorded with the reason and never offered.
+/// Image subtitle streams read into text ([`super::ocr`]), appended to
+/// `tracks`. A stream that could not be read is recorded with the reason and
+/// never offered; `retry` is set when the reason may pass. Each finished stream
+/// is saved at once, so a disc with dozens of them gets done over several
+/// nights if one is not enough.
 async fn stage_ocr(
     env: PrepareEnv<'_>,
     req: &PrepareRequest,
     cached: &[PreparedTrack],
-) -> Vec<PreparedTrack> {
+    made_from: crate::subcache::SourceIdentity,
+    tracks: &mut Vec<PreparedTrack>,
+    retry: &mut Option<String>,
+) {
     let Some(tools) = &env.tools.ocr else {
-        return Vec::new();
+        return;
     };
-    let mut tracks = Vec::new();
+    let source = Path::new(&req.path);
+    let mut unread = Vec::new();
     for stream in &req.subtitle_tracks {
         let codec = stream.codec.as_deref().unwrap_or("").trim();
-        if ImageCodec::from_name(codec).is_none() {
+        let Some(codec) = ImageCodec::from_name(codec) else {
             continue;
-        }
-        let source = TrackSource::Ocr {
+        };
+        let origin = TrackSource::Ocr {
             index: stream.index,
         };
-        if let Some(track) = cached.iter().find(|t| t.source == source) {
-            tracks.push(track.clone());
-            continue;
+        match cached.iter().find(|t| t.source == origin) {
+            Some(track) => tracks.push(track.clone()),
+            None => unread.push((stream, codec)),
         }
-        let read = ocr::read_image_track(
-            tools,
-            Path::new(&req.path),
-            stream.index,
-            codec,
-            stream.language.as_deref(),
-        )
-        .await;
+    }
+    if unread.is_empty() {
+        return;
+    }
+    let wanted: Vec<(i64, ImageCodec)> = unread.iter().map(|(s, c)| (s.index, *c)).collect();
+    // One stream that cannot be copied fails the shared pass; the others are
+    // then read on their own.
+    let shared = match ocr::extract(tools, source, &wanted).await {
+        Ok(streams) => Some(streams),
+        Err(e) => {
+            tracing::warn!(path = %req.path, error = %e, "image subtitles not copied out together");
+            None
+        }
+    };
+    for (stream, _) in unread {
+        let codec = stream.codec.as_deref().unwrap_or("").trim();
+        let language = stream.language.as_deref();
+        let read = match &shared {
+            Some(streams) => streams.read(tools, stream.index, codec, language).await,
+            None => ocr::read_image_track(tools, source, stream.index, codec, language).await,
+        };
         let (cues, sync) = match read {
             Ok(cues) => (cues, not_checked()),
             Err(e) => {
                 tracing::warn!(path = %req.path, index = stream.index, error = %e, "image subtitles not read");
+                if matches!(
+                    e,
+                    OcrError::Extract(_) | OcrError::Engine(_) | OcrError::Io(_)
+                ) {
+                    *retry = Some(e.to_string());
+                }
                 let reason = e.to_string();
                 (Vec::new(), SyncVerdict::Rejected { reason })
             }
         };
         tracks.push(PreparedTrack {
             key: format!("ocr-{}", stream.index),
-            source,
+            source: TrackSource::Ocr {
+                index: stream.index,
+            },
             language: stream.language.clone(),
             title: stream.title.clone(),
-            forced: stream.forced,
+            forced: stream.forced || embedded::title_marks_forced(stream.title.as_deref()),
             sdh: embedded::title_marks_sdh(stream.title.as_deref()),
             sync,
             cues: cues.len(),
             vtt: vtt::write(&cues),
         });
+        let so_far = Manifest {
+            tracks: tracks.clone(),
+            complete: false,
+            rule: req.rule,
+        };
+        crate::subcache::store_progress(env.cache_root, source, &so_far, made_from).await;
     }
-    tracks
 }
 
 /// The file's speech activity, decoded at most once per preparation.
@@ -428,15 +496,26 @@ async fn stage_sync(
     }
 }
 
+/// Fewer cues than this is not a title's whole dialogue, whatever the flags
+/// say: a forced track that nobody marked as one.
+const MIN_FULL_CUES: usize = 20;
+
+fn is_full(track: &PreparedTrack) -> bool {
+    !track.forced && track.cues >= MIN_FULL_CUES
+}
+
 /// Whether a viewer already has the whole dialogue in `language`. A forced
 /// track carries only the foreign lines; an untagged one is taken to be the
 /// household's language, as media-core does when it asks.
 fn has_full_track(tracks: &[PreparedTrack], language: &str) -> bool {
     let wanted = whisper_code(language);
-    tracks.iter().filter(|t| t.offered() && !t.forced).any(|t| {
-        let code = t.language.as_deref().and_then(whisper_code);
-        code.is_none() || code == wanted
-    })
+    tracks
+        .iter()
+        .filter(|t| t.offered() && is_full(t))
+        .any(|t| {
+            let code = t.language.as_deref().and_then(whisper_code);
+            code.is_none() || code == wanted
+        })
 }
 
 // stage: generate
@@ -448,6 +527,7 @@ async fn stage_generate(
     env: PrepareEnv<'_>,
     req: &PrepareRequest,
     cached: &[PreparedTrack],
+    started: Instant,
 ) -> (Option<PreparedTrack>, Option<Generation>) {
     let done = cached
         .iter()
@@ -475,7 +555,10 @@ async fn stage_generate(
         &progress,
         |done| tracing::debug!(path = %req.path, done, "transcribing"),
     );
-    let budget = req.budget_secs.map_or(Duration::MAX, Duration::from_secs);
+    // What the earlier stages took comes out of the same budget.
+    let budget = req.budget_secs.map_or(Duration::MAX, |b| {
+        Duration::from_secs(b).saturating_sub(started.elapsed())
+    });
     let result = match tokio::time::timeout(budget, run).await {
         Err(_) => return (None, Some(Generation::Partial)),
         Ok(result) => result,
@@ -506,10 +589,16 @@ async fn stage_generate(
             (Some(track), Some(Generation::Done))
         }
         Err(GenError::Unavailable(_)) => (None, Some(Generation::Unavailable)),
-        Err(e) => {
-            tracing::warn!(path = %req.path, error = %e, "subtitles not generated");
+        // The file's own nature: asking again would end the same way.
+        Err(e @ (GenError::NoAudio | GenError::OtherLanguage(_) | GenError::UnknownLanguage)) => {
+            tracing::info!(path = %req.path, reason = %e, "no subtitles to generate");
             let _ = tokio::fs::remove_dir_all(&progress).await;
             (None, Some(Generation::Failed))
+        }
+        // A killed process, a full disk, a read error: keep what is done.
+        Err(e) => {
+            tracing::warn!(path = %req.path, error = %e, "transcription interrupted");
+            (None, Some(Generation::Interrupted))
         }
     }
 }
@@ -582,6 +671,16 @@ mod tests {
         }
     }
 
+    async fn identity(f: &Fixture) -> crate::subcache::SourceIdentity {
+        crate::subcache::source_identity(&f.source).await.unwrap()
+    }
+
+    async fn store(f: &Fixture, manifest: &Manifest) {
+        assert!(
+            crate::subcache::store_manifest(&f.cache, &f.source, manifest, identity(f).await).await
+        );
+    }
+
     impl Fixture {
         fn env(&self) -> PrepareEnv<'_> {
             PrepareEnv {
@@ -651,9 +750,8 @@ mod tests {
         )
         .await
         .unwrap();
-        crate::subcache::store_manifest(
-            &f.cache,
-            &f.source,
+        store(
+            &f,
             &Manifest {
                 tracks: quick,
                 complete: false,
@@ -672,7 +770,13 @@ mod tests {
 
         // That preparation stored a complete manifest; a later quick result
         // cannot take its place.
-        let kept = crate::subcache::merge_manifest(&f.cache, &f.source, Manifest::default()).await;
+        let kept = crate::subcache::merge_manifest(
+            &f.cache,
+            &f.source,
+            Manifest::default(),
+            identity(&f).await,
+        )
+        .await;
         assert!(kept.complete);
     }
 
@@ -732,37 +836,129 @@ mod tests {
         assert!(!track.offered, "too short to be checked: {:?}", track.sync);
     }
 
+    fn text_track(title: Option<&str>, language: Option<&str>, cues: usize) -> PreparedTrack {
+        let mut probed = probed(2, "subrip", language.unwrap_or(""));
+        probed.title = title.map(String::from);
+        let stream = &embedded::text_streams(&[probed])[0];
+        PreparedTrack {
+            cues,
+            ..embedded::track_from_vtt(stream, String::new())
+        }
+    }
+
+    #[test]
+    fn a_full_track_is_long_unforced_and_in_the_language() {
+        let has =
+            |title, language, cues| has_full_track(&[text_track(title, language, cues)], "eng");
+        assert!(has(None, Some("eng"), 400));
+        assert!(has(Some("SDH"), Some("en"), 400));
+        assert!(
+            has(None, None, 400),
+            "untagged is taken for the household's"
+        );
+        assert!(!has(None, Some("spa"), 400));
+        assert!(!has(None, Some("eng"), 3), "a forced track nobody marked");
+        for title in ["English (Forced)", "Signs & Songs", "FORCED"] {
+            assert!(!has(Some(title), Some("eng"), 400), "{title}");
+        }
+        let mut rejected = text_track(None, Some("eng"), 400);
+        rejected.sync = SyncVerdict::Rejected { reason: "".into() };
+        assert!(!has_full_track(&[rejected], "eng"));
+    }
+
     #[tokio::test]
-    async fn transcription_is_only_for_a_title_without_a_full_track_in_the_language() {
+    async fn transcription_needs_leave_and_a_speech_model() {
         let f = fixture();
-        let generation = async |tracks: Vec<SubtitleTrack>, allowed: bool| {
-            let req = PrepareRequest {
-                generate: allowed,
-                ..f.request(tracks)
-            };
-            prepare(f.env(), &req).await.unwrap().generation
+        let mut req = f.request(Vec::new());
+        let asked = prepare(f.env(), &req).await.unwrap().generation;
+        assert_eq!(asked, Some(Generation::Unavailable));
+        req.generate = false;
+        assert_eq!(prepare(f.env(), &req).await.unwrap().generation, None);
+    }
+
+    /// Tools whose speech model detects English and then runs `transcribe`.
+    fn speech(dir: &Path, transcribe: &str) -> Tools {
+        use std::os::unix::fs::PermissionsExt;
+        let script = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_string_lossy().into_owned()
         };
-        // The fixture has no speech model, so "asked for" reads as unavailable.
-        let asked = Some(Generation::Unavailable);
-        let forced = SubtitleTrack {
-            forced: true,
-            ..probed(2, "subrip", "eng")
+        script(
+            "ffprobe",
+            r#"echo '{"streams":[{"index":1,"disposition":{"default":1}}],"format":{"duration":"60.0"}}'"#,
+        );
+        let ffmpeg_bin = script("ffmpeg", r"head -c 1920000 /dev/zero | tr '\000' 'A'");
+        let whisper_bin = script(
+            "whisper-cli",
+            &format!(
+                "case \"$*\" in *-dl*) echo 'auto-detected language: en (p = 0.97)'; exit 0;; esac\n{transcribe}"
+            ),
+        );
+        let model_path = dir.join("model.bin");
+        std::fs::write(&model_path, b"m").unwrap();
+        Tools {
+            ocr: None,
+            speech: Some(GenTools {
+                ffmpeg_bin,
+                whisper_bin,
+                model_path,
+                threads: 1,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_killed_transcription_keeps_its_progress_and_may_be_asked_for_again() {
+        let mut f = fixture();
+        f.tools = speech(f.tmp.path(), "kill -9 $$");
+        let summary = prepare(f.env(), &f.request(Vec::new())).await.unwrap();
+        assert_eq!(summary.generation, Some(Generation::Interrupted));
+        let kept = std::fs::read_dir(f.cache.join(GENERATING_DIRNAME))
+            .unwrap()
+            .count();
+        assert_eq!(kept, 1);
+    }
+
+    #[tokio::test]
+    async fn tracks_saved_by_a_preparation_that_was_cut_off_are_used() {
+        let f = fixture();
+        let read = PreparedTrack {
+            key: "ocr-3".into(),
+            source: TrackSource::Ocr { index: 3 },
+            ..text_track(None, Some("eng"), 400)
         };
-        assert_eq!(generation(vec![], true).await, asked);
-        assert_eq!(generation(vec![], false).await, None);
-        assert_eq!(
-            generation(vec![probed(2, "subrip", "spa")], true).await,
-            asked
+        let progress = Manifest {
+            tracks: vec![read],
+            complete: false,
+            rule: 0,
+        };
+        crate::subcache::store_progress(&f.cache, &f.source, &progress, identity(&f).await).await;
+        let mut env = f.env();
+        // An OCR tool that cannot run: reading the image again would fail.
+        let tools = Tools {
+            ocr: Some(OcrTools {
+                ffmpeg_bin: "/nonexistent".into(),
+                tesseract_bin: Some("/nonexistent".into()),
+                threads: 1,
+            }),
+            speech: None,
+        };
+        env.tools = &tools;
+        let req = f.request(vec![probed(3, "hdmv_pgs_subtitle", "eng")]);
+        let summary = prepare(env, &req).await.unwrap();
+        assert_eq!((summary.tracks[0].cues, summary.retry), (400, None));
+        assert!(
+            crate::subcache::load_progress(&f.cache, &f.source)
+                .await
+                .is_none()
         );
-        assert_eq!(generation(vec![forced], true).await, asked);
-        assert_eq!(
-            generation(vec![probed(2, "subrip", "en")], true).await,
-            None
-        );
-        assert_eq!(
-            generation(vec![probed(2, "subrip", "und")], true).await,
-            None
-        );
+
+        // Without that progress the failure is one worth another try.
+        std::fs::remove_dir_all(&f.cache).unwrap();
+        let summary = prepare(env, &req).await.unwrap();
+        assert_eq!(summary.tracks[0].cues, 0);
     }
 
     #[tokio::test]
@@ -787,7 +983,7 @@ mod tests {
             complete: true,
             rule: 0,
         };
-        crate::subcache::store_manifest(&f.cache, &f.source, &manifest).await;
+        store(&f, &manifest).await;
         let mut req = f.request(Vec::new());
         req.generate = false;
 

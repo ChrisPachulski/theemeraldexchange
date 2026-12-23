@@ -1263,6 +1263,7 @@ impl SessionManager {
                 (s.index, dir.join(format!("{name}.partial")))
             })
             .collect();
+        let made_from = crate::subcache::source_identity(&source).await;
         subs.pending.store(true, Ordering::Release);
         let guard = PendingGuard(subs.clone());
         let ffmpeg_bin = self.ffmpeg_bin.clone();
@@ -1327,9 +1328,13 @@ impl SessionManager {
                 shared.add(offer);
             }
             let tracks = tracks.into_iter().map(|(_, track)| track).collect();
+            let tracks = crate::subs::embedded::converted(tracks);
             tracing::debug!(session = %id, tracks = shared.ready().len(), "subtitle tracks extracted");
             // Keep the cues so the next play of this file has them before the
             // player reads the master. Never replaces a completed manifest.
+            let Some(made_from) = made_from else {
+                return;
+            };
             crate::subcache::merge_manifest(
                 &cache_root,
                 &source,
@@ -1338,6 +1343,7 @@ impl SessionManager {
                     complete: false,
                     rule: 0,
                 },
+                made_from,
             )
             .await;
         });
@@ -2210,10 +2216,12 @@ impl SessionManager {
             let path = path.to_string();
             tokio::spawn(async move {
                 let _slot = slot;
+                let made_from = crate::subcache::source_identity(std::path::Path::new(&path)).await;
                 let extraction =
                     crate::subs::embedded::extract(&ffmpeg_bin, &path, &streams, &work_dir);
                 match tokio::time::timeout(QUICK_SUBTITLES_TIMEOUT, extraction).await {
                     Ok(Ok(tracks)) => {
+                        let tracks = crate::subs::embedded::converted(tracks);
                         crate::subcache::merge_manifest(
                             &cache_root,
                             std::path::Path::new(&path),
@@ -2222,6 +2230,7 @@ impl SessionManager {
                                 complete: false,
                                 rule: 0,
                             },
+                            made_from.unwrap_or_default(),
                         )
                         .await;
                     }

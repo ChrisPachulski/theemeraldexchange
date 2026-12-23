@@ -140,10 +140,12 @@ fn write_lock() -> &'static tokio::sync::Mutex<()> {
 /// The cached manifest for `path` when present and still valid for the file's
 /// current (mtime, size). `None` on any miss, mismatch or IO error.
 pub(crate) async fn load_manifest(cache_root: &Path, path: &Path) -> Option<Manifest> {
+    read_manifest(&manifest_file(cache_root, path), path).await
+}
+
+async fn read_manifest(from: &Path, path: &Path) -> Option<Manifest> {
     let (mtime_secs, mtime_nanos, size) = file_identity(path).await?;
-    let bytes = tokio::fs::read(manifest_file(cache_root, path))
-        .await
-        .ok()?;
+    let bytes = tokio::fs::read(from).await.ok()?;
     let entry: ManifestEntry = serde_json::from_slice(&bytes).ok()?;
     let fresh = entry.path == path.to_string_lossy()
         && entry.mtime_secs == mtime_secs
@@ -152,24 +154,77 @@ pub(crate) async fn load_manifest(cache_root: &Path, path: &Path) -> Option<Mani
     fresh.then_some(entry.manifest)
 }
 
+/// A source file as it was when work on it began: (mtime secs, nanos, size).
+/// Read BEFORE extracting and handed back when storing, so cues made from a
+/// file that was replaced meanwhile are never filed under the new one.
+pub(crate) type SourceIdentity = (u64, u32, u64);
+
+/// See [`SourceIdentity`]. `None` when the file cannot be stat'ed.
+pub(crate) async fn source_identity(path: &Path) -> Option<SourceIdentity> {
+    file_identity(path).await
+}
+
 /// Replace the cached manifest for `path`, whatever was there. Returns whether
-/// it was written. Callers that may race a better manifest use
-/// [`merge_manifest`] instead.
-pub(crate) async fn store_manifest(cache_root: &Path, path: &Path, manifest: &Manifest) -> bool {
+/// it was written: not when the file is no longer `made_from`. Callers that
+/// may race a better manifest use [`merge_manifest`] instead.
+pub(crate) async fn store_manifest(
+    cache_root: &Path,
+    path: &Path,
+    manifest: &Manifest,
+    made_from: SourceIdentity,
+) -> bool {
     let _guard = write_lock().lock().await;
-    write_manifest(cache_root, path, manifest, max_bytes()).await
+    let dest = manifest_file(cache_root, path);
+    write_manifest(cache_root, &dest, path, manifest, made_from, max_bytes()).await
+}
+
+/// Tracks an unfinished preparation already has, apart from the manifest
+/// players read, so a long one that is cut off continues instead of starting
+/// over.
+fn progress_file(cache_root: &Path, path: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::from("p");
+    name.push(
+        manifest_file(cache_root, path)
+            .file_name()
+            .unwrap_or_default(),
+    );
+    cache_root.join(name)
+}
+
+pub(crate) async fn store_progress(
+    cache_root: &Path,
+    path: &Path,
+    manifest: &Manifest,
+    made_from: SourceIdentity,
+) {
+    let dest = progress_file(cache_root, path);
+    write_manifest(cache_root, &dest, path, manifest, made_from, max_bytes()).await;
+}
+
+pub(crate) async fn load_progress(cache_root: &Path, path: &Path) -> Option<Manifest> {
+    read_manifest(&progress_file(cache_root, path), path).await
+}
+
+pub(crate) async fn clear_progress(cache_root: &Path, path: &Path) {
+    let _ = tokio::fs::remove_file(progress_file(cache_root, path)).await;
 }
 
 /// Fold `incoming` into whatever is cached for `path` and store the result,
 /// which is returned. See [`merge`] for the rules; the point is that a quick
 /// first-play extraction finishing late can never replace a completed one.
-pub(crate) async fn merge_manifest(cache_root: &Path, path: &Path, incoming: Manifest) -> Manifest {
+pub(crate) async fn merge_manifest(
+    cache_root: &Path,
+    path: &Path,
+    incoming: Manifest,
+    made_from: SourceIdentity,
+) -> Manifest {
     let _guard = write_lock().lock().await;
     let existing = load_manifest(cache_root, path).await;
     let unchanged = existing.as_ref().is_some_and(|e| e.complete) && !incoming.complete;
     let merged = merge(existing, incoming);
     if !unchanged {
-        write_manifest(cache_root, path, &merged, max_bytes()).await;
+        let dest = manifest_file(cache_root, path);
+        write_manifest(cache_root, &dest, path, &merged, made_from, max_bytes()).await;
     }
     merged
 }
@@ -200,13 +255,17 @@ pub(crate) fn merge(existing: Option<Manifest>, incoming: Manifest) -> Manifest 
 
 async fn write_manifest(
     cache_root: &Path,
+    dest: &Path,
     path: &Path,
     manifest: &Manifest,
+    made_from: SourceIdentity,
     max_bytes: u64,
 ) -> bool {
-    let Some((mtime_secs, mtime_nanos, size)) = file_identity(path).await else {
+    if file_identity(path).await != Some(made_from) {
+        tracing::info!(path = %path.display(), "source changed while its subtitles were read; not cached");
         return false;
-    };
+    }
+    let (mtime_secs, mtime_nanos, size) = made_from;
     let entry = ManifestEntry {
         path: path.to_string_lossy().into_owned(),
         mtime_secs,
@@ -221,10 +280,9 @@ async fn write_manifest(
         tracing::warn!(bytes = json.len(), "subtitle manifest too large to cache");
         return false;
     }
-    let dest = manifest_file(cache_root, path);
-    write_atomic(cache_root, &dest, &json).await;
-    prune(cache_root, max_bytes, &dest).await;
-    tokio::fs::try_exists(&dest).await.unwrap_or(false)
+    write_atomic(cache_root, dest, &json).await;
+    prune(cache_root, max_bytes, dest).await;
+    tokio::fs::try_exists(dest).await.unwrap_or(false)
 }
 
 /// Remove the oldest entries until the directory holds at most `max_bytes`,
@@ -297,12 +355,39 @@ mod tests {
         (tmp, root, source)
     }
 
+    async fn now(path: &Path) -> SourceIdentity {
+        source_identity(path).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn cues_of_a_file_replaced_meanwhile_are_not_filed_under_the_new_one() {
+        let (_tmp, root, source) = fixture();
+        let before = now(&source).await;
+        std::fs::write(&source, b"a different film altogether").unwrap();
+        let old = manifest(true, vec![track(2, "the old film")]);
+
+        assert!(!store_manifest(&root, &source, &old, before).await);
+        merge_manifest(&root, &source, old, before).await;
+        assert!(load_manifest(&root, &source).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn progress_is_kept_apart_from_what_players_read() {
+        let (_tmp, root, source) = fixture();
+        let half = manifest(false, vec![track(2, "half")]);
+        store_progress(&root, &source, &half, now(&source).await).await;
+        assert!(load_manifest(&root, &source).await.is_none());
+        assert_eq!(load_progress(&root, &source).await, Some(half));
+        clear_progress(&root, &source).await;
+        assert!(load_progress(&root, &source).await.is_none());
+    }
+
     #[tokio::test]
     async fn a_whole_manifest_round_trips_and_misses_once_the_file_changes() {
         let (_tmp, root, source) = fixture();
         let stored = manifest(false, vec![track(2, "Hi"), track(3, "Hola")]);
 
-        assert!(store_manifest(&root, &source, &stored).await);
+        assert!(store_manifest(&root, &source, &stored, now(&source).await).await);
         assert_eq!(load_manifest(&root, &source).await, Some(stored));
         assert!(
             !root.join("x.json.tmp").exists()
@@ -327,7 +412,13 @@ mod tests {
             load_manifest(&root, &source).await.is_none(),
             "an old entry is not a manifest"
         );
-        store_manifest(&root, &source, &manifest(false, vec![track(3, "Hola")])).await;
+        store_manifest(
+            &root,
+            &source,
+            &manifest(false, vec![track(3, "Hola")]),
+            now(&source).await,
+        )
+        .await;
 
         assert_eq!(load(&root, &source, 2).await.as_deref(), Some("WEBVTT\n"));
     }
@@ -361,9 +452,15 @@ mod tests {
     async fn a_late_quick_extraction_does_not_replace_the_stored_complete_manifest() {
         let (_tmp, root, source) = fixture();
         let complete = manifest(true, vec![track(2, "checked")]);
-        store_manifest(&root, &source, &complete).await;
+        store_manifest(&root, &source, &complete, now(&source).await).await;
 
-        let kept = merge_manifest(&root, &source, manifest(false, vec![track(2, "quick")])).await;
+        let kept = merge_manifest(
+            &root,
+            &source,
+            manifest(false, vec![track(2, "quick")]),
+            now(&source).await,
+        )
+        .await;
 
         assert_eq!(kept, complete);
         assert_eq!(load_manifest(&root, &source).await, Some(complete));
@@ -380,8 +477,28 @@ mod tests {
             sources.push(source);
         }
         let one = manifest(false, vec![track(2, &"x".repeat(2_000))]);
-        assert!(write_manifest(&root, &sources[0], &one, u64::MAX).await);
-        assert!(write_manifest(&root, &sources[1], &one, u64::MAX).await);
+        assert!(
+            write_manifest(
+                &root,
+                &manifest_file(&root, &sources[0]),
+                &sources[0],
+                &one,
+                now(&sources[0]).await,
+                u64::MAX
+            )
+            .await
+        );
+        assert!(
+            write_manifest(
+                &root,
+                &manifest_file(&root, &sources[1]),
+                &sources[1],
+                &one,
+                now(&sources[1]).await,
+                u64::MAX
+            )
+            .await
+        );
         // Age the first two so the order does not depend on timestamp resolution.
         for (n, source) in sources.iter().take(2).enumerate() {
             let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600 - n as u64);
@@ -394,7 +511,17 @@ mod tests {
         }
 
         // Room for two entries: writing a third evicts the oldest only.
-        assert!(write_manifest(&root, &sources[2], &one, 5_000).await);
+        assert!(
+            write_manifest(
+                &root,
+                &manifest_file(&root, &sources[2]),
+                &sources[2],
+                &one,
+                now(&sources[2]).await,
+                5_000
+            )
+            .await
+        );
 
         assert!(load_manifest(&root, &sources[0]).await.is_none());
         assert!(load_manifest(&root, &sources[1]).await.is_some());
@@ -407,7 +534,7 @@ mod tests {
         let root = tmp.path().join(SUBCACHE_DIRNAME);
         let gone = tmp.path().join("gone.mkv");
 
-        assert!(!store_manifest(&root, &gone, &manifest(true, vec![])).await);
+        assert!(!store_manifest(&root, &gone, &manifest(true, vec![]), (0, 0, 0)).await);
         assert!(!root.exists());
     }
 

@@ -726,6 +726,7 @@ describe('MediaPlayer (mounted) — subtitles', () => {
     await tick(0)
     attachVideo()
     const grantBefore = engineProps.current?.grant
+    await tick(0)
     expect(screen.getByRole('button', { name: 'Subtitles: Off' })).toBeInTheDocument()
     await tick(1000)
     await tick(2000)

@@ -58,6 +58,17 @@ pub fn title_marks_sdh(title: Option<&str>) -> bool {
             .any(|word| matches!(word, "sdh" | "cc" | "hi"))
 }
 
+/// Whether a container title says the track carries only part of the dialogue
+/// (foreign lines, signs). Many files say so there and leave the forced flag
+/// unset.
+pub fn title_marks_forced(title: Option<&str>) -> bool {
+    title.is_some_and(|t| {
+        t.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| matches!(word, "forced" | "signs" | "forzados" | "forcés" | "forces"))
+    })
+}
+
 /// The text streams among a file's probed subtitle tracks, in probe order.
 /// Image streams (PGS / VOBSUB) are left to the OCR stage.
 pub fn text_streams(tracks: &[SubtitleTrack]) -> Vec<TextStream> {
@@ -70,7 +81,7 @@ pub fn text_streams(tracks: &[SubtitleTrack]) -> Vec<TextStream> {
             index: t.index,
             language: t.language.clone().filter(|l| !l.trim().is_empty()),
             title: t.title.clone().filter(|l| !l.trim().is_empty()),
-            forced: t.forced,
+            forced: t.forced || title_marks_forced(t.title.as_deref()),
             sdh: title_marks_sdh(t.title.as_deref()),
         })
         .collect()
@@ -108,6 +119,16 @@ pub fn failed_track(stream: &TextStream) -> PreparedTrack {
         cues: 0,
         ..track_from_vtt(stream, String::new())
     }
+}
+
+/// The tracks of a quick first-play pass worth caching. A stream that failed
+/// is left out, so the next play tries it again: a failure there may be a full
+/// disk or a killed process, and nothing else would ever retry it.
+pub fn converted(tracks: Vec<PreparedTrack>) -> Vec<PreparedTrack> {
+    tracks
+        .into_iter()
+        .filter(|t| !matches!(t.sync, SyncVerdict::Rejected { .. }))
+        .collect()
 }
 
 /// `nice -n 19 <ffmpeg>`: the pass yields the CPU to every transcode.

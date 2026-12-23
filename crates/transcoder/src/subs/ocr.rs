@@ -986,15 +986,10 @@ pub fn tidy_cues(mut cues: Vec<Cue>) -> Vec<Cue> {
 
 // ---------------------------------------------------------------- the pipeline
 
-/// ffmpeg arguments for the extraction pass: one subtitle stream, copied
-/// (DVB: converted to DVD subtitles), nothing else mapped.
-pub fn extract_args(input: &Path, stream_index: i64, codec: ImageCodec, out: &Path) -> Vec<String> {
-    let mut args: Vec<String> = ["-hide_banner", "-nostdin", "-v", "error", "-y", "-i"]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    args.push(input.to_string_lossy().into_owned());
-    args.extend(["-map".to_string(), format!("0:{stream_index}")]);
+/// ffmpeg arguments for one output of the extraction pass: one subtitle
+/// stream, copied (DVB: converted to DVD subtitles), nothing else mapped.
+fn output_args(stream_index: i64, codec: ImageCodec, out: &Path) -> Vec<String> {
+    let mut args = vec!["-map".to_string(), format!("0:{stream_index}")];
     let (codec_arg, format) = match codec {
         ImageCodec::Pgs => ("copy", "sup"),
         ImageCodec::VobSub => ("copy", "matroska"),
@@ -1185,6 +1180,85 @@ pub async fn read_image_track_with(
     language: Option<&str>,
     opts: &OcrOptions,
 ) -> Result<OcrReport, OcrError> {
+    read(tools, input, None, stream_index, codec, language, opts).await
+}
+
+/// Image streams copied out of a file by [`extract`]; removed on drop.
+pub struct ExtractedStreams {
+    dir: WorkDir,
+    streams: Vec<(i64, ImageCodec)>,
+}
+
+impl ExtractedStreams {
+    fn path(&self, index: i64) -> PathBuf {
+        let codec = self.streams.iter().find(|(i, _)| *i == index);
+        self.dir.0.join(match codec {
+            Some((_, ImageCodec::VobSub | ImageCodec::Dvb)) => format!("s{index}.mkv"),
+            _ => format!("s{index}.sup"),
+        })
+    }
+
+    /// Read one of the extracted streams, as [`read_image_track`] would.
+    pub async fn read(
+        &self,
+        tools: &OcrTools,
+        index: i64,
+        codec: &str,
+        language: Option<&str>,
+    ) -> Result<Vec<Cue>, OcrError> {
+        let opts = OcrOptions::default();
+        read(
+            tools,
+            Path::new(""),
+            Some(self),
+            index,
+            codec,
+            language,
+            &opts,
+        )
+        .await
+        .map(|r| r.cues)
+    }
+}
+
+/// Copy every listed image stream out of `input` in ONE pass: a film's
+/// subtitles are spread over the whole file, and a disc can carry dozens of
+/// tracks, so a pass each would read a 60 GB file dozens of times.
+pub async fn extract(
+    tools: &OcrTools,
+    input: &Path,
+    streams: &[(i64, ImageCodec)],
+) -> Result<ExtractedStreams, OcrError> {
+    let out = ExtractedStreams {
+        dir: WorkDir::new()?,
+        streams: streams.to_vec(),
+    };
+    let mut cmd = niced(&tools.ffmpeg_bin);
+    cmd.args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-i"]);
+    cmd.arg(input);
+    for (index, codec) in streams {
+        cmd.args(output_args(*index, *codec, &out.path(*index)));
+    }
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::piped());
+    let done = output_within(&mut cmd, EXTRACT_TIMEOUT)
+        .await
+        .ok_or_else(|| OcrError::Extract("timeout".into()))?;
+    if !done.status.success() {
+        return Err(OcrError::Extract(first_line(&done.stderr)));
+    }
+    Ok(out)
+}
+
+async fn read(
+    tools: &OcrTools,
+    input: &Path,
+    source: Option<&ExtractedStreams>,
+    stream_index: i64,
+    codec: &str,
+    language: Option<&str>,
+    opts: &OcrOptions,
+) -> Result<OcrReport, OcrError> {
     let Some(tesseract) = tools.tesseract_bin.as_deref() else {
         return Err(OcrError::Unavailable(
             "no tesseract binary configured (TRANSCODER_TESSERACT_BIN)".into(),
@@ -1212,21 +1286,15 @@ pub async fn read_image_track_with(
     listing.push_str(&String::from_utf8_lossy(&out.stderr));
     let choice = choose_pack(language, &parse_list_langs(&listing))?;
 
+    let single;
+    let extracted = match source {
+        Some(streams) => streams.path(stream_index),
+        None => {
+            single = extract(tools, input, &[(stream_index, image_codec)]).await?;
+            single.path(stream_index)
+        }
+    };
     let work = WorkDir::new()?;
-    let extracted = work.0.join(match image_codec {
-        ImageCodec::Pgs => "track.sup",
-        ImageCodec::VobSub | ImageCodec::Dvb => "track.mkv",
-    });
-    let mut extract = niced(&tools.ffmpeg_bin);
-    extract.args(extract_args(input, stream_index, image_codec, &extracted));
-    extract.stdout(std::process::Stdio::null());
-    extract.stderr(std::process::Stdio::piped());
-    let out = output_within(&mut extract, EXTRACT_TIMEOUT)
-        .await
-        .ok_or_else(|| OcrError::Extract("timeout".into()))?;
-    if !out.status.success() {
-        return Err(OcrError::Extract(first_line(&out.stderr)));
-    }
 
     let dir = work.0.clone();
     let page_opts = opts.clone();
@@ -1235,8 +1303,6 @@ pub async fn read_image_track_with(
     })
     .await
     .map_err(|e| OcrError::Engine(format!("page rendering aborted: {e}")))??;
-    let _ = std::fs::remove_file(work.0.join("track.sup"));
-    let _ = std::fs::remove_file(work.0.join("track.mkv"));
 
     let texts = recognise(tesseract, &work.0, pages, &choice.pack, tools.threads, opts).await?;
 
@@ -1744,47 +1810,19 @@ mod tests {
     }
 
     #[test]
-    fn extraction_copies_one_stream_and_decodes_nothing() {
-        let pgs = extract_args(
-            Path::new("/media/a b.mkv"),
-            4,
-            ImageCodec::Pgs,
-            Path::new("/s/t.sup"),
-        );
-        let j = pgs.join(" ");
-        assert!(
-            j.contains("-i /media/a b.mkv -map 0:4 -c:s copy -f sup /s/t.sup"),
-            "{j}"
-        );
-        assert!(j.contains("-nostdin"));
-        assert!(
-            !j.contains("0:v") && !j.contains("-c:v") && !j.contains("-vf"),
-            "{j}"
-        );
-        let dvd = extract_args(
-            Path::new("/m.mkv"),
-            2,
-            ImageCodec::VobSub,
-            Path::new("/s/t.mkv"),
-        );
-        assert!(
-            dvd.join(" ")
-                .ends_with("-map 0:2 -c:s copy -f matroska /s/t.mkv")
+    fn extraction_copies_streams_and_decodes_nothing() {
+        let args = |index, codec, out: &str| output_args(index, codec, Path::new(out)).join(" ");
+        assert_eq!(
+            args(4, ImageCodec::Pgs, "/s/t.sup"),
+            "-map 0:4 -c:s copy -f sup /s/t.sup"
         );
         assert_eq!(
-            pgs.iter().filter(|a| *a == "-i").count(),
-            1,
-            "one input, one pass"
+            args(2, ImageCodec::VobSub, "/s/t.mkv"),
+            "-map 0:2 -c:s copy -f matroska /s/t.mkv"
         );
-        let dvb = extract_args(
-            Path::new("/m.ts"),
-            5,
-            ImageCodec::Dvb,
-            Path::new("/s/t.mkv"),
-        );
-        assert!(
-            dvb.join(" ")
-                .ends_with("-map 0:5 -c:s dvdsub -f matroska /s/t.mkv")
+        assert_eq!(
+            args(5, ImageCodec::Dvb, "/s/t.mkv"),
+            "-map 0:5 -c:s dvdsub -f matroska /s/t.mkv"
         );
     }
 

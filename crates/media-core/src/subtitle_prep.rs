@@ -40,12 +40,20 @@ pub const WINDOW_POLL: Duration = Duration::from_secs(60);
 pub const SCAN_POLL: Duration = Duration::from_secs(5);
 /// Between passes inside one window: picks up files that arrive overnight.
 pub const IDLE: Duration = Duration::from_secs(15 * 60);
-/// Longest a file without transcription may take (a long image track).
-const TRACKS_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// Failures in a row before a file is left alone until it changes. One a
+/// night, so a problem of the server's has most of a week to be fixed.
+pub const MAX_ATTEMPTS: i64 = 5;
+/// Folders beside a video that may hold its subtitles, lower-case. Shared with
+/// the transcoder, which decides which files in them are the video's.
+pub const SUBTITLE_FOLDERS: &[&str] = &["subs", "sub", "subtitles", "subtitle"];
+/// Subtitle file extensions, lower-case.
+pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx", "smi", "sami"];
 /// A transcription needs at least this much window left to be worth starting.
 const MIN_GENERATE: Duration = Duration::from_secs(10 * 60);
 /// Consecutive transcoder errors that mean the service, not the files.
 const MAX_BROKEN: u32 = 3;
+/// For a question the transcoder answers from its cache directory.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Slack for the transcoder to stop and answer after its budget.
 const ANSWER_SLACK: Duration = Duration::from_secs(5 * 60);
 
@@ -119,6 +127,9 @@ pub struct TrackReport {
     pub cues: u64,
     #[serde(default)]
     pub offered: bool,
+    /// Carries the whole dialogue, by the transcoder's judgement.
+    #[serde(default)]
+    pub full: bool,
     pub sync: serde_json::Value,
 }
 
@@ -130,8 +141,10 @@ pub enum Generation {
     Done,
     /// The budget ran out; progress is kept for the next request.
     Partial,
-    /// Tried and gave nothing usable.
+    /// Nothing to transcribe, or nothing usable came of it.
     Failed,
+    /// Broken off by an error that may pass; progress is kept.
+    Interrupted,
     /// No speech model is configured.
     Unavailable,
 }
@@ -146,16 +159,18 @@ pub struct PrepareReport {
     /// Absent when transcription was not allowed or not needed.
     #[serde(default)]
     pub generation: Option<Generation>,
+    /// Why some track is missing that another try may bring.
+    #[serde(default)]
+    pub retry: Option<String>,
 }
 
 impl PrepareReport {
-    /// A track with the whole dialogue in `language`. Forced tracks translate
-    /// only the foreign lines, so they do not count. An untagged one does: it
-    /// is far more often the household's language than not.
+    /// A track with the whole dialogue in `language`. An untagged one counts:
+    /// it is far more often the household's language than not.
     fn has_full_track(&self, language: &str) -> bool {
         self.tracks.iter().any(|t| {
             t.offered
-                && !t.forced
+                && t.full
                 && t.language
                     .as_deref()
                     .is_none_or(|l| whisper_code(l).is_none() || same(l, language))
@@ -178,9 +193,11 @@ pub struct Transcoder {
 pub enum PrepareFailure {
     /// About this file; recorded and not retried until the file changes.
     File(String),
-    /// The transcoder tried and hit an error of its own (a full scratch disk
-    /// looks like this). Not recorded; [`MAX_BROKEN`] in a row end the pass.
+    /// The transcoder took the file and did not finish: an error of its own, or
+    /// it died. Counted against the file; [`MAX_BROKEN`] in a row end the pass.
     Broken(String),
+    /// The file was replaced meanwhile: the scanner's to index first.
+    Changed,
     /// About the service; the pass stops and nothing is recorded.
     Unavailable(String),
 }
@@ -193,7 +210,7 @@ struct PrepareBody<'a> {
     rule: i64,
     /// The language to generate, when `generate`.
     language: &'a str,
-    budget_secs: Option<u64>,
+    budget_secs: u64,
 }
 
 impl Transcoder {
@@ -232,39 +249,46 @@ impl Transcoder {
         Some(encrypt_with_secret(secret.as_bytes(), &claims))
     }
 
-    /// Prepare one file. `generate` carries the transcription budget.
+    /// Prepare one file within `budget`, transcribing it if `generate`.
     async fn prepare(
         &self,
         file: &Candidate,
-        generate: Option<Duration>,
+        generate: bool,
+        budget: Duration,
     ) -> Result<PrepareReport, PrepareFailure> {
         let subtitles: Vec<SubtitleTrack> =
             serde_json::from_str(&file.subtitle_tracks_json).unwrap_or_default();
         let mut request = self
             .http
             .post(&self.url)
-            .timeout(generate.map_or(TRACKS_TIMEOUT, |b| b + ANSWER_SLACK + TRACKS_TIMEOUT))
+            .timeout(budget + ANSWER_SLACK)
             .json(&PrepareBody {
                 path: &file.path,
                 subtitle_tracks: &subtitles,
-                generate: generate.is_some(),
+                generate,
                 rule: PREP_RULE,
                 language: &self.language,
-                budget_secs: generate.map(|b| b.as_secs()),
+                budget_secs: budget.as_secs(),
             });
         if let Some(bearer) = self.bearer() {
             request = request.bearer_auth(bearer);
         }
         let response = request.send().await.map_err(|e| {
-            if e.is_timeout() {
-                PrepareFailure::File("timed out".into())
-            } else {
+            // Refused: nobody is there. Anything later happened over this
+            // file, and if it was the file that killed the transcoder, asking
+            // for it first again next time would never get past it.
+            if e.is_connect() {
                 PrepareFailure::Unavailable(format!("request failed: {e}"))
+            } else {
+                PrepareFailure::Broken(format!("no answer: {e}"))
             }
         })?;
         let status = response.status();
         if status.as_u16() == 500 {
             return Err(PrepareFailure::Broken("status 500".into()));
+        }
+        if status.as_u16() == 409 {
+            return Err(PrepareFailure::Changed);
         }
         if matches!(status.as_u16(), 403 | 404 | 422) {
             return Err(PrepareFailure::File(format!(
@@ -281,17 +305,36 @@ impl Transcoder {
         response
             .json()
             .await
-            .map_err(|e| PrepareFailure::Unavailable(format!("unreadable report: {e}")))
+            .map_err(|e| PrepareFailure::Broken(format!("unreadable report: {e}")))
+    }
+
+    /// Whether the transcoder still holds the finished tracks of `path`. `None`
+    /// when it cannot say.
+    async fn holds(&self, path: &str) -> Option<bool> {
+        let url = self.url.strip_suffix("/prepare")?;
+        let mut request = self
+            .http
+            .post(format!("{url}/tracks"))
+            .timeout(LOOKUP_TIMEOUT)
+            .json(&serde_json::json!({ "path": path }));
+        if let Some(bearer) = self.bearer() {
+            request = request.bearer_auth(bearer);
+        }
+        let response = request.send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let answer: serde_json::Value = response.json().await.ok()?;
+        answer.get("complete")?.as_bool()
     }
 }
 
 /// Subtitle files a video could own, as `name:size:mtime` lines: those that
-/// start with the video's stem in its folder, and everything in a `Subs` or
-/// `Subtitles` folder beside it (one level of subfolders deep). Which of them
+/// start with the video's stem in its folder, and everything in a
+/// [`SUBTITLE_FOLDERS`] folder beside it (one level of subfolders deep). Which of them
 /// belong to the video is the transcoder's decision; this only has to change
 /// when they do. Empty when there are none.
 pub fn sidecar_fingerprint(video: &Path) -> String {
-    const EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx", "smi"];
     let (Some(dir), Some(stem)) = (video.parent(), video.file_stem().and_then(|s| s.to_str()))
     else {
         return String::new();
@@ -309,7 +352,7 @@ pub fn sidecar_fingerprint(video: &Path) -> String {
             } else if name.starts_with(prefix)
                 && name
                     .rsplit_once('.')
-                    .is_some_and(|(_, ext)| EXTENSIONS.contains(&ext))
+                    .is_some_and(|(_, ext)| SUBTITLE_EXTENSIONS.contains(&ext))
             {
                 let mtime = meta
                     .modified()
@@ -327,7 +370,7 @@ pub fn sidecar_fingerprint(video: &Path) -> String {
         let name = folder
             .file_name()
             .map(|n| n.to_string_lossy().to_lowercase());
-        if matches!(name.as_deref(), Some("subs" | "subtitles")) {
+        if name.is_some_and(|n| SUBTITLE_FOLDERS.contains(&n.as_str())) {
             for inner in visit(&folder, "") {
                 visit(&inner, "");
             }
@@ -359,10 +402,11 @@ struct Candidate {
     mtime: String,
     audio_tracks_json: String,
     subtitle_tracks_json: String,
+    attempts: i64,
 }
 
-/// Files of an episode or movie, most-watched titles first, then newest. The
-/// `{filter}` picks the phase.
+/// Files of an episode or movie, most-watched titles first, then newest, and
+/// any that failed before after all others. The `{filter}` picks the phase.
 fn candidate_sql(filter: &str) -> String {
     format!(
         "WITH activity AS ( \
@@ -376,19 +420,23 @@ fn candidate_sql(filter: &str) -> String {
            GROUP BY m.file_id), \
          watched AS (SELECT file_id, MAX(n) AS n FROM activity GROUP BY file_id) \
          SELECT mf.id, mf.path, mf.size_bytes, mf.mtime, mf.audio_tracks_json, \
-                mf.subtitle_tracks_json \
+                mf.subtitle_tracks_json, \
+                CASE WHEN {SAME} THEN sp.attempts ELSE 0 END AS attempts \
          FROM media_files mf LEFT JOIN media_subtitle_prep sp ON sp.file_id = mf.id \
          LEFT JOIN watched wa ON wa.file_id = mf.id \
          WHERE {TITLED} AND {filter} \
-         ORDER BY COALESCE(wa.n, 0) DESC, mf.id DESC LIMIT ?2"
+         ORDER BY attempts, COALESCE(wa.n, 0) DESC, mf.id DESC LIMIT ?2"
     )
 }
 
 const TITLED: &str = "(EXISTS (SELECT 1 FROM episodes e WHERE e.file_id = mf.id) \
      OR EXISTS (SELECT 1 FROM movies m WHERE m.file_id = mf.id))";
-/// A record made under the current rule for the file as it is now.
-const CURRENT: &str = "(sp.file_id IS NOT NULL AND sp.rule = ?1 \
+/// A record made under the current rule for the file as it is now...
+const SAME: &str = "(sp.file_id IS NOT NULL AND sp.rule = ?1 \
      AND sp.size_bytes = mf.size_bytes AND sp.mtime = mf.mtime)";
+/// ... that needs no second try.
+const CURRENT: &str = "(sp.file_id IS NOT NULL AND sp.rule = ?1 \
+     AND sp.size_bytes = mf.size_bytes AND sp.mtime = mf.mtime AND sp.generation <> 'retry')";
 
 async fn candidates(db: &Db, filter: &str, limit: i64) -> Result<Vec<Candidate>, sqlx::Error> {
     sqlx::query_as(sqlx::AssertSqlSafe(candidate_sql(filter)))
@@ -403,16 +451,17 @@ async fn store(
     file: &Candidate,
     sidecars: &str,
     generation: &str,
+    attempts: i64,
     outcome: &Result<PrepareReport, String>,
 ) -> Result<(), sqlx::Error> {
     let (tracks, seconds, error) = match outcome {
-        Ok(r) => (r.tracks.as_slice(), r.seconds, None),
+        Ok(r) => (r.tracks.as_slice(), r.seconds, r.retry.as_deref()),
         Err(e) => (&[][..], 0.0, Some(e.as_str())),
     };
     sqlx::query(
         "INSERT OR REPLACE INTO media_subtitle_prep \
-         (file_id, rule, size_bytes, mtime, sidecars, generation, offered, tracks_json, \
-          seconds, error, prepared_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         (file_id, rule, size_bytes, mtime, sidecars, generation, attempts, offered, \
+          tracks_json, seconds, error, prepared_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(file.id)
     .bind(PREP_RULE)
@@ -420,6 +469,7 @@ async fn store(
     .bind(&file.mtime)
     .bind(sidecars)
     .bind(generation)
+    .bind(attempts)
     .bind(tracks.iter().filter(|t| t.offered).count() as i64)
     .bind(serde_json::to_string(tracks).unwrap_or_else(|_| "[]".into()))
     .bind(seconds)
@@ -428,6 +478,73 @@ async fn store(
     .execute(&db.pool)
     .await
     .map(|_| ())
+}
+
+/// Count a failure against `file`, keeping what is known about its tracks when
+/// this was its transcription.
+async fn store_failure(
+    db: &Db,
+    file: &Candidate,
+    sidecars: &str,
+    transcribing: bool,
+    error: &str,
+) -> Result<(), sqlx::Error> {
+    let attempts = file.attempts + 1;
+    let last = attempts >= MAX_ATTEMPTS;
+    if !transcribing {
+        let generation = if last { "failed" } else { "retry" };
+        let outcome = Err(error.to_string());
+        return store(db, file, sidecars, generation, attempts, &outcome).await;
+    }
+    sqlx::query(
+        "UPDATE media_subtitle_prep SET attempts = ?, error = ?, \
+         generation = CASE WHEN ? THEN 'failed' ELSE generation END WHERE file_id = ?",
+    )
+    .bind(attempts)
+    .bind(error)
+    .bind(last)
+    .bind(file.id)
+    .execute(&db.pool)
+    .await
+    .map(|_| ())
+}
+
+/// Forget the record of every file whose finished tracks the transcoder no
+/// longer holds: its cache is on scratch and can be lost or pruned, and nothing
+/// else would bring the tracks back.
+async fn forget_lost_tracks(
+    db: &Db,
+    transcoder: &Transcoder,
+    deadline: Instant,
+) -> Result<u64, sqlx::Error> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT mf.id, mf.path FROM media_subtitle_prep sp \
+         JOIN media_files mf ON mf.id = sp.file_id \
+         WHERE sp.rule = ? AND sp.offered > 0 AND sp.size_bytes = mf.size_bytes \
+         AND sp.mtime = mf.mtime",
+    )
+    .bind(PREP_RULE)
+    .fetch_all(&db.pool)
+    .await?;
+    let mut lost = 0;
+    for (id, path) in rows {
+        // An absent video says nothing about the cache.
+        if Instant::now() >= deadline || !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            continue;
+        }
+        match transcoder.holds(&path).await {
+            Some(true) => {}
+            Some(false) => {
+                sqlx::query("DELETE FROM media_subtitle_prep WHERE file_id = ?")
+                    .bind(id)
+                    .execute(&db.pool)
+                    .await?;
+                lost += 1;
+            }
+            None => break,
+        }
+    }
+    Ok(lost)
 }
 
 /// Forget the record of every file whose neighbouring subtitle files changed,
@@ -489,6 +606,13 @@ pub async fn run_pass(
         let changed = forget_changed_sidecars(db).await?;
         if changed > 0 {
             tracing::info!(changed, "subtitle files beside these videos changed");
+        }
+        let lost = forget_lost_tracks(db, transcoder, deadline).await?;
+        if lost > 0 {
+            tracing::warn!(
+                lost,
+                "prepared subtitles are gone from the transcoder; preparing them again"
+            );
         }
         let unprepared = format!("NOT {CURRENT}");
         let pending = format!("{CURRENT} AND sp.generation = 'pending'");
@@ -567,7 +691,7 @@ async fn run_phase(
                 tokio::task::spawn_blocking(move || sidecar_fingerprint(Path::new(&path)))
                     .await
                     .unwrap_or_default();
-            let answer = match transcoder.prepare(&file, generate.then_some(left)).await {
+            let answer = match transcoder.prepare(&file, generate, left).await {
                 Ok(answer) => {
                     broken = 0;
                     Ok(answer)
@@ -576,11 +700,16 @@ async fn run_phase(
                 Err(PrepareFailure::Broken(e)) => {
                     broken += 1;
                     report.errors += 1;
-                    tracing::warn!(file_id = file.id, path = %file.path, error = %e, "subtitle preparation failed; tried again next pass");
+                    tracing::warn!(file_id = file.id, path = %file.path, error = %e, attempt = file.attempts + 1, "subtitle preparation failed");
+                    store_failure(db, &file, &sidecars, generate, &e).await?;
                     if broken == MAX_BROKEN {
                         report.stopped = Some(format!("{MAX_BROKEN} failures in a row"));
                         return Ok(());
                     }
+                    continue;
+                }
+                Err(PrepareFailure::Changed) => {
+                    report.skipped += 1;
                     continue;
                 }
                 Err(PrepareFailure::Unavailable(reason)) => {
@@ -589,11 +718,18 @@ async fn run_phase(
                     return Ok(());
                 }
             };
+            let again = answer
+                .as_ref()
+                .is_ok_and(|r| r.retry.is_some() || r.generation == Some(Generation::Interrupted))
+                && file.attempts + 1 < MAX_ATTEMPTS;
+            let attempts = if again { file.attempts + 1 } else { 0 };
             let generation = match &answer {
                 Err(_) => "failed",
+                Ok(r) if again && r.generation != Some(Generation::Interrupted) => "retry",
                 Ok(r) => match r.generation {
                     Some(Generation::Done) => "done",
                     Some(Generation::Failed) => "failed",
+                    Some(Generation::Interrupted) if !again => "failed",
                     _ if r.has_full_track(&transcoder.language)
                         || !file.may_speak(&transcoder.language) =>
                     {
@@ -602,7 +738,7 @@ async fn run_phase(
                     _ => "pending",
                 },
             };
-            store(db, &file, &sidecars, generation, &answer).await?;
+            store(db, &file, &sidecars, generation, attempts, &answer).await?;
             match &answer {
                 Err(e) => {
                     report.errors += 1;
@@ -696,7 +832,7 @@ pub async fn coverage(db: &Db) -> Result<Coverage, sqlx::Error> {
         c.awaiting_generation += u64::from(row.generation.as_deref() == Some("pending"));
         let tracks: Vec<TrackReport> =
             serde_json::from_str(row.tracks_json.as_deref().unwrap_or("[]")).unwrap_or_default();
-        c.with_full_track += u64::from(tracks.iter().any(|t| t.offered && !t.forced));
+        c.with_full_track += u64::from(tracks.iter().any(|t| t.offered && t.full));
         let mut languages = HashSet::new();
         for t in &tracks {
             let status = t.sync["status"].as_str().unwrap_or("unchecked");
@@ -773,15 +909,21 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("Subs/Movie (2019)")).unwrap();
         std::fs::write(dir.path().join("Subs/Movie (2019)/2_English.srt"), b"xy").unwrap();
         assert_eq!(sidecar_fingerprint(&video).lines().count(), 2);
+        // Every folder and extension the transcoder looks at.
+        std::fs::create_dir_all(dir.path().join("Subtitle")).unwrap();
+        std::fs::write(dir.path().join("Subtitle/es.sami"), b"xy").unwrap();
+        assert_eq!(sidecar_fingerprint(&video).lines().count(), 3);
     }
 
     type Answers = HashMap<String, Vec<(u16, Value)>>;
 
-    /// Answers per path; records `(file name, generate, budget given)`.
+    /// Answers per path; records `(file name, generate)`. A status of 0 drops
+    /// the connection without an answer.
     #[derive(Clone, Default)]
     struct Mock {
+        lost: Arc<Mutex<HashSet<String>>>,
         answers: Arc<Mutex<Answers>>,
-        asked: Arc<Mutex<Vec<(String, bool, bool)>>>,
+        asked: Arc<Mutex<Vec<(String, bool)>>>,
     }
 
     impl Mock {
@@ -789,7 +931,7 @@ mod tests {
             let mut answers = self.answers.lock().unwrap();
             answers.entry(name.into()).or_default().push((status, body));
         }
-        fn take_asked(&self) -> Vec<(String, bool, bool)> {
+        fn take_asked(&self) -> Vec<(String, bool)> {
             std::mem::take(&mut self.asked.lock().unwrap())
         }
     }
@@ -803,11 +945,11 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        mock.asked.lock().unwrap().push((
-            name.clone(),
-            body["generate"].as_bool().unwrap(),
-            body["budget_secs"].is_u64(),
-        ));
+        mock.asked
+            .lock()
+            .unwrap()
+            .push((name.clone(), body["generate"].as_bool().unwrap()));
+        assert!(body["budget_secs"].is_u64(), "every request ends in time");
         let mut answers = mock.answers.lock().unwrap();
         let queue = answers.get_mut(&name).expect("an unexpected file");
         let (status, body) = if queue.len() > 1 {
@@ -815,7 +957,16 @@ mod tests {
         } else {
             queue[0].clone()
         };
+        drop(answers);
+        assert_ne!(status, 0, "the transcoder dies here");
         (StatusCode::from_u16(status).unwrap(), Json(body))
+    }
+
+    async fn tracks(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+        let path = body["path"].as_str().unwrap();
+        let name = Path::new(path).file_name().unwrap().to_string_lossy();
+        let lost = mock.lost.lock().unwrap().contains(&*name);
+        Json(json!({ "tracks": [], "complete": !lost }))
     }
 
     struct Bench {
@@ -830,6 +981,7 @@ mod tests {
         let mock = Mock::default();
         let app = Router::new()
             .route("/prepare", post(answer))
+            .route("/tracks", post(tracks))
             .with_state(mock.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -897,7 +1049,7 @@ mod tests {
 
     fn track(source: &str, forced: bool, offered: bool, sync: Value) -> Value {
         json!({ "key": format!("{source}-1"), "source": source, "language": "eng",
-                "forced": forced, "cues": 10, "offered": offered, "sync": sync })
+                "forced": forced, "cues": 400, "offered": offered, "full": !forced, "sync": sync })
     }
 
     fn verified(ms: i64) -> Value {
@@ -933,9 +1085,9 @@ mod tests {
         assert_eq!(
             b.mock.take_asked(),
             vec![
-                ("forced.mkv".into(), false, false),
-                ("has.mkv".into(), false, false),
-                ("forced.mkv".into(), true, true),
+                ("forced.mkv".into(), false),
+                ("has.mkv".into(), false),
+                ("forced.mkv".into(), true),
             ]
         );
         assert_eq!((first.prepared, first.generated), (2, 0));
@@ -945,7 +1097,7 @@ mod tests {
         let second = b.pass(NIGHT).await;
         assert_eq!(
             b.mock.take_asked(),
-            vec![("forced.mkv".into(), true, true)],
+            vec![("forced.mkv".into(), true)],
             "a cut-off transcription continues; finished files are left alone"
         );
         assert_eq!(second.generated, 1);
@@ -973,7 +1125,7 @@ mod tests {
     async fn only_a_title_spoken_in_the_first_language_is_transcribed() {
         let b = bench().await;
         let spanish = json!({ "key": "emb-1", "source": "embedded", "language": "spa",
-                              "forced": false, "cues": 10, "offered": true, "sync": verified(0) });
+                              "cues": 400, "offered": true, "full": true, "sync": verified(0) });
         for (name, audio, want) in [
             (
                 "english.mkv",
@@ -1065,9 +1217,113 @@ mod tests {
         let report = b.pass(NIGHT).await;
         assert_eq!(b.mock.take_asked().len(), 3);
         assert_eq!(report.stopped.as_deref(), Some("3 failures in a row"));
+        let mut left = Vec::new();
         for id in ids {
-            assert_eq!(b.generation(id).await, None);
+            left.push(b.generation(id).await);
         }
+        let retry = Some("retry".to_string());
+        assert_eq!(left, [None, None, retry.clone(), retry.clone(), retry]);
+        // The next night starts with the files that have not failed.
+        b.pass(NIGHT).await;
+        assert_eq!(
+            b.mock.take_asked()[..2],
+            [("m1.mkv".into(), false), ("m0.mkv".into(), false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_kills_the_transcoder_goes_last_and_is_given_up_in_the_end() {
+        let b = bench().await;
+        let good = b.movie("good.mkv", json!([])).await;
+        let deadly = b.movie("deadly.mkv", json!([])).await;
+        b.mock.answer("deadly.mkv", 0, json!({}));
+        b.mock.answer(
+            "good.mkv",
+            200,
+            json!({ "tracks": [track("embedded", false, true, verified(0))] }),
+        );
+        let first = b.pass(NIGHT).await;
+        assert_eq!(
+            (first.errors, first.prepared),
+            (1, 1),
+            "the next file still gets its turn"
+        );
+        assert_eq!(b.generation(good).await.as_deref(), Some("none"));
+        for _ in 1..MAX_ATTEMPTS {
+            assert_eq!(b.generation(deadly).await.as_deref(), Some("retry"));
+            b.pass(NIGHT).await;
+        }
+        assert_eq!(b.generation(deadly).await.as_deref(), Some("failed"));
+        b.mock.take_asked();
+        b.pass(NIGHT).await;
+        assert!(b.mock.take_asked().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_transcription_is_continued_and_keeps_the_other_tracks() {
+        let b = bench().await;
+        let id = b.movie("film.mkv", json!([])).await;
+        let forced = track("embedded", true, true, verified(0));
+        b.mock
+            .answer("film.mkv", 200, json!({ "tracks": [forced] }));
+        b.mock.answer(
+            "film.mkv",
+            200,
+            json!({ "tracks": [forced], "generation": "interrupted" }),
+        );
+        b.mock.answer("film.mkv", 500, json!({}));
+        b.mock.answer(
+            "film.mkv",
+            200,
+            json!({ "tracks": [forced, track("generated", false, true, verified(0))],
+                    "generation": "done" }),
+        );
+        for _ in 0..2 {
+            b.pass(NIGHT).await;
+            assert_eq!(b.generation(id).await.as_deref(), Some("pending"));
+            assert_eq!(
+                coverage(&b.db).await.unwrap().offered_by_source["embedded"],
+                1
+            );
+        }
+        assert_eq!(b.pass(NIGHT).await.generated, 1);
+        assert_eq!(b.generation(id).await.as_deref(), Some("done"));
+    }
+
+    #[tokio::test]
+    async fn a_missing_track_worth_another_try_is_asked_for_again() {
+        let b = bench().await;
+        let id = b.movie("disc.mkv", json!([])).await;
+        let text = track("embedded", false, true, verified(0));
+        b.mock.answer(
+            "disc.mkv",
+            200,
+            json!({ "tracks": [text], "retry": "disk full" }),
+        );
+        b.mock.answer(
+            "disc.mkv",
+            200,
+            json!({ "tracks": [text, track("ocr", false, true, verified(0))] }),
+        );
+        b.pass(NIGHT).await;
+        assert_eq!(b.generation(id).await.as_deref(), Some("retry"));
+        b.pass(NIGHT).await;
+        assert_eq!(b.generation(id).await.as_deref(), Some("none"));
+    }
+
+    #[tokio::test]
+    async fn tracks_the_transcoder_lost_are_prepared_again() {
+        let b = bench().await;
+        b.movie("film.mkv", json!([])).await;
+        b.mock.answer(
+            "film.mkv",
+            200,
+            json!({ "tracks": [track("ocr", false, true, verified(0))] }),
+        );
+        assert_eq!(b.pass(NIGHT).await.prepared, 1);
+        assert_eq!(b.pass(NIGHT).await.prepared, 0);
+        b.mock.lost.lock().unwrap().insert("film.mkv".into());
+        assert_eq!(b.pass(NIGHT).await.prepared, 1);
     }
 
     #[tokio::test]

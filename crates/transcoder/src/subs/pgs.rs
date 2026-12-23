@@ -241,6 +241,11 @@ pub struct Decoder {
     last_ms: u64,
 }
 
+/// Most object pixels one composition may paint: two full 4K planes, where the
+/// format allows two objects. A crafted stream may place one large object
+/// hundreds of times.
+const MAX_RENDER_PIXELS: usize = 2 * 4096 * 2304;
+
 impl Decoder {
     pub fn new() -> Self {
         Decoder {
@@ -451,10 +456,15 @@ impl Decoder {
             return Vec::new();
         };
         let mut regions = Vec::new();
+        let mut budget = MAX_RENDER_PIXELS;
         for pl in &comp.placements {
             let Some(obj) = self.objects.get(&pl.object) else {
                 continue;
             };
+            let Some(left) = budget.checked_sub(obj.width * obj.height) else {
+                break;
+            };
+            budget = left;
             let indices = decode_rle(&obj.rle, obj.width, obj.height);
             let (cx, cy, cw, ch) = match pl.crop {
                 Some((x, y, w, h)) => {
@@ -975,5 +985,24 @@ mod tests {
             data.extend(seg(i as u32 * 1000, kind, chunk));
         }
         let _ = decode_all(&data[..]);
+    }
+
+    #[test]
+    fn one_large_object_placed_many_times_is_painted_within_the_budget() {
+        let pts = 90_000;
+        let places: Vec<Place> = (0..200).map(|_| (0, 0, 0, false, None)).collect();
+        let mut data = pcs(pts, 1080, 0x80, false, &places);
+        data.extend(pds(pts, &WHITE_BLACK));
+        data.extend(ods(pts, 0, &vec![1u8; 1920 * 1080], 1920, 1));
+        data.extend(end(pts));
+        data.extend(pcs(pts * 2, 1080, 0, false, &[]));
+        data.extend(end(pts * 2));
+        let cues = decode_all(&data[..]);
+        let painted: usize = cues
+            .iter()
+            .flat_map(|c| &c.regions)
+            .map(|r| r.bitmap.width * r.bitmap.height)
+            .sum();
+        assert!(painted > 0 && painted <= MAX_RENDER_PIXELS, "{painted}");
     }
 }
