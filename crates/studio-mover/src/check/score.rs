@@ -19,6 +19,9 @@ pub struct Cat {
     pub flagged_expected: u64,
     /// Truth says "exact or flagged"; the mover flagged it.
     pub flagged_allowed: u64,
+    /// How many things the truth marked "exact or flagged" (damaged rows
+    /// that are repairable in some cases only).
+    pub damaged_total: u64,
     /// Truth says recoverable; the mover flagged it anyway (not wrong, but a
     /// miss).
     pub over_flagged: u64,
@@ -36,6 +39,7 @@ impl Cat {
         self.exact += o.exact;
         self.flagged_expected += o.flagged_expected;
         self.flagged_allowed += o.flagged_allowed;
+        self.damaged_total += o.damaged_total;
         self.over_flagged += o.over_flagged;
         self.unexpected_exact += o.unexpected_exact;
         self.wrong += o.wrong;
@@ -138,6 +142,9 @@ fn judge(
     absent_ok: bool,
 ) {
     cat.total += 1;
+    if expect == Expect::Either {
+        cat.damaged_total += 1;
+    }
     let mut wrong = |cat: &mut Cat, why: &str| {
         cat.wrong += 1;
         if notes.len() < 20 {

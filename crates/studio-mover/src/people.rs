@@ -561,6 +561,16 @@ fn plausible(cols: &Columns, fields: &[String]) -> bool {
     faults(cols, fields) == 0
 }
 
+/// Faults in the typed columns other than the email (a row without a usable
+/// email is refused later in any case).
+fn faults_beside_email(cols: &Columns, fields: &[String]) -> u32 {
+    let email_ok = matches!(
+        cols.get(Col::Email as usize, fields),
+        Cell::Val(v) if normalise_email(v).is_ok()
+    );
+    faults(cols, fields) - if email_ok { 0 } else { 2 }
+}
+
 /// Read `extra + 1` neighbouring fields starting at `i` as one field that
 /// held unquoted delimiters. `None` when that cannot be what happened:
 /// a quoted field has certain boundaries, and a split field is ordinary
@@ -1125,7 +1135,7 @@ impl People {
                 });
                 if let Some(k) = habit {
                     let trim_faults = if n - k == width {
-                        faults(&cols, &rec.fields[..width])
+                        faults_beside_email(&cols, &rec.fields[..width])
                     } else {
                         0
                     };
@@ -1212,6 +1222,35 @@ impl People {
                             },
                         );
                     }
+                } else if !cands.is_empty() && same(&[Col::Email]) {
+                    // Several readings, one email address: the member is
+                    // kept by that address, everything else the row says is
+                    // set aside and flagged.
+                    let differing: Vec<Col> = AGREE
+                        .iter()
+                        .chain([Col::FirstName, Col::LastName, Col::Name].iter())
+                        .copied()
+                        .filter(|c| !same(&[*c]))
+                        .collect();
+                    let (_, mut f) = cands.swap_remove(0);
+                    for c in differing {
+                        for &i in &cols.idx[c as usize] {
+                            if let Some(cell) = f.get_mut(i) {
+                                cell.clear();
+                            }
+                        }
+                    }
+                    rec.fields = f;
+                    damaged = Some(Code::RowAmbiguous);
+                    rep.add(
+                        Entity::Row,
+                        Code::RowAmbiguous,
+                        None,
+                        Some(name),
+                        Some(rec.line_start),
+                        None,
+                        "",
+                    );
                 } else {
                     self.t_members.not_moved += 1;
                     self.t_ent.not_moved += 1;
@@ -1708,6 +1747,7 @@ impl People {
                     Code::RowTooFewFields => "row_too_few_fields",
                     Code::RowStrayQuote => "row_stray_quote",
                     Code::RowMisaligned => "row_possibly_misaligned",
+                    Code::RowAmbiguous => "row_ambiguous_fields",
                     _ => "row_duplicate_columns_disagree",
                 });
                 rep.add(

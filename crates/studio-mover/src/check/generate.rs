@@ -1753,7 +1753,15 @@ pub fn generate(cfg: &GenConfig) -> Generated {
     let mut sub_rows: Vec<Vec<usize>> = vec![Vec::new(); truth.subs.len()];
     let mut member_clean: Vec<u32> = vec![0; truth.members.len()];
     let mut sub_damaged: Vec<bool> = vec![false; truth.subs.len()];
+    let mut sub_alive: Vec<bool> = vec![false; truth.subs.len()];
+    let mut member_alive: Vec<bool> = vec![false; truth.members.len()];
     for (i, w) in rows.iter().enumerate() {
+        if !w.email_dead {
+            member_alive[w.member] = true;
+            if let Some(si) = w.sub {
+                sub_alive[si] = true;
+            }
+        }
         if !is_clean(w)
             && !w.email_dead
             && let Some(si) = w.sub
@@ -1776,7 +1784,13 @@ pub fn generate(cfg: &GenConfig) -> Generated {
             s.provider = None;
         }
         if clean.is_empty() {
-            s.expect = Expect::Either;
+            // No row with a usable email: it cannot be moved, only reported.
+            // A damaged row with an email: sometimes repairable.
+            s.expect = if sub_alive[si] {
+                Expect::Either
+            } else {
+                Expect::MustFlag
+            };
             continue;
         }
         let mut must =
@@ -1867,7 +1881,11 @@ pub fn generate(cfg: &GenConfig) -> Generated {
     }
     for (mi, m) in truth.members.iter_mut().enumerate() {
         if member_clean[mi] == 0 {
-            m.expect = Expect::Either;
+            m.expect = if member_alive[mi] {
+                Expect::Either
+            } else {
+                Expect::MustFlag
+            };
         }
         if dropped.contains(&C_OPTIN) {
             m.opt_in = false;

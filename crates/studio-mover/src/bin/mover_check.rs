@@ -48,6 +48,18 @@ fn table(title: &str, s: &Score) {
     println!("{}", row("members", &s.members));
     println!("{}", row("renewals", &s.renewals));
     println!("{}", row("purchases", &s.purchases));
+    let d = |c: &Cat| {
+        format!(
+            "{} of {}",
+            c.damaged_total - c.flagged_allowed,
+            c.damaged_total
+        )
+    };
+    println!(
+        "rows damaged in a way that is repairable only sometimes, repaired exactly: members {}, renewals {}",
+        d(&s.members),
+        d(&s.renewals)
+    );
 }
 
 const BIG_T0: i64 = 1_800_000_000;
@@ -274,6 +286,7 @@ fn main() -> ExitCode {
     let mut failing: Vec<(u64, usize, u64)> = Vec::new();
     let mut overflagging: Vec<(u64, usize, u64)> = Vec::new();
     let mut rows_total = 0u64;
+    let mut codes: BTreeMap<String, u64> = BTreeMap::new();
     for i in 0..bundles {
         let members = size_for(i, bundles, &mut r);
         let cfg = GenConfig {
@@ -290,6 +303,9 @@ fn main() -> ExitCode {
             }
         };
         rows_total += rep.reconciliation.members.input;
+        for (k, v) in &rep.by_code {
+            *codes.entry(k.clone()).or_insert(0) += v;
+        }
         let sc = score(&g.truth, &plan, &rep);
         if sc.failures() > 0 {
             failing.push((cfg.seed, members, sc.failures()));
@@ -369,6 +385,10 @@ fn main() -> ExitCode {
         if per_class {
             table(&format!("class {k}"), s);
         }
+    }
+    println!("\nREPORT ENTRIES ACROSS ALL BUNDLES (what the mover said it did)");
+    for (k, v) in &codes {
+        println!("  {k:<52} {v:>10}");
     }
     println!(
         "\nflagged plan entities without a report entry: {}   unbalanced reconciliations: {}   incomplete export called complete: {}",
