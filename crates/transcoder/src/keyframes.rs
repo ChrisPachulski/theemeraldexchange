@@ -131,6 +131,26 @@ pub(crate) async fn write_atomic(cache_root: &Path, dest: &Path, bytes: &[u8]) {
     }
 }
 
+/// Whether a stream copy of `path` can be started exactly on one of its cached
+/// keyframes (`-ss` just short of it with `-copypriorss 0`, see
+/// `args::COPY_SEEK_BACKOFF_SECS`): only when none of them is stamped before
+/// zero.
+///
+/// A transport stream whose 33-bit PTS wraps soon after it starts is read with
+/// the part before the wrap below zero. For such a file ffmpeg 6.1 gets its
+/// timestamp offset wrong when the streams it maps start later than the
+/// container does (a second audio track played, the first one starting
+/// earliest): every packet after the seek then sits before the seek point,
+/// and `-copypriorss 0` copies none of them: no video, no audio, no error.
+/// The whole-second seek copies from the keyframe it lands on whatever the
+/// offset, so such a file keeps it. A wrap later in the file is read as one
+/// rising timeline and is not affected.
+pub(crate) async fn exact_seek_trusted(cache_root: &Path, path: &Path) -> bool {
+    cached(cache_root, path)
+        .await
+        .is_some_and(|e| e.keyframes.first().is_some_and(|k| *k >= 0.0))
+}
+
 /// Run a probe to completion within `limit`; `None` on timeout or spawn
 /// failure. `kill_on_drop` makes a timeout kill the child: dropping the
 /// `output()` future alone leaves ffprobe running (and holding its file).
@@ -367,6 +387,25 @@ mod tests {
                 .is_none()
         );
         assert!(!tried(&cache, &video).await);
+    }
+
+    #[tokio::test]
+    async fn an_exact_seek_is_trusted_only_without_keyframes_before_zero() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join(KFCACHE_DIRNAME);
+        let video = tmp.path().join("a.ts");
+        std::fs::write(&video, b"ts").unwrap();
+        assert!(!exact_seek_trusted(&cache, &video).await, "no entry");
+        seed_for_test(&cache, &video, vec![0.0, 2.0, 4.0]).await;
+        assert!(exact_seek_trusted(&cache, &video).await);
+        // A PTS wrap 4.7 s into the file.
+        seed_for_test(
+            &cache,
+            &video,
+            vec![-4.717689, -2.717689, -0.717689, 1.282311],
+        )
+        .await;
+        assert!(!exact_seek_trusted(&cache, &video).await);
     }
 
     #[tokio::test]

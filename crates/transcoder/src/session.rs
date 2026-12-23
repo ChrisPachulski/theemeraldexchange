@@ -839,6 +839,18 @@ async fn crash_resume(dir: &PathBuf, prev_number: u64, id: &str) -> (u64, u64) {
     (start_arg, next)
 }
 
+/// Where a session starts on the native manifest's absolute segment grid (see
+/// [`SessionManager::grid_start`]).
+struct GridStart {
+    /// The offset the session records: whole seconds, inside the first segment.
+    secs: u64,
+    /// That segment's number (`-start_number`).
+    number: u64,
+    /// Copy-remux resume only: the source time of the keyframe that segment
+    /// starts on, which the copied video must start on too.
+    keyframe_secs: Option<f64>,
+}
+
 /// Shared, cheap-to-clone manager (Arc'd map + config).
 #[derive(Clone)]
 pub struct SessionManager {
@@ -1158,6 +1170,7 @@ impl SessionManager {
         plan: &TranscodePlan,
         dir: &PathBuf,
         start_secs: u64,
+        keyframe_secs: Option<f64>,
         source_codec: Option<&str>,
         source_profile: Option<&str>,
         source_odd_size: bool,
@@ -1181,6 +1194,7 @@ impl SessionManager {
             input: opts_input,
             session_dir: &dir_str,
             start_secs,
+            keyframe_secs,
             encoder: self.encoder,
             hw_decode,
             source_codec,
@@ -1558,7 +1572,10 @@ impl SessionManager {
                 opts.start_secs,
             )
             .await;
-        let (eff_start, eff_start_number) = grid.unwrap_or((opts.start_secs, 0));
+        let (eff_start, eff_start_number, keyframe_secs) =
+            grid.as_ref().map_or((opts.start_secs, 0, None), |g| {
+                (g.secs, g.number, g.keyframe_secs)
+            });
 
         let child = self
             .spawn_child(
@@ -1567,6 +1584,7 @@ impl SessionManager {
                 &opts.plan,
                 &dir,
                 eff_start,
+                keyframe_secs,
                 opts.source_codec.as_deref(),
                 opts.source_profile.as_deref(),
                 opts.source_odd_size,
@@ -1693,9 +1711,12 @@ impl SessionManager {
     /// `-start_number start_idx` so the suffix segments land at their absolute
     /// slots. `base` is a fractional keyframe PTS; stored truncated it would
     /// re-derive a SMALLER index (the helper picks the largest bound <= start),
-    /// so use CEIL — it sits in [base, next_bound) and round-trips to the same
-    /// start_idx. ffmpeg's `-ss` before `-i` snaps to the keyframe at/before
-    /// `eff`, i.e. `base`, so the on-disk suffix still starts exactly at `base`.
+    /// so the session keeps its CEIL — it sits in [base, next_bound) and
+    /// round-trips to the same start_idx. ffmpeg is NOT given that: `-ss` with
+    /// a stream copy starts on some keyframe before the seek point, often a
+    /// GOP before `base`, so the spawn gets `base` itself (`keyframe_secs`) and
+    /// the argv makes the copy start exactly there (see
+    /// `args::COPY_SEEK_BACKOFF_SECS`), which is what the suffix list assumes.
     /// Needs a keyframe-cache HIT and a known duration (the manifest path needs
     /// both too); otherwise `None`: there is no grid, and the caller numbers
     /// freely against the on-disk (EVENT) playlist.
@@ -1705,20 +1726,37 @@ impl SessionManager {
         input: &str,
         duration_secs: Option<i64>,
         start_secs: u64,
-    ) -> Option<(u64, u64)> {
+    ) -> Option<GridStart> {
         if start_secs == 0 {
-            return Some((0, 0));
+            return Some(GridStart {
+                secs: 0,
+                number: 0,
+                keyframe_secs: None,
+            });
         }
         if plan.reencodes_video() {
             let n = start_secs / u64::from(crate::args::HLS_SEGMENT_SECS);
-            return Some((n * u64::from(crate::args::HLS_SEGMENT_SECS), n));
+            return Some(GridStart {
+                secs: n * u64::from(crate::args::HLS_SEGMENT_SECS),
+                number: n,
+                keyframe_secs: None,
+            });
         }
         let total = duration_secs.filter(|d| *d > 0)? as f64;
         let kf = crate::keyframes::load(&self.cache_root, std::path::Path::new(input))
             .await
             .filter(|kf| !kf.is_empty())?;
         let (start_idx, base) = crate::vod_manifest::copy_resume_base(&kf, total, start_secs);
-        Some((base.ceil() as u64, start_idx))
+        // Segment 0 starts with the file, not on a keyframe to seek to; and a
+        // file stamped before zero keeps the whole-second seek.
+        let exact = start_idx > 0
+            && crate::keyframes::exact_seek_trusted(&self.cache_root, std::path::Path::new(input))
+                .await;
+        Some(GridStart {
+            secs: base.ceil() as u64,
+            number: start_idx,
+            keyframe_secs: exact.then_some(base),
+        })
     }
 
     /// Produce a segment a native client asks for that the running encoder will
@@ -2714,6 +2752,7 @@ impl SessionManager {
             )
         };
         let crash = matches!(mode, RespawnMode::Crash);
+        let mut keyframe_secs = None;
         let (start_arg, next_number, spawn_secs, on_grid) = if crash {
             let (start_arg, next) = crash_resume(&dir, prev_number, id).await;
             (
@@ -2725,12 +2764,13 @@ impl SessionManager {
                     .unwrap_or_else(|| crash_resume_secs(start_secs, prev_number, next)),
                 None,
             )
-        } else if let Some((eff, n)) = self
+        } else if let Some(g) = self
             .grid_start(&plan, &input, duration_secs, start_secs)
             .await
         {
             // A seek lands on the same absolute grid the native manifest lists.
-            (n, n, eff, Some(true))
+            keyframe_secs = g.keyframe_secs;
+            (g.number, g.number, g.secs, Some(true))
         } else {
             // No grid (copy-remux without a keyframe map): number past
             // everything written so stale on-disk playlist entries can't alias
@@ -2781,6 +2821,7 @@ impl SessionManager {
                 &plan,
                 &dir,
                 spawn_secs,
+                keyframe_secs,
                 source_codec.as_deref(),
                 source_profile.as_deref(),
                 source_odd_size,
@@ -4030,6 +4071,7 @@ mod tests {
             input: "/lib/a.mkv",
             session_dir: &dir.to_string_lossy(),
             start_secs: 0,
+            keyframe_secs: None,
             encoder: HwEncoder::VideoToolbox,
             hw_decode: false,
             source_codec: Some("h264"),
@@ -4538,6 +4580,448 @@ mod tests {
             "{args:?}"
         );
         mgr.stop(&id).await;
+    }
+
+    /// A manager, a source file and a copy-remux grant for it, with the
+    /// file's keyframe cache seeded: keyframes every 2 s over 12 s.
+    async fn warm_copy_title(tmp: &tempfile::TempDir) -> (SessionManager, StartOpts) {
+        let mgr = manager_with_stub(tmp, write_stub(tmp.path(), "run"));
+        let input = tmp.path().join("warm.mkv");
+        std::fs::write(&input, b"x").unwrap();
+        crate::keyframes::seed_for_test(
+            &mgr.cache_root,
+            &input,
+            (0..6).map(|i| f64::from(i) * 2.0).collect(),
+        )
+        .await;
+        let opts = StartOpts {
+            duration_secs: Some(12),
+            ..opts(input.to_str().unwrap())
+        };
+        (mgr, opts)
+    }
+
+    fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        let at = args.iter().position(|s| s == flag)?;
+        args.get(at + 1).map(String::as_str)
+    }
+
+    // Rig finding 1 (seek-h264-mkv-at-5 and its siblings): a warm copy-remux
+    // resume at 5 s spawned `-ss 4 -start_number 2`, and ffmpeg copied the
+    // video from the keyframe at 2 s.
+    #[tokio::test]
+    async fn warm_copy_resume_starts_on_the_keyframe_its_segment_starts_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mgr, opts) = warm_copy_title(&tmp).await;
+        let id = mgr
+            .start(StartOpts {
+                start_secs: 5,
+                ..opts
+            })
+            .await
+            .unwrap();
+        let dir = mgr.manifest_path(&id).await.unwrap();
+        let dir = dir.parent().unwrap();
+        let args = wait_for_args(&dir.join("args.txt"), |_| true).await;
+        assert_eq!(arg_after(&args, "-ss"), Some("3.998"), "{args:?}");
+        assert_eq!(arg_after(&args, "-copypriorss"), Some("0"), "{args:?}");
+        assert_eq!(arg_after(&args, "-start_number"), Some("2"), "{args:?}");
+        // The session still records a whole second inside that segment, which
+        // is what the synthesized manifest re-derives the segment from.
+        assert_eq!(mgr.list().await[0].start_secs, 4);
+
+        // A seek onto the grid starts on its keyframe the same way.
+        std::fs::remove_file(dir.join("args.txt")).unwrap();
+        assert!(mgr.seek(&id, 9).await);
+        let args = wait_for_args(&dir.join("args.txt"), |_| true).await;
+        assert_eq!(arg_after(&args, "-ss"), Some("7.998"), "{args:?}");
+        assert_eq!(arg_after(&args, "-copypriorss"), Some("0"), "{args:?}");
+        assert_eq!(arg_after(&args, "-start_number"), Some("4"), "{args:?}");
+        mgr.stop(&id).await;
+    }
+
+    // A transport stream whose PTS wraps 4.7 s in: with the exact seek ffmpeg
+    // can copy nothing at all (see keyframes::exact_seek_trusted), so it keeps
+    // the seek it has on main.
+    #[tokio::test]
+    async fn a_title_stamped_before_zero_keeps_the_whole_second_seek() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let input = tmp.path().join("wrap.ts");
+        std::fs::write(&input, b"x").unwrap();
+        crate::keyframes::seed_for_test(
+            &mgr.cache_root,
+            &input,
+            (0..6).map(|i| -4.717689 + f64::from(i) * 2.0).collect(),
+        )
+        .await;
+        let id = mgr
+            .start(StartOpts {
+                start_secs: 11,
+                duration_secs: Some(12),
+                ..opts(input.to_str().unwrap())
+            })
+            .await
+            .unwrap();
+        let dir = mgr.manifest_path(&id).await.unwrap();
+        let args = wait_for_args(&dir.parent().unwrap().join("args.txt"), |_| true).await;
+        let ss = arg_after(&args, "-ss").expect("a resume still seeks");
+        assert!(ss.parse::<u64>().is_ok(), "a whole second: {args:?}");
+        assert!(!args.iter().any(|s| s == "-copypriorss"), "{args:?}");
+        assert!(args.iter().any(|s| s == "-start_number"), "{args:?}");
+        mgr.stop(&id).await;
+    }
+
+    #[tokio::test]
+    async fn only_a_copy_resume_past_segment_zero_seeks_to_a_keyframe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mgr, opts) = warm_copy_title(&tmp).await;
+        // Inside segment 0 the copy starts with the file: no seek at all.
+        let id = mgr
+            .start(StartOpts {
+                start_secs: 1,
+                ..opts.clone()
+            })
+            .await
+            .unwrap();
+        let dir = mgr.manifest_path(&id).await.unwrap();
+        let args = wait_for_args(&dir.parent().unwrap().join("args.txt"), |_| true).await;
+        assert!(!args.iter().any(|s| s == "-ss"), "{args:?}");
+        assert!(!args.iter().any(|s| s == "-copypriorss"), "{args:?}");
+        mgr.stop(&id).await;
+        // A re-encode cuts where it is told to: whole-second seek, as before.
+        let id = mgr
+            .start(StartOpts {
+                start_secs: 5,
+                ..encode_opts_id(&opts.input_path, 8)
+            })
+            .await
+            .unwrap();
+        let dir = mgr.manifest_path(&id).await.unwrap();
+        let args = wait_for_args(&dir.parent().unwrap().join("args.txt"), |_| true).await;
+        assert_eq!(arg_after(&args, "-ss"), Some("4"), "{args:?}");
+        assert!(!args.iter().any(|s| s == "-copypriorss"), "{args:?}");
+        mgr.stop(&id).await;
+    }
+
+    /// Real ffmpeg, for the tests behind `requires-ffmpeg`: the same override
+    /// as `tests/real_ffmpeg.rs`. `None` (the test skips) when it cannot run.
+    #[cfg(feature = "requires-ffmpeg")]
+    fn real_ffmpeg() -> Option<String> {
+        let bin = std::env::var("TRANSCODER_FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".into());
+        let runs = std::process::Command::new(&bin)
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !runs {
+            eprintln!("SKIP: {bin} is not runnable");
+        }
+        runs.then_some(bin)
+    }
+
+    /// `pts_time` of every packet of stream `sel` (`v:0`/`a:0`) in `file`.
+    #[cfg(feature = "requires-ffmpeg")]
+    fn packet_times(ffmpeg: &str, file: &std::path::Path, sel: &str) -> Vec<f64> {
+        let ffprobe = std::env::var("TRANSCODER_FFPROBE_BIN")
+            .unwrap_or_else(|_| ffmpeg.replace("ffmpeg", "ffprobe"));
+        let out = std::process::Command::new(ffprobe)
+            .args(["-v", "error", "-select_streams", sel])
+            .args(["-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+            .arg(file)
+            .output()
+            .expect("ffprobe");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().trim_end_matches(',').parse().ok())
+            .collect()
+    }
+
+    /// An H.264 clip with B-frames and a keyframe every 2 s at 24 fps, plus a
+    /// sine track; `output` picks the streams' codecs, the muxer and its path.
+    #[cfg(feature = "requires-ffmpeg")]
+    fn make_clip(ffmpeg: &str, secs: u32, output: &[&str]) {
+        let made = std::process::Command::new(ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi"])
+            .args([
+                "-i",
+                &format!("testsrc=size=320x240:rate=24:duration={secs}"),
+            ])
+            .args(["-f", "lavfi"])
+            .args(["-i", &format!("sine=frequency=440:duration={secs}")])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt"])
+            .args(["yuv420p", "-bf", "2", "-g", "48", "-keyint_min", "48"])
+            .args(["-sc_threshold", "0"])
+            .args(output)
+            .status()
+            .expect("spawn ffmpeg to build the fixture");
+        assert!(made.success(), "ffmpeg failed to build the fixture");
+    }
+
+    /// What a warm copy-remux resume of `src` wrote, once ffmpeg finished: the
+    /// listed segments, each one's video packet times, and the audio packet
+    /// times of the first.
+    #[cfg(feature = "requires-ffmpeg")]
+    async fn real_warm_copy_resume(
+        ffmpeg: &str,
+        src: &std::path::Path,
+        start_secs: u64,
+        duration_secs: i64,
+        audio_index: usize,
+    ) -> (Vec<String>, Vec<Vec<f64>>, Vec<f64>) {
+        let scratch = tempfile::tempdir().unwrap();
+        let mgr = SessionManager::new(
+            Limiter::new(Caps {
+                max_total: 4,
+                max_cpu: 4,
+            }),
+            ffmpeg.to_string(),
+            scratch.path().join("sessions"),
+            HwEncoder::Cpu,
+        );
+        crate::keyframes::ensure(&mgr.cache_root, ffmpeg, src)
+            .await
+            .expect("keyframe probe");
+        let id = mgr
+            .start(StartOpts {
+                start_secs,
+                duration_secs: Some(duration_secs),
+                plan: TranscodePlan::Transcode {
+                    video: VideoOp::Copy,
+                    audio: AudioOp::Copy,
+                    subtitle: SubtitleOp::None,
+                    segment_format: crate::plan::SegmentFormat::MpegTs,
+                    audio_index,
+                    extra_audio: Vec::new(),
+                    alt_audio: Vec::new(),
+                    reason: "test".into(),
+                },
+                ..opts(src.to_str().unwrap())
+            })
+            .await
+            .unwrap();
+        let manifest = mgr.manifest_path(&id).await.unwrap();
+        wait_for(|| std::fs::read_to_string(&manifest).is_ok_and(|m| m.contains("#EXT-X-ENDLIST")))
+            .await;
+        let dir = manifest.parent().unwrap();
+        let listed: Vec<String> = std::fs::read_to_string(&manifest)
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("seg_"))
+            .map(str::to_string)
+            .collect();
+        let video = listed
+            .iter()
+            .map(|seg| packet_times(ffmpeg, &dir.join(seg), "v:0"))
+            .collect();
+        let first_audio = listed
+            .first()
+            .map(|seg| packet_times(ffmpeg, &dir.join(seg), "a:0"))
+            .unwrap_or_default();
+        mgr.stop(&id).await;
+        (listed, video, first_audio)
+    }
+
+    // The exact seek on the other containers a copy-remux resume meets: an
+    // ordinary MPEG-TS (seeks by DTS, starts at 1.4 s) and an MP4 that is not
+    // direct-played (seeks by PTS). 8 s, resumed at 5 s: the copy starts on
+    // the keyframe 4 s in, and its first segment has video and audio together.
+    #[cfg(feature = "requires-ffmpeg")]
+    #[tokio::test]
+    async fn real_ffmpeg_warm_copy_resume_starts_on_its_keyframe_in_mpegts_and_mp4() {
+        let Some(ffmpeg) = real_ffmpeg() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        // The transport stream's keyframe times still count from its 1.4 s
+        // start, so its seek point is that far past the keyframe before the
+        // one copied, and copied audio starts there.
+        for (name, muxer, audio_lead) in [("plain.ts", "mpegts", 1.5), ("plain.mp4", "mp4", 0.1)] {
+            let src = tmp.path().join(name);
+            make_clip(
+                &ffmpeg,
+                8,
+                &["-c:a", "aac", "-f", muxer, src.to_str().unwrap()],
+            );
+            let (listed, video, first_audio) = real_warm_copy_resume(&ffmpeg, &src, 5, 8, 0).await;
+            assert_eq!(
+                video.iter().map(Vec::len).collect::<Vec<_>>(),
+                [48, 48],
+                "{name}: two segments of 48 frames from the keyframe at 4 s: {listed:?}"
+            );
+            let start = |t: &[f64]| t.iter().copied().fold(f64::INFINITY, f64::min);
+            let lead = start(&video[0]) - start(&first_audio);
+            assert!(
+                (-0.1..=audio_lead).contains(&lead),
+                "{name}: audio and video of the first segment start {lead} s apart"
+            );
+        }
+    }
+
+    // A transport stream whose PTS wraps 4.7 s in, with two audio tracks of
+    // which the second is played. The exact seek made ffmpeg 6.1 copy nothing
+    // (see keyframes::exact_seek_trusted); main's whole-second seek plays.
+    #[cfg(feature = "requires-ffmpeg")]
+    #[tokio::test]
+    async fn real_ffmpeg_warm_copy_resume_past_a_pts_wrap_still_copies_video_and_audio() {
+        let Some(ffmpeg) = real_ffmpeg() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("wrap.ts");
+        make_clip(
+            &ffmpeg,
+            12,
+            &[
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "1:a",
+                "-c:a:0",
+                "aac",
+                "-c:a:1",
+                "ac3",
+                "-output_ts_offset",
+                "95439",
+                "-muxdelay",
+                "0",
+                "-f",
+                "mpegts",
+                src.to_str().unwrap(),
+            ],
+        );
+        for start_secs in [3, 6, 9] {
+            let (listed, video, first_audio) =
+                real_warm_copy_resume(&ffmpeg, &src, start_secs, 12, 1).await;
+            let frames: usize = video.iter().map(Vec::len).sum();
+            // Never later than the keyframe after the offset, never nothing.
+            let latest = (12 - (start_secs as usize).div_ceil(2) * 2 - 2) * 24;
+            assert!(
+                frames >= latest && frames > 0,
+                "resume at {start_secs} s copied {frames} video packets: {listed:?}"
+            );
+            assert!(
+                !video[0].is_empty() && !first_audio.is_empty(),
+                "resume at {start_secs} s: the first segment lacks video or audio"
+            );
+        }
+    }
+
+    // Rig finding 1, against real media: H.264 with B-frames in Matroska,
+    // keyframes every 2 s, resumed at 5 s with a warm keyframe cache. The
+    // copied video began at the keyframe at 2 s (144 packets instead of 96);
+    // with the audio re-encoded, the first segment then held no audio at all,
+    // which hls.js answers with a fatal bufferAppendError
+    // (seek-ac3-51-mkv-at-5).
+    #[cfg(feature = "requires-ffmpeg")]
+    #[tokio::test]
+    async fn real_ffmpeg_warm_copy_resume_starts_on_its_keyframe_with_audio() {
+        let Some(ffmpeg) = real_ffmpeg() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("bframes.mkv");
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=24:duration=8",
+            ])
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=8"])
+            .args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .args([
+                "-bf",
+                "2",
+                "-g",
+                "48",
+                "-keyint_min",
+                "48",
+                "-sc_threshold",
+                "0",
+            ])
+            .args(["-c:a", "ac3"])
+            .arg(&src)
+            .status()
+            .expect("spawn ffmpeg to build the fixture");
+        assert!(made.success(), "ffmpeg failed to build the fixture");
+
+        for audio in [AudioOp::Copy, AudioOp::EncodeAac { bitrate_kbps: 128 }] {
+            let mgr = SessionManager::new(
+                Limiter::new(Caps {
+                    max_total: 4,
+                    max_cpu: 4,
+                }),
+                ffmpeg.clone(),
+                tmp.path()
+                    .join(format!("sessions-{audio:?}").replace(' ', "")),
+                HwEncoder::Cpu,
+            );
+            let kf = crate::keyframes::ensure(&mgr.cache_root, &ffmpeg, &src)
+                .await
+                .expect("keyframe probe");
+            assert_eq!(
+                kf.iter().map(|k| k.round()).collect::<Vec<_>>(),
+                [0.0, 2.0, 4.0, 6.0],
+                "the fixture's keyframes: {kf:?}"
+            );
+            let id = mgr
+                .start(StartOpts {
+                    start_secs: 5,
+                    duration_secs: Some(8),
+                    plan: TranscodePlan::Transcode {
+                        video: VideoOp::Copy,
+                        audio: audio.clone(),
+                        subtitle: SubtitleOp::None,
+                        segment_format: crate::plan::SegmentFormat::MpegTs,
+                        audio_index: 0,
+                        extra_audio: Vec::new(),
+                        alt_audio: Vec::new(),
+                        reason: "test".into(),
+                    },
+                    ..opts(src.to_str().unwrap())
+                })
+                .await
+                .unwrap();
+            let manifest = mgr.manifest_path(&id).await.unwrap();
+            wait_for(|| {
+                std::fs::read_to_string(&manifest).is_ok_and(|m| m.contains("#EXT-X-ENDLIST"))
+            })
+            .await;
+            let dir = manifest.parent().unwrap();
+            let listed: Vec<String> = std::fs::read_to_string(&manifest)
+                .unwrap()
+                .lines()
+                .filter(|l| l.starts_with("seg_"))
+                .map(str::to_string)
+                .collect();
+            // The grid: segment 2 is [4, 6), segment 3 is [6, 8).
+            assert_eq!(listed, ["seg_00002.ts", "seg_00003.ts"], "{audio:?}");
+            let video: Vec<Vec<f64>> = listed
+                .iter()
+                .map(|seg| packet_times(&ffmpeg, &dir.join(seg), "v:0"))
+                .collect();
+            assert_eq!(
+                video.iter().map(Vec::len).collect::<Vec<_>>(),
+                [48, 48],
+                "{audio:?}: the copy must start on the keyframe at 4 s, 24 fps"
+            );
+            let first_audio = packet_times(&ffmpeg, &dir.join(&listed[0]), "a:0");
+            assert!(
+                !first_audio.is_empty(),
+                "{audio:?}: the first segment has no audio"
+            );
+            let start = |t: &[f64]| t.iter().copied().fold(f64::INFINITY, f64::min);
+            let lead = start(&video[0]) - start(&first_audio);
+            assert!(
+                (-0.1..=0.1).contains(&lead),
+                "{audio:?}: audio and video of the first segment start {lead} s apart"
+            );
+            mgr.stop(&id).await;
+        }
     }
 
     #[tokio::test]
