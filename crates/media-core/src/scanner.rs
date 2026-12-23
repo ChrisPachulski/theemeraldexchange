@@ -80,7 +80,20 @@ pub struct ScanReport {
     /// [`PROBE_FAILED_PATHS_CAP`], each with its `ProbeError` variant so the root
     /// cause (timeout vs non-zero exit) is diagnosable from `GET /scan/status`.
     pub probe_failed_paths: Vec<String>,
+    /// Folders and files the server's user is not allowed to read (a closed NAS
+    /// share), so whatever is in them is missing from the library.
+    pub unreadable: usize,
+    /// The first of those paths, for the message an administrator sees.
+    pub unreadable_sample: Option<String>,
     pub errors: usize,
+}
+
+impl ScanReport {
+    fn note_unreadable(&mut self, path: &str) {
+        self.unreadable += 1;
+        self.unreadable_sample.get_or_insert_with(|| path.into());
+        self.errors += 1;
+    }
 }
 
 /// Upper bound on how many refused-corrupt paths [`ScanReport`] carries. The
@@ -141,6 +154,8 @@ struct WalkOutcome {
     /// Sampled paths behind `files_refused_corrupt`, capped at
     /// [`REFUSED_CORRUPT_PATHS_CAP`].
     refused_corrupt_paths: Vec<String>,
+    /// Folders the walk was not allowed into (see [`ScanReport::unreadable`]).
+    unreadable: Vec<String>,
 }
 
 /// Enumerate every video file under `roots`. Pure blocking FS work (WalkDir +
@@ -156,6 +171,7 @@ fn walk_roots(roots: &[LibraryRoot]) -> WalkOutcome {
         files_non_utf8: 0,
         files_refused_corrupt: 0,
         refused_corrupt_paths: Vec::new(),
+        unreadable: Vec::new(),
     };
 
     // Canonical forms of every existing root, for the symlink-containment
@@ -195,6 +211,11 @@ fn walk_roots(roots: &[LibraryRoot]) -> WalkOutcome {
                 Ok(e) => e,
                 Err(e) => {
                     tracing::warn!("walk error under {}: {e}", root.path.display());
+                    let denied = e.io_error().map(std::io::Error::kind)
+                        == Some(std::io::ErrorKind::PermissionDenied);
+                    if denied && let Some(path) = e.path() {
+                        out.unreadable.push(path.display().to_string());
+                    }
                     root_errors += 1;
                     continue;
                 }
@@ -370,6 +391,8 @@ pub(crate) async fn scan_once_with_probe_bin(
     report.files_skipped_non_utf8 = walk.files_non_utf8;
     report.files_refused_corrupt = walk.files_refused_corrupt;
     report.refused_corrupt_paths = walk.refused_corrupt_paths;
+    report.unreadable = walk.unreadable.len();
+    report.unreadable_sample = walk.unreadable.into_iter().next();
     if report.files_refused_corrupt > 0 {
         // One summary line per scan (not per-file): the actionable set also
         // rides the ScanReport into `GET /scan/status` → `last_report`.
@@ -407,6 +430,15 @@ pub(crate) async fn scan_once_with_probe_bin(
             }
             Ok(existing) => {
                 let is_update = existing.is_some();
+                // Not allowed to read it: that is no fault of the file, and it
+                // ends when the permissions are fixed, which changes neither
+                // size nor mtime. So it must not enter the probe negative cache.
+                if std::fs::File::open(&file.path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                {
+                    report.note_unreadable(path_str);
+                    continue;
+                }
                 // Probe negative cache: a file whose ffprobe recently failed with
                 // the SAME (size, mtime) is not re-probed until the cooldown —
                 // this is what stops the 11 corrupt Mandalorian/Wednesday rips
@@ -7765,6 +7797,47 @@ mod tests {
         perms.set_mode(0o755);
         std::fs::set_permissions(&p, perms).unwrap();
         p
+    }
+
+    /// A closed share is named in the report, and the films in it come back as
+    /// soon as the permissions are fixed: same size and mtime, so a cached
+    /// probe failure would hide them for a month.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn unreadable_films_are_named_and_return_once_readable() {
+        use std::os::unix::fs::PermissionsExt;
+        let chmod = |p: &std::path::Path, mode| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let lib = tempdir().unwrap();
+        let closed = lib.path().join("Closed");
+        std::fs::create_dir(&closed).unwrap();
+        let film = lib.path().join("Night Harbor (2019).mkv");
+        std::fs::write(&film, b"film").unwrap();
+        chmod(&film, 0o000);
+        chmod(&closed, 0o000);
+        if std::fs::File::open(&film).is_ok() {
+            return; // root reads everything
+        }
+        let counter = lib.path().join("probes");
+        let stub = write_counting_failing_probe_stub(lib.path(), &counter);
+        let db = Db::connect_memory().await.unwrap();
+        let roots = vec![LibraryRoot {
+            path: lib.path().to_path_buf(),
+            kind: RootKind::Movies,
+        }];
+        let scan = || async {
+            scan_once_with_probe_bin(&db, &roots, &no_tmdb(), stub.to_str().unwrap()).await
+        };
+        let r = scan().await.unwrap();
+        chmod(&closed, 0o755);
+        assert_eq!((r.unreadable, r.probe_failures), (2, 0));
+        assert_eq!(r.unreadable_sample.as_deref(), closed.to_str());
+        assert!(!counter.exists());
+
+        chmod(&film, 0o644);
+        let r = scan().await.unwrap();
+        assert_eq!((r.unreadable, r.probe_failures), (0, 1), "probed at once");
     }
 
     #[tokio::test]

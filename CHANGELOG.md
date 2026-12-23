@@ -17,6 +17,18 @@ per-feature release; the current package version is 0.9.0.
   it with `EMERALD_UPDATES=on sh install.sh`. Off until the release key exists.
   The administrator sees the running version and how the last update ended in
   the account menu.
+- `EMERALD_BUNDLE=one sh install.sh` in the folder of a five-container server
+  (version 0.9 included) moves it into one container: databases, secrets,
+  files and recordings are copied, everybody stays signed in, the old volumes
+  stay as a backup, and a move that fails starts the old server again. People
+  who used a passkey get a password (`emerald --passkey-passwords`).
+- The installer works without a Compose plugin or with an old one, on Docker
+  from 19.03, with `sudo`, with a media folder only another user may read, with
+  port 3001 taken, and with any character in the folder name. What it cannot
+  work around it says in one sentence.
+- Movies and TV Shows, and search, show the media folder on a server without
+  Radarr and Sonarr. Both tabs were hidden there, so the default install had
+  no way to open a film.
 - First-run owner claim: a server with no `ADMIN_SUBS` and no admin member
   prints a one-time claim code at startup (also written 0600 to `claim-code`
   beside `server.db`). Entering it in the browser with a name and password
@@ -35,7 +47,7 @@ per-feature release; the current package version is 0.9.0.
   (`docker-compose.one.yml`); `EMERALD_BUNDLE=services` installs the five
   containers instead, which alone have trailers, Whisper subtitles, the
   recommender's text model and Intel hardware conversion. An install keeps the
-  bundle it was made with, and asking for the other one there is refused.
+  bundle it was made with, and asking for five containers beside one is refused.
   `emerald --media <folder>` runs it as
   one program with no Docker. Secrets are generated on the first start.
 - Watching away from home is one step: `EMERALD_REMOTE=1` (or `TS_AUTHKEY=…`)

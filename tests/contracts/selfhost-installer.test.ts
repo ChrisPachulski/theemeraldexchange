@@ -6,7 +6,10 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve, join } from 'node:path'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -45,6 +48,7 @@ case "$*" in
   "context inspect"*) echo "\${FAKE_HOST:-unix:///var/run/docker.sock}"; exit 0 ;;
   *"printenv EEX_RELEASE") echo v1.2.0; exit 0 ;;
   *"updater selftest") [ ! -f "$STUB/no-key" ] || exit 4; [ ! -f "$STUB/broken-updater" ] || exit 1; exit 0 ;;
+  *"compose up --help") [ -f "$STUB/no-compose" ] || echo "      --wait   Wait for services"; exit 0 ;;
   *"cat "*claim-code) cat; echo ABCD-EFGH; exit 0 ;;
   *"up -d tailscale") [ ! -f "$STUB/up-fails" ] || { echo "pull access denied" >&2; exit 1; } ;;
   *"tailscale status --json")
@@ -63,10 +67,29 @@ function box() {
   dirs.push(root)
   const [server, bin, stub, media] = ['server', 'bin', 'stub', 'media'].map((n) => join(root, n))
   for (const d of [server, bin, stub, media]) mkdirSync(d)
+  let system = process.env.PATH ?? ''
   writeFileSync(join(bin, 'docker'), STUB)
   chmodSync(join(bin, 'docker'), 0o755)
   return {
     server,
+    media,
+    // A command found before the stub docker's.
+    tool: (name: string, text: string) => {
+      if (name === 'docker') copyFileSync(join(bin, 'docker'), join(stub, 'docker'))
+      if (name === 'docker') chmodSync(join(stub, 'docker'), 0o755)
+      writeFileSync(join(bin, name), text)
+      chmodSync(join(bin, name), 0o755)
+    },
+    // A PATH of links to every system tool but this one.
+    hide: (name: string) => {
+      const tools = join(root, 'tools')
+      mkdirSync(tools)
+      for (const d of ['/bin', '/usr/bin']) {
+        for (const f of readdirSync(d)) if (f !== name && !existsSync(join(tools, f))) symlinkSync(join(d, f), join(tools, f))
+      }
+      rmSync(join(bin, name), { force: true })
+      system = tools
+    },
     // The nth answer to `tailscale status`; the last one repeats.
     statuses: (...s: string[]) => s.forEach((v, i) => writeFileSync(join(stub, `status.${i + 1}`), v + '\n')),
     flag: (name: string) => writeFileSync(join(stub, name), ''),
@@ -77,11 +100,11 @@ function box() {
     write: (f: string, text: string) => writeFileSync(join(server, f), text),
     envMode: () => (statSync(join(server, '.env')).mode & 0o777).toString(8),
     // Piped, as from curl: a child that read stdin would eat the script.
-    run: (env: Record<string, string> = {}) => {
-      const r = spawnSync('sh', ['-s', '--', media], {
+    run: (env: Record<string, string> = {}, folder = media) => {
+      const r = spawnSync('/bin/sh', ['-s', '--', folder], {
         cwd: server,
         input: readFileSync(join(repo, 'selfhost/install.sh')),
-        env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, STUB: stub, EMERALD_SOURCE: join(repo, 'selfhost'), ...env },
+        env: { PATH: `${bin}:${system}`, MEDIA_DIR: media, BUNDLE: join(repo, 'selfhost'), HOME: root, STUB: stub, EMERALD_SOURCE: join(repo, 'selfhost'), ...env },
         encoding: 'utf8',
         timeout: 25_000,
       })
@@ -214,7 +237,7 @@ describe('install.sh: away from home', () => {
 })
 
 describe('install.sh: automatic updates', () => {
-  const updaterUp = /-p emerald-updater -f docker-compose\.updater\.yml up -d$/m
+  const updaterUp = /-f docker-compose\.updater\.yml -p emerald-updater up -d$/m
   // The template folder has no release key yet; a release that can be trusted does.
   const signed = () => {
     const src = mkdtempSync(join(tmpdir(), 'selfhost-signed-'))
@@ -283,7 +306,7 @@ describe('install.sh: automatic updates', () => {
     b.run(src)
     const r = b.run({ ...src, EMERALD_UPDATES: 'off' })
     expect(r.code).toBe(0)
-    expect(b.calls()).toMatch(/docker-compose\.updater\.yml down$/m)
+    expect(b.calls()).toMatch(/docker-compose\.updater\.yml -p emerald-updater down$/m)
     const calls = b.calls().length
     expect(b.run(src).out).toContain('Automatic updates are off')
     expect(b.calls().slice(calls)).not.toMatch(updaterUp)
@@ -363,19 +386,100 @@ describe('install.sh: which bundle', () => {
     expect(b.has('docker-compose.one.yml')).toBe(false)
   })
 
-  it.each([
-    ['services', 'one'],
-    ['one', 'services'],
-  ])('refuses to put a second server beside an installed one (%s, asked for %s)', (installed, asked) => {
+  it('refuses to put five containers beside an installed one', () => {
     const b = box()
-    b.run({ EMERALD_BUNDLE: installed })
+    b.run()
     const before = b.env()
     const calls = b.calls().length
-    const r = b.run({ EMERALD_BUNDLE: asked })
+    const r = b.run({ EMERALD_BUNDLE: 'services' })
     expect(r.code).toBe(1)
     expect(r.out).toContain('already holds')
     expect(b.env()).toBe(before)
     expect(b.calls().slice(calls)).not.toMatch(/ (up|pull)/)
-    expect(b.run({ EMERALD_BUNDLE: installed }).code).toBe(0)
+    expect(b.run().code).toBe(0)
+  })
+
+  // The move itself, on real data: tests/upgrade-v090/run.sh.
+  it('a move to one container that cannot find the old data leaves the folder a five-container one', () => {
+    const b = box()
+    b.run({ EMERALD_BUNDLE: 'services' })
+    const r = b.run({ EMERALD_BUNDLE: 'one' })
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('their data cannot be found')
+    expect(b.env()).not.toContain('COMPOSE_FILE=')
+    expect(b.run().out).toContain('five-container')
+  })
+
+  it('version 0.9: changes nothing and names the command that moves it', () => {
+    const b = box()
+    b.write('docker-compose.yml', 'test: ["CMD", "node", "-e", "fetch()"]\n')
+    b.write('.env', 'SESSION_SECRET=old\n')
+    const r = b.run()
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('EMERALD_BUNDLE=one')
+    expect(b.env()).toBe('SESSION_SECRET=old\n')
+    expect(b.calls()).not.toMatch(/ (up|pull|stop|rm) /)
+  })
+})
+
+// What the containers of tests/install-matrix cannot be: Windows, a download
+// that breaks off, a compose that is not there.
+describe('install.sh: other machines', () => {
+  it('Git Bash: the claim code is read, and the folder is one Docker on Windows takes', () => {
+    const b = box()
+    // MSYS rewrites /data/... in arguments unless told not to; cygpath is its own tool.
+    b.tool('docker', `#!/bin/sh
+if [ -z "$MSYS_NO_PATHCONV" ]; then case "$*" in *" /data/"*) echo "cat: no such file" >&2; exit 1 ;; esac; fi
+exec "$STUB/docker" "$@"
+`)
+    b.tool('cygpath', '#!/bin/sh\necho "C:/Users/Kim/My Films"\n')
+    const r = b.run()
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('ABCD-EFGH')
+    expect(b.env()).toMatch(/^MEDIA_PATH='C:\/Users\/Kim\/My Films'$/m)
+  })
+
+  it('WSL: a Windows path is translated', () => {
+    const b = box()
+    b.tool('wslpath', '#!/bin/sh\n[ "$1" = -u ] && [ "$2" = \'D:\\Films\' ] && echo "$MEDIA_DIR"\n')
+    const r = b.run({}, 'D:\\Films')
+    expect(r.code).toBe(0)
+    expect(b.env()).toContain(`\nMEDIA_PATH=${b.media}\n`)
+  })
+
+  it.each(['curl', 'wget'])('a download that breaks off leaves no half file behind (%s)', (tool) => {
+    const b = box()
+    for (const t of ['curl', 'wget']) {
+      b.tool(t, `#!/bin/sh
+for a; do case "$p" in -o|-qO) out=$a ;; esac; p=$a; done
+echo "services:" > "$out"; [ -f "$STUB/online" ] || exit 1
+cp "$BUNDLE/$(basename "$out" .part)" "$out"
+`)
+    }
+    if (tool === 'wget') b.hide('curl')
+    const r = b.run({ EMERALD_SOURCE: '' })
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('could not get docker-compose.one.yml')
+    expect(b.has('docker-compose.one.yml') || b.has('docker-compose.one.yml.part')).toBe(false)
+    b.flag('online')
+    expect(b.run({ EMERALD_SOURCE: '' }).code).toBe(0)
+  })
+
+  it('without docker compose it uses one from a container, and says how to call it', () => {
+    const b = box()
+    b.flag('no-compose')
+    const r = b.run()
+    expect(r.code).toBe(0)
+    expect(b.has('compose.sh')).toBe(true)
+    expect(r.out).toContain('sh compose.sh -f docker-compose.one.yml exec emerald')
+    expect(b.calls()).toContain('docker/compose-bin')
+  })
+
+  it('a folder that is not there is refused, not created', () => {
+    const b = box()
+    const r = b.run({}, '/no/such/films')
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('there is no folder /no/such/films')
+    expect(b.calls()).not.toMatch(/ up /)
   })
 })

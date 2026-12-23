@@ -11,6 +11,7 @@ const SHUTDOWN_BACKSTOP: Duration = Duration::from_secs(15);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // eex-gateway import-plex [PATH] [flags] | reset-password [NAME]
+    // | passkey-passwords
     let mut argv = std::env::args().skip(1);
     let command = argv.next();
     if command.as_deref() == Some("import-plex") {
@@ -43,6 +44,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let playing = gateway::activity::playing(&db, idle);
         println!("{}", if playing { "busy playback" } else { "idle" });
+        return Ok(());
+    }
+    if command.as_deref() == Some("passkey-passwords") {
+        let db = std::env::var("SERVER_DB_PATH").unwrap_or_else(|_| "./data/server.db".into());
+        let text =
+            tokio::runtime::Runtime::new()?.block_on(gateway::recovery::passkey_passwords(&db))?;
+        print!("{text}");
         return Ok(());
     }
     // Zero-config first run: secrets absent from the environment come from

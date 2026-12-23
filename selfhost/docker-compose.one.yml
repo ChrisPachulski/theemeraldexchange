@@ -21,12 +21,17 @@ services:
   emerald:
     image: "${EMERALD_IMAGE:-ghcr.io/chrispachulski/theemeraldexchange-emerald:latest}"
     container_name: emerald
+    # install.sh sets EMERALD_USER when only another user can read your media.
+    user: "${EMERALD_USER:-10001:10001}"
     restart: unless-stopped
     stop_grace_period: 20s
     mem_limit: "${EMERALD_MEMORY_LIMIT:-4g}"
     pids_limit: "${EMERALD_PIDS_LIMIT:-768}"
     security_opt:
       - "no-new-privileges:true"
+      # A slot install.sh fills on a Docker too old for current images
+      # (seccomp=unconfined); by default it only says the same thing again.
+      - "${EMERALD_SECURITY_OPT:-no-new-privileges}"
     cap_drop:
       - ALL
     read_only: true
@@ -44,10 +49,20 @@ services:
     volumes:
       # Databases, the generated secrets.env (0600), caches, transcode scratch.
       - emerald-data:/data
-      - "${MEDIA_PATH:?set MEDIA_PATH to your media folder}:/media:ro"
+      # The long form: a ":" in a folder name breaks the short one, and a folder
+      # that is not there is an error, not a new empty one.
+      - type: bind
+        source: "${MEDIA_PATH:?set MEDIA_PATH to your media folder}"
+        target: /media
+        read_only: true
+        bind:
+          create_host_path: false
       # What the updater (docker-compose.updater.yml) last did; it writes, the
       # server only reads. Empty without it.
-      - ./updates:/updates:ro
+      - type: bind
+        source: ./updates
+        target: /updates
+        read_only: true
     environment:
       # ── everything below is OPTIONAL — leave blank to skip ──
       # The five boot secrets are NOT listed: emerald generates them into
