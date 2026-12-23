@@ -173,6 +173,61 @@ fn sound_that_comes_back_starts_the_next_ffmpeg_at_a_keyframe_with_no_picture_lo
 }
 
 #[test]
+fn sound_that_arrives_after_ffmpeg_gave_up_on_it_gets_an_ffmpeg_once() {
+    const LATER: (u8, u16) = (0x81, 0x101);
+    let late = feed(0, 30_000, |ms| (ms >= 20_000).then_some(AAC));
+    let missing = dropping(0, 30_000, |ms| ms >= 20_000);
+    for bytes in [&late, &missing] {
+        let mut scan = playing(None);
+        let (out, rest) = play(&mut scan, bytes, 1000);
+        let rest = rest.expect("a new ffmpeg");
+        // What it takes to be sure of the track, and no more.
+        assert_eq!(times(&out, AAC.1).len(), SOUNDING as usize - 1);
+        assert_eq!(times(&rest, AAC.1)[0], 22_000);
+        assert_eq!(times(&out, VIDEO).len() + times(&rest, VIDEO).len(), 750);
+        // It could not play the track either: that is the end of it, until
+        // the track becomes another.
+        scan.restart();
+        scan.plays = Some(None);
+        scan.past.cut_at = None;
+        assert!(play(&mut scan, &rest, 1000).1.is_none());
+        let other = feed(30_000, 40_000, |_| Some(LATER));
+        assert!(play(&mut scan, &other, 1000).1.is_some());
+    }
+    // A feed with no sound, or with sound nobody can play, is left alone.
+    let mut locked = late;
+    for p in locked.chunks_exact_mut(PACKET) {
+        if u16::from_be_bytes([p[1] & 31, p[2]]) == AAC.1 {
+            p[3] |= 0x80;
+        }
+    }
+    for bytes in [feed(0, 30_000, |_| None), locked] {
+        let (out, cut) = play(&mut playing(None), &bytes, 1000);
+        assert!(out == bytes && cut.is_none());
+    }
+}
+
+#[test]
+fn sound_that_changes_codec_or_pid_gets_a_new_ffmpeg() {
+    let to = |next| {
+        feed(0, 30_000, move |ms| {
+            Some(if ms < 9000 { AAC } else { next })
+        })
+    };
+    // Announced at 10 s, so cut at the keyframe after: 12 s.
+    for next in [(0x81, 0x101), (0x03, 0x101), (0x0F, 0x12C)] {
+        let (_, rest) = play(&mut playing(Some(AAC.1)), &to(next), 1000);
+        let rest = rest.expect("a new ffmpeg");
+        assert_eq!(times(&rest, VIDEO)[0], 12_000);
+        assert_eq!(times(&rest, next.1)[0], 12_000);
+    }
+    let ac3 = feed(0, 30_000, |ms| {
+        Some((if ms < 9000 { 0x81 } else { 0x87 }, 0x101))
+    });
+    assert!(play(&mut playing(Some(0x101)), &ac3, 1000).1.is_none());
+}
+
+#[test]
 fn chunked_framing_comes_off_whatever_the_pieces() {
     let body = b"4\r\nWiki\r\nb;x=y\r\npedia in\r\nc\r\n0\r\n\r\n";
     for piece in 1..body.len() {

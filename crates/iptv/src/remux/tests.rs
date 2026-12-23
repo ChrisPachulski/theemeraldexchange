@@ -1954,6 +1954,31 @@ mod real_ffmpeg {
 
     const AAC: &str = "-c:a aac";
 
+    /// Sim finding F8, and its relatives: every kind of feed that FFmpeg's
+    /// first look at the tracks gets wrong. All 60 s long.
+    #[tokio::test]
+    async fn sound_that_comes_late_or_changes_is_played() {
+        let clip = flash(0, 60, AAC).await;
+        let missing = without_sound(&clip, 0.0, 20.0 / 60.0);
+        let late = [flash(0, 20, "").await, flash(20, 40, AAC).await].concat();
+        let start = flash(0, 20, AAC).await;
+        let (ac3, mp2) = ("-c:a ac3", "-c:a mp2");
+        let to_ac3 = [start.clone(), flash(20, 40, ac3).await].concat();
+        let from_mp2 = [flash(0, 20, mp2).await, flash(20, 40, AAC).await].concat();
+        let moved = "-c:a aac -streamid 1:300";
+        let moved = [start, flash(20, 40, moved).await].concat();
+        for (name, feed) in [
+            ("missing at the start", missing),
+            ("announced late", late),
+            ("AAC to AC-3", to_ac3),
+            ("MP2 to AAC", from_mp2),
+            ("another PID", moved),
+        ] {
+            let (text, seams) = sounds_right(name, feed, 60.0).await;
+            assert_eq!(seams, 1, "{name}: {text}");
+        }
+    }
+
     /// Sim finding F10. The clip is 60 s; the sound is gone from 20 s on.
     #[tokio::test]
     async fn sound_that_drops_out_comes_back_with_its_picture() {

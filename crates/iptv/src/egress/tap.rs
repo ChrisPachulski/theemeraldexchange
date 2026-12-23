@@ -24,6 +24,8 @@ use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 
+/// Sound packets seen before a silent ffmpeg is replaced for them.
+const SOUNDING: u32 = 3;
 /// What the next ffmpeg opens to carry on with the connection already open.
 pub const HANDOVER_URL: &str = "http://handover.invalid/live.ts";
 pub(super) const HANDOVER_HOST: &str = "handover.invalid";
@@ -70,7 +72,9 @@ impl Tap {
 
     /// The PID of the sound the running ffmpeg plays; None when it plays none.
     pub fn plays(&self, audio: Option<u16>) {
-        self.shared.scan.lock().unwrap().plays = Some(audio);
+        let mut scan = self.shared.scan.lock().unwrap();
+        scan.plays = Some(audio);
+        scan.past.tried.retain(|(pid, _)| Some(*pid) != audio);
     }
 
     /// The provider's connection is waiting for the next ffmpeg.
@@ -312,7 +316,7 @@ struct Scan {
     programmes: Vec<u16>,
     video: Option<u16>,
     h264: bool,
-    audio: Vec<u16>,
+    audio: Vec<Track>,
     /// The picture's last decode time, and how long it has run without a step.
     video_at: Option<i64>,
     ran: i64,
@@ -327,10 +331,33 @@ struct Scan {
     past: Past,
 }
 
+/// Codecs one decoder does not switch between.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Sound {
+    Mpeg,
+    Aac,
+    Latm,
+    Ac3,
+}
+
+struct Track {
+    pid: u16,
+    /// The programme table that announced it.
+    table: u16,
+    /// Its codec when first announced to this ffmpeg, and now, if it still is.
+    first: Sound,
+    now: Option<Sound>,
+    /// Packets that began since `now` last changed.
+    sent: u32,
+}
+
 /// What outlives a cut.
 #[derive(Default)]
 struct Past {
     cut_at: Option<Instant>,
+    /// Tracks an ffmpeg was started for. One that could not play them would
+    /// not the next time either.
+    tried: HashSet<(u16, Sound)>,
 }
 
 impl Scan {
@@ -376,13 +403,17 @@ impl Scan {
                     && (is_key(p, self.h264) || self.ran - since > KEY_WAIT)
                 {
                     self.past.cut_at = Some(Instant::now());
+                    let sounding = self.audio.iter().filter(|t| t.sent > 0);
+                    self.past
+                        .tried
+                        .extend(sounding.filter_map(|t| Some((t.pid, t.now?))));
                     let mut rest: Vec<u8> = Vec::with_capacity(buf.len() - i + 4 * PACKET);
                     rest.extend(self.tables.iter().flat_map(|(_, t)| t));
                     rest.extend_from_slice(&buf[i..]);
                     return Some(rest);
                 }
                 // This ffmpeg would play it at the wrong time.
-                if self.audio.contains(&pid) {
+                if self.audio.iter().any(|t| t.pid == pid) {
                     i += PACKET;
                     continue;
                 }
@@ -400,11 +431,25 @@ impl Scan {
             return false;
         }
         match self.plays {
-            None | Some(None) => false,
+            None => false,
+            // It found no sound when it started and never looks again.
+            Some(None) => self.audio.iter().any(|t| {
+                t.sent >= SOUNDING
+                    && t.now
+                        .is_some_and(|s| !self.past.tried.contains(&(t.pid, s)))
+            }),
             // FFmpeg moves the clock of the whole feed by the length of the
             // silence, back for the next picture, and so on for every packet:
             // the sound never finds its place again.
-            Some(Some(pid)) => self.broken.contains(&pid),
+            // Nor does it follow the sound to another codec or PID.
+            Some(Some(pid)) => {
+                self.broken.contains(&pid)
+                    || self
+                        .audio
+                        .iter()
+                        .any(|t| t.pid == pid && t.now != Some(t.first))
+                        && self.audio.iter().any(|t| t.now.is_some() && t.sent > 0)
+            }
         }
     }
 
@@ -424,8 +469,9 @@ impl Scan {
                     self.ran += step;
                 }
             }
-        } else if self.audio.contains(&pid) {
+        } else if let Some(track) = self.audio.iter_mut().find(|t| t.pid == pid) {
             let Some(at) = decode_time(data) else { return };
+            track.sent += 1;
             if let Some((was, ran)) = self.heard.insert(pid, (at, self.ran)) {
                 // Both tracks stepping together is a splice, which ffmpeg
                 // gets right.
@@ -456,7 +502,7 @@ impl Scan {
                     .map(|e| u16::from_be_bytes([e[2] & 31, e[3]]))
                     .collect();
             }
-            (1.., 2) => self.programme(body),
+            (1.., 2) => self.programme(pid, body),
             _ => return,
         }
         match self.tables.iter_mut().find(|(t, _)| *t == pid) {
@@ -465,7 +511,11 @@ impl Scan {
         }
     }
 
-    fn programme(&mut self, s: &[u8]) {
+    fn programme(&mut self, table: u16, s: &[u8]) {
+        let was: Vec<(u16, Option<Sound>)> = self.audio.iter().map(|t| (t.pid, t.now)).collect();
+        for t in self.audio.iter_mut().filter(|t| t.table == table) {
+            t.now = None;
+        }
         let mut at = 12 + (u16::from_be_bytes([s[10] & 15, s[11]]) as usize);
         while let Some(e) = s.get(at..at + 5) {
             let pid = u16::from_be_bytes([e[1] & 31, e[2]]);
@@ -475,10 +525,24 @@ impl Scan {
                 if *self.video.get_or_insert(pid) == pid {
                     self.h264 = e[0] == 0x1B;
                 }
-            } else if is_audio(e[0], about) && !self.audio.contains(&pid) {
-                self.audio.push(pid);
+            } else if let Some(sound) = sound(e[0], about) {
+                match self.audio.iter_mut().find(|t| t.pid == pid) {
+                    Some(t) => t.now = Some(sound),
+                    None => self.audio.push(Track {
+                        pid,
+                        table,
+                        first: sound,
+                        now: Some(sound),
+                        sent: 0,
+                    }),
+                }
             }
             at += 5 + len;
+        }
+        for t in &mut self.audio {
+            if was.iter().any(|(pid, now)| *pid == t.pid && *now != t.now) {
+                t.sent = 0;
+            }
         }
     }
 }
@@ -487,18 +551,25 @@ fn is_video(kind: u8) -> bool {
     matches!(kind, 0x01 | 0x02 | 0x10 | 0x1B | 0x24)
 }
 
-/// MPEG audio, AAC, LATM, AC-3 and E-AC-3; DVB names the last by descriptor.
-fn is_audio(kind: u8, mut about: &[u8]) -> bool {
-    if kind != 0x06 {
-        return matches!(kind, 0x03 | 0x04 | 0x0F | 0x11 | 0x81 | 0x87);
+/// The codec of a sound track; DVB names AC-3 and AAC by descriptor.
+fn sound(kind: u8, mut about: &[u8]) -> Option<Sound> {
+    match kind {
+        0x03 | 0x04 => return Some(Sound::Mpeg),
+        0x0F => return Some(Sound::Aac),
+        0x11 => return Some(Sound::Latm),
+        // One decoder plays both AC-3 and E-AC-3.
+        0x81 | 0x87 => return Some(Sound::Ac3),
+        0x06 => {}
+        _ => return None,
     }
     while let [tag, len, more @ ..] = about {
-        if matches!(tag, 0x6A | 0x7A | 0x7C) {
-            return true;
+        match tag {
+            0x6A | 0x7A => return Some(Sound::Ac3),
+            0x7C => return Some(Sound::Aac),
+            _ => about = more.get(*len as usize..).unwrap_or_default(),
         }
-        about = more.get(*len as usize..).unwrap_or_default();
     }
-    false
+    None
 }
 
 fn payload(p: &[u8]) -> Option<&[u8]> {
