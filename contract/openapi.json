@@ -18469,6 +18469,28 @@
             },
             "description": "No valid session (or stream token)"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "Refused by a gate (admin, section, rating cap)"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -18562,6 +18584,9 @@
         "x-eex-auth": "session",
         "x-eex-auth-probed": true,
         "x-eex-condition": "USE_MEDIA_CORE=1",
+        "x-eex-gates": [
+          "rating-cap"
+        ],
         "x-eex-service": "media-core",
         "x-eex-typing": "typed",
         "x-eex-via": "gateway -> media-core"
@@ -21119,7 +21144,7 @@
         "tags": [
           "admin"
         ],
-        "x-eex-auth": "session",
+        "x-eex-auth": "admin",
         "x-eex-auth-probed": true,
         "x-eex-condition": "USE_MEDIA_CORE=1",
         "x-eex-service": "media-core",
@@ -22340,9 +22365,6 @@
         "x-eex-auth": "admin",
         "x-eex-auth-probed": true,
         "x-eex-condition": "USE_MEDIA_CORE=1",
-        "x-eex-gates": [
-          "rating-cap"
-        ],
         "x-eex-service": "media-core",
         "x-eex-typing": "typed",
         "x-eex-via": "gateway -> media-core"
@@ -22745,9 +22767,6 @@
         "x-eex-auth": "admin",
         "x-eex-auth-probed": true,
         "x-eex-condition": "USE_MEDIA_CORE=1",
-        "x-eex-gates": [
-          "rating-cap"
-        ],
         "x-eex-service": "media-core",
         "x-eex-typing": "typed",
         "x-eex-via": "gateway -> media-core"
@@ -39005,6 +39024,20 @@
   "x-eex-proxies": [
     {
       "auth": "session",
+      "condition": "DVR_ENABLED=1 and IPTV enabled",
+      "forward": {
+        "prefix": "/api/dvr",
+        "service": "iptv",
+        "token_prefixes": [
+          "/api/dvr/recordings/"
+        ]
+      },
+      "method": "ANY",
+      "path": "/api/dvr/{*rest}",
+      "summary": "Proxy to the iptv service's recordings; `/{id}/play?t=` takes a stream token instead of the session"
+    },
+    {
+      "auth": "session",
       "condition": "IPTV enabled",
       "forward": {
         "prefix": "/api/iptv",
@@ -39013,39 +39046,6 @@
       "method": "ANY",
       "path": "/api/iptv",
       "summary": "Proxy to the iptv service (root)"
-    },
-    {
-      "auth": "session",
-      "condition": "IPTV enabled",
-      "forward": {
-        "prefix": "/api/iptv/playlist.m3u",
-        "service": "iptv"
-      },
-      "method": "ANY",
-      "path": "/api/iptv/playlist.m3u",
-      "summary": "Other methods on the playlist path go to the session proxy"
-    },
-    {
-      "auth": "session",
-      "condition": "IPTV enabled",
-      "forward": {
-        "prefix": "/api/iptv/stream",
-        "service": "iptv"
-      },
-      "method": "ANY",
-      "path": "/api/iptv/stream/{*rest}",
-      "summary": "Other methods under /stream (the grants): the session, the live section, the rating cap"
-    },
-    {
-      "auth": "stream-token",
-      "condition": "IPTV enabled",
-      "forward": {
-        "prefix": "/api/iptv/stream",
-        "service": "iptv"
-      },
-      "method": "GET",
-      "path": "/api/iptv/stream/{*rest}",
-      "summary": "Stream bytes from the iptv service, authorised by the `?t=` (or `?u=`) stream token"
     },
     {
       "auth": "session",
@@ -39068,17 +39068,6 @@
       "method": "ANY",
       "path": "/api/media",
       "summary": "Proxy to media-core (root)"
-    },
-    {
-      "auth": "session",
-      "condition": "USE_MEDIA_CORE=1",
-      "forward": {
-        "prefix": "/api/media",
-        "service": "media-core"
-      },
-      "method": "ANY",
-      "path": "/api/media/playback/{kind}/{id}",
-      "summary": "Other methods on the playback path fall through to the media-core proxy"
     },
     {
       "auth": "session",
@@ -39131,9 +39120,9 @@
   "x-eex-summary": {
     "client_reachable": {
       "by_auth": {
-        "admin": 54,
+        "admin": 55,
         "public": 22,
-        "session": 139,
+        "session": 138,
         "stream-token": 8,
         "stream-token-or-session": 8
       },
@@ -39157,7 +39146,7 @@
         "unspecified": 2,
         "untyped": 4
       },
-      "with_gates": 63
+      "with_gates": 62
     },
     "generated_by": "cargo run -p api-contract --bin eex-contract",
     "internal_only_by_typing": {
@@ -39167,9 +39156,9 @@
     },
     "operations": {
       "client_reachable": 231,
-      "gateway_proxy_routes": 10,
+      "gateway_proxy_routes": 7,
       "internal_only": 28,
-      "registered_method_paths_all_routers": 276
+      "registered_method_paths_all_routers": 266
     },
     "schemas": 80,
     "server_conformance": {

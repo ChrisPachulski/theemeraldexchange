@@ -2255,22 +2255,22 @@
       "error": "unauthenticated"
     },
     "member": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "admin": {
       "status": 404,
       "error": "no fixture"
     },
     "restricted": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "capped": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
-    "derived_auth": "session",
+    "derived_auth": "admin",
     "derived_gates": []
   },
   {
@@ -2385,22 +2385,22 @@
       "error": "unauthenticated"
     },
     "member": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "admin": {
       "status": 404,
       "error": "no fixture"
     },
     "restricted": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "capped": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
-    "derived_auth": "session",
+    "derived_auth": "admin",
     "derived_gates": []
   },
   {
@@ -2411,22 +2411,22 @@
       "error": "unauthenticated"
     },
     "member": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "admin": {
       "status": 404,
       "error": "no fixture"
     },
     "restricted": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "capped": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
-    "derived_auth": "session",
+    "derived_auth": "admin",
     "derived_gates": []
   },
   {
@@ -2463,22 +2463,22 @@
       "error": "unauthenticated"
     },
     "member": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "admin": {
       "status": 404,
       "error": "no fixture"
     },
     "restricted": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "capped": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
-    "derived_auth": "session",
+    "derived_auth": "admin",
     "derived_gates": []
   },
   {
@@ -2489,22 +2489,22 @@
       "error": "unauthenticated"
     },
     "member": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "admin": {
       "status": 404,
       "error": "no fixture"
     },
     "restricted": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "capped": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
-    "derived_auth": "session",
+    "derived_auth": "admin",
     "derived_gates": []
   },
   {
@@ -2515,22 +2515,22 @@
       "error": "unauthenticated"
     },
     "member": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "admin": {
       "status": 404,
       "error": "no fixture"
     },
     "restricted": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "capped": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
-    "derived_auth": "session",
+    "derived_auth": "admin",
     "derived_gates": []
   },
   {
@@ -2735,11 +2735,13 @@
       "error": "no fixture"
     },
     "capped": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "rating_blocked"
     },
     "derived_auth": "session",
-    "derived_gates": []
+    "derived_gates": [
+      "rating-cap"
+    ]
   },
   {
     "method": "POST",
@@ -3115,22 +3117,22 @@
       "error": "unauthenticated"
     },
     "member": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "admin": {
       "status": 404,
       "error": "no fixture"
     },
     "restricted": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "capped": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
-    "derived_auth": "session",
+    "derived_auth": "admin",
     "derived_gates": []
   },
   {
@@ -3141,22 +3143,22 @@
       "error": "unauthenticated"
     },
     "member": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "admin": {
       "status": 404,
       "error": "no fixture"
     },
     "restricted": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "capped": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
-    "derived_auth": "session",
+    "derived_auth": "admin",
     "derived_gates": []
   },
   {
@@ -3167,22 +3169,22 @@
       "error": "unauthenticated"
     },
     "member": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "admin": {
       "status": 404,
       "error": "no fixture"
     },
     "restricted": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "capped": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
-    "derived_auth": "session",
+    "derived_auth": "admin",
     "derived_gates": []
   },
   {
@@ -3353,25 +3355,23 @@
       "error": "unauthenticated"
     },
     "member": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "admin": {
       "status": 404,
       "error": "no fixture"
     },
     "restricted": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "capped": {
       "status": 403,
-      "error": "rating_blocked"
+      "error": "forbidden"
     },
-    "derived_auth": "session",
-    "derived_gates": [
-      "rating-cap"
-    ]
+    "derived_auth": "admin",
+    "derived_gates": []
   },
   {
     "method": "GET",
@@ -3409,25 +3409,23 @@
       "error": "unauthenticated"
     },
     "member": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "admin": {
       "status": 404,
       "error": "no fixture"
     },
     "restricted": {
-      "status": 404,
-      "error": "no fixture"
+      "status": 403,
+      "error": "forbidden"
     },
     "capped": {
       "status": 403,
-      "error": "rating_blocked"
+      "error": "forbidden"
     },
-    "derived_auth": "session",
-    "derived_gates": [
-      "rating-cap"
-    ]
+    "derived_auth": "admin",
+    "derived_gates": []
   },
   {
     "method": "GET",
@@ -5592,19 +5590,19 @@
     },
     "member": {
       "status": 404,
-      "error": "no fixture"
+      "error": "not_found"
     },
     "admin": {
       "status": 404,
-      "error": "no fixture"
+      "error": "not_found"
     },
     "restricted": {
       "status": 404,
-      "error": "no fixture"
+      "error": "not_found"
     },
     "capped": {
       "status": 404,
-      "error": "no fixture"
+      "error": "not_found"
     },
     "derived_auth": "session",
     "derived_gates": []

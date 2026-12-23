@@ -1,9 +1,9 @@
 {
   "client_reachable": {
     "by_auth": {
-      "admin": 54,
+      "admin": 55,
       "public": 22,
-      "session": 139,
+      "session": 138,
       "stream-token": 8,
       "stream-token-or-session": 8
     },
@@ -27,7 +27,7 @@
       "unspecified": 2,
       "untyped": 4
     },
-    "with_gates": 63
+    "with_gates": 62
   },
   "generated_by": "cargo run -p api-contract --bin eex-contract",
   "internal_only_by_typing": {
@@ -37,9 +37,9 @@
   },
   "operations": {
     "client_reachable": 231,
-    "gateway_proxy_routes": 10,
+    "gateway_proxy_routes": 7,
     "internal_only": 28,
-    "registered_method_paths_all_routers": 276
+    "registered_method_paths_all_routers": 266
   },
   "schemas": 80,
   "server_conformance": {

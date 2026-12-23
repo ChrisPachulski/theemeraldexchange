@@ -313,12 +313,6 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .json(404, err(), DECLARED)
             .json(502, err(), DECLARED)
             .json(503, err(), DECLARED),
-        op("ANY", "/api/media/playback/{kind}/{id}")
-            .tag("playback")
-            .sum("Other methods on the playback path fall through to the media-core proxy")
-            .auth(SESSION)
-            .when("USE_MEDIA_CORE=1")
-            .forward("media-core", "/api/media", &[]),
         op("ANY", "/api/media")
             .tag("library")
             .sum("Proxy to media-core (root)")
@@ -354,30 +348,6 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .forward("transcoder", "/api/transcode", &["/api/transcode/grant", "/api/transcode/warm"])
             .token_under("/api/transcode/session/"),
         // --- IPTV / DVR proxies -------------------------------------------------
-        op("GET", "/api/iptv/stream/{*rest}")
-            .tag("live-stream")
-            .sum("Stream bytes from the iptv service, authorised by the `?t=` (or `?u=`) stream token")
-            .auth(STREAM_TOKEN)
-            .when("IPTV enabled")
-            .forward("iptv", "/api/iptv/stream", &[]),
-        op("ANY", "/api/iptv/stream/{*rest}")
-            .tag("live-stream")
-            .sum("Other methods under /stream (the grants): the session, the live section, the rating cap")
-            .auth(SESSION)
-            .when("IPTV enabled")
-            .forward("iptv", "/api/iptv/stream", &[]),
-        op("GET", "/api/iptv/playlist.m3u")
-            .tag("playlist")
-            .sum("The M3U export, authorised by a playlist token; section and rating cap re-checked at serve time")
-            .auth(STREAM_TOKEN)
-            .when("IPTV enabled")
-            .forward("iptv", "/api/iptv/playlist.m3u", &[]),
-        op("ANY", "/api/iptv/playlist.m3u")
-            .tag("playlist")
-            .sum("Other methods on the playlist path go to the session proxy")
-            .auth(SESSION)
-            .when("IPTV enabled")
-            .forward("iptv", "/api/iptv/playlist.m3u", &[]),
         op("ANY", "/api/iptv")
             .tag("live")
             .sum("Proxy to the iptv service (root)")
@@ -391,39 +361,15 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .when("IPTV enabled")
             .forward("iptv", "/api/iptv", &[]),
     ];
-    for (method, path, class, sum) in [
-        ("GET", "/api/dvr/recordings", SESSION, "List recordings"),
-        ("POST", "/api/dvr/recordings", ADMIN, "Schedule a recording"),
-        ("GET", "/api/dvr/recordings/{id}", SESSION, "One recording"),
-        (
-            "DELETE",
-            "/api/dvr/recordings/{id}",
-            ADMIN,
-            "Cancel or delete a recording",
-        ),
-        (
-            "POST",
-            "/api/dvr/recordings/{id}/grant",
-            SESSION,
-            "Playback URL for a completed recording",
-        ),
-        (
-            "GET",
-            "/api/dvr/recordings/{id}/play",
-            STREAM_TOKEN_OR_SESSION,
-            "Recording bytes",
-        ),
-    ] {
-        ops.push(
-            op(method, path)
-                .tag("dvr")
-                .sum(&format!("{sum} (forwarded to the iptv service)"))
-                .auth(class)
-                .when("DVR_ENABLED=1 and IPTV enabled")
-                .forward("iptv", path, &[])
-                .token_under("/api/dvr/recordings/"),
-        );
-    }
+    ops.push(
+        op("ANY", "/api/dvr/{*rest}")
+            .tag("dvr")
+            .sum("Proxy to the iptv service's recordings; `/{id}/play?t=` takes a stream token instead of the session")
+            .auth(SESSION)
+            .when("DVR_ENABLED=1 and IPTV enabled")
+            .forward("iptv", "/api/dvr", &[])
+            .token_under("/api/dvr/recordings/"),
+    );
 
     ops.extend([
         // --- per-member stores --------------------------------------------------

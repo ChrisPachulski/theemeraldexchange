@@ -1,6 +1,6 @@
 {
   "generated_by": "node contract/tools/drift.mjs",
-  "documented_rows": 163,
+  "documented_rows": 161,
   "contract_operations": 231,
   "served_but_undocumented": 72,
   "documented_but_not_served": [],

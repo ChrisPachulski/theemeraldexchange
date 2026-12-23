@@ -228,37 +228,9 @@
       "service": false
     },
     {
-      "path": "/api/dvr/recordings",
-      "methods": [
-        "GET",
-        "POST"
-      ],
-      "fallback": false,
-      "service": false
-    },
-    {
-      "path": "/api/dvr/recordings/{id}",
-      "methods": [
-        "DELETE",
-        "GET"
-      ],
-      "fallback": false,
-      "service": false
-    },
-    {
-      "path": "/api/dvr/recordings/{id}/grant",
-      "methods": [
-        "POST"
-      ],
-      "fallback": false,
-      "service": false
-    },
-    {
-      "path": "/api/dvr/recordings/{id}/play",
-      "methods": [
-        "GET"
-      ],
-      "fallback": false,
+      "path": "/api/dvr/{*rest}",
+      "methods": [],
+      "fallback": true,
       "service": false
     },
     {
@@ -309,22 +281,6 @@
       "service": false
     },
     {
-      "path": "/api/iptv/playlist.m3u",
-      "methods": [
-        "GET"
-      ],
-      "fallback": true,
-      "service": false
-    },
-    {
-      "path": "/api/iptv/stream/{*rest}",
-      "methods": [
-        "GET"
-      ],
-      "fallback": true,
-      "service": false
-    },
-    {
       "path": "/api/iptv/{*rest}",
       "methods": [],
       "fallback": true,
@@ -365,7 +321,7 @@
       "methods": [
         "POST"
       ],
-      "fallback": true,
+      "fallback": false,
       "service": false
     },
     {
@@ -1029,72 +985,14 @@
       ]
     },
     {
-      "method": "GET",
-      "path": "/api/dvr/recordings",
+      "method": "ANY",
+      "path": "/api/dvr/{*rest}",
       "tag": "dvr",
-      "summary": "List recordings (forwarded to the iptv service)",
-      "auth": "session",
-      "responses": {},
-      "forward": {
-        "service": "iptv",
-        "prefix": "/api/dvr/recordings",
-        "token_prefixes": [
-          "/api/dvr/recordings/"
-        ]
-      },
-      "condition": "DVR_ENABLED=1 and IPTV enabled"
-    },
-    {
-      "method": "POST",
-      "path": "/api/dvr/recordings",
-      "tag": "dvr",
-      "summary": "Schedule a recording (forwarded to the iptv service)",
-      "auth": "admin",
-      "responses": {},
-      "forward": {
-        "service": "iptv",
-        "prefix": "/api/dvr/recordings",
-        "token_prefixes": [
-          "/api/dvr/recordings/"
-        ]
-      },
-      "condition": "DVR_ENABLED=1 and IPTV enabled"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/dvr/recordings/{id}",
-      "tag": "dvr",
-      "summary": "Cancel or delete a recording (forwarded to the iptv service)",
-      "auth": "admin",
-      "params": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "responses": {},
-      "forward": {
-        "service": "iptv",
-        "prefix": "/api/dvr/recordings/{id}",
-        "token_prefixes": [
-          "/api/dvr/recordings/"
-        ]
-      },
-      "condition": "DVR_ENABLED=1 and IPTV enabled"
-    },
-    {
-      "method": "GET",
-      "path": "/api/dvr/recordings/{id}",
-      "tag": "dvr",
-      "summary": "One recording (forwarded to the iptv service)",
+      "summary": "Proxy to the iptv service's recordings; `/{id}/play?t=` takes a stream token instead of the session",
       "auth": "session",
       "params": [
         {
-          "name": "id",
+          "name": "rest",
           "in": "path",
           "required": true,
           "schema": {
@@ -1105,59 +1003,7 @@
       "responses": {},
       "forward": {
         "service": "iptv",
-        "prefix": "/api/dvr/recordings/{id}",
-        "token_prefixes": [
-          "/api/dvr/recordings/"
-        ]
-      },
-      "condition": "DVR_ENABLED=1 and IPTV enabled"
-    },
-    {
-      "method": "POST",
-      "path": "/api/dvr/recordings/{id}/grant",
-      "tag": "dvr",
-      "summary": "Playback URL for a completed recording (forwarded to the iptv service)",
-      "auth": "session",
-      "params": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "responses": {},
-      "forward": {
-        "service": "iptv",
-        "prefix": "/api/dvr/recordings/{id}/grant",
-        "token_prefixes": [
-          "/api/dvr/recordings/"
-        ]
-      },
-      "condition": "DVR_ENABLED=1 and IPTV enabled"
-    },
-    {
-      "method": "GET",
-      "path": "/api/dvr/recordings/{id}/play",
-      "tag": "dvr",
-      "summary": "Recording bytes (forwarded to the iptv service)",
-      "auth": "stream-token-or-session",
-      "params": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "responses": {},
-      "forward": {
-        "service": "iptv",
-        "prefix": "/api/dvr/recordings/{id}/play",
+        "prefix": "/api/dvr",
         "token_prefixes": [
           "/api/dvr/recordings/"
         ]
@@ -1782,78 +1628,6 @@
     },
     {
       "method": "ANY",
-      "path": "/api/iptv/playlist.m3u",
-      "tag": "playlist",
-      "summary": "Other methods on the playlist path go to the session proxy",
-      "auth": "session",
-      "responses": {},
-      "forward": {
-        "service": "iptv",
-        "prefix": "/api/iptv/playlist.m3u"
-      },
-      "condition": "IPTV enabled"
-    },
-    {
-      "method": "GET",
-      "path": "/api/iptv/playlist.m3u",
-      "tag": "playlist",
-      "summary": "The M3U export, authorised by a playlist token; section and rating cap re-checked at serve time",
-      "auth": "stream-token",
-      "responses": {},
-      "forward": {
-        "service": "iptv",
-        "prefix": "/api/iptv/playlist.m3u"
-      },
-      "condition": "IPTV enabled"
-    },
-    {
-      "method": "ANY",
-      "path": "/api/iptv/stream/{*rest}",
-      "tag": "live-stream",
-      "summary": "Other methods under /stream (the grants): the session, the live section, the rating cap",
-      "auth": "session",
-      "params": [
-        {
-          "name": "rest",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "responses": {},
-      "forward": {
-        "service": "iptv",
-        "prefix": "/api/iptv/stream"
-      },
-      "condition": "IPTV enabled"
-    },
-    {
-      "method": "GET",
-      "path": "/api/iptv/stream/{*rest}",
-      "tag": "live-stream",
-      "summary": "Stream bytes from the iptv service, authorised by the `?t=` (or `?u=`) stream token",
-      "auth": "stream-token",
-      "params": [
-        {
-          "name": "rest",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "responses": {},
-      "forward": {
-        "service": "iptv",
-        "prefix": "/api/iptv/stream"
-      },
-      "condition": "IPTV enabled"
-    },
-    {
-      "method": "ANY",
       "path": "/api/iptv/{*rest}",
       "tag": "live",
       "summary": "Proxy to the iptv service: the session, then the live section (except own sessions and playlist tokens), then the rating cap on grants",
@@ -2040,37 +1814,6 @@
         }
       },
       "condition": "USE_MEDIA_CORE unset"
-    },
-    {
-      "method": "ANY",
-      "path": "/api/media/playback/{kind}/{id}",
-      "tag": "playback",
-      "summary": "Other methods on the playback path fall through to the media-core proxy",
-      "auth": "session",
-      "params": [
-        {
-          "name": "kind",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "responses": {},
-      "forward": {
-        "service": "media-core",
-        "prefix": "/api/media"
-      },
-      "condition": "USE_MEDIA_CORE=1"
     },
     {
       "method": "POST",

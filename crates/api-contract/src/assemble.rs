@@ -223,6 +223,7 @@ pub fn assemble() -> Result<Assembled, String> {
                 g.auth == auth::STREAM_TOKEN_OR_SESSION
                     || o.path.contains("/stream/")
                     || o.path.contains("/session/")
+                    || o.path.ends_with("/play")
             });
             if dvr_or_wild {
                 class = auth::STREAM_TOKEN_OR_SESSION.to_string();
