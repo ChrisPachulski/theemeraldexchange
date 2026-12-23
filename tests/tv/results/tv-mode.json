@@ -1,0 +1,416 @@
+{
+  "label": "tv-mode",
+  "viewport": {
+    "width": 1920,
+    "height": 1080
+  },
+  "url": "/?tv=1#/<route>",
+  "generatedAt": "2026-12-23T00:19:10.028Z",
+  "routes": {
+    "home": {
+      "landed": "home",
+      "tvMode": true,
+      "controls": 39,
+      "reachable": 39,
+      "reachablePct": 100,
+      "walk": {
+        "statesVisited": 40,
+        "presses": 160,
+        "truncated": false,
+        "remounted": 0
+      },
+      "unreached": [],
+      "textNodes": 120,
+      "textUnder24": 0,
+      "textUnder24BySize": {},
+      "textUnder24Samples": [],
+      "back": {
+        "Escape": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "Backspace": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "tizen10009": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "webos461": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": true
+        }
+      },
+      "backPasses": true
+    },
+    "search": {
+      "landed": "search",
+      "tvMode": true,
+      "controls": 11,
+      "reachable": 11,
+      "reachablePct": 100,
+      "walk": {
+        "statesVisited": 12,
+        "presses": 48,
+        "truncated": false,
+        "remounted": 0
+      },
+      "unreached": [],
+      "textNodes": 15,
+      "textUnder24": 0,
+      "textUnder24BySize": {},
+      "textUnder24Samples": [],
+      "back": {
+        "Escape": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "Backspace": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "tizen10009": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "webos461": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": true
+        }
+      },
+      "backPasses": true
+    },
+    "tv": {
+      "landed": "tv",
+      "tvMode": true,
+      "controls": 15,
+      "reachable": 15,
+      "reachablePct": 100,
+      "walk": {
+        "statesVisited": 16,
+        "presses": 64,
+        "truncated": false,
+        "remounted": 0
+      },
+      "unreached": [],
+      "textNodes": 20,
+      "textUnder24": 0,
+      "textUnder24BySize": {},
+      "textUnder24Samples": [],
+      "back": {
+        "Escape": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "Backspace": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "tizen10009": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "webos461": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": true
+        }
+      },
+      "backPasses": true
+    },
+    "movies": {
+      "landed": "movies",
+      "tvMode": true,
+      "controls": 15,
+      "reachable": 15,
+      "reachablePct": 100,
+      "walk": {
+        "statesVisited": 16,
+        "presses": 64,
+        "truncated": false,
+        "remounted": 0
+      },
+      "unreached": [],
+      "textNodes": 20,
+      "textUnder24": 0,
+      "textUnder24BySize": {},
+      "textUnder24Samples": [],
+      "back": {
+        "Escape": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "Backspace": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "tizen10009": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "webos461": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": true
+        }
+      },
+      "backPasses": true
+    },
+    "live": {
+      "landed": "live",
+      "tvMode": true,
+      "controls": 80,
+      "reachable": 80,
+      "reachablePct": 100,
+      "walk": {
+        "statesVisited": 81,
+        "presses": 324,
+        "truncated": false,
+        "remounted": 0
+      },
+      "unreached": [],
+      "textNodes": 123,
+      "textUnder24": 0,
+      "textUnder24BySize": {},
+      "textUnder24Samples": [],
+      "back": {
+        "Escape": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "Backspace": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "tizen10009": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "webos461": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": true
+        }
+      },
+      "backPasses": true
+    },
+    "downloads": {
+      "landed": "downloads",
+      "tvMode": true,
+      "controls": 30,
+      "reachable": 30,
+      "reachablePct": 100,
+      "walk": {
+        "statesVisited": 31,
+        "presses": 124,
+        "truncated": false,
+        "remounted": 0
+      },
+      "unreached": [],
+      "textNodes": 126,
+      "textUnder24": 0,
+      "textUnder24BySize": {},
+      "textUnder24Samples": [],
+      "back": {
+        "Escape": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "Backspace": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "tizen10009": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "webos461": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": true
+        }
+      },
+      "backPasses": true
+    },
+    "users": {
+      "landed": "users",
+      "tvMode": true,
+      "controls": 10,
+      "reachable": 10,
+      "reachablePct": 100,
+      "walk": {
+        "statesVisited": 11,
+        "presses": 44,
+        "truncated": false,
+        "remounted": 0
+      },
+      "unreached": [],
+      "textNodes": 51,
+      "textUnder24": 0,
+      "textUnder24BySize": {},
+      "textUnder24Samples": [],
+      "back": {
+        "Escape": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "Backspace": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "tizen10009": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "webos461": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": true
+        }
+      },
+      "backPasses": true
+    },
+    "youtube": {
+      "landed": "youtube",
+      "tvMode": true,
+      "controls": 20,
+      "reachable": 20,
+      "reachablePct": 100,
+      "walk": {
+        "statesVisited": 21,
+        "presses": 84,
+        "truncated": false,
+        "remounted": 0
+      },
+      "unreached": [],
+      "textNodes": 37,
+      "textUnder24": 0,
+      "textUnder24BySize": {},
+      "textUnder24Samples": [],
+      "back": {
+        "Escape": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "Backspace": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "tizen10009": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "webos461": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": true
+        }
+      },
+      "backPasses": true
+    },
+    "music": {
+      "landed": "music",
+      "tvMode": true,
+      "controls": 16,
+      "reachable": 16,
+      "reachablePct": 100,
+      "walk": {
+        "statesVisited": 17,
+        "presses": 68,
+        "truncated": false,
+        "remounted": 0
+      },
+      "unreached": [],
+      "textNodes": 27,
+      "textUnder24": 0,
+      "textUnder24BySize": {},
+      "textUnder24Samples": [],
+      "back": {
+        "Escape": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "Backspace": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "tizen10009": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "webos461": {
+          "previousScreen": true,
+          "closesOverlay": true
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": true
+        }
+      },
+      "backPasses": true
+    }
+  }
+}

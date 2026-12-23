@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-22T23:55:02.097Z",
+  "generatedAt": "2026-12-23T00:35:06.498Z",
   "verdict": "static check only: unproven on a real Chromium 53/69 engine",
   "buildTarget": "chrome 53",
   "syntax": {
@@ -94,16 +94,16 @@
         "title": ":has() CSS relational pseudo-class",
         "count": 3
       },
+      "css-content-visibility": {
+        "title": "CSS content-visibility",
+        "count": 3
+      },
       "css-focus-within": {
         "title": ":focus-within CSS pseudo-class",
         "count": 3
       },
       "css-placeholder": {
         "title": "::placeholder CSS pseudo-element",
-        "count": 3
-      },
-      "css-content-visibility": {
-        "title": "CSS content-visibility",
         "count": 3
       },
       "css-marker-pseudo": {
@@ -122,12 +122,12 @@
         "title": "CSS display: contents",
         "count": 1
       },
-      "css-clip-path": {
-        "title": "CSS clip-path property (for HTML)",
-        "count": 1
-      },
       "css-caret-color": {
         "title": "CSS caret-color",
+        "count": 1
+      },
+      "css-clip-path": {
+        "title": "CSS clip-path property (for HTML)",
         "count": 1
       }
     },
