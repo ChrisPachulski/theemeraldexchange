@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from '@playwright/test'
+import { expect, type Frame, type Locator, type Page } from '@playwright/test'
 
 // A 5-key remote for the TV journeys. The ONLY inputs it sends are
 // keyboard.press of ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Enter and Back
@@ -13,18 +13,29 @@ type Box = { x: number; y: number; w: number; h: number }
 
 export class Remote {
   presses = 0
-  constructor(private page: Page) {}
+  private view: Page | Frame
+  /** `via` replaces the keyboard as the transport (the demo's postMessage
+   *  remote); `view` is where focus is observed (the demo's iframe). */
+  constructor(
+    private page: Page,
+    private via?: (key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'Enter' | 'Back') => Promise<void>,
+    view?: Frame,
+  ) {
+    this.view = view ?? page
+  }
 
   async press(key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'Enter', times = 1) {
     for (let i = 0; i < times; i++) {
-      await this.page.keyboard.press(key)
+      if (this.via) await this.via(key)
+      else await this.page.keyboard.press(key)
       this.presses++
       await this.page.waitForTimeout(120)
     }
   }
 
   async back() {
-    await this.page.keyboard.press('Escape')
+    if (this.via) await this.via('Back')
+    else await this.page.keyboard.press('Escape')
     this.presses++
     await this.page.waitForTimeout(250)
   }
@@ -34,7 +45,7 @@ export class Remote {
   }
 
   private focusKey(): Promise<string> {
-    return this.page.evaluate(() => {
+    return this.view.evaluate(() => {
       const a = document.activeElement as HTMLElement | null
       if (!a || a === document.body) return 'body'
       const r = a.getBoundingClientRect()
@@ -43,7 +54,7 @@ export class Remote {
   }
 
   private activeBox(): Promise<Box | null> {
-    return this.page.evaluate(() => {
+    return this.view.evaluate(() => {
       const a = document.activeElement
       if (!a || a === document.body) return null
       const r = a.getBoundingClientRect()
@@ -98,7 +109,7 @@ export class Remote {
   /** Type on the on-screen keyboard: every character is an arrow walk to its
    *  key plus Enter. */
   async type(text: string) {
-    const osk = this.page.getByRole('dialog', { name: /^Keyboard/ })
+    const osk = this.view.getByRole('dialog', { name: /^Keyboard/ })
     await expect(osk).toBeVisible()
     for (const ch of text) {
       const key = ch === ' ' ? osk.getByRole('button', { name: 'Space', exact: true }) : osk.getByRole('button', { name: ch, exact: true })
@@ -108,7 +119,7 @@ export class Remote {
   }
 
   async closeKeyboard() {
-    const osk = this.page.getByRole('dialog', { name: /^Keyboard/ })
+    const osk = this.view.getByRole('dialog', { name: /^Keyboard/ })
     await this.goTo(osk.getByRole('button', { name: 'Done', exact: true }))
     await this.ok()
     await expect(osk).toHaveCount(0)

@@ -76,6 +76,8 @@ async function installProbe(page: Page) {
     const shown = (el: Element): boolean => {
       const h = el as HTMLElement
       if (h.closest('[inert],[hidden]')) return false
+      const closed = h.closest('details:not([open])')
+      if (closed && !(h.tagName === 'SUMMARY' && h.parentElement === closed)) return false
       if ((h as HTMLInputElement).disabled) return false
       if (h.tagName === 'INPUT' && (h as HTMLInputElement).type === 'hidden') return false
       const cs = getComputedStyle(h)

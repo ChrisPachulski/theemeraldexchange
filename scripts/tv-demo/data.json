@@ -1,0 +1,17 @@
+{
+  "movies": [
+    "Saltwater Ledger", "The Ninth Lantern", "Paper Comets", "Glass Orchard", "Low Tide Protocol", "Harbor of Echoes",
+    "Velvet Static", "The Cartographer's Daughter", "Midnight at Fennel Row", "Ironwood Summer", "A Quiet Voltage", "Marrow Lake"
+  ],
+  "shows": ["Emberline", "The Hollow Signal", "Kestrel Yard", "Night Ferry", "Under Tall Pines", "Copperfield Nine", "Second Harvest", "Tidewatch"],
+  "channels": ["Emerald One", "Harbor News 24", "Kelp Sports", "Lantern Kids", "Driftwood Movies", "Northlight Docs", "Tidal Music", "Reef Comedy"],
+  "programmes": ["Morning Tide", "The Long Table", "Harbor Report", "Field Notes", "Late Lanterns", "Kelp Cup Live", "Small Hours", "Signal & Noise"],
+  "artists": [
+    { "name": "The Brine Choir", "albums": [{ "title": "Low Water Hymns", "year": 2019, "tracks": ["Undertow", "Salt Line", "Mooring"] }] },
+    { "name": "Lumen Fox", "albums": [{ "title": "Paper Lanterns", "year": 2021, "tracks": ["First Light", "Kite String", "Ember Walk"] }] },
+    { "name": "Aster Vale", "albums": [{ "title": "Night Ferry Sessions", "year": 2023, "tracks": ["Crossing", "Harbor Lights"] }] },
+    { "name": "Copper & Kelp", "albums": [{ "title": "Tidewrack", "year": 2017, "tracks": ["Drift", "Rust Bloom", "Slack Tide"] }] }
+  ],
+  "members": ["Ada", "Brook", "Cyrus", "Dana", "Eli"],
+  "downloads": ["Glass.Orchard.2024.1080p", "Emberline.S01E04.1080p", "Marrow.Lake.2022.2160p"]
+}

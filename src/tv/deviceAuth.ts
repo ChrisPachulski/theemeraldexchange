@@ -70,3 +70,26 @@ export function installBearerFetch() {
     })
   }
 }
+
+/** Sign-out on a paired TV: revoke this device's token on the server (the
+ *  member's own-device endpoint marks the Bearer's device `is_current`), then
+ *  forget it locally. Best effort: the local token goes either way, so the
+ *  TV always returns to the pairing screen. */
+export async function revokeThisDevice(): Promise<boolean> {
+  let revoked = false
+  try {
+    if (deviceToken()) {
+      const res = await fetch(apiUrl('/api/devices/self'))
+      const body = res.ok ? ((await res.json()) as { devices?: Array<{ jti: string; is_current?: boolean }> }) : {}
+      const current = body.devices?.find((d) => d.is_current)
+      if (current) {
+        const gone = await fetch(apiUrl(`/api/devices/self/${encodeURIComponent(current.jti)}`), { method: 'DELETE' })
+        revoked = gone.ok
+      }
+    }
+  } catch {
+    /* offline: the token is still dropped below */
+  }
+  storeDeviceToken(null)
+  return revoked
+}
