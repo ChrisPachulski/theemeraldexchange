@@ -14,6 +14,10 @@ pub struct Config {
     /// GATEWAY_HOST: the address to listen on. Every interface unless set.
     pub host: std::net::IpAddr,
     pub port: u16,
+    /// TUNNEL_SOCKET_PATH: the unix socket the tunnel sidecar connects to.
+    /// When set, CF-Connecting-IP and friends are believed only on it and
+    /// are removed from everything that arrives on the TCP port.
+    pub tunnel_socket_path: Option<std::path::PathBuf>,
     pub sonarr_url: String,
     /// None: Sonarr is not configured (typed 503 sonarr_not_configured).
     pub sonarr_api_key: Option<String>,
@@ -190,10 +194,18 @@ impl Config {
                 .parse()
                 .map_err(|_| format!("Invalid env var GATEWAY_HOST: expected an IP, got {v:?}"))?,
         };
+        let tunnel_socket_path = opt("TUNNEL_SOCKET_PATH").map(std::path::PathBuf::from);
+        if tunnel_socket_path
+            .as_ref()
+            .is_some_and(|p| !p.is_absolute())
+        {
+            return Err("Invalid env var TUNNEL_SOCKET_PATH: expected an absolute path".into());
+        }
 
         Ok(Config {
             host,
             port,
+            tunnel_socket_path,
             sonarr_url: opt("SONARR_URL").unwrap_or_else(|| format!("http://{NAS_HOST}:8989/tv")),
             sonarr_api_key,
             radarr_url: opt("RADARR_URL")

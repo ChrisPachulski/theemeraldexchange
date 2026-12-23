@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 /// Whole files compiled only for tests, talking to their own listeners.
 const TEST_FILES: &[&str] = &[
+    "gateway/src/ingress/tests.rs",
     "gateway/src/playback_probe_test.rs",
     "gateway/src/proxy/goldens.rs",
     "gateway/tests/security_matrix/sidecars_process.rs",

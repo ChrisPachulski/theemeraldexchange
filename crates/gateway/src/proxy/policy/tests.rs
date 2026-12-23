@@ -162,6 +162,17 @@ const MEDIA: &[(&str, &str, For)] = &[
     ("POST", "/api/media/podcasts/{id}/refresh", For::Members),
     ("GET", "/api/media/podcasts/{id}/episodes", For::Members),
     ("GET", "/api/media/subtitles/status", For::Members),
+    ("GET", "/api/media/subtitles/coverage", For::Admins),
+    (
+        "GET",
+        "/api/media/stream/{kind}/{id}/subtitles",
+        For::RatedTitleOrToken,
+    ),
+    (
+        "GET",
+        "/api/media/stream/{kind}/{id}/subs/{file}",
+        For::RatedTitleOrToken,
+    ),
     ("GET", "/api/media/subtitles/{kind}/{id}", For::RatedTitle),
     (
         "GET",
@@ -207,6 +218,19 @@ const TRANSCODE: &[(&str, &str, For)] = &[
     ("POST", "/api/transcode/grant", For::Servers),
     ("POST", "/api/transcode/warm", For::Servers),
     ("POST", "/api/transcode/langid", For::Servers),
+    ("POST", "/api/transcode/subtitles/prepare", For::Servers),
+    ("POST", "/api/transcode/subtitles/tracks", For::Servers),
+    ("POST", "/api/transcode/subtitles/track", For::Servers),
+    (
+        "GET",
+        "/api/transcode/session/{id}/subtitles",
+        For::OwnSession,
+    ),
+    (
+        "GET",
+        "/api/transcode/session/{id}/subs/{file}",
+        For::OwnSession,
+    ),
     (
         "GET",
         "/api/transcode/session/{id}/index.m3u8",

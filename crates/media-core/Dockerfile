@@ -65,7 +65,7 @@ COPY --from=mwader/static-ffmpeg:7.1@sha256:a8090df5f5608daef387e1b2e93b98aaacb4
 # curl is for the container HEALTHCHECK (audit 9-0); ca-certificates for TLS
 # egress (TMDB). Create a non-root user (audit 9-0) that owns /data.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl \
+ && apt-get install -y --no-install-recommends ca-certificates curl tzdata \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /data \
  && groupadd --system --gid 10002 mediacore \

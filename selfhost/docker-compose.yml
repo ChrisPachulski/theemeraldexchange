@@ -145,6 +145,12 @@ services:
       # Disk cap for resized posters/covers and fetched TMDB originals, kept
       # in the media-core-db volume under /data/images.
       MEDIA_IMAGE_CACHE_MB: "${MEDIA_IMAGE_CACHE_MB:-2048}"
+      # Nightly subtitle preparation, as HH:MM-HH:MM (for example 01:00-07:00)
+      # in the time zone TZ names (for example America/New_York; UTC when
+      # unset). Empty = off. Languages are in your order of preference.
+      MEDIA_SUBTITLE_WINDOW: "${MEDIA_SUBTITLE_WINDOW:-}"
+      TZ: "${TZ:-UTC}"
+      MEDIA_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
       RUST_LOG: "media_core=info"
 
   iptv:
@@ -225,6 +231,10 @@ services:
       # ffmpeg may only read under the media mount; boot refuses without it.
       TRANSCODER_MEDIA_ROOT: "/media"
       TRANSCODER_HW_ENCODER: "${TRANSCODER_HW_ENCODER:-cpu}"
+      TRANSCODER_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
+      # MB/s for reading picture subtitles during a first play, for example 50.
+      # "off" (the default) leaves them to the nightly pass.
+      TRANSCODER_PLAY_OCR_MBPS: "${TRANSCODER_PLAY_OCR_MBPS:-off}"
       INTERNAL_PRINCIPAL_SECRET: "${INTERNAL_PRINCIPAL_SECRET}"
       MEDIA_INTERNAL_PRINCIPAL_MODE: "enforce"
       RUST_LOG: "transcoder=info"

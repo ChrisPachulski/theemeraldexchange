@@ -378,6 +378,17 @@ services:
       # each episode and movie file once and flags a dub whose tag lies. On by
       # default; off parks it. Flags only, never moves a file.
       MEDIA_LANGUAGE_GATE: "${MEDIA_LANGUAGE_GATE:-on}"
+      # Nightly subtitle preparation (src/subtitle_prep.rs): the local hours in
+      # which the transcoder may read, check and transcribe subtitles, one file
+      # at a time, as HH:MM-HH:MM (may cross midnight). Empty = off.
+      # Suggested: 01:00-07:00. The hours are in TZ (an IANA name such as
+      # America/New_York); without it they are UTC, which can be prime time.
+      MEDIA_SUBTITLE_WINDOW: "${MEDIA_SUBTITLE_WINDOW:-}"
+      TZ: "${TZ:-UTC}"
+      # Subtitle languages in the household's order. The first is the only one
+      # ever generated; the rest order the menu, and any other language a file
+      # has follows. The transcoder reads the same setting.
+      MEDIA_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
       # Second reading (src/scanner/second_reading.rs): off | dry-run | on.
       # The scanner reads a file name a second way to number episodes filed
       # at episode 0 and to search TMDB once more for unmatched films and
@@ -601,6 +612,13 @@ services:
       # (crates/transcoder/src/langid.rs): whisper threads per detection, one
       # file at a time at nice 19. The binary and model paths come from the image.
       TRANSCODER_WHISPER_THREADS: "${TRANSCODER_WHISPER_THREADS:-2}"
+      # Subtitle menu order, the same setting media-core reads.
+      TRANSCODER_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
+      # A title nobody prepared: read its picture subtitles (forced, and the
+      # first language) while it plays, at this many MB/s, only while the box is
+      # not loaded. 50 is a third of a hard disk. "off" (the default) leaves them
+      # to the nightly pass.
+      TRANSCODER_PLAY_OCR_MBPS: "${TRANSCODER_PLAY_OCR_MBPS:-off}"
       RUST_LOG: "${TRANSCODER_LOG:-transcoder=info,tower_http=info}"
 
   cloudflared:

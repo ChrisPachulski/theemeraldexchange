@@ -104,6 +104,33 @@ fn blank_urls_fall_back_to_the_nas_host() {
 }
 
 #[test]
+fn tunnel_socket_path_is_optional_and_absolute() {
+    assert_eq!(build(&baseline(), &[]).unwrap().tunnel_socket_path, None);
+    // compose's ${VAR:-} hands over an empty string.
+    assert_eq!(
+        build(&baseline(), &[("TUNNEL_SOCKET_PATH", " ")])
+            .unwrap()
+            .tunnel_socket_path,
+        None
+    );
+    assert_eq!(
+        build(
+            &baseline(),
+            &[("TUNNEL_SOCKET_PATH", "/run/eex-tunnel/gateway.sock")]
+        )
+        .unwrap()
+        .tunnel_socket_path,
+        Some("/run/eex-tunnel/gateway.sock".into())
+    );
+    assert!(
+        build(&baseline(), &[("TUNNEL_SOCKET_PATH", "gateway.sock")])
+            .err()
+            .unwrap()
+            .contains("TUNNEL_SOCKET_PATH")
+    );
+}
+
+#[test]
 fn trusted_client_ip_headers_only_with_the_flag() {
     assert!(
         !build(&baseline(), &[])

@@ -357,6 +357,70 @@ previous commit. No data moved, so there is nothing to restore.
 
 ---
 
+### 10. Cutover to the self-healing topology (optional, one time)
+
+Until you do this, deploys and the running stack are exactly as described
+above. `docker-compose.self-healing.yml` (its header explains the rules) is a
+second compose file that lets the containers recover by themselves when the
+Docker daemon dies or the backend is replaced: fixed addresses and a hosts file
+instead of Docker's DNS, `restart: always`, and a tunnel that reaches the
+gateway through a unix socket instead of sharing its network namespace. The
+gateway then believes client-address headers only on that socket.
+
+One line in `.env.production` turns it on. Turning it on also needs a change
+in Cloudflare's dashboard, so **the public API is down for a few minutes**
+between steps 3 and 5. None of this has been run on the NAS yet; read each
+output before going on. Run remote commands in
+`/mnt/user/appdata/exchange-backend`.
+
+**Before, with no downtime** (after an ordinary deploy of a commit that has
+the overlay):
+
+- The merged file must be valid with the NAS's own Compose. An error here
+  (`!reset` needs a 2024 or later version) means: stop, change nothing.
+
+  ```bash
+  scp docker-compose.self-healing.yml root@theemeraldexchange.local:/mnt/user/appdata/exchange-backend/
+  docker compose -f docker-compose.yml -f docker-compose.self-healing.yml config -q && echo OK   # on the NAS
+  ```
+- `ip route` on the NAS must show nothing in `172.31.251.0/24`. Otherwise add
+  `EEX_NET_PREFIX=<three free octets>` to `.env.production`.
+- Every `nameserver` in the NAS's `/etc/resolv.conf` must be reachable from a
+  container. If it is `127.0.0.1`, write a file with the NAS's LAN address
+  instead and add `EEX_RESOLV_CONF=<its path>` to `.env.production`.
+- Write down the tunnel's current service (Zero Trust → Networks → Tunnels →
+  the tunnel → Public hostname → Service, normally `http://localhost:3001`).
+  That is the way back.
+
+**The evening**, with nobody watching and nothing recording:
+
+1. On the NAS: `cp -p .env .env.pre-selfheal`.
+2. In `.env.production` add
+   `COMPOSE_FILE=docker-compose.yml:docker-compose.self-healing.yml`. Every
+   machine you deploy from needs it: once the NAS runs the overlay,
+   `deploy-nas.sh` refuses an env file without the line.
+3. On the NAS: `docker compose down`. The project network gets a new subnet,
+   which cannot be changed under running containers. Volumes stay. The public
+   API goes down here.
+4. `./scripts/deploy-nas.sh`. It health-gates over loopback, so it passes
+   before the tunnel works, and rolls back to the old topology by itself if the
+   stack does not come up. In that case skip step 5.
+5. In the dashboard set the service to type **UNIX**, path
+   `/run/eex-tunnel/gateway.sock`. The public API comes back within seconds.
+6. Check: `curl` the public `/api/health` and `/api/version`; open Live TV,
+   the guide and search from outside the LAN; on the NAS,
+   `docker logs exchange-backend 2>&1 | grep "tunnel socket bound"`.
+7. Try it: `docker restart exchange-backend`. The public API must answer again
+   without anyone touching cloudflared.
+
+After the cutover `deploy-nas.sh` removes the cloudflared watchdog's cron,
+which has nothing left to repair. The Docker watchdog stays.
+
+**Way back**, at any time: set the dashboard's service to what you wrote down,
+remove the `COMPOSE_FILE` line from `.env.production`, then on the NAS
+`docker compose down && cp -p .env.pre-selfheal .env` (or delete the line from
+`.env`), and run `./scripts/deploy-nas.sh`. It reinstalls the watchdog.
+
 ## Ongoing deploys
 
 The deploy payload is `git archive HEAD` — **commit first**, then deploy. An
@@ -414,15 +478,15 @@ same directory. Existing channel numbers and playback routes stay intact.
 
 ### Rolling back the antenna and recording release
 
-This is for going back to an iptv image from before antenna tuners, part-based
+This is for going back to an iptv image from before antenna tuners, their
 recordings and series rules (schema 18 to 23). The old binary starts on the
 newer database as it is: it ignores ledger versions and columns it does not
 know. What it gets wrong, unless the steps below are done first:
 
 - An antenna recording is a folder (`recordings/<id>/part-NNNN.ts` plus a
-  journal); a provider channel's recording is one file, as before. The old binary serves `file_path` as one file and deletes
-  `recordings/<id>.ts`, so such a recording does not play and its files are
-  never removed.
+  journal); a provider channel's recording is one file, as before. The old
+  binary serves `file_path` as one file and deletes `recordings/<id>.ts`, so
+  an antenna recording does not play and its files are never removed.
 - A recording scheduled on an antenna channel is dialled at the provider with
   an id the provider does not have. It fails, and uses a provider connection
   while it tries.
@@ -439,8 +503,8 @@ into a new `<id>.ts`, apart from what it already captured.
    `iptv.db`, `iptv.db-wal` and `iptv.db-shm` (the last two if present) and
    the `recordings` directory somewhere outside that directory. Everything
    below changes them in place.
-3. Make each antenna recording one file again. From that directory, with a `sqlite3`
-   client on the stopped database (parts are numbered with four digits, so the
+3. Make each antenna recording one file again. From that directory, with a
+   `sqlite3` client on the stopped database (parts are numbered with four digits, so the
    shell lists them in order; ids are letters and digits only):
 
    ```sh
@@ -485,11 +549,43 @@ What cannot be undone, except from the backup:
 - Under the old binary, series rules do nothing: no new episodes are scheduled
   and nothing follows the guide. Episodes a rule had already scheduled on
   provider channels are still recorded, without padding, extension or
-  conflict handling, and a recording interrupted mid-way starts its file
-  again from nothing (the fault the new capture fixes).
+  conflict handling.
 - Two back-to-back recordings on one channel share the part that spans their
   boundary; after step 3 each file holds that whole part, so the first runs a
   little into the second programme and the second starts a little early.
+
+### Nightly subtitle preparation
+
+Off until `.env.production` names the hours it may run and the time zone they
+are in. Without `TZ` they are UTC, which can be the household's evening:
+
+```
+MEDIA_SUBTITLE_WINDOW=01:00-07:00
+TZ=America/New_York
+SUBTITLE_LANGUAGES=eng
+```
+
+Inside the window the transcoder takes one file at a time at the lowest CPU
+priority. It reads every subtitle track the file has, turns picture tracks into
+text, reads subtitle files beside the video, and checks each track against the
+audio: a late one is corrected, one that does not fit is withheld. After that it
+transcribes titles spoken in the first language of `SUBTITLE_LANGUAGES` that
+have no full track in it. A file cut off when the window closes continues the
+next night.
+
+media-core logs the window and its own local time at startup; check that the
+time is right.
+
+With `TRANSCODER_PLAY_OCR_MBPS=50` a title nobody prepared also gets its picture
+subtitles during a first play, the forced track and the first language only. It
+is off by default, because its effect on a hard disk that is also playing the
+film has not been measured. That read gives way to everything else: one file at a
+time, idle priority, at most that many megabytes per second, nothing in the 20 s
+after any playback starts or while the load average reaches the number of CPU
+threads, and it ends when the viewer leaves.
+
+`GET /api/media/subtitles/coverage` (admin) counts what the library can show.
+Its first block works before the pass has ever run.
 
 ### Diagnosing a live TV interruption
 
