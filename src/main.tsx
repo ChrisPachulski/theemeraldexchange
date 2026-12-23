@@ -10,6 +10,7 @@ import { consumeLinkFragment } from './lib/linkFragment'
 import { setReduceMotion, storedReduceMotion } from './lib/reduceMotion'
 import { installBearerFetch } from './tv/deviceAuth'
 import { initTvMode } from './tv/mode'
+import { installPendingTracker } from './tv/pending'
 import { packagedSignedOut } from './tv/packaged'
 import App from './App'
 import './index.css'
@@ -26,6 +27,7 @@ setReduceMotion(storedReduceMotion())
 if (initTvMode()) {
   // Before the first request: a paired TV authenticates with its device token.
   installBearerFetch()
+  installPendingTracker()
   void import('./tv/start').then((m) => m.startTv())
 }
 

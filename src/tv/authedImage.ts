@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { deviceToken } from './deviceAuth'
 import { isTvMode } from './mode'
+import { untracked } from './pending'
 
 // Library artwork the scan found (album and audiobook covers, photos) is
 // served to signed-in members only: /api/media/images/{album|audiobook|photo}/{id}
@@ -26,7 +27,7 @@ function acquire(src: string): Entry {
       url: null,
       users: 0,
       settled: false,
-      promise: fetch(src)
+      promise: untracked(() => fetch(src))
         .then((res) => (res.ok ? res.blob() : null))
         .catch(() => null)
         .then((blob) => {
