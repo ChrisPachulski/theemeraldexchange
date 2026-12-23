@@ -25,6 +25,8 @@ CREATE TABLE titles (tmdb_id INTEGER, kind TEXT, title TEXT);
 CREATE TABLE user_feedback (sub TEXT, kind TEXT, tmdb_id INTEGER, signal TEXT, ts TEXT);
 CREATE TABLE rec_log (id INTEGER PRIMARY KEY, sub TEXT, kind TEXT, tmdb_id INTEGER, ts TEXT);
 CREATE TABLE rec_outcomes (rec_id INTEGER, outcome TEXT, ts TEXT);
+CREATE TABLE tuner_report (id INTEGER PRIMARY KEY, created_at TEXT, message TEXT);
+INSERT INTO tuner_report VALUES (1, '2030-02-01T03:30:00Z', 'early'), (2, '2030-03-05T03:30:00Z', 'saw the sealed days');
 INSERT INTO titles VALUES (901, 'movie', 'One'), (902, 'tv', 'Two');
 INSERT INTO user_feedback VALUES
   ('local:a', 'movie', 901, 'clicked', '2030-01-05T12:00:00.000000+00:00'),
@@ -152,6 +154,7 @@ w="$out/working"
 expect "working/: nothing in the database from the seal on" \
   "$(sqlite3 "file:${w// /%20}/exchange.db?immutable=1" "SELECT group_concat(tmdb_id) FROM user_feedback; SELECT count(*) FROM rec_log; SELECT count(*) FROM titles;" | tr '\n' ' ')" "901 1 3 "
 [[ "$(grep -c '2030-03-09T12\|2031-01-01T00' "$out/exchange.db" -a)" != 0 ]] || fail "the full copy lost its sealed rows"
+! grep -qa 'saw the sealed days' "$w/exchange.db" || fail "a tuner report from the sealed period is in working/"
 ! grep -qa '2030-03-09T12\|2031-01-01T00' "$w/exchange.db" || fail "deleted rows are still readable in working/exchange.db"
 ok "working/: the deleted rows are not left in the file"
 expect "working/: a title judged in the sealed period leaves the undated lists" \

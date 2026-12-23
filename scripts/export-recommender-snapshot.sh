@@ -320,7 +320,7 @@ SELECT writefile('$work/working/plays.json', (SELECT json_group_array(json(value
     SELECT 'DELETE FROM \"' || m.name || '\" WHERE \"' || c.name || '\" >= ''$SEAL_AFTER'';'
     FROM sqlite_master m JOIN pragma_table_info(m.name) c
     WHERE m.type = 'table' AND m.sql NOT LIKE 'CREATE VIRTUAL%'
-      AND c.name IN ('ts', 'added_at', 'seen_at');")"
+      AND c.name IN ('ts', 'added_at', 'seen_at', 'created_at');")"
   sqlite3 -bail -batch "$work/working/exchange.db" "PRAGMA secure_delete=ON; BEGIN; $dated COMMIT;" > /dev/null
   echo "$SEAL_AFTER" > "$work/working/seal-after"
 fi
