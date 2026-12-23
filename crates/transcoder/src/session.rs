@@ -4973,6 +4973,10 @@ mod tests {
         // The keyframe 4.021 s into the title opens segment 2.
         assert_eq!(arg_after(&args, "-ss"), Some("4.019"), "{args:?}");
         assert_eq!(arg_after(&args, "-start_number"), Some("2"), "{args:?}");
+        // What a damage repair would count on from is that keyframe on the
+        // title's timeline, the one `-ss` is on: 4.021 s, not 86404 s.
+        let began = mgr.sessions.lock().await[&id].keyframe_secs;
+        assert_eq!(began.map(|k| (k * 1000.0).round() as i64), Some(4021));
         // The native manifest is on the same timeline: 12 s from 0, six
         // segments, resuming in the third.
         let manifest = mgr.vod_manifest(&id).await.expect("a finite manifest");
