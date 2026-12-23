@@ -3,6 +3,7 @@ import IptvPlayer, { type LiveLostReason } from '../player/IptvPlayer'
 import { iptvApi, type StreamGrant } from '../../lib/api/iptv'
 import { ApiError } from '../../lib/api/errors'
 import { useModalA11y } from '../../lib/hooks/useModalA11y'
+import { busySentence, tunerBusyFromError } from './tunerBusy'
 import { MiniGuide } from './MiniGuide'
 import { OFFLINE_REPROBE_MS, RECONNECT_ATTEMPTS, reconnectWaitMs } from './liveReconnect'
 
@@ -100,6 +101,12 @@ export function LivePlayerModal({
           return
         } catch (err) {
           if (!alive.current) return
+          // Someone else took the tuner; that doesn't clear in a few seconds.
+          const taken = tunerBusyFromError(err)
+          if (taken) {
+            show({ kind: 'lost', message: busySentence(taken) })
+            return
+          }
           if (!isTransient(err)) {
             show({
               kind: 'lost',

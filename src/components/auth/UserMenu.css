@@ -453,6 +453,20 @@
   }
 }
 
+/* A card that opens a dialog instead of unfolding. */
+.user-menu__card-button {
+  width: 100%;
+  color: inherit;
+  text-align: left;
+}
+.user-menu__card-button.user-menu__disclosure {
+  padding: var(--s-3) var(--s-4);
+}
+.user-menu__card-button:focus-visible {
+  outline: 2px solid var(--emerald);
+  outline-offset: 2px;
+}
+
 .user-menu__disclosure-summary .user-menu__eyebrow {
   margin: 0;
   padding: 0;

@@ -1,6 +1,7 @@
 // Guide rows shared by the grid (EpgGuide) and the in-player mini guide: the
 // fetch window both use (so they share one react-query cache entry) and the
 // row filter, a port of the Apple app's EmeraldKit `GuideSearch.filter`.
+import { channelNumber } from './channelNumber'
 import type { EpgGridDto, EpgProgrammeDto } from './api/iptv'
 import { matchesWords } from './wordMatch'
 
@@ -61,7 +62,7 @@ export function filterGuideRows(
   return pinned.filter(
     (row) =>
       has(row.name) ||
-      String(row.num).includes(q) ||
+      channelNumber(row).includes(q) ||
       row.programmes.some((p) => has(p.title) || has(p.description)),
   )
 }
