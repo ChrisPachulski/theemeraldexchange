@@ -80,9 +80,8 @@ impl Entitlements for BilledEntitlements {
                 return Ok(Decision::AllowRental);
             }
             // The tenant's billing clock: real time, unless a demo moved it.
-            let ahead = tenant.billing_clock().clock() - crate::ids::now()
-                + tenant.billing_clock_offset().await?;
-            let at = studio_billing::Timestamp(at + ahead);
+            let ahead = tenant.billing_clock_offset().await?;
+            let at = studio_billing::Timestamp(tenant.billing_clock().at(at) + ahead);
             Ok(
                 match crate::billing::may_watch(tenant, &user.id, &video.id, at).await? {
                     Some(AccessBasis::Subscription) => Decision::AllowSubscription,

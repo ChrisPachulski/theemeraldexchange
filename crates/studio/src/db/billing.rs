@@ -66,8 +66,13 @@ impl BillingShared {
     }
 
     pub fn clock(&self) -> i64 {
+        self.at(now())
+    }
+
+    /// The billing clock when real time is `real`.
+    pub fn at(&self, real: i64) -> i64 {
         match self.frozen.load(Ordering::SeqCst) {
-            NO_FROZEN_CLOCK => now(),
+            NO_FROZEN_CLOCK => real,
             t => t,
         }
     }
