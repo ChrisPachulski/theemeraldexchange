@@ -82,7 +82,14 @@ pub fn subtitle_search(data: &[u8]) {
 
 /// A library path through every name parser the scanner runs.
 pub fn library_path(data: &[u8]) {
-    let s = text(data);
+    // What a file system can hold: 255 bytes a name, 4096 a path. The name
+    // patterns rescan from each match, so an endless name would take seconds.
+    let kept: Vec<&[u8]> = data[..data.len().min(4096)]
+        .split(|&b| b == b'/')
+        .map(|part| &part[..part.len().min(255)])
+        .collect();
+    let joined = kept.join(&b'/');
+    let s = text(&joined);
     let path = PathBuf::from(s.as_ref());
     let name = path
         .file_name()

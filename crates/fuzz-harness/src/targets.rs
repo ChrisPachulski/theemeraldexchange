@@ -28,6 +28,8 @@ const fn t(name: &'static str, run: fn(&[u8]), generate: &'static [g::Generator]
 /// length: a playlist lists every segment of a title of up to 100 hours.
 const fn playlist(mut target: Target) -> Target {
     target.limits.alloc_base = 48 << 20;
+    // One input builds two dozen of them.
+    target.limits.time_base = std::time::Duration::from_secs(10);
     target
 }
 
