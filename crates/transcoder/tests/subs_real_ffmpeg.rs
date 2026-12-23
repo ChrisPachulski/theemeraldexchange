@@ -26,6 +26,21 @@ use transcoder::{AppState, build_router};
 
 const NATIVE_UA: &str = "AppleCoreMedia/1.0.0.21K79 (Apple TV; U; CPU OS 17_1)";
 
+/// The image reader when tesseract is installed here, otherwise none.
+fn tools() -> transcoder::subs::prepare::Tools {
+    let installed = std::process::Command::new("tesseract")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    transcoder::subs::prepare::Tools {
+        ocr: installed.then(|| transcoder::subs::ocr::OcrTools {
+            ffmpeg_bin: subs_fixture::ffmpeg_bin(),
+            tesseract_bin: Some("tesseract".into()),
+            threads: 2,
+        }),
+    }
+}
+
 fn state(scratch: &Path) -> AppState {
     let sessions = transcoder::session::SessionManager::new(
         Limiter::new(Caps {
@@ -41,6 +56,7 @@ fn state(scratch: &Path) -> AppState {
         principal_mode: media_core::config::PrincipalMode::Off,
         internal_principal_secret: None,
         langid: transcoder::langid::LangId::default(),
+        subtitle_tools: tools(),
     }
 }
 
@@ -312,6 +328,98 @@ async fn a_prepared_fixture_plays_with_every_track_from_the_first_frame() {
         None,
     )
     .await;
+}
+
+/// A title whose only subtitles are Blu-ray pictures: before preparation the
+/// player is offered nothing; afterwards the text read from them is there when
+/// the grant returns. Preparing it again reads no image a second time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_with_only_picture_subtitles_shows_text_after_preparation() {
+    if !subs_fixture::tools_present() || tools().ocr.is_none() {
+        eprintln!("SKIP: needs ffmpeg and tesseract");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let movie = tmp.path().join("bluray.mkv");
+    let pictures = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/ocr/synthetic_pgs.mkv"
+    );
+    let args: Vec<String> = [
+        "-v",
+        "error",
+        "-nostdin",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=s=320x180:r=24:d=20",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=d=20",
+        "-i",
+        pictures,
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-map",
+        "2:0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-c:a",
+        "aac",
+        "-c:s",
+        "copy",
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .chain([movie.to_string_lossy().into_owned()])
+    .collect();
+    run_ffmpeg(&args);
+    let tracks = json!([{ "index": 2, "codec": "hdmv_pgs_subtitle", "language": "eng" }]);
+    let app = build_router(state(&tmp.path().join("scratch")));
+    let before = grant(&app, grant_body(&movie, 20, &tracks)).await;
+    assert_eq!(before["subtitles"], json!([]));
+    // Left running, the second grant would rejoin this session.
+    let sid = before["sessionId"].as_str().unwrap();
+    let stop = format!("/api/transcode/session/{sid}/stop");
+    call(&app, "POST", &stop, false, None).await;
+
+    let prepare = || {
+        call(
+            &app,
+            "POST",
+            "/api/transcode/subtitles/prepare",
+            false,
+            Some(json!({ "path": movie, "subtitle_tracks": tracks })),
+        )
+    };
+    let (status, text) = prepare().await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let first: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(first["tracks"][0]["key"], "ocr-2");
+    assert_eq!(first["tracks"][0]["cues"], 3, "{text}");
+
+    let after = grant(&app, grant_body(&movie, 20, &tracks)).await;
+    let listed = after["subtitles"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["source"], "ocr");
+    assert_eq!(listed[0]["language"], "eng");
+    let (status, vtt) = call(&app, "GET", listed[0]["url"].as_str().unwrap(), false, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(vtt.matches("-->").count(), 3, "{vtt}");
+
+    let (_, text) = prepare().await;
+    let again: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(again["tracks"], first["tracks"]);
+    let (one, two) = (
+        first["seconds"].as_f64().unwrap(),
+        again["seconds"].as_f64().unwrap(),
+    );
+    assert!(two < one / 2.0, "read again: {two} s after {one} s");
 }
 
 fn run_ffmpeg(args: &[String]) -> Duration {

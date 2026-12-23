@@ -39,7 +39,7 @@ use crate::plan::{
     plan_transcode_forced, reencode_late_packet_configured_audio,
 };
 use crate::session::{SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index};
-use crate::subs::prepare::{PrepareEnv, PrepareError, PrepareRequest};
+use crate::subs::prepare::{PrepareEnv, PrepareError, PrepareRequest, Tools as SubtitleTools};
 
 /// Transcoder app state — the session manager + principal posture.
 #[derive(Clone)]
@@ -49,6 +49,8 @@ pub struct AppState {
     pub internal_principal_secret: Option<Arc<String>>,
     /// Spoken-language identification for media-core's language gate.
     pub langid: LangId,
+    /// What subtitle preparation may use (`crate::subs::prepare`).
+    pub subtitle_tools: SubtitleTools,
 }
 
 impl AppState {
@@ -92,6 +94,7 @@ impl AppState {
             std::env::var("TRANSCODER_ALLOW_ANY_PATH").as_deref() == Ok("1"),
         )?;
         let langid = LangId::from_env(sessions.ffmpeg_bin());
+        let subtitle_tools = SubtitleTools::from_env(sessions.ffmpeg_bin());
         if !langid.available() {
             tracing::info!(
                 "language identification unavailable (TRANSCODER_WHISPER_BIN / TRANSCODER_WHISPER_MODEL)"
@@ -102,6 +105,7 @@ impl AppState {
             principal_mode,
             internal_principal_secret: secret,
             langid,
+            subtitle_tools,
         })
     }
 }
@@ -1207,6 +1211,7 @@ async fn subtitles_prepare(
     let work_dir = state.sessions.subtitle_work_dir();
     let env = PrepareEnv {
         ffmpeg_bin: state.sessions.ffmpeg_bin(),
+        tools: &state.subtitle_tools,
         cache_root: &cache_root,
         work_dir: &work_dir,
     };
@@ -1515,6 +1520,7 @@ mod tests {
             principal_mode: mode,
             internal_principal_secret: None,
             langid: LangId::default(),
+            subtitle_tools: SubtitleTools::default(),
         }
     }
 
@@ -1576,6 +1582,7 @@ mod tests {
             principal_mode: PrincipalMode::Off,
             internal_principal_secret: None,
             langid: LangId::default(),
+            subtitle_tools: SubtitleTools::default(),
         }
     }
 
@@ -2011,6 +2018,7 @@ mod tests {
             principal_mode: PrincipalMode::Off,
             internal_principal_secret: None,
             langid: LangId::default(),
+            subtitle_tools: SubtitleTools::default(),
         });
         let mut file = h264_file();
         file.subtitle_tracks_json =
@@ -3207,6 +3215,7 @@ mod tests {
             principal_mode: PrincipalMode::Off,
             internal_principal_secret: None,
             langid: LangId::default(),
+            subtitle_tools: SubtitleTools::default(),
         }
     }
 

@@ -1193,9 +1193,6 @@ impl SessionManager {
                 sdh: false,
             });
         }
-        if streams.is_empty() {
-            return subs;
-        }
         let legacy_key = legacy.map(|l| crate::subs::embedded::key(l.source_index));
         let cache_root = self.tmp_root.join(crate::subcache::SUBCACHE_DIRNAME);
         let source = PathBuf::from(input);
@@ -1242,6 +1239,13 @@ impl SessionManager {
                     subs.add(Offer::of(&track));
                 }
             }
+        }
+
+        // Nothing to extract. Checked only after the cache: a file without a
+        // text stream can still have prepared tracks (read from images, from a
+        // file beside it, or transcribed).
+        if streams.is_empty() {
+            return subs;
         }
 
         // One output per stream. The single-track file is ffmpeg's LAST output
@@ -1331,6 +1335,7 @@ impl SessionManager {
                 crate::subs::Manifest {
                     tracks,
                     complete: false,
+                    rule: 0,
                 },
             )
             .await;
@@ -2179,6 +2184,7 @@ impl SessionManager {
                             crate::subs::Manifest {
                                 tracks,
                                 complete: false,
+                                rule: 0,
                             },
                         )
                         .await;

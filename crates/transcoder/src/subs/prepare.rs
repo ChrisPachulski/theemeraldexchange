@@ -26,8 +26,9 @@ use std::time::Instant;
 use media_core::models::SubtitleTrack;
 use serde::{Deserialize, Serialize};
 
+use super::ocr::{self, ImageCodec, OcrTools};
 use super::offer::{is_valid_key, source_label};
-use super::{Manifest, PreparedTrack, SyncVerdict, TrackSource, embedded};
+use super::{Manifest, PreparedTrack, SyncVerdict, TrackSource, embedded, vtt};
 
 /// `POST /api/transcode/subtitles/prepare` body.
 #[derive(Debug, Clone, Deserialize)]
@@ -44,15 +45,36 @@ pub struct PrepareRequest {
     /// Allow a transcribed track when the file ends up with none to offer.
     #[serde(default)]
     pub generate: bool,
+    /// Tracks cached by an earlier preparation are reused only when it ran
+    /// under this same rule; raising it reads and checks everything again.
+    #[serde(default)]
+    pub rule: i64,
     /// The title's spoken language (ISO 639), when media-core knows it.
     #[serde(default)]
     pub language: Option<String>,
+}
+
+/// The programs a preparation may use beyond ffmpeg. The default has none: a
+/// stage without its tool contributes nothing.
+#[derive(Debug, Clone, Default)]
+pub struct Tools {
+    /// Reads image subtitles into text.
+    pub ocr: Option<OcrTools>,
+}
+
+impl Tools {
+    pub fn from_env(ffmpeg_bin: &str) -> Self {
+        Tools {
+            ocr: Some(OcrTools::from_env(ffmpeg_bin)).filter(OcrTools::available),
+        }
+    }
 }
 
 /// Where a preparation runs.
 #[derive(Debug, Clone, Copy)]
 pub struct PrepareEnv<'a> {
     pub ffmpeg_bin: &'a str,
+    pub tools: &'a Tools,
     /// The subtitle cache directory.
     pub cache_root: &'a Path,
     /// A scratch directory for this run; created and removed by the stages.
@@ -66,7 +88,10 @@ pub struct TrackSummary {
     /// `embedded`, `external`, `ocr` or `generated`.
     pub source: &'static str,
     pub language: Option<String>,
+    pub forced: bool,
     pub cues: usize,
+    /// Whether a viewer can choose it.
+    pub offered: bool,
     pub sync: SyncVerdict,
 }
 
@@ -106,9 +131,10 @@ pub async fn prepare(
         return Err(PrepareError::SourceMissing);
     }
 
+    let cached = cached_tracks(env, req).await;
     let mut tracks = stage_embedded(env, req).await?;
     tracks.extend(stage_external(env, req).await);
-    tracks.extend(stage_ocr(env, req).await);
+    tracks.extend(stage_ocr(env, req, &cached).await);
     for track in &mut tracks {
         stage_sync(env, req, track).await;
     }
@@ -128,6 +154,7 @@ pub async fn prepare(
     let manifest = Manifest {
         tracks,
         complete: true,
+        rule: req.rule,
     };
     if !crate::subcache::store_manifest(env.cache_root, source, &manifest).await {
         return Err(PrepareError::Store);
@@ -143,9 +170,23 @@ fn summarize(track: &PreparedTrack) -> TrackSummary {
         key: track.key.clone(),
         source: source_label(&track.source),
         language: track.language.clone(),
+        forced: track.forced,
         cues: track.cues,
+        offered: track.offered(),
         sync: track.sync.clone(),
     }
+}
+
+/// Finished tracks of an earlier preparation of this same file under the same
+/// rule. Reading images and transcribing cost minutes to hours, so a file that
+/// is prepared again for another reason (a new subtitle file beside it) keeps
+/// them.
+async fn cached_tracks(env: PrepareEnv<'_>, req: &PrepareRequest) -> Vec<PreparedTrack> {
+    crate::subcache::load_manifest(env.cache_root, Path::new(&req.path))
+        .await
+        .filter(|m| m.complete && m.rule == req.rule)
+        .map(|m| m.tracks.into_iter().filter(|t| t.cues > 0).collect())
+        .unwrap_or_default()
 }
 
 // stage: embedded
@@ -199,10 +240,63 @@ async fn stage_external(_env: PrepareEnv<'_>, _req: &PrepareRequest) -> Vec<Prep
 }
 
 // stage: ocr
-/// Image subtitle streams read into text (`subs::ocr`). Not wired yet: no
-/// tracks.
-async fn stage_ocr(_env: PrepareEnv<'_>, _req: &PrepareRequest) -> Vec<PreparedTrack> {
-    Vec::new()
+/// Image subtitle streams read into text ([`super::ocr`]). A stream that could
+/// not be read is recorded with the reason and never offered.
+async fn stage_ocr(
+    env: PrepareEnv<'_>,
+    req: &PrepareRequest,
+    cached: &[PreparedTrack],
+) -> Vec<PreparedTrack> {
+    let Some(tools) = &env.tools.ocr else {
+        return Vec::new();
+    };
+    let mut tracks = Vec::new();
+    for stream in &req.subtitle_tracks {
+        let codec = stream.codec.as_deref().unwrap_or("").trim();
+        if ImageCodec::from_name(codec).is_none() {
+            continue;
+        }
+        let source = TrackSource::Ocr {
+            index: stream.index,
+        };
+        if let Some(track) = cached.iter().find(|t| t.source == source) {
+            tracks.push(track.clone());
+            continue;
+        }
+        let read = ocr::read_image_track(
+            tools,
+            Path::new(&req.path),
+            stream.index,
+            codec,
+            stream.language.as_deref(),
+        )
+        .await;
+        let (cues, sync) = match read {
+            Ok(cues) => (
+                cues,
+                SyncVerdict::Unchecked {
+                    reason: "not checked against the audio yet".into(),
+                },
+            ),
+            Err(e) => {
+                tracing::warn!(path = %req.path, index = stream.index, error = %e, "image subtitles not read");
+                let reason = e.to_string();
+                (Vec::new(), SyncVerdict::Rejected { reason })
+            }
+        };
+        tracks.push(PreparedTrack {
+            key: format!("ocr-{}", stream.index),
+            source,
+            language: stream.language.clone(),
+            title: stream.title.clone(),
+            forced: stream.forced,
+            sdh: embedded::title_marks_sdh(stream.title.as_deref()),
+            sync,
+            cues: cues.len(),
+            vtt: vtt::write(&cues),
+        });
+    }
+    tracks
 }
 
 // stage: sync
@@ -275,6 +369,7 @@ mod tests {
         cache: std::path::PathBuf,
         work: std::path::PathBuf,
         ffmpeg: String,
+        tools: Tools,
     }
 
     fn fixture() -> Fixture {
@@ -288,6 +383,7 @@ mod tests {
             ffmpeg: write_stub(tmp.path(), false, None)
                 .to_string_lossy()
                 .into_owned(),
+            tools: Tools::default(),
             tmp,
         }
     }
@@ -296,6 +392,7 @@ mod tests {
         fn env(&self) -> PrepareEnv<'_> {
             PrepareEnv {
                 ffmpeg_bin: &self.ffmpeg,
+                tools: &self.tools,
                 cache_root: &self.cache,
                 work_dir: &self.work,
             }
@@ -307,6 +404,7 @@ mod tests {
                 subtitle_tracks: tracks,
                 audio_index: None,
                 generate: true,
+                rule: 0,
                 language: Some("eng".into()),
             }
         }
@@ -364,6 +462,7 @@ mod tests {
             &Manifest {
                 tracks: quick,
                 complete: false,
+                rule: 0,
             },
         )
         .await;

@@ -282,7 +282,11 @@ mod tests {
     }
 
     fn manifest(complete: bool, tracks: Vec<PreparedTrack>) -> Manifest {
-        Manifest { tracks, complete }
+        Manifest {
+            tracks,
+            complete,
+            rule: 0,
+        }
     }
 
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {

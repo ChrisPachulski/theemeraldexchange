@@ -161,6 +161,7 @@ struct PrepareBody<'a> {
     path: &'a str,
     subtitle_tracks: &'a [SubtitleTrack],
     generate: bool,
+    rule: i64,
     language: Option<&'a str>,
     budget_secs: Option<u64>,
 }
@@ -216,6 +217,7 @@ impl Transcoder {
                 path: &file.path,
                 subtitle_tracks: &subtitles,
                 generate: generate.is_some(),
+                rule: PREP_RULE,
                 language: audio.first().and_then(|a| a.language.as_deref()),
                 budget_secs: generate.map(|b| b.as_secs()),
             });

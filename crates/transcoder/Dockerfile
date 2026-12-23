@@ -109,6 +109,15 @@ WORKDIR /srv
 #                            correct SDR instead of green/magenta garbage. The
 #                            iGPU render node (/dev/dri/renderD128, already mapped
 #                            for VAAPI) backs both VAAPI and Vulkan.
+# Tesseract 5 reads image subtitles (PGS / VOBSUB) into text ahead of playback
+# (src/subs/ocr.rs). Debian's language packs are the small "fast" models:
+# eng 4.0 MB, spa 2.3, fra 1.1, deu 1.5, ita 2.7, por 2.0, rus 3.8, jpn 2.4;
+# with the engine and Leptonica (about 7 MB) that is roughly 27 MB of image.
+# The orientation model (osd, 10 MB) is a hard dependency of the package but
+# is never loaded for single-block pages, so it is deleted. A track in a
+# language without a pack falls back to eng when its script is Latin and is
+# skipped otherwise; add tesseract-ocr-<lang> here to cover more (kor 1.6 MB,
+# chi-sim 2.4, ara 1.4 — not installed because they are unmeasured).
 # curl is retained for the container HEALTHCHECK (audit 9-0). Then create a
 # non-root user that owns /scratch (where ffmpeg writes HLS segments).
 #
@@ -122,6 +131,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl ffmpeg libva2 libva-drm2 \
       mesa-vulkan-drivers libvulkan1 \
+      tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa tesseract-ocr-fra \
+      tesseract-ocr-deu tesseract-ocr-ita tesseract-ocr-por \
+      tesseract-ocr-rus tesseract-ocr-jpn \
+ && rm -f /usr/share/tesseract-ocr/5/tessdata/osd.traineddata \
  && if [ "$TARGETARCH" = "amd64" ]; then \
       apt-get install -y --no-install-recommends intel-media-va-driver; \
     fi \
@@ -139,6 +152,8 @@ COPY --from=whisper /usr/local/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=whisper /opt/whisper /opt/whisper
 ENV TRANSCODER_WHISPER_BIN=/usr/local/bin/whisper-cli
 ENV TRANSCODER_WHISPER_MODEL=/opt/whisper/ggml-base.bin
+# Image-subtitle OCR (src/subs/ocr.rs); unset leaves it unavailable.
+ENV TRANSCODER_TESSERACT_BIN=/usr/bin/tesseract
 
 # Bind 0.0.0.0 inside the container so media-core/backend can reach it over
 # the docker network; compose publishes the port to the host loopback only.

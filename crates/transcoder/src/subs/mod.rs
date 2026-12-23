@@ -12,8 +12,11 @@
 //! segment open.
 
 pub mod embedded;
+pub mod ocr;
 pub mod offer;
+pub mod pgs;
 pub mod prepare;
+pub mod vobsub;
 pub mod vtt;
 
 use serde::{Deserialize, Serialize};
@@ -124,6 +127,10 @@ pub struct Manifest {
     /// their turn. A first-play quick extraction stores `false`, so the nightly
     /// pass still completes the file.
     pub complete: bool,
+    /// The caller's preparation rule these tracks were made under. A later
+    /// preparation reuses them only under the same rule.
+    #[serde(default)]
+    pub rule: i64,
 }
 
 impl Manifest {
