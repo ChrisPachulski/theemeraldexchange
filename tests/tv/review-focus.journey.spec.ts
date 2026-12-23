@@ -101,3 +101,42 @@ test('a title only Plex can play says so in words instead of a dead button', asy
   await page.goto('/?tv=0#/movies/4')
   await expect(page.getByRole('dialog', { name: MOVIES[3].title }).getByRole('link', { name: /Play in Plex/ })).toBeVisible()
 })
+
+test('Home opens on the first card however late the shelves arrive, unless the viewer has pressed a key', async ({ page }) => {
+  await installTvMocks(page)
+  // Every shelf source answers after eight seconds.
+  let release: () => void = () => {}
+  const held = new Promise<void>((resolve) => (release = resolve))
+  for (const pattern of ['**/api/media/watch', '**/api/radarr/api/v3/movie', '**/api/sonarr/api/v3/series', '**/api/suggestions/**', '**/api/iptv/**']) {
+    await page.route(pattern, async (route) => {
+      await held
+      await route.fallback()
+    })
+  }
+  await page.goto('/?tv=1#/home')
+  // With no shelf yet, the only controls are the top bar's.
+  await expect.poll(() => focusedName(page)).toBe('BUTTON:Search')
+  await page.waitForTimeout(8000)
+  release()
+  const first = page.getByRole('region', { name: 'Continue watching' }).getByRole('button').first()
+  await expect(first).toBeFocused()
+
+  // A viewer who already moved keeps their place when the shelves land.
+  let release2: () => void = () => {}
+  const held2 = new Promise<void>((resolve) => (release2 = resolve))
+  for (const pattern of ['**/api/media/watch', '**/api/radarr/api/v3/movie', '**/api/sonarr/api/v3/series', '**/api/suggestions/**', '**/api/iptv/**']) {
+    await page.route(pattern, async (route) => {
+      await held2
+      await route.fallback()
+    })
+  }
+  await page.reload()
+  await expect.poll(() => focusedName(page)).toMatch(/^BUTTON:/)
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('ArrowRight')
+  const chosen = await focusedName(page)
+  release2()
+  await expect(page.getByRole('region', { name: 'Continue watching' }).getByRole('button').first()).toBeVisible()
+  await page.waitForTimeout(500)
+  expect(await focusedName(page)).toBe(chosen)
+})

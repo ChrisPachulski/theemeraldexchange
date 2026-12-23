@@ -439,6 +439,37 @@ function surf(delta: number): boolean {
   return true
 }
 
+// ── player chrome: shown on a key, gone after a few quiet seconds ────────
+
+const IDLE_MS = 4000
+let idleTimer = 0
+
+/** The player whose chrome may fade: on top, with a picture that is playing. */
+function fadingPlayer(): HTMLElement | null {
+  const top = topOverlay()
+  if (!top || !top.matches(PLAYER_SEL)) return null
+  const video = top.querySelector('video')
+  return video && !video.paused && !video.ended ? top : null
+}
+
+function sleep() {
+  const player = fadingPlayer()
+  if (!player) return
+  document.documentElement.classList.add('tv-idle')
+  // Nothing invisible keeps focus: the next Enter is play/pause.
+  if (!player.hasAttribute('tabindex')) player.tabIndex = -1
+  player.focus({ preventScroll: true })
+}
+
+/** Show the chrome and restart the countdown. True if it had been hidden. */
+function wake(): boolean {
+  const wasIdle = document.documentElement.classList.contains('tv-idle')
+  if (wasIdle) document.documentElement.classList.remove('tv-idle')
+  window.clearTimeout(idleTimer)
+  idleTimer = window.setTimeout(sleep, IDLE_MS)
+  return wasIdle
+}
+
 // ── keys ─────────────────────────────────────────────────────────────────
 
 const DIRS: Partial<Record<RemoteKey, Direction>> = { up: 'up', down: 'down', left: 'left', right: 'right' }
@@ -467,6 +498,7 @@ function onKeyDown(e: KeyboardEvent) {
   const k = remoteKey(e)
   if (!k) return
   userActed = true
+  wake()
   let active = document.activeElement as HTMLElement | null
   const typing = isTextField(active) && !active.readOnly
 
@@ -508,14 +540,14 @@ function onKeyDown(e: KeyboardEvent) {
       return
     }
     if (active && active.tagName === 'INPUT' && (active as HTMLInputElement).type === 'range' && (dir === 'left' || dir === 'right')) {
-      // The scrubber: seek by the skip steps rather than one second a press.
-      if (player && active.classList.contains('media-controls__scrubber')) {
-        swallow(e)
-        seek(player, dir === 'right')
-      } else {
-        e.stopPropagation() // any other slider: the native step
+      // The player's scrubber sits in the middle of the control bar: there
+      // Left/Right walk the bar like on any other control (seeking is
+      // Left/Right on the picture, or the skip buttons). Any other slider
+      // keeps its native step.
+      if (!(player && active.classList.contains('media-controls__scrubber'))) {
+        e.stopPropagation()
+        return
       }
-      return
     }
     swallow(e)
     const movedOn = move(dir)
@@ -618,7 +650,9 @@ function settleFocus() {
     // A new screen: move from the nav into its content once that renders.
     // Content arrives in pieces (a shelf after its request), so until the
     // viewer presses a key the choice is revised as better targets appear.
-    if (userActed || Date.now() > routeFocusUntil) {
+    // There is no deadline: however late a shelf arrives, the opening
+    // highlight settles on the content, not on whatever was there first.
+    if (userActed) {
       routeFocusUntil = 0
     } else {
       const main = document.querySelector('main')
@@ -657,7 +691,7 @@ export function installRemote() {
   window.addEventListener('popstate', onHistoryMove)
   window.addEventListener('hashchange', () => {
     if (typeof state().tvIdx !== 'number') onHistoryMove()
-    routeFocusUntil = Date.now() + 4000
+    routeFocusUntil = 1
     userActed = false
     dropOrphanLayers(true) // a keyboard or option list never outlives its screen
     scheduleEnsure()
@@ -668,6 +702,9 @@ export function installRemote() {
   // (clients/README.md, "Join contract"); stopping propagation here only
   // keeps a handled key from the app's own handlers further down.
   document.addEventListener('keydown', onKeyDown, true)
+  // Playback starting or resuming restarts the fade countdown; pausing
+  // brings the chrome back and keeps it.
+  for (const type of ['play', 'playing', 'pause', 'ended']) document.addEventListener(type, () => wake(), true)
   // A parked field becomes editable again the moment it loses focus, so a
   // pointer or a real keyboard is never locked out.
   document.addEventListener(
@@ -687,6 +724,6 @@ export function installRemote() {
     attributes: true,
     attributeFilter: ['open', 'hidden', 'disabled'],
   })
-  routeFocusUntil = Date.now() + 4000
+  routeFocusUntil = 1
   scheduleEnsure()
 }
