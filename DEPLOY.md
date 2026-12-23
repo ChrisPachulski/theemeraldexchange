@@ -419,8 +419,8 @@ recordings and series rules (schema 18 to 23). The old binary starts on the
 newer database as it is: it ignores ledger versions and columns it does not
 know. What it gets wrong, unless the steps below are done first:
 
-- A recording made by the new binary is a folder (`recordings/<id>/part-NNNN.ts`
-  plus a journal). The old binary serves `file_path` as one file and deletes
+- An antenna recording is a folder (`recordings/<id>/part-NNNN.ts` plus a
+  journal); a provider channel's recording is one file, as before. The old binary serves `file_path` as one file and deletes
   `recordings/<id>.ts`, so such a recording does not play and its files are
   never removed.
 - A recording scheduled on an antenna channel is dialled at the provider with
@@ -439,7 +439,7 @@ into a new `<id>.ts`, apart from what it already captured.
    `iptv.db`, `iptv.db-wal` and `iptv.db-shm` (the last two if present) and
    the `recordings` directory somewhere outside that directory. Everything
    below changes them in place.
-3. Make each recording one file again. From that directory, with a `sqlite3`
+3. Make each antenna recording one file again. From that directory, with a `sqlite3`
    client on the stopped database (parts are numbered with four digits, so the
    shell lists them in order; ids are letters and digits only):
 

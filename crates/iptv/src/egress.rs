@@ -2,57 +2,32 @@
 //! follows any redirect the provider answers with and its protocol whitelist
 //! cannot say "public addresses only", so it dials through this loopback
 //! proxy (`-http_proxy`): each hop, redirects included, is a new proxy request,
-//! allowed only for the operator's provider host (trusted), a network tuner
-//! this service discovered or was configured with ([`DeviceTrust`]; plain http
-//! to that device's exact host:port, nothing else on its network), or a host
-//! that is public and resolves public, and dialed at the address that was
-//! checked. Plain http arrives as absolute-URI requests,
+//! allowed only for the operator's provider host (trusted) or a host that is
+//! public and resolves public, and dialed at the address that was checked.
+//! Plain http arrives as absolute-URI requests,
 //! https as CONNECT tunnels. When either socket closes the other does too, so
-//! no provider socket outlives the ffmpeg that opened it.
+//! no provider socket outlives the ffmpeg that opened it, except one a live
+//! session's [`tap`] keeps for the ffmpeg that takes over.
 
-use std::collections::HashSet;
 use std::net::SocketAddr;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use emerald_fetch::{Url, tcp};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+pub mod tap;
+use tap::Tap;
 
 /// Protocols an ffmpeg network input needs when it dials through the proxy.
 pub const FFMPEG_PROXIED_PROTOCOLS: &str = "http,https,tcp,tls,crypto,httpproxy";
 /// A request head larger than this is refused.
 const MAX_HEAD: usize = 16 * 1024;
 
-/// The `host[:port]` authorities of known tuner devices: each device's HTTP
-/// API and its stream port, as its own discover.json and lineup report them.
-/// The tuner registry owns the contents; the proxy and the raw live dial only
-/// read. An authority is an exact match (`authority_of`), so trusting
-/// `10.0.0.5:5004` says nothing about `10.0.0.5:22` or `10.0.0.6`.
-#[derive(Clone, Default)]
-pub struct DeviceTrust(Arc<RwLock<HashSet<String>>>);
-
-impl DeviceTrust {
-    /// Replace the whole set (the registry reloads it from `tuner_devices`).
-    pub fn replace(&self, authorities: impl IntoIterator<Item = String>) {
-        *self.0.write().unwrap() = authorities.into_iter().filter(|a| !a.is_empty()).collect();
-    }
-
-    /// True for a plain-http URL whose authority is a known device's.
-    pub fn allows(&self, url: &Url) -> bool {
-        url.scheme() == "http" && self.0.read().unwrap().contains(&authority_of(url))
-    }
-
-    pub fn list(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.0.read().unwrap().iter().cloned().collect();
-        v.sort();
-        v
-    }
-}
-
 #[derive(Clone)]
 pub struct Egress {
     addr: Option<SocketAddr>,
-    devices: DeviceTrust,
+    trusted: Option<String>,
 }
 
 impl Egress {
@@ -60,50 +35,52 @@ impl Egress {
     /// XTREAM_HOST. A failed bind is logged and leaves the proxy absent.
     pub fn start(trusted: &str) -> Egress {
         let trusted = Url::parse(trusted).ok().map(|u| authority(&u));
-        let devices = DeviceTrust::default();
-        let bound = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.set_nonblocking(true).map(|_| l))
-            .and_then(TcpListener::from_std);
-        match bound {
-            Ok(listener) => {
-                let addr = listener.local_addr().ok();
-                let trust = devices.clone();
-                tokio::spawn(async move {
-                    while let Ok((sock, _)) = listener.accept().await {
-                        tokio::spawn(handle(sock, trusted.clone(), trust.clone()));
-                    }
-                });
-                Egress { addr, devices }
-            }
+        let addr = match listen(trusted.clone(), None) {
+            Ok((addr, _)) => Some(addr),
             Err(e) => {
                 tracing::error!("ffmpeg egress proxy failed to listen: {e}");
-                Egress {
-                    addr: None,
-                    devices,
-                }
+                None
             }
-        }
+        };
+        Egress { addr, trusted }
+    }
+
+    /// A way out for one live session, which can outlast its ffmpeg.
+    pub fn tap(&self) -> std::io::Result<Tap> {
+        let shared = Arc::new(tap::Shared::new());
+        let (addr, accept) = listen(self.trusted.clone(), Some(shared.clone()))?;
+        Ok(Tap::new(addr, shared, accept))
     }
 
     /// `-http_proxy` args routing an ffmpeg input through the proxy, or None
     /// when it is not listening (callers treat that like a busy upstream).
-    /// The tuner authorities this proxy lets ffmpeg reach.
-    pub fn devices(&self) -> DeviceTrust {
-        self.devices.clone()
-    }
-
     pub fn proxy_args(&self) -> Option<[String; 2]> {
-        self.addr
-            .map(|a| ["-http_proxy".to_string(), format!("http://{a}")])
+        self.addr.map(proxy_args)
     }
+}
+
+fn proxy_args(addr: SocketAddr) -> [String; 2] {
+    ["-http_proxy".to_string(), format!("http://{addr}")]
+}
+
+fn listen(
+    trusted: Option<String>,
+    tap: Option<Arc<tap::Shared>>,
+) -> std::io::Result<(SocketAddr, tokio::task::AbortHandle)> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let addr = listener.local_addr()?;
+    let listener = TcpListener::from_std(listener)?;
+    let accept = tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            tokio::spawn(handle(sock, trusted.clone(), tap.clone()));
+        }
+    });
+    Ok((addr, accept.abort_handle()))
 }
 
 /// `URL.host`: hostname plus a non-default port.
-pub fn authority_of(u: &Url) -> String {
-    authority(u)
-}
-
-fn authority(u: &Url) -> String {
+pub(crate) fn authority(u: &Url) -> String {
     match (u.host_str(), u.port()) {
         (Some(h), Some(p)) => format!("{h}:{p}"),
         (Some(h), None) => h.to_string(),
@@ -111,7 +88,7 @@ fn authority(u: &Url) -> String {
     }
 }
 
-async fn handle(mut client: TcpStream, trusted: Option<String>, devices: DeviceTrust) {
+async fn handle(mut client: TcpStream, trusted: Option<String>, tap: Option<Arc<tap::Shared>>) {
     let Some((head, rest)) = read_head(&mut client).await else {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         return;
@@ -129,14 +106,17 @@ async fn handle(mut client: TcpStream, trusted: Option<String>, devices: DeviceT
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         return;
     };
+    if let Some(tap) = &tap
+        && !connect
+        && url.host_str() == Some(tap::HANDOVER_HOST)
+    {
+        return tap.take_over(client).await;
+    }
     let host = url.host_str().unwrap_or("");
     let port = url.port_or_known_default().unwrap_or(80);
     let dialed = if !connect && url.scheme() != "http" {
         Err(true)
-    } else if trusted.as_deref() == Some(authority(&url).as_str())
-        // A tuner speaks plain http only, so device trust never opens a tunnel.
-        || (!connect && devices.allows(&url))
-    {
+    } else if trusted.as_deref() == Some(authority(&url).as_str()) {
         tcp::connect_configured(host, port).await.map_err(|_| false)
     } else {
         tcp::connect_public(host, port)
@@ -185,7 +165,14 @@ async fn handle(mut client: TcpStream, trusted: Option<String>, devices: DeviceT
     if ok.is_err() || upstream.write_all(&rest).await.is_err() {
         return;
     }
-    // Either direction ending drops both sockets.
+    match tap {
+        Some(tap) if !connect => tap.carry(client, upstream).await,
+        _ => pipe(client, upstream).await,
+    }
+}
+
+/// Either direction ending drops both sockets.
+async fn pipe(mut client: TcpStream, mut upstream: TcpStream) {
     let (mut cr, mut cw) = client.split();
     let (mut ur, mut uw) = upstream.split();
     tokio::select! {
@@ -273,45 +260,6 @@ mod tests {
             assert_eq!(r.split("\r\n").next(), Some("HTTP/1.1 403 Forbidden"));
         }
         assert_eq!(internal_hits.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn a_tuner_is_reachable_only_on_its_own_authorities_and_only_over_plain_http() {
-        let hits = Arc::new(AtomicUsize::new(0));
-        let device = serve("lineup", hits.clone()).await;
-        let stream = serve("mpegts", hits.clone()).await;
-        let neighbour = serve("secret", hits.clone()).await;
-        let egress = Egress::start("");
-        let proxy = egress.proxy_args().unwrap()[1]
-            .trim_start_matches("http://")
-            .to_string();
-        let get = |host: String| {
-            let proxy = proxy.clone();
-            async move {
-                raw(
-                    &proxy,
-                    format!("GET http://{host}/auto/v5.1 HTTP/1.1\r\nHost: {host}\r\n\r\n"),
-                )
-                .await
-            }
-        };
-        // Unknown until the registry says so.
-        assert!(get(stream.clone()).await.starts_with("HTTP/1.1 403"));
-        egress.devices().replace([device.clone(), stream.clone()]);
-        assert!(get(device.clone()).await.ends_with("lineup"));
-        assert!(get(stream.clone()).await.ends_with("mpegts"));
-        // Another port on the same host stays behind the guard.
-        assert!(get(neighbour.clone()).await.starts_with("HTTP/1.1 403"));
-        let tunnel = raw(
-            &proxy,
-            format!("CONNECT {stream} HTTP/1.1\r\nHost: {stream}\r\n\r\n"),
-        )
-        .await;
-        assert_eq!(tunnel.split("\r\n").next(), Some("HTTP/1.1 403 Forbidden"));
-        // Forgetting the device closes the door again.
-        egress.devices().replace([]);
-        assert!(get(stream).await.starts_with("HTTP/1.1 403"));
-        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

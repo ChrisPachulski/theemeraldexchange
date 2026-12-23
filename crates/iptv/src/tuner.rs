@@ -58,6 +58,7 @@ pub mod hub;
 pub mod pool;
 pub mod store;
 mod sync;
+pub mod trust;
 pub mod ts;
 pub mod warm;
 
@@ -80,13 +81,14 @@ use sqlx::SqlitePool;
 
 use crate::concurrency::Tracker;
 use crate::config::Config;
-use crate::egress::{DeviceTrust, authority_of};
+use crate::egress::authority as authority_of;
 
 pub use device::{DeviceClient, Discovered, LineupEntry, ScanStatus, TunerStatus};
 pub use hub::{Hub, Hubs};
 pub use pool::{Lease, LeaseInfo, Purpose, TunerBusy, TunerPool};
 pub use store::{DeviceRow, ImportStats, LineupRow};
 use sync::Mutex;
+use trust::DeviceTrust;
 
 /// First id of the tuner range. Xtream ids are provider stream numbers (the
 /// largest source block seen starts at 400_000_000); nothing gets near 9e12,
@@ -283,7 +285,7 @@ pub struct Refresh {
     pub skipped_protected: usize,
 }
 
-/// The tuner registry: devices, their lineups, the egress trust set and the
+/// The tuner registry: devices, their lineups, the set of trusted addresses and the
 /// connection budget. One per process (`Streams::tuners`).
 pub struct Tuners {
     /// Per-device connection budget.
@@ -322,7 +324,7 @@ impl Tuners {
         let _ = self.on_warm.set(Box::new(f));
     }
 
-    pub fn new(config: &Config, trust: DeviceTrust, tracker: Arc<Tracker>) -> Self {
+    pub fn new(config: &Config, tracker: Arc<Tracker>) -> Self {
         let leases = TunerPool::new(Some(tracker));
         let client = DeviceClient::new();
         let mib = |n: u64| (n as usize) << 20;
@@ -341,7 +343,7 @@ impl Tuners {
             on_warm: std::sync::OnceLock::new(),
             leases,
             client,
-            trust,
+            trust: DeviceTrust::default(),
             whole: config.iptv_tuner_whole,
             learning: tokio::sync::Mutex::new(()),
             to_learn: Mutex::default(),
@@ -367,8 +369,8 @@ impl Tuners {
         self.enabled && self.discover
     }
 
-    /// The `host[:port]` authorities ffmpeg and the raw proxy may reach
-    /// because a known device lives there, sorted.
+    /// The `host[:port]` authorities a stream may be read from because a known
+    /// device lives there, sorted.
     pub fn trusted(&self) -> Vec<String> {
         self.trust.list()
     }

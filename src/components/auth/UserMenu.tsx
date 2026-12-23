@@ -281,7 +281,7 @@ export function UserMenu() {
           <AntennaSettings onClose={() => setAntenna(false)} />
         </Suspense>
       )}
-      {linking && <LinkDeviceModal initialCode="" onClose={() => setLinking(false)} />}
+      {linking && <LinkDeviceModal initialCode="" isAdmin={isAdmin} onClose={() => setLinking(false)} />}
     </div>
   )
 }

@@ -929,12 +929,18 @@ async fn the_tick_says_when_to_come_back() {
         Duration::from_secs(10)
     );
     assert!(rec.started().is_empty());
-    // Exactly then it starts, and while it records the tick is every second.
+    // Exactly then it starts. While a tuner channel records the tick is every
+    // second; a provider channel keeps the redials it always had.
     let info = tick(&pool, &rec, t("2026-06-17T12:00:10.000Z"))
         .await
         .unwrap();
     assert_eq!(rec.started(), [soon.id]);
     assert_eq!(info.active, 1);
+    assert_eq!(next_delay(TICK_EVERY, &info, t(NOW)), TICK_EVERY);
+    let ch = crate::tuner::TUNER_ID_BASE + 5_001;
+    sched(&pool, ch, S11, S13).await;
+    let info = tick(&pool, &rec, t(NOW)).await.unwrap();
+    assert_eq!((info.active, info.antenna), (2, 1));
     assert_eq!(next_delay(TICK_EVERY, &info, t(NOW)), ACTIVE_TICK);
 }
 
@@ -2031,7 +2037,7 @@ async fn a_programme_already_on_air_is_recorded_from_now_and_marked_partial() {
     // programme is 11:00-13:00, the clock says 12:00.
     let hands = Hands::at(NOW);
     let r = rig_clock(TICKER, hands.clock(), &[]).await;
-    let row = sched(&r.pool, 7, S11, S13).await;
+    let row = sched(&r.pool, ANTENNA, S11, S13).await;
     tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
     assert_eq!(status(&r.pool, &row.id).await.status, "recording");
     let dir = r.stub.rec_dir();

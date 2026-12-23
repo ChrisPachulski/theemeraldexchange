@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::TunerError;
-use crate::egress::authority_of;
+use crate::egress::authority as authority_of;
 
 /// The discovery broadcast address and port.
 pub const BROADCAST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::BROADCAST), 65001);

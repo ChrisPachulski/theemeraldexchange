@@ -1,24 +1,19 @@
-//! The ffmpeg recorder: one supervisor task per recording that keeps a capture
-//! running for the whole window.
+//! The recorder. A provider channel is recorded by [`ProviderRecorder`]; what is
+//! here records a tuner channel: one supervisor task per recording that keeps a
+//! capture running for the whole window.
 //!
 //! Each ffmpeg attempt writes a new numbered part in `<DVR_DIR>/<id>/` (see
 //! `journal`), so a resume after a crash, a deploy or a network fault adds a
 //! part and never touches what is already on disk. While the window is open
 //! the supervisor treats every ffmpeg exit, clean or not, as a lost
-//! connection: it journals the end of the part and dials again with a short
-//! backoff. The provider is dialled again far more slowly, and not for ever,
-//! because it blocks accounts that keep reconnecting ([`Tuning::redial`]). A part that stops growing (an upstream that stalled without
-//! closing) is killed and redialled the same way; ffmpeg's own `-rw_timeout`
-//! usually gets there first.
+//! connection: it journals the end of the part and starts again with a short
+//! backoff. A part that stops growing is killed and started again the same way.
 //!
-//! The capture does not outlive the service. Its provider socket runs through
-//! the in-process SSRF egress proxy (`egress.rs`), which closes with the
-//! service, and in the container the service is PID 1, so a detached ffmpeg
-//! would hold a dead socket. What bounds the loss instead: the scheduler's
-//! first tick at boot resumes every open window into a new part.
+//! The capture does not outlive the service: the tuner's one connection is the
+//! service's own. What bounds the loss instead: the scheduler's first tick at
+//! boot resumes every open window into a new part.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -33,20 +28,18 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::journal::{self, Event, Journal};
+use super::provider::{self, ProviderRecorder};
 use super::tsfix;
-use super::{
-    PARTIAL_TOLERANCE_SECS, Recorder, Recording, build_hub_record_args, build_record_args,
-    get_recording, live_url,
-};
+use super::{PARTIAL_TOLERANCE_SECS, Recorder, Recording, build_hub_record_args, get_recording};
 use crate::concurrency::{Acquire, Kind, Tracker};
 use crate::config::Config;
 use crate::remux::Remux;
 use crate::streams::Streams;
 use crate::tuner::hub::{Event as HubEvent, GapReason, Join, Reader};
 use crate::tuner::{self, Hub, Lease, Purpose};
-use crate::xtream::{Creds, iso};
+use crate::xtream::iso;
 
-pub(crate) type Clock = Box<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+pub(crate) type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 /// The supervisor's timings. Production values in `Default`; tests shorten
 /// them.
@@ -56,7 +49,7 @@ pub(crate) struct Tuning {
     pub kill_grace: Duration,
     /// How often a part's size is looked at.
     pub watch_every: Duration,
-    /// A tuner's part that had data and has not grown for this long is stalled.
+    /// A part that had data and has not grown for this long is stalled.
     pub stall_after: Duration,
     /// A part with no byte at all this long after its spawn is stalled
     /// (ffmpeg probes the input before it writes).
@@ -71,32 +64,17 @@ pub(crate) struct Tuning {
     /// How often the growing part is fsync'd, bounding what a power cut can
     /// take from the page cache.
     pub fsync_every: Duration,
-    /// The same two limits for the provider, whose feeds pause for seconds and
-    /// go on: past ffmpeg's own read timeout.
-    pub provider_stall_after: Duration,
-    pub provider_first_byte_after: Duration,
-    /// The wait before the provider is dialled again; doubles up to
-    /// `redial_max`. The connection is given back meanwhile.
-    pub redial: Duration,
-    pub redial_max: Duration,
-    /// A provider part that lived this long starts the waits over.
-    pub healthy_after: Duration,
-    /// Short-lived provider parts in a row that end the recording with what
-    /// it has.
-    pub max_deaths: u32,
+    /// Tests of the supervisor alone: ffmpeg is a script fed by nobody.
+    #[cfg(test)]
+    pub no_tuner: bool,
 }
 
 impl Tuning {
     /// The wait after `failures` in a row (0: the part before ran well).
-    fn wait(&self, provider: bool, failures: u32) -> Duration {
-        let (first, max) = if provider {
-            (self.redial, self.redial_max)
-        } else {
-            (self.backoff, self.backoff_max)
-        };
+    fn wait(&self, failures: u32) -> Duration {
         match failures {
             0 => Duration::ZERO,
-            n => (first * 2u32.saturating_pow(n - 1)).min(max),
+            n => (self.backoff * 2u32.saturating_pow(n - 1)).min(self.backoff_max),
         }
     }
 }
@@ -112,22 +90,11 @@ impl Default for Tuning {
             backoff_max: Duration::from_secs(5),
             steady_after: Duration::from_secs(10),
             fsync_every: Duration::from_secs(5),
-            provider_stall_after: Duration::from_secs(20),
-            provider_first_byte_after: Duration::from_secs(30),
-            // The tests against real ffmpeg measure what a redial costs.
-            redial: if cfg!(test) {
-                Duration::from_millis(250)
-            } else {
-                PROVIDER_REDIAL
-            },
-            redial_max: Duration::from_secs(300),
-            healthy_after: Duration::from_secs(5 * 60),
-            max_deaths: 8,
+            #[cfg(test)]
+            no_tuner: false,
         }
     }
 }
-
-pub(crate) const PROVIDER_REDIAL: Duration = Duration::from_secs(10);
 
 /// A recording handed a running capture starts at least this far back in the
 /// shared file, whatever its padding: far enough to open on a keyframe before
@@ -142,7 +109,7 @@ const PREVIEWS_PER_MINUTE: u32 = 60;
 pub const TUNER_REMOVED: &str =
     "tuner removed: the tuner this recording was scheduled on is no longer set up";
 
-/// The tracker session a recording holds while it dials the provider.
+/// The tracker session a recording holds while it captures.
 pub(crate) fn record_session_id(id: &str) -> String {
     format!("record:{id}")
 }
@@ -191,49 +158,6 @@ impl Ctl {
             }
         }
     }
-}
-
-/// How often a recording that lost its connection asks for one again.
-const RESERVE_AGAIN: Duration = Duration::from_secs(5);
-
-/// The last timestamp (seconds) of the newest part that has any, for the next
-/// one to go on from. B-frames: the last packet is not the latest picture.
-fn last_pts(dir: &Path) -> Option<f64> {
-    /// Seconds of even a UHD channel.
-    const TAIL: u64 = 4 << 20;
-    let packet = journal::TS_PACKET;
-    journal::list_parts(dir).iter().rev().find_map(|p| {
-        let len = p.bytes - p.bytes % packet;
-        let tail = len.min(TAIL - TAIL % packet);
-        let mut f = std::fs::File::open(&p.path).ok()?;
-        f.seek(SeekFrom::Start(len - tail)).ok()?;
-        let mut buf = Vec::new();
-        f.take(tail).read_to_end(&mut buf).ok()?;
-        buf.chunks_exact(packet as usize)
-            .filter_map(packet_pts)
-            .reduce(f64::max)
-    })
-}
-
-/// Seconds of the PTS in a TS packet that starts an audio or video PES.
-pub(super) fn packet_pts(p: &[u8]) -> Option<f64> {
-    // Sync byte, payload_unit_start, payload present.
-    if p[0] != 0x47 || p[1] & 0x40 == 0 || p[3] & 0x10 == 0 {
-        return None;
-    }
-    let skip = if p[3] & 0x20 != 0 {
-        1 + p[4] as usize
-    } else {
-        0
-    };
-    let pes = p.get(4 + skip..)?;
-    let av = matches!(pes.get(3)?, 0xBD | 0xC0..=0xEF);
-    if pes[..3] != [0, 0, 1] || !av || pes.get(7)? & 0x80 == 0 {
-        return None;
-    }
-    let b: Vec<u64> = pes.get(9..14)?.iter().map(|b| u64::from(*b)).collect();
-    let pts = ((b[0] >> 1) & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1;
-    Some(pts as f64 / 90_000.0)
 }
 
 /// "Give your capture to `to`": see [`FfmpegRecorder::pass`].
@@ -285,8 +209,6 @@ struct Shared {
     pool: SqlitePool,
     dir: PathBuf,
     ffmpeg: PathBuf,
-    creds: Result<Creds, String>,
-    cap: usize,
     tracker: Arc<Tracker>,
     remux: Remux,
     /// Upstream URLs and the tuner pool.
@@ -309,6 +231,8 @@ struct Shared {
     no_handover: AtomicBool,
     /// Recording id -> the channel held tuned ahead of its start.
     leads: Mutex<HashMap<String, Lead>>,
+    /// Records the provider's channels.
+    provider: ProviderRecorder,
     /// Antenna recordings being watched.
     players: super::watch::Players,
 }
@@ -336,15 +260,8 @@ const LATE_START_MS: i64 = 4_000;
 #[derive(Clone)]
 pub struct FfmpegRecorder(Arc<Shared>);
 
-/// Where a capture's bytes come from: THE seam between the recorder and its
-/// upstream. [`FfmpegRecorder::spawn_part`] is the one place that turns it
-/// into ffmpeg's input; nothing else in the recorder knows.
-enum Feed {
-    /// An Xtream live URL ffmpeg dials through the egress proxy.
-    Url(String),
-    /// A tuner channel, read from the hub that holds its one connection.
-    Hub(HubFeed),
-}
+/// Where a capture's bytes come from. None only in tests ([`Tuning::no_tuner`]).
+type Feed = Option<HubFeed>;
 
 /// One reader for the whole window, whatever happens to ffmpeg or to the
 /// connection: each part goes on where the one before it stopped reading.
@@ -541,7 +458,7 @@ struct PartEnd {
 
 impl FfmpegRecorder {
     pub fn new(pool: SqlitePool, config: Arc<Config>, streams: Arc<Streams>) -> Self {
-        Self::with_clock(pool, config, streams, Box::new(Utc::now), Tuning::default())
+        Self::with_clock(pool, config, streams, Arc::new(Utc::now), Tuning::default())
     }
 
     pub(crate) fn with_clock(
@@ -560,12 +477,19 @@ impl FfmpegRecorder {
                 max_height: config.iptv_reencode_max_height,
             },
         );
+        let provider = ProviderRecorder::with_clock(
+            pool.clone(),
+            &config,
+            streams.tracker.clone(),
+            streams.live.remux.clone(),
+            now.clone(),
+            provider::KILL_GRACE,
+            provider::FIRST_BYTES,
+        );
         FfmpegRecorder(Arc::new(Shared {
             pool,
             dir: PathBuf::from(&config.dvr_dir),
             ffmpeg: PathBuf::from(&config.iptv_ffmpeg_bin),
-            creds: Creds::from_config(&config),
-            cap: config.iptv_max_upstream_connections as usize,
             tracker: streams.tracker.clone(),
             remux: streams.live.remux.clone(),
             streams,
@@ -583,13 +507,18 @@ impl FfmpegRecorder {
             ),
             no_handover: AtomicBool::new(false),
             leads: Mutex::default(),
+            provider,
             players,
         }))
     }
 
-    /// The recording's directory of parts (what `file_path` stores).
+    /// A tuner recording's directory of parts (what `file_path` stores).
     pub fn file_path_for(&self, id: &str) -> PathBuf {
         self.0.dir.join(id)
+    }
+
+    pub(crate) fn provider(&self) -> &ProviderRecorder {
+        &self.0.provider
     }
 
     pub(crate) fn players(&self) -> &super::watch::Players {
@@ -615,21 +544,6 @@ impl FfmpegRecorder {
         self.0.wake.notify_one();
     }
 
-    /// Provider connections in use: tracker live/remux reservations or the
-    /// remux's own count, whichever is higher.
-    fn upstream_in_use(&self) -> usize {
-        let reserved = self
-            .0
-            .tracker
-            .list()
-            .iter()
-            .filter(|s| matches!(s.kind, Kind::Live | Kind::Remux))
-            // A tuner session holds a tuner, not a provider connection.
-            .filter(|s| !tuner::is_tuner_stream(&s.resource_id))
-            .count();
-        reserved.max(self.0.remux.live_upstream_count())
-    }
-
     fn now_ms(&self) -> i64 {
         (self.0.now)().timestamp_millis()
     }
@@ -643,9 +557,12 @@ impl FfmpegRecorder {
             c.term.cancel();
         }
         let deadline = Instant::now() + grace;
-        for c in all {
-            let _ = tokio::time::timeout_at(deadline, c.done.cancelled()).await;
-        }
+        let ours = async {
+            for c in all {
+                let _ = tokio::time::timeout_at(deadline, c.done.cancelled()).await;
+            }
+        };
+        tokio::join!(ours, self.0.provider.stop_all(grace));
     }
 
     fn log(&self, id: &str, event: Event) {
@@ -654,28 +571,6 @@ impl FfmpegRecorder {
             // The capture goes on: the parts are the recording, the journal
             // only its timing.
             tracing::warn!(recording_id = id, error = %e, "dvr journal write failed");
-        }
-    }
-
-    /// A recording begun before parts wrote `<DVR_DIR>/<id>.ts`. That file
-    /// becomes the recording's first part, wherever the recording is next
-    /// touched: resumed into a new part, or settled because its window closed
-    /// before any new part started (the first boot after the upgrade). Left
-    /// where it was it would be a "failed: no data captured" recording with
-    /// its whole programme on disk.
-    fn adopt_legacy(&self, id: &str) {
-        let plain_id = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric());
-        let legacy = self.0.dir.join(format!("{id}.ts"));
-        if !plain_id || !legacy.is_file() {
-            return;
-        }
-        let dir = self.file_path_for(id);
-        if !journal::list_parts(&dir).is_empty() || std::fs::create_dir_all(&dir).is_err() {
-            return;
-        }
-        if std::fs::rename(&legacy, dir.join(journal::part_name(1))).is_ok() {
-            journal::sync_dir(&dir);
-            journal::sync_dir(&self.0.dir);
         }
     }
 
@@ -690,21 +585,14 @@ impl FfmpegRecorder {
         let sh = &self.0;
         let dir = self.file_path_for(&rec.id);
         std::fs::create_dir_all(&dir).map_err(|e| format!("dvr dir: {e}"))?;
-        self.adopt_legacy(&rec.id);
         let part = journal::next_part(&dir);
         let path = dir.join(journal::part_name(part));
         let secs = (until_ms - self.now_ms()) as f64 / 1000.0;
         let file = path.to_string_lossy();
-        let (args, stdin) = match feed {
-            Feed::Url(url) => {
-                let proxy = sh.remux.proxy_args().ok_or("egress proxy down")?;
-                let resume_at = last_pts(&dir);
-                (
-                    build_record_args(url, &file, secs, resume_at, &proxy),
-                    Stdio::null(),
-                )
-            }
-            Feed::Hub(_) => (build_hub_record_args(&file, secs), Stdio::piped()),
+        let args = build_hub_record_args(&file, secs);
+        let stdin = match feed {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
         };
         let mut child = launch::command(Tool::Ffmpeg, &sh.ffmpeg, &args)
             .and_then(|mut cmd| {
@@ -719,7 +607,7 @@ impl FfmpegRecorder {
                 tracing::warn!(recording_id = rec.id, detail, "dvr ffmpeg spawn error");
                 format!("ffmpeg spawn error: {detail}")
             })?;
-        if let (Feed::Hub(h), Some(stdin)) = (feed, child.stdin.take()) {
+        if let (Some(h), Some(stdin)) = (feed, child.stdin.take()) {
             *h.ended.lock().unwrap() = None;
             tokio::spawn(pipe(
                 h.reader.clone(),
@@ -794,10 +682,6 @@ impl FfmpegRecorder {
     ) -> Result<PartEnd, Handover> {
         let sh = &self.0;
         let t = &sh.tuning;
-        let (stall_after, first_byte_after) = match feed {
-            Feed::Url(_) => (t.provider_stall_after, t.provider_first_byte_after),
-            Feed::Hub(_) => (t.stall_after, t.first_byte_after),
-        };
         let describe = |(code, signal): (Option<i32>, Option<i32>)| {
             let code = code.map_or_else(|| "null".into(), |c| c.to_string());
             let signal = signal.map(signal_name).unwrap_or_default();
@@ -812,10 +696,7 @@ impl FfmpegRecorder {
                 }
                 status = live.child.wait() => {
                     let exit = describe(exit_of(&status));
-                    let ended = match feed {
-                        Feed::Hub(h) => h.ended.lock().unwrap().take(),
-                        Feed::Url(_) => None,
-                    };
+                    let ended = feed.as_ref().and_then(|h| h.ended.lock().unwrap().take());
                     died = ended.is_none();
                     break (ended.unwrap_or_else(|| exit.clone()), exit);
                 }
@@ -828,17 +709,13 @@ impl FfmpegRecorder {
                 _ = tokio::time::sleep(t.watch_every) => {
                     self.look(id, live, false);
                     let quiet = live.grew_at.elapsed();
-                    if (live.had_data && quiet >= stall_after)
-                        || (!live.had_data && quiet >= first_byte_after)
+                    if (live.had_data && quiet >= t.stall_after)
+                        || (!live.had_data && quiet >= t.first_byte_after)
                     {
                         // Nothing to flush from a stalled input: do not wait.
                         let _ = live.child.start_kill();
                         let exit = describe(exit_of(&live.child.wait().await));
-                        let refusal = match feed {
-                            Feed::Hub(h) => h.hub.refusal(),
-                            Feed::Url(_) => None,
-                        };
-                        if let Some(why) = refusal {
+                        if let Some(why) = feed.as_ref().and_then(|h| h.hub.refusal()) {
                             break (format!("tuner refused: {why:?}"), format!("tuner refused: {why:?}"));
                         }
                         died = true;
@@ -866,10 +743,7 @@ impl FfmpegRecorder {
         // the middle of a frame. The part is cut back to its last whole
         // frame, and the next one goes on from exactly there.
         let mut cut = None;
-        if let Feed::Hub(_) = feed
-            && died
-            && live.had_data
-        {
+        if feed.is_some() && died && live.had_data {
             cut = tsfix::tail(&live.path, live.floor);
             if cut.is_some() {
                 live.size = std::fs::metadata(&live.path).map_or(live.size, |m| m.len());
@@ -993,11 +867,9 @@ impl FfmpegRecorder {
         let sh = &self.0;
         let t = &sh.tuning;
         let mut next = Some(first);
-        let provider = matches!(feed, Feed::Url(_));
         let mut failures = 0u32;
-        let mut gave_up = false;
         let mut last_exit;
-        'window: loop {
+        loop {
             let attempt = match next.take() {
                 Some(a) => Ok(a),
                 None => self.spawn_part(&rec, ctl.until.load(Ordering::Relaxed), &feed),
@@ -1005,17 +877,6 @@ impl FfmpegRecorder {
             match attempt {
                 Ok((child, part, path)) => {
                     let mut live = Live::new(child, part, path, self.now_ms());
-                    // How evenly the feed delivers is learned from recordings
-                    // too (see `remux::delivery`).
-                    let _learning = provider.then(|| {
-                        let done = CancellationToken::new();
-                        tokio::spawn(sh.remux.clone().watch_recording(
-                            rec.channel_stream_id.to_string(),
-                            live.path.clone(),
-                            done.clone(),
-                        ));
-                        done.drop_guard()
-                    });
                     let end = loop {
                         match self.watch(&rec.id, &mut live, &ctl, &feed).await {
                             Ok(end) => break end,
@@ -1037,7 +898,7 @@ impl FfmpegRecorder {
                                     kind_cap: None,
                                     replace_live: false,
                                 });
-                                if let Feed::Hub(h) = &feed {
+                                if let Some(h) = &feed {
                                     h.lease.set_title(Some(rec.title.clone()));
                                 }
                                 ctl.until.store(req.until_ms, Ordering::Relaxed);
@@ -1055,9 +916,9 @@ impl FfmpegRecorder {
                     };
                     last_exit = end.exit;
                     if ctl.term.is_cancelled() {
-                        break 'window;
+                        break;
                     }
-                    if let (Feed::Hub(h), Some(cut)) = (&feed, end.cut) {
+                    if let (Some(h), Some(cut)) = (&feed, end.cut) {
                         *h.resume.lock().unwrap() = Some(cut);
                     }
                     tracing::warn!(
@@ -1066,9 +927,7 @@ impl FfmpegRecorder {
                         reason = end.reason,
                         "dvr capture interrupted inside its window; reconnecting"
                     );
-                    failures = if provider && end.had_data && end.lived >= t.healthy_after {
-                        1
-                    } else if !provider && end.had_data && end.lived >= t.steady_after {
+                    failures = if end.had_data && end.lived >= t.steady_after {
                         0
                     } else {
                         failures + 1
@@ -1104,26 +963,8 @@ impl FfmpegRecorder {
                     tracing::warn!(recording_id = rec.id, error = %e, "dvr coverage update failed")
                 }
             }
-            if provider {
-                if failures >= t.max_deaths {
-                    tracing::warn!(recording_id = rec.id, failures, "dvr recording given up");
-                    last_exit = format!("{last_exit} (gave up after {failures} tries)");
-                    gave_up = true;
-                    break;
-                }
-                // Nothing is dialled while it waits: a viewer can have the
-                // connection.
-                sh.tracker.release(&record_session_id(&rec.id));
-            }
-            if !ctl.pause(t.wait(provider, failures)).await {
+            if !ctl.pause(t.wait(failures)).await {
                 break;
-            }
-            while provider && !self.reserve(&rec) {
-                if self.now_ms() >= ctl.until.load(Ordering::Relaxed)
-                    || !ctl.pause(t.redial.min(RESERVE_AGAIN)).await
-                {
-                    break 'window;
-                }
             }
         }
         let id = rec.id.clone();
@@ -1134,7 +975,7 @@ impl FfmpegRecorder {
         // Free the slot (and the tuner) as soon as ffmpeg let go of the socket.
         sh.tracker.release(&record_session_id(&id));
         drop(feed);
-        let closed = gave_up || ctl.closed.load(Ordering::Relaxed);
+        let closed = ctl.closed.load(Ordering::Relaxed);
         if let Err(e) = self.settle(&id, closed, &last_exit).await {
             tracing::warn!(recording_id = id, error = %e, "dvr finalize failed");
         }
@@ -1183,7 +1024,6 @@ impl FfmpegRecorder {
         let Some(window) = row.hard() else {
             return Ok(false);
         };
-        self.adopt_legacy(id);
         let (events, parts) = (journal::read(&dir), journal::list_parts(&dir));
         let cov = journal::coverage(&events, &parts, window, now.timestamp_millis());
         let partial = cov.gap_secs > PARTIAL_TOLERANCE_SECS;
@@ -1252,8 +1092,6 @@ impl FfmpegRecorder {
             .bind(json)
             .bind(iso(now));
         if closed {
-            // What is on disk is the directory of parts, whatever the row
-            // said before (the single file of a recording begun before parts).
             let path = (cov.bytes > 0).then(|| dir.to_string_lossy().into_owned());
             q = q.bind(partial).bind(status).bind(error).bind(path);
         }
@@ -1264,7 +1102,7 @@ impl FfmpegRecorder {
 
 fn exit_of(status: &std::io::Result<std::process::ExitStatus>) -> (Option<i32>, Option<i32>) {
     match status {
-        Ok(st) => (st.code(), exit_signal(st)),
+        Ok(st) => (st.code(), provider::exit_signal(st)),
         Err(_) => (None, None),
     }
 }
@@ -1274,7 +1112,7 @@ impl FfmpegRecorder {
     /// lease, which shares the tuner of whoever watches the channel already
     /// and otherwise takes one (a warm one if need be). `Ok(None)` when every tuner is held by an active
     /// watch or another recording (deferred; the next tick asks again).
-    async fn tune(&self, rec: &Recording) -> Result<Option<Feed>, String> {
+    async fn tune(&self, rec: &Recording) -> Result<Option<HubFeed>, String> {
         let sh = &self.0;
         // A lookup that fails now (the database busy, a device whose address
         // is not known at the moment, a channel being re-imported) may work
@@ -1355,7 +1193,7 @@ impl FfmpegRecorder {
             }
             _ => Join::Latest,
         };
-        Ok(Some(Feed::Hub(HubFeed {
+        Ok(Some(HubFeed {
             // Every byte from the newest picture on: what is before it could
             // not be shown.
             reader: Arc::new(tokio::sync::Mutex::new(HubReader::new(
@@ -1365,30 +1203,15 @@ impl FfmpegRecorder {
             hub,
             ended: Arc::default(),
             lease,
-        })))
+        }))
     }
 
     /// Take the tracker slot this recording captures under, or say why not
-    /// (once) and return false. The provider's connections are capped; a tuner
-    /// is not one of them, its budget is the device's.
+    /// (once) and return false. The tuner itself is held by its lease.
     fn reserve(&self, rec: &Recording) -> bool {
         let sh = &self.0;
-        let provider = !tuner::is_tuner_id(rec.channel_stream_id);
-        if provider && sh.cap > 0 && self.upstream_in_use() >= sh.cap {
-            // A feed check's capture never delays a recording past the next tick.
-            sh.remux.preempt_aux("dvr");
-            if sh.deferred.lock().unwrap().insert(rec.id.clone()) {
-                tracing::warn!(
-                    recording_id = rec.id,
-                    in_use = self.upstream_in_use(),
-                    cap = sh.cap,
-                    "upstream busy; deferring recording"
-                );
-            }
-            return false;
-        }
-        // Reserve before dialing; a synthetic sub never dedupes against a real
-        // viewer. A refusal (the tracker's own cap) defers like a busy upstream.
+        // A synthetic sub never dedupes against a real viewer. A refusal (the
+        // tracker's own cap) defers like a busy tuner.
         if let Err(l) = sh.tracker.try_acquire(Acquire {
             sub: format!("dvr:{}", rec.id),
             session_id: record_session_id(&rec.id),
@@ -1413,28 +1236,25 @@ impl FfmpegRecorder {
         true
     }
 
-    /// `Recorder::start`.
+    /// `Recorder::start` of a tuner channel.
     async fn begin(self, rec: Recording, until: DateTime<Utc>) -> Result<Option<String>, String> {
         let sh = &self.0;
-        if sh.remux.proxy_args().is_none() {
-            return Ok(None);
-        }
-        let feed = if tuner::is_tuner_id(rec.channel_stream_id) {
-            // A tuner is not a provider connection: its budget is the
-            // device's, and the provider cap below does not apply.
-            match self.tune(&rec).await? {
-                Some(feed) => feed,
+        #[cfg(test)]
+        let on_air = !sh.tuning.no_tuner;
+        #[cfg(not(test))]
+        let on_air = true;
+        let feed = match on_air {
+            true => match self.tune(&rec).await? {
+                Some(feed) => Some(feed),
                 None => return Ok(None),
-            }
-        } else {
-            Feed::Url(live_url(&sh.creds.clone()?, rec.channel_stream_id))
+            },
+            false => None,
         };
         if !self.reserve(&rec) {
             return Ok(None);
         }
         let session = record_session_id(&rec.id);
         let dir = self.file_path_for(&rec.id);
-        self.adopt_legacy(&rec.id);
         // A part the journal never closed: the last process died under it.
         // Close it at the file's last write so the gap after it is explained.
         let events = journal::read(&dir);
@@ -1486,12 +1306,21 @@ impl Recorder for FfmpegRecorder {
         rec: &Recording,
         until: DateTime<Utc>,
     ) -> impl Future<Output = Result<Option<String>, String>> + Send {
-        self.clone().begin(rec.clone(), until)
+        let (this, rec) = (self.clone(), rec.clone());
+        async move {
+            if tuner::is_tuner_id(rec.channel_stream_id) {
+                this.begin(rec, until).await
+            } else {
+                this.0.provider.start(&rec, until).await
+            }
+        }
     }
 
     fn stop(&self, id: &str) -> impl Future<Output = ()> + Send {
         let ctl = self.0.children.lock().unwrap().get(id).cloned();
+        let provider = self.0.provider.stop(id);
         async move {
+            provider.await;
             if let Some(c) = ctl {
                 c.term.cancel();
                 c.done.cancelled().await;
@@ -1507,6 +1336,10 @@ impl Recorder for FfmpegRecorder {
                 c.closed.store(true, Ordering::Relaxed);
                 c.term.cancel();
                 c.done.cancelled().await;
+            }
+            let row = get_recording(&this.0.pool, &id).await;
+            if matches!(row, Ok(Some(r)) if !tuner::is_tuner_id(r.channel_stream_id)) {
+                return this.0.provider.finish(&id).await;
             }
             // Always, from disk: nothing may have been capturing (the service
             // was down when the window closed), or the supervisor was already
@@ -1541,23 +1374,27 @@ impl Recorder for FfmpegRecorder {
         if let Some(c) = self.0.children.lock().unwrap().get(id) {
             c.until.store(until.timestamp_millis(), Ordering::Relaxed);
         }
+        self.0.provider.extend(id, until);
     }
 
     fn running(&self) -> HashSet<String> {
-        self.0.children.lock().unwrap().keys().cloned().collect()
+        let mut all = self.0.provider.running();
+        all.extend(self.0.children.lock().unwrap().keys().cloned());
+        all
     }
 
     fn heartbeat(&self) {
         for id in self.0.children.lock().unwrap().keys() {
             self.0.tracker.heartbeat(&record_session_id(id));
         }
+        self.0.provider.heartbeat();
     }
 
     /// A tuner device's group has its tuner count; the provider group the
     /// connections the account allows (0 is no limit).
     fn capacity(&self, group: &str) -> usize {
         if group == super::PROVIDER_GROUP {
-            return match self.0.cap {
+            return match self.0.provider.cap() {
                 0 => usize::MAX,
                 n => n,
             };
@@ -1642,15 +1479,4 @@ impl Recorder for FfmpegRecorder {
         let wake = self.0.wake.clone();
         async move { wake.notified().await }
     }
-}
-
-#[cfg(unix)]
-fn exit_signal(st: &std::process::ExitStatus) -> Option<i32> {
-    use std::os::unix::process::ExitStatusExt;
-    st.signal()
-}
-
-#[cfg(not(unix))]
-fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
-    None
 }

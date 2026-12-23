@@ -15,7 +15,7 @@ use super::{
     ANTENNA_CATEGORY_ID, ANTENNA_CATEGORY_NAME, MAX_SLOT, TUNER_ID_BASE, TunerChannel, TunerError,
     channel_id, device_range,
 };
-use crate::egress::authority_of;
+use crate::egress::authority as authority_of;
 
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]

@@ -12,6 +12,9 @@ test('the Link a device panel fits a phone screen, Link button included', async 
   await installBackgroundMocks(page)
   await mockMe(page, REGULAR_USER)
   let claims = 0
+  await page.route('**/api/auth/device/link/inspect', (route) =>
+    route.fulfill({ json: { device_name: 'Living Room', device_platform: 'tvos', age_secs: 12, expires_in: 588, same_network: 'yes' } }),
+  )
   await page.route('**/api/auth/device/link/claim', (route) => {
     claims += 1
     return route.fulfill({ status: 410, contentType: 'application/json', body: JSON.stringify({ error: 'expired' }) })
@@ -23,7 +26,7 @@ test('the Link a device panel fits a phone screen, Link button included', async 
   const width = page.viewportSize()!.width
   for (const el of [
     dialog.getByRole('heading'),
-    dialog.getByRole('textbox', { name: 'Device code' }),
+    dialog.getByText(/calls itself “Living Room”/),
     dialog.getByRole('button', { name: 'Cancel' }),
     dialog.getByRole('button', { name: 'Link device' }),
   ]) {
@@ -36,6 +39,6 @@ test('the Link a device panel fits a phone screen, Link button included', async 
   await page.waitForTimeout(1000)
   expect(claims).toBe(0)
   await dialog.getByRole('button', { name: 'Link device' }).click()
-  await expect(dialog.getByRole('alert')).toHaveText(/expired/)
+  await expect(page.locator('.link-device__error')).toHaveText(/expired/)
   expect(claims).toBe(1)
 })

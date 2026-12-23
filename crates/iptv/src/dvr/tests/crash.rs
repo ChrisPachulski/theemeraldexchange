@@ -1,6 +1,6 @@
 //! What a crash can leave on disk, and what the next boot makes of it. Each
 //! test builds the state by hand (parts, journal, row) and runs a fresh
-//! recorder over it; `real.rs` kills an actual service mid-capture.
+//! recorder over it; `antenna.rs` kills an actual service mid-capture.
 
 use super::*;
 use journal::{Event, JOURNAL, MANIFEST};
@@ -11,7 +11,7 @@ const WRITER: &str = "trap 'exit 255' TERM\necho data >> \"$out\"\ntouch \"$c/re
 
 /// A `recording` row for 11:00-13:00 with `parts` already on disk.
 async fn in_flight(r: &Rig, parts: &[(u32, &[u8])]) -> (Recording, PathBuf) {
-    let row = sched(&r.pool, 7, S11, S13).await;
+    let row = sched(&r.pool, ANTENNA, S11, S13).await;
     let dir = r.rec.file_path_for(&row.id);
     std::fs::create_dir_all(&dir).unwrap();
     for (n, bytes) in parts {
@@ -105,35 +105,12 @@ async fn a_part_the_journal_never_heard_of_is_never_overwritten() {
 }
 
 #[tokio::test]
-async fn a_recording_from_before_parts_whose_window_closed_is_complete_not_failed() {
-    // In flight across the upgrade and over before any new part was started:
-    // the old file is the whole recording.
-    let r = rig(WRITER, AFTER_WINDOW, &[]).await;
-    let row = sched(&r.pool, 7, S11, S13).await;
-    let legacy = PathBuf::from(r.stub.rec_dir()).join(format!("{}.ts", row.id));
-    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-    std::fs::write(&legacy, b"all of the programme\n").unwrap();
-    mark_status(&r.pool, &row.id, "recording", legacy.to_str(), None, t(NOW))
-        .await
-        .unwrap();
-    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
-    let got = status(&r.pool, &row.id).await;
-    assert_eq!(
-        (got.status.as_str(), got.error.clone()),
-        ("completed", None)
-    );
-    let dir = r.rec.file_path_for(&row.id);
-    assert_eq!(got.file_path.as_deref(), dir.to_str());
-    assert_eq!(got.bytes, Some(21));
-    assert!(!legacy.exists());
-    assert_eq!(&play_all(&r, &row.id).await[..], b"all of the programme\n");
-    // Nothing was dialled for it.
-    assert!(r.stub.try_pid().is_none());
-}
-
-#[tokio::test]
 async fn a_tuner_channel_not_found_now_is_asked_for_again_and_a_removed_tuner_says_so() {
-    let r = rig(UNTIL_TERM, NOW, &[]).await;
+    let tuning = Tuning {
+        no_tuner: false,
+        ..fast()
+    };
+    let r = rig_tuned(UNTIL_TERM, Arc::new(|| t(NOW)), &[], tuning).await;
     // The device in slot 0 is set up; its lineup does not list the channel at
     // the moment. Nothing is set up in slot 1 (the tuner was removed).
     sqlx::query(
@@ -168,39 +145,6 @@ async fn a_tuner_channel_not_found_now_is_asked_for_again_and_a_removed_tuner_sa
     assert_eq!(
         (got.status.as_str(), got.error.as_deref()),
         ("missed", Some(TUNER_REMOVED_ERROR))
-    );
-}
-
-#[tokio::test]
-async fn a_recording_begun_before_parts_keeps_its_file_as_the_first_part() {
-    // In flight across the upgrade: `<DVR_DIR>/<id>.ts`, the old layout.
-    let hands = Hands::at(NOW);
-    let r = rig_clock(WRITER, hands.clock(), &[]).await;
-    let row = sched(&r.pool, 7, S11, S13).await;
-    let legacy = PathBuf::from(r.stub.rec_dir()).join(format!("{}.ts", row.id));
-    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-    std::fs::write(&legacy, b"old layout\n").unwrap();
-    mark_status(&r.pool, &row.id, "recording", legacy.to_str(), None, t(NOW))
-        .await
-        .unwrap();
-    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
-    let dir = r.rec.file_path_for(&row.id);
-    wait_for(|| dir.join("part-0002.ts").exists()).await;
-    assert!(!legacy.exists());
-    assert_eq!(
-        std::fs::read(dir.join("part-0001.ts")).unwrap(),
-        b"old layout\n"
-    );
-    assert_eq!(
-        status(&r.pool, &row.id).await.file_path.as_deref(),
-        dir.to_str()
-    );
-    hands.set(AFTER_WINDOW);
-    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
-    assert!(
-        play_all(&r, &row.id)
-            .await
-            .starts_with(b"old layout\ndata\n")
     );
 }
 
@@ -308,12 +252,12 @@ async fn a_crash_during_finalize_is_finished_by_the_next_tick() {
 async fn a_capture_that_stops_growing_is_killed_and_redialled() {
     // Writes once, then holds the "socket" open in silence.
     let tuning = Tuning {
-        provider_stall_after: Duration::from_millis(300),
+        stall_after: Duration::from_millis(300),
         ..fast()
     };
     let r = rig_tuned(
         "echo x > \"$out\"\nexec sleep 30\n",
-        Box::new(|| t(NOW)),
+        Arc::new(|| t(NOW)),
         &[],
         tuning,
     )
@@ -333,10 +277,10 @@ async fn a_capture_that_stops_growing_is_killed_and_redialled() {
 #[tokio::test]
 async fn a_capture_that_never_delivers_a_byte_is_killed_and_redialled() {
     let tuning = Tuning {
-        provider_first_byte_after: Duration::from_millis(300),
+        first_byte_after: Duration::from_millis(300),
         ..fast()
     };
-    let r = rig_tuned("exec sleep 30\n", Box::new(|| t(NOW)), &[], tuning).await;
+    let r = rig_tuned("exec sleep 30\n", Arc::new(|| t(NOW)), &[], tuning).await;
     let row = r.started().await;
     let dir = r.rec.file_path_for(&row.id);
     wait_for(|| attempts(&dir) >= 3).await;

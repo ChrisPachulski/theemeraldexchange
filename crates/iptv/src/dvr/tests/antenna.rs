@@ -15,12 +15,114 @@
 //! - `window_not_on_disk` = window - on_disk: everything missing, whatever
 //!   the cause (tuner fault, service down, reconnects).
 
-use super::real::{Service, boot_service};
 use super::*;
 use softtuner::{Fault, FaultPlan, Kind as FaultKind};
 use tokio::time::Instant;
 
 const FPS: f64 = 30000.0 / 1001.0;
+
+/// One running service instance on its own runtime.
+struct Service {
+    rt: Option<tokio::runtime::Runtime>,
+    state: AppState,
+    pool: SqlitePool,
+}
+
+/// A service instance on its own runtime, on the database in `db` and the
+/// recordings directory `rec_dir`.
+async fn boot_service(db: &std::path::Path, rec_dir: &str, extra: &[(&str, &str)]) -> Service {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let db_path = db.join("iptv.db").to_string_lossy().into_owned();
+    let mut pairs = vec![
+        ("MEDIA_INTERNAL_PRINCIPAL_MODE", "enforce"),
+        ("INTERNAL_PRINCIPAL_SECRET", PRINCIPAL_SECRET),
+        ("DVR_ENABLED", "1"),
+        ("DVR_DIR", rec_dir),
+        ("IPTV_FFMPEG_BIN", "ffmpeg"),
+        ("XTREAM_USERNAME", "u"),
+        ("XTREAM_PASSWORD", "p"),
+    ];
+    pairs.extend_from_slice(extra);
+    let config = Arc::new(test_config(&pairs));
+    let (state, pool) = rt
+        .spawn(async move {
+            let pool = crate::db::open(&db_path).await.unwrap();
+            let state = AppState::new(pool.clone(), config);
+            spawn_scheduler(pool.clone(), state.dvr.clone().unwrap(), TICK_EVERY);
+            (state, pool)
+        })
+        .await
+        .unwrap();
+    Service {
+        rt: Some(rt),
+        state,
+        pool,
+    }
+}
+
+impl Drop for Service {
+    /// A runtime may not be dropped inside another; this abandons it, tasks
+    /// cut off where they stand.
+    fn drop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+impl Service {
+    /// The process dies: nothing runs again, ffmpeg is SIGKILLed.
+    fn crash(self) {}
+
+    fn rt(&self) -> &tokio::runtime::Runtime {
+        self.rt.as_ref().unwrap()
+    }
+
+    async fn row(&self, id: &str) -> Recording {
+        get_recording(&self.pool, id).await.unwrap().unwrap()
+    }
+
+    async fn completed(&self, id: &str) -> Recording {
+        let start = Instant::now();
+        loop {
+            let row = self.row(id).await;
+            if !matches!(row.status.as_str(), "scheduled" | "recording") {
+                assert_eq!(row.status, "completed", "{:?}", row.error);
+                return row;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "never finished");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// GET the play route (optionally a byte range) through the router.
+    async fn play(&self, id: &str, range: Option<&str>) -> (StatusCode, Bytes) {
+        let mut req = axum::http::Request::builder()
+            .uri(format!("/api/dvr/recordings/{id}/play"))
+            .header(header::AUTHORIZATION, bearer("plex:42", "user"));
+        if let Some(r) = range {
+            req = req.header(header::RANGE, r);
+        }
+        let app = router(self.state.clone());
+        self.rt()
+            .spawn(async move {
+                let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                let status = res.status();
+                (
+                    status,
+                    axum::body::to_bytes(res.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+            })
+            .await
+            .unwrap()
+    }
+}
 
 /// One short broadcast file per channel, made once per test binary.
 fn broadcast(n: usize) -> PathBuf {

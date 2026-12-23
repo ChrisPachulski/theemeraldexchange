@@ -3,8 +3,11 @@
 //! misses them, and the /api/dvr routes. Mounted and scheduled only with
 //! DVR_ENABLED.
 //!
-//! - `capture`: the ffmpeg recorder. One supervisor per recording keeps a
-//!   capture running for the whole window, each attempt in its own part file.
+//! - `capture`: the recorder. A tuner (antenna) channel has one supervisor per
+//!   recording that keeps a capture running for the whole window, each attempt
+//!   in its own part file.
+//! - `provider`: how `capture` records a provider channel: one ffmpeg into one
+//!   file, resumed at its end after an interruption.
 //! - `journal`: the part files and the fsync'd journal beside them; coverage
 //!   (what was captured, what was not, and why).
 //! - `plan`: which recordings get a tuner when there are not enough (pure).
@@ -12,10 +15,6 @@
 //!   recordings.
 //! - `playback`: the parts served as one ranged resource.
 //! - `watch`: an antenna recording encoded for whoever is watching it.
-//!
-//! A recording holds a provider connection like a live viewer, so it takes a
-//! tracker slot (kind live) under the upstream cap and defers while the cap is
-//! full.
 //!
 //! Hono keeps requireAuth, the live section, the rating cap and membership;
 //! this service checks the admin principal on every mutation and the
@@ -25,6 +24,7 @@ pub mod capture;
 pub mod journal;
 pub mod plan;
 pub mod playback;
+pub mod provider;
 pub mod rules;
 pub mod tsfix;
 pub(crate) mod watch;
@@ -48,19 +48,20 @@ use crate::api::{
     ApiResult, AppState, Claims, Params, bad, db, error, js_date, js_number, json_ok, param,
     require_admin, sub_of,
 };
-use crate::egress::FFMPEG_PROXIED_PROTOCOLS;
-use crate::streams::{UPSTREAM_USER_AGENT, check_token};
-use crate::xtream::{Creds, iso};
+use crate::streams::check_token;
+use crate::xtream::iso;
 
 pub use capture::FfmpegRecorder;
 use plan::Outcome;
 use playback::parse_range;
+pub use provider::{Output, build_record_args, live_url};
 
 /// How often the scheduler runs when nothing is recording or about to
 /// (inside the tracker's 30 s idle sweep, so the heartbeat keeps a slot).
 pub const TICK_EVERY: Duration = Duration::from_secs(20);
-/// How often it runs while anything is recording: every second a capture is
-/// down is air time lost, so an open window is looked at this often.
+/// How often it runs while a tuner channel is being recorded: every second its
+/// capture is down is air time lost. A provider channel's redials keep to
+/// [`TICK_EVERY`].
 pub const ACTIVE_TICK: Duration = Duration::from_secs(1);
 
 /// How long before a tuner recording's start its channel is asked for, so
@@ -102,11 +103,6 @@ fn has_media(path: &str) -> bool {
 /// capture when its window closes (and the window can grow while it runs), so
 /// this only bounds an ffmpeg nobody is supervising.
 const ORPHAN_BOUND_SECS: u64 = MAX_EXTEND_SECS as u64 + 60;
-/// A read from the provider that gets no byte for this long fails (ffmpeg
-/// `-rw_timeout`, microseconds). As for a viewer: feeds that pause for
-/// several seconds and then go on are normal, and redialling one costs more
-/// than the pause.
-const RW_TIMEOUT_US: &str = "15000000";
 /// How long ffmpeg analyses a tuner's stream before its first write
 /// (microseconds).
 const ANALYZE_US: &str = "2000000";
@@ -122,8 +118,7 @@ pub struct Recording {
     pub stop_utc: String,
     /// scheduled | recording | completed | failed | missed | cancelled
     pub status: String,
-    /// The recording's directory of parts (a single `.ts` for a recording
-    /// made before parts).
+    /// The recording's file, or a tuner recording's directory of parts.
     pub file_path: Option<String>,
     pub error: Option<String>,
     pub created_at: String,
@@ -631,9 +626,9 @@ pub async fn mark_status(
     Ok(())
 }
 
-/// Remove what a recording has on disk: its directory of parts under
-/// `dvr_dir` (never any other directory, whatever the row says), or the
-/// single file of a recording made before parts. Best-effort: a stranded
+/// Remove what a recording has on disk: a tuner recording's directory of parts
+/// under `dvr_dir` (never any other directory, whatever the row says), or a
+/// provider recording's single file. Best-effort: a stranded
 /// file is a leak, not a failure.
 pub(crate) async fn remove_files(dvr_dir: &FsPath, rec: &Recording) {
     let plain_id = !rec.id.is_empty() && rec.id.bytes().all(|b| b.is_ascii_alphanumeric());
@@ -727,6 +722,8 @@ pub trait Recorder: Send + Sync {
 pub struct TickInfo {
     /// Windows open now (capturing, or waiting for a tuner).
     pub active: usize,
+    /// Those of them on a tuner channel.
+    pub antenna: usize,
     /// When the next pending window opens.
     pub next_due: Option<DateTime<Utc>>,
 }
@@ -909,15 +906,18 @@ pub async fn tick<R: Recorder>(
     recorder.heartbeat();
     Ok(TickInfo {
         active: plan.to_start.len() + plan.to_suspend.len(),
+        antenna: (plan.to_start.iter().chain(&plan.to_suspend))
+            .filter(|r| crate::tuner::is_tuner_id(r.channel_stream_id))
+            .count(),
         next_due: plan.next_due.map(from_ms),
     })
 }
 
-/// How long the scheduler sleeps after a tick: `every`, sooner while a window
-/// is open, and never past the next window's start.
+/// How long the scheduler sleeps after a tick: `every`, sooner while a tuner
+/// window is open, and never past the next window's start.
 fn next_delay(every: Duration, info: &TickInfo, now: DateTime<Utc>) -> Duration {
     let mut delay = every;
-    if info.active > 0 {
+    if info.antenna > 0 {
         delay = delay.min(ACTIVE_TICK);
     }
     if let Some(due) = info.next_due {
@@ -964,72 +964,12 @@ pub fn spawn_scheduler<R: Recorder + 'static>(
     })
 }
 
-/// ffmpeg argv copying a provider's live .ts stream to a new part file. Every
-/// network hop, redirects included, goes through the egress proxy.
-///
-/// - `resume_at`: the timestamp the part before ends on. The new part goes on
-///   from there, so the parts played end to end have one clock whatever the
-///   provider's does across a reconnect.
-/// - `-flush_packets 1`: every packet reaches the file as it is muxed, so a
-///   killed ffmpeg loses nothing it had read.
-/// - `-n`: never overwrite. The supervisor always names a new part; this is
-///   the second guard.
-/// - `-t`: the window plus a margin, see `ORPHAN_BOUND_SECS`.
-pub fn build_record_args(
-    upstream: &str,
-    file: &str,
-    duration_secs: f64,
-    resume_at: Option<f64>,
-    proxy: &[String],
-) -> Vec<String> {
-    let s = String::from;
-    let mut a: Vec<String> = [
-        "-hide_banner",
-        "-nostdin",
-        "-nostats",
-        "-protocol_whitelist",
-    ]
-    .map(s)
-    .into();
-    a.push(FFMPEG_PROXIED_PROTOCOLS.into());
-    a.extend_from_slice(proxy);
-    a.extend(
-        [
-            "-rw_timeout",
-            RW_TIMEOUT_US,
-            "-user_agent",
-            UPSTREAM_USER_AGENT,
-        ]
-        .map(s),
-    );
-    a.extend(["-i", upstream, "-t"].map(s));
-    a.push(record_secs(duration_secs).to_string());
-    a.extend(["-c", "copy"].map(s));
-    if let Some(pts) = resume_at {
-        a.extend(
-            [
-                "-mpegts_flags",
-                "+initial_discontinuity",
-                "-output_ts_offset",
-            ]
-            .map(s),
-        );
-        a.push(format!("{:.3}", (pts - MUX_LEAD_SECS).max(0.0)));
-    }
-    a.extend(["-flush_packets", "1", "-f", "mpegts", "-n", file].map(s));
-    a
-}
-
-/// ffmpeg's mpegts muxer stamps its first packet 1.4 s after the output
-/// offset; starting that much earlier leaves a tenth of a second at the join.
-const MUX_LEAD_SECS: f64 = 1.3;
-
 fn record_secs(duration_secs: f64) -> u64 {
     duration_secs.max(1.0).floor() as u64 + ORPHAN_BOUND_SECS
 }
 
-/// The same capture fed through stdin by the tuner hub: ffmpeg opens no
-/// socket, and the hub notices a dead connection.
+/// ffmpeg argv copying a tuner channel, fed through stdin by its hub, to a new
+/// part file: ffmpeg opens no socket, and the hub notices a dead connection.
 pub fn build_hub_record_args(file: &str, duration_secs: f64) -> Vec<String> {
     let mut a: Vec<String> = [
         "-hide_banner",
@@ -1083,11 +1023,6 @@ fn copy_args(input: &str, file: &str, duration_secs: f64) -> Vec<String> {
         .map(s),
     );
     a
-}
-
-/// The Xtream live .ts URL (the raw live proxy's shape).
-pub fn live_url(c: &Creds, stream_id: i64) -> String {
-    crate::upstream::xtream_live_url(c, &stream_id.to_string())
 }
 
 // ---- routes -----------------------------------------------------------------------
@@ -1469,12 +1404,18 @@ pub(crate) async fn delete_route(
         .map_err(db)?
         .ok_or_else(not_found)?;
     let d = recorder(&s)?.clone();
-    if rec.status == "recording" && d.running().contains(&id) {
-        tokio::spawn(async move { d.stop(&id).await });
-    } else {
-        // Nothing is writing: a terminal delete, or a cancel of a recording
-        // that was between captures (its parts would otherwise be stranded).
+    let gone = async move {
+        d.stop(&id).await;
+        // What a cancel between two captures would strand, or a terminal
+        // delete's files. A cancelled capture removed its own as it stopped.
+        d.provider().discard(&id).await;
         remove_files(d.dvr_dir(), &rec).await;
+    };
+    if outcome == "cancelled" {
+        // Whatever the row said above: a tick may have started it since.
+        tokio::spawn(gone);
+    } else {
+        gone.await;
     }
     reschedule(&s).await;
     Ok(json_ok(&json!({ "status": outcome })))

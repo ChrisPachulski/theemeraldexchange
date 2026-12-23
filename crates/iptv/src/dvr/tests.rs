@@ -17,11 +17,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
-const NOW: &str = "2026-06-17T12:00:00.000Z";
-const AFTER_WINDOW: &str = "2026-06-17T13:30:00.000Z";
+pub(super) const NOW: &str = "2026-06-17T12:00:00.000Z";
+pub(super) const AFTER_WINDOW: &str = "2026-06-17T13:30:00.000Z";
 const PRINCIPAL_SECRET: &str = "pppppppppppppppppppppppppppppppppppppppp";
 
-fn t(s: &str) -> DateTime<Utc> {
+pub(super) fn t(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
 }
 
@@ -276,60 +276,12 @@ async fn crud_round_trips_cancels_and_deletes() {
 
 // ---- build_record_args / live_url ---------------------------------------------------
 
-fn proxy() -> Vec<String> {
+pub(super) fn proxy() -> Vec<String> {
     vec!["-http_proxy".into(), "http://127.0.0.1:9".into()]
 }
 
-fn after<'a>(a: &'a [String], flag: &str) -> &'a str {
+pub(super) fn after<'a>(a: &'a [String], flag: &str) -> &'a str {
     &a[a.iter().position(|x| x == flag).unwrap() + 1]
-}
-
-#[test]
-fn record_args_copy_to_a_new_mpegts_part_with_a_read_timeout_and_proxied() {
-    let a = build_record_args(
-        "https://x/live/u/p/42.ts",
-        "/rec/r/part-0001.ts",
-        1800.7,
-        None,
-        &proxy(),
-    );
-    assert_eq!(after(&a, "-i"), "https://x/live/u/p/42.ts");
-    assert_eq!(after(&a, "-c"), "copy");
-    assert_eq!(after(&a, "-f"), "mpegts");
-    // The window plus the unsupervised-ffmpeg margin: the supervisor stops it.
-    assert_eq!(after(&a, "-t"), (1800 + ORPHAN_BOUND_SECS).to_string());
-    // Never overwrite: every attempt is a new part.
-    assert_eq!(&a[a.len() - 2..], ["-n", "/rec/r/part-0001.ts"]);
-    assert!(!a.contains(&"-y".to_string()));
-    // A feed that pauses for seconds is not redialled.
-    assert_eq!(after(&a, "-rw_timeout"), "15000000");
-    assert_eq!(after(&a, "-user_agent"), UPSTREAM_USER_AGENT);
-    assert_eq!(after(&a, "-flush_packets"), "1");
-    assert!(!a.contains(&"-output_ts_offset".to_string()));
-    let a = build_record_args("u", "f", 0.0, None, &proxy());
-    assert_eq!(after(&a, "-t"), (1 + ORPHAN_BOUND_SECS).to_string());
-    let wl = after(&a, "-protocol_whitelist");
-    assert!(!wl.contains("file") && !wl.contains("pipe"));
-    assert_eq!(after(&a, "-http_proxy"), "http://127.0.0.1:9");
-    let pos = |f: &str| a.iter().position(|x| x == f).unwrap();
-    // Input options sit before the input.
-    for flag in ["-http_proxy", "-rw_timeout", "-user_agent"] {
-        assert!(pos(flag) < pos("-i"), "{flag}");
-    }
-    // A later part goes on from the last timestamp of the one before.
-    let a = build_record_args("u", "f", 60.0, Some(90.0), &proxy());
-    assert_eq!(after(&a, "-output_ts_offset"), "88.700");
-    assert_eq!(after(&a, "-mpegts_flags"), "+initial_discontinuity");
-}
-
-#[test]
-fn live_url_is_the_xtream_live_ts_url() {
-    let c = Creds {
-        host: "https://prov.example".into(),
-        username: "u".into(),
-        password: "p".into(),
-    };
-    assert_eq!(live_url(&c, 42), "https://prov.example/live/u/p/42.ts");
 }
 
 // ---- tick (fake recorder) -----------------------------------------------------------
@@ -455,12 +407,12 @@ async fn sched(pool: &SqlitePool, channel: i64, start: &str, stop: &str) -> Reco
         .unwrap()
 }
 
-async fn status(pool: &SqlitePool, id: &str) -> Recording {
+pub(super) async fn status(pool: &SqlitePool, id: &str) -> Recording {
     get_recording(pool, id).await.unwrap().unwrap()
 }
 
-const S11: &str = "2026-06-17T11:00:00.000Z";
-const S13: &str = "2026-06-17T13:00:00.000Z";
+pub(super) const S11: &str = "2026-06-17T11:00:00.000Z";
+pub(super) const S13: &str = "2026-06-17T13:00:00.000Z";
 
 #[tokio::test]
 async fn tick_starts_due_stops_finished_marks_missed() {
@@ -751,7 +703,7 @@ async fn scheduler_ticks_now_and_on_the_interval_until_aborted() {
     assert!(job.await.unwrap_err().is_cancelled());
 }
 
-async fn wait_for(mut f: impl FnMut() -> bool) {
+pub(super) async fn wait_for(mut f: impl FnMut() -> bool) {
     for _ in 0..250 {
         if f() {
             return;
@@ -870,7 +822,7 @@ struct Rig {
 /// handler on a busy machine must not race a grace timer in tests that are
 /// not about the backstop.
 async fn rig(run: &str, now: &'static str, extra: &[(&str, &str)]) -> Rig {
-    rig_clock(run, Box::new(move || t(now)), extra).await
+    rig_clock(run, Arc::new(move || t(now)), extra).await
 }
 
 /// A test clock the test moves by hand.
@@ -886,7 +838,7 @@ impl Hands {
     }
     fn clock(&self) -> Clock {
         let h = self.0.clone();
-        Box::new(move || *h.lock().unwrap())
+        Arc::new(move || *h.lock().unwrap())
     }
 }
 
@@ -894,15 +846,16 @@ impl Hands {
 /// busy machine must not race a grace timer.
 const NO_BACKSTOP: Duration = Duration::from_secs(3600);
 
+/// A channel of the tuner [`rig_tuned`] registers.
+const ANTENNA: i64 = crate::tuner::TUNER_ID_BASE + 5_001;
+
 /// The supervisor's timings shortened for stubs: quick looks, quick retries
 /// that never end. Stall detection stays out of the way unless a test shortens
 /// it.
 fn fast() -> Tuning {
     Tuning {
         kill_grace: NO_BACKSTOP,
-        redial: Duration::from_millis(20),
-        redial_max: Duration::from_millis(100),
-        max_deaths: u32::MAX,
+        no_tuner: true,
         watch_every: Duration::from_millis(20),
         backoff: Duration::from_millis(20),
         backoff_max: Duration::from_millis(100),
@@ -914,7 +867,7 @@ fn fast() -> Tuning {
 async fn rig_with(run: &str, now: &'static str, tune: impl FnOnce(&mut Tuning)) -> Rig {
     let mut tuning = fast();
     tune(&mut tuning);
-    rig_tuned(run, Box::new(move || t(now)), &[], tuning).await
+    rig_tuned(run, Arc::new(move || t(now)), &[], tuning).await
 }
 
 async fn rig_clock(run: &str, clock: Clock, extra: &[(&str, &str)]) -> Rig {
@@ -936,6 +889,17 @@ async fn rig_tuned(run: &str, clock: Clock, extra: &[(&str, &str)], tuning: Tuni
     pairs.extend_from_slice(extra);
     let config = Arc::new(test_config(&pairs));
     let state = AppState::new(pool.clone(), config.clone());
+    if tuning.no_tuner {
+        sqlx::query(
+            "INSERT INTO tuner_devices
+               (device_id, slot, base_url, lineup_url, tuner_count, last_seen)
+             VALUES ('TESTDEV0', 0, 'http://127.0.0.1:9', 'http://127.0.0.1:9/lineup.json', 4, ?)",
+        )
+        .bind(NOW)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
     let rec = FfmpegRecorder::with_clock(
         pool.clone(),
         config.clone(),
@@ -953,9 +917,9 @@ async fn rig_tuned(run: &str, clock: Clock, extra: &[(&str, &str)], tuning: Tuni
 }
 
 impl Rig {
-    /// A due recording (11:00-13:00 on channel 7), started through tick.
+    /// A due recording (11:00-13:00 on an antenna channel), started through tick.
     async fn started(&self) -> Recording {
-        let r = sched(&self.pool, 7, S11, S13).await;
+        let r = sched(&self.pool, ANTENNA, S11, S13).await;
         tick(&self.pool, &self.rec, t(NOW)).await.unwrap();
         status(&self.pool, &r.id).await
     }
@@ -985,7 +949,7 @@ impl Rig {
     }
 }
 
-fn kill(pid: i32, sig: i32) {
+pub(super) fn kill(pid: i32, sig: i32) {
     // SAFETY: signalling the stub process this test spawned.
     unsafe {
         libc::kill(pid, sig);
@@ -998,29 +962,6 @@ fn attempts(dir: &std::path::Path) -> usize {
         .iter()
         .filter(|e| matches!(e, journal::Event::Start { .. }))
         .count()
-}
-
-#[tokio::test]
-async fn recorder_spawns_ffmpeg_on_the_live_url_into_the_first_part() {
-    let r = rig(UNTIL_TERM, NOW, &[]).await;
-    let row = r.started().await;
-    assert_eq!(row.status, "recording");
-    let dir = r.rec.file_path_for(&row.id);
-    assert_eq!(row.file_path.as_deref(), dir.to_str());
-    assert!(r.rec.running().contains(&row.id));
-    r.ready().await;
-    let argv = r.stub.argv();
-    assert!(argv.contains(&"https://prov.example/live/u/p/7.ts".to_string()));
-    // 13:00 plus the 3 min end padding, from 12:00 on the recorder's clock.
-    assert_eq!(after(&argv, "-t"), (3780 + ORPHAN_BOUND_SECS).to_string());
-    assert!(after(&argv, "-http_proxy").starts_with("http://127.0.0.1:"));
-    assert_eq!(
-        argv.last().map(String::as_str),
-        dir.join("part-0001.ts").to_str()
-    );
-    r.rec.stop(&row.id).await;
-    // Interrupted inside its window: still a recording, to be resumed.
-    assert_eq!(status(&r.pool, &row.id).await.status, "recording");
 }
 
 #[tokio::test]
@@ -1153,7 +1094,7 @@ async fn a_shutdown_inside_the_window_leaves_it_recording_and_the_next_tick_resu
 async fn a_sigterm_after_the_window_completes() {
     for run in [UNTIL_TERM, TRAP_255] {
         let r = rig(run, AFTER_WINDOW, &[]).await;
-        let row = sched(&r.pool, 7, S11, S13).await;
+        let row = sched(&r.pool, ANTENNA, S11, S13).await;
         // Started mid-window, stopped by a tick past stop_utc.
         tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
         r.ready().await;
@@ -1187,82 +1128,7 @@ async fn a_recorder_that_wrote_nothing_fails_instead_of_completing() {
     }
 }
 
-// ---- the provider dropped inside the window ----------------------------------------
-
-#[test]
-fn the_provider_is_redialled_slower_each_time() {
-    let t = Tuning {
-        redial: super::capture::PROVIDER_REDIAL,
-        ..Tuning::default()
-    };
-    let waits: Vec<u64> = (1..=7).map(|n| t.wait(true, n).as_secs()).collect();
-    assert_eq!(waits, [10, 20, 40, 80, 160, 300, 300]);
-    assert_eq!(t.max_deaths, 8);
-    // A tuner in the house may be asked again at once.
-    assert!(t.wait(false, 1) < Duration::from_secs(1));
-}
-
-#[tokio::test]
-async fn the_connection_is_given_back_until_the_redial_and_a_viewer_can_have_it() {
-    let r = rig_tuned(
-        UNTIL_TERM,
-        Box::new(|| t(NOW)),
-        &[("IPTV_MAX_UPSTREAM_CONNECTIONS", "1")],
-        Tuning {
-            redial: Duration::from_millis(400),
-            ..fast()
-        },
-    )
-    .await;
-    let row = r.started().await;
-    r.ready().await;
-    let dir = r.rec.file_path_for(&row.id);
-    kill(r.stub.pid(), libc::SIGKILL);
-    wait_for(|| !r.slot_held(&row.id)).await;
-    assert!(r.rec.running().contains(&row.id));
-    // Somebody tunes a channel in the meantime: the recording waits for them.
-    let tracker = &r.state.streams.tracker;
-    tracker
-        .try_acquire(Acquire {
-            sub: "plex:viewer".into(),
-            session_id: "live:1:plex:viewer:1".into(),
-            kind: Kind::Remux,
-            resource_id: "1".into(),
-            ip: None,
-            title: None,
-            kind_cap: None,
-            replace_live: false,
-        })
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(1000)).await;
-    assert_eq!(attempts(&dir), 1, "dialled over the viewer");
-    tracker.release("live:1:plex:viewer:1");
-    wait_for(|| attempts(&dir) == 2).await;
-    assert!(r.slot_held(&row.id));
-    r.rec.stop(&row.id).await;
-}
-
-#[tokio::test]
-async fn a_provider_that_keeps_dropping_it_ends_the_recording_with_what_it_has() {
-    let bound = |t: &mut Tuning| t.max_deaths = 3;
-    let r = rig_with("echo x > \"$out\"\nexit 1\n", NOW, bound).await;
-    let row = r.started().await;
-    let got = r.exited(&row.id).await;
-    assert_eq!((got.status.as_str(), got.partial), ("completed", true));
-    // Given up: later ticks dial no more.
-    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
-    assert_eq!(attempts(&r.rec.file_path_for(&row.id)), 3);
-    assert!(!r.slot_held(&row.id) && r.rec.running().is_empty());
-
-    let r = rig_with("exit 1\n", NOW, bound).await;
-    let row = r.started().await;
-    let got = r.exited(&row.id).await;
-    assert_eq!(got.status, "failed");
-    assert_eq!(
-        got.error.as_deref(),
-        Some("no data captured: ffmpeg exited code=1 signal= (gave up after 3 tries)")
-    );
-}
+// ---- between two attempts ----------------------------------------------------------
 
 /// One whole TS packet starting a video PES stamped `secs`.
 pub(super) fn ts_packet(secs: u64) -> Vec<u8> {
@@ -1280,28 +1146,19 @@ pub(super) fn ts_packet(secs: u64) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn a_redialled_part_goes_on_from_the_timestamps_of_the_one_before() {
-    // Stamped 90 s, then an earlier picture (B-frames), then half a packet.
-    let run = "cat \"$c/media\" > \"$out\"\ntouch \"$c/ready\"\nexec sleep 30\n";
-    let r = rig(run, NOW, &[]).await;
-    let media = [&ts_packet(90)[..], &ts_packet(89), &ts_packet(95)[..100]].concat();
-    std::fs::write(r.stub.dir.path().join("ctl/media"), media).unwrap();
-    let row = r.started().await;
-    r.ready().await;
-    let first = r.stub.pid();
-    kill(first, libc::SIGKILL);
-    wait_for(|| r.stub.try_pid().is_some_and(|p| p != first)).await;
-    assert_eq!(after(&r.stub.argv(), "-output_ts_offset"), "88.700");
-    r.rec.stop(&row.id).await;
-}
-
-#[tokio::test]
-async fn a_handover_asked_for_between_two_dials_is_answered_at_once() {
-    let slow = |t: &mut Tuning| t.redial = Duration::from_secs(60);
+async fn a_handover_asked_for_between_two_attempts_is_answered_at_once() {
+    let slow = |t: &mut Tuning| {
+        (t.backoff, t.backoff_max) = (Duration::from_secs(60), Duration::from_secs(60));
+    };
     let r = rig_with("echo x > \"$out\"\nexit 1\n", NOW, slow).await;
     let row = r.started().await;
-    wait_for(|| !r.slot_held(&row.id)).await;
-    let next = sched(&r.pool, 7, S13, "2026-06-17T14:00:00.000Z").await;
+    let dir = r.rec.file_path_for(&row.id);
+    wait_for(|| {
+        let ended = |e: &journal::Event| matches!(e, journal::Event::End { .. });
+        journal::read(&dir).iter().any(ended)
+    })
+    .await;
+    let next = sched(&r.pool, ANTENNA, S13, "2026-06-17T14:00:00.000Z").await;
     let asked = r.rec.hand_over(&row.id, &next, t(S13));
     let answer = tokio::time::timeout(Duration::from_secs(5), asked).await;
     assert_eq!(answer.expect("answered while it waits"), None);
@@ -1322,7 +1179,7 @@ async fn an_exit_after_a_cancel_keeps_cancelled_and_removes_the_parts() {
     assert!(!dir.exists());
     // A cancel that never reached the recorder still ends the retries.
     let r = rig("exit 1\n", NOW, &[]).await;
-    let row = sched(&r.pool, 7, S11, S13).await;
+    let row = sched(&r.pool, ANTENNA, S11, S13).await;
     mark_status(&r.pool, &row.id, "cancelled", None, None, t(NOW))
         .await
         .unwrap();
@@ -1344,40 +1201,6 @@ async fn stderr_with_creds_is_scrubbed_without_disturbing_the_recording() {
     assert_eq!(r.exited(&row.id).await.status, "recording");
     tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
     assert_eq!(status(&r.pool, &row.id).await.status, "completed");
-}
-
-#[tokio::test]
-async fn a_spawn_error_fails_the_row_and_releases_the_slot() {
-    let (pool, _d) = pool().await;
-    let dir = tempfile::tempdir().unwrap();
-    let missing = dir.path().join("no-ffmpeg").to_string_lossy().into_owned();
-    let rec_dir = dir.path().join("rec").to_string_lossy().into_owned();
-    let state = AppState::new(
-        pool.clone(),
-        Arc::new(test_config(&[
-            ("DVR_ENABLED", "1"),
-            ("DVR_DIR", rec_dir.as_str()),
-            ("IPTV_FFMPEG_BIN", missing.as_str()),
-            ("XTREAM_HOST", "https://prov.example"),
-            // Not one letter: the scrubber would redact it inside the message.
-            ("XTREAM_USERNAME", "user1"),
-            ("XTREAM_PASSWORD", "pass1"),
-        ])),
-    );
-    let rec = state.dvr.clone().unwrap();
-    let row = sched(
-        &pool,
-        9,
-        "2000-01-01T00:00:00.000Z",
-        "2099-01-01T00:00:00.000Z",
-    )
-    .await;
-    tick(&pool, &rec, Utc::now()).await.unwrap();
-    let got = status(&pool, &row.id).await;
-    assert_eq!(got.status, "failed");
-    assert!(got.error.unwrap().contains("No such file"), "ENOENT");
-    assert!(!rec.running().contains(&row.id));
-    assert!(!state.streams.tracker.has(&record_session_id(&row.id)));
 }
 
 #[tokio::test]
@@ -1472,44 +1295,9 @@ async fn a_stopped_recording_that_exits_non_zero_stays_failed() {
 // ---- upstream accounting ------------------------------------------------------------
 
 #[tokio::test]
-async fn defers_while_a_viewer_holds_the_one_upstream_then_records() {
-    let r = rig(UNTIL_TERM, NOW, &[("IPTV_MAX_UPSTREAM_CONNECTIONS", "1")]).await;
-    let row = sched(&r.pool, 9, S11, S13).await;
-    let tracker = &r.state.streams.tracker;
-    tracker
-        .try_acquire(Acquire {
-            sub: "plex:viewer".into(),
-            session_id: "live:1:plex:viewer:1".into(),
-            kind: Kind::Remux,
-            resource_id: "1".into(),
-            ip: None,
-            title: None,
-            kind_cap: None,
-            replace_live: false,
-        })
-        .unwrap();
-    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
-    assert!(r.rec.running().is_empty(), "no ffmpeg over the cap");
-    assert_eq!(status(&r.pool, &row.id).await.status, "scheduled");
-
-    tracker.release("live:1:plex:viewer:1");
-    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
-    assert!(r.rec.running().contains(&row.id));
-    assert_eq!(status(&r.pool, &row.id).await.status, "recording");
-    let slot = tracker
-        .list()
-        .into_iter()
-        .find(|s| s.session_id == record_session_id(&row.id))
-        .unwrap();
-    assert_eq!((slot.kind, slot.resource_id.as_str()), (Kind::Live, "9"));
-    assert_eq!(slot.sub, format!("dvr:{}", row.id));
-    r.rec.stop(&row.id).await;
-}
-
-#[tokio::test]
 async fn defers_when_the_tracker_is_full_of_vod_sessions() {
     let r = rig(UNTIL_TERM, NOW, &[("IPTV_MAX_UPSTREAM_CONNECTIONS", "1")]).await;
-    let row = sched(&r.pool, 9, S11, S13).await;
+    let row = sched(&r.pool, ANTENNA, S11, S13).await;
     let tracker = &r.state.streams.tracker;
     // VOD opens no provider connection, so only tryAcquire stands in the way.
     for i in 0..r.state.config.iptv_max_concurrent_streams {
@@ -1540,7 +1328,7 @@ async fn defers_when_the_tracker_is_full_of_vod_sessions() {
 #[tokio::test]
 async fn the_slot_is_released_when_ffmpeg_exits_and_heartbeats_while_it_runs() {
     let r = rig("exit 0\n", AFTER_WINDOW, &[]).await;
-    let row = sched(&r.pool, 9, S11, S13).await;
+    let row = sched(&r.pool, ANTENNA, S11, S13).await;
     assert!(r.rec.start(&row, t(S13)).await.unwrap().is_some());
     r.exited(&row.id).await;
     assert!(!r.slot_held(&row.id));
@@ -1867,9 +1655,9 @@ async fn delete_of_an_in_flight_recording_stops_ffmpeg_and_removes_the_partial()
     .unwrap();
     tick(&a.pool, &rec, Utc::now()).await.unwrap();
     assert_eq!(status(&a.pool, &row.id).await.status, "recording");
-    let file = rec.file_path_for(&row.id);
-    // The recording's folder is made before ffmpeg runs.
-    wait_for(|| file.exists() && !a.stub.argv().is_empty()).await;
+    let file = rec.provider().file_path_for(&row.id);
+    wait_for(|| file.exists()).await;
+    assert!(!a.stub.argv().is_empty());
 
     let del = a
         .admin(
@@ -1882,6 +1670,34 @@ async fn delete_of_an_in_flight_recording_stops_ffmpeg_and_removes_the_partial()
     wait_for(|| !rec.running().contains(&row.id)).await;
     assert!(!file.exists());
     assert!(!a.state.streams.tracker.has(&record_session_id(&row.id)));
+}
+
+#[tokio::test]
+async fn delete_between_two_ffmpegs_removes_the_partial_and_dials_no_more() {
+    let a = app().await;
+    let rec = a.state.dvr.clone().unwrap();
+    let row = schedule(
+        &a.pool,
+        &input(42.0, "2000-01-01T00:00:00.000Z", "2099-01-01T00:00:00.000Z"),
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    tick(&a.pool, &rec, Utc::now()).await.unwrap();
+    let file = rec.provider().file_path_for(&row.id);
+    wait_for(|| file.exists()).await;
+    kill(a.stub.pid(), libc::SIGKILL);
+    wait_for(|| !rec.running().contains(&row.id)).await;
+    assert_eq!(status(&a.pool, &row.id).await.status, "recording");
+    assert!(file.exists());
+
+    let uri = format!("/api/dvr/recordings/{}", row.id);
+    let del = a.admin(Method::DELETE, &uri, "").await;
+    assert_eq!(del.json()["status"], "cancelled");
+    wait_for(|| !file.exists()).await;
+    tick(&a.pool, &rec, Utc::now()).await.unwrap();
+    assert!(rec.running().is_empty());
+    assert_eq!(status(&a.pool, &row.id).await.status, "cancelled");
 }
 
 #[tokio::test]
@@ -2347,8 +2163,6 @@ mod range_props {
 #[cfg(feature = "requires-ffmpeg")]
 mod antenna;
 mod crash;
-#[cfg(feature = "requires-ffmpeg")]
-mod real;
 mod series;
 
 // ---- crash safety ------------------------------------------------------------------
