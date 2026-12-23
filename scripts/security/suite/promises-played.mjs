@@ -55,13 +55,14 @@ export async function play(t) {
   for (const [door, enter] of Object.entries(doors)) {
     await story(`${door}: only the invited become members`, async (fail) => {
       const guest = got(await enter(await invited()))
-      need(guest && await works(guest), 'an invited person cannot come in this way here')
-      open[door] = enter
+      if (guest && await works(guest)) open[door] = enter
+      // Asked even so: a door that forgets to check may be broken otherwise.
       const x = await enter(null)
       const in_ = got(x)
       if (in_ && await works(in_)) fail(door, 'someone nobody invited gets a working session', 'stranger')
       else if (in_) fail(door, 'someone nobody invited is handed a credential', 'stranger')
       if (member(x.sub) && !member(x.sub).revoked_at) fail(door, 'someone nobody invited is written into the members list', 'stranger')
+      need(open[door], 'an invited person cannot come in this way here')
       if (await role(guest) === 'admin') fail(door, 'an ordinary invite makes an administrator', 'invited')
     })
   }
