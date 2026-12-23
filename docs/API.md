@@ -301,7 +301,8 @@ per category (`violence`, `sex`, `language`, `flashing`), each
 `{ "action": "off" | "skip" | "mute", "minLevel": 1..3 }`. `mute` is valid
 only for `language`, and the player acts on marks of level `minLevel` and
 above. An absent `filters` or category is off, and the key is omitted from
-the document then. Unlike the rating cap, filters set on an admin's own sub
+the document then. A PUT without the `filters` key keeps the stored filters,
+so an older client cannot erase them; `null` or `{}` clears them. Unlike the rating cap, filters set on an admin's own sub
 apply to that admin's viewing.
 
 ## /api/policy
