@@ -17,6 +17,11 @@
 //! are missing. A refusal that will not go away by itself (all tuners in use
 //! by another app, protected, unknown channel) is in [`Hub::refusal`].
 //!
+//! # Whole frequencies
+//!
+//! With [`super::carrier`] a hub can be fed from a connection it shares with
+//! other hubs instead of one of its own. Nothing else about it differs.
+//!
 //! # Readers
 //!
 //! Readers never hold the upstream back: the hub writes to the ring and moves
@@ -42,8 +47,9 @@
 //! ```
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::body::Bytes;
@@ -52,8 +58,10 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::TunerChannel;
+use super::carrier::{self, Bad, Carrier, Plan};
 use super::device::{DeviceClient, StreamRefusal, stream_refusal};
-use super::pool::{Lease, TunerPool};
+use super::pool::{Lease, Purpose, TunerPool, Unit};
+use super::sync::Mutex;
 use super::ts::{Indexer, Key, StreamInfo};
 
 /// How long a hub nobody holds stays open for whoever comes next.
@@ -203,6 +211,8 @@ pub struct Hub {
     pub channel: TunerChannel,
     limits: Limits,
     st: Mutex<State>,
+    /// The connection it is fed from.
+    unit: Mutex<Unit>,
     /// Bumped whenever a reader may have something to do.
     tick: watch::Sender<u64>,
     ids: AtomicU64,
@@ -224,11 +234,15 @@ pub struct HubStatus {
     pub lock_ms: Option<u64>,
     pub reconnects: u64,
     pub continuity_errors: u64,
+    /// Hz, when it is fed from a connection to the whole frequency.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whole_frequency: Option<i64>,
 }
 
 impl Hub {
     pub(crate) fn new(channel: TunerChannel, limits: Limits) -> Arc<Hub> {
         Arc::new(Hub {
+            unit: Mutex::new(Unit::Channel(channel.stream_id)),
             channel,
             limits,
             st: Mutex::new(State {
@@ -266,7 +280,19 @@ impl Hub {
         let (at, wall) = (Instant::now(), SystemTime::now());
         let mut guard = self.st.lock().unwrap();
         let st = &mut *guard;
-        let (bytes, keys) = st.indexer.push(data);
+        // These bytes come off the air. Whatever a parser makes of them, the
+        // channel goes on for everybody who has it.
+        let parsed = catch_unwind(AssertUnwindSafe(|| st.indexer.push(data)));
+        let Ok((bytes, keys)) = parsed else {
+            tracing::error!(
+                channel = self.channel.stream_id,
+                "a piece of the broadcast could not be read; going on after it"
+            );
+            st.indexer = Indexer::starting_at(st.head);
+            let before = st.last_byte.as_ref().map_or(wall, |d| d.wall);
+            st.lost_since.get_or_insert(before);
+            return;
+        };
         if !bytes.is_empty() {
             if let Some(from) = st.lost_since.take() {
                 st.gap_seq += 1;
@@ -381,6 +407,10 @@ impl Hub {
             lock_ms: st.lock_ms,
             reconnects: st.reconnects,
             continuity_errors: st.indexer.counters.cc_errors,
+            whole_frequency: match *self.unit.lock().unwrap() {
+                Unit::Carrier(f) => Some(f),
+                Unit::Channel(_) => None,
+            },
         }
     }
 
@@ -715,7 +745,18 @@ struct Registry {
     pool: TunerPool,
     client: DeviceClient,
     limits: Limits,
+    /// Where each channel is now: a device can get a new address while a hub
+    /// is open on it.
+    addresses: Mutex<HashMap<Id, String>>,
+    /// A device does not answer where it was.
+    unreachable: tokio::sync::Notify,
+    /// Open whole-frequency connections, and what is known for making them.
+    carriers: Mutex<HashMap<(String, i64), Arc<Carrier>>>,
+    plans: Mutex<HashMap<String, Plan>>,
+    on_bad: std::sync::OnceLock<OnBad>,
 }
+
+type OnBad = Box<dyn Fn(&str, i64, Bad) + Send + Sync>;
 
 /// Every open hub of this process. Cheap to clone.
 #[derive(Clone)]
@@ -728,7 +769,33 @@ impl Hubs {
             pool,
             client,
             limits,
+            addresses: Mutex::default(),
+            unreachable: tokio::sync::Notify::new(),
+            carriers: Mutex::default(),
+            plans: Mutex::default(),
+            on_bad: std::sync::OnceLock::new(),
         }))
+    }
+
+    /// Where the channels are, for hubs that dial again from now on.
+    pub fn set_addresses(&self, all: HashMap<Id, String>) {
+        *self.0.addresses.lock().unwrap() = all;
+    }
+
+    /// Resolves when a device in use could not be reached: it may have a new
+    /// address.
+    pub async fn unreachable(&self) {
+        self.0.unreachable.notified().await;
+    }
+
+    /// What may be tuned whole, on every device.
+    pub fn set_plans(&self, plans: HashMap<String, Plan>) {
+        *self.0.plans.lock().unwrap() = plans;
+    }
+
+    /// Told when a frequency in use turned out not to be fit for it.
+    pub fn on_bad(&self, f: impl Fn(&str, i64, Bad) + Send + Sync + 'static) {
+        let _ = self.0.on_bad.set(Box::new(f));
     }
 
     /// The running hub of `ch`, started now when there is none. The caller (or
@@ -788,7 +855,8 @@ async fn unwanted(reg: &Registry, hub: &Hub) {
         let changed = reg.pool.changed();
         tokio::pin!(changed);
         changed.as_mut().enable();
-        if reg.pool.must_close(dev, ch) {
+        let unit = *hub.unit.lock().unwrap();
+        if reg.pool.must_close(dev, unit) {
             return;
         }
         // A session that merely timed out is only noticed by looking.
@@ -806,17 +874,52 @@ async fn unwanted(reg: &Registry, hub: &Hub) {
     }
 }
 
+/// Takes the hub out of service when its task ends in a panic, so that its
+/// tuner is free and the next viewer gets a new hub.
+struct Unwound {
+    reg: Arc<Registry>,
+    hub: Arc<Hub>,
+    done: bool,
+}
+
+impl Drop for Unwound {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let ch = &self.hub.channel;
+        let id = (ch.device_id.clone(), ch.stream_id);
+        let unit = *self.hub.unit.lock().unwrap();
+        if matches!(unit, Unit::Channel(_)) {
+            self.reg.pool.socket_closed(&id.0, unit);
+        }
+        let mut hubs = self.reg.hubs.lock().unwrap();
+        if hubs.get(&id).is_some_and(|h| Arc::ptr_eq(h, &self.hub)) {
+            hubs.remove(&id);
+        }
+        self.hub.close();
+    }
+}
+
 async fn run(reg: Arc<Registry>, hub: Arc<Hub>) {
     let id = (hub.channel.device_id.clone(), hub.channel.stream_id);
+    let mut unwound = Unwound {
+        reg: reg.clone(),
+        hub: hub.clone(),
+        done: false,
+    };
     loop {
         tokio::select! {
             biased;
             () = unwanted(&reg, &hub) => {}
-            () = upstream(&reg, &hub) => {}
+            () = fed(&reg, &hub) => {}
         }
-        // Dropping `upstream` closed the socket. Gone for good only if nobody
+        // Dropping `fed` closed the socket. Gone for good only if nobody
         // leased the channel in this very moment.
-        reg.pool.socket_closed(&id.0, id.1);
+        let unit = *hub.unit.lock().unwrap();
+        if matches!(unit, Unit::Channel(_)) {
+            reg.pool.socket_closed(&id.0, unit);
+        }
         let mut hubs = reg.hubs.lock().unwrap();
         if reg.pool.is_held(&id.0, id.1) {
             drop(hubs);
@@ -827,22 +930,208 @@ async fn run(reg: Arc<Registry>, hub: Arc<Hub>) {
             hubs.remove(&id);
         }
         hub.close();
+        unwound.done = true;
         return;
     }
 }
 
-/// Dial, read, redial. Never returns by itself.
-async fn upstream(reg: &Registry, hub: &Hub) {
+/// Keep the hub supplied, from its own connection or one it shares. Never
+/// returns by itself.
+async fn fed(reg: &Arc<Registry>, hub: &Arc<Hub>) {
     let (dev, ch) = (&hub.channel.device_id, hub.channel.stream_id);
+    loop {
+        let unit = reg.pool.unit_of(dev, ch);
+        let shared = match unit {
+            Unit::Carrier(f) => carrier_of(reg, hub, f),
+            Unit::Channel(_) => None,
+        };
+        let Some(attached) = shared else {
+            *hub.unit.lock().unwrap() = Unit::Channel(ch);
+            upstream(reg, &**hub).await;
+            continue;
+        };
+        *hub.unit.lock().unwrap() = unit;
+        let mut over = attached.carrier().over.subscribe();
+        let _ = over.wait_for(Option::is_some).await;
+        drop(attached);
+        hub.lost();
+        // There may be fewer tuners than channels now: recordings first.
+        if reg.pool.purpose_of(dev, ch) != Some(Purpose::Record) {
+            tokio::time::sleep(SLOT_WAIT / 2).await;
+        }
+    }
+}
+
+/// Join the open connection to `frequency`, or open it. None when that is not
+/// (or no longer) known to work for this channel.
+fn carrier_of(reg: &Arc<Registry>, hub: &Arc<Hub>, frequency: i64) -> Option<carrier::Attached> {
+    let dev = &hub.channel.device_id;
+    let plan = reg.plans.lock().unwrap().get(dev).cloned();
+    let programme = plan
+        .as_ref()
+        .and_then(|p| p.channels.get(&hub.channel.stream_id))
+        .filter(|(f, _)| *f == frequency)
+        .map(|(_, p)| *p);
+    let (Some(plan), Some(programme)) = (plan, programme) else {
+        reg.pool.split(dev, frequency);
+        return None;
+    };
+    let id = (dev.clone(), frequency);
+    let mut open = reg.carriers.lock().unwrap();
+    if let Some(c) = open.get(&id) {
+        return Some(c.attach(programme, hub));
+    }
+    let url = carrier::url(&plan.authority, frequency);
+    let c = Carrier::new(dev, frequency, url, plan.protected);
+    let attached = c.attach(programme, hub);
+    open.insert(id, c.clone());
+    tokio::spawn(run_carrier(reg.clone(), c));
+    Some(attached)
+}
+
+/// Lives as long as a hub is attached, or until the frequency proves unfit.
+async fn run_carrier(reg: Arc<Registry>, c: Arc<Carrier>) {
+    let unit = Unit::Carrier(c.frequency);
+    let mut changed = c.changed.subscribe();
+    let bad = loop {
+        let empty = async {
+            while !c.is_empty() {
+                if changed.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        let bad = tokio::select! {
+            biased;
+            () = empty => None,
+            bad = upstream(&reg, &*c) => Some(bad),
+        };
+        let mut open = reg.carriers.lock().unwrap();
+        if bad.is_none() && !c.is_empty() {
+            drop(open);
+            c.lost();
+            continue;
+        }
+        open.remove(&(c.device.clone(), c.frequency));
+        break bad;
+    };
+    reg.pool.socket_closed(&c.device, unit);
+    let Some(bad) = bad else { return };
+    tracing::warn!(
+        device = c.device,
+        frequency = c.frequency,
+        why = bad.as_str(),
+        "this frequency is no longer tuned whole"
+    );
+    if let Some(p) = reg.plans.lock().unwrap().get_mut(&c.device) {
+        p.channels.retain(|_, (f, _)| *f != c.frequency);
+    }
+    reg.pool.split(&c.device, c.frequency);
+    if let Some(tell) = reg.on_bad.get() {
+        tell(&c.device, c.frequency, bad);
+    }
+    c.over.send_replace(Some(bad));
+}
+
+/// Where the bytes of one connection go.
+trait Sink: Sync {
+    fn device(&self) -> &str;
+    fn unit(&self) -> Unit;
+    /// Where it is now: asked before every dial.
+    fn url(&self, reg: &Registry) -> String;
+    /// `Some`: do not ask again.
+    fn refuse(&self, why: StreamRefusal) -> Option<Bad>;
+    fn locked(&self, after: Duration);
+    /// `Some`: this is not a stream to go on with.
+    fn push(&self, data: &[u8]) -> Option<Bad>;
+    fn lost(&self);
+}
+
+impl Sink for Hub {
+    fn device(&self) -> &str {
+        &self.channel.device_id
+    }
+    fn unit(&self) -> Unit {
+        Unit::Channel(self.channel.stream_id)
+    }
+    fn url(&self, reg: &Registry) -> String {
+        let id = (self.channel.device_id.clone(), self.channel.stream_id);
+        let now = reg.addresses.lock().unwrap().get(&id).cloned();
+        now.unwrap_or_else(|| self.channel.url.clone())
+    }
+    fn refuse(&self, why: StreamRefusal) -> Option<Bad> {
+        Hub::refuse(self, Some(why));
+        None
+    }
+    fn locked(&self, after: Duration) {
+        self.st.lock().unwrap().lock_ms = Some(after.as_millis() as u64);
+    }
+    fn push(&self, data: &[u8]) -> Option<Bad> {
+        Hub::push(self, data);
+        None
+    }
+    fn lost(&self) {
+        Hub::lost(self);
+        self.st.lock().unwrap().reconnects += 1;
+    }
+}
+
+impl Sink for Carrier {
+    fn device(&self) -> &str {
+        &self.device
+    }
+    fn unit(&self) -> Unit {
+        Unit::Carrier(self.frequency)
+    }
+    fn url(&self, reg: &Registry) -> String {
+        let plans = reg.plans.lock().unwrap();
+        match plans.get(&self.device) {
+            Some(p) => carrier::url(&p.authority, self.frequency),
+            None => self.url.clone(),
+        }
+    }
+    fn refuse(&self, why: StreamRefusal) -> Option<Bad> {
+        // Another app has the tuners: that says nothing about the frequency.
+        if why == StreamRefusal::AllTunersInUse {
+            for h in self.hubs() {
+                Hub::refuse(&h, Some(why));
+            }
+            return None;
+        }
+        Some(match why {
+            StreamRefusal::Protected => Bad::Protected,
+            _ => Bad::Refused,
+        })
+    }
+    fn locked(&self, after: Duration) {
+        for h in self.hubs() {
+            Sink::locked(&*h, after);
+        }
+    }
+    fn push(&self, data: &[u8]) -> Option<Bad> {
+        Carrier::push(self, data)
+    }
+    fn lost(&self) {
+        Carrier::lost(self);
+        for h in self.hubs() {
+            h.st.lock().unwrap().reconnects += 1;
+        }
+    }
+}
+
+/// Dial, read, redial. Returns only when `to` says it is no use.
+async fn upstream(reg: &Registry, to: &impl Sink) -> Bad {
+    let (dev, unit) = (to.device(), to.unit());
     let mut backoff = Duration::ZERO;
     let mut lock_limit = LOCK_TIMEOUT;
     let mut busy_since: Option<Instant> = None;
     let mut busy_nap = BUSY_RETRY;
     loop {
-        reg.pool.wait_slot(dev, ch, SLOT_WAIT).await;
+        reg.pool.wait_slot(dev, unit, SLOT_WAIT).await;
         let dialed = Instant::now();
+        let url = to.url(reg);
         let open = async {
-            let res = reg.client.open_stream(&hub.channel.url).await?;
+            let res = reg.client.open_stream(&url).await?;
             Ok::<_, reqwest::Error>(res)
         };
         let mut res = match tokio::time::timeout(lock_limit, open).await {
@@ -863,18 +1152,17 @@ async fn upstream(reg: &Registry, hub: &Hub) {
                     busy_nap = (busy_nap * 2).min(BUSY_RETRY_MAX);
                     continue;
                 }
-                hub.refuse(Some(why));
+                if let Some(bad) = to.refuse(why) {
+                    return bad;
+                }
                 backoff = next(backoff);
                 tokio::time::sleep(backoff).await;
                 continue;
             }
             failed => {
                 let timed_out = failed.is_err();
-                tracing::warn!(
-                    channel = ch,
-                    timed_out,
-                    "tuner stream did not open; dialing again"
-                );
+                tracing::warn!(?unit, timed_out, "tuner stream did not open; dialing again");
+                reg.unreachable.notify_one();
                 if timed_out {
                     lock_limit = (lock_limit * 2).min(LOCK_TIMEOUT_MAX);
                 } else {
@@ -893,10 +1181,12 @@ async fn upstream(reg: &Registry, hub: &Hub) {
                 Ok(Ok(Some(bytes))) => {
                     if !got {
                         got = true;
-                        hub.st.lock().unwrap().lock_ms = Some(dialed.elapsed().as_millis() as u64);
+                        to.locked(dialed.elapsed());
                         lock_limit = LOCK_TIMEOUT;
                     }
-                    hub.push(&bytes);
+                    if let Some(bad) = to.push(&bytes) {
+                        return bad;
+                    }
                 }
                 Ok(Ok(None)) => break "the device ended the stream",
                 Ok(Err(_)) => break "the connection was lost",
@@ -908,9 +1198,8 @@ async fn upstream(reg: &Registry, hub: &Hub) {
             }
         };
         drop(res);
-        hub.lost();
-        hub.st.lock().unwrap().reconnects += 1;
-        tracing::warn!(channel = ch, "{why}; reconnecting to the tuner");
+        to.lost();
+        tracing::warn!(?unit, "{why}; reconnecting to the tuner");
         backoff = if got { Duration::ZERO } else { next(backoff) };
         tokio::time::sleep(backoff.max(Duration::from_millis(50))).await;
     }

@@ -795,18 +795,23 @@ async fn ingest_external(
 /// sync to ride on) refreshes its guide, and how long after boot the first
 /// refresh waits for the tuners' lineups.
 const GUIDE_ONLY_EVERY: Duration = Duration::from_secs(6 * 3600);
-const GUIDE_ONLY_FIRST: Duration = Duration::from_secs(60);
+const GUIDE_ONLY_FIRST: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 60_000 });
 
 /// The guide refresh for an install with tuners and no provider account:
 /// [`refresh`] on its own timer. With a provider account the catalog sync
-/// calls `refresh` and this is not spawned.
+/// calls `refresh` and this is not spawned. Nothing is fetched while `wanted`
+/// says no (no tuner is stored, so the guide would be nobody's).
 pub fn spawn_guide_only(
     pool: SqlitePool,
     cfg: std::sync::Arc<Config>,
+    wanted: impl Fn() -> bool + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        tokio::time::sleep(GUIDE_ONLY_FIRST).await;
         loop {
+            tokio::time::sleep(GUIDE_ONLY_FIRST).await;
+            if !wanted() {
+                continue;
+            }
             match refresh(&pool, &cfg, Utc::now()).await {
                 Ok(_) => tracing::info!("antenna guide refreshed"),
                 Err(e) => tracing::error!(error = e, "antenna guide refresh failed"),
@@ -2065,6 +2070,30 @@ mod tests {
             (count(&p, "espn.us").await, count(&p, "cnn.us").await),
             (1, 1)
         );
+    }
+
+    /// An install with neither a provider nor a tuner downloads nothing.
+    #[tokio::test]
+    async fn the_antenna_guide_is_fetched_only_while_there_is_a_tuner() {
+        let (p, _d) = db().await;
+        let panel = Panel::start().await;
+        let tuner = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let there = tuner.clone();
+        let cfg = std::sync::Arc::new(cfg(&panel, &["/a.xml"]));
+        let task = spawn_guide_only(p, cfg, move || {
+            there.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(panel.feed_hits().is_empty());
+        tuner.store(true, std::sync::atomic::Ordering::Relaxed);
+        for _ in 0..200 {
+            if !panel.feed_hits().is_empty() {
+                task.abort();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never fetched");
     }
 
     #[tokio::test]

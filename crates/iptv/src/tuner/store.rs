@@ -3,10 +3,13 @@
 //! (`source = 'tuner'`, a device's id block, the reserved category id), so
 //! nothing the Xtream sync owns is ever written.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use reqwest::Url;
 use serde::Serialize;
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
+use super::carrier::{self, Number};
 use super::device::{Discovered, LineupEntry};
 use super::{
     ANTENNA_CATEGORY_ID, ANTENNA_CATEGORY_NAME, MAX_SLOT, TUNER_ID_BASE, TunerChannel, TunerError,
@@ -107,10 +110,30 @@ pub async fn upsert_device(
             .await?;
         }
         None => {
-            let slot: i64 =
-                sqlx::query_scalar("SELECT COALESCE(MAX(slot), 0) + 1 FROM tuner_devices")
-                    .fetch_one(&mut *tx)
-                    .await?;
+            if origin == "discovered" {
+                let n: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM tuner_devices WHERE origin = 'discovered'",
+                )
+                .fetch_one(&mut *tx)
+                .await?;
+                if n >= MAX_DISCOVERED {
+                    return Err(TunerError::TooMany);
+                }
+            }
+            // Its own slot again, or one nobody ever had: a slot is part of
+            // every channel id, which favourites and recordings keep.
+            let slot: i64 = sqlx::query_scalar(
+                "SELECT COALESCE((SELECT slot FROM tuner_removed WHERE device_id = ?1), \
+                 (SELECT COALESCE(MAX(slot), 0) + 1 FROM \
+                  (SELECT slot FROM tuner_devices UNION ALL SELECT slot FROM tuner_removed)))",
+            )
+            .bind(&d.device_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query("DELETE FROM tuner_removed WHERE device_id = ?")
+                .bind(&d.device_id)
+                .execute(&mut *tx)
+                .await?;
             if slot > MAX_SLOT {
                 return Err(TunerError::Db("no free tuner device slot".into()));
             }
@@ -138,6 +161,70 @@ pub async fn upsert_device(
         .ok_or(TunerError::UnknownDevice)
 }
 
+/// Devices found on the network by themselves, at most. Anything can answer a
+/// broadcast; a household has one or two.
+pub const MAX_DISCOVERED: i64 = 8;
+
+/// Forget a device and its channels. It is not taken up again by itself, only
+/// when somebody names it. False when there is no such device.
+pub async fn remove(db: &SqlitePool, device_id: &str, now: &str) -> Result<bool, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let slot: Option<i64> =
+        sqlx::query_scalar("DELETE FROM tuner_devices WHERE device_id = ? RETURNING slot")
+            .bind(device_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(slot) = slot else {
+        return Ok(false);
+    };
+    sqlx::query(
+        "INSERT OR REPLACE INTO tuner_removed (device_id, slot, removed_at) VALUES (?, ?, ?)",
+    )
+    .bind(device_id)
+    .bind(slot)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    // The lineup went with the device (its foreign key); the guide's rows did not.
+    let (lo, hi) = device_range(slot);
+    for sql in [
+        "DELETE FROM channels WHERE source = 'tuner' AND stream_id >= ? AND stream_id < ?",
+        "DELETE FROM tuner_epg WHERE stream_id >= ? AND stream_id < ?",
+    ] {
+        sqlx::query(sql).bind(lo).bind(hi).execute(&mut *tx).await?;
+    }
+    drop_empty_category(&mut tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// An admin removed this device.
+pub async fn is_removed(db: &SqlitePool, device_id: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tuner_removed WHERE device_id = ?)")
+        .bind(device_id)
+        .fetch_one(db)
+        .await
+}
+
+/// (device, channel) -> stream URL now, for the hubs that have to dial again.
+pub async fn addresses(db: &SqlitePool) -> Result<HashMap<(String, i64), String>, sqlx::Error> {
+    let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
+        "SELECT l.device_id, l.stream_id, l.url, d.stream_authority \
+         FROM tuner_lineup l JOIN tuner_devices d ON d.device_id = l.device_id \
+         WHERE l.enabled = 1 AND d.stream_authority IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await?;
+    let on_device = |url: &str, authority: &str| {
+        Url::parse(url).is_ok_and(|u| u.scheme() == "http" && authority_of(&u) == authority)
+    };
+    Ok(rows
+        .into_iter()
+        .filter(|(_, _, url, authority)| on_device(url, authority))
+        .map(|(device, id, url, _)| ((device, id), url))
+        .collect())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportStats {
@@ -151,9 +238,13 @@ pub struct ImportStats {
 }
 
 /// Store one fetched lineup. Protected entries are dropped before anything is
-/// written. `prune` removes channels the lineup no longer has (off while the
-/// device is scanning, and never on an empty lineup: a device that briefly
-/// answers `[]` must not cost the household its channels and favourites).
+/// written (their numbers are kept, to stay away from them), and a channel that
+/// has become protected goes whatever `prune` says. `prune` removes channels
+/// the lineup no longer has (off while the device may be scanning, and never on
+/// an empty lineup: a device that briefly answers `[]` must not cost the
+/// household its channels and favourites). One that was switched off is kept,
+/// out of the guide as it was: it must not come back switched on because it was
+/// missing once.
 pub async fn import_lineup(
     db: &SqlitePool,
     dev: &DeviceRow,
@@ -168,9 +259,30 @@ pub async fn import_lineup(
     let mut stats = ImportStats::default();
     let mut stream_authority: Option<String> = None;
     let mut tx = db.begin().await?;
+    if prune {
+        sqlx::query("DELETE FROM tuner_protected WHERE device_id = ?")
+            .bind(&dev.device_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     for e in entries {
         if e.protected() {
+            sqlx::query(
+                "INSERT OR IGNORE INTO tuner_protected (device_id, guide_number) VALUES (?, ?)",
+            )
+            .bind(&dev.device_id)
+            .bind(e.guide_number.trim())
+            .execute(&mut *tx)
+            .await?;
             stats.skipped_protected += 1;
+            sqlx::query(
+                "DELETE FROM tuner_lineup WHERE device_id = ?1 AND (guide_number = ?2 OR stream_id = ?3)",
+            )
+            .bind(&dev.device_id)
+            .bind(e.guide_number.trim())
+            .bind(channel_id(dev.slot, e.guide_number.trim()))
+            .execute(&mut *tx)
+            .await?;
             continue;
         }
         let guide_number = e.guide_number.trim();
@@ -223,13 +335,14 @@ pub async fn import_lineup(
         stats.imported += 1;
     }
     if prune && stats.imported > 0 {
-        stats.removed =
-            sqlx::query("DELETE FROM tuner_lineup WHERE device_id = ? AND fetched_at != ?")
-                .bind(&dev.device_id)
-                .bind(now)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected() as usize;
+        stats.removed = sqlx::query(
+            "DELETE FROM tuner_lineup WHERE device_id = ? AND fetched_at != ? AND enabled = 1",
+        )
+        .bind(&dev.device_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected() as usize;
     }
     sqlx::query(
         "UPDATE tuner_devices SET skipped_protected = ?2, skipped_invalid = ?3, last_lineup_at = ?4, \
@@ -290,7 +403,11 @@ async fn project(
     .bind(&dev.device_id)
     .execute(&mut **tx)
     .await?;
-    // No antenna channel left: no empty category in the guide picker.
+    drop_empty_category(tx).await
+}
+
+/// No antenna channel left: no empty category in the guide picker.
+async fn drop_empty_category(tx: &mut Transaction<'_, Sqlite>) -> Result<(), sqlx::Error> {
     sqlx::query(
         "DELETE FROM categories WHERE kind = 'live' AND category_id = ? \
          AND NOT EXISTS (SELECT 1 FROM channels WHERE source = 'tuner')",
@@ -413,4 +530,154 @@ pub async fn set_enabled(
     project(&mut tx, &dev, now).await?;
     tx.commit().await?;
     Ok(true)
+}
+
+// ---- whole frequencies (tuner/carrier.rs) ----------------------------------------
+
+/// Numbers of the lineup's protected entries.
+pub async fn protected(db: &SqlitePool, device_id: &str) -> Result<HashSet<Number>, sqlx::Error> {
+    let all: Vec<String> =
+        sqlx::query_scalar("SELECT guide_number FROM tuner_protected WHERE device_id = ?")
+            .bind(device_id)
+            .fetch_all(db)
+            .await?;
+    Ok(all.iter().filter_map(|n| carrier::number(n)).collect())
+}
+
+/// Channel -> (frequency, programme) of the frequencies that can be tuned whole.
+pub async fn whole_channels(
+    db: &SqlitePool,
+    device_id: &str,
+) -> Result<HashMap<i64, (i64, u16)>, sqlx::Error> {
+    let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT p.stream_id, p.frequency, p.programme FROM tuner_programmes p \
+         JOIN tuner_lineup l ON l.stream_id = p.stream_id AND l.device_id = p.device_id \
+         JOIN tuner_frequencies f ON f.device_id = p.device_id AND f.frequency = p.frequency \
+         WHERE p.device_id = ? AND f.state = 'whole' AND p.programme IS NOT NULL",
+    )
+    .bind(device_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, f, p)| (id, (f, p as u16)))
+        .collect())
+}
+
+/// `channel` was found on `frequency`.
+pub async fn place(
+    db: &SqlitePool,
+    device_id: &str,
+    channel: i64,
+    frequency: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO tuner_programmes (stream_id, device_id, frequency, programme) \
+         VALUES (?1, ?2, ?3, NULL) ON CONFLICT(stream_id) DO UPDATE SET \
+         programme = CASE WHEN frequency = excluded.frequency THEN programme END, \
+         frequency = excluded.frequency",
+    )
+    .bind(channel)
+    .bind(device_id)
+    .bind(frequency)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Enabled channels whose frequency is not known.
+pub async fn unplaced(db: &SqlitePool, device_id: &str) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT stream_id FROM tuner_lineup WHERE device_id = ? AND enabled = 1 AND atsc3 = 0 \
+         AND stream_id NOT IN (SELECT stream_id FROM tuner_programmes) ORDER BY stream_id",
+    )
+    .bind(device_id)
+    .fetch_all(db)
+    .await
+}
+
+/// A frequency nobody has looked at yet, with the station (major) numbers of
+/// the channels known to be on it.
+pub async fn untested(
+    db: &SqlitePool,
+    device_id: &str,
+) -> Result<Option<(i64, HashSet<u16>)>, sqlx::Error> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT p.frequency, l.guide_number FROM tuner_programmes p \
+         JOIN tuner_lineup l ON l.stream_id = p.stream_id \
+         WHERE p.device_id = ?1 AND p.frequency NOT IN \
+           (SELECT frequency FROM tuner_frequencies WHERE device_id = ?1) ORDER BY p.frequency",
+    )
+    .bind(device_id)
+    .fetch_all(db)
+    .await?;
+    let Some(first) = rows.first().map(|r| r.0) else {
+        return Ok(None);
+    };
+    let majors = rows
+        .iter()
+        .filter(|r| r.0 == first)
+        .filter_map(|r| Some(carrier::number(&r.1)?.0))
+        .collect();
+    Ok(Some((first, majors)))
+}
+
+/// What a test of a frequency, or its use, came to. "Protected" is final: it
+/// is never overwritten.
+pub async fn tested(
+    db: &SqlitePool,
+    device_id: &str,
+    frequency: i64,
+    result: Result<&BTreeMap<Number, u16>, &str>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        "INSERT INTO tuner_frequencies (device_id, frequency, state, checked_at) \
+         VALUES (?, ?, ?, ?) ON CONFLICT(device_id, frequency) DO UPDATE SET \
+         state = excluded.state, checked_at = excluded.checked_at \
+         WHERE tuner_frequencies.state != 'protected'",
+    )
+    .bind(device_id)
+    .bind(frequency)
+    .bind(result.err().unwrap_or("whole"))
+    .bind(super::now_iso())
+    .execute(&mut *tx)
+    .await?;
+    if let Ok(found) = result {
+        let lineup: Vec<(i64, String)> =
+            sqlx::query_as("SELECT stream_id, guide_number FROM tuner_lineup WHERE device_id = ?")
+                .bind(device_id)
+                .fetch_all(&mut *tx)
+                .await?;
+        for (id, guide) in lineup {
+            let Some(programme) = carrier::number(&guide).and_then(|n| found.get(&n)) else {
+                continue;
+            };
+            sqlx::query(
+                "INSERT INTO tuner_programmes (stream_id, device_id, frequency, programme) \
+                 VALUES (?, ?, ?, ?) ON CONFLICT(stream_id) DO UPDATE SET \
+                 frequency = excluded.frequency, programme = excluded.programme",
+            )
+            .bind(id)
+            .bind(device_id)
+            .bind(frequency)
+            .bind(*programme as i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await
+}
+
+/// After a scan: look again, except at what is protected.
+pub async fn forget_frequencies(db: &SqlitePool, device_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM tuner_programmes WHERE device_id = ?")
+        .bind(device_id)
+        .execute(db)
+        .await?;
+    sqlx::query("DELETE FROM tuner_frequencies WHERE device_id = ? AND state != 'protected'")
+        .bind(device_id)
+        .execute(db)
+        .await?;
+    Ok(())
 }

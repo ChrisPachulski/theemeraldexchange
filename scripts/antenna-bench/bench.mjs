@@ -28,6 +28,10 @@ const USAGE = `node scripts/antenna-bench/bench.mjs <zap|record|picture> [option
   --player FILE           page module that plays a channel (default page/player.jsx)
   --channels N            at least this many channels (default 24, a city's antenna lineup)
   --tuners N              tuners in the device (default 4)
+  --per-frequency N       every N channels in number order share a broadcast
+                          frequency (default 0: nothing is known to share one)
+  --whole 0|1             the service may tune a whole frequency (default 0);
+                          it is given time to find out where that works
   zap:     --n 40  --patterns surf,flip,random,mix  --lock-ms 0,1000  --timeout-ms 30000
            --dwell surf=1-3,flip=3-6,random=2-6
            --viewers 1        members watching at once, each on channels of their own
@@ -52,6 +56,8 @@ const { values: opt, positionals } = parseArgs({
     'web-src': { type: 'string', default: REPO },
     channels: { type: 'string', default: '24' },
     tuners: { type: 'string', default: '4' },
+    'per-frequency': { type: 'string', default: '0' },
+    whole: { type: 'string', default: '0' },
     n: { type: 'string', default: '40' },
     patterns: { type: 'string', default: 'surf,flip,random,mix' },
     'lock-ms': { type: 'string', default: '0,1000' },
@@ -86,6 +92,10 @@ fs.mkdirSync(out, { recursive: true })
 const cache = path.join(os.tmpdir(), `antenna-bench-cache-${process.getuid()}`)
 fs.mkdirSync(cache, { recursive: true })
 const channels = lineup(opt.streams, Number(opt.channels))
+const perFrequency = Number(opt['per-frequency'])
+if (perFrequency) channels.forEach((c, i) => Object.assign(c, {
+  frequency: 473_000_000 + 6_000_000 * Math.floor(i / perFrequency), program: (i % perFrequency) + 1,
+}))
 const files = channels.map((c) => c.file)
 const dwell = { ...DWELL }
 for (const part of (opt.dwell ?? '').split(',').filter(Boolean)) {
@@ -102,6 +112,8 @@ const result = {
   machine: machine(),
   channels: channels.map(({ path: _p, ...c }) => c),
   tuners: Number(opt.tuners),
+  per_frequency: perFrequency,
+  whole: opt.whole === '1',
 }
 const python = (script, input) => {
   const f = path.join(out, `${script}.in.json`)
@@ -112,7 +124,8 @@ const stacks = new Set()
 const stack = async (name, extra = {}) => {
   const s = new Stack({
     target: opt.target, iptv: path.resolve(opt.iptv), softtuner: path.resolve(opt.softtuner),
-    channels: channels.map((c) => ({ ...c })), dir: path.join(out, name), tuners: Number(opt.tuners), ...extra,
+    channels: channels.map((c) => ({ ...c })), dir: path.join(out, name), tuners: Number(opt.tuners),
+    whole: opt.whole === '1', ...extra,
   })
   stacks.add(s)
   return s.start()

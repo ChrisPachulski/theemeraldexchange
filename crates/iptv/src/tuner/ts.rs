@@ -75,15 +75,20 @@ pub struct Counters {
 
 /// One PSI PID: assembles sections and keeps the packets of the last good one.
 #[derive(Default)]
-struct Psi {
+pub(super) struct Psi {
     buf: Vec<u8>,
     packets: Vec<u8>,
     good: Vec<u8>,
 }
 
 impl Psi {
+    /// The packets of the last good section.
+    pub(super) fn good(&self) -> &[u8] {
+        &self.good
+    }
+
     /// A complete, CRC-valid section, once per arrival.
-    fn push(&mut self, pkt: &[u8], pusi: bool, payload: &[u8]) -> Option<Vec<u8>> {
+    pub(super) fn push(&mut self, pkt: &[u8], pusi: bool, payload: &[u8]) -> Option<Vec<u8>> {
         if pusi {
             let start = 1 + *payload.first()? as usize;
             self.buf.clear();
@@ -113,7 +118,7 @@ impl Psi {
 }
 
 /// CRC-32/MPEG-2; zero over a section that includes its own CRC.
-fn crc32(data: &[u8]) -> u32 {
+pub(super) fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for b in data {
         crc ^= (*b as u32) << 24;
@@ -161,9 +166,19 @@ pub struct Indexer {
 }
 
 impl Indexer {
+    /// A fresh one for a stream of which `offset` bytes were handed out already.
+    pub fn starting_at(offset: u64) -> Self {
+        Indexer {
+            offset,
+            ..Default::default()
+        }
+    }
+
     /// Index `data`. Returns the whole packets it completed and the random
     /// access points decided by them (a point's offset can lie before them).
     pub fn push(&mut self, data: &[u8]) -> (Vec<u8>, Vec<Key>) {
+        #[cfg(test)]
+        assert!(!data.starts_with(tests::POISON), "made to panic");
         let mut buf = std::mem::take(&mut self.carry);
         buf.extend_from_slice(data);
         let mut out = Vec::with_capacity(buf.len());
@@ -231,6 +246,11 @@ impl Indexer {
 
     fn packet(&mut self, p: &[u8]) -> Option<Key> {
         self.counters.packets += 1;
+        // Damaged on the air (nothing in it can be believed), or scrambled. Its
+        // number is missed when the next packet of its PID comes.
+        if p[1] & 0x80 != 0 || p[3] & 0xC0 != 0 {
+            return None;
+        }
         let pid = (p[1] as u16 & 0x1F) << 8 | p[2] as u16;
         let pusi = p[1] & 0x40 != 0;
         let has_payload = p[3] & 0x10 != 0;
@@ -578,7 +598,8 @@ fn h264(b: &[u8]) -> Verdict {
             return Verdict::More;
         };
         // A NAL is whole once the next one started.
-        let whole = codes.get(n + 1).map(|&e| &b[i + 1..e - 3]);
+        // Two start codes in a row have nothing between them.
+        let whole = (codes.get(n + 1)).map(|&e| b.get(i + 1..e - 3).unwrap_or(&[]));
         match head & 0x1F {
             7 => match whole {
                 Some(nal) => sps = parse_sps(nal),
@@ -722,7 +743,7 @@ fn parse_sps(nal: &[u8]) -> Option<VideoInfo> {
                     let (mut last, mut next) = (8i32, 8i32);
                     for _ in 0..if i < 6 { 16 } else { 64 } {
                         if next != 0 {
-                            next = (last + r.se()?).rem_euclid(256);
+                            next = last.wrapping_add(r.se()?).rem_euclid(256);
                         }
                         if next != 0 {
                             last = next;
@@ -1023,12 +1044,17 @@ impl Indexer {
 pub(crate) mod tests {
     use super::*;
 
+    /// Makes [`Indexer::push`] panic.
+    pub const POISON: &[u8] = b"POISON";
+
     /// A hand-built transport stream: PAT, PMT, MPEG-2 pictures and AC-3.
     #[derive(Default)]
     pub struct Mux {
         cc: std::collections::HashMap<u16, u8>,
         pub out: Vec<u8>,
         pub frame: u64,
+        /// Stream type of the picture; 0: MPEG-2.
+        pub video_type: u8,
     }
 
     pub const V: u16 = 0x100;
@@ -1071,7 +1097,12 @@ pub(crate) mod tests {
         pub fn tables(&mut self, audio_type: u8) {
             self.section(0, vec![0, 0, 0, 0, 1, 0xC1, 0, 0, 0, 1, 0xE0, 0x20]);
             let mut pmt = vec![2, 0, 0, 0, 1, 0xC1, 0, 0, 0xE1, 0, 0xF0, 0];
-            pmt.extend([0x02, 0xE1, 0x00, 0xF0, 0]);
+            let video = if self.video_type == 0 {
+                2
+            } else {
+                self.video_type
+            };
+            pmt.extend([video, 0xE1, 0x00, 0xF0, 0]);
             pmt.extend([audio_type, 0xE1, 0x01, 0xF0, 0]);
             self.section(0x20, pmt);
         }
@@ -1428,7 +1459,106 @@ pub(crate) mod tests {
         assert_eq!(ix.counters.cc_errors, 0);
     }
 
+    #[test]
+    fn start_codes_with_nothing_between_them_are_survived() {
+        for b in [
+            &[0u8, 0, 1, 0, 0, 1, 0x65, 0, 0, 0][..],
+            &[0, 0, 1, 7, 0, 0, 1, 0, 0, 1, 8, 0, 0, 1],
+            &[0, 0, 1, 0, 0, 1, 0, 0, 1],
+            &[0, 0, 0, 1, 6, 0, 0, 1],
+        ] {
+            h264(b);
+            mpeg2(b);
+            hevc(b);
+        }
+    }
+
+    #[test]
+    fn a_packet_that_came_damaged_or_scrambled_is_not_believed() {
+        for (byte, flag) in [(1, 0x80), (3, 0x80)] {
+            let mut m = sample();
+            // Every packet of the first I picture.
+            let n = m.out.len() / PACKET / 3;
+            for p in m.out.chunks_mut(PACKET).take(n) {
+                p[byte] |= flag;
+            }
+            let mut ix = Indexer::default();
+            let (out, keys) = ix.push(&m.out);
+            assert_eq!(out.len(), m.out.len(), "it is passed on as it came");
+            assert!(keys.len() <= 2 && !keys.is_empty());
+            assert!(keys.iter().all(|k| k.offset >= (n * PACKET) as u64));
+        }
+    }
+
+    /// Bytes that look like what a parser hopes for: start codes, headers,
+    /// lengths, and noise.
+    fn plausible() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
+        use proptest::prelude::*;
+        let piece = prop_oneof![
+            4 => Just(vec![0u8, 0, 1]),
+            2 => proptest::sample::select(vec![
+                0x00u8, 0xB3, 0xB5, 0x67, 0x68, 0x65, 0x41, 0x06, 0x09, 0x26, 0x02,
+            ])
+            .prop_map(|b| vec![b]),
+            1 => Just(vec![0x0B, 0x77]),
+            1 => Just(vec![0x67, 0x64, 0x00, 0x28, 0xAC]),
+            1 => Just(vec![0x06, 0x06, 0xFF, 0xFF]),
+            3 => proptest::collection::vec(any::<u8>(), 0..12),
+        ];
+        proptest::collection::vec(piece, 0..60).prop_map(|v| v.concat())
+    }
+
     proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1500))]
+
+        #[test]
+        fn no_elementary_stream_breaks_a_parser(b in plausible()) {
+            h264(&b);
+            mpeg2(&b);
+            hevc(&b);
+            parse_sps(&b);
+            has_recovery_point(&b);
+            ac3_channels(&b);
+            private_audio(&b);
+            pes_payload(&b);
+            pes_due(&b);
+        }
+
+        /// A real multiplex with bytes changed, packets dropped and any payload
+        /// in the picture's PID, in pieces of any size.
+        #[test]
+        fn no_damaged_broadcast_breaks_the_index_or_what_follows_it(
+            es in proptest::collection::vec(plausible(), 1..6),
+            video_type in proptest::sample::select(vec![0x02u8, 0x1B, 0x24]),
+            hits in proptest::collection::vec((0usize..1_000_000, proptest::num::u8::ANY), 0..60),
+            cut in 0usize..400, step in 1usize..900,
+        ) {
+            let mut m = sample();
+            m.video_type = video_type;
+            m.tables(0x81);
+            for es in &es {
+                m.pes(V, 900_000, es);
+                m.pes(A, 900_000, es);
+            }
+            m.gop(true, true);
+            let mut d = m.out;
+            for (at, b) in hits {
+                let n = d.len();
+                d[at % n] = b;
+            }
+            d.drain(..cut);
+            let mut ix = Indexer::default();
+            let mut whole = Vec::new();
+            for c in d.chunks(step) {
+                whole.extend(ix.push(c).0);
+            }
+            proptest::prop_assert_eq!(whole.len() % PACKET, 0);
+            ix.preamble();
+            proptest::prop_assert_eq!(pair_sound(&whole, A, V).len(), whole.len());
+            AudioTrim::new(Some(903_003), Some(A)).apply(&whole);
+            SoundTail::new(903_003, A).take(&whole);
+        }
+
         #[test]
         fn arbitrary_bytes_never_panic_and_come_out_in_whole_packets(
             data in proptest::collection::vec(proptest::num::u8::ANY, 0..4000), step in 1usize..400,

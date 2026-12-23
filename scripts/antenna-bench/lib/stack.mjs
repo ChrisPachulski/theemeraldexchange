@@ -96,8 +96,8 @@ function run(cmd, args, { env, log, group }) {
 export class Stack {
   /** target: 'tuner' (HDHOMERUN_HOSTS) or 'xtream' (the same streams through
    *  softtuner's Xtream path, for a service with no tuner support). */
-  constructor({ target, iptv, softtuner, channels, dir, tuners = 2, faults = [], page = null, serviceEnv = {} }) {
-    Object.assign(this, { target, iptv, softtuner, channels, dir, tuners, faults, page, serviceEnv })
+  constructor({ target, iptv, softtuner, channels, dir, tuners = 2, faults = [], page = null, whole = false, serviceEnv = {} }) {
+    Object.assign(this, { target, iptv, softtuner, channels, dir, tuners, faults, page, whole, serviceEnv })
     fs.rmSync(dir, { recursive: true, force: true }) // a stale log or database would lie
     fs.mkdirSync(dir, { recursive: true })
     this.principalSecret = randomBytes(32).toString('hex')
@@ -118,6 +118,7 @@ export class Stack {
       channels: this.channels.map((c) => ({
         guide_number: c.number, guide_name: c.name, file: c.path,
         video_codec: c.video, audio_codec: c.audio, hd: c.height >= 720,
+        ...(c.frequency ? { frequency: c.frequency, program: c.program } : {}),
       })),
       log: this.log,
       faults: { seed: 1, faults: this.faults },
@@ -137,6 +138,13 @@ export class Stack {
       for (const c of this.channels) c.id = items.find((i) => i.name === c.name || i.name.endsWith(` ${c.name}`))?.stream_id
       return this.channels.every((c) => c.id !== undefined)
     }, 60000)
+    if (this.whole) {
+      // Every frequency is tried with an idle tuner first.
+      const all = new Set(this.channels.map((c) => c.frequency)).size
+      const log = path.join(this.dir, 'service.log')
+      await this.until('the frequencies to be tried', () =>
+        fs.readFileSync(log, 'utf8').split('tuned whole').length > all, 300_000)
+    }
     return this
   }
 
@@ -158,6 +166,7 @@ export class Stack {
         INTERNAL_PRINCIPAL_SECRET: this.principalSecret,
         STREAM_TOKEN_SECRET: this.streamSecret,
         HDHOMERUN_DISCOVER: '0',
+        IPTV_TUNER_WHOLE: this.whole ? '1' : '0',
         ...(this.target === 'tuner'
           ? { HDHOMERUN_HOSTS: `127.0.0.1:${this.tunerPort}` }
           : {

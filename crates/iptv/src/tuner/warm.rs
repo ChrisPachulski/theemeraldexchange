@@ -15,14 +15,14 @@
 //! device for [`BACK_OFF`] after it says another app has its tuners.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use sqlx::SqlitePool;
 use tokio::time::Instant;
 
 use super::device::StreamRefusal;
-use super::pool::{Lease, Purpose};
+use super::pool::{Lease, Purpose, Unit};
+use super::sync::Mutex;
 use super::{TunerError, Tuners, store};
 
 /// An intent not renewed for this long is over.
@@ -182,7 +182,7 @@ impl Warmer {
 }
 
 /// Recordings starting within [`RECORDING_SOON`] on a tuner channel.
-async fn recordings_soon(db: &SqlitePool) -> Result<i64, sqlx::Error> {
+pub(super) async fn recordings_soon(db: &SqlitePool) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM dvr_recordings WHERE status = 'scheduled' AND channel_stream_id >= ?1 \
          AND julianday(start_utc) - COALESCE(pad_start_secs, 0) / 86400.0 <= julianday('now', ?2) AND julianday(stop_utc) > julianday('now')",
@@ -238,27 +238,36 @@ impl Tuners {
                 }
                 st.avoid.get(device).is_some_and(|t| *t > Instant::now())
             };
-            let mut busy: Vec<i64> = Vec::new();
-            let mut used = 0;
-            for (channel, purpose) in self.leases.tuners_in_use(device) {
-                if !purpose.is_idle() {
-                    used += 1;
-                    busy.push(channel);
+            let (mut tuned, busy, used) = self.leases.wanted_in_use(device);
+            // One stays free to find out which channels share a frequency.
+            let learn = usize::from(self.to_learn.lock().unwrap().contains(device));
+            let mut free = (self.leases.capacity(device))
+                .saturating_sub(used + reserve + learn + w.policy.spare)
+                .min(w.policy.max);
+            let mut take: Vec<i64> = Vec::new();
+            if !avoid && !self.scan_watched(device) {
+                for c in wanted.iter().copied() {
+                    let unit = self.leases.unit_of(device, c);
+                    if !channels.contains(&c) || busy.contains(&c) {
+                        continue;
+                    }
+                    if !tuned.contains(&unit) {
+                        if free == 0 {
+                            continue;
+                        }
+                        free -= 1;
+                        tuned.insert(unit);
+                    }
+                    take.push(c);
+                }
+                // The rest of a frequency that is tuned whole costs no tuner.
+                for c in channels {
+                    let whole = matches!(self.leases.unit_of(device, *c), u @ Unit::Carrier(_) if tuned.contains(&u));
+                    if whole && !busy.contains(c) && !take.contains(c) {
+                        take.push(*c);
+                    }
                 }
             }
-            let free = (self.leases.capacity(device))
-                .saturating_sub(used + reserve + w.policy.spare)
-                .min(w.policy.max);
-            let take: Vec<i64> = wanted
-                .iter()
-                .copied()
-                .filter(|c| channels.contains(c) && !busy.contains(c))
-                .take(if avoid || self.scan_watched(device) {
-                    0
-                } else {
-                    free
-                })
-                .collect();
             let dropped: Vec<Lease> = {
                 let mut st = w.st.lock().unwrap();
                 let gone: Vec<_> = st

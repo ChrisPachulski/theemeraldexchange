@@ -21,6 +21,9 @@ impl From<TunerError> for ApiError {
             TunerError::UnknownChannel => (StatusCode::NOT_FOUND, "unknown_channel"),
             TunerError::InUse => (StatusCode::CONFLICT, "tuner_in_use"),
             TunerError::ScanNotPossible => (StatusCode::CONFLICT, "scan_not_possible"),
+            TunerError::TooMany => (StatusCode::CONFLICT, "too_many_tuners"),
+            TunerError::Removed => (StatusCode::CONFLICT, "tuner_removed"),
+            TunerError::Configured => (StatusCode::CONFLICT, "tuner_configured"),
             TunerError::Db(m) => {
                 tracing::error!("tuner db error: {m}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
@@ -90,6 +93,18 @@ pub(crate) async fn add(
         .ok_or(TunerError::BadHost)?;
     let d = s.streams.tuners.add_host(&s.pool, host, "manual").await?;
     Ok((StatusCode::CREATED, Json(describe(&s, d).await)).into_response())
+}
+
+/// Forget a tuner and its channels. It stays away until it is named again, by
+/// `add` or HDHOMERUN_HOSTS, even if it goes on answering discovery.
+pub(crate) async fn remove(
+    State(s): State<AppState>,
+    claims: Claims,
+    Path(device): Path<String>,
+) -> ApiResult {
+    require_admin(&s, &claims)?;
+    s.streams.tuners.remove(&s.pool, &device).await?;
+    Ok(Json(json!({ "ok": true })).into_response())
 }
 
 /// Run one discovery pass now (configured hosts, known devices, the UDP

@@ -259,19 +259,27 @@ impl Episode {
         if !self.start_utc.is_empty() && self.start_utc == o.start_utc {
             return true;
         }
+        self.compare(o).unwrap_or(false)
+    }
+
+    /// Whether two airings are the same episode going by what they say of
+    /// themselves, air time aside: the first of programme id, season/episode,
+    /// sub-title and original air date that both carry. None when they have
+    /// none of those in common (nothing to tell by).
+    pub fn compare(&self, o: &Episode) -> Option<bool> {
         if let (Some(a), Some(b)) = (self.episode_pid(), o.episode_pid()) {
-            return a == b;
+            return Some(a == b);
         }
         if let (Some(a), Some(b)) = (self.episode, o.episode) {
-            return a == b && self.season == o.season;
+            return Some(a == b && self.season == o.season);
         }
         if let (Some(a), Some(b)) = (&self.sub_title, &o.sub_title) {
-            return a == b;
+            return Some(a == b);
         }
         if let (Some(a), Some(b)) = (&self.original_air_date, &o.original_air_date) {
-            return a == b;
+            return Some(a == b);
         }
-        false
+        None
     }
 
     /// A stable name for the episode (the recording's `program_key`).
@@ -415,6 +423,21 @@ pub fn parse_rule(body: &Value, base: Option<&Rule>) -> Result<Rule, &'static st
     }
     if !(-MAX_PRIORITY..=MAX_PRIORITY).contains(&r.priority) {
         return Err("invalid_priority");
+    }
+    // A new rule on a provider channel gets no padding and no live-event
+    // extension it was not sent: each extra minute there holds one of the
+    // account's connections. A rule on a tuner channel keeps the defaults.
+    let antenna = r.channel_stream_id.is_some_and(crate::tuner::is_tuner_id);
+    if base.is_none() && !antenna {
+        if !has("pad_start_secs") {
+            r.pad_start_secs = 0;
+        }
+        if !has("pad_stop_secs") {
+            r.pad_stop_secs = 0;
+        }
+        if !has("extend_mode") {
+            r.extend_mode = "never".into();
+        }
     }
     r.title_norm = normalize_title(&r.title);
     if r.title_norm.is_empty() {
@@ -699,6 +722,8 @@ pub fn clusters(cands: &[Candidate]) -> Vec<Vec<Candidate>> {
 
 /// An episode somebody already has, wants or turned down.
 struct Known {
+    /// The recording's id; None for a history entry.
+    id: Option<String>,
     ep: Episode,
     /// A recording's status, or "history".
     status: String,
@@ -713,6 +738,7 @@ impl Known {
             .hard()
             .map_or(0.0, |(a, b)| (b - a).max(1) as f64 / 1000.0);
         Known {
+            id: Some(r.id.clone()),
             ep: Episode::of_recording(r),
             status: r.status.clone(),
             rule_id: r.rule_id.clone(),
@@ -752,6 +778,7 @@ async fn known(pool: &SqlitePool) -> sqlx::Result<Vec<Known>> {
     .await?;
     for (rule_id, series_id, title_norm, program_id, season, episode, sub_title, date) in history {
         out.push(Known {
+            id: None,
             ep: Episode {
                 series_id,
                 title_norm: title_norm.unwrap_or_default(),
@@ -895,18 +922,70 @@ async fn retime(
 /// Where `rec` is in `cands`: the airing at its own start on its channel, else
 /// (the programme moved) the nearest airing of the same episode on that
 /// channel.
-fn find<'a>(rec: &Recording, cands: &'a [Candidate]) -> Option<&'a Candidate> {
-    let mine = cands
-        .iter()
-        .filter(|c| c.channel_stream_id == rec.channel_stream_id);
-    if let Some(c) = mine.clone().find(|c| c.row.start_utc == rec.start_utc) {
-        return Some(c);
-    }
-    let ep = Episode::of_recording(rec);
-    let start = rec.hard()?.0;
-    mine.filter(|c| ep.has_identity() && c.ep.has_identity() && c.ep.same(&ep))
-        .filter(|c| (c.start - start).abs() <= MOVE_WINDOW_MS)
-        .min_by_key(|c| (c.start - start).abs())
+///
+/// `twins` are the stream ids of the same channel on other tuner devices. A
+/// recording the planner moved to another device is still the rule's
+/// recording of that airing: it is found through the rule's own channel and
+/// stays on the channel it was moved to (the candidate comes back rewritten
+/// to it), instead of being deleted and scheduled again at every pass.
+fn find(rec: &Recording, cands: &[Candidate], twins: &[i64]) -> Option<Candidate> {
+    let on = |channels: &[i64]| -> Option<Candidate> {
+        let mine = cands
+            .iter()
+            .filter(|c| channels.contains(&c.channel_stream_id));
+        if let Some(c) = mine.clone().find(|c| c.row.start_utc == rec.start_utc) {
+            return Some(c.clone());
+        }
+        let ep = Episode::of_recording(rec);
+        let start = rec.hard()?.0;
+        mine.filter(|c| ep.has_identity() && c.ep.has_identity() && c.ep.same(&ep))
+            .filter(|c| (c.start - start).abs() <= MOVE_WINDOW_MS)
+            .min_by_key(|c| (c.start - start).abs())
+            .cloned()
+    };
+    on(&[rec.channel_stream_id]).or_else(|| {
+        let mut c = on(twins)?;
+        c.channel_stream_id = rec.channel_stream_id;
+        c.channel_name = rec.channel_name.clone();
+        Some(c)
+    })
+}
+
+/// The guide now lists another episode in the recording's slot: give the
+/// recording that episode's identity, so that what gets recorded is what is
+/// remembered as recorded.
+async fn reidentify(
+    pool: &SqlitePool,
+    rec: &Recording,
+    c: &Candidate,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE dvr_recordings SET title = COALESCE(?, title), program_key = ?, series_key = ?,
+            program_id = ?, sub_title = ?, season = ?, episode = ?, original_air_date = ?,
+            is_live = ?, updated_at = ?
+          WHERE id = ? AND status IN ('scheduled','recording')",
+    )
+    .bind(&c.row.title)
+    .bind(c.ep.key())
+    .bind(&c.row.series_id)
+    .bind(&c.row.program_id)
+    .bind(&c.row.sub_title)
+    .bind(c.row.season)
+    .bind(c.row.episode)
+    .bind(&c.row.original_air_date)
+    .bind(c.row.is_live)
+    .bind(iso(now))
+    .bind(&rec.id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// True when `c` is in the recording's own slot and says it is another
+/// episode than the recording was scheduled for.
+fn another_episode(rec: &Recording, c: &Candidate) -> bool {
+    c.row.start_utc == rec.start_utc && Episode::of_recording(rec).compare(&c.ep) == Some(false)
 }
 
 /// One-off recordings picked from the guide follow it too: a programme whose
@@ -943,8 +1022,13 @@ async fn follow_guide(
         })
         .filter(|c| c.ep.same_series(&Episode::of_recording(rec)))
         .collect();
-    match find(rec, &cands) {
-        Some(c) => retime(pool, rec, c, rec.status == "recording", now).await,
+    match find(rec, &cands, &[]) {
+        Some(c) if another_episode(rec, &c) => {
+            reidentify(pool, rec, &c, now).await?;
+            retime(pool, rec, &c, rec.status == "recording", now).await?;
+            Ok(true)
+        }
+        Some(c) => retime(pool, rec, &c, rec.status == "recording", now).await,
         None => Ok(false),
     }
 }
@@ -973,6 +1057,8 @@ async fn remember(pool: &SqlitePool, rec: &Recording, now: DateTime<Utc>) -> sql
     Ok(())
 }
 
+static EXPANDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Bring the schedule in line with the rules and the guide as they are now.
 /// See the module doc. Cheap when there are no rules and nothing follows the
 /// guide.
@@ -981,6 +1067,10 @@ pub async fn expand<R: Recorder>(
     recorder: &R,
     now: DateTime<Utc>,
 ) -> sqlx::Result<ExpandReport> {
+    // One pass at a time. It runs from the scheduler and from every request
+    // that changes the schedule; two passes at once would both find the same
+    // episode unscheduled and schedule it twice.
+    let _one_at_a_time = EXPANDING.lock().await;
     let mut report = ExpandReport::default();
     recorder.refresh().await;
     let rules = list_rules(pool).await?;
@@ -1018,7 +1108,36 @@ pub async fn expand<R: Recorder>(
             }
             continue;
         }
-        match find(&rec, of(rule_id)) {
+        let twins: Vec<i64> = recorder
+            .elsewhere(rec.channel_stream_id)
+            .await
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let found = find(&rec, of(rule_id), &twins);
+        match found.as_ref() {
+            // The slot now holds another episode. One that is already
+            // recorded or scheduled elsewhere is not recorded again; any
+            // other becomes what this recording is of.
+            Some(c) if another_episode(&rec, c) => {
+                let settled = tried.iter().any(|k| {
+                    k.id.as_deref() != Some(rec.id.as_str()) && k.settles() && k.ep.same(&c.ep)
+                });
+                let stale = enabled.iter().any(|r| {
+                    &r.id == rule_id && r.new_only && !still_new(r, c, of(rule_id), &tried)
+                });
+                if (settled || stale) && !recording {
+                    sqlx::query("DELETE FROM dvr_recordings WHERE id = ? AND status = 'scheduled'")
+                        .bind(&rec.id)
+                        .execute(pool)
+                        .await?;
+                    report.removed += 1;
+                } else {
+                    reidentify(pool, &rec, c, now).await?;
+                    retime(pool, &rec, c, recording, now).await?;
+                    report.updated += 1;
+                }
+            }
             // A rule that now records new episodes only lets go of the
             // repeats it had scheduled (it was changed from "all"), except a
             // repeat that is its second chance at an episode it lost.
@@ -1142,17 +1261,33 @@ pub async fn expand<R: Recorder>(
     ))
     .fetch_all(pool)
     .await?;
-    for rec in &done {
+    // Only a recording with (nearly) all of its programme counts as the
+    // episode recorded. A fragment is not remembered, so the repeat is taken.
+    for rec in done.iter().filter(|r| Known::of(r).good) {
         remember(pool, rec, now).await?;
     }
     for rule in &rules {
         let Some(keep) = rule.keep_last.filter(|k| *k > 0) else {
             continue;
         };
-        let old = done
+        // "Keep the last N" counts good recordings. A fragment neither takes
+        // a place among the N nor pushes a good episode out; it goes once N
+        // good ones newer than it exist.
+        let mut good = 0i64;
+        let mut old: Vec<&Recording> = Vec::new();
+        for r in done
             .iter()
             .filter(|r| r.rule_id.as_deref() == Some(rule.id.as_str()) && !r.protected)
-            .skip(keep as usize);
+        {
+            if Known::of(r).good {
+                good += 1;
+                if good > keep {
+                    old.push(r);
+                }
+            } else if good >= keep {
+                old.push(r);
+            }
+        }
         for rec in old {
             let gone = sqlx::query(
                 "DELETE FROM dvr_recordings WHERE id = ? AND status = 'completed' AND protected = 0",
@@ -1503,51 +1638,60 @@ pub(crate) async fn preview_route(
     Ok(json_ok(&json!({ "airings": airings })))
 }
 
-/// The other showings of a recording's episode in the guide now, matched the
-/// way rules dedupe (`Episode::same`), soonest first: where a conflicted
-/// recording could be made instead. Its own showing is left out.
+/// For each recording, the other showings of its episode in the guide now,
+/// matched the way rules dedupe (`Episode::same`), soonest first: where a
+/// conflicted recording could be made instead. Its own showing is left out.
+/// One pass over the guide for all of them.
 pub(crate) async fn other_airings(
     pool: &SqlitePool,
-    rec: &Recording,
+    recs: &[&Recording],
     now: DateTime<Utc>,
-) -> sqlx::Result<Vec<Value>> {
-    // The recording, seen as a rule for its own series on any channel.
-    let probe = Rule {
-        id: "airings".into(),
-        title: rec.title.clone(),
-        title_norm: normalize_title(&rec.title),
-        series_id: rec.series_key.clone(),
-        channel_stream_id: Some(rec.channel_stream_id),
-        any_channel: true,
-        ..Rule::default()
-    };
-    let ep = Episode::of_recording(rec);
-    let cands = candidates(pool, &[&probe], now).await?;
-    Ok(cands
-        .get("airings")
-        .into_iter()
-        .flatten()
-        .filter(|c| c.ep.same(&ep))
-        .filter(|c| {
-            !(c.channel_stream_id == rec.channel_stream_id && c.row.start_utc == rec.start_utc)
+) -> sqlx::Result<HashMap<String, Vec<Value>>> {
+    // Each recording, seen as a rule for its own series on any channel.
+    let probes: Vec<Rule> = recs
+        .iter()
+        .map(|rec| Rule {
+            id: rec.id.clone(),
+            title: rec.title.clone(),
+            title_norm: normalize_title(&rec.title),
+            series_id: rec.series_key.clone(),
+            channel_stream_id: Some(rec.channel_stream_id),
+            any_channel: true,
+            ..Rule::default()
         })
-        .filter(|c| c.stop > now.timestamp_millis() + MIN_REMAINING_MS)
-        .take(MAX_OTHER_AIRINGS)
-        .map(|c| {
-            json!({
-                "channel_stream_id": c.channel_stream_id,
-                "channel_name": c.channel_name,
-                "start_utc": c.row.start_utc,
-                "stop_utc": c.row.stop_utc,
-                "title": c.row.title,
-                "sub_title": c.row.sub_title,
-                "season": c.row.season,
-                "episode": c.row.episode,
-                "is_new": c.row.is_new,
-                "is_repeat": c.row.is_repeat,
+        .collect();
+    let cands = candidates(pool, &probes.iter().collect::<Vec<_>>(), now).await?;
+    let mut out = HashMap::new();
+    for rec in recs {
+        let ep = Episode::of_recording(rec);
+        let airings: Vec<Value> = cands
+            .get(&rec.id)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.ep.same(&ep))
+            .filter(|c| {
+                !(c.channel_stream_id == rec.channel_stream_id && c.row.start_utc == rec.start_utc)
             })
-        })
-        .collect())
+            .filter(|c| c.stop > now.timestamp_millis() + MIN_REMAINING_MS)
+            .take(MAX_OTHER_AIRINGS)
+            .map(|c| {
+                json!({
+                    "channel_stream_id": c.channel_stream_id,
+                    "channel_name": c.channel_name,
+                    "start_utc": c.row.start_utc,
+                    "stop_utc": c.row.stop_utc,
+                    "title": c.row.title,
+                    "sub_title": c.row.sub_title,
+                    "season": c.row.season,
+                    "episode": c.row.episode,
+                    "is_new": c.row.is_new,
+                    "is_repeat": c.row.is_repeat,
+                })
+            })
+            .collect();
+        out.insert(rec.id.clone(), airings);
+    }
+    Ok(out)
 }
 
 pub(crate) async fn patch_route(

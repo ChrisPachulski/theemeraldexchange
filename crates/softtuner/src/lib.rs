@@ -13,8 +13,9 @@ mod server;
 pub mod synth;
 pub mod truth;
 pub mod ts;
+pub mod whole;
 
-pub use config::{Channel, Config, Join, Xtream};
+pub use config::{Channel, Config, Join, WholeFrequency, Xtream};
 pub use fault::{Clock, Fault, FaultPlan, Kind, PullMode, Resume};
 pub use server::{Handle, Tuner, TunerUse};
 pub use truth::{Event, GroundTruth, Interval, State};

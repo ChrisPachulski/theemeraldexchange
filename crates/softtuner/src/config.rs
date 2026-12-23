@@ -29,6 +29,10 @@ pub struct Channel {
     /// What status.json reports while tuned, Hz (made up when absent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frequency: Option<u64>,
+    /// Its programme number on `frequency`. Channels that have both are sent
+    /// together by `/auto/ch<frequency>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<u16>,
 }
 
 fn mpeg2() -> String {
@@ -49,8 +53,22 @@ impl Channel {
             hd: true,
             drm: false,
             frequency: None,
+            program: None,
         }
     }
+}
+
+/// What `/auto/ch<Hz>` does. Which of these a real device does is not known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WholeFrequency {
+    /// Every programme on the frequency.
+    #[default]
+    All,
+    /// Only the first one, as `/auto/v` would send it.
+    FirstOnly,
+    /// 404.
+    Refuse,
 }
 
 /// Where in the loop a new viewer starts.
@@ -102,6 +120,7 @@ pub struct Config {
     /// How long a simulated channel scan takes.
     pub scan_seconds: f64,
     pub channels: Vec<Channel>,
+    pub whole_frequency: WholeFrequency,
     pub faults: FaultPlan,
     pub xtream: Xtream,
     pub join: Join,
@@ -131,6 +150,7 @@ impl Default for Config {
             model_number: "SOFTTUNER".into(),
             scan_seconds: 10.0,
             channels: Vec::new(),
+            whole_frequency: WholeFrequency::default(),
             faults: FaultPlan::default(),
             xtream: Xtream::default(),
             join: Join::Live,
@@ -181,6 +201,17 @@ impl Config {
             }
             if c.file.is_none() && !c.drm {
                 return Err(format!("channel {}: needs a `file`", c.guide_number));
+            }
+            if let Some(n) = c.program {
+                let twice = self.channels[..i]
+                    .iter()
+                    .any(|o| o.frequency == c.frequency && o.program == c.program);
+                if c.frequency.is_none() || !(1..=100).contains(&n) || twice {
+                    return Err(format!(
+                        "channel {}: `program` needs a `frequency` and a number from 1 to 100 of its own there",
+                        c.guide_number
+                    ));
+                }
             }
         }
         self.faults.validate()?;

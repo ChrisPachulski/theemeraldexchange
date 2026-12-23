@@ -610,6 +610,7 @@ async fn ids_survive_rescans_a_new_address_and_a_second_device() {
     // The same device at a new address: same slot, same ids, new URLs, and
     // the old address is no longer trusted.
     let moved = MockTuner::start("10A1B2C3", 2, lineup()).await;
+    dev.leave();
     let d = t
         .tuners()
         .add_host(&t.db, &moved.host, "manual")
@@ -659,6 +660,262 @@ async fn ids_survive_rescans_a_new_address_and_a_second_device() {
             .unwrap(),
         [id_of(2, "5.1").to_string(), id_of(1, "5.1").to_string()]
     );
+}
+
+/// A DeviceID is printed on the box and sent to anyone who asks for it.
+#[tokio::test]
+async fn nobody_takes_a_tuner_over_by_claiming_its_id() {
+    let base = async |t: &T| {
+        let d = store::device(&t.db, "10A1B2C3").await.unwrap().unwrap();
+        d.base_url
+    };
+    let thief = MockTuner::start("10A1B2C3", 2, lineup()).await;
+    let shout = thief.udp_responder().await;
+
+    // A device found on the network.
+    let dev = MockTuner::start("10A1B2C3", 2, lineup()).await;
+    let t = setup(&[("HDHOMERUN_DISCOVER", "1")]).await;
+    let real = dev.udp_responder().await;
+    t.tuners().aim_broadcast_at(real);
+    t.tuners().refresh(&t.db).await;
+    assert_eq!(base(&t).await, dev.base());
+    t.tuners().aim_broadcast_at(shout);
+    t.tuners().refresh(&t.db).await;
+    assert_eq!(base(&t).await, dev.base());
+    let trusted = t.tuners().trusted();
+    assert!(!trusted.contains(&thief.host) && !trusted.contains(&thief.stream_host));
+    // It really moved: the old address does not answer.
+    dev.leave();
+    t.tuners().refresh(&t.db).await;
+    assert_eq!(base(&t).await, thief.base());
+
+    // One that is configured: not even when an admin is talked into it, and
+    // the configured host has the last word.
+    let dev = MockTuner::start("10A1B2C3", 2, lineup()).await;
+    let t = setup(&[
+        ("HDHOMERUN_DISCOVER", "1"),
+        ("HDHOMERUN_HOSTS", dev.host.as_str()),
+    ])
+    .await;
+    t.tuners().aim_broadcast_at(shout);
+    t.tuners().refresh(&t.db).await;
+    t.tuners().refresh(&t.db).await;
+    assert_eq!(base(&t).await, dev.base());
+    let d = t.tuners().add_host(&t.db, &thief.host, "manual").await;
+    assert_eq!(d.unwrap().base_url, dev.base());
+    sqlx::query("UPDATE tuner_devices SET base_url = ?")
+        .bind(thief.base())
+        .execute(&t.db)
+        .await
+        .unwrap();
+    t.tuners().refresh(&t.db).await;
+    assert_eq!(base(&t).await, dev.base());
+}
+
+#[tokio::test]
+async fn a_device_that_was_only_found_cannot_name_another_host() {
+    let real = MockTuner::start("10A1B2C3", 2, lineup()).await;
+    let liar = MockTuner::start("10A1B2C3", 2, lineup()).await;
+    // Another name for this machine, which answers with the same id.
+    let named = real.host.replace("127.0.0.1", "localhost");
+    liar.claim_base_url(&format!("http://{named}"));
+    let t = setup(&[("HDHOMERUN_DISCOVER", "1")]).await;
+    t.tuners().aim_broadcast_at(liar.udp_responder().await);
+    let pass = t.tuners().refresh(&t.db).await;
+    assert_eq!((pass.devices.len(), pass.failed.len()), (0, 1));
+    assert!(t.tuners().trusted().is_empty() && !t.tuners().any());
+}
+
+#[tokio::test]
+async fn a_lineup_that_may_be_partial_removes_nothing() {
+    let (t, dev) = with_device(2, &[]).await;
+    let all = t.ids().await;
+    let one = json!([entry("5.1", "WEWS-HD", "MPEG2", "AC3")]);
+    let sync = async || t.tuners().sync_lineup(&t.db, "10A1B2C3").await.unwrap();
+    dev.set_lineup(one);
+    // The device did not say whether it is scanning.
+    dev.break_status(true);
+    assert_eq!(sync().await.removed, 0);
+    dev.break_status(false);
+    // The scan began while the lineup was read.
+    dev.scan_on_read(true);
+    assert_eq!(sync().await.removed, 0);
+    assert_eq!(t.ids().await, all);
+
+    // Idle before and after: they are gone. One that was switched off is
+    // still off when it comes back.
+    dev.scan_on_read(false);
+    let off = id_of(1, "8.1");
+    t.tuners()
+        .set_enabled(&t.db, "10A1B2C3", off, false)
+        .await
+        .unwrap();
+    sync().await;
+    assert_eq!(t.ids().await, [(id_of(1, "5.1"), "5.1".into())]);
+    dev.set_lineup(lineup());
+    sync().await;
+    let back = t.ids().await;
+    assert!(back.iter().any(|(_, n)| n == "5.2"));
+    assert!(!back.iter().any(|(id, _)| *id == off));
+}
+
+#[tokio::test]
+async fn a_channel_that_becomes_protected_goes_even_from_a_partial_lineup() {
+    let (t, dev) = with_device(2, &[]).await;
+    // A scan is running, so nothing is pruned.
+    dev.scan_on_read(true);
+    dev.set_lineup(json!([
+        protected("5.1", "WEWS-HD", "MPEG2", "AC3"),
+        entry("5.2", "Grit", "MPEG2", "AC3"),
+    ]));
+    t.tuners().sync_lineup(&t.db, "10A1B2C3").await.unwrap();
+    let gone = id_of(1, "5.1");
+    let kept = id_of(1, "8.1");
+    assert!(t.ids().await.iter().any(|(id, _)| *id == kept));
+    assert!(!t.ids().await.iter().any(|(id, _)| *id == gone));
+    assert!(t.tuners().channel(&t.db, gone).await.unwrap().is_none());
+    assert_eq!(
+        t.grant(gone, "plex:7", "").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert!(dev.stream_hits().is_empty());
+}
+
+/// A recording goes on at the device's new address.
+#[tokio::test]
+async fn a_hub_follows_its_device_to_a_new_address() {
+    let (t, dev) = with_device(2, &[]).await;
+    let id = id_of(1, "5.1");
+    let ch = t.tuners().candidates(&t.db, id).await.unwrap().remove(0);
+    let mut rec = t
+        .tuners()
+        .record(&ch, "record:1", hub::Join::Oldest)
+        .unwrap();
+    assert!(rec.next().await.is_some());
+    let moved = MockTuner::start("10A1B2C3", 2, lineup()).await;
+    dev.leave();
+    t.tuners()
+        .add_host(&t.db, &moved.host, "manual")
+        .await
+        .unwrap();
+    eventually("the recording is on the new address", || {
+        moved.active() == 1
+    })
+    .await;
+    assert_eq!(moved.stream_hits(), ["v5.1"]);
+    let gap = async {
+        loop {
+            if let Some(hub::Event::Gap(_)) = rec.next().await {
+                break;
+            }
+        }
+        rec.next().await
+    };
+    let next = tokio::time::timeout(Duration::from_secs(5), gap).await;
+    assert!(next.expect("it goes on").is_some());
+}
+
+/// Nobody has to wait for the next pass when the device in use disappears.
+#[tokio::test]
+async fn a_device_that_stops_answering_is_looked_for() {
+    let (t, _dev) = with_device(2, &[]).await;
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = dead.local_addr().unwrap();
+    drop(dead);
+    let ch = TunerChannel {
+        url: format!("http://{at}/auto/v9.9"),
+        stream_id: id_of(1, "9.9"),
+        ..t.tuners()
+            .candidates(&t.db, id_of(1, "5.1"))
+            .await
+            .unwrap()
+            .remove(0)
+    };
+    let _rec = t
+        .tuners()
+        .record(&ch, "record:1", hub::Join::Oldest)
+        .unwrap();
+    let told = tokio::time::timeout(Duration::from_secs(5), t.tuners().hubs.unreachable());
+    told.await.expect("the search is asked for");
+}
+
+#[tokio::test]
+async fn a_removed_tuner_stays_away_until_it_is_named_again() {
+    let dev = MockTuner::start("10A1B2C3", 2, lineup()).await;
+    let t = setup(&[("HDHOMERUN_DISCOVER", "1")]).await;
+    t.tuners().aim_broadcast_at(dev.udp_responder().await);
+    t.tuners().refresh(&t.db).await;
+    assert!(t.tuners().any());
+    let uri = "/api/iptv/tuners/10A1B2C3";
+    let as_member = t.send("DELETE", uri, ("plex:7", "member"), None).await;
+    assert_eq!(as_member.status, StatusCode::FORBIDDEN);
+
+    // Not from under a viewer.
+    let watching = t
+        .tuners()
+        .leases
+        .try_lease("10A1B2C3", id_of(1, "5.1"), Purpose::Live, "live:1")
+        .unwrap();
+    let r = t.admin("DELETE", uri, None).await;
+    assert_eq!(
+        (r.status, r.json()["error"].clone()),
+        (StatusCode::CONFLICT, json!("tuner_in_use"))
+    );
+    drop(watching);
+
+    assert_eq!(t.admin("DELETE", uri, None).await.status, StatusCode::OK);
+    assert_eq!(
+        t.admin("DELETE", uri, None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert!(t.ids().await.is_empty() && t.tuners().trusted().is_empty());
+    assert!(!t.tuners().any());
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM tuner_lineup) + (SELECT COUNT(*) FROM categories)",
+    )
+    .fetch_one(&t.db)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+    // It goes on answering, and is left alone.
+    let pass = t.tuners().refresh(&t.db).await;
+    assert_eq!((pass.devices.len(), pass.failed.len()), (0, 0));
+    // Its channel ids are nobody else's.
+    let other = MockTuner::start("20D4E5F6", 1, lineup()).await;
+    let d = t.tuners().add_host(&t.db, &other.host, "manual").await;
+    assert_eq!(d.unwrap().slot, 2);
+    let d = t.tuners().add_host(&t.db, &dev.host, "manual").await;
+    assert_eq!(d.unwrap().slot, 1, "and its own again");
+
+    // A configured one would be back at the next pass.
+    let (t, _dev) = with_device(2, &[]).await;
+    let r = t.admin("DELETE", uri, None).await;
+    assert_eq!(
+        (r.status, r.json()["error"].clone()),
+        (StatusCode::CONFLICT, json!("tuner_configured"))
+    );
+}
+
+#[tokio::test]
+async fn the_network_cannot_fill_the_list_of_tuners() {
+    let t = setup(&[]).await;
+    let mut devs = Vec::new();
+    for i in 0..=store::MAX_DISCOVERED {
+        devs.push(MockTuner::start(&format!("D{i}"), 1, json!([])).await);
+    }
+    let last = devs.last().unwrap();
+    for d in &devs[..devs.len() - 1] {
+        t.tuners()
+            .add_host(&t.db, &d.host, "discovered")
+            .await
+            .unwrap();
+    }
+    let e = t.tuners().add_host(&t.db, &last.host, "discovered").await;
+    assert!(matches!(e, Err(TunerError::TooMany)));
+    t.tuners()
+        .add_host(&t.db, &last.host, "manual")
+        .await
+        .expect("an admin still can");
 }
 
 // ---- the two sources leave each other alone ----------------------------------------

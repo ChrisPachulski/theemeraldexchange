@@ -25,6 +25,7 @@ pub mod journal;
 pub mod plan;
 pub mod playback;
 pub mod rules;
+pub mod tsfix;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path as FsPath, PathBuf};
@@ -60,11 +61,18 @@ pub const TICK_EVERY: Duration = Duration::from_secs(20);
 /// How often it runs while anything is recording: every second a capture is
 /// down is air time lost, so an open window is looked at this often.
 pub const ACTIVE_TICK: Duration = Duration::from_secs(1);
+
+/// How long before a tuner recording's start its channel is asked for, so
+/// that the tuner has tuned and locked and a key picture is in hand when the
+/// recording starts. The early hold is one any viewer or other recording can
+/// take (see [`Recorder::prepare`]); it is no part of the recording's window.
+pub const TUNE_LEAD_MS: i64 = 15_000;
 /// The rule expander also runs this often, guide change or not.
 const EXPAND_EVERY: Duration = Duration::from_secs(15 * 60);
 
-/// Start this early and end this late unless the recording or rule says
-/// otherwise.
+/// Start this early and end this late on a tuner channel unless the
+/// recording or rule says otherwise. A provider channel gets no padding it
+/// was not asked for (see `schedule`).
 pub const DEFAULT_PAD_START_SECS: i64 = 60;
 pub const DEFAULT_PAD_STOP_SECS: i64 = 180;
 /// Extra end time for a sports or live programme, and its ceiling.
@@ -319,6 +327,27 @@ fn airings_of(other: &Elsewhere) -> HashMap<String, Vec<plan::Airing>> {
 }
 
 /// Point a scheduled recording at the same channel on another device.
+/// A recording that lost because its tuner device is gone (its source group
+/// has no tuner at all) says so, instead of the generic "no tuner".
+pub(crate) fn name_removed(
+    rows: &[Recording],
+    decided: &mut BTreeMap<String, Outcome>,
+    capacity: impl Fn(&str) -> usize,
+) {
+    for r in rows {
+        if crate::tuner::is_tuner_id(r.channel_stream_id)
+            && capacity(&source_group(r.channel_stream_id)) == 0
+            && let Some(Outcome::Lose { lost_to, reason }) = decided.get_mut(&r.id)
+        {
+            *lost_to = None;
+            *reason = plan::TUNER_REMOVED;
+        }
+    }
+}
+
+/// What the row of a recording that could not be made for that reason says.
+pub const TUNER_REMOVED_ERROR: &str = capture::TUNER_REMOVED;
+
 pub(crate) async fn rechannel(
     pool: &SqlitePool,
     rec: &mut Recording,
@@ -351,6 +380,8 @@ pub struct Plan {
     pub to_stop: Vec<Recording>,
     /// `scheduled` rows whose programme passed unstarted.
     pub to_miss: Vec<Recording>,
+    /// `scheduled` tuner rows that start within [`TUNE_LEAD_MS`].
+    pub to_prepare: Vec<Recording>,
     /// `recording` rows that lost their tuner to a higher priority: capture
     /// stops, the row stays resumable.
     pub to_suspend: Vec<Recording>,
@@ -381,7 +412,22 @@ pub fn transitions(
                 plan.to_start.push(r);
             }
             ("scheduled", Some(p)) => {
-                plan.next_due = Some(plan.next_due.map_or(p.start, |d: i64| d.min(p.start)));
+                // A tuner channel is asked for ahead of time; the tick that
+                // starts the recording is still the one at its start.
+                let lead = if crate::tuner::is_tuner_id(r.channel_stream_id) {
+                    TUNE_LEAD_MS
+                } else {
+                    0
+                };
+                let due = if p.start - lead <= now {
+                    p.start
+                } else {
+                    p.start - lead
+                };
+                plan.next_due = Some(plan.next_due.map_or(due, |d: i64| d.min(due)));
+                if lead > 0 && due == p.start {
+                    plan.to_prepare.push(r);
+                }
             }
             ("recording", Some(p)) if p.stop <= now => plan.to_stop.push(r),
             ("recording", Some(p)) => {
@@ -437,9 +483,19 @@ pub async fn schedule(
     let now = iso(now);
     let p = input.programme.as_ref();
     let ep = p.map(rules::Episode::of);
+    // Padding and the live-event extension that nobody asked for are for
+    // tuner channels only. On a provider channel every extra minute holds
+    // one of the account's few connections, which can keep a viewer out, so
+    // there they apply only when the client or the rule sends them.
+    let antenna = crate::tuner::is_tuner_id(input.channel_stream_id as i64);
+    let (pad_start, pad_stop) = if antenna {
+        (DEFAULT_PAD_START_SECS, DEFAULT_PAD_STOP_SECS)
+    } else {
+        (0, 0)
+    };
     // Sports and live events run over: give them room unless told otherwise.
     let extend = input.extend_secs.unwrap_or_else(|| {
-        if p.is_some_and(rules::GuideRow::runs_over) {
+        if antenna && p.is_some_and(rules::GuideRow::runs_over) {
             DEFAULT_EXTEND_SECS
         } else {
             0
@@ -461,8 +517,8 @@ pub async fn schedule(
     .bind(&input.stop_utc)
     .bind(&now)
     .bind(&now)
-    .bind(input.pad_start_secs.unwrap_or(DEFAULT_PAD_START_SECS))
-    .bind(input.pad_stop_secs.unwrap_or(DEFAULT_PAD_STOP_SECS))
+    .bind(input.pad_start_secs.unwrap_or(pad_start))
+    .bind(input.pad_stop_secs.unwrap_or(pad_stop))
     .bind(extend.clamp(0, MAX_EXTEND_SECS))
     .bind(input.priority)
     .bind(&input.rule_id)
@@ -622,6 +678,13 @@ pub trait Recorder: Send + Sync {
     fn refresh(&self) -> impl Future<Output = ()> + Send {
         async {}
     }
+    /// `soon` are the tuner recordings about to start, all of them: have
+    /// their channels tuned if a tuner is free for it, and let go of any
+    /// channel held for a recording that is not in the list. Never at the
+    /// cost of a viewer or of another recording.
+    fn prepare(&self, _soon: &[Recording]) -> impl Future<Output = ()> + Send {
+        async {}
+    }
     /// The same channel on other source groups (the same guide number on
     /// another tuner device): `(stream id, channel name)`. The planner may
     /// record there instead.
@@ -663,9 +726,10 @@ pub async fn tick<R: Recorder>(
     recorder.refresh().await;
     let mut rows = pending(pool).await?;
     let other = elsewhere(recorder, &rows).await;
-    let decided = plan::assign(&plan_items(&rows, &airings_of(&other)), &|g: &str| {
+    let mut decided = plan::assign(&plan_items(&rows, &airings_of(&other)), &|g: &str| {
         recorder.capacity(g)
     });
+    name_removed(&rows, &mut decided, |g| recorder.capacity(g));
     // A recording with no tuner on its own device and one on another that
     // carries the channel is made there.
     for r in rows.iter_mut() {
@@ -676,8 +740,20 @@ pub async fn tick<R: Recorder>(
             rechannel(pool, r, *id, name, now).await?;
         }
     }
+    let pending_ids: HashSet<String> = rows.iter().map(|r| r.id.clone()).collect();
     let plan = transitions(now, rows, &decided);
+    recorder.prepare(&plan.to_prepare).await;
     let running = recorder.running();
+    // A capture whose row is no longer one to record (cancelled or deleted
+    // by a request that did not reach the recorder, or while it was being
+    // started): nobody else would ever stop it.
+    for id in running.iter().filter(|id| !pending_ids.contains(*id)) {
+        tracing::warn!(
+            recording_id = id,
+            "stopping a capture with no pending recording"
+        );
+        recorder.stop(id).await;
+    }
 
     // Back to back on one channel with no second tuner: the capture that is
     // running carries straight on into the next recording.
@@ -694,7 +770,7 @@ pub async fn tick<R: Recorder>(
         };
         let until = from_ms(plan.until[&b.id]);
         if let Some(path) = recorder.hand_over(&a.id, b, until).await {
-            sqlx::query(
+            let marked = sqlx::query(
                 "UPDATE dvr_recordings SET status='recording', file_path=?, error=NULL, updated_at=?
                   WHERE id=? AND status IN ('scheduled','recording')",
             )
@@ -702,7 +778,12 @@ pub async fn tick<R: Recorder>(
             .bind(iso(now))
             .bind(&b.id)
             .execute(pool)
-            .await?;
+            .await?
+            .rows_affected();
+            if marked == 0 {
+                // Cancelled or deleted while the capture was being handed on.
+                recorder.stop(&b.id).await;
+            }
             handed.insert(a.id.clone());
             handed.insert(b.id.clone());
         }
@@ -730,6 +811,9 @@ pub async fn tick<R: Recorder>(
     }
     for r in &plan.to_miss {
         let why = match decided.get(&r.id) {
+            Some(Outcome::Lose { reason, .. }) if *reason == plan::TUNER_REMOVED => {
+                Some(TUNER_REMOVED_ERROR.to_string())
+            }
             Some(Outcome::Lose { lost_to, reason }) => Some(format!(
                 "conflict: {reason}{}",
                 lost_to
@@ -757,7 +841,7 @@ pub async fn tick<R: Recorder>(
             // Only while still active: a child that already exited (or a
             // cancel) has written the real outcome.
             Ok(Some(path)) => {
-                sqlx::query(
+                let marked = sqlx::query(
                     "UPDATE dvr_recordings SET status='recording', file_path=?, error=NULL, updated_at=?
                       WHERE id=? AND status IN ('scheduled','recording')",
                 )
@@ -765,7 +849,30 @@ pub async fn tick<R: Recorder>(
                 .bind(iso(now))
                 .bind(&r.id)
                 .execute(pool)
-                .await?;
+                .await?
+                .rows_affected();
+                // `r` was read before the awaits above. Cancelled or deleted
+                // since then: the row no longer says "record this", and with
+                // nothing pending under its id no later tick would stop the
+                // capture that was just started.
+                if marked == 0 {
+                    tracing::warn!(
+                        recording_id = r.id,
+                        "recording was cancelled while it was being started; stopping it"
+                    );
+                    recorder.stop(&r.id).await;
+                }
+            }
+            // A recording that already has parts on disk is not failed by a
+            // start that did not work this time (ffmpeg could not be spawned,
+            // a lookup failed): it is tried again on the next tick, and when
+            // its window closes it is settled from what it captured.
+            Err(e) if r.status == "recording" => {
+                tracing::warn!(
+                    recording_id = r.id,
+                    error = e,
+                    "recording could not be resumed; retrying"
+                );
             }
             Err(e) => mark_status(pool, &r.id, "failed", None, Some(&e), now).await?,
         }
@@ -893,6 +1000,10 @@ pub fn build_hub_record_args(file: &str, duration_secs: f64) -> Vec<String> {
     .map(String::from)
     .into();
     a.extend(copy_args("pipe:0", file, duration_secs));
+    // A part that continues the one before it starts between key pictures;
+    // those first frames are the recording's, not junk to drop.
+    let at = a.iter().position(|x| x == "-muxdelay").expect("copy args");
+    a.insert(at, "-copyinkf".into());
     a
 }
 
@@ -1045,7 +1156,8 @@ pub(crate) async fn decisions(
         None => Elsewhere::new(),
     };
     let cap = |g: &str| s.dvr.as_ref().map_or(usize::MAX, |d| d.capacity(g));
-    let decided = plan::assign(&plan_items(&rows, &airings_of(&other)), &cap);
+    let mut decided = plan::assign(&plan_items(&rows, &airings_of(&other)), &cap);
+    name_removed(&rows, &mut decided, cap);
     let titles = rows.into_iter().map(|r| (r.id, r.title)).collect();
     Ok((decided, titles))
 }
@@ -1155,9 +1267,27 @@ pub(crate) async fn get_route(State(s): State<AppState>, Path(id): Path<String>)
 /// Recordings that will not record as scheduled: the ones with no tuner (and
 /// who has it), and the ones whose padding was trimmed. Computed over the
 /// whole future schedule, so a clash days ahead shows now.
-pub(crate) async fn conflicts_route(State(s): State<AppState>) -> ApiResult {
+pub(crate) async fn conflicts_route(State(s): State<AppState>, claims: Claims) -> ApiResult {
+    // It scans the guide for the conflicts' other airings (once, however
+    // many there are), so it is limited per caller like a rule preview, on
+    // a count of its own.
+    let key = format!("conflicts:{}", crate::api::limit_key(&claims));
+    if let Err(r) = recorder(&s)?.preview_limit().check(&key) {
+        return Ok(r);
+    }
     let rows = pending(&s.pool).await.map_err(db)?;
     let (decided, titles) = decisions(&s).await.map_err(db)?;
+    let losers: Vec<&Recording> = rows
+        .iter()
+        .filter(|r| matches!(decided.get(&r.id), Some(Outcome::Lose { .. })))
+        .collect();
+    let mut airings = if losers.is_empty() {
+        HashMap::new()
+    } else {
+        rules::other_airings(&s.pool, &losers, Utc::now())
+            .await
+            .map_err(db)?
+    };
     let by_id: HashMap<&str, &Recording> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
     let mut conflicts = Vec::new();
     let mut trimmed = Vec::new();
@@ -1176,9 +1306,7 @@ pub(crate) async fn conflicts_route(State(s): State<AppState>) -> ApiResult {
                 // and where else the episode is showing.
                 let group = source_group(r.channel_stream_id);
                 let tuners = s.dvr.as_ref().map_or(usize::MAX, |d| d.capacity(&group));
-                let airings = rules::other_airings(&s.pool, r, Utc::now())
-                    .await
-                    .map_err(db)?;
+                let airings = airings.remove(&r.id).unwrap_or_default();
                 conflicts.push(json!({
                     "recording": dto(r, Some(o), &titles),
                     "lost_to": winner(lost_to),
