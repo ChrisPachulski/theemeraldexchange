@@ -5,6 +5,7 @@
 //! The contract (measuring, limits, the measure) is in this crate's README.
 
 mod capture;
+mod dsp;
 mod layout;
 mod signal;
 mod solve;
