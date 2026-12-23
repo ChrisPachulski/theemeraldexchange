@@ -130,6 +130,10 @@ per-feature release; the current package version is 0.9.0.
   eight short-lived tries in a row, which leaves what was recorded playable. A
   stream that ends more than 30 s early counts as an interruption instead of a
   finished recording.
+- Playback on a full transcoder scratch disk is noticed. ffmpeg writes empty
+  segments there without an error, and players were answered 200 with nothing
+  to play. The session now keeps what was written, answers "not ready" when
+  that is nothing, logs it, and goes on when there is room.
 
 ## 2026-09
 
