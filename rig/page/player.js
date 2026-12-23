@@ -274,7 +274,21 @@
         if (first) waitingAfterFirst++
       })
       const inCue = (sec) => (o.cueSeconds || []).includes(sec)
+      // A progressive file resumed at an offset is seeked by the client once
+      // metadata is in; the browser may paint the file's very first frame
+      // before that seek lands. The "first frame" of a resume is the first
+      // one presented after the seek.
+      let awaitingSeek = grant.delivery !== 'hls' && o.startSecs > 0
+      if (awaitingSeek) {
+        video.addEventListener('seeked', () => {
+          awaitingSeek = false
+        }, { once: true })
+      }
       const onFrame = (_now, meta) => {
+        if (awaitingSeek) {
+          video.requestVideoFrameCallback(onFrame)
+          return
+        }
         frames++
         lastMeta = meta
         const s = sampleFrame(video)
