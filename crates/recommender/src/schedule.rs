@@ -71,6 +71,11 @@ pub fn start(pool: SqlitePool, config: Arc<Config>, caches: Arc<Caches>) -> Vec<
                 {
                     tracing::error!("ranker cache warm failed: {e}");
                 }
+                if let Err(e) =
+                    crate::recipes::ranker_prior::warm_if_active(&pool, &config, &caches).await
+                {
+                    tracing::error!("ranker_prior cache warm failed: {e}");
+                }
             }
         },
     )

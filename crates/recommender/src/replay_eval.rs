@@ -258,6 +258,7 @@ async fn score_ids(
 ) -> Result<HashMap<i64, f64>> {
     match recipe {
         "ranker" => recipes::ranker::score_ids(pool, caches, ctx, ids, params).await,
+        "ranker_prior" => recipes::ranker_prior::score_ids(pool, caches, ctx, ids, params).await,
         "fused" => {
             let batch = candidate_batch(pool, ctx.kind, ids).await?;
             recipes::fused_score_batch(pool, caches, ctx, batch, params).await

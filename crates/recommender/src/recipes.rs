@@ -4,6 +4,7 @@
 
 pub mod fused;
 pub mod ranker;
+pub mod ranker_prior;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -77,8 +78,16 @@ pub const REGISTRY: &[Recipe] = &[
         name: "ranker",
         defaults: ranker::DEFAULTS,
     },
+    // The ranker plus the public-ratings prior. Owner-activated only: never
+    // the default, never proposed by the optimizer; the ranker itself when no
+    // prior is loaded.
+    Recipe {
+        name: ranker_prior::NAME,
+        defaults: ranker_prior::DEFAULTS,
+    },
 ];
 
+type PriorSlot = (Option<String>, Option<Arc<crate::prior::index::PriorIndex>>);
 type CatalogCache = HashMap<&'static str, (Vec<TableGeneration>, Arc<ranker::Catalog>)>;
 
 /// The process-wide recipe caches (the Python module globals): the ranker's
@@ -90,6 +99,11 @@ pub struct Caches {
     models: Mutex<HashMap<(String, &'static str), Arc<ranker::Model>>>,
     model_fit: Mutex<()>,
     idf: Mutex<fused::IdfCache>,
+    /// ranker_prior: the loaded prior per kind (None: none loaded) with the
+    /// generation it was read at, and per household its fold-in and model.
+    priors: Mutex<HashMap<&'static str, PriorSlot>>,
+    prior_states: Mutex<HashMap<(String, &'static str), Arc<ranker_prior::State>>>,
+    prior_models: Mutex<HashMap<(String, &'static str), Arc<ranker_prior::Model>>>,
     /// Pins the catalog's "this year" (goldens); None is the UTC year.
     pub this_year: Option<i32>,
 }
@@ -188,6 +202,7 @@ pub async fn score(
         }
         "fused" => fused::score(pool, caches, ctx, n, &p, None).await?,
         "ranker" => ranker::score(pool, caches, ctx, n, &p).await?,
+        ranker_prior::NAME => ranker_prior::score(pool, caches, ctx, n, &p).await?,
         _ => {
             cold_start_result(pool, ctx, n, p.int("min_vote_count"), "cold_start_trending").await?
         }
