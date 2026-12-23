@@ -293,6 +293,12 @@ async fn only_a_signed_in_recording_may_be_large() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(send(&app, declared).await.status, 413);
+    // Media-core reads a recording only for a session that exists.
+    let new = json!({ "name": "r", "layout": "2.0" });
+    let path = "/api/media/room/sessions";
+    let r = send(&app, json_req("POST", path, Some(&alice), Some(&new))).await;
+    let session: Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(session["id"], "1");
     let chunks = too_big.div_ceil(1 << 20);
     let chunked = Body::from_stream(
         futures_util::stream::iter(0..chunks).map(|_| Ok::<_, std::io::Error>(vec![0u8; 1 << 20])),
