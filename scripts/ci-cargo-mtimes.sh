@@ -25,6 +25,9 @@
 # build commands, e.g. the workflow file) and throws the record away when the
 # scope changed: one full rebuild of our crates, then the cache is good again.
 #
+# After a restore that used a record, <state-file>.changed lists the tracked
+# paths that are new or changed since it (absent when no record was used).
+#
 # Usage: scripts/ci-cargo-mtimes.sh restore <state-file> <scope>   before the build
 #        scripts/ci-cargo-mtimes.sh save    <state-file> <scope>   after it succeeded
 # The state file belongs inside the cached directory so the two travel together.
@@ -42,6 +45,7 @@ case "$mode" in
     mkdir -p "$(dirname "$state")"
     # A time before this run's build starts: the reference for a first record.
     echo "$(( $(date +%s) - 1 ))" > "$state.start"
+    rm -f "$state.changed"
     [[ -s "$state" ]] || { echo "[mtimes] no record at $state; nothing aged (full rebuild)."; exit 0; }
     ref="$(sed -n "1s/^ref \\([0-9]*\\) scope $scope\$/\\1/p" "$state")"
     if ! [[ "$ref" =~ ^[0-9]+$ ]]; then
@@ -63,6 +67,10 @@ now = [e for e in sys.stdin.buffer.read().split(b"\0") if e]
 same = [e.split(b"\t", 1)[1] for e in now if e in old]
 with open(out, "wb") as f:
     f.write(b"".join(p + b"\0" for p in same))
+# The paths that are new or changed, for callers that plan the build by it.
+keep = set(same)
+with open(state + ".changed", "wb") as f:
+    f.write(b"".join(e.split(b"\t", 1)[1] + b"\n" for e in now if e.split(b"\t", 1)[1] not in keep))
 sys.stderr.write("[mtimes] %d of %d tracked files unchanged since the cached build.\n" % (len(same), len(now)))
 ' "$state" "$aged"
     # -h: a tracked symlink gets its own time set, not its target's.
