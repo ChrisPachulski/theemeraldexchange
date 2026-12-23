@@ -36,6 +36,8 @@ pub struct Config {
     pub principal_mode: PrincipalMode,
     pub cold_start_threshold: i64,
     pub default_recipe: String,
+    /// RECOMMENDER_REC_LOG_RETENTION_DAYS: prune older suggestions no outcome
+    /// references. 0 (the default) or less keeps the log forever.
     pub rec_log_retention_days: i64,
     /// RECOMMENDER_MODEL_DIR: the pinned MiniLM files the image bakes in.
     pub model_dir: PathBuf,
@@ -121,7 +123,7 @@ impl Config {
             cold_start_threshold: int("RECOMMENDER_COLD_START_THRESHOLD", 10)?,
             default_recipe: get("RECOMMENDER_DEFAULT_RECIPE")
                 .unwrap_or_else(|| "mmr_diverse".into()),
-            rec_log_retention_days: int("RECOMMENDER_REC_LOG_RETENTION_DAYS", 90)?,
+            rec_log_retention_days: int("RECOMMENDER_REC_LOG_RETENTION_DAYS", 0)?,
             model_dir: model_dir(&get),
         })
     }
@@ -245,7 +247,7 @@ mod tests {
         assert!(c.db_path.is_absolute() && c.db_path.ends_with("data/exchange.db"));
         assert_eq!(c.cold_start_threshold, 10);
         assert_eq!(c.default_recipe, "mmr_diverse");
-        assert_eq!(c.rec_log_retention_days, 90);
+        assert_eq!(c.rec_log_retention_days, 0);
         assert_eq!(c.model_dir, PathBuf::from("/srv/minilm"));
         assert!(c.tmdb_api_key.is_none());
         assert!(c.tmdb_read_access_token.is_none());

@@ -401,21 +401,23 @@ pub async fn clear_feedback(
     Ok(ok())
 }
 
-/// Drop rec_log rows past the retention window that no outcome references,
-/// and stale recently_shown rows.
+/// Drop stale recently_shown rows and, only when a retention window is set
+/// (more than 0 days), rec_log rows past it that no outcome references.
 pub async fn sweep_retention_once(
     pool: &SqlitePool,
     rec_log_retention_days: i64,
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::query(
-        "DELETE FROM rec_log
-           WHERE datetime(ts) < datetime('now', ?)
-             AND id NOT IN (SELECT rec_id FROM rec_outcomes)",
-    )
-    .bind(format!("-{rec_log_retention_days} days"))
-    .execute(&mut *tx)
-    .await?;
+    if rec_log_retention_days > 0 {
+        sqlx::query(
+            "DELETE FROM rec_log
+               WHERE datetime(ts) < datetime('now', ?)
+                 AND id NOT IN (SELECT rec_id FROM rec_outcomes)",
+        )
+        .bind(format!("-{rec_log_retention_days} days"))
+        .execute(&mut *tx)
+        .await?;
+    }
     trim_recently_shown(&mut tx).await?;
     tx.commit().await
 }

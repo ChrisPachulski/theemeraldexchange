@@ -445,6 +445,31 @@ async fn retention_sweep_keeps_attributed_and_recent_rows() {
     assert_eq!(shown, [2]);
 }
 
+/// The suggestion log is kept forever unless someone sets a window.
+#[tokio::test]
+async fn the_suggestion_log_is_never_pruned_by_default() {
+    let a = events_app().await;
+    sqlx::raw_sql(
+        "INSERT INTO rec_log(id, sub, kind, tmdb_id, rank, score, provenance, model_version, ts) VALUES
+           (1, 'plex:1', 'movie', 1, 0, 0.5, 'discover', 'v', datetime('now', '-200 days'));
+         INSERT INTO recently_shown(sub, kind, tmdb_id, ts) VALUES
+           ('plex:1', 'movie', 1, datetime('now', '-31 days'));",
+    )
+    .execute(&a.pool)
+    .await
+    .unwrap();
+    let default = Config::from_lookup(|_| None)
+        .unwrap()
+        .rec_log_retention_days;
+    for days in [default, -1] {
+        events::sweep_retention_once(&a.pool, days).await.unwrap();
+        assert_eq!(a.count("rec_log").await, 1, "{days}");
+    }
+    assert_eq!(a.count("recently_shown").await, 0);
+    events::sweep_retention_once(&a.pool, 90).await.unwrap();
+    assert_eq!(a.count("rec_log").await, 0);
+}
+
 // ---- Python goldens --------------------------------------------------------
 
 /// Deltas from the Python app the goldens were recorded on, applied to both

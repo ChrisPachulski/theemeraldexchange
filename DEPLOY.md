@@ -658,8 +658,9 @@ in at the pinned revision; `deploy-nas.sh` pulls it like the other images.
   container's local time (UTC unless `TZ` is set on the service): the
   tuner at 03:30 (replays the household's own history on the box and at most
   recommends a config; see "The nightly tuner" below), TMDB changes then
-  featurize at 04:00, and the rec_log retention sweep plus ranker warm every hour and once
-  at boot. There is no host cron.
+  featurize at 04:00, and the retention sweep plus ranker warm every hour and once
+  at boot. The sweep trims `recently_shown` at 30 days; the suggestion log (`rec_log`) is
+  kept forever unless `RECOMMENDER_REC_LOG_RETENTION_DAYS` is set above 0. There is no host cron.
 
 ### Bootstrap (one-time, multi-hour)
 

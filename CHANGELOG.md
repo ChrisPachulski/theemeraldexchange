@@ -99,6 +99,8 @@ per-feature release; the current package version is 0.9.0.
 
 ### Changed
 
+- The recommender keeps its suggestion log forever; it used to drop unanswered
+  suggestions after 90 days. `RECOMMENDER_REC_LOG_RETENTION_DAYS` above 0 still prunes.
 - The recommender's nightly optimizer no longer sends anything to Claude. A
   tuner replays the household's own history on the box and at most recommends a
   config (`eex-recommender tuner-report`); only the owner activates one.
