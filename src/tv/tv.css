@@ -675,7 +675,8 @@ html.tv main::before {
   );
 }
 
-html.tv .home::before {
+html.tv .home::before,
+html.tv .tv-pair::before {
   display: none;
 }
 

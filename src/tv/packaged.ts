@@ -11,7 +11,7 @@
 // error, not a status. The rules below follow from that. None of them apply
 // to the hosted site or to TV mode served from the server's own origin.
 
-import { apiUrl } from '../lib/api/base'
+import { apiUrl, packageConfig } from '../lib/api/base'
 import { deviceId, deviceToken, noteSignedOut, plainFetch, storeDeviceToken, takeSignedOutNotice } from './deviceAuth'
 import { isTvMode } from './mode'
 
@@ -23,9 +23,15 @@ function apiOrigin(): string | null {
   }
 }
 
-/** TV mode talking to a server on another origin. */
+const TV_BUILD = import.meta.env.VITE_TV_BUILD === '1'
+
+/** A packaged app (the TV build, or a build a TV package loads) talking to a
+ *  server on another origin. The hosted site in a TV's browser is not one,
+ *  though its API may be on another origin too: that origin is allow-listed,
+ *  and a session cookie signs its viewers in. */
 export function isPackagedClient(): boolean {
   if (typeof window === 'undefined' || !isTvMode()) return false
+  if (!TV_BUILD && packageConfig().tvMode !== true) return false
   const origin = apiOrigin()
   return origin !== null && origin !== window.location.origin
 }

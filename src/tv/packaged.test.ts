@@ -2,9 +2,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./mode', async (original) => ({ ...(await original<typeof import('./mode')>()), isTvMode: () => tv }))
-vi.mock('../lib/api/base', () => ({ apiUrl: (p: string) => new URL(p, apiBase).toString() }))
+vi.mock('../lib/api/base', () => ({ apiUrl: (p: string) => new URL(p, apiBase).toString(), packageConfig: () => ({ tvMode: inPackage }) }))
 
 let tv = true
+let inPackage = true
 let apiBase = 'https://server.example'
 
 import { storeDeviceToken } from './deviceAuth'
@@ -12,12 +13,21 @@ import { forgetRefusedToken, isPackagedClient, mediaAuthorization, packagedSigne
 
 beforeEach(() => {
   tv = true
+  inPackage = true
   apiBase = 'https://server.example'
   window.localStorage.clear()
 })
 
 describe('packaged TV client', () => {
-  it('is TV mode on an origin other than the server; never the hosted site or same-origin TV mode', () => {
+  it('is not the hosted site in a TV browser, whose API is on another origin: its session cookie counts', () => {
+    inPackage = false
+    expect(isPackagedClient()).toBe(false)
+    expect(packagedSignedOut()).toBe(false)
+    storeDeviceToken('tok')
+    expect(mediaAuthorization('https://server.example/api/transcode/s/index.m3u8')).toBeNull()
+  })
+
+  it('is a package on an origin other than the server; never same-origin TV mode', () => {
     expect(isPackagedClient()).toBe(true)
     tv = false
     expect(isPackagedClient()).toBe(false)
