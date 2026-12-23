@@ -404,3 +404,165 @@ async fn run(hevc: bool) {
         "pre-encoded ({pre:?}) should start faster than cold ({cold:?})"
     );
 }
+
+/// A Dolby Vision profile 8 title is a copy for an HDR client. Pre-encoded, it
+/// must still go out with its Dolby Vision record: that is added when
+/// `init.mp4` is served, so the store holds ffmpeg's own bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preencoded_profile_8_title_keeps_its_dolby_vision_record() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let real = ffmpeg_bin();
+    if !runnable(&real) {
+        eprintln!("SKIP preencode e2e: ffmpeg not runnable ({real:?})");
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let which = |bin: &str| {
+        let out = std::process::Command::new("sh")
+            .args(["-c", &format!("command -v {bin}")])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    // No encoder here writes Dolby Vision, so ffprobe is wrapped: it answers
+    // the profile 8 question itself and passes everything else through.
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    symlink(which(&real), bin.join("ffmpeg")).unwrap();
+    let probe = bin.join("ffprobe");
+    let record = r#"{"streams":[{"side_data_list":[{"dv_profile":8,"dv_level":6,"rpu_present_flag":1,"el_present_flag":0,"bl_present_flag":1,"dv_bl_signal_compatibility_id":1}]}]}"#;
+    std::fs::write(
+        &probe,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *\"stream_side_data -print_format\"*) echo '{record}'; exit 0;; esac\nexec {} \"$@\"\n",
+            which(&real.replace("ffmpeg", "ffprobe"))
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fixture = tmp.path().join("p8.mkv");
+    let status = std::process::Command::new(&real)
+        .args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=24:duration=8",
+        ])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=8"])
+        .args([
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p10le",
+        ])
+        .args(["-x265-params", "keyint=48:log-level=error", "-c:a", "aac"])
+        .arg(&fixture)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let store = Store::open(tmp.path().join("preencode"), 1 << 30)
+        .await
+        .unwrap();
+    let sessions = SessionManager::new(
+        Limiter::new(Caps {
+            max_total: 1,
+            max_cpu: 1,
+        }),
+        bin.join("ffmpeg").to_string_lossy().into_owned(),
+        tmp.path().join("scratch"),
+        HwEncoder::Cpu,
+    )
+    .with_preencode(Handle::new(store.clone()));
+    let app = build_router(AppState {
+        sessions: sessions.clone(),
+        principal_mode: PrincipalMode::Off,
+        internal_principal_secret: None,
+        langid: LangId::default(),
+    });
+    let file = GrantFile {
+        id: Some(8),
+        path: fixture.to_string_lossy().into_owned(),
+        container: Some("matroska".into()),
+        size_bytes: std::fs::metadata(&fixture).unwrap().len() as i64,
+        duration_secs: Some(8),
+        video_codec: Some("hevc".into()),
+        video_height: Some(360),
+        video_profile: Some("Main 10".into()),
+        video_codec_tag: None,
+        hdr_format: Some("Dolby Vision P8".into()),
+        audio_tracks_json: "[{\"index\":1,\"codec\":\"aac\",\"channels\":1}]".into(),
+        subtitle_tracks_json: "[]".into(),
+    };
+    let caps = ClientCaps {
+        containers: vec!["mp4".into()],
+        video_codecs: vec!["h264".into(), "hevc".into()],
+        max_height: Some(2160),
+        hdr: true,
+        hls_fmp4_hevc: true,
+        ..ClientCaps::default()
+    };
+    let body = json!({
+        "file": file,
+        "caps": { "containers": ["mp4"], "video_codecs": ["h264", "hevc"], "max_height": 2160,
+                  "hdr": true, "hls_fmp4_hevc": true },
+        "media_kind": "movie",
+        "media_id": 8,
+        "sub": "e2e",
+        "start_secs": 0,
+    })
+    .to_string();
+    let init_of = async |grant: &Value| {
+        let base = grant["manifestUrl"].as_str().unwrap();
+        let base = base.trim_end_matches("index.m3u8");
+        let (status, init) = get(&app, &format!("{base}init.mp4")).await;
+        assert_eq!(status, StatusCode::OK);
+        init
+    };
+    let records = |init: &[u8]| init.windows(4).filter(|w| w == b"dvvC").count();
+
+    // Live first: the behaviour a pre-encoded play has to match.
+    let (live, _, _) = play(&app, &body).await;
+    assert_eq!(live["preencoded"], false);
+    let live_init = init_of(&live).await;
+    assert_eq!(records(&live_init), 1, "the live copy carries the record");
+    sessions.stop(live["sessionId"].as_str().unwrap()).await;
+
+    let queue = QueueFile {
+        version: 1,
+        generated_at: 0,
+        jobs: vec![Job {
+            file_id: 8,
+            media_kind: "movie".into(),
+            priority: 1,
+            file: file.clone(),
+            profile: CapsProfile::from_request(&caps, false),
+        }],
+    };
+    std::fs::write(
+        store.root().join(QUEUE_FILE_NAME),
+        serde_json::to_vec(&queue).unwrap(),
+    )
+    .unwrap();
+    let mut worker = Worker::with_env(
+        sessions.clone(),
+        store.clone(),
+        WorkerConfig {
+            window: Window::parse("00:00-24:00"),
+            poll: Duration::from_millis(100),
+            ..WorkerConfig::default()
+        },
+        Arc::new(OpenWindow),
+    );
+    let tick = worker.tick().await;
+    assert!(matches!(tick, Tick::Encoded { .. }), "worker: {tick:?}");
+
+    let (pre, _, segment) = play(&app, &body).await;
+    assert_eq!(pre["preencoded"], true, "{pre}");
+    assert_eq!(init_of(&pre).await, live_init, "same init as the live copy");
+    assert!(!segment.is_empty());
+}

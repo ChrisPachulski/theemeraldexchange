@@ -517,6 +517,13 @@ ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/sync-plex-themes.sh \
   && printf '41 4 * * * ${APPDATA}/scripts/sync-plex-themes.sh >> /var/log/exchange-plex-themes.log 2>&1\n' > /boot/config/plugins/dynamix/eex-plex-themes.cron \
   && update_cron" || echo '[deploy] WARN: could not install Plex theme sync cron'
 
+# Hourly copy of Plex's intro and credits markers (Skip Intro, Skip Credits).
+echo "→ Installing Plex marker sync (dynamix cron, hourly)"
+scp -q "$STAGE_DIR/scripts/sync-plex-markers.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/sync-plex-markers.sh"
+ssh "${NAS_USER}@${NAS_HOST}" "chmod +x ${APPDATA}/scripts/sync-plex-markers.sh \
+  && printf '37 * * * * ${APPDATA}/scripts/sync-plex-markers.sh >> /var/log/exchange-plex-markers.log 2>&1\n' > /boot/config/plugins/dynamix/eex-plex-markers.cron \
+  && update_cron" || echo '[deploy] WARN: could not install Plex marker sync cron'
+
 # Hourly: a new file whose untagged audio the language gate heard as foreign on
 # an English title is moved to the quarantine, its release blocklisted and
 # searched again (scripts/reject-foreign-dubs.sh says exactly which files).

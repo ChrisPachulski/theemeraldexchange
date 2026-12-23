@@ -28,6 +28,8 @@ use media_core::capability::{ClientCaps, decide, over_bitrate_cap};
 use media_core::models::{AudioTrack, MediaFileRow, SubtitleTrack};
 use serde::Serialize;
 
+use crate::dovi::DoviP8;
+
 /// Target H.264 height once we re-encode. The capability matrix only ever
 /// down-scales to 1080p in v1 (§4.3); 4K passthrough requires an HEVC-capable
 /// client and is handled by `decide()` returning direct-play.
@@ -110,13 +112,10 @@ impl Reencode {
 pub enum VideoOp {
     /// `-c:v copy` — keep the elementary stream untouched.
     Copy,
-    /// `-c:v copy` of a **Dolby Vision** HEVC stream, DV metadata intact, for
-    /// a client that advertised `dolby_vision` (its pipeline applies the RPU).
-    /// Only single-layer profiles ride this path (5 and 8 — P7's enhancement
-    /// layer cannot be carried in HLS), always in fMP4 segments. `dv_profile`
-    /// picks the sample-entry tag: P5 is DV-only (`dvh1`), P8 has a
-    /// cross-compatible base layer (`hvc1`).
-    CopyDolbyVision { dv_profile: u8 },
+    /// `-c:v copy` of a **Dolby Vision profile 8** HEVC stream, metadata
+    /// intact, always in fMP4 segments. Its base picture is HDR10 or HLG, so
+    /// any HDR client plays it (see [`crate::dovi`]).
+    CopyDolbyVision(DoviP8),
     /// Re-encode to H.264. `scale_to_height` is `Some` when we down-scale,
     /// `tone_map` is set when collapsing HDR → SDR, and `burn_subtitle_index`
     /// carries the absolute stream index of an image subtitle to burn in.
@@ -206,7 +205,7 @@ impl VideoOp {
 /// request intersected with what the boot-time encoder probe proved works for
 /// the selected encoder family (see [`ReencodePolicy::resolve`] and
 /// [`crate::encoders::probe_reencode_codecs`]). It is threaded into the
-/// planner as a parameter, like `dv_passthrough`, so the test matrix never
+/// planner as a parameter, so the test matrix never
 /// touches process env.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReencodePolicy {
@@ -408,6 +407,33 @@ impl TranscodePlan {
             TranscodePlan::DirectPlay { .. } => None,
         }
     }
+
+    /// The profile 8 record this plan copies through, if it does.
+    pub fn copied_dolby_vision(&self) -> Option<DoviP8> {
+        match self {
+            TranscodePlan::Transcode {
+                video: VideoOp::CopyDolbyVision(dv),
+                ..
+            } => Some(*dv),
+            _ => None,
+        }
+    }
+
+    /// Turn a planned Dolby Vision re-encode into a copy, once the file's own
+    /// record says it can be one. The caller has checked [`may_copy_dolby_vision`].
+    pub fn copy_dolby_vision(&mut self, dv: DoviP8) {
+        if let TranscodePlan::Transcode {
+            video: video @ VideoOp::EncodeDolbyVision { .. },
+            segment_format,
+            reason,
+            ..
+        } = self
+        {
+            *video = VideoOp::CopyDolbyVision(dv);
+            *segment_format = SegmentFormat::Fmp4;
+            *reason = "dolby vision P8 copied, HDR base picture".to_string();
+        }
+    }
 }
 
 fn contains_ci(haystack: &[String], needle: &str) -> bool {
@@ -562,13 +588,7 @@ pub fn plan_transcode_with(
             reason: decision.reason,
         };
     }
-    plan_transcode_ops_policy(
-        file,
-        caps,
-        decision.reason,
-        dv_passthrough_enabled(),
-        policy,
-    )
+    plan_transcode_ops_policy(file, caps, decision.reason, policy)
 }
 
 /// Like [`plan_transcode`] but never returns `DirectPlay`: the client has
@@ -586,13 +606,7 @@ pub fn plan_transcode_forced_with(
     caps: &ClientCaps,
     policy: &ReencodePolicy,
 ) -> TranscodePlan {
-    plan_transcode_ops_policy(
-        file,
-        caps,
-        "forced buffered delivery".to_string(),
-        dv_passthrough_enabled(),
-        policy,
-    )
+    plan_transcode_ops_policy(file, caps, "forced buffered delivery".to_string(), policy)
 }
 
 /// True when the probed HDR label marks the source as Dolby Vision. media-core's
@@ -616,51 +630,39 @@ pub fn dolby_vision_profile(hdr_format: Option<&str>) -> Option<u8> {
     rest.split_whitespace().next()?.parse().ok()
 }
 
-/// `TRANSCODER_DV_PASSTHROUGH` gate (default OFF, same truthy convention as
-/// TRANSCODER_TRICKPLAY). DV copy has real client-matrix risk — a mistagged
-/// or misadvertised client shows wrong colors — so it ships dark until the
-/// living-room devices prove it.
-fn dv_passthrough_enabled() -> bool {
-    matches!(
+/// Whether `file` is a profile 8 Dolby Vision title this client can be sent
+/// untouched, pending the file's own record ([`crate::dovi`]).
+/// `TRANSCODER_DV_PASSTHROUGH=0` turns the copy off.
+pub fn may_copy_dolby_vision(file: &MediaFileRow, caps: &ClientCaps) -> bool {
+    let on = !matches!(
         std::env::var("TRANSCODER_DV_PASSTHROUGH")
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase()
             .as_str(),
-        "1" | "true" | "yes" | "on"
-    )
+        "0" | "false" | "no" | "off"
+    );
+    let codec = file.video_codec.as_deref().unwrap_or("").trim();
+    let too_tall = matches!((caps.max_height, file.video_height), (Some(max), Some(h)) if h > max);
+    on && (codec.eq_ignore_ascii_case("hevc") || codec.eq_ignore_ascii_case("h265"))
+        && dolby_vision_profile(file.hdr_format.as_deref()) == Some(8)
+        && caps.hdr
+        && caps.hls_fmp4_hevc
+        && !too_tall
+        && over_bitrate_cap(file, caps).is_none()
 }
 
 #[cfg(test)]
 fn plan_transcode_ops(file: &MediaFileRow, caps: &ClientCaps, reason: String) -> TranscodePlan {
-    plan_transcode_ops_with(file, caps, reason, dv_passthrough_enabled())
+    plan_transcode_ops_policy(file, caps, reason, &ReencodePolicy::h264_only())
 }
 
-/// The H.264-only core, kept for the pre-policy test matrix.
-#[cfg(test)]
-fn plan_transcode_ops_with(
-    file: &MediaFileRow,
-    caps: &ClientCaps,
-    reason: String,
-    dv_passthrough: bool,
-) -> TranscodePlan {
-    plan_transcode_ops_policy(
-        file,
-        caps,
-        reason,
-        dv_passthrough,
-        &ReencodePolicy::h264_only(),
-    )
-}
-
-/// The env-independent core — `dv_passthrough` and the re-encode `policy` are
-/// threaded as parameters so the test matrix never mutates process env (tests
-/// run in parallel).
+/// The env-independent core: the re-encode `policy` is a parameter so the test
+/// matrix never mutates process env (tests run in parallel).
 fn plan_transcode_ops_policy(
     file: &MediaFileRow,
     caps: &ClientCaps,
     reason: String,
-    dv_passthrough: bool,
     policy: &ReencodePolicy,
 ) -> TranscodePlan {
     // ── Subtitles. burn_index is always None now (image subs are dropped, not
@@ -682,41 +684,9 @@ fn plan_transcode_ops_policy(
     // because that encode runs on the CPU (libx264) — libplacebo is a Vulkan
     // filter that can't hand frames straight to the iGPU's VAAPI encoder.
     //
-    // EXCEPTION — DV passthrough (TRANSCODER_DV_PASSTHROUGH, default off): a
-    // client that advertised `dolby_vision` (RPU-applying pipeline) AND
-    // fMP4-HEVC delivery gets the stream copied with DV metadata intact,
-    // provided the profile is a known single-layer one (5/8 — P7's
-    // enhancement layer cannot ride HLS) and no down-scale is needed.
+    // A profile 8 title an HDR client can take as it is becomes a copy after
+    // this: see [`TranscodePlan::copy_dolby_vision`].
     if is_dolby_vision(file.hdr_format.as_deref()) {
-        let codec_lc = file
-            .video_codec
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let needs_scale =
-            matches!((caps.max_height, file.video_height), (Some(max), Some(h)) if h > max);
-        let dv_profile = dolby_vision_profile(file.hdr_format.as_deref());
-        if dv_passthrough
-            && caps.dolby_vision
-            && caps.hls_fmp4_hevc
-            && matches!(codec_lc.as_str(), "hevc" | "h265")
-            && matches!(dv_profile, Some(5 | 8))
-            && !needs_scale
-            && !over_cap
-        {
-            let dv_profile = dv_profile.expect("matched Some above");
-            return TranscodePlan::Transcode {
-                video: VideoOp::CopyDolbyVision { dv_profile },
-                audio: plan_audio(file, caps),
-                subtitle,
-                segment_format: SegmentFormat::Fmp4,
-                audio_index: preferred_audio_index(file),
-                extra_audio: plan_extra_audio(file, caps),
-                alt_audio: plan_alt_audio(file, caps),
-                reason: format!("{reason} (dolby vision P{dv_profile} passthrough)"),
-            };
-        }
         let scale_to_height = match file.video_height {
             Some(h) if h > DEFAULT_TARGET_HEIGHT => Some(DEFAULT_TARGET_HEIGHT),
             _ => None,
@@ -1656,46 +1626,9 @@ mod tests {
         assert_eq!(dolby_vision_profile(None), None);
     }
 
-    fn caps_dv() -> ClientCaps {
-        ClientCaps {
-            dolby_vision: true,
-            ..caps_apple_hevc_hdr()
-        }
-    }
-
     #[test]
-    fn dv_passthrough_copies_for_dv_capable_client() {
-        // Flag on + dolby_vision cap + fMP4 HEVC + known single-layer profile
-        // + no scale → the stream copies with DV intact, in fMP4, uncharged
-        // against the CPU-transcode cap.
-        let f = file(
-            Some("matroska"),
-            Some("hevc"),
-            Some(2160),
-            Some("Dolby Vision P5"),
-            vec![aac(1)],
-            vec![],
-        );
-        let plan = plan_transcode_ops_with(&f, &caps_dv(), "t".into(), true);
-        match &plan {
-            TranscodePlan::Transcode {
-                video,
-                segment_format,
-                reason,
-                ..
-            } => {
-                assert_eq!(*video, VideoOp::CopyDolbyVision { dv_profile: 5 });
-                assert_eq!(*segment_format, SegmentFormat::Fmp4);
-                assert!(reason.contains("passthrough"), "reason: {reason}");
-            }
-            other => panic!("expected Transcode, got {other:?}"),
-        }
-        assert!(!plan.reencodes_video());
-    }
-
-    #[test]
-    fn dv_passthrough_gates_fail_closed_to_rpu_reencode() {
-        let dv_file = |label: &str, height: i64| {
+    fn a_profile_8_title_an_hdr_client_can_take_is_copied() {
+        let dv = |label: &str, height: i64| {
             file(
                 Some("matroska"),
                 Some("hevc"),
@@ -1705,59 +1638,49 @@ mod tests {
                 vec![],
             )
         };
-        let is_rpu_reencode = |plan: &TranscodePlan| {
-            matches!(
-                plan,
-                TranscodePlan::Transcode {
-                    video: VideoOp::EncodeDolbyVision { .. },
-                    ..
-                }
-            )
-        };
+        let apple = caps_apple_hevc_hdr();
+        let p8 = dv("Dolby Vision P8", 2160);
+        assert!(may_copy_dolby_vision(&p8, &apple));
 
-        // Flag off (the shipped default) — even a fully capable client re-encodes.
-        let p = plan_transcode_ops_with(
-            &dv_file("Dolby Vision P5", 2160),
-            &caps_dv(),
-            "t".into(),
-            false,
-        );
-        assert!(is_rpu_reencode(&p), "flag off must re-encode");
+        let record = DoviP8 { level: 6, base: 1 };
+        let mut plan = plan_transcode(&p8, &apple);
+        assert!(plan.reencodes_video(), "until the file's record is read");
+        plan.copy_dolby_vision(record);
+        assert_eq!(plan.copied_dolby_vision(), Some(record));
+        assert!(!plan.reencodes_video());
+        match &plan {
+            TranscodePlan::Transcode { segment_format, .. } => {
+                assert_eq!(*segment_format, SegmentFormat::Fmp4)
+            }
+            other => panic!("expected Transcode, got {other:?}"),
+        }
 
-        // Client lacks the dolby_vision cap.
-        let p = plan_transcode_ops_with(
-            &dv_file("Dolby Vision P5", 2160),
-            &caps_apple_hevc_hdr(),
-            "t".into(),
-            true,
-        );
-        assert!(is_rpu_reencode(&p), "no dv cap must re-encode");
+        // No HDR base picture, a second layer, or an unknown profile.
+        for label in ["Dolby Vision P5", "Dolby Vision P7", "Dolby Vision"] {
+            assert!(!may_copy_dolby_vision(&dv(label, 2160), &apple), "{label}");
+        }
+        for caps in [
+            ClientCaps {
+                hdr: false,
+                ..apple.clone()
+            },
+            ClientCaps {
+                hls_fmp4_hevc: false,
+                ..apple.clone()
+            },
+            ClientCaps {
+                max_height: Some(1080),
+                ..apple.clone()
+            },
+        ] {
+            assert!(!may_copy_dolby_vision(&p8, &caps), "{caps:?}");
+        }
 
-        // Unknown profile (bare label — pre-profile scans, in-band-RPU backfill).
-        let p =
-            plan_transcode_ops_with(&dv_file("Dolby Vision", 2160), &caps_dv(), "t".into(), true);
-        assert!(is_rpu_reencode(&p), "unknown profile must re-encode");
-
-        // P7 dual-layer can never ride HLS.
-        let p = plan_transcode_ops_with(
-            &dv_file("Dolby Vision P7", 2160),
-            &caps_dv(),
-            "t".into(),
-            true,
-        );
-        assert!(is_rpu_reencode(&p), "P7 must re-encode");
-
-        // Down-scale needed (client max below source) — copy can't scale.
-        let mut caps = caps_dv();
-        caps.max_height = Some(1080);
-        let p = plan_transcode_ops_with(&dv_file("Dolby Vision P5", 2160), &caps, "t".into(), true);
-        assert!(is_rpu_reencode(&p), "scale must re-encode");
-
-        // No fMP4-HEVC delivery path.
-        let mut caps = caps_dv();
-        caps.hls_fmp4_hevc = false;
-        let p = plan_transcode_ops_with(&dv_file("Dolby Vision P5", 2160), &caps, "t".into(), true);
-        assert!(is_rpu_reencode(&p), "no fmp4 must re-encode");
+        // Any other plan is left as it is.
+        let mut hdr10 = plan_transcode(&dv("HDR10", 2160), &apple);
+        let before = hdr10.clone();
+        hdr10.copy_dolby_vision(record);
+        assert_eq!(hdr10, before);
     }
 
     #[test]
@@ -3072,7 +2995,7 @@ mod reencode_codec_tests {
             vec![track(1, "aac", 2)],
         );
         let pol = policy(&[VideoCodec::Hevc, VideoCodec::Av1]);
-        let plan = plan_transcode_ops_policy(&f, &caps(true, true), "t".into(), false, &pol);
+        let plan = plan_transcode_ops_policy(&f, &caps(true, true), "t".into(), &pol);
         let (video, format) = video_and_format(&plan);
         assert!(
             matches!(video, VideoOp::EncodeDolbyVision { .. }),
@@ -3086,7 +3009,6 @@ mod reencode_codec_tests {
                 &f,
                 &caps(true, true),
                 "t".into(),
-                false,
                 &ReencodePolicy::h264_only()
             )
         );
@@ -3155,7 +3077,10 @@ mod reencode_codec_tests {
         assert_eq!(r.codec, VideoCodec::Av1);
         assert_eq!(r.output_height(), Some(1080));
         assert_eq!(VideoOp::Copy.reencode(), None);
-        assert_eq!(VideoOp::CopyDolbyVision { dv_profile: 8 }.reencode(), None);
+        assert_eq!(
+            VideoOp::CopyDolbyVision(DoviP8 { level: 6, base: 1 }).reencode(),
+            None
+        );
         let dv = VideoOp::EncodeDolbyVision {
             scale_to_height: None,
             source_height: Some(1080),

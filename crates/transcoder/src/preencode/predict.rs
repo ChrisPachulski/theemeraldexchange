@@ -16,7 +16,9 @@ use media_core::models::{AudioTrack, MediaFileRow};
 use serde::{Deserialize, Serialize};
 
 use super::types::CapsProfile;
-use crate::plan::{TranscodePlan, VideoOp, plan_transcode, plan_transcode_forced};
+use crate::plan::{
+    TranscodePlan, VideoOp, may_copy_dolby_vision, plan_transcode, plan_transcode_forced,
+};
 
 /// Unix seconds, UTC.
 pub type Ts = i64;
@@ -277,7 +279,17 @@ pub fn encode_shape(file: &FileFacts, profile: &CapsProfile) -> EncodeShape {
     } else {
         plan_transcode(&row, &caps)
     };
+    // The grant sends a profile 8 title untouched to an HDR client, once the
+    // file's own record confirms it; a forced session re-encodes it.
+    let copied_dv = !profile.force_transcode && may_copy_dolby_vision(&row, &caps);
     match plan {
+        TranscodePlan::Transcode {
+            video: VideoOp::EncodeDolbyVision { .. },
+            ..
+        } if copied_dv => EncodeShape {
+            need: Need::Remux,
+            out_height: file.video_height,
+        },
         TranscodePlan::DirectPlay { .. } => EncodeShape {
             need: Need::DirectPlay,
             out_height: None,
@@ -1258,6 +1270,42 @@ mod tests {
             .into_iter()
             .map(|h| (h.file_id, h.p))
             .collect()
+    }
+
+    #[test]
+    fn a_profile_8_title_is_a_copy_for_an_hdr_client_only() {
+        let mut row = serde_json::from_value::<FileFacts>(serde_json::json!({
+            "file_id": 1, "kind": "movie", "added_at": 0, "container": "matroska",
+            "video_codec": "hevc", "video_profile": "Main 10", "video_height": 2160,
+            "hdr_format": "Dolby Vision P8", "duration_secs": 7200,
+            "size_bytes": 20_000_000_000i64, "audio": [{"codec": "eac3", "channels": 6}]
+        }))
+        .unwrap();
+        let hdr = ClientCaps {
+            containers: vec!["mp4".into()],
+            video_codecs: vec!["h264".into(), "hevc".into()],
+            max_height: Some(2160),
+            hdr: true,
+            hls_fmp4_hevc: true,
+            ..ClientCaps::default()
+        };
+        let sdr = ClientCaps {
+            hdr: false,
+            ..hdr.clone()
+        };
+        assert_eq!(
+            encode_shape(&row, &CapsProfile::from_request(&hdr, false)).need,
+            Need::Remux
+        );
+        assert_eq!(
+            encode_shape(&row, &CapsProfile::from_request(&sdr, false)).need,
+            Need::Reencode
+        );
+        row.hdr_format = Some("Dolby Vision P5".into());
+        assert_eq!(
+            encode_shape(&row, &CapsProfile::from_request(&hdr, false)).need,
+            Need::Reencode
+        );
     }
 
     #[test]

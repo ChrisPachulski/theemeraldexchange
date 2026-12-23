@@ -1539,6 +1539,12 @@ impl SessionManager {
         self.sessions.lock().await.get(id).map(|s| s.owner.clone())
     }
 
+    /// The Dolby Vision record a session's copied video carries, if any.
+    pub(crate) async fn copied_dolby_vision(&self, id: &str) -> Option<crate::dovi::DoviP8> {
+        let guard = self.sessions.lock().await;
+        guard.get(id)?.plan.copied_dolby_vision()
+    }
+
     /// Seek: ask the supervisor to kill the current ffmpeg and respawn it with
     /// a new `-ss` offset (ffmpeg can't seek a live HLS encode in place). The
     /// supervisor — the sole owner of the Child — performs the kill, the dir
