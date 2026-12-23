@@ -251,19 +251,20 @@ test('account Playback settings: "Always" subtitles and appearance apply in the 
   await expect
     .poll(() => video(page).evaluate((v: HTMLVideoElement) => v.textTracks[0]?.mode))
     .toBe('showing')
-  await expect(page.getByRole('button', { name: 'Turn off subtitles' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Subtitles: English' })).toBeVisible()
   const vars = await player(page).evaluate((el) => {
     const s = getComputedStyle(el)
     return [el.hasAttribute('data-subtitle-style'), s.getPropertyValue('--cue-size'), s.getPropertyValue('--cue-color')]
   })
   expect(vars).toEqual([true, '140%', 'rgb(255 214 0)'])
 
-  // Turning CC off is remembered for the show: the next episode opens with it off.
-  await page.getByRole('button', { name: 'Turn off subtitles' }).click()
+  // Turning subtitles off is remembered for the show: the next episode opens with it off.
+  await page.getByRole('button', { name: 'Subtitles: English' }).click()
+  await page.getByRole('group', { name: 'Subtitles' }).getByText('Off', { exact: true }).click()
   await page.getByRole('button', { name: 'Next episode' }).click()
   await expect(page.getByRole('heading', { name: /S01E02/ })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Turn on subtitles' })).toBeVisible()
-  expect(await video(page).evaluate((v: HTMLVideoElement) => v.textTracks[0]?.mode)).not.toBe('showing')
+  await expect(page.getByRole('button', { name: 'Subtitles: Off' })).toBeVisible()
+  expect(await video(page).evaluate((v: HTMLVideoElement) => Array.from(v.textTracks, (t) => t.mode))).not.toContain('showing')
 })
 
 test('a progressive file the browser cannot decode re-grants with forced HLS', async ({ page }) => {
