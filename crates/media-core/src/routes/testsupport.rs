@@ -11,7 +11,7 @@ use std::sync::Arc;
 /// Loopback port nothing listens on: tests never reach image.tmdb.org.
 pub(crate) const DEAD_ORIGIN: &str = "http://127.0.0.1:9";
 
-pub(super) async fn test_state() -> AppState {
+pub(crate) async fn test_state() -> AppState {
     // Off-mode: no principal secret/mode wired → principal_layer skips
     // auth, so handlers fall back to the `?sub=` query param. Subtitle
     // feature envs are cleared too so their 503 feature-disabled paths
@@ -41,6 +41,7 @@ pub(super) async fn test_state() -> AppState {
         stream_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::DEFAULT_STREAM_CONCURRENCY,
         )),
+        moments: None,
     }
 }
 
@@ -74,6 +75,7 @@ pub(super) async fn test_state_enforce(secret: &str) -> AppState {
         themes_dir: std::path::PathBuf::from("./data/themes"),
         image_cache_bytes: crate::config::DEFAULT_IMAGE_CACHE_MB * 1024 * 1024,
         tmdb_image_base: DEAD_ORIGIN.into(),
+        moments_enabled: false,
     });
     let tmdb = crate::tmdb::TmdbClient::new(None);
     AppState {
@@ -88,6 +90,7 @@ pub(super) async fn test_state_enforce(secret: &str) -> AppState {
         stream_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::DEFAULT_STREAM_CONCURRENCY,
         )),
+        moments: None,
     }
 }
 

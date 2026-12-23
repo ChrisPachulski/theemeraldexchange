@@ -3,8 +3,8 @@ use std::sync::atomic::AtomicBool;
 
 use media_core::{
     AppState, artwork::Store as ArtworkStore, build_router, config::Config, db::Db,
-    spawn_codec_tag_backfill, spawn_duplicate_gate, spawn_language_gate, spawn_scheduler,
-    tmdb::TmdbClient,
+    spawn_codec_tag_backfill, spawn_duplicate_gate, spawn_language_gate, spawn_moments,
+    spawn_scheduler, tmdb::TmdbClient,
 };
 
 #[tokio::main]
@@ -36,6 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.images_dir.clone(),
         config.image_cache_bytes,
     ));
+    let moments = media_core::moments::open(&config).await;
     let state = AppState {
         db,
         artwork,
@@ -47,6 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         stream_semaphore: Arc::new(tokio::sync::Semaphore::new(
             media_core::stream_concurrency_from_env(),
         )),
+        moments,
     };
 
     let host = state.config.host.clone();
@@ -67,6 +69,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Flag files whose default audio track does not speak the language its tag
     // claims (a dub tagged eng); the transcoder listens, flags only.
     let _language_gate = spawn_language_gate(state.clone());
+
+    // Index the library's text subtitles for "find a moment"; off unless
+    // MOMENTS_ENABLED=1.
+    let _moments = spawn_moments(state.clone());
 
     let app = build_router(state);
     let ip: std::net::IpAddr = host

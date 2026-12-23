@@ -331,6 +331,27 @@ pub fn judge(report: &LangIdReport, original_language: Option<&str>) -> Judgemen
     }
 }
 
+/// A fresh service principal for a background caller: no user is behind the
+/// request, so it carries its own sub and a non-admin role.
+pub(crate) fn service_bearer(secret: &str, server_id: &str, sub: &str) -> String {
+    use emerald_contracts::internal_principal::{
+        DEFAULT_TTL_SECS, InternalClaims, encrypt_with_secret,
+    };
+    let now = chrono::Utc::now().timestamp();
+    let claims = InternalClaims {
+        iss: "eex".into(),
+        sub: sub.into(),
+        role: "service".into(),
+        auth_mode: "service".into(),
+        server_id: server_id.into(),
+        device_id: None,
+        req_id: format!("mc-{now}"),
+        iat: now,
+        exp: now + DEFAULT_TTL_SECS,
+    };
+    encrypt_with_secret(secret.as_bytes(), &claims)
+}
+
 /// How the gate reaches the transcoder's `/api/transcode/langid`.
 #[derive(Clone)]
 pub struct Transcoder {
@@ -359,28 +380,6 @@ impl Transcoder {
         })
     }
 
-    /// A fresh service principal for this background caller: no user is
-    /// behind the request, so it carries its own sub and a non-admin role.
-    fn bearer(&self) -> Option<String> {
-        use emerald_contracts::internal_principal::{
-            DEFAULT_TTL_SECS, InternalClaims, encrypt_with_secret,
-        };
-        let secret = self.secret.as_ref()?;
-        let now = chrono::Utc::now().timestamp();
-        let claims = InternalClaims {
-            iss: "eex".into(),
-            sub: "service:media-core-language-gate".into(),
-            role: "service".into(),
-            auth_mode: "service".into(),
-            server_id: self.server_id.clone(),
-            device_id: None,
-            req_id: format!("mc-lang-{now}"),
-            iat: now,
-            exp: now + DEFAULT_TTL_SECS,
-        };
-        Some(encrypt_with_secret(secret.as_bytes(), &claims))
-    }
-
     /// Ask for one file. A 403 or 422 is about the file and comes back as a
     /// failed report; anything else that is not a report is `Unavailable`.
     pub async fn identify(&self, path: &str) -> Result<LangIdReport, Unavailable> {
@@ -388,8 +387,12 @@ impl Transcoder {
             .http
             .post(&self.url)
             .json(&serde_json::json!({ "path": path }));
-        if let Some(bearer) = self.bearer() {
-            request = request.bearer_auth(bearer);
+        if let Some(secret) = &self.secret {
+            request = request.bearer_auth(service_bearer(
+                secret,
+                &self.server_id,
+                "service:media-core-language-gate",
+            ));
         }
         let response = request
             .send()

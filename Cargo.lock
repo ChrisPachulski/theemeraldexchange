@@ -2185,6 +2185,7 @@ dependencies = [
  "croner",
  "emerald-contracts",
  "fast_image_resize",
+ "flate2",
  "http-body",
  "image",
  "kamadak-exif",

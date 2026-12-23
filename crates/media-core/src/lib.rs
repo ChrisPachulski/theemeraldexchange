@@ -21,6 +21,7 @@ pub mod error;
 pub mod filename;
 pub mod lang_gate;
 pub mod models;
+pub mod moments;
 pub mod playback_budget;
 pub mod podcasts;
 pub mod probe;
@@ -79,6 +80,8 @@ pub struct AppState {
     pub stream_semaphore: Arc<Semaphore>,
     /// Artwork store: disk-capped variant cache plus the 2-permit CPU pool.
     pub artwork: Arc<artwork::Store>,
+    /// The spoken-line index; `None` with the feature off.
+    pub moments: Option<moments::store::Store>,
 }
 
 /// Build the full axum router (public `/health` + `/version`, authed
@@ -411,6 +414,20 @@ pub fn spawn_language_gate(state: AppState) -> Option<tokio::task::JoinHandle<()
     }))
 }
 
+/// Spawn the spoken-line indexer ([`moments::run_pass`]): after a boot delay,
+/// one pass over the library, then another after every idle period. Returns
+/// `None` when `MOMENTS_ENABLED` is off.
+pub fn spawn_moments(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+    let store = state.moments.clone()?;
+    Some(tokio::spawn(async move {
+        tokio::time::sleep(moments::BOOT_DELAY).await;
+        loop {
+            moments::run_pass(&state, &store, moments::Pacing::default()).await;
+            tokio::time::sleep(moments::IDLE).await;
+        }
+    }))
+}
+
 /// Spawn the background scan scheduler: an optional boot scan plus a periodic
 /// scan on `config.scan_interval_secs`. Returns the [`JoinHandle`] so callers
 /// (and tests) can observe or abort it. The task is detached in `main`.
@@ -491,6 +508,7 @@ mod tests {
             tmdb: tmdb::TmdbClient::new(None),
             scanning: Arc::new(AtomicBool::new(false)),
             stream_semaphore: Arc::new(Semaphore::new(DEFAULT_STREAM_CONCURRENCY)),
+            moments: None,
         }
     }
 
