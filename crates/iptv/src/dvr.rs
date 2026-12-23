@@ -553,6 +553,36 @@ pub async fn schedule(
         .await
 }
 
+/// Recordings starting this soon already count: a restart must not cost the
+/// first minutes of a programme.
+const SOON: chrono::TimeDelta = chrono::TimeDelta::minutes(20);
+
+/// Whether a recording is running or starts within [`SOON`], read from the
+/// database file by a process that is not the service. No file: no DVR.
+pub async fn recording_soon(db_path: &str) -> sqlx::Result<bool> {
+    use sqlx::ConnectOptions;
+    if !FsPath::new(db_path).exists() {
+        return Ok(false);
+    }
+    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(5))
+        .connect()
+        .await?;
+    let rows: Vec<Recording> = sqlx::query_as(select("WHERE status IN ('scheduled','recording')"))
+        .fetch_all(&mut conn)
+        .await?;
+    let _ = sqlx::Connection::close(conn).await;
+    let now = Utc::now();
+    Ok(rows.iter().any(|r| {
+        // Padding is recorded too.
+        let (before, after) = r.soft();
+        now_ms(now + SOON) >= ms(&r.start_utc) - before as f64
+            && now_ms(now) < ms(&r.stop_utc) + after as f64
+    }))
+}
+
 /// Newest scheduled first.
 pub async fn list(pool: &SqlitePool) -> sqlx::Result<Vec<Recording>> {
     sqlx::query_as(select("ORDER BY start_utc DESC"))
@@ -636,10 +666,22 @@ pub(crate) async fn remove_files(dvr_dir: &FsPath, rec: &Recording) {
     if plain_id && tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
-    if let Some(path) = &rec.file_path
-        && tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file())
-    {
-        let _ = tokio::fs::remove_file(path).await;
+    if let Some(stored) = &rec.file_path {
+        let path = recorded_file(dvr_dir, stored);
+        if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+}
+
+/// Where a recording is now. Its row holds the path of the day it was made;
+/// v0.9.0 stored one relative to another container's folder. The file name is
+/// the recording's id, so the same name in today's folder is the same file.
+fn recorded_file(dvr_dir: &FsPath, stored: &str) -> PathBuf {
+    let stored = FsPath::new(stored);
+    match stored.file_name() {
+        Some(name) if !stored.exists() => dvr_dir.join(name),
+        _ => stored.to_path_buf(),
     }
 }
 
@@ -1504,7 +1546,11 @@ async fn playable(
         .await
         .map_err(|e| db(e).into_response())?
         .filter(|r| r.status == "completed");
-    match rec.and_then(|r| r.file_path.clone().map(|p| (r, p))) {
+    let now_at = |stored: &str| {
+        let path = recorded_file(FsPath::new(&s.config.dvr_dir), stored);
+        path.to_string_lossy().into_owned()
+    };
+    match rec.and_then(|r| r.file_path.as_deref().map(now_at).map(|p| (r, p))) {
         Some(found) => Ok(found),
         None => Err(error(StatusCode::NOT_FOUND, "not_ready").into_response()),
     }

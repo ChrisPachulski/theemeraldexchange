@@ -23,3 +23,16 @@ commits = [
   "d1e4222bcf8b009b406a679bc58eb6fa4aa72ff7",
   "eaed42b558a4392f94975f90cdf390a56a5a8455",
 ]
+
+# Two public SHA-256 checksums of downloaded model files, flagged only because
+# the file is called "tokenizer.json". Compared 2026-12-23 with the checksums of
+# the files themselves. Exact values in one file; anything else there is scanned.
+[[allowlists]]
+description = "family filter model checksums"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^tools/family-filter/model_files\.py$''']
+regexes = [
+  '''^929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df$''',
+  '''^43d4281659ce30b6aca2c7485944b3d73925bb7f87c7234daf3b6b094a6d618c$''',
+]

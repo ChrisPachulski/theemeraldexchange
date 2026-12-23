@@ -229,6 +229,10 @@
   padding: 0;
 }
 
+.user-menu__apps + .user-menu__apps {
+  margin-top: var(--s-3);
+}
+
 .user-menu__app-list {
   list-style: none;
   margin: 0;

@@ -597,6 +597,13 @@ pub fn rows() -> Vec<Row> {
         row(
             Edge,
             "GET",
+            "/api/admin/updates",
+            Admin,
+            "the running version and what the self-updater last did",
+        ),
+        row(
+            Edge,
+            "GET",
             "/api/admin/devices",
             Admin,
             "every member's devices",
@@ -784,6 +791,33 @@ pub fn rows() -> Vec<Row> {
             "the caller's click on a suggestion",
         )
         .body(json!({"kind": "movie", "tmdbId": 5, "signal": "clicked"})),
+        row(
+            Edge,
+            "POST",
+            "/api/recommender/seen",
+            Member,
+            "which suggestion cards the caller had on screen",
+        )
+        .body(json!({
+            "kind": "movie",
+            "impressionId": "0123456789abcdef0123456789abcdef",
+            "tmdbIds": [5]
+        })),
+        row(
+            Edge,
+            "GET",
+            "/api/tonight",
+            Member,
+            "owned titles the caller has not finished",
+        ),
+        row(
+            Edge,
+            "POST",
+            "/api/tonight/event",
+            Member,
+            "the caller pressed play in the Tonight row",
+        )
+        .body(json!({"kind": "movie", "tmdbId": 5, "mediaKind": "movie", "mediaId": 1})),
         row(Edge, "GET", "/api/tmdb/credits", Member, "cast and crew")
             .at("/api/tmdb/credits?type=movie&tmdbId=5"),
         row(Edge, "GET", "/api/tmdb/stills", Member, "episode images")
@@ -1531,6 +1565,23 @@ pub fn rows() -> Vec<Row> {
         m("GET", "/api/media/subtitles/status", Member, "whether a subtitle job is running"),
         m("GET", "/api/media/markers", Member, "a title's intro and credits marks")
             .at("/api/media/markers?media_kind=movie&media_id=1"),
+        // Room correction, behind ROOM_CORRECTION_ENABLED: everyone reads; the
+        // maker or an admin changes one. Session and profile 1 are someone
+        // else's here.
+        m("GET", "/api/media/room/sessions", Member, "the household's room measurements"),
+        m("POST", "/api/media/room/sessions", Member, "starts measuring a room")
+            .body(json!({"name": "r", "layout": "2.0"})),
+        m("DELETE", "/api/media/room/sessions/{id}", Admin, "ends someone else's measurement")
+            .at("/api/media/room/sessions/1"),
+        m("GET", "/api/media/room/sessions/{id}/signal.m4a", Member, "the test sound")
+            .at("/api/media/room/sessions/1/signal.m4a"),
+        m("POST", "/api/media/room/sessions/{id}/captures", Admin, "adds a recording to someone else's measurement")
+            .at("/api/media/room/sessions/1/captures?seat=1&spot=1"),
+        m("POST", "/api/media/room/sessions/{id}/solve", Admin, "computes someone else's correction, minutes of CPU")
+            .at("/api/media/room/sessions/1/solve"),
+        m("GET", "/api/media/room/profiles", Member, "the household's room corrections"),
+        m("DELETE", "/api/media/room/profiles/{id}", Admin, "deletes someone else's correction")
+            .at("/api/media/room/profiles/1"),
         // Library operations: owner-only.
         m("GET", "/api/media/scan/status", Admin, "the last scan report, which names files on the server"),
         m("PUT", "/api/media/markers", Admin, "edits a title's marks").body(
@@ -1538,6 +1589,25 @@ pub fn rows() -> Vec<Row> {
         m("DELETE", "/api/media/markers", Admin, "deletes a title's marks")
             .at("/api/media/markers?media_kind=movie&media_id=1&marker_type=intro"),
         m("GET", "/api/media/markers/coverage", Admin, "how far marker detection has got"),
+        m("GET", "/api/media/content-marks/{kind}/{id}", Rated, "where a title's filtered scenes are")
+            .at("/api/media/content-marks/{title}").kinds(&["movie", "episode"]),
+        m("POST", "/api/media/content-reports", Member, "reports a wrong or missed cut")
+            .body(json!({"media_kind":"movie","media_id":1,"kind":"missed","position_ms":5})),
+        m("PUT", "/api/media/content-marks", Admin, "stores what the analyzer found in a title")
+            .body(json!({"media_kind":"movie","media_id":1,"analyzer_version":"x","duration_ms":1000,"checked":[],"marks":[]})),
+        m("POST", "/api/media/content-marks/manual", Admin, "adds a filter mark for everyone")
+            .body(json!({"media_kind":"movie","media_id":1,"category":"sex","level":1,"start_ms":1,"end_ms":9,"action":"skip"})),
+        m("GET", "/api/media/content-marks/review", Admin, "the titles waiting for a filter review"),
+        m("GET", "/api/media/content-marks/review/{kind}/{id}", Admin, "every filter mark of a title")
+            .at("/api/media/content-marks/review/movie/1"),
+        m("PUT", "/api/media/content-marks/{id}", Admin, "decides on a filter mark")
+            .at("/api/media/content-marks/1")
+            .body(json!({"status":"approved"})),
+        m("POST", "/api/media/content-marks/reviewed", Admin, "signs a title's filter review off")
+            .body(json!({"media_kind":"movie","media_id":1,"categories":["sex"]})),
+        m("DELETE", "/api/media/content-marks/{id}", Admin, "deletes a filter mark")
+            .at("/api/media/content-marks/1"),
+        m("GET", "/api/media/content-reports", Admin, "who reported which cut"),
         m("POST", "/api/media/subtitles/{kind}/{id}/download", Admin, "spends the subtitle provider's quota")
             .at("/api/media/subtitles/movie/1/download").body(json!({"language": "en"})),
         m("POST", "/api/media/subtitles/{kind}/{id}/transcribe", Admin, "runs a long transcription job")

@@ -1,0 +1,18 @@
+[package]
+name = "room-correction"
+version = "0.1.0"
+description = "Measures a room from phone recordings and designs one bass correction for all its seats"
+edition.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+hound = "3.5"
+rustfft = "6.4"
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

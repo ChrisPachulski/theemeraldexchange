@@ -448,6 +448,13 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         ),
     };
     let fmp4 = segment_format == SegmentFormat::Fmp4;
+    // The rate cap already sets aside the largest plain AAC track; a corrected
+    // surround track is larger.
+    let client_max_kbps = match audio {
+        AudioOp::RoomCorrected { bitrate_kbps, .. } => client_max_kbps
+            .map(|cap| cap.saturating_sub(bitrate_kbps.saturating_sub(DOWNMIX_AAC_BITRATE_KBPS))),
+        _ => client_max_kbps,
+    };
 
     let mut a: Vec<String> = Vec::new();
     let push = |a: &mut Vec<String>, s: &str| a.push(s.to_string());
@@ -600,6 +607,11 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     push(&mut a, "-i");
     a.push(file_arg(input));
 
+    let audio_slots: Vec<(usize, &AudioOp)> = std::iter::once((audio_index, audio))
+        .chain(extra_audio.iter().map(|(i, op)| (*i, op)))
+        .collect();
+    push_room_filters(&mut a, session_dir, &audio_slots);
+
     // ── Stream mapping ─────────────────────────────────────────────────────
     // Audio map is the English-preferred track (see `plan::preferred_audio_index`)
     // — not blindly `0:a:0`, which played a DEFAULT-flagged foreign track.
@@ -615,15 +627,15 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
             if start_secs >= u64::from(*audio_end_secs));
     if !audio_already_over {
         push(&mut a, "-map");
-        a.push(format!("0:a:{audio_index}?"));
+        a.push(audio_map(audio_index, audio));
     }
     // Native (AVPlayer) clients also get the remaining audio tracks muxed in for
     // in-band language switching; the primary above stays first, so it's default.
     // Empty for browser/MSE (single track) — the single-audio path below is then
     // byte-for-byte what it always was.
-    for (idx, _) in extra_audio.iter() {
+    for (idx, op) in extra_audio.iter() {
         push(&mut a, "-map");
-        a.push(format!("0:a:{idx}?"));
+        a.push(audio_map(*idx, op));
     }
 
     // ── Video ────────────────────────────────────────────────────────────
@@ -910,6 +922,13 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                 push(&mut a, "-af");
                 a.push(padded_audio_filter(*pad_to_secs, start_secs));
             }
+            // The filter graph already has the right channels.
+            AudioOp::RoomCorrected { bitrate_kbps, .. } => {
+                push(&mut a, "-c:a");
+                push(&mut a, "aac");
+                push(&mut a, "-b:a");
+                a.push(format!("{bitrate_kbps}k"));
+            }
         }
     } else {
         // Multiple audio tracks (native in-band switching): the primary is output
@@ -952,6 +971,12 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                     a.push(format!("{bitrate_kbps}k"));
                     a.push(format!("-filter:a:{i}"));
                     a.push(padded_audio_filter(*pad_to_secs, start_secs));
+                }
+                AudioOp::RoomCorrected { bitrate_kbps, .. } => {
+                    a.push(format!("-c:a:{i}"));
+                    push(&mut a, "aac");
+                    a.push(format!("-b:a:{i}"));
+                    a.push(format!("{bitrate_kbps}k"));
                 }
             }
         }
@@ -1038,6 +1063,54 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     a.push(format!("{session_dir}/index.m3u8"));
 
     a
+}
+
+/// Filename, in the session dir, of the room-correction impulse responses.
+/// The session writes it before it starts any ffmpeg.
+pub(crate) const ROOM_IMPULSES_NAME: &str = "room.wav";
+
+/// The `-map` value of one audio track: the input stream, or the output of its
+/// room-correction graph.
+pub(crate) fn audio_map(audio_index: usize, op: &AudioOp) -> String {
+    match op {
+        AudioOp::RoomCorrected { .. } => format!("[room{audio_index}]"),
+        _ => format!("0:a:{audio_index}?"),
+    }
+}
+
+/// For the corrected tracks among `slots` (audio-relative index, op), add the
+/// impulse responses as input 1 and the filter graphs [`audio_map`] names. Goes
+/// right after the source's `-i`; adds nothing without a corrected track.
+pub(crate) fn push_room_filters(
+    a: &mut Vec<String>,
+    session_dir: &str,
+    slots: &[(usize, &AudioOp)],
+) {
+    let graphs: Vec<String> = slots
+        .iter()
+        .filter_map(|(index, op)| match op {
+            AudioOp::RoomCorrected {
+                source_channels,
+                room,
+                ..
+            } => Some(room.graph(
+                &format!("0:a:{index}"),
+                *source_channels,
+                "1:a:0",
+                &format!("room{index}"),
+                *index,
+            )),
+            _ => None,
+        })
+        .collect();
+    if graphs.is_empty() {
+        return;
+    }
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.push("-i".into());
+    a.push(file_arg(&format!("{session_dir}/{ROOM_IMPULSES_NAME}")));
+    a.push("-filter_complex".into());
+    a.push(graphs.join(";"));
 }
 
 /// Build the ffmpeg argument vector for the **sidecar subtitle** one-shot
@@ -3461,5 +3534,131 @@ mod tests {
         assert!(!j.contains("-hwaccel"), "{j}");
         assert!(j.contains("-vaapi_device /dev/dri/renderD128"), "{j}");
         assert!(j.contains("format=nv12,hwupload"), "{j}");
+    }
+
+    const PLANS_AND_ARGS: u64 = 0x09ce_f4b6_efdd_0311;
+
+    /// Every plan and argv of a matrix of files, clients, encoders and
+    /// offsets, hashed. A feature a client has to ask for must not move this.
+    #[test]
+    fn plans_and_args_nobody_asked_to_change_stay_the_same() {
+        use media_core::capability::ClientCaps;
+        use media_core::models::MediaFileRow;
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut add = |s: &str| {
+            for b in s.bytes().chain([0]) {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        let audio = [
+            "[]",
+            r#"[{"index":1,"codec":"aac","channels":2,"language":"eng"}]"#,
+            r#"[{"index":1,"codec":"aac","channels":6}]"#,
+            r#"[{"index":1,"codec":"dts","channels":8,"language":"ita"},{"index":2,"codec":"ac3","channels":6,"language":"eng"},{"index":3,"codec":"aac"}]"#,
+        ];
+        let video = [
+            ("h264", "High", None, 1080),
+            ("hevc", "Main 10", Some("HDR10"), 2160),
+            ("hevc", "Main 10", Some("Dolby Vision P5"), 2160),
+            ("av1", "Main", None, 720),
+        ];
+        let base = ClientCaps {
+            containers: vec!["mp4".into()],
+            video_codecs: vec!["h264".into()],
+            max_height: Some(1080),
+            ..ClientCaps::default()
+        };
+        let clients = [
+            base.clone(),
+            ClientCaps {
+                alt_audio: true,
+                max_bitrate: Some(4_000_000),
+                ..base.clone()
+            },
+            ClientCaps {
+                video_codecs: vec!["h264".into(), "hevc".into()],
+                audio_codecs: vec!["aac".into(), "ac3".into()],
+                max_height: Some(2160),
+                hdr: true,
+                hls_fmp4_hevc: true,
+                native_hls: true,
+                ..base
+            },
+        ];
+        for tracks in audio {
+            for (codec, profile, hdr, height) in video {
+                let file = MediaFileRow {
+                    id: 1,
+                    path: "/library/film.mkv".into(),
+                    size_bytes: 8_000_000_000,
+                    mtime: "0".into(),
+                    container: Some("mp4".into()),
+                    duration_secs: Some(7200),
+                    video_codec: Some(codec.into()),
+                    video_height: Some(height),
+                    video_profile: Some(profile.into()),
+                    video_codec_tag: None,
+                    hdr_format: hdr.map(str::to_string),
+                    audio_tracks_json: tracks.into(),
+                    subtitle_tracks_json: "[]".into(),
+                    scanned_at: "0".into(),
+                };
+                for caps in &clients {
+                    for mut plan in [
+                        crate::plan::plan_transcode(&file, caps),
+                        crate::plan::plan_transcode_forced(&file, caps),
+                    ] {
+                        for padded in [false, true] {
+                            if padded {
+                                let short = crate::plan::ShortAudio {
+                                    stream_index: 1,
+                                    audio_end: 3000.0,
+                                    video_end: 7200.0,
+                                };
+                                crate::plan::pad_short_audio(&mut plan, &file, caps, &short);
+                            }
+                            add(&serde_json::to_string(&plan).unwrap());
+                            for (encoder, hw_decode) in
+                                [(HwEncoder::Cpu, false), (HwEncoder::Vaapi, true)]
+                            {
+                                for start_secs in [0, 600] {
+                                    let args = ffmpeg_args_for(&ArgSpec {
+                                        plan: &plan,
+                                        input: &file.path,
+                                        session_dir: "/scratch/s",
+                                        start_secs,
+                                        keyframe_secs: (start_secs > 0).then_some(598.5),
+                                        fill_missing_ts: false,
+                                        encoder,
+                                        hw_decode,
+                                        source_codec: Some(codec),
+                                        media_kind: "movie",
+                                        start_number: start_secs / 2,
+                                        source_avg_kbps: Some(8_888),
+                                        client_max_kbps: caps
+                                            .max_bitrate
+                                            .map(|b| (b / 1000) as u32),
+                                        source_odd_size: false,
+                                        start_millis: 0,
+                                    });
+                                    add(&args.join("\n"));
+                                }
+                            }
+                            if let TranscodePlan::Transcode { alt_audio, .. } = &plan {
+                                let args = crate::trickplay::audio_renditions_args(
+                                    &file.path,
+                                    "/scratch/s",
+                                    alt_audio,
+                                    Some("600".into()),
+                                    ALT_AUDIO_TS_OFFSET_SECS,
+                                );
+                                add(&args.join("\n"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(hash, PLANS_AND_ARGS, "{hash:#x}");
     }
 }

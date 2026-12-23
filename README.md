@@ -33,50 +33,125 @@ admin panels use them.
 
 ## Features
 
-- **You own the box** — self-hosted on your NAS; household signals stay on it (one opt-in
-  exception, below).
+- **You own the box** — self-hosted on your NAS; household signals stay on it.
 - **Live + on-demand** — an IPTV core with smoothed live cable, alongside a scanned,
   metadata-rich media library.
 - **One membership list** — the server can offer Plex, Sign in with Apple,
   Google and WorkOS AuthKit. An existing member can approve a TV from their phone.
 - **Hardware transcoding** — HEVC→H.264 via Intel VAAPI on the NAS iGPU, software fallback off-box.
-- **Local-first recommendations** — a Rust + sqlite-vec scoring sidecar ranks on the box. The
-  exception is opt-in: with an Anthropic key set (owner deployment only), the nightly optimizer
-  sends Claude 24 hours of outcome counts and the TMDB IDs of its best and worst picks.
+- **Local-first recommendations** — a Rust + sqlite-vec scoring sidecar ranks on the box. A
+  nightly tuner replays the household's own history there and recommends better settings; the
+  owner decides.
 - **Native Apple clients** — EmeraldMobile and EmeraldTV share the server with
   the web app. The Apple clients and their SDK live in a separate repository.
 
 ## Quick start: run your own Emerald server
 
-Like running a Jellyfin server: prebuilt multi-arch images (amd64 + arm64), no accounts, no
-domain, no build. On any box with Docker and its Compose plugin (and a POSIX shell with curl):
+Like running a Jellyfin server: one prebuilt multi-arch image (amd64 + arm64), one container, no
+accounts, no domain, no build. On any box with Docker 19.03 or newer (and a POSIX shell with curl); without a recent Compose plugin the installer uses one from a container:
 
 ```bash
 mkdir emerald && cd emerald
-curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh
-docker compose up -d
+curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh -s -- /path/to/media
 ```
 
-Check it: once the backend container reports healthy, the gateway answers on port 3001.
+One command, one input (your media folder; leave it off and the installer asks). It pulls the
+image, starts the server and waits until it is healthy; nothing in
+`.env` needs a hand edit.
 
 ```bash
 $ curl -fsS http://localhost:3001/api/health
 {"ok":true}
 ```
 
-The installer generates every secret and asks for your media folder. Then **make yourself the
-owner**: a server with no owner prints a one-time claim code at startup
-(`docker compose logs backend`, also in `/app/data/claim-code`). Open the server in a browser,
-enter the code, choose a name and password, and invite your household from the avatar menu. No
-sign-in provider is needed. Until it is claimed the server answers nothing but health, its
-version, the claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
+Then **make yourself the owner**: the installer ends by printing a one-time claim code. Open the
+server in a browser, enter the code, choose a name and password, and invite your household from
+the avatar menu. No sign-in provider is needed. Until it is claimed the server answers nothing but health, its version, the
+claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `plex:<id>`,
 `apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
+
+**Watch away from home.** Put `EMERALD_REMOTE=1` before `sh`, now, or later in the folder of a server you already have:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | EMERALD_REMOTE=1 sh
+```
+
+It prints a link to sign in to [Tailscale](https://tailscale.com) (a free account is enough) and
+then the private `https` address to open on a phone that has the Tailscale app. There is no port to
+open and no domain to buy, and only your own devices can reach it. If your Tailscale network has
+HTTPS certificates switched off, the installer says so and where to switch them on.
+(On a new server add the media folder as above: `... | EMERALD_REMOTE=1 sh -s -- /path/to/media`.)
+
+**It keeps itself up to date.** The installer sets up a second, small container that installs new
+releases at night when nobody is watching or recording, and goes back by itself, databases
+included, when one does not work. The avatar menu shows the running version and how the last update
+ended. `EMERALD_UPDATES=off` in `.env` turns it off; a server you already have gets it by running
+the installer again with `EMERALD_UPDATES=on` before `sh`. It accepts signed releases only, and
+stays off until this project has published its first one.
+
+<details>
+<summary>Other ways to run it: five containers, or one program with no Docker</summary>
+
+- **Five containers** instead of one: `EMERALD_BUNDLE=services` before `sh` runs
+  [`selfhost/docker-compose.yml`](selfhost/docker-compose.yml). Only it has trailers, Whisper
+  subtitles, the recommender's text model and Intel hardware conversion. An install keeps the
+  bundle it was made with, with one exception: `EMERALD_BUNDLE=one` in its folder moves
+  everything (library, people, sign-ins, live TV) into one container and keeps the old volumes
+  as a backup. That is also the way up from version 0.9.
+- **One program, no Docker**: `emerald --media /path/to/media` (the `emerald` crate) runs the
+  gateway, media-core, transcoder, IPTV and recommender in one process, serves the web app it
+  embeds, keeps its data in your per-user data folder and prints the address to open. It needs
+  `ffmpeg` and `ffprobe` installed or beside it. Build it with
+  `npm ci && npm run build && cargo build --release -p emerald`.
+- `scripts/measure-install.sh` times a fresh install of either, from start command to the first
+  bytes of a film.
+</details>
+
+
+### Coming from Plex: bring your watch history and collections
+
+One command, run on the machine that has both servers, while both are running. PATH is your
+**Plex Media Server** folder (or the file `com.plexapp.plugins.library.db`, or a copy of it):
+
+| You run Emerald as | Type |
+|---|---|
+| One container | `docker compose run --rm -v "PATH:/plex:ro" emerald emerald --import-plex /plex` |
+| Five containers | `docker compose run --rm --user 10002 -v "PATH:/plex:ro" backend eex-gateway import-plex /plex` |
+| One program | `emerald --import-plex "PATH"` |
+
+Run the first two in the folder the installer made. Usual places for PATH:
+
+| Plex runs on | PATH |
+|---|---|
+| Linux | `/var/lib/plexmediaserver/Library/Application Support/Plex Media Server` |
+| macOS | `~/Library/Application Support/Plex Media Server` |
+| Windows | `%LOCALAPPDATA%\Plex Media Server` |
+| Synology | `/volume1/PlexMediaServer/AppData/Plex Media Server` |
+| Docker, Unraid | the folder mounted as Plex's `/config` |
+
+It lists who gets whose history and what would change, then asks before it changes anything
+(`--dry-run` never asks, `--yes` does not wait). The Plex owner's history goes to this server's
+owner. Nobody else's is imported until you say whose it is, with their Plex name and their name
+here: `--plex-user "Kim=kim"` (once per person; they need an account here first).
+
+- **What comes over:** watched titles and when, where you stopped in a title played in the last
+  16 weeks (`--plex-old-positions` brings older ones), and movie and TV collections in Plex's
+  order. Play counts, ratings, playlists and smart collections do not.
+- **How titles are matched:** by TMDB, TheTVDB or IMDb id, else by the same file, else by exact
+  title and year. Anything unclear is listed with the reason, never guessed; the full list is in
+  `plex-import-report.txt` in the data folder.
+- **What is safe:** Plex's files are only read. Whatever is newer here stays. The library is
+  backed up first (the command prints where). Run it again whenever you like, for example once
+  the first scan has finished: it adds only what is new, and a title you have marked unwatched
+  or taken out of a collection here stays that way.
+- **To undo it:** stop the server, copy the printed backup over `media.db`, delete `media.db-wal`
+  and `media.db-shm` beside it, and start again. That also undoes everything since the import.
 
 Everything else is opt-in, one row each:
 
 | Capability | Turn it on with |
 |---|---|
-| Remote access (private, via your [Tailscale](https://tailscale.com) tailnet) | `COMPOSE_PROFILES=remote` + `TS_AUTHKEY` |
+| Watching away from home (private, via [Tailscale](https://tailscale.com)) | `EMERALD_REMOTE=1` when running the installer, now or later; add `TS_AUTHKEY=…` to skip the sign-in link |
 | Remote access (public, via Cloudflare Tunnel + your domain) | `COMPOSE_PROFILES=remote-cloudflare` + `TUNNEL_TOKEN` — **owner deployment only** (root `docker-compose.yml`); not in the self-host bundle |
 | Richer metadata & discovery | `TMDB_READ_ACCESS_TOKEN` (free key) |
 | IMDb / Rotten Tomatoes / Metacritic scores on cards | `OMDB_API_KEY` (free key) |
@@ -231,8 +306,8 @@ The web and Apple clients share the services described in [ARCHITECTURE.md](ARCH
   TV, guide, DVR), `transcoder` (ffmpeg-HLS sessions) and `recommender`.
 - **Recommender** (`crates/recommender`, binary `eex-recommender`) — sqlite-vec retrieval, a
   per-household learned ranker and MiniLM embeddings (candle), with its TMDB ingest, featurize
-  and nightly optimizer jobs scheduled in process. Local-first: household signals stay on
-  the NAS, except the opt-in optimizer exchange described under Features.
+  and nightly tuner jobs scheduled in process. Local-first: household signals stay on
+  the NAS.
 
 ## Authentication
 

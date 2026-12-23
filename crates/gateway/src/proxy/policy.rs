@@ -148,8 +148,19 @@ impl Guarded for MediaRoute {
                 MEMBER
             }
 
+            // Room correction: test sound and measurements, no title in them.
+            // Everyone reads the household's sessions and profiles;
+            // media-core lets the maker or an admin add captures, solve,
+            // verify or delete.
+            ListRoomSessions | CreateRoomSession | RoomSignal | ListRoomProfiles => MEMBER,
+            AddRoomCapture | SolveRoomSession | DeleteRoomSession | DeleteRoomProfile => MEMBER,
+
             // Playing a title, and its dialogue and scene names.
             PlayGrant | ListSubtitles | SubtitleFile | GetChapters => TITLE,
+            // Where a film's strong moments sit says what is in it.
+            GetContentMarks => TITLE,
+            // "Missed one" and "Should not have cut", from whoever watched.
+            PostContentReport => MEMBER,
             // The bytes: `<video>` sends no cookie cross-origin, so the grant's
             // token stands in.
             StreamFile => policy(Access::TokenOrMember).cap(Cap::Title),
@@ -170,6 +181,10 @@ impl Guarded for MediaRoute {
             ListDuplicates | ListLanguageChecks | ListSecondReading | SubtitleCoverage => ADMIN,
             DownloadSubtitle | TranscribeSubtitle => ADMIN,
             PutMarker | DeleteMarker | MarkerCoverage => ADMIN,
+            // What is skipped or muted for everyone, and who reported what.
+            PutContentMarks | PostManualMark | DeleteContentMark | ListContentReports => ADMIN,
+            // What the detector suggests, and the decisions on it.
+            ListReviewFilms | GetTitleReview | PutContentMark | PostReviewed => ADMIN,
         }
     }
 }

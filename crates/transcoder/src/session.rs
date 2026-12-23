@@ -23,6 +23,8 @@ use media_core::launch::{self, Tool};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+use media_core::room::FirProbe;
+
 use crate::args::{ArgSpec, HwEncoder, ffmpeg_args_for};
 use crate::concurrency::{Busy, Caps, Limiter, Permit};
 use crate::plan::{SegmentFormat, SidecarSubtitle, TranscodePlan};
@@ -1325,6 +1327,8 @@ pub struct SessionManager {
     /// Sessions with a backfill seek in flight: AVPlayer asks for several
     /// segments at once, and each must not start its own respawn.
     backfilling: Arc<Mutex<std::collections::HashSet<SessionId>>>,
+    /// Measures this ffmpeg's `afir` when a room profile is first played.
+    fir_probe: Arc<FirProbe>,
     /// One nightly subtitle preparation at a time.
     subprep: Arc<tokio::sync::Semaphore>,
     /// One session-less quick subtitle extraction at a time, and the source
@@ -1357,6 +1361,7 @@ impl SessionManager {
         SessionManager {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             limiter,
+            fir_probe: Arc::new(FirProbe::new(ffmpeg_bin.clone())),
             ffmpeg_bin,
             tmp_root,
             encoder,
@@ -1381,6 +1386,17 @@ impl SessionManager {
                 std::env::var("TRANSCODER_PLAY_OCR_MBPS").ok().as_deref(),
             ),
         }
+    }
+
+    pub fn fir_probe(&self) -> &FirProbe {
+        &self.fir_probe
+    }
+
+    /// Use an answered probe: tests run a stub instead of ffmpeg.
+    #[cfg(test)]
+    pub(crate) fn with_fir_probe(mut self, probe: FirProbe) -> Self {
+        self.fir_probe = Arc::new(probe);
+        self
     }
 
     /// Record `dir` as a recently-played source directory (newest-first, deduped,
@@ -1454,18 +1470,14 @@ impl SessionManager {
         let tmp_root = std::env::var("TRANSCODER_TMP_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| std::env::temp_dir().join("eex-transcode"));
-        // Optional `:`-separated allow-list of directories ffmpeg may read
+        // Optional path-list allow-list of directories ffmpeg may read
         // source media from (§ audit 1-3 defense-in-depth). Unset = no
         // confinement, preserving dev behavior.
-        let media_roots = std::env::var("TRANSCODER_MEDIA_ROOT")
-            .ok()
-            .map(|s| {
-                s.split(':')
-                    .filter(|p| !p.is_empty())
-                    .map(PathBuf::from)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        // The platform's path-list form: `:` on unix, `;` on Windows.
+        let media_roots: Vec<PathBuf> =
+            std::env::split_paths(&std::env::var_os("TRANSCODER_MEDIA_ROOT").unwrap_or_default())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect();
         SessionManager::new(
             Limiter::new(Caps::from_env()),
             ffmpeg_bin,
@@ -2069,6 +2081,13 @@ impl SessionManager {
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(|e| StartError::Io(e.to_string()))?;
+
+        if let Some(room) = opts.plan.room() {
+            let wav = dir.join(crate::args::ROOM_IMPULSES_NAME);
+            tokio::fs::write(wav, room.impulse_wav())
+                .await
+                .map_err(|e| StartError::Io(e.to_string()))?;
+        }
 
         // Subtitles (best-effort): cached tracks are written now; anything
         // else comes from ONE detached, niced ffmpeg pass that is not the live

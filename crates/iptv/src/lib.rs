@@ -29,6 +29,7 @@ pub mod psip_guide;
 pub mod remux;
 pub mod remux_map;
 pub mod scheduler;
+pub mod serve;
 pub mod siblings;
 pub mod streams;
 pub mod sync;

@@ -26,4 +26,8 @@ export type TrendingItem = {
    * Null for fills (discover/trending). */
   reason?: string | null
   available_on?: string[]
+  /** The recommender impression this card was served in (one id per lineup).
+   * Sent back with visibility and every outcome; absent on trending and
+   * BYO-key cards. */
+  impressionId?: string
 }

@@ -12,7 +12,8 @@
 //! - an `http(s)://` URL, through the egress proxy;
 //! - `pipe:0`, a broadcast this process feeds, read as MPEG-TS and nothing else;
 //! - `concat:` of absolute paths, built by [`concat_operand`];
-//! - the fixed lavfi test pattern the encoder probes use.
+//! - the fixed lavfi test pattern the encoder probes use;
+//! - raw samples on stdin (`-f f32le -i pipe:0`), which can name nothing.
 //!
 //! `crates/fuzz-harness/tests/launch_sites.rs` fails when code starts a process
 //! anywhere else, and drives hostile values through every launch site.
@@ -94,7 +95,8 @@ const FLAGS: &[&str] = &[
 
 /// Options followed by one value, without their `:stream` suffix. None of
 /// them makes ffmpeg read a file or run a script named by the value, except
-/// `vf`, whose only caller-influenced part is escaped by the transcoder.
+/// `vf`, whose only caller-influenced part is escaped by the transcoder, and
+/// `filter_complex`, built from numbers and fixed names by [`crate::room`].
 const VALUED: &[&str] = &[
     "a53cc",
     "ac",
@@ -115,6 +117,7 @@ const VALUED: &[&str] = &[
     "f",
     "fflags",
     "filter",
+    "filter_complex",
     "filter_hw_device",
     "filter_threads",
     "flush_packets",
@@ -167,6 +170,7 @@ const VALUED: &[&str] = &[
     "skip_loop_filter",
     "ss",
     "start_number",
+    "stream_loop",
     "strict",
     "t",
     "tag",
@@ -191,6 +195,9 @@ fn check_input(
         } else {
             Err("a lavfi input other than the test pattern".into())
         };
+    }
+    if (value, format) == ("pipe:0", Some("f32le")) {
+        return Ok(());
     }
     let Some(list) = whitelist else {
         return Err("an input without -protocol_whitelist".into());

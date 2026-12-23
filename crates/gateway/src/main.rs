@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-use gateway::config::{Config, auth_posture};
-use gateway::{AppState, backup, telemetry, trailer};
 use tracing::Level;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::{LevelFilter, filter_fn};
@@ -11,8 +9,62 @@ use tracing_subscriber::util::SubscriberInitExt;
 /// A drain that outlives this is cut short so a deploy never wedges.
 const SHUTDOWN_BACKSTOP: Duration = Duration::from_secs(15);
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // eex-gateway import-plex [PATH] [flags] | reset-password [NAME]
+    // | passkey-passwords
+    let mut argv = std::env::args().skip(1);
+    let command = argv.next();
+    if command.as_deref() == Some("import-plex") {
+        use gateway::plex_import::{Options, Paths, run_cli};
+        let done = Options::parse(argv).and_then(|opts| {
+            tokio::runtime::Runtime::new()
+                .map_err(|e| e.to_string())?
+                .block_on(run_cli(&Paths::from_env(), &opts))
+        });
+        if let Err(msg) = done {
+            eprintln!("import-plex: {msg}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if command.as_deref() == Some("reset-password") {
+        let db = std::env::var("SERVER_DB_PATH").unwrap_or_else(|_| "./data/server.db".into());
+        let name = argv.next();
+        let text = tokio::runtime::Runtime::new()?
+            .block_on(gateway::recovery::reset_password(&db, name.as_deref()))?;
+        print!("{text}");
+        return Ok(());
+    }
+    // eex-gateway busy [IDLE_SECS]: is anyone watching? (the self-updater)
+    if command.as_deref() == Some("busy") {
+        let db = std::env::var("SERVER_DB_PATH").unwrap_or_else(|_| "./data/server.db".into());
+        let idle = match argv.next() {
+            Some(s) => Duration::from_secs(s.parse()?),
+            None => gateway::activity::DEFAULT_IDLE,
+        };
+        let playing = gateway::activity::playing(&db, idle);
+        println!("{}", if playing { "busy playback" } else { "idle" });
+        return Ok(());
+    }
+    if command.as_deref() == Some("passkey-passwords") {
+        let db = std::env::var("SERVER_DB_PATH").unwrap_or_else(|_| "./data/server.db".into());
+        let text =
+            tokio::runtime::Runtime::new()?.block_on(gateway::recovery::passkey_passwords(&db))?;
+        print!("{text}");
+        return Ok(());
+    }
+    // Only with EMERALD_SECRETS_DIR, like the other services. Without it a
+    // missing secret still fails the boot: inventing one here would sign the
+    // household out and break the tokens the other containers check. Before
+    // any thread exists.
+    emerald_contracts::firstrun::apply_env_for_service(&emerald_contracts::firstrun::SECRET_NAMES)?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The sentry-tracing layer reports to whichever client is bound when an
     // event fires, so it can go in before the DSN is known.
     tracing_subscriber::registry()
@@ -32,108 +84,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Before the first connection: see the function.
     media_core::db::stop_counting_allocations();
 
-    let config =
-        Config::from_env().inspect_err(|e| tracing::error!("gateway config error: {e}"))?;
-    let _sentry_guard = telemetry::init(&config);
-    if config.telemetry_dsn.is_none() && config.telemetry_dsn_internal.is_none() {
-        tracing::warn!(
-            "EEX_TELEMETRY_DSN is not set: telemetry is off. Set TELEMETRY_ENABLED=1 in \
-             deployments that run the telemetry stack so a lost DSN fails loudly."
-        );
-    }
-
-    // The trailer mux spawns ffmpeg: a missing or pre-6 build fails the boot
-    // instead of every mux at runtime.
-    match trailer::check_ffmpeg(&config.ext.ffprobe_bin).await {
-        Ok(trailer::FfmpegOk::Version(v)) => {
-            tracing::info!("ffmpeg version={v} path={}", config.ext.ffprobe_bin);
-        }
-        Ok(trailer::FfmpegOk::Unrecognized(v)) => tracing::warn!(
-            "ffmpeg version={v} (unrecognised format, assuming current) path={}",
-            config.ext.ffprobe_bin
-        ),
-        Err((found, reason)) => {
-            tracing::error!("[boot] ffmpeg >=6.0 required; found: {found} ({reason})");
-            std::process::exit(1);
-        }
-    }
-
-    let pool = auth::db::open(&config.auth.server_db_path).await?;
-    let server_id = auth::ensure_server_id(&pool).await?;
-    tracing::info!(server_id, "server_id resolved");
-    tracing::info!(
-        posture = %serde_json::to_string(&auth_posture(&config.auth))?,
-        "authentication posture"
-    );
-    // No owner yet: print the one-time claim code (and write it 0600 beside
-    // server.db). With ADMIN_SUBS or an existing owner this mints nothing.
-    if !auth::claim::boot(&pool, &config.auth).await? {
-        tracing::warn!(
-            "this server is unclaimed: it serves only the claim screen until someone \
-             enters the claim code printed above"
-        );
-    }
-    let sweep = auth::spawn_sweep(pool.clone(), &config.auth.token_sweep_cron);
-    let snapshots = backup::spawn(pool.clone(), std::sync::Arc::new(config.clone()));
-    {
-        // A DSN host the docker network cannot resolve would drop every event
-        // silently; say so loudly at boot, without holding the boot up.
-        let (config, upstream) = (config.clone(), gateway::upstream::Upstream::default());
-        tokio::spawn(async move { telemetry::self_check(&config, &upstream).await });
-    }
-
-    let (host, port) = (config.host, config.port);
-    let tunnel_socket = match &config.tunnel_socket_path {
-        Some(path) => Some(gateway::ingress::bind(path).inspect_err(|e| {
-            tracing::error!(
-                "[boot] cannot bind TUNNEL_SOCKET_PATH {}: {e}. The directory must be \
-                 writable by this user; a volume first created by another container is \
-                 root-owned (remove the volume and start the gateway first).",
-                path.display()
-            );
-        })?),
-        None => None,
-    };
-    let listener = tokio::net::TcpListener::bind((host, port)).await?;
-    tracing::info!("backend listening on http://localhost:{port}");
-    let app = gateway::router(AppState::new(pool.clone(), config));
-    match tunnel_socket {
-        None => {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown_signal())
-                .await?;
-        }
-        // The tunnel has its own listener: only it carries client addresses.
-        Some(socket) => {
-            tracing::info!("tunnel socket bound; client-address headers are ignored on TCP");
-            let displaced = socket.displaced();
-            tokio::spawn(async move {
-                displaced.await;
-                tracing::error!(
-                    "the tunnel socket is no longer at its path; exiting so the restart \
-                     policy binds a new one"
-                );
-                std::process::exit(1);
-            });
-            let (stop, stopped) = tokio::sync::watch::channel(false);
-            let wait = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
-                let _ = rx.wait_for(|s| *s).await;
-            };
-            let tcp = axum::serve(listener, gateway::ingress::untrusted(app.clone()))
-                .with_graceful_shutdown(wait(stopped.clone()));
-            let unix = axum::serve(socket.listener, app).with_graceful_shutdown(wait(stopped));
-            let signal = async {
-                shutdown_signal().await;
-                let _ = stop.send(true);
-            };
-            let (tcp, unix, ()) = tokio::join!(tcp, unix, signal);
-            tcp?;
-            unix?;
-        }
-    }
-    sweep.abort();
-    snapshots.abort();
-    pool.close().await;
+    gateway::serve::serve(gateway::serve::Options::default(), shutdown_signal())
+        .await
+        .map_err(|e| e as Box<dyn std::error::Error>)?;
     Ok(())
 }
 

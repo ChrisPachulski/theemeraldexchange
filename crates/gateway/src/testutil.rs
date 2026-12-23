@@ -68,7 +68,9 @@ pub async fn state_in(dir: &tempfile::TempDir, extra: &[(&str, &str)]) -> AppSta
 /// A first-run server: no ADMIN_SUBS (unless `extra` sets it), no owner.
 pub async fn unclaimed_state_in(dir: &tempfile::TempDir, extra: &[(&str, &str)]) -> AppState {
     let db = dir.path().join("server.db");
-    let mut extra = extra.to_vec();
+    // tonight-events.jsonl is written beside the usage log.
+    let usage = dir.path().join("usage.jsonl");
+    let mut extra = [&[("USAGE_LOG_PATH", usage.to_str().unwrap())], extra].concat();
     let db = db.to_str().unwrap().to_string();
     extra.push(("SERVER_DB_PATH", &db));
     let config = config(&extra);

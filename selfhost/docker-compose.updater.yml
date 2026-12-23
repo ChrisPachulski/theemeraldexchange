@@ -1,0 +1,45 @@
+# The Emerald Exchange — automatic updates, in a container of their own.
+#
+# install.sh sets this up beside the server (either bundle) and starts it as a
+# project of its own; it is not meant to be started by hand. It installs new
+# releases at a quiet hour when nobody is watching or recording, and goes back
+# by itself, databases included, when one does not work.
+#
+#   Off:     EMERALD_UPDATES=off in .env (counts at once, no restart needed)
+#   When:    EMERALD_UPDATE_HOURS=2-6 in .env
+#   Its log: docker logs emerald-updater-updater-1
+#
+# It can replace containers, which on any Docker host amounts to being root.
+# So it has no network and no port, runs nothing but itself, and acts only on
+# releases signed with the key inside its image. What it needs from the
+# internet is fetched by a short-lived container that has a network and nothing
+# else. The full reasoning: crates/updater/src/resident.rs.
+services:
+  updater:
+    image: "ghcr.io/chrispachulski/theemeraldexchange-updater:latest"
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    # .env is readable by its owner only, and files it replaces stay theirs.
+    cap_add:
+      - DAC_OVERRIDE
+      - CHOWN
+    mem_limit: 256m
+    pids_limit: 128
+    volumes:
+      - type: bind
+        source: "${EMERALD_DOCKER_SOCK:-/var/run/docker.sock}"
+        target: /var/run/docker.sock
+      # At the same path as outside: compose names the install after it.
+      - type: bind
+        source: "${EMERALD_DIR:?set by install.sh}"
+        target: "${EMERALD_DIR:?set by install.sh}"
+    environment:
+      EMERALD_DIR: "${EMERALD_DIR:?set by install.sh}"

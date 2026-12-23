@@ -679,7 +679,9 @@ async fn add_series(
     body: Body,
 ) -> Res {
     gate(&st, &p, &method, ARR, false, Some(&st.arr.sonarr_limit)).await?;
-    let raw = auth::json_body(body, BODY_LIMIT).await?;
+    let mut raw = auth::json_body(body, BODY_LIMIT).await?;
+    // The suggestion card this add came from, if any; never sent to Sonarr.
+    let impression_id = recommender::take_impression_id(&mut raw);
     let body = resolve_add_body(&st, &p.session, raw).await?;
     let option = |k: &str| body.get("addOptions").and_then(|o| o.get(k));
     let wanted_search = option("searchForMissingEpisodes") != Some(&Value::Bool(false))
@@ -713,7 +715,12 @@ async fn add_series(
             && st.config.use_local_recommender
             && let Some(tmdb) = body.get("tmdbId").filter(|v| v.is_number())
         {
-            let ev = json!({ "sub": sub, "kind": "tv", "tmdb_id": tmdb, "signal": "added" });
+            let ev = recommender::added_event(
+                &sub,
+                crate::stores::Kind::Tv,
+                tmdb,
+                impression_id.as_deref(),
+            );
             recommender::spawn_mirror(
                 &st,
                 "/events/feedback",

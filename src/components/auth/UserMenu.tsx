@@ -11,6 +11,8 @@ import { DevicesPanel } from './DevicesPanel'
 import { InvitesPanel } from './InvitesPanel'
 import { LinkDeviceModal } from './LinkDeviceModal'
 import { PreferencesPanel } from './PreferencesPanel'
+import { reviewHref } from '../../lib/router'
+import { UpdatesPanel } from './UpdatesPanel'
 import { PlaybackSettings } from '../media/PlaybackSettings'
 import './UserMenu.css'
 
@@ -29,7 +31,7 @@ const AntennaSettings = lazy(() =>
 //              only — no IP — so the public bundle leaks nothing about
 //              the home network.
 //   4. Cards:  collapsible settings — admin-only Discord webhook config,
-//              invites and antenna TV, then everyone's AI key, devices, preferences, playback
+//              invites, antenna TV and the server version, then everyone's AI key, devices, preferences, playback
 //   5. Actions: link a device, sign out, and Delete account when the server
 //              offers self-deletion
 
@@ -191,6 +193,15 @@ export function UserMenu() {
                   ))}
                 </ul>
               </section>
+              {limits?.mediaEnabled !== false && (
+                <section className="user-menu__apps" role="group" aria-label="Family filters">
+                  <p className="user-menu__eyebrow">Family filters</p>
+                  <a className="user-menu__app" href={reviewHref()} onClick={() => setOpen(false)}>
+                    <span className="user-menu__app-name">Review what the filters found</span>
+                    <span className="user-menu__app-arrow" aria-hidden="true">-&gt;</span>
+                  </a>
+                </section>
+              )}
             </>
           )}
 
@@ -213,6 +224,7 @@ export function UserMenu() {
                     <span className="user-menu__disclosure-status">Set up tuners</span>
                   </button>
                 )}
+                <UpdatesPanel />
               </>
             )}
             <ApiKeySettings />

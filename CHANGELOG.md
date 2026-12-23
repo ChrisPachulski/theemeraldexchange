@@ -10,6 +10,31 @@ per-feature release; the current package version is 0.9.0.
 
 ### Added
 
+- Home's Tonight row: titles already in the library that the people watching
+  have not finished, best pick first, each with its reason; a click plays it.
+  Only admins can add other members to "Who's watching?" unless
+  `TONIGHT_SHARED_PICKER=1`. Members' finished titles, imported Plex plays
+  included, are kept for this row alone (migration 0012, `watch_history`) and
+  do not change the suggestion strip.
+- Automatic updates: `install.sh` sets up a second small container that
+  installs new signed releases at a quiet hour when nobody is watching or
+  recording, and goes back by itself, databases included, when one does not
+  work. `EMERALD_UPDATES=off` in `.env` turns it off; an existing install gets
+  it with `EMERALD_UPDATES=on sh install.sh`. Off until the release key exists.
+  The administrator sees the running version and how the last update ended in
+  the account menu.
+- `EMERALD_BUNDLE=one sh install.sh` in the folder of a five-container server
+  (version 0.9 included) moves it into one container: databases, secrets,
+  files and recordings are copied, everybody stays signed in, the old volumes
+  stay as a backup, and a move that fails starts the old server again. People
+  who used a passkey get a password (`emerald --passkey-passwords`).
+- The installer works without a Compose plugin or with an old one, on Docker
+  from 19.03, with `sudo`, with a media folder only another user may read, with
+  port 3001 taken, and with any character in the folder name. What it cannot
+  work around it says in one sentence.
+- Movies and TV Shows, and search, show the media folder on a server without
+  Radarr and Sonarr. Both tabs were hidden there, so the default install had
+  no way to open a film.
 - First-run owner claim: a server with no `ADMIN_SUBS` and no admin member
   prints a one-time claim code at startup (also written 0600 to `claim-code`
   beside `server.db`). Entering it in the browser with a name and password
@@ -29,6 +54,45 @@ per-feature release; the current package version is 0.9.0.
 - `ORIGINAL_DECODERS=dts,truehd,dolbyVision7` lets the Apple apps decode those
   formats on the device (`originalDecoders` on `/api/limits`). Unset, the server
   converts them as before.
+- One command from nothing to a running server: `install.sh /path/to/media`
+  pulls, starts, waits until healthy and prints the address and the owner's
+  one-time claim code. It runs the whole server in one container
+  (`docker-compose.one.yml`); `EMERALD_BUNDLE=services` installs the five
+  containers instead, which alone have trailers, Whisper subtitles, the
+  recommender's text model and Intel hardware conversion. An install keeps the
+  bundle it was made with, and asking for five containers beside one is refused.
+  `emerald --media <folder>` runs it as
+  one program with no Docker. Secrets are generated on the first start.
+- Watching away from home is one step: `EMERALD_REMOTE=1` (or `TS_AUTHKEY=…`)
+  with `install.sh`, on a new server or one you already have. It starts the
+  Tailscale profile, now in the one-container bundle too, and prints the
+  private https address, the link to sign in with, or the one Tailscale setting
+  to switch on. Trouble with it never fails the install.
+  `tests/remote-lab/run.sh` measures it with real Tailscale clients.
+- `eex-gateway reset-password [NAME]` and `emerald --reset-password [NAME]`
+  replace a forgotten local password from the server machine.
+- Coming from Plex: `emerald --import-plex [PATH]` (`eex-gateway import-plex` in the
+  five-container bundle) imports a household's own Plex watch state, resume positions and
+  collections. It reads a copy of Plex's database, matches by TMDB, TheTVDB or IMDb id, then by
+  file, then by title and year, lists what it could not match and why, shows the counts and
+  asks, backs `media.db` up, and writes each member's history and the collections in one
+  transaction each. Only the Plex owner is mapped by itself; other accounts need
+  `--plex-user "PLEX NAME=MEMBER"`. A second run changes nothing (what was carried over is
+  remembered). The owner's `scripts/import-plex-*.sh` are unchanged.
+- Releases are one command: `scripts/release.sh vX.Y.Z` (and the `v*` tag
+  workflow, which runs the same stages) gates the tree, builds every image
+  the self-host bundle references for amd64 and arm64, generates the bundle
+  pinned to those image digests with `SHA256SUMS` and an Ed25519-signed
+  `release-manifest.json`, installs and boots that bundle (health, served
+  version, a scanned sample title, its stream bytes), verifies every image is
+  pullable without credentials on both architectures, and only then moves
+  `latest` and creates the release. `--dry-run` publishes nothing. See
+  `docs/RELEASING.md`.
+- `selfhost/install.sh` installs a release bundle (`EMERALD_VERSION=vX.Y.Z`,
+  default the latest release) instead of the compose template on `main`.
+- `crates/updater`: signed self-update with automatic go-back for the compose
+  bundles (it stays on the one installed) and for a single binary, plus the `emerald-updater` command
+  (`check`, `apply`, `rollback`, `status`, `run`).
 - Web app-wide Search (`#/search`, a Search entry in the nav and on Home, and
   the `/` key from anywhere): one query reaches the library's movies and TV
   shows, episodes by title, live channels and guide programmes, and titles
@@ -93,6 +157,14 @@ per-feature release; the current package version is 0.9.0.
 
 ### Changed
 
+- The recommender keeps its suggestion log forever; it used to drop unanswered
+  suggestions after 90 days. `RECOMMENDER_REC_LOG_RETENTION_DAYS` above 0 still prunes.
+- The recommender's nightly optimizer no longer sends anything to Claude. A
+  tuner replays the household's own history on the box and at most recommends a
+  config (`eex-recommender tuner-report`); only the owner activates one.
+  `ANTHROPIC_OPTIMIZER_KEY`, `RECOMMENDER_HOLDOUT_PATH` and
+  `RECOMMENDER_OPTIMIZER_*` are gone. Migration 0011 adds `tuner_report` and
+  `household_lists`.
 - CI compiles the five service binaries side by side from a cache that rolls
   forward with main (`scripts/ci-build-binaries.sh`,
   `scripts/ci-cargo-mtimes.sh`), and the images copy them in
@@ -106,6 +178,10 @@ per-feature release; the current package version is 0.9.0.
   later no longer turn a green commit red.
 - `scripts/flake-hunt.sh` reruns the whole Rust test suite under CPU load and
   tallies every test that ever fails.
+- In the self-host bundles the Tailscale profile signs in once (`TS_AUTH_ONCE`)
+  instead of presenting its auth key again at every container start. The sign-in
+  link no longer dies after 60 seconds, and a used or expired key falls back to
+  a link instead of a restart loop.
 - Search matches by words, so punctuation never decides a hit: live channel
   and VOD/series names, the guide filter and programme search (iptv), the
   Discover search (gateway) and the web library filters find "Scooby-Doo!"

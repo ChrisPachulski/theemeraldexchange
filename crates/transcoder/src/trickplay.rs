@@ -446,10 +446,12 @@ pub(crate) fn audio_renditions_args(
     a.extend(["-fflags".into(), "+genpts".into()]);
     a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
     a.extend(["-i".into(), media_core::launch::file_arg(input)]);
+    let slots: Vec<_> = tracks.iter().map(|(i, op)| (*i, op)).collect();
+    crate::args::push_room_filters(&mut a, session_dir, &slots);
     for (audio_index, op) in tracks {
         a.extend([
             "-map".into(),
-            format!("0:a:{audio_index}?"),
+            crate::args::audio_map(*audio_index, op),
             "-vn".into(),
             "-sn".into(),
         ]);
@@ -470,6 +472,12 @@ pub(crate) fn audio_renditions_args(
                 // that starts late still has audio in its first segment.
                 a.push("-af".into());
                 a.push(crate::args::AUDIO_START_PAD_FILTER.into());
+            }
+            crate::plan::AudioOp::RoomCorrected { bitrate_kbps, .. } => {
+                a.push("-c:a".into());
+                a.push("aac".into());
+                a.push("-b:a".into());
+                a.push(format!("{bitrate_kbps}k"));
             }
         }
         if ts_offset_secs > 0 {
@@ -988,5 +996,39 @@ mod tests {
             "-hide_banner -loglevel error -nostdin LOCAL -i /s/thumb_00003.ts -frames:v 1 \
              -c:v mjpeg -q:v 5 -f mjpeg -y /s/thumb_00003.jpg.1.partial"
         );
+    }
+
+    #[test]
+    fn corrected_renditions_share_one_impulse_input_and_leave_others_alone() {
+        use crate::plan::AudioOp;
+        use media_core::room::{FilterMatrix, FirGain, Layout, PlayableRoom, RoomMatrix};
+        let room = RoomMatrix::new(Layout::Stereo, &FilterMatrix::identity(2, 8)).unwrap();
+        let room = PlayableRoom::new(room, FirGain::new(1.0).unwrap());
+        let corrected = AudioOp::RoomCorrected {
+            source_channels: 6,
+            bitrate_kbps: 256,
+            room: std::sync::Arc::new(room),
+        };
+        let tracks = [
+            (0, corrected.clone()),
+            (1, AudioOp::Copy),
+            (2, corrected.clone()),
+        ];
+        let args = audio_renditions_args("/m.mkv", "/s", &tracks, Some("9".into()), 30);
+        let j = args.join(" ");
+        let local = media_core::local_input::LOCAL_INPUT.join(" ");
+        assert!(
+            j.starts_with(&format!(
+                "-hide_banner -loglevel warning -nostdin -ss 9 -fflags +genpts {local} -i /m.mkv \
+                 {local} -i /s/room.wav -filter_complex [0:a:0]aresample"
+            )),
+            "{j}"
+        );
+        media_core::launch::check(media_core::launch::Tool::Ffmpeg, &args).unwrap();
+        assert_eq!(j.matches("room.wav").count(), 1);
+        for map in ["-map [room0] ", "-map 0:a:1? ", "-map [room2] "] {
+            assert!(j.contains(map), "{map}: {j}");
+        }
+        assert!(j.contains("-c:a aac -b:a 256k -output_ts_offset 30"), "{j}");
     }
 }

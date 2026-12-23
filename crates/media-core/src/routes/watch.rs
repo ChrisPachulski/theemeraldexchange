@@ -147,7 +147,7 @@ pub(super) async fn post_watch(
     Ok(Json(json!({ "ok": true, "watched_at": watched_at })))
 }
 
-/// Drop every watch row for the acting user. Backs the exchange server's
+/// Drop every watch row (and content report) for the acting user. Backs the exchange server's
 /// self-service account deletion; idempotent, and the acting sub is resolved
 /// exactly like the reads, so a member can only ever erase their own rows.
 pub(super) async fn delete_watch(
@@ -157,10 +157,23 @@ pub(super) async fn delete_watch(
 ) -> AppResult<Json<Value>> {
     let claims = claims.map(|Extension(c)| c);
     let sub = acting_sub(&claims, q.sub, &state.config.principal_mode)?;
+    let mut tx = state.db.pool.begin().await?;
     let result = sqlx::query("DELETE FROM media_watch_state WHERE sub = ?")
         .bind(&sub)
-        .execute(&state.db.pool)
+        .execute(&mut *tx)
         .await?;
+    // The member's family-filter reports are theirs too; `deleted` stays the
+    // watch-row count its callers read.
+    sqlx::query("DELETE FROM content_reports WHERE sub = ?")
+        .bind(&sub)
+        .execute(&mut *tx)
+        .await?;
+    // What a Plex import noted about this member is history too.
+    sqlx::query("DELETE FROM plex_import_seen WHERE scope = 'watch:' || ?")
+        .bind(&sub)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(Json(
         json!({ "ok": true, "deleted": result.rows_affected() }),
     ))
@@ -508,6 +521,14 @@ mod tests {
             assert_eq!(post.status(), StatusCode::OK);
         }
 
+        sqlx::query(
+            "INSERT INTO plex_import_seen VALUES \
+             ('watch:plex:1', 'movie', 1, 9), ('watch:plex:2', 'movie', 1, 9)",
+        )
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
+
         let del = app
             .clone()
             .oneshot(req("DELETE", "/api/media/watch?sub=plex:1"))
@@ -529,6 +550,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining, 1, "the other member's row must survive");
+        let noted: Vec<String> = sqlx::query_scalar("SELECT scope FROM plex_import_seen")
+            .fetch_all(&state.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(noted, ["watch:plex:2"], "their Plex import notes go too");
     }
 
     #[tokio::test]

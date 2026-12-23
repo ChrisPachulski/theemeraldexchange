@@ -753,7 +753,7 @@ async fn an_unreachable_upstream_logs_no_url_or_token() {
             Method::GET,
             &url,
             HeaderMap::new(),
-            None,
+            None::<reqwest::Body>,
             Duration::from_secs(5),
         )
         .await
