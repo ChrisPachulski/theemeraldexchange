@@ -194,6 +194,9 @@ jobs:
           assert all(d["parts"][p] in ("ok", "stopped-early") for p in ("baseline", "sweep", "sealed"))
           assert d["summary"]["counts"]["ok"] > 0, "nothing was measured"
           assert d["grades"], "no sealed grade"
+          bd = [c["bd_rate"] for c in d["grades"]["evening"]["classes"].values()] if "classes" in d["grades"]["evening"] else d["grades"]
+          print("sealed grade:", json.dumps(bd)[:1500])
+          assert "hevc" in json.dumps(d["summary"]) and "hevc" in json.dumps(d["grades"]), "HEVC was never reached"
           assert "secret" not in text.lower() and "/media" not in text
           PY
 
