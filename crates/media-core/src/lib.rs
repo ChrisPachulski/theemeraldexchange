@@ -425,6 +425,11 @@ pub fn spawn_subtitle_prep(state: AppState) -> Option<tokio::task::JoinHandle<()
         tracing::info!("subtitle preparation idle: no MEDIA_TRANSCODER_URL");
         return None;
     };
+    tracing::info!(
+        ?window,
+        local_time = %chrono::Local::now().format("%H:%M %:z"),
+        "subtitle preparation on"
+    );
     Some(tokio::spawn(async move {
         loop {
             let Some(left) = window.remaining(chrono::Local::now().time()) else {

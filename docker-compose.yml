@@ -373,8 +373,10 @@ services:
       # Nightly subtitle preparation (src/subtitle_prep.rs): the local hours in
       # which the transcoder may read, check and transcribe subtitles, one file
       # at a time, as HH:MM-HH:MM (may cross midnight). Empty = off.
-      # Suggested: 01:00-07:00.
+      # Suggested: 01:00-07:00. The hours are in TZ (an IANA name such as
+      # America/New_York); without it they are UTC, which can be prime time.
       MEDIA_SUBTITLE_WINDOW: "${MEDIA_SUBTITLE_WINDOW:-}"
+      TZ: "${TZ:-UTC}"
       # Subtitle languages in the household's order. The first is the only one
       # ever generated; the rest order the menu, and any other language a file
       # has follows. The transcoder reads the same setting.

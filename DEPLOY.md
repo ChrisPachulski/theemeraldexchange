@@ -393,6 +393,31 @@ that trigger automatically. The updated IPTV service runs
 transaction, using an NHL logo only if the current feed supplies one in the
 same directory. Existing channel numbers and playback routes stay intact.
 
+### Nightly subtitle preparation
+
+Off until `.env.production` names the hours it may run and the time zone they
+are in. Without `TZ` they are UTC, which can be the household's evening:
+
+```
+MEDIA_SUBTITLE_WINDOW=01:00-07:00
+TZ=America/New_York
+SUBTITLE_LANGUAGES=eng
+```
+
+Inside the window the transcoder takes one file at a time at the lowest CPU
+priority. It reads every subtitle track the file has, turns picture tracks into
+text, reads subtitle files beside the video, and checks each track against the
+audio: a late one is corrected, one that does not fit is withheld. After that it
+transcribes titles spoken in the first language of `SUBTITLE_LANGUAGES` that
+have no full track in it. A file cut off when the window closes continues the
+next night.
+
+media-core logs the window and its own local time at startup; check that the
+time is right.
+
+`GET /api/media/subtitles/coverage` (admin) counts what the library can show.
+Its first block works before the pass has ever run.
+
 ### Diagnosing a live TV interruption
 
 Run `scripts/live-timeline.sh 2h` from the checkout. The output combines UTC
