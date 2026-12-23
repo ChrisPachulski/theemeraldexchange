@@ -756,6 +756,13 @@ html.tv .alpha {
   scroll-padding: 0.7rem;
 }
 
+/* Home's rows already run from edge to edge of the picture with the safe
+   margin as their side padding: only above and below is new there. */
+html.tv .home .trending__row {
+  padding: 0.7rem var(--home-gutter);
+  margin: -0.7rem 0 -0.7rem calc(-1 * var(--home-gutter));
+}
+
 html.tv .iptv-tab__viewtoggle button:focus,
 html.tv .iptv-channel-card__play:focus,
 html.tv .epg-guide__chan-play:focus,

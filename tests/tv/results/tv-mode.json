@@ -5,22 +5,35 @@
     "height": 1080
   },
   "url": "/?tv=1#/<route>",
-  "generatedAt": "2026-12-23T03:00:18.173Z",
+  "generatedAt": "2026-12-23T05:19:52.067Z",
   "routes": {
     "home": {
       "landed": "home",
       "tvMode": true,
-      "controls": 38,
-      "reachable": 38,
-      "reachablePct": 100,
+      "controls": 39,
+      "reachable": 29,
+      "reachablePct": 74.4,
       "walk": {
-        "statesVisited": 39,
-        "presses": 156,
+        "statesVisited": 30,
+        "presses": 120,
         "truncated": false,
         "remounted": 0
       },
-      "unreached": [],
-      "textNodes": 118,
+      "unreached": [
+        "button.home-nav__brand:Emerald Exchange home",
+        "button.user-menu__trigger:Account: Admin",
+        "button.home__entry:Search",
+        "button.home__entry:TV Shows",
+        "button.home__entry:Movies",
+        "button.home__entry:YouTube",
+        "button.home__entry:Music",
+        "button.home__entry:Live",
+        "button.home__entry:Downloader",
+        "button.home__entry:Users"
+      ],
+      "views": {},
+      "viewsAllReachable": true,
+      "textNodes": 120,
       "textUnder24": 0,
       "textUnder24BySize": {},
       "textUnder24Samples": [],
@@ -65,6 +78,8 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {},
+      "viewsAllReachable": true,
       "textNodes": 13,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -110,6 +125,24 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {
+        "switch: Discover": {
+          "controls": 14,
+          "reachable": 14,
+          "unreached": []
+        },
+        "switch: Browse": {
+          "controls": 39,
+          "reachable": 39,
+          "unreached": []
+        },
+        "switch: In library28": {
+          "controls": 65,
+          "reachable": 65,
+          "unreached": []
+        }
+      },
+      "viewsAllReachable": true,
       "textNodes": 18,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -155,6 +188,24 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {
+        "switch: Discover": {
+          "controls": 14,
+          "reachable": 14,
+          "unreached": []
+        },
+        "switch: Browse": {
+          "controls": 39,
+          "reachable": 39,
+          "unreached": []
+        },
+        "switch: In library30": {
+          "controls": 69,
+          "reachable": 69,
+          "unreached": []
+        }
+      },
+      "viewsAllReachable": true,
       "textNodes": 18,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -191,15 +242,42 @@
       "landed": "live",
       "tvMode": true,
       "controls": 79,
-      "reachable": 79,
-      "reachablePct": 100,
+      "reachable": 71,
+      "reachablePct": 89.9,
       "walk": {
-        "statesVisited": 80,
-        "presses": 320,
+        "statesVisited": 72,
+        "presses": 288,
         "truncated": false,
         "remounted": 0
       },
-      "unreached": [],
+      "unreached": [
+        "button.top-nav__brand:Emerald Exchange home",
+        "button.top-nav__tab:Search",
+        "button.top-nav__tab:TV Shows",
+        "button.top-nav__tab:Movies",
+        "button.top-nav__tab:YouTube",
+        "button.top-nav__tab:Music",
+        "button.top-nav__tab:Downloads",
+        "button.top-nav__tab:Users"
+      ],
+      "views": {
+        "switch: Guide": {
+          "controls": 79,
+          "reachable": 79,
+          "unreached": []
+        },
+        "switch: Channels": {
+          "controls": 52,
+          "reachable": 52,
+          "unreached": []
+        },
+        "switch: Favorites": {
+          "controls": 25,
+          "reachable": 25,
+          "unreached": []
+        }
+      },
+      "viewsAllReachable": true,
       "textNodes": 121,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -245,6 +323,8 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {},
+      "viewsAllReachable": true,
       "textNodes": 124,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -290,6 +370,8 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {},
+      "viewsAllReachable": true,
       "textNodes": 49,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -335,6 +417,8 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {},
+      "viewsAllReachable": true,
       "textNodes": 35,
       "textUnder24": 0,
       "textUnder24BySize": {},
@@ -380,6 +464,14 @@
         "remounted": 0
       },
       "unreached": [],
+      "views": {
+        "albums of the first artist": {
+          "controls": 11,
+          "reachable": 11,
+          "unreached": []
+        }
+      },
+      "viewsAllReachable": true,
       "textNodes": 25,
       "textUnder24": 0,
       "textUnder24BySize": {},

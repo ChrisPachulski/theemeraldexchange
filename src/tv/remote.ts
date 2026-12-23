@@ -243,9 +243,13 @@ function tryMove(from: Box, origin: HTMLElement | null, scope: ParentNode, dir: 
     if (el === origin) continue
     let s = score(from, box(el), dir)
     if (s === Infinity) continue
-    if (fixedLayer(el) !== layer) {
+    const elLayer = fixedLayer(el)
+    if (elLayer !== layer) {
       if (sameLayerOnly) continue
-      s += OTHER_LAYER
+      // From one piece of pinned chrome to another (the account control to
+      // the section buttons) is a move within the chrome; page content that
+      // happens to have scrolled underneath it must not get in between.
+      if (!(layer && elLayer)) s += OTHER_LAYER
     }
     if (s < bestScore) {
       bestScore = s
