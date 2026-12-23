@@ -43,6 +43,7 @@ test('an old, blank or doubtful first picture counts as the timeout', () => {
   assert.equal(scoreOf(s({ behind_live_s: 5 }), 9000), 100)
   assert.equal(scoreOf(s({ behind_live_s: 5.1 }), 9000), 9000)
   assert.equal(scoreOf(s({ behind_live_s: 63.8 }), 9000), 100, 'just ahead, not a lap behind')
+  assert.equal(scoreOf(s({ or_behind_live_s: 9 }), 9000), 9000, 'in doubt, the older reading counts')
   assert.deepEqual(summarize([s({}), s({ behind_live_s: 9 }), s({ picture: 'none' })], 9000).faults, { stale: 1, unrecognised: 1 })
 })
 

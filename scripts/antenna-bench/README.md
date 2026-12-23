@@ -52,7 +52,9 @@ One sample is one channel change:
   in its own column. Percentiles interpolate linearly.
 - `behind_live_s`: the first picture's age, from its place in the broadcast
   against the wall clock. The broadcast is a loop (64 s for the made-up ones),
-  so an age is only known modulo the loop: 66 s old reads as 2 s.
+  so an age is only known modulo the loop: 66 s old reads as 2 s. A test pattern
+  nearly repeats itself; when two moments of a stream fit a picture alike,
+  `or_behind_live_s` holds the other age and the older one is scored.
 - A frame under a card laid over the video ("Reconnecting") is not a first
   frame. `frames_under_a_cover` counts them.
 - **Whose picture it is** is decided from pixels: the first frame, and one
@@ -112,7 +114,9 @@ re-encodes cannot be judged this way: every picture would count as missing.
 
 ## picture
 
-For each distinct stream: frame rate sent and presented, how many pictures a
+For each distinct stream: frame rate sent and shown (the browser's own
+count, `getVideoPlaybackQuality`, total less dropped, over the wall clock; the
+frame-callback rate beside it reads low when the page is busy), how many pictures a
 second differ from the one before, the comb metric (`picture.py` defines it)
 of what the browser showed next to the same number for the source woven and for
 the source deinterlaced, channels sent and speakers that carry sound in the
@@ -141,7 +145,11 @@ placed by their neighbours).
   sends a burst on connect, so `--target xtream` says how a build copes with a
   real-time source, not how it does with a provider.
 
+`rescore.mjs` judges saved runs again after a change to `identify.py` or the
+scoring, from the screenshots kept beside each result.
+
 ## Tests
 
     node --test scripts/antenna-bench/test.mjs
+    python3 scripts/antenna-bench/test_identify.py
     python3 scripts/antenna-bench/test_judge.py

@@ -181,6 +181,7 @@ async function inspect({ channel, seconds, stills }) {
   for (const t of tracks) if (t.track.mode === 'disabled') t.track.mode = 'hidden'
   await sleep(1000)
   const from = frames.length
+  const before = element.getVideoPlaybackQuality()
   const rms = []
   const t0 = performance.now()
   while (performance.now() - t0 < seconds * 1000) {
@@ -188,6 +189,14 @@ async function inspect({ channel, seconds, stills }) {
     await sleep(250)
   }
   const seen = frames.slice(from)
+  // The browser's own count. A busy page can skip frame callbacks for pictures
+  // that were shown, so the callback rate alone reads low.
+  const after = element.getVideoPlaybackQuality()
+  const quality = {
+    seconds: (after.creationTime - before.creationTime) / 1000,
+    total: after.totalVideoFrames - before.totalVideoFrames,
+    dropped: after.droppedVideoFrames - before.droppedVideoFrames,
+  }
   for (const { track } of tracks) {
     for (const c of track.cues ?? []) cues.push({ start: c.startTime, text: c.text })
   }
@@ -202,6 +211,9 @@ async function inspect({ channel, seconds, stills }) {
   const gaps = seen.slice(1).map((t, i) => t - seen[i]).filter((g) => g > 0).sort((a, b) => a - b)
   return {
     size,
+    // Pictures shown per second of wall clock, by the browser's count.
+    shown_fps: (quality.total - quality.dropped) / quality.seconds,
+    quality,
     presented_fps: (seen.length - 1) / (seen.at(-1) - seen[0]),
     median_frame_gap_ms: gaps[Math.floor(gaps.length / 2)] * 1000,
     audio_rms: rms[0].map((_, c) => Math.max(...rms.map((r) => r[c]))),

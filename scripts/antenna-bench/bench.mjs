@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { DWELL, MIX, RECORD_FAULTS, recordPlan, zapPlan } from './lib/plan.mjs'
 import { Stack, cpuMeter, lineup, machine, sleep } from './lib/stack.mjs'
-import { summarize } from './lib/stats.mjs'
+import { applyVerdicts, summarize } from './lib/stats.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '../..')
@@ -223,18 +223,11 @@ async function zap() {
         cache, streams: [...new Set(channels.map((c) => c.path))],
         shots: samples.flatMap((x) => x.shots.map((h, k) => ({ sample: x.i, k, file: x.file, unix_ms: h.unix_ms, gray: h.gray }))),
       })
-      for (const x of samples) {
-        x.match = verdicts.filter((v) => v.sample === x.i).map(({ sample: _s, ...v }) => v)
-        x.shots = x.shots.map(({ gray: _g, ...h }) => h)
-        // Any wrong shot condemns the sample; otherwise the first frame speaks.
-        x.picture = x.match.length ? (x.match.some((m) => m.verdict === 'wrong') ? 'wrong' : x.match[0].verdict) : 'none'
-      }
+      for (const x of samples) x.shots = x.shots.map(({ gray: _g, ...h }) => h)
+      applyVerdicts(samples, verdicts)
       const held = holds(s.truth())
       for (const x of samples) {
         x.already_tuned = held.some((h) => h.channel === x.channel && h.from < x.click_unix_ms && h.to > x.click_unix_ms)
-        // How old the first frame was when it was shown.
-        x.behind_live_s = x.match[0]?.verdict === 'right' ? x.match[0].behind_live_s : null
-        x.loop_s = x.match[0]?.loop_s ?? null
       }
       const scored = samples.filter((x) => !x.setup)
       result.cells.push({ lock_ms: lockMs, pattern, hover_ms: hoverMs, tuners: Number(opt.tuners), summary: summarize(scored, timeoutMs), samples })
@@ -370,13 +363,13 @@ async function picture() {
     save()
   }
   console.log(`\n${opt.label ?? ''} target=${opt.target}`)
-  console.log('| channel | source | sent | presented fps | different pictures/s | comb: shown / woven source / deinterlaced source | audio sent | speakers with sound | caption cues |\n|---|---|---|---|---|---|---|---|---|')
+  console.log('| channel | source | sent | shown fps (dropped) | frame callbacks fps | different pictures/s | comb: shown / woven source / deinterlaced source | audio sent | speakers with sound | caption cues |\n|---|---|---|---|---|---|---|---|---|---|')
   for (const r of result.rows) {
     if (r.error) {
       console.log(`| ${r.channel} | ${r.error} |`)
       continue
     }
-    console.log(`| ${r.channel} | ${r.source_desc} | ${r.sent.desc} | ${r.presented_fps.toFixed(2)} | ${r.sent.different_per_s} | ${r.comb.shown} / ${r.comb.woven} / ${r.comb.deinterlaced} | ${r.sent.audio} | ${r.speakers} | ${r.cue_count} |`)
+    console.log(`| ${r.channel} | ${r.source_desc} | ${r.sent.desc} | ${r.shown_fps.toFixed(2)} (${r.quality.dropped}) | ${r.presented_fps.toFixed(2)} | ${r.sent.different_per_s} | ${r.comb.shown} / ${r.comb.woven} / ${r.comb.deinterlaced} | ${r.sent.audio} | ${r.speakers} | ${r.cue_count} |`)
   }
 }
 

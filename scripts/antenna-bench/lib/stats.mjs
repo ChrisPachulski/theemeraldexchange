@@ -19,7 +19,22 @@ export function faultOf(s) {
   if (s.picture !== 'right') return 'unrecognised'
   // null: a run from before ages were taken. The age wraps at the loop length,
   // so "just ahead" reads as nearly a whole loop.
-  return s.behind_live_s != null && s.behind_live_s > STALE_S && !(s.loop_s && s.behind_live_s > s.loop_s - 1) ? 'stale' : null
+  const old = (age) => age != null && age > STALE_S && !(s.loop_s && age > s.loop_s - 1)
+  // When two moments of the stream fit alike, the older reading counts.
+  return old(s.behind_live_s) || old(s.or_behind_live_s) ? 'stale' : null
+}
+
+/** Write what identify.py said into the samples it is about. */
+export function applyVerdicts(samples, verdicts) {
+  for (const x of samples) {
+    x.match = verdicts.filter((v) => v.sample === x.i).map(({ sample: _s, ...v }) => v)
+    // Any wrong shot condemns the sample; otherwise the first frame speaks.
+    x.picture = x.match.length ? (x.match.some((m) => m.verdict === 'wrong') ? 'wrong' : x.match[0].verdict) : 'none'
+    const m = x.match[0]?.verdict === 'right' ? x.match[0] : null
+    x.behind_live_s = m?.behind_live_s ?? null
+    x.or_behind_live_s = m?.or_behind_live_s ?? null
+    x.loop_s = m?.loop_s ?? null
+  }
 }
 
 /** What one channel change is worth: its measured time, or the timeout when it
