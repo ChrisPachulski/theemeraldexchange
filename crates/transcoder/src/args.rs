@@ -1152,6 +1152,67 @@ pub fn sidecar_vtt_args(input: &str, source_index: i64, out_path: &str) -> Vec<S
     a
 }
 
+/// Build the ffmpeg argument vector that writes SEVERAL text subtitle streams
+/// as WebVTT in one invocation: one output per `(stream index, output path)`.
+///
+/// Like [`sidecar_vtt_args`] this maps no video or audio and never paces to
+/// wall-clock, but the container is demuxed once for all the streams instead
+/// of once per stream (see [`crate::subs::embedded`]). Each output carries its
+/// own `-map` / codec / format options, which ffmpeg applies to the output
+/// file that follows them.
+pub fn subtitle_tracks_vtt_args(input: &str, outputs: &[(i64, String)]) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-nostdin".into(),
+        // Global: never prompt before overwriting (stdin is null).
+        "-y".into(),
+    ];
+    args.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    args.extend(["-i".into(), file_arg(input)]);
+    for (source_index, out_path) in outputs {
+        args.extend([
+            "-map".into(),
+            format!("0:{source_index}"),
+            "-c:s".into(),
+            "webvtt".into(),
+            "-f".into(),
+            "webvtt".into(),
+            out_path.clone(),
+        ]);
+    }
+    args.extend(clock_anchor(input));
+    args
+}
+
+/// Output arguments to append to an ffmpeg run that maps only SOME streams of
+/// `input` and whose timestamps must be the film's.
+///
+/// ffmpeg starts the output clock at the file's first timestamp, except for
+/// containers whose timestamps may jump (MPEG-TS, MPEG-PS): there it takes the
+/// first timestamp of the streams the run uses. Subtitles read alone from a
+/// Blu-ray `.m2ts` then begin at zero, however late the first line is spoken,
+/// and so does an audio track that starts late. Copying picture and sound to
+/// nowhere keeps them in use. Empty for every other container, where it would
+/// only cost time.
+pub fn clock_anchor(input: &str) -> Vec<String> {
+    const JUMPING: &[&str] = &[
+        "ts", "m2ts", "mts", "m2t", "tp", "trp", "mpg", "mpeg", "vob", "evo", "m2p", "ps",
+    ];
+    let jumps = std::path::Path::new(input)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| JUMPING.contains(&e.to_ascii_lowercase().as_str()));
+    if !jumps {
+        return Vec::new();
+    }
+    [
+        "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-f", "null", "-",
+    ]
+    .map(String::from)
+    .to_vec()
+}
 /// Audio filter for a padded re-encode: the lead-in padding every AAC
 /// re-encode gets ([`AUDIO_START_PAD_FILTER`]), then `apad` extending the
 /// track with silence until `pad_to_secs` of SOURCE time. ffmpeg rebases

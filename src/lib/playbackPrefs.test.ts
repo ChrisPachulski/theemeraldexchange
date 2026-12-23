@@ -10,6 +10,7 @@ import {
   showTrackMemory,
   startupSubtitleIndex,
   subtitleCueVars,
+  type SubtitleTrackInfo,
 } from './playbackPrefs'
 
 function memoryStorage() {
@@ -68,6 +69,8 @@ describe('playback prefs storage', () => {
     rememberShowSubtitle(8, null)
     expect(showTrackMemory(7)).toEqual({ subtitleLanguage: 'es' })
     expect(showTrackMemory(8)).toEqual({ subtitleOff: true })
+    rememberShowSubtitle(7, 'es', { forced: false, sdh: true })
+    expect(showTrackMemory(7)).toEqual({ subtitleLanguage: 'es', subtitleSdh: true })
     rememberShowSubtitle(7, null)
     expect(showTrackMemory(7)).toEqual({ subtitleOff: true })
   })
@@ -93,8 +96,8 @@ describe('startupSubtitleIndex', () => {
   const tracks = [{ language: 'eng' }, { language: 'spa' }]
   const prefs = { subtitleMode: 'off' as const, subtitleLanguage: 'en', audioLanguage: 'en' }
 
-  it('leaves the default alone with mode Off and no memory', () => {
-    expect(startupSubtitleIndex({ tracks, memory: null, prefs, playingAudioLanguage: 'ja' })).toBeNull()
+  it('shows nothing with mode Off and no memory', () => {
+    expect(startupSubtitleIndex({ tracks, memory: null, prefs, playingAudioLanguage: 'ja' })).toBe(-1)
   })
 
   it('Always shows the preferred language', () => {
@@ -105,8 +108,8 @@ describe('startupSubtitleIndex', () => {
   it('foreign-audio mode only fires when the playing audio is known and foreign', () => {
     const p = { ...prefs, subtitleMode: 'foreignOnly' as const }
     expect(startupSubtitleIndex({ tracks, memory: null, prefs: p, playingAudioLanguage: 'jpn' })).toBe(0)
-    expect(startupSubtitleIndex({ tracks, memory: null, prefs: p, playingAudioLanguage: 'eng' })).toBeNull()
-    expect(startupSubtitleIndex({ tracks, memory: null, prefs: p, playingAudioLanguage: null })).toBeNull()
+    expect(startupSubtitleIndex({ tracks, memory: null, prefs: p, playingAudioLanguage: 'eng' })).toBe(-1)
+    expect(startupSubtitleIndex({ tracks, memory: null, prefs: p, playingAudioLanguage: null })).toBe(-1)
   })
 
   it('per-show memory beats prefs, and a remembered Off turns everything off', () => {
@@ -117,6 +120,54 @@ describe('startupSubtitleIndex', () => {
     expect(
       startupSubtitleIndex({ tracks, memory: { subtitleLanguage: 'es' }, prefs, playingAudioLanguage: null }),
     ).toBe(1)
+  })
+
+  const start = (
+    list: SubtitleTrackInfo[],
+    over: Partial<Parameters<typeof startupSubtitleIndex>[0]> = {},
+  ) => startupSubtitleIndex({ tracks: list, memory: null, prefs, playingAudioLanguage: null, ...over })
+  const always = { ...prefs, subtitleMode: 'always' as const }
+
+  it('prefers people over text from images over speech recognition, whatever the order', () => {
+    const gen = { language: 'en', source: 'generated' as const }
+    const ocr = { language: 'eng', source: 'ocr' as const }
+    const human = { language: 'eng', source: 'external' as const }
+    expect(start([gen, ocr, human], { prefs: always })).toBe(2)
+    expect(start([gen, ocr], { prefs: always })).toBe(1)
+    expect(start([gen], { prefs: always })).toBe(0)
+    // Even its SDH variant beats the others; a plain one beats SDH.
+    expect(start([ocr, { ...human, sdh: true }], { prefs: always })).toBe(1)
+    expect(start([{ ...human, sdh: true }, human], { prefs: always })).toBe(1)
+  })
+
+  it('takes a full track over a forced one, unless forced is all there is', () => {
+    const forced = { language: 'en', forced: true }
+    expect(start([forced, { language: 'en', source: 'generated' }], { prefs: always })).toBe(1)
+    expect(start([forced], { prefs: always })).toBe(0)
+  })
+
+  it('with full subtitles off, a forced track in the audio language comes on', () => {
+    const list = [{ language: 'spa', forced: true }, { language: 'eng', forced: true }, { language: 'eng' }]
+    expect(start(list)).toBe(1) // audio unknown: the viewer's audio language
+    expect(start(list, { playingAudioLanguage: 'es' })).toBe(0)
+    expect(start([list[0], list[2]])).toBe(-1) // Spanish forced lines are no use over English audio
+    expect(start([{ forced: true }])).toBe(0) // untagged: made for this file
+    expect(start(list, { memory: { subtitleOff: true } })).toBe(-1)
+    // Audio language "Original" and nothing known: any forced track.
+    expect(start([list[0]], { prefs: { ...prefs, audioLanguage: '' } })).toBe(0)
+  })
+
+  it('a remembered variant finds the same kind of track in the next episode', () => {
+    const list = [{ language: 'eng' }, { language: 'eng', sdh: true }, { language: 'eng', forced: true }, {}]
+    expect(start(list, { memory: { subtitleLanguage: 'eng', subtitleSdh: true } })).toBe(1)
+    expect(start(list, { memory: { subtitleLanguage: 'eng', subtitleForced: true } })).toBe(2)
+    expect(start(list, { memory: { subtitleLanguage: 'und' } })).toBe(3)
+    // Values saved before variants were kept.
+    expect(start(list, { memory: { subtitleLanguage: 'en' } })).toBe(0)
+  })
+
+  it('finds an untagged track whose title names the language', () => {
+    expect(start([{ title: 'Commentary' }, { title: 'English (full)' }], { prefs: always })).toBe(1)
   })
 })
 

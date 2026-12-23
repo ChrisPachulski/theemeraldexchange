@@ -6,6 +6,7 @@ use media_core::launch::{Site, Tool};
 use serde_json::Value;
 
 use crate::args::{self, HwEncoder};
+use crate::subs::{generate, ocr, sync};
 use crate::vod_manifest as vod;
 use crate::{encoders, keyframes, langid, plan, routes, session, subs_manifest, trickplay};
 
@@ -178,6 +179,44 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
             langid::window_args(&input, 0, 1000, 30_000, "/tmp/langid-1-0.wav"),
         ));
     }
+    // A container whose clock may jump gets extra outputs after the others.
+    for input in [
+        v.to_string(),
+        format!("/media/{v}.mkv"),
+        format!("/media/{v}.ts"),
+    ] {
+        let file = |name: &str| std::path::PathBuf::from(format!("{dir}/{name}"));
+        out.push(ffmpeg(
+            "transcoder subtitle tracks",
+            args::subtitle_tracks_vtt_args(
+                &input,
+                &[(2, format!("{dir}/a.vtt")), (3, format!("{dir}/b.vtt"))],
+            ),
+        ));
+        out.push(ffmpeg(
+            "transcoder image subtitles",
+            ocr::extract_args(
+                &input,
+                &[
+                    (2, ocr::ImageCodec::Pgs, file("s2.sup")),
+                    (3, ocr::ImageCodec::VobSub, file("s3.mkv")),
+                    (4, ocr::ImageCodec::Dvb, file("s4.mkv")),
+                ],
+            ),
+        ));
+        out.push(ffmpeg(
+            "transcoder speech activity",
+            sync::decode_args(&input, Some(1)),
+        ));
+        out.push(ffprobe(
+            "transcoder speech probe",
+            generate::probe_args(&input),
+        ));
+        out.push(ffmpeg(
+            "transcoder speech window",
+            generate::decode_args(&input, 1, 0, 30_000),
+        ));
+    }
     out.push(ffmpeg(
         "transcoder thumbnail jpeg",
         trickplay::thumb_jpeg_args(
@@ -295,7 +334,9 @@ pub fn grant_body(data: &[u8]) {
         1,
         Some((1, 1)),
         true,
-        subs.as_ref(),
+        subs.as_ref()
+            .map(subs_manifest::sidecar_rendition)
+            .as_slice(),
         &audio,
     ));
     check_playlist(&trickplay::audio_master(1, &audio));

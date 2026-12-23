@@ -124,6 +124,7 @@ async fn a_measured_room_shapes_every_speaker_of_a_film() {
         principal_mode: PrincipalMode::Enforce,
         internal_principal_secret: Some(std::sync::Arc::new(SECRET.into())),
         langid: Default::default(),
+        subtitle_tools: Default::default(),
     };
     tokio::spawn(async move {
         axum::serve(tc_listener, transcoder::build_router(transcoder))

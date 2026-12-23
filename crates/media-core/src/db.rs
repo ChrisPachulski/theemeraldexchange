@@ -194,8 +194,13 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     ),
     (
         32,
-        "0032_room_correction",
-        include_str!("../migrations/0032_room_correction.sql"),
+        "0032_subtitle_prep",
+        include_str!("../migrations/0032_subtitle_prep.sql"),
+    ),
+    (
+        33,
+        "0033_room_correction",
+        include_str!("../migrations/0033_room_correction.sql"),
     ),
 ];
 

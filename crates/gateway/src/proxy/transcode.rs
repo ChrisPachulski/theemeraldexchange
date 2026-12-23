@@ -4,10 +4,15 @@
 //! AVPlayer; anything else needs the session. Either way the forward carries
 //! an internal principal, which the transcoder's owner binding relies on.
 //!
-//! `/grant`, `/warm` and `/langid` are server-to-server control paths: the
-//! transcoder trusts the principal and takes a file path from the body, and
-//! media-core calls them directly, so a browser never reaches them through
-//! here.
+//! `/grant`, `/warm`, `/langid` and `/subtitles/*` are server-to-server
+//! control paths: the transcoder trusts the principal and takes a file path
+//! from the body (`/subtitles/track` answers with that file's dialogue,
+//! whatever the caller's rating cap), and media-core calls them directly, so a
+//! browser never reaches them through here.
+//!
+//! A session's own subtitle routes (`/session/<sid>/subtitles`,
+//! `/session/<sid>/subs/<key>.vtt`) are ordinary session paths: the token
+//! bound to `<sid>` covers them like the segments.
 
 use axum::Router;
 use axum::body::Body;
@@ -71,7 +76,7 @@ impl Gated for TranscodeRoute {
 
 async fn proxy(State(st): State<AppState>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let (_, cleared) = match gate::gate::<TranscodeRoute>(&st, &parts).await {
+    let (target, cleared) = match gate::gate::<TranscodeRoute>(&st, &parts).await {
         Ok(ok) => ok,
         // Hono's answer to an undecodable path here was its 404.
         Err(res) if res.status() == StatusCode::BAD_REQUEST => {
@@ -134,6 +139,19 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
         *r.status_mut() = status;
         *r.headers_mut() = out;
         return r;
+    }
+    // The session's subtitle list, asked for with the session token: every
+    // track URL gets that token back, as the grant's entries did.
+    if target.id() == TranscodeRoute::SessionSubtitles
+        && res.status().is_success()
+        && let Some(token) = query_first(&pairs, "t").filter(|t| !t.is_empty())
+    {
+        let status = res.status();
+        let bytes = res.bytes().await.unwrap_or_default();
+        return match super::media::tokened_subtitle_list(&bytes, token) {
+            Some(body) => super::media::subtitle_list_response(status, body),
+            None => err(StatusCode::BAD_GATEWAY, "bad_subtitle_list"),
+        };
     }
     super::respond(res, Some(FORWARD_RESPONSE))
 }

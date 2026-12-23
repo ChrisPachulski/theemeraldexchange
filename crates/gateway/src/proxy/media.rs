@@ -33,7 +33,7 @@ use super::{
     query_without_token, token_caller,
 };
 use crate::AppState;
-use crate::arr::shared::query_first;
+use crate::arr::shared::{query_first, query_pairs};
 use crate::media_token;
 use crate::parental::Title;
 use crate::routes::{err, js_number, truthy};
@@ -192,6 +192,20 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
             "watched",
             Some(&caller),
         );
+    }
+    // A direct-play title's subtitle list, asked for with the stream token:
+    // every track URL gets that token back (they sit under the same
+    // `/stream/<kind>/<id>` the token is bound to).
+    if target.id() == MediaRoute::StreamSubtitles
+        && res.status().is_success()
+        && let Some(token) = query_first(&query_pairs(&parts.uri), "t").filter(|t| !t.is_empty())
+    {
+        let status = res.status();
+        let bytes = res.bytes().await.unwrap_or_default();
+        return match tokened_subtitle_list(&bytes, token) {
+            Some(body) => subtitle_list_response(status, body),
+            None => err(StatusCode::BAD_GATEWAY, "bad_subtitle_list"),
+        };
     }
     super::respond(res, Some(FORWARD_RESPONSE))
 }
@@ -490,6 +504,78 @@ fn text<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
+/// What a subtitle track's `source` may say.
+const SUBTITLE_SOURCES: &[&str] = &["embedded", "external", "ocr", "generated"];
+
+/// The grant's `subtitles` array, rebuilt field by field from what the
+/// upstream listed: an entry needs a track key (`[a-z0-9-]+`) and a relative
+/// URL, which gets the stream token; anything else it carries is dropped, as
+/// is an entry without them. Never null: no tracks is an empty array.
+fn subtitle_tracks(listed: Option<&Value>, with_token: impl Fn(&str) -> String) -> Value {
+    let key_ok = |k: &&str| {
+        k.len() <= 64
+            && k.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let string = |t: &Value, k: &str| text(t, k).map_or(Value::Null, |s| Value::String(s.into()));
+    let flag = |t: &Value, k: &str| Value::Bool(t.get(k).is_some_and(|v| v == &Value::Bool(true)));
+    let tracks = listed
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let key = text(t, "key").filter(key_ok)?;
+            let url = text(t, "url").filter(|u| u.starts_with('/') && !u.starts_with("//"))?;
+            Some(json!({
+                "key": key,
+                "url": with_token(url),
+                "language": string(t, "language"),
+                "title": string(t, "title"),
+                "forced": flag(t, "forced"),
+                "sdh": flag(t, "sdh"),
+                "source": text(t, "source")
+                    .filter(|s| SUBTITLE_SOURCES.contains(s))
+                    .unwrap_or("embedded"),
+                "shifted": flag(t, "shifted"),
+            }))
+        })
+        .collect();
+    Value::Array(tracks)
+}
+
+/// A subtitle list (`{subtitles, pending}`) answered to a request that
+/// carried a stream token: the same list with that token on every track URL,
+/// so a cookieless player can fetch what it was just told about. `None` when
+/// the upstream body is not such a list.
+pub(super) fn tokened_subtitle_list(body: &[u8], token: &str) -> Option<String> {
+    let listed: Value = serde_json::from_slice(body).ok()?;
+    listed.get("subtitles")?.as_array()?;
+    let with_token = |u: &str| {
+        let sep = if u.contains('?') { '&' } else { '?' };
+        format!("{u}{sep}t={token}")
+    };
+    Some(
+        json!({
+            "subtitles": subtitle_tracks(listed.get("subtitles"), with_token),
+            "pending": listed.get("pending").is_some_and(|v| v == &Value::Bool(true)),
+        })
+        .to_string(),
+    )
+}
+
+/// The rewritten list as a response: uncached, with the upstream's status.
+pub(super) fn subtitle_list_response(status: StatusCode, body: String) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 /// POST /api/media/playback/{kind}/{id}: the media-core capability grant,
 /// then either a direct-play token or a transcoder session whose first
 /// segment exists before the client gets the URL (hls.js fetches a manifest
@@ -574,6 +660,12 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
     if grant.get("directPlay").is_some_and(truthy) && !force_hls {
         let rid = media_token::resource_id(kind, id);
         let token = media_token::sign(secret, sub, &rid, media_token::DIRECT, ttl);
+        // The title's prepared subtitle tracks ride the same token: they are
+        // served under the stream's own path, so the gate treats them exactly
+        // like the bytes. The grant only says where to ask, so looking them up
+        // never holds playback. Audio has none.
+        let subtitles_url = (title != Some(Title::Track))
+            .then(|| format!("/api/media/stream/{place}/subtitles?t={token}"));
         return played(
             &caps,
             &grant,
@@ -581,6 +673,8 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
                 "delivery": "progressive",
                 "url": format!("/api/media/stream/{place}?t={token}"),
                 "durationSecs": duration_secs,
+                "subtitles": [],
+                "subtitlesUrl": subtitles_url,
             }),
         );
     }
@@ -646,6 +740,12 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
             })
         });
 
+    // Every track the session has ready, each URL tokened like the single
+    // one above; `subtitlesUrl` lists those that become ready later.
+    let subtitles = subtitle_tracks(handoff.get("subtitles"), with_token);
+    let subtitles_url =
+        text(&handoff, "subtitlesUrl").map_or(Value::Null, |u| Value::String(with_token(u)));
+
     // Trick-play: one probe proves the I-frame rendition exists (it 404s for
     // copy-remux or no-duration sessions); a failure is just no previews.
     let mut trickplay = Value::Null;
@@ -679,6 +779,9 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         "sessionId": sid,
         "durationSecs": duration_secs,
         "subtitle": subtitle,
+        "subtitles": subtitles,
+        "subtitlesUrl": subtitles_url,
+        "startSecs": handoff.get("startSecs").and_then(Value::as_f64),
         "trickplayUrl": trickplay,
     });
     played(&caps, &handoff, answer)

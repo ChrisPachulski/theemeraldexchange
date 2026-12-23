@@ -147,6 +147,7 @@ fn transcoder(dir: &Path, principal: &str) -> Router {
         principal_mode: media_core::config::PrincipalMode::Enforce,
         internal_principal_secret: Some(Arc::new(principal.into())),
         langid: LangId::default(),
+        subtitle_tools: Default::default(),
     })
 }
 
