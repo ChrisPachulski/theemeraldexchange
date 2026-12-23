@@ -13,6 +13,7 @@ pub mod http;
 pub mod ingest;
 pub mod metrics;
 pub mod optimizer;
+pub mod prior;
 pub mod reasons;
 pub mod recipes;
 pub mod replay_eval;

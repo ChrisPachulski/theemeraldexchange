@@ -31,6 +31,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(6, "0006_namespace_sub"),
     migration!(7, "0007_drop_iptv_kinds"),
     migration!(8, "0008_user_feedback_watched"),
+    migration!(11, "0011_title_prior"),
 ];
 
 /// MiniLM-L6 output width.
