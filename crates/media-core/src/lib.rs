@@ -29,6 +29,7 @@ pub mod routes;
 pub mod scanner;
 pub mod show_match;
 pub mod ssrf_guard;
+pub mod subtitle_prep;
 pub mod subtitles;
 pub mod tmdb;
 pub mod tmdb_split;
@@ -407,6 +408,38 @@ pub fn spawn_language_gate(state: AppState) -> Option<tokio::task::JoinHandle<()
             )
             .await;
             tokio::time::sleep(lang_gate::IDLE).await;
+        }
+    }))
+}
+
+/// Spawn the nightly subtitle preparation ([`subtitle_prep`]): one pass each
+/// time the `MEDIA_SUBTITLE_WINDOW` opens, ended when it closes. The work
+/// happens in the transcoder; media-core picks the files and keeps the record.
+/// Returns `None` without a window or a transcoder URL.
+pub fn spawn_subtitle_prep(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+    let Some(window) = subtitle_prep::Window::from_env() else {
+        tracing::info!("subtitle preparation off (no MEDIA_SUBTITLE_WINDOW)");
+        return None;
+    };
+    let Some(transcoder) = subtitle_prep::Transcoder::from_config(&state.config) else {
+        tracing::info!("subtitle preparation idle: no MEDIA_TRANSCODER_URL");
+        return None;
+    };
+    Some(tokio::spawn(async move {
+        loop {
+            let Some(left) = window.remaining(chrono::Local::now().time()) else {
+                tokio::time::sleep(subtitle_prep::WINDOW_POLL).await;
+                continue;
+            };
+            subtitle_prep::run_pass(
+                &state.db,
+                &transcoder,
+                &state.scanning,
+                tokio::time::Instant::now() + left,
+                subtitle_prep::SCAN_POLL,
+            )
+            .await;
+            tokio::time::sleep(subtitle_prep::IDLE).await;
         }
     }))
 }

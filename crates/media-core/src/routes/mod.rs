@@ -86,7 +86,8 @@ use self::refresh::refresh_title;
 use self::scan::{scan_status, trigger_scan};
 use self::stream::{play_grant, stream_file, stream_subtitle_track, stream_subtitles};
 use self::subtitles::{
-    download_subtitle, list_subtitles, subtitle_file, subtitle_job_status, transcribe_subtitle,
+    download_subtitle, list_subtitles, subtitle_coverage, subtitle_file, subtitle_job_status,
+    transcribe_subtitle,
 };
 use self::themes::show_theme;
 use self::watch::{
@@ -176,6 +177,7 @@ pub fn router(state: AppState) -> Router {
             get(stream_subtitle_track),
         )
         .route("/subtitles/status", get(subtitle_job_status))
+        .route("/subtitles/coverage", get(subtitle_coverage))
         .route("/subtitles/{kind}/{id}", get(list_subtitles))
         .route("/subtitles/{kind}/{id}/file", get(subtitle_file))
         .route("/subtitles/{kind}/{id}/download", post(download_subtitle))

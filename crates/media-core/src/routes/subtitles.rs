@@ -417,6 +417,17 @@ pub(super) async fn subtitle_job_status() -> AppResult<Json<Value>> {
     })))
 }
 
+/// `GET /subtitles/coverage` — how much of the library can show subtitles,
+/// before and after preparation ([`crate::subtitle_prep::coverage`]). Admin
+/// only: it names no title, but it describes the whole library.
+pub(super) async fn subtitle_coverage(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+) -> AppResult<Json<crate::subtitle_prep::Coverage>> {
+    require_admin(&claims.map(|Extension(c)| c), &state.config.principal_mode)?;
+    Ok(Json(crate::subtitle_prep::coverage(&state.db).await?))
+}
+
 pub(super) async fn transcribe_subtitle(
     State(state): State<AppState>,
     claims: Option<Extension<InternalClaims>>,

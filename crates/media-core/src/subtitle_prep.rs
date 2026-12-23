@@ -1,0 +1,996 @@
+//! Nightly subtitle preparation: which file is next, and what came of it.
+//!
+//! The transcoder does the work (`POST /api/transcode/subtitles/prepare`):
+//! embedded text, files beside the video, image tracks read into text, each
+//! checked against the audio, and a transcription where a title has nothing.
+//! This module walks the library inside a nightly window, one file at a time:
+//!
+//! 1. every file without a current record, without transcription, so tracks
+//!    that already exist are ready first and cost minutes, not nights;
+//! 2. then files left with no track of their own are transcribed for as long
+//!    as the window lasts. The transcoder keeps partial progress, so a film cut
+//!    off at the end of one night continues the next.
+//!
+//! Off until `MEDIA_SUBTITLE_WINDOW` (`HH:MM-HH:MM`, local time) names the
+//! hours the server may be busy. Never moves or writes a library file.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use chrono::NaiveTime;
+use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
+
+use crate::config::Config;
+use crate::db::Db;
+use crate::models::{AudioTrack, SubtitleTrack};
+
+/// Bump to prepare every file once more (a better reader or sync check).
+pub const PREP_RULE: i64 = 1;
+/// Files asked for per query.
+const BATCH: i64 = 25;
+/// How often a closed window is looked at again.
+pub const WINDOW_POLL: Duration = Duration::from_secs(60);
+/// Wait while the library scanner runs.
+pub const SCAN_POLL: Duration = Duration::from_secs(5);
+/// Between passes inside one window: picks up files that arrive overnight.
+pub const IDLE: Duration = Duration::from_secs(15 * 60);
+/// Longest a file without transcription may take (a long image track).
+const TRACKS_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// A transcription needs at least this much window left to be worth starting.
+const MIN_GENERATE: Duration = Duration::from_secs(10 * 60);
+/// Consecutive transcoder errors that mean the service, not the files.
+const MAX_BROKEN: u32 = 3;
+/// Slack for the transcoder to stop and answer after its budget.
+const ANSWER_SLACK: Duration = Duration::from_secs(5 * 60);
+
+/// The hours preparation may run, in local time. May cross midnight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    start: NaiveTime,
+    end: NaiveTime,
+}
+
+impl Window {
+    /// `HH:MM-HH:MM`; `None` for anything else, or for an empty window.
+    pub fn parse(s: &str) -> Option<Self> {
+        let (a, b) = s.trim().split_once('-')?;
+        let time = |t: &str| NaiveTime::parse_from_str(t.trim(), "%H:%M").ok();
+        let (start, end) = (time(a)?, time(b)?);
+        (start != end).then_some(Window { start, end })
+    }
+
+    /// The window named by `MEDIA_SUBTITLE_WINDOW`. A value that does not
+    /// parse is logged and leaves preparation off.
+    pub fn from_env() -> Option<Self> {
+        let raw = std::env::var("MEDIA_SUBTITLE_WINDOW").unwrap_or_default();
+        if raw.trim().is_empty() {
+            return None;
+        }
+        let window = Self::parse(&raw);
+        if window.is_none() {
+            tracing::error!(value = %raw, "MEDIA_SUBTITLE_WINDOW is not HH:MM-HH:MM; subtitle preparation stays off");
+        }
+        window
+    }
+
+    /// Time left in the window at `now`, or `None` outside it.
+    pub fn remaining(&self, now: NaiveTime) -> Option<Duration> {
+        const DAY: i64 = 24 * 60 * 60;
+        let since = |t: NaiveTime| (now - t).num_seconds().rem_euclid(DAY);
+        let length = (self.end - self.start).num_seconds().rem_euclid(DAY);
+        let into = since(self.start);
+        (into < length).then(|| Duration::from_secs((length - into) as u64))
+    }
+}
+
+/// One prepared track as the transcoder reports it. `sync` is kept as sent;
+/// only [`coverage`] looks inside.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrackReport {
+    pub key: String,
+    pub source: String,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub forced: bool,
+    pub cues: u64,
+    #[serde(default)]
+    pub offered: bool,
+    pub sync: serde_json::Value,
+}
+
+/// What became of the transcription a request allowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Generation {
+    /// Transcribed, and the track is offered.
+    Done,
+    /// The budget ran out; progress is kept for the next request.
+    Partial,
+    /// Tried and gave nothing usable.
+    Failed,
+    /// No speech model is configured.
+    Unavailable,
+}
+
+/// The transcoder's answer for one file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrepareReport {
+    #[serde(default)]
+    pub tracks: Vec<TrackReport>,
+    #[serde(default)]
+    pub seconds: f64,
+    /// Absent when transcription was not allowed or not needed.
+    #[serde(default)]
+    pub generation: Option<Generation>,
+}
+
+impl PrepareReport {
+    /// A track that carries the whole dialogue. Forced tracks translate only
+    /// the foreign lines, so a title with nothing else still needs one.
+    fn has_full_track(&self) -> bool {
+        self.tracks.iter().any(|t| t.offered && !t.forced)
+    }
+}
+
+/// How this module reaches the transcoder.
+#[derive(Clone)]
+pub struct Transcoder {
+    url: String,
+    secret: Option<String>,
+    server_id: String,
+    http: reqwest::Client,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepareFailure {
+    /// About this file; recorded and not retried until the file changes.
+    File(String),
+    /// The transcoder tried and hit an error of its own (a full scratch disk
+    /// looks like this). Not recorded; [`MAX_BROKEN`] in a row end the pass.
+    Broken(String),
+    /// About the service; the pass stops and nothing is recorded.
+    Unavailable(String),
+}
+
+#[derive(Serialize)]
+struct PrepareBody<'a> {
+    path: &'a str,
+    subtitle_tracks: &'a [SubtitleTrack],
+    generate: bool,
+    language: Option<&'a str>,
+    budget_secs: Option<u64>,
+}
+
+impl Transcoder {
+    /// `None` when no `MEDIA_TRANSCODER_URL` is configured.
+    pub fn from_config(config: &Config) -> Option<Self> {
+        let url = config.transcoder_url.as_deref()?.trim_end_matches('/');
+        Some(Transcoder {
+            url: format!("{url}/api/transcode/subtitles/prepare"),
+            secret: config.internal_principal_secret.clone(),
+            server_id: config.server_id.clone(),
+            http: reqwest::Client::new(),
+        })
+    }
+
+    /// A service principal: no user is behind this request.
+    fn bearer(&self) -> Option<String> {
+        use emerald_contracts::internal_principal::{
+            DEFAULT_TTL_SECS, InternalClaims, encrypt_with_secret,
+        };
+        let secret = self.secret.as_ref()?;
+        let now = chrono::Utc::now().timestamp();
+        let claims = InternalClaims {
+            iss: "eex".into(),
+            sub: "service:media-core-subtitle-prep".into(),
+            role: "service".into(),
+            auth_mode: "service".into(),
+            server_id: self.server_id.clone(),
+            device_id: None,
+            req_id: format!("mc-subs-{now}"),
+            iat: now,
+            exp: now + DEFAULT_TTL_SECS,
+        };
+        Some(encrypt_with_secret(secret.as_bytes(), &claims))
+    }
+
+    /// Prepare one file. `generate` carries the transcription budget.
+    async fn prepare(
+        &self,
+        file: &Candidate,
+        generate: Option<Duration>,
+    ) -> Result<PrepareReport, PrepareFailure> {
+        let subtitles: Vec<SubtitleTrack> =
+            serde_json::from_str(&file.subtitle_tracks_json).unwrap_or_default();
+        let audio: Vec<AudioTrack> =
+            serde_json::from_str(&file.audio_tracks_json).unwrap_or_default();
+        let mut request = self
+            .http
+            .post(&self.url)
+            .timeout(generate.map_or(TRACKS_TIMEOUT, |b| b + ANSWER_SLACK + TRACKS_TIMEOUT))
+            .json(&PrepareBody {
+                path: &file.path,
+                subtitle_tracks: &subtitles,
+                generate: generate.is_some(),
+                language: audio.first().and_then(|a| a.language.as_deref()),
+                budget_secs: generate.map(|b| b.as_secs()),
+            });
+        if let Some(bearer) = self.bearer() {
+            request = request.bearer_auth(bearer);
+        }
+        let response = request.send().await.map_err(|e| {
+            if e.is_timeout() {
+                PrepareFailure::File("timed out".into())
+            } else {
+                PrepareFailure::Unavailable(format!("request failed: {e}"))
+            }
+        })?;
+        let status = response.status();
+        if status.as_u16() == 500 {
+            return Err(PrepareFailure::Broken("status 500".into()));
+        }
+        if matches!(status.as_u16(), 403 | 404 | 422) {
+            return Err(PrepareFailure::File(format!(
+                "transcoder_{}",
+                status.as_u16()
+            )));
+        }
+        if !status.is_success() {
+            return Err(PrepareFailure::Unavailable(format!(
+                "status {}",
+                status.as_u16()
+            )));
+        }
+        response
+            .json()
+            .await
+            .map_err(|e| PrepareFailure::Unavailable(format!("unreadable report: {e}")))
+    }
+}
+
+/// Subtitle files a video could own, as `name:size:mtime` lines: those that
+/// start with the video's stem in its folder, and everything in a `Subs` or
+/// `Subtitles` folder beside it (one level of subfolders deep). Which of them
+/// belong to the video is the transcoder's decision; this only has to change
+/// when they do. Empty when there are none.
+pub fn sidecar_fingerprint(video: &Path) -> String {
+    const EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx", "smi"];
+    let (Some(dir), Some(stem)) = (video.parent(), video.file_stem().and_then(|s| s.to_str()))
+    else {
+        return String::new();
+    };
+    let stem = stem.to_lowercase();
+    let mut found = Vec::new();
+    let mut visit = |folder: &Path, prefix: &str| -> Vec<std::path::PathBuf> {
+        let mut folders = Vec::new();
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                folders.push(path);
+            } else if name.starts_with(prefix)
+                && name
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| EXTENSIONS.contains(&ext))
+            {
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs());
+                let shown = path.strip_prefix(dir).unwrap_or(&path).to_string_lossy();
+                found.push(format!("{shown}:{}:{mtime}", meta.len()));
+            }
+        }
+        folders
+    };
+    let folders = visit(dir, &stem);
+    for folder in folders {
+        let name = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase());
+        if matches!(name.as_deref(), Some("subs" | "subtitles")) {
+            for inner in visit(&folder, "") {
+                visit(&inner, "");
+            }
+        }
+    }
+    found.sort();
+    found.join("\n")
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct Candidate {
+    id: i64,
+    path: String,
+    size_bytes: i64,
+    mtime: String,
+    audio_tracks_json: String,
+    subtitle_tracks_json: String,
+}
+
+/// Files of an episode or movie, most-watched titles first, then newest. The
+/// `{filter}` picks the phase.
+fn candidate_sql(filter: &str) -> String {
+    format!(
+        "WITH activity AS ( \
+           SELECT e.file_id AS file_id, s.n AS n FROM episodes e JOIN ( \
+             SELECT e2.show_id AS show_id, COUNT(*) AS n FROM media_watch_state w \
+             JOIN episodes e2 ON w.media_kind = 'episode' AND e2.id = w.media_id \
+             GROUP BY e2.show_id) s ON s.show_id = e.show_id \
+           UNION ALL \
+           SELECT m.file_id, COUNT(*) FROM media_watch_state w \
+           JOIN movies m ON w.media_kind = 'movie' AND m.id = w.media_id \
+           GROUP BY m.file_id), \
+         watched AS (SELECT file_id, MAX(n) AS n FROM activity GROUP BY file_id) \
+         SELECT mf.id, mf.path, mf.size_bytes, mf.mtime, mf.audio_tracks_json, \
+                mf.subtitle_tracks_json \
+         FROM media_files mf LEFT JOIN media_subtitle_prep sp ON sp.file_id = mf.id \
+         LEFT JOIN watched wa ON wa.file_id = mf.id \
+         WHERE {TITLED} AND {filter} \
+         ORDER BY COALESCE(wa.n, 0) DESC, mf.id DESC LIMIT ?2"
+    )
+}
+
+const TITLED: &str = "(EXISTS (SELECT 1 FROM episodes e WHERE e.file_id = mf.id) \
+     OR EXISTS (SELECT 1 FROM movies m WHERE m.file_id = mf.id))";
+/// A record made under the current rule for the file as it is now.
+const CURRENT: &str = "(sp.file_id IS NOT NULL AND sp.rule = ?1 \
+     AND sp.size_bytes = mf.size_bytes AND sp.mtime = mf.mtime)";
+
+async fn candidates(db: &Db, filter: &str, limit: i64) -> Result<Vec<Candidate>, sqlx::Error> {
+    sqlx::query_as(sqlx::AssertSqlSafe(candidate_sql(filter)))
+        .bind(PREP_RULE)
+        .bind(limit)
+        .fetch_all(&db.pool)
+        .await
+}
+
+async fn store(
+    db: &Db,
+    file: &Candidate,
+    sidecars: &str,
+    generation: &str,
+    outcome: &Result<PrepareReport, String>,
+) -> Result<(), sqlx::Error> {
+    let (tracks, seconds, error) = match outcome {
+        Ok(r) => (r.tracks.as_slice(), r.seconds, None),
+        Err(e) => (&[][..], 0.0, Some(e.as_str())),
+    };
+    sqlx::query(
+        "INSERT OR REPLACE INTO media_subtitle_prep \
+         (file_id, rule, size_bytes, mtime, sidecars, generation, offered, tracks_json, \
+          seconds, error, prepared_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(file.id)
+    .bind(PREP_RULE)
+    .bind(file.size_bytes)
+    .bind(&file.mtime)
+    .bind(sidecars)
+    .bind(generation)
+    .bind(tracks.iter().filter(|t| t.offered).count() as i64)
+    .bind(serde_json::to_string(tracks).unwrap_or_else(|_| "[]".into()))
+    .bind(seconds)
+    .bind(error)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(&db.pool)
+    .await
+    .map(|_| ())
+}
+
+/// Forget the record of every file whose neighbouring subtitle files changed,
+/// so this pass prepares it again. Returns how many.
+async fn forget_changed_sidecars(db: &Db) -> Result<u64, sqlx::Error> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT mf.id, mf.path, sp.sidecars FROM media_subtitle_prep sp \
+         JOIN media_files mf ON mf.id = sp.file_id WHERE sp.rule = ?",
+    )
+    .bind(PREP_RULE)
+    .fetch_all(&db.pool)
+    .await?;
+    let changed = tokio::task::spawn_blocking(move || {
+        rows.into_iter()
+            // An absent video (an unmounted share) says nothing about them.
+            .filter(|(_, path, was)| {
+                let path = Path::new(path);
+                path.is_file() && sidecar_fingerprint(path) != *was
+            })
+            .map(|(id, _, _)| id)
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    for id in &changed {
+        sqlx::query("DELETE FROM media_subtitle_prep WHERE file_id = ?")
+            .bind(id)
+            .execute(&db.pool)
+            .await?;
+    }
+    Ok(changed.len() as u64)
+}
+
+/// What one pass did.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct PassReport {
+    /// Files whose own tracks were prepared.
+    pub prepared: u64,
+    /// Transcriptions finished.
+    pub generated: u64,
+    /// Missing or resized files, left for the scanner.
+    pub skipped: u64,
+    pub errors: u64,
+    /// Why the pass ended before the work did.
+    pub stopped: Option<String>,
+}
+
+/// One pass, ended at `deadline`. Never errors and never touches a library
+/// file; an unreachable transcoder ends it with nothing recorded.
+pub async fn run_pass(
+    db: &Db,
+    transcoder: &Transcoder,
+    scanning: &AtomicBool,
+    deadline: Instant,
+    scan_poll: Duration,
+) -> PassReport {
+    let mut report = PassReport::default();
+    let outcome = async {
+        let changed = forget_changed_sidecars(db).await?;
+        if changed > 0 {
+            tracing::info!(changed, "subtitle files beside these videos changed");
+        }
+        let unprepared = format!("NOT {CURRENT}");
+        let pending = format!("{CURRENT} AND sp.generation = 'pending'");
+        for (filter, generate) in [(unprepared.as_str(), false), (pending.as_str(), true)] {
+            run_phase(
+                db,
+                transcoder,
+                scanning,
+                deadline,
+                scan_poll,
+                filter,
+                generate,
+                &mut report,
+            )
+            .await?;
+            if report.stopped.is_some() {
+                break;
+            }
+        }
+        Ok::<_, sqlx::Error>(())
+    }
+    .await;
+    if let Err(e) = outcome {
+        tracing::warn!(error = %e, "subtitle preparation: database error");
+        report.stopped = Some("database error".into());
+    }
+    if report != PassReport::default() {
+        tracing::info!(?report, "subtitle preparation pass ended");
+    }
+    report
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_phase(
+    db: &Db,
+    transcoder: &Transcoder,
+    scanning: &AtomicBool,
+    deadline: Instant,
+    scan_poll: Duration,
+    filter: &str,
+    generate: bool,
+    report: &mut PassReport,
+) -> Result<(), sqlx::Error> {
+    // Asked for once per pass, whatever the answer: a file that stays a
+    // candidate (skipped, or cut off part-way) must not be asked for again.
+    let mut seen: HashSet<i64> = HashSet::new();
+    let mut broken = 0;
+    loop {
+        let batch: Vec<Candidate> = candidates(db, filter, BATCH + seen.len() as i64)
+            .await?
+            .into_iter()
+            .filter(|c| !seen.contains(&c.id))
+            .collect();
+        if batch.is_empty() {
+            return Ok(());
+        }
+        for file in batch {
+            seen.insert(file.id);
+            while scanning.load(Ordering::SeqCst) {
+                tokio::time::sleep(scan_poll).await;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || (generate && left < MIN_GENERATE) {
+                report.stopped = Some("window closed".into());
+                return Ok(());
+            }
+            match tokio::fs::metadata(&file.path).await {
+                Ok(meta) if meta.len() as i64 == file.size_bytes => {}
+                _ => {
+                    report.skipped += 1;
+                    continue;
+                }
+            }
+            let path = file.path.clone();
+            let sidecars =
+                tokio::task::spawn_blocking(move || sidecar_fingerprint(Path::new(&path)))
+                    .await
+                    .unwrap_or_default();
+            let answer = match transcoder.prepare(&file, generate.then_some(left)).await {
+                Ok(answer) => {
+                    broken = 0;
+                    Ok(answer)
+                }
+                Err(PrepareFailure::File(e)) => Err(e),
+                Err(PrepareFailure::Broken(e)) => {
+                    broken += 1;
+                    report.errors += 1;
+                    tracing::warn!(file_id = file.id, path = %file.path, error = %e, "subtitle preparation failed; tried again next pass");
+                    if broken == MAX_BROKEN {
+                        report.stopped = Some(format!("{MAX_BROKEN} failures in a row"));
+                        return Ok(());
+                    }
+                    continue;
+                }
+                Err(PrepareFailure::Unavailable(reason)) => {
+                    tracing::info!(file_id = file.id, %reason, "subtitle preparation: transcoder did not answer; pass stopped");
+                    report.stopped = Some(reason);
+                    return Ok(());
+                }
+            };
+            let generation = match &answer {
+                Err(_) => "failed",
+                Ok(r) => match r.generation {
+                    Some(Generation::Done) => "done",
+                    Some(Generation::Failed) => "failed",
+                    _ if r.has_full_track() => "none",
+                    _ => "pending",
+                },
+            };
+            store(db, &file, &sidecars, generation, &answer).await?;
+            match &answer {
+                Err(e) => {
+                    report.errors += 1;
+                    tracing::warn!(file_id = file.id, path = %file.path, error = %e, "subtitle preparation failed");
+                }
+                Ok(r) if generate => {
+                    if r.generation == Some(Generation::Done) {
+                        report.generated += 1;
+                    }
+                    if r.generation == Some(Generation::Unavailable) {
+                        report.stopped = Some("no speech model configured".into());
+                        return Ok(());
+                    }
+                }
+                Ok(_) => report.prepared += 1,
+            }
+        }
+    }
+}
+
+/// How much of the library can show subtitles. The first block is what the
+/// container probe alone knows (the starting point); the second is what
+/// preparation has established so far.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct Coverage {
+    /// Files behind an episode or movie.
+    pub files: u64,
+    /// ... with at least one embedded text track.
+    pub text_track: u64,
+    /// ... whose only subtitle tracks are images.
+    pub image_only: u64,
+    /// ... with no embedded subtitle track at all.
+    pub no_track: u64,
+
+    /// Files prepared as they are now.
+    pub prepared: u64,
+    /// ... offering at least one track with the whole dialogue.
+    pub with_full_track: u64,
+    /// ... whose own tracks give nothing and wait for a transcription.
+    pub awaiting_generation: u64,
+    pub failed: u64,
+    /// Tracks by source, offered ones only.
+    pub offered_by_source: std::collections::BTreeMap<String, u64>,
+    /// Languages of offered tracks (`und` = untagged), by number of files.
+    pub files_by_language: std::collections::BTreeMap<String, u64>,
+    /// Tracks by sync verdict: verified, shifted, rejected, unchecked.
+    pub tracks_by_sync: std::collections::BTreeMap<String, u64>,
+    /// Absolute offset the check found on verified and shifted tracks, before
+    /// any correction, in milliseconds.
+    pub offset_ms_median: Option<u64>,
+    pub offset_ms_worst: Option<u64>,
+}
+
+/// Compute [`Coverage`] from the stored probes and preparation records.
+pub async fn coverage(db: &Db) -> Result<Coverage, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        subtitle_tracks_json: String,
+        current: bool,
+        generation: Option<String>,
+        tracks_json: Option<String>,
+        error: Option<String>,
+    }
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT mf.subtitle_tracks_json, {CURRENT} AS current, sp.generation, sp.tracks_json, \
+         sp.error FROM media_files mf \
+         LEFT JOIN media_subtitle_prep sp ON sp.file_id = mf.id WHERE {TITLED}"
+    )))
+    .bind(PREP_RULE)
+    .fetch_all(&db.pool)
+    .await?;
+
+    let mut c = Coverage::default();
+    let mut offsets: Vec<u64> = Vec::new();
+    for row in rows {
+        c.files += 1;
+        let probed: Vec<SubtitleTrack> =
+            serde_json::from_str(&row.subtitle_tracks_json).unwrap_or_default();
+        if probed.is_empty() {
+            c.no_track += 1;
+        } else if probed.iter().any(|t| !is_image(t)) {
+            c.text_track += 1;
+        } else {
+            c.image_only += 1;
+        }
+        if !row.current {
+            continue;
+        }
+        c.prepared += 1;
+        c.failed += u64::from(row.error.is_some());
+        c.awaiting_generation += u64::from(row.generation.as_deref() == Some("pending"));
+        let tracks: Vec<TrackReport> =
+            serde_json::from_str(row.tracks_json.as_deref().unwrap_or("[]")).unwrap_or_default();
+        c.with_full_track += u64::from(tracks.iter().any(|t| t.offered && !t.forced));
+        let mut languages = HashSet::new();
+        for t in &tracks {
+            let status = t.sync["status"].as_str().unwrap_or("unchecked");
+            *c.tracks_by_sync.entry(status.to_string()).or_default() += 1;
+            if matches!(status, "verified" | "shifted")
+                && let Some(ms) = t.sync["offset_ms"].as_i64()
+            {
+                offsets.push(ms.unsigned_abs());
+            }
+            if t.offered {
+                *c.offered_by_source.entry(t.source.clone()).or_default() += 1;
+                languages.insert(t.language.clone().unwrap_or_else(|| "und".into()));
+            }
+        }
+        for language in languages {
+            *c.files_by_language.entry(language).or_default() += 1;
+        }
+    }
+    offsets.sort_unstable();
+    c.offset_ms_median = offsets.get(offsets.len() / 2).copied();
+    c.offset_ms_worst = offsets.last().copied();
+    Ok(c)
+}
+
+fn is_image(track: &SubtitleTrack) -> bool {
+    matches!(
+        track.codec.as_deref().unwrap_or("").trim(),
+        "hdmv_pgs_subtitle" | "pgssub" | "dvd_subtitle" | "dvdsub" | "dvb_subtitle" | "xsub"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use serde_json::{Value, json};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_window_may_cross_midnight_and_ends_when_it_says() {
+        let at = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
+        let night = Window::parse("23:30-06:00").unwrap();
+        assert_eq!(night.remaining(at(23, 29)), None);
+        assert_eq!(
+            night.remaining(at(23, 30)),
+            Some(Duration::from_secs(6 * 3600 + 1800))
+        );
+        assert_eq!(night.remaining(at(5, 0)), Some(Duration::from_secs(3600)));
+        assert_eq!(night.remaining(at(6, 0)), None);
+        let early = Window::parse(" 01:00 - 07:00 ").unwrap();
+        assert_eq!(early.remaining(at(0, 59)), None);
+        assert_eq!(early.remaining(at(6, 59)), Some(Duration::from_secs(60)));
+        for bad in ["", "on", "1-7", "25:00-07:00", "02:00-02:00"] {
+            assert_eq!(Window::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_fingerprint_follows_a_videos_own_subtitle_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("Movie (2019).mkv");
+        std::fs::write(&video, b"v").unwrap();
+        assert_eq!(sidecar_fingerprint(&video), "");
+        std::fs::write(dir.path().join("Other.srt"), b"x").unwrap();
+        std::fs::write(dir.path().join("Movie (2019).nfo"), b"x").unwrap();
+        assert_eq!(sidecar_fingerprint(&video), "", "not this video's");
+        std::fs::write(dir.path().join("Movie (2019).en.srt"), b"x").unwrap();
+        let one = sidecar_fingerprint(&video);
+        assert!(one.starts_with("Movie (2019).en.srt:1:"), "{one}");
+        std::fs::create_dir_all(dir.path().join("Subs/Movie (2019)")).unwrap();
+        std::fs::write(dir.path().join("Subs/Movie (2019)/2_English.srt"), b"xy").unwrap();
+        assert_eq!(sidecar_fingerprint(&video).lines().count(), 2);
+    }
+
+    type Answers = HashMap<String, Vec<(u16, Value)>>;
+
+    /// Answers per path; records `(file name, generate, budget given)`.
+    #[derive(Clone, Default)]
+    struct Mock {
+        answers: Arc<Mutex<Answers>>,
+        asked: Arc<Mutex<Vec<(String, bool, bool)>>>,
+    }
+
+    impl Mock {
+        fn answer(&self, name: &str, status: u16, body: Value) {
+            let mut answers = self.answers.lock().unwrap();
+            answers.entry(name.into()).or_default().push((status, body));
+        }
+        fn take_asked(&self) -> Vec<(String, bool, bool)> {
+            std::mem::take(&mut self.asked.lock().unwrap())
+        }
+    }
+
+    async fn answer(
+        State(mock): State<Mock>,
+        Json(body): Json<Value>,
+    ) -> (StatusCode, Json<Value>) {
+        let name = Path::new(body["path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        mock.asked.lock().unwrap().push((
+            name.clone(),
+            body["generate"].as_bool().unwrap(),
+            body["budget_secs"].is_u64(),
+        ));
+        let mut answers = mock.answers.lock().unwrap();
+        let queue = answers.get_mut(&name).expect("an unexpected file");
+        let (status, body) = if queue.len() > 1 {
+            queue.remove(0)
+        } else {
+            queue[0].clone()
+        };
+        (StatusCode::from_u16(status).unwrap(), Json(body))
+    }
+
+    struct Bench {
+        db: Db,
+        dir: tempfile::TempDir,
+        mock: Mock,
+        transcoder: Transcoder,
+    }
+
+    async fn bench() -> Bench {
+        let dir = tempfile::tempdir().unwrap();
+        let mock = Mock::default();
+        let app = Router::new()
+            .route("/prepare", post(answer))
+            .with_state(mock.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Bench {
+            db: Db::connect(&format!("sqlite://{}", dir.path().join("t.db").display()))
+                .await
+                .unwrap(),
+            dir,
+            mock,
+            transcoder: Transcoder {
+                url: format!("http://{addr}/prepare"),
+                secret: None,
+                server_id: String::new(),
+                http: reqwest::Client::new(),
+            },
+        }
+    }
+
+    impl Bench {
+        async fn movie(&self, name: &str, subtitles: Value) -> i64 {
+            let path = self.dir.path().join(name);
+            std::fs::write(&path, b"video").unwrap();
+            let id = sqlx::query(
+                "INSERT INTO media_files (path, size_bytes, mtime, audio_tracks_json, \
+                 subtitle_tracks_json, scanned_at) VALUES (?, 5, 'm1', '[]', ?, 't')",
+            )
+            .bind(path.to_string_lossy().into_owned())
+            .bind(subtitles.to_string())
+            .execute(&self.db.pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+            sqlx::query("INSERT INTO movies (title, added_at, file_id) VALUES (?, 't', ?)")
+                .bind(name)
+                .bind(id)
+                .execute(&self.db.pool)
+                .await
+                .unwrap();
+            id
+        }
+
+        async fn pass(&self, left: Duration) -> PassReport {
+            run_pass(
+                &self.db,
+                &self.transcoder,
+                &AtomicBool::new(false),
+                Instant::now() + left,
+                Duration::from_millis(1),
+            )
+            .await
+        }
+
+        async fn generation(&self, id: i64) -> Option<String> {
+            sqlx::query_scalar("SELECT generation FROM media_subtitle_prep WHERE file_id = ?")
+                .bind(id)
+                .fetch_optional(&self.db.pool)
+                .await
+                .unwrap()
+        }
+    }
+
+    const NIGHT: Duration = Duration::from_secs(6 * 3600);
+
+    fn track(source: &str, forced: bool, offered: bool, sync: Value) -> Value {
+        json!({ "key": format!("{source}-1"), "source": source, "language": "eng",
+                "forced": forced, "cues": 10, "offered": offered, "sync": sync })
+    }
+
+    fn verified(ms: i64) -> Value {
+        json!({ "status": "verified", "offset_ms": ms, "confidence": 9.0 })
+    }
+
+    #[tokio::test]
+    async fn existing_tracks_come_first_and_only_a_title_without_one_is_transcribed() {
+        let b = bench().await;
+        let has = b.movie("has.mkv", json!([])).await;
+        let forced_only = b.movie("forced.mkv", json!([])).await;
+        b.mock.answer(
+            "has.mkv",
+            200,
+            json!({ "tracks": [track("embedded", false, true, verified(40))], "seconds": 1.0 }),
+        );
+        let forced = track("embedded", true, true, verified(0));
+        b.mock
+            .answer("forced.mkv", 200, json!({ "tracks": [forced] }));
+        b.mock.answer(
+            "forced.mkv",
+            200,
+            json!({ "tracks": [forced], "generation": "partial" }),
+        );
+        b.mock.answer(
+            "forced.mkv",
+            200,
+            json!({ "tracks": [forced, track("generated", false, true, verified(-90))],
+                    "generation": "done" }),
+        );
+
+        let first = b.pass(NIGHT).await;
+        assert_eq!(
+            b.mock.take_asked(),
+            vec![
+                ("forced.mkv".into(), false, false),
+                ("has.mkv".into(), false, false),
+                ("forced.mkv".into(), true, true),
+            ]
+        );
+        assert_eq!((first.prepared, first.generated), (2, 0));
+        assert_eq!(b.generation(has).await.as_deref(), Some("none"));
+        assert_eq!(b.generation(forced_only).await.as_deref(), Some("pending"));
+
+        let second = b.pass(NIGHT).await;
+        assert_eq!(
+            b.mock.take_asked(),
+            vec![("forced.mkv".into(), true, true)],
+            "a cut-off transcription continues; finished files are left alone"
+        );
+        assert_eq!(second.generated, 1);
+        assert_eq!(b.pass(NIGHT).await, PassReport::default());
+
+        let c = coverage(&b.db).await.unwrap();
+        assert_eq!((c.files, c.no_track, c.prepared), (2, 2, 2));
+        assert_eq!((c.with_full_track, c.awaiting_generation), (2, 0));
+        assert_eq!(c.offered_by_source["generated"], 1);
+        assert_eq!(c.files_by_language["eng"], 2);
+        assert_eq!(
+            (c.offset_ms_median, c.offset_ms_worst),
+            (Some(40), Some(90))
+        );
+    }
+
+    #[tokio::test]
+    async fn no_transcription_starts_near_the_end_of_the_window() {
+        let b = bench().await;
+        let id = b.movie("bare.mkv", json!([])).await;
+        b.mock.answer("bare.mkv", 200, json!({ "tracks": [] }));
+        let report = b.pass(Duration::from_secs(120)).await;
+        assert_eq!(b.mock.take_asked().len(), 1);
+        assert_eq!(report.stopped.as_deref(), Some("window closed"));
+        assert_eq!(b.generation(id).await.as_deref(), Some("pending"));
+    }
+
+    #[tokio::test]
+    async fn a_new_subtitle_file_or_a_changed_video_is_prepared_again() {
+        let b = bench().await;
+        let id = b.movie("film.mkv", json!([])).await;
+        b.mock.answer(
+            "film.mkv",
+            200,
+            json!({ "tracks": [track("embedded", false, true, verified(0))] }),
+        );
+        assert_eq!(b.pass(NIGHT).await.prepared, 1);
+        assert_eq!(b.pass(NIGHT).await.prepared, 0);
+        std::fs::write(b.dir.path().join("film.en.srt"), b"1").unwrap();
+        assert_eq!(b.pass(NIGHT).await.prepared, 1);
+        sqlx::query("UPDATE media_files SET mtime = 'm2' WHERE id = ?")
+            .bind(id)
+            .execute(&b.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(b.pass(NIGHT).await.prepared, 1);
+    }
+
+    #[tokio::test]
+    async fn a_bad_file_is_recorded_and_a_busy_transcoder_is_not() {
+        let b = bench().await;
+        let bad = b.movie("bad.mkv", json!([])).await;
+        b.mock.answer("bad.mkv", 422, json!({}));
+        let report = b.pass(NIGHT).await;
+        assert_eq!((report.errors, report.stopped), (1, None));
+        assert_eq!(b.generation(bad).await.as_deref(), Some("failed"));
+
+        let busy = b.movie("busy.mkv", json!([])).await;
+        b.mock
+            .answer("busy.mkv", 503, json!({ "error": "subprep_busy" }));
+        let report = b.pass(NIGHT).await;
+        assert_eq!(report.stopped.as_deref(), Some("status 503"));
+        assert_eq!(b.generation(busy).await, None, "asked again next pass");
+    }
+
+    #[tokio::test]
+    async fn a_transcoder_that_keeps_failing_does_not_write_off_the_library() {
+        let b = bench().await;
+        let mut ids = Vec::new();
+        for n in 0..5 {
+            let name = format!("m{n}.mkv");
+            ids.push(b.movie(&name, json!([])).await);
+            b.mock.answer(&name, 500, json!({}));
+        }
+        let report = b.pass(NIGHT).await;
+        assert_eq!(b.mock.take_asked().len(), 3);
+        assert_eq!(report.stopped.as_deref(), Some("3 failures in a row"));
+        for id in ids {
+            assert_eq!(b.generation(id).await, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn coverage_starts_from_the_probe_alone() {
+        let b = bench().await;
+        let sub = |codec: &str| json!({ "index": 2, "codec": codec });
+        b.movie("text.mkv", json!([sub("subrip"), sub("hdmv_pgs_subtitle")]))
+            .await;
+        b.movie("image.mkv", json!([sub("hdmv_pgs_subtitle")]))
+            .await;
+        b.movie("dvd.mkv", json!([sub("dvd_subtitle")])).await;
+        b.movie("none.mkv", json!([])).await;
+        let c = coverage(&b.db).await.unwrap();
+        assert_eq!(
+            (c.files, c.text_track, c.image_only, c.no_track),
+            (4, 1, 2, 1)
+        );
+        assert_eq!((c.prepared, c.offset_ms_median), (0, None));
+    }
+}

@@ -370,6 +370,10 @@ services:
       # each episode and movie file once and flags a dub whose tag lies. On by
       # default; off parks it. Flags only, never moves a file.
       MEDIA_LANGUAGE_GATE: "${MEDIA_LANGUAGE_GATE:-on}"
+      # Nightly subtitle preparation (src/subtitle_prep.rs): the local hours in
+      # which the transcoder may read, check and transcribe subtitles, one file
+      # at a time, as HH:MM-HH:MM (may cross midnight). Empty = off.
+      MEDIA_SUBTITLE_WINDOW: "${MEDIA_SUBTITLE_WINDOW:-}"
       RUST_LOG: "${MEDIA_CORE_LOG:-media_core=info}"
 
   # ── iptv — Rust live TV / EPG / DVR service ───────────────────────────────
