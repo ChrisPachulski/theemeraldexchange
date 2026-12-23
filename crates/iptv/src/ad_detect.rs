@@ -31,11 +31,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -482,18 +480,6 @@ pub fn spawn(state: &AppState) -> Option<Worker> {
 
 // ---- routes --------------------------------------------------------------------------
 
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
-        .route(
-            "/api/dvr/recordings/{id}/markers",
-            get(get_markers).put(put_marker),
-        )
-        .route(
-            "/api/dvr/recordings/{id}/markers/{marker_id}",
-            delete(delete_marker),
-        )
-}
-
 #[derive(sqlx::FromRow)]
 struct MarkerRow {
     id: i64,
@@ -535,7 +521,10 @@ async fn recording_exists(pool: &SqlitePool, id: &str) -> Result<(), crate::api:
 /// The markers of one recording, in order. Readable by any member (the
 /// gateway keeps the live-section gates, as for the recording itself).
 /// `analysis` is null until the recording was analysed.
-async fn get_markers(State(s): State<AppState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+pub(crate) async fn get_markers(
+    State(s): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult {
     recording_exists(&s.pool, &id).await?;
     let rows: Vec<MarkerRow> = sqlx::query_as(
         "SELECT id, marker_type, start_ms, end_ms, confidence, source, updated_at
@@ -576,7 +565,7 @@ fn body_ms(body: &Value, name: &str) -> Option<i64> {
 
 /// Add a manual marker, or with `id` correct an existing one (which becomes
 /// manual). Admin. The detector never touches a manual row.
-async fn put_marker(
+pub(crate) async fn put_marker(
     State(s): State<AppState>,
     claims: Claims,
     UrlPath(id): UrlPath<String>,
@@ -651,7 +640,7 @@ async fn put_marker(
 
 /// Remove a marker. Admin. A manual one is deleted; a detected one becomes a
 /// hidden manual row, so a later analysis does not mark that stretch again.
-async fn delete_marker(
+pub(crate) async fn delete_marker(
     State(s): State<AppState>,
     claims: Claims,
     UrlPath((id, marker_id)): UrlPath<(String, i64)>,
