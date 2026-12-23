@@ -477,8 +477,10 @@ export function MediaPlayer({
 
   // Casting: the player closes and the title goes on at the same point on the
   // device, from the "now casting" panel (CastLayer). Music stays here: the
-  // receiver page is a video player.
-  const castable = kind !== 'track'
+  // receiver page is a video player. So does a title whose scenes this person
+  // has skipped, and one under review: the device plays it whole.
+  const ownFilters = useFamilyFilters()
+  const castable = kind !== 'track' && ownFilters == null && !reviewing
   const sendToCast = (startSecs: number, subtitles?: boolean) => {
     const after = sessionRef.current?.stop()
     onClose()
@@ -487,8 +489,10 @@ export function MediaPlayer({
   // Latest-ref twin, so the session effect can use it without restarting the
   // session on every owner re-render.
   const sendToCastRef = useRef(sendToCast)
+  const castableRef = useRef(castable)
   useEffect(() => {
     sendToCastRef.current = sendToCast
+    castableRef.current = castable
   })
   const playedHereRef = useRef(false)
 
@@ -500,7 +504,7 @@ export function MediaPlayer({
     void sessionKey
     if (effectiveStartSecs == null) return undefined
     // Already casting: a title picked while browsing plays on the device.
-    if (castable && !playedHereRef.current && cast.connected()) {
+    if (castableRef.current && !playedHereRef.current && cast.connected()) {
       sendToCastRef.current(effectiveStartSecs)
       return undefined
     }
@@ -530,7 +534,7 @@ export function MediaPlayer({
       sessionRef.current = null
       session.dispose()
     }
-  }, [kind, id, castable, effectiveStartSecs, sessionKey])
+  }, [kind, id, effectiveStartSecs, sessionKey])
 
   // Skip Intro / Skip Credits windows, once per title. Missing markers (or an
   // older media-core without the route) just mean no Skip button.
@@ -568,7 +572,6 @@ export function MediaPlayer({
   // content marks. Nothing is fetched while every filter is off. Playback
   // never waits on either read: the filters are a help, not a gate. A failed
   // read (or a media-core without the route) is reported as such.
-  const ownFilters = useFamilyFilters()
   const filters = reviewing ? null : ownFilters
   const filterable = filters != null && (kind === 'movie' || kind === 'episode')
   const [marksState, setMarksState] = useState<{ kind: PlayableKind; id: number; marks: ContentMarks | null } | null>(
