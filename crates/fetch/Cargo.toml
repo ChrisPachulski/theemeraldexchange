@@ -1,0 +1,30 @@
+[package]
+name = "emerald-fetch"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "The Emerald Exchange outbound fetcher: the one place a reqwest client or an outbound socket is built. Callers pick a destination class as a type (PublicFetcher / InternalFetcher); the socket connects to the address that was checked."
+publish = false
+
+[lib]
+name = "emerald_fetch"
+path = "src/lib.rs"
+
+[features]
+# Test seams (loopback listeners standing in for public hosts, scripted
+# resolvers). Enable ONLY from a [dev-dependencies] entry: with resolver 2 a
+# dev-dependency feature never reaches a `cargo build -p <crate> --bin` image
+# build. `tests/no_bypass.rs` fails if a crate enables it as a normal dependency.
+test-seams = []
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+tokio = { version = "1", features = ["net", "time", "rt"] }
+# Only for the header bounds reqwest itself uses on `RequestBuilder::header`.
+http = "1"
+serde.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "net", "time"] }

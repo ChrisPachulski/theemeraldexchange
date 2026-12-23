@@ -48,9 +48,21 @@ async fn sign_in(
 }
 
 fn app(trust: bool) -> Router {
+    app_with(trust, Limits::default())
+}
+
+fn app_with(trust: bool, limits: Limits) -> Router {
     Router::new()
         .route("/{kind}", post(sign_in))
-        .with_state(Arc::new(Limiter::new(trust)))
+        .with_state(Arc::new(Limiter::new(trust, limits)))
+}
+
+/// A ceiling low enough to reach: `factor` times the default client limits.
+fn low_ceiling(factor: u32) -> Limits {
+    Limits {
+        ceiling_factor: factor,
+        ..Limits::default()
+    }
 }
 
 async fn send(
@@ -103,7 +115,7 @@ fn rate_limited_lines() -> Vec<String> {
 #[tokio::test]
 async fn throttles_one_identity_even_with_untrusted_ip_headers() {
     // TRUST_CLIENT_IP_HEADERS off: no client bucket, so only the identity
-    // bucket stops a stuffing run below the 200/min global one.
+    // bucket stops a stuffing run below the global ceiling.
     let a = app(false);
     let stuffed = fake_jwt("001234.deadbeefdeadbeefdeadbeefdeadbeef.5678");
     for i in 0..20 {
@@ -163,7 +175,7 @@ async fn caps_a_trusted_client_even_while_it_rotates_forwarded_for() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(body, json!({ "error": "rate_limited" }));
     assert!(retry.is_some_and(|r| r > 0));
-    // Another client still has its own bucket (global 600 not reached).
+    // Another client still has its own bucket (the ceiling is not reached).
     let h = [("cf-connecting-ip", "198.51.100.21")];
     assert_eq!(send(&a, "check", &h, "").await.0, StatusCode::UNAUTHORIZED);
 }
@@ -179,7 +191,7 @@ async fn untrusted_client_headers_never_key_a_bucket() {
 
 #[tokio::test]
 async fn the_global_bucket_caps_rotating_identities() {
-    let a = app(false);
+    let a = app_with(false, low_ceiling(10));
     for i in 0..200 {
         let token = fake_jwt(&format!("sub-{i}"));
         assert_eq!(
@@ -202,7 +214,7 @@ async fn a_refused_request_counts_against_no_bucket() {
     // pin: 10 per client, 120 global. Client 0 fills its bucket, then is
     // refused 5 times; if those counted globally, client 11 would hit 120
     // early.
-    let a = app(true);
+    let a = app_with(true, low_ceiling(12));
     let ip = |n: u32| format!("198.51.100.{n}");
     for _ in 0..10 {
         let v = ip(0);
@@ -279,7 +291,7 @@ async fn a_refusal_logs_one_redacted_warning_with_scope_and_retry_after() {
 
 #[test]
 fn windows_reset_and_the_sweep_drops_expired_buckets() {
-    let limiter = Limiter::new(true);
+    let limiter = Limiter::new(true, Limits::default());
     let r = || Reporter::new(&HeaderMap::new(), Provider::Link, Phase::Check);
     let mut h = HeaderMap::new();
     h.insert("cf-connecting-ip", "198.51.100.20".parse().unwrap());
@@ -318,7 +330,7 @@ fn retry_after_rounds_up_to_whole_seconds_with_a_floor_of_one() {
 
 #[test]
 fn identity_buckets_hash_the_identity() {
-    let limiter = Limiter::new(false);
+    let limiter = Limiter::new(false, Limits::default());
     let r = Reporter::new(&HeaderMap::new(), Provider::Apple, Phase::IdentityVerify);
     limiter
         .check_identity(Kind::Apple, Some("apple:SECRET"), &r)
@@ -351,4 +363,96 @@ fn unverified_jwt_sub_reads_the_payload_without_verifying() {
     ] {
         assert_eq!(unverified_jwt_sub(&bad), None, "{bad}");
     }
+}
+
+/// Sends until refused (or `max`), returning how many got through.
+async fn flood(a: &Router, kind: &str, max: u32, ip: impl Fn(u32) -> String) -> u32 {
+    for i in 0..max {
+        let ip = ip(i);
+        if send(a, kind, &[("cf-connecting-ip", &ip)], "").await.0 != StatusCode::UNAUTHORIZED {
+            return i;
+        }
+    }
+    max
+}
+
+#[tokio::test]
+async fn one_noisy_client_never_locks_out_the_household() {
+    // An IPv6 client owns its whole /64, so rotating inside it is still one
+    // client. Keyed on the full address this filled the shared bucket.
+    type Noisy = fn(u32) -> String;
+    let v4: Noisy = |_| "198.51.100.20".into();
+    let v6: Noisy = |i| format!("2001:db8:1:2:{i:x}::{i:x}");
+    for noisy in [v4, v6] {
+        for (kind, limit) in [
+            ("pin", 10),
+            ("apple", 20),
+            ("google", 20),
+            ("workos", 20),
+            ("check", 300),
+        ] {
+            let a = app(true);
+            assert_eq!(flood(&a, kind, 2000, noisy).await, limit, "{kind}");
+            assert_eq!(flood(&a, kind, 200, noisy).await, 0, "{kind}");
+            for other in ["198.51.100.99", "2001:db8:1:3::1"] {
+                let (status, _, _) = send(&a, kind, &[("cf-connecting-ip", other)], "").await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{kind} {other}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn methods_do_not_share_a_clients_allowance() {
+    let a = app(true);
+    let ip = |_| "198.51.100.20".to_string();
+    assert_eq!(flood(&a, "apple", 100, ip).await, 20);
+    assert_eq!(flood(&a, "google", 100, ip).await, 20);
+    assert_eq!(flood(&a, "pin", 100, ip).await, 10);
+}
+
+#[tokio::test]
+async fn the_ceiling_is_a_flood_backstop() {
+    let a = app(true);
+    let every_client_new = |i: u32| format!("10.{}.{}.{}", i >> 16, (i >> 8) & 255, i & 255);
+    assert_eq!(flood(&a, "pin", 5000, every_client_new).await, 500);
+}
+
+#[tokio::test]
+async fn per_client_limits_are_configurable_and_carry_the_ceiling() {
+    let limits = Limits {
+        pin: 3,
+        ..Limits::default()
+    };
+    let a = app_with(true, limits);
+    assert_eq!(flood(&a, "pin", 100, |_| "198.51.100.20".into()).await, 3);
+    assert_eq!(
+        flood(&a, "apple", 100, |_| "198.51.100.20".into()).await,
+        20
+    );
+    assert_eq!(limits.ceiling(Kind::Pin), 150);
+    let max = Limits {
+        check: u32::MAX,
+        ..Limits::default()
+    };
+    assert_eq!(max.ceiling(Kind::Check), u32::MAX);
+}
+
+#[test]
+fn the_bucket_map_is_bounded_and_keeps_the_ceilings() {
+    // A ceiling too high to help, so only the map's own cap is left.
+    let limiter = Limiter::new(true, low_ceiling(1_000_000));
+    let r = Reporter::new(&HeaderMap::new(), Provider::Link, Phase::Check);
+    let t0 = Instant::now();
+    let total = MAX_BUCKETS as u32 * 2;
+    for i in 0..total {
+        let mut h = HeaderMap::new();
+        let ip = std::net::Ipv4Addr::from(0x0b00_0000 + i).to_string();
+        h.insert("cf-connecting-ip", ip.parse().unwrap());
+        let at = t0 + Duration::from_micros(u64::from(i));
+        assert!(limiter.check_at(at, &h, Kind::Pin, None, &r).is_ok());
+        assert!(limiter.bucket_count() <= MAX_BUCKETS + 3);
+    }
+    let b = limiter.buckets.lock().unwrap();
+    assert_eq!(b.map["pin:global"].count, total);
 }

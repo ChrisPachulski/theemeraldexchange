@@ -350,7 +350,9 @@ pub(crate) fn rewrite_remux_manifest(
         .find_map(|l| {
             let d = l.strip_prefix("#EXT-X-MEDIA-SEQUENCE:")?;
             let end = d.find(|c: char| !c.is_ascii_digit()).unwrap_or(d.len());
-            d[..end].parse().ok()
+            // Past what a player's number holds it is damage, and would
+            // overflow the arithmetic below.
+            d[..end].parse().ok().filter(|n: &i64| *n < 1 << 53)
         })
         .unwrap_or(0);
     let cont = conts

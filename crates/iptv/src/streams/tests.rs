@@ -51,8 +51,8 @@ async fn a_port_a_finished_test_called_public_is_private_again_when_reused() {
     let addr = l.local_addr().unwrap();
     let base = format!("http://{addr}");
     test_public(&base);
-    let url = reqwest::Url::parse(&format!("{base}/x.ts")).unwrap();
-    assert!(crate::xtream::guard(&url).await.is_ok());
+    let url = emerald_fetch::Url::parse(&format!("{base}/x.ts")).unwrap();
+    assert!(emerald_fetch::check_public_url(&url).is_ok());
     drop(l);
     // The same port again, as an internal server would get it.
     let internal = serve(
@@ -60,7 +60,7 @@ async fn a_port_a_finished_test_called_public_is_private_again_when_reused() {
         Router::new().fallback(|| async { "secret" }),
     );
     assert_eq!(internal, base);
-    assert!(crate::xtream::guard(&url).await.is_err());
+    assert!(emerald_fetch::check_public_url(&url).is_err());
 }
 
 /// A loopback server the tests register as a public host (a CDN).

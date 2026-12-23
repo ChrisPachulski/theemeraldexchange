@@ -84,6 +84,28 @@ pub(crate) fn subs_playlist(total_duration_secs: f64) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Fuzz regression: a track's language tag wrote its own playlist line.
+    #[test]
+    fn a_hostile_track_tag_stays_inside_its_attribute() {
+        let tag = "x\",URI=\"http://host.example.test/a\"\n#EXT-X-MEDIA:TYPE=AUDIO";
+        let subs = SidecarSubtitle {
+            source_index: 2,
+            language: Some(tag.into()),
+            forced: false,
+        };
+        let audio = crate::trickplay::AudioRendition {
+            name: tag.into(),
+            language: Some(tag.into()),
+            is_default: true,
+            uri: None,
+        };
+        for line in [media_tag(&subs), crate::trickplay::audio_media_tag(&audio)] {
+            assert_eq!(line.matches('\n').count(), 1, "{line}");
+            assert_eq!(line.matches('"').count() % 2, 0, "{line}");
+            assert!(!line.contains("URI=\"http"), "{line}");
+        }
+    }
+
     fn subs(lang: Option<&str>, forced: bool) -> SidecarSubtitle {
         SidecarSubtitle {
             source_index: 2,

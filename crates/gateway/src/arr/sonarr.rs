@@ -1076,8 +1076,8 @@ fn chunk_key(r: &Value) -> String {
     format!("S{sn}E{}", eps.join("-"))
 }
 
-/// Packs first, then the higher qualityWeight, then the smaller release (a
-/// difference that is zero or NaN falls through, as in the TS comparator).
+/// Packs first, then the higher qualityWeight, then the smaller release; a
+/// release without the figure goes after those with it.
 fn rank(a: &Value, b: &Value) -> Ordering {
     let (pa, pb) = (is_true(a, "fullSeason"), is_true(b, "fullSeason"));
     if pa != pb {
@@ -1087,10 +1087,18 @@ fn rank(a: &Value, b: &Value) -> Ordering {
             Ordering::Greater
         };
     }
-    let by = |d: f64| d.partial_cmp(&0.0).filter(|o| *o != Ordering::Equal);
-    by(field_f64(b, "qualityWeight") - field_f64(a, "qualityWeight"))
-        .or_else(|| by(field_f64(a, "size") - field_f64(b, "size")))
-        .unwrap_or(Ordering::Equal)
+    super::shared::high_first(field_f64(a, "qualityWeight"), field_f64(b, "qualityWeight"))
+        .then_with(|| super::shared::high_first(-field_f64(a, "size"), -field_f64(b, "size")))
+}
+
+/// Fuzz entry: the release sort over untrusted rows.
+#[doc(hidden)]
+pub fn fuzz_rank(rows: &[Value]) {
+    let mut v: Vec<&Value> = rows.iter().collect();
+    v.sort_by(|a, b| rank(a, b));
+    for r in v {
+        let _ = (chunk_key(r), indexer_of(r));
+    }
 }
 
 /// The size-capped TV grab: search each season (Sonarr's /release without a

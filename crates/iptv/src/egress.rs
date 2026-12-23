@@ -3,17 +3,16 @@
 //! cannot say "public addresses only", so it dials through this loopback
 //! proxy (`-http_proxy`): each hop, redirects included, is a new proxy request,
 //! allowed only for the operator's provider host (trusted) or a host that is
-//! public and resolves public. Plain http arrives as absolute-URI requests,
+//! public and resolves public, and dialed at the address that was checked.
+//! Plain http arrives as absolute-URI requests,
 //! https as CONNECT tunnels. When either socket closes the other does too, so
 //! no provider socket outlives the ffmpeg that opened it.
 
 use std::net::SocketAddr;
 
-use reqwest::Url;
+use emerald_fetch::{Url, tcp};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-
-use crate::xtream::guard;
 
 /// Protocols an ffmpeg network input needs when it dials through the proxy.
 pub const FFMPEG_PROXIED_PROTOCOLS: &str = "http,https,tcp,tls,crypto,httpproxy";
@@ -67,10 +66,6 @@ fn authority(u: &Url) -> String {
     }
 }
 
-async fn allowed(url: &Url, trusted: Option<&str>) -> bool {
-    trusted.is_some_and(|t| authority(url) == t) || guard(url).await.is_ok()
-}
-
 async fn handle(mut client: TcpStream, trusted: Option<String>) {
     let Some((head, rest)) = read_head(&mut client).await else {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
@@ -89,16 +84,28 @@ async fn handle(mut client: TcpStream, trusted: Option<String>) {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         return;
     };
-    if (!connect && url.scheme() != "http") || !allowed(&url, trusted.as_deref()).await {
-        tracing::warn!(host = authority(&url), "blocked ffmpeg egress");
-        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
-        return;
-    }
-    let host = url.host_str().unwrap_or("").trim_matches(['[', ']']);
+    let host = url.host_str().unwrap_or("");
     let port = url.port_or_known_default().unwrap_or(80);
-    let Ok(mut upstream) = TcpStream::connect((host, port)).await else {
-        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
-        return;
+    let dialed = if !connect && url.scheme() != "http" {
+        Err(true)
+    } else if trusted.as_deref() == Some(authority(&url).as_str()) {
+        tcp::connect_configured(host, port).await.map_err(|_| false)
+    } else {
+        tcp::connect_public(host, port)
+            .await
+            .map_err(|e| e.is_blocked())
+    };
+    let mut upstream = match dialed {
+        Ok(upstream) => upstream,
+        Err(true) => {
+            tracing::warn!(host = authority(&url), "blocked ffmpeg egress");
+            let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
+            return;
+        }
+        Err(false) => {
+            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
+            return;
+        }
     };
     let ok = if connect {
         client

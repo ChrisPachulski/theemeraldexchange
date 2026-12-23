@@ -485,7 +485,7 @@ async fn send(st: &AppState, key: &str, body: &Value) -> Result<ClaudeResponse, 
     };
     let res = st
         .upstream
-        .client()
+        .service(&st.config.ext.anthropic_base)
         .post(format!("{}/v1/messages", st.config.ext.anthropic_base))
         .header("x-api-key", key)
         .header("anthropic-version", ANTHROPIC_VERSION)

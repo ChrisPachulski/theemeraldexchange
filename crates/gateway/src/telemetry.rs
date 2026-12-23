@@ -119,7 +119,7 @@ async fn config(State(st): State<AppState>) -> Response {
         )
             .into_response()
     };
-    let Ok(url) = reqwest::Url::parse(dsn) else {
+    let Ok(url) = emerald_fetch::Url::parse(dsn) else {
         return invalid(
             "EEX_TELEMETRY_DSN is set but is not a valid URL. Sentry-compatible DSNs must be a URL of the form https://<key>@<host>/<projectId>. Correct EEX_TELEMETRY_DSN and restart the server.".into(),
         );
@@ -140,14 +140,14 @@ async fn config(State(st): State<AppState>) -> Response {
 
 /// The DSN's key and project, both required.
 fn dsn_identity(dsn: Option<&str>) -> Option<(String, String)> {
-    let url = reqwest::Url::parse(dsn?).ok()?;
+    let url = emerald_fetch::Url::parse(dsn?).ok()?;
     let project = url.path().trim_matches('/');
     (!url.username().is_empty() && !project.is_empty())
         .then(|| (url.username().to_string(), project.to_string()))
 }
 
 /// `scheme://host[:port]` of a URL.
-fn origin(url: &reqwest::Url) -> String {
+fn origin(url: &emerald_fetch::Url) -> String {
     let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
     format!(
         "{}://{}{port}",
@@ -191,7 +191,7 @@ async fn tunnel(State(st): State<AppState>, req: Request) -> Response {
         Err(_) => return err(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
     };
     let public = dsn_identity(st.config.telemetry_dsn.as_deref());
-    let target = server_side_dsn(&st.config).and_then(|d| reqwest::Url::parse(d).ok());
+    let target = server_side_dsn(&st.config).and_then(|d| emerald_fetch::Url::parse(d).ok());
     let (Some((key, project)), Some(target)) = (public, target) else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "telemetry_not_configured");
     };
@@ -212,7 +212,7 @@ async fn tunnel(State(st): State<AppState>, req: Request) -> Response {
     );
     let req = st
         .upstream
-        .client()
+        .service(target.as_str())
         .post(url)
         .header(header::CONTENT_TYPE, "application/x-sentry-envelope")
         .body(body);
@@ -265,7 +265,7 @@ where
     let Some(dsn) = server_side_dsn(c) else {
         return SelfCheck::Disabled;
     };
-    let parsed = reqwest::Url::parse(dsn).ok().and_then(|u| {
+    let parsed = emerald_fetch::Url::parse(dsn).ok().and_then(|u| {
         let project = u.path().trim_start_matches('/').to_string();
         (!project.is_empty() && !u.username().is_empty()).then(|| {
             let store = format!("{}/api/{project}/store/", origin(&u));
@@ -305,7 +305,7 @@ where
         "platform": "rust",
     });
     let req = upstream
-        .client()
+        .service(dsn)
         .post(store)
         .header(header::CONTENT_TYPE, "application/json")
         .header(
