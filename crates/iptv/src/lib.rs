@@ -19,6 +19,7 @@ pub mod feed_verify;
 pub mod fingerprint;
 pub mod hls;
 pub mod playlist;
+pub mod psip;
 mod provider_check;
 pub mod remux;
 pub mod remux_map;
