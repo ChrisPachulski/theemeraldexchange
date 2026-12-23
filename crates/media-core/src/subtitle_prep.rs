@@ -7,8 +7,10 @@
 //!
 //! 1. every file without a current record, without transcription, so tracks
 //!    that already exist are ready first and cost minutes, not nights;
-//! 2. then files left with no track of their own are transcribed for as long
-//!    as the window lasts. The transcoder keeps partial progress, so a film cut
+//! 2. then files spoken in the household's first language that have no full
+//!    track in it are transcribed, for as long as the window lasts. Only that
+//!    language is generated; every other one a file already has is offered. The
+//!    transcoder keeps partial progress, so a film cut
 //!    off at the end of one night continues the next.
 //!
 //! Off until `MEDIA_SUBTITLE_WINDOW` (`HH:MM-HH:MM`, local time) names the
@@ -25,6 +27,7 @@ use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::db::Db;
+use crate::lang_gate::whisper_code;
 use crate::models::{AudioTrack, SubtitleTrack};
 
 /// Bump to prepare every file once more (a better reader or sync check).
@@ -45,6 +48,23 @@ const MIN_GENERATE: Duration = Duration::from_secs(10 * 60);
 const MAX_BROKEN: u32 = 3;
 /// Slack for the transcoder to stop and answer after its budget.
 const ANSWER_SLACK: Duration = Duration::from_secs(5 * 60);
+
+/// The household's first subtitle language: the first entry of
+/// `MEDIA_SUBTITLE_LANGUAGES` (comma-separated, English when unset). The
+/// transcoder lists tracks in the whole order; here only the first matters.
+pub fn first_language(setting: &str) -> String {
+    setting
+        .split(',')
+        .map(str::trim)
+        .find(|l| whisper_code(l).is_some())
+        .unwrap_or("eng")
+        .to_ascii_lowercase()
+}
+
+/// Whether two tags name the same language, in any of their forms.
+fn same(a: &str, b: &str) -> bool {
+    matches!((whisper_code(a), whisper_code(b)), (Some(a), Some(b)) if a == b)
+}
 
 /// The hours preparation may run, in local time. May cross midnight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,10 +149,17 @@ pub struct PrepareReport {
 }
 
 impl PrepareReport {
-    /// A track that carries the whole dialogue. Forced tracks translate only
-    /// the foreign lines, so a title with nothing else still needs one.
-    fn has_full_track(&self) -> bool {
-        self.tracks.iter().any(|t| t.offered && !t.forced)
+    /// A track with the whole dialogue in `language`. Forced tracks translate
+    /// only the foreign lines, so they do not count. An untagged one does: it
+    /// is far more often the household's language than not.
+    fn has_full_track(&self, language: &str) -> bool {
+        self.tracks.iter().any(|t| {
+            t.offered
+                && !t.forced
+                && t.language
+                    .as_deref()
+                    .is_none_or(|l| whisper_code(l).is_none() || same(l, language))
+        })
     }
 }
 
@@ -143,6 +170,8 @@ pub struct Transcoder {
     secret: Option<String>,
     server_id: String,
     http: reqwest::Client,
+    /// The one language that is ever generated.
+    language: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,7 +191,8 @@ struct PrepareBody<'a> {
     subtitle_tracks: &'a [SubtitleTrack],
     generate: bool,
     rule: i64,
-    language: Option<&'a str>,
+    /// The language to generate, when `generate`.
+    language: &'a str,
     budget_secs: Option<u64>,
 }
 
@@ -175,6 +205,9 @@ impl Transcoder {
             secret: config.internal_principal_secret.clone(),
             server_id: config.server_id.clone(),
             http: reqwest::Client::new(),
+            language: first_language(
+                &std::env::var("MEDIA_SUBTITLE_LANGUAGES").unwrap_or_default(),
+            ),
         })
     }
 
@@ -207,8 +240,6 @@ impl Transcoder {
     ) -> Result<PrepareReport, PrepareFailure> {
         let subtitles: Vec<SubtitleTrack> =
             serde_json::from_str(&file.subtitle_tracks_json).unwrap_or_default();
-        let audio: Vec<AudioTrack> =
-            serde_json::from_str(&file.audio_tracks_json).unwrap_or_default();
         let mut request = self
             .http
             .post(&self.url)
@@ -218,7 +249,7 @@ impl Transcoder {
                 subtitle_tracks: &subtitles,
                 generate: generate.is_some(),
                 rule: PREP_RULE,
-                language: audio.first().and_then(|a| a.language.as_deref()),
+                language: &self.language,
                 budget_secs: generate.map(|b| b.as_secs()),
             });
         if let Some(bearer) = self.bearer() {
@@ -304,6 +335,20 @@ pub fn sidecar_fingerprint(video: &Path) -> String {
     }
     found.sort();
     found.join("\n")
+}
+
+impl Candidate {
+    /// Whether the default audio may be spoken in `language`: tagged so, or
+    /// not tagged (the transcoder listens before it transcribes).
+    fn may_speak(&self, language: &str) -> bool {
+        let audio: Vec<AudioTrack> =
+            serde_json::from_str(&self.audio_tracks_json).unwrap_or_default();
+        audio.first().is_none_or(|a| {
+            a.language
+                .as_deref()
+                .is_none_or(|l| whisper_code(l).is_none() || same(l, language))
+        })
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -549,7 +594,11 @@ async fn run_phase(
                 Ok(r) => match r.generation {
                     Some(Generation::Done) => "done",
                     Some(Generation::Failed) => "failed",
-                    _ if r.has_full_track() => "none",
+                    _ if r.has_full_track(&transcoder.language)
+                        || !file.may_speak(&transcoder.language) =>
+                    {
+                        "none"
+                    }
                     _ => "pending",
                 },
             };
@@ -796,6 +845,7 @@ mod tests {
                 secret: None,
                 server_id: String::new(),
                 http: reqwest::Client::new(),
+                language: "eng".into(),
             },
         }
     }
@@ -910,6 +960,48 @@ mod tests {
             (c.offset_ms_median, c.offset_ms_worst),
             (Some(40), Some(90))
         );
+    }
+
+    #[test]
+    fn the_first_known_language_of_the_setting_wins() {
+        assert_eq!(first_language(""), "eng");
+        assert_eq!(first_language(" SPA , eng"), "spa");
+        assert_eq!(first_language("xx1,en"), "en");
+    }
+
+    #[tokio::test]
+    async fn only_a_title_spoken_in_the_first_language_is_transcribed() {
+        let b = bench().await;
+        let spanish = json!({ "key": "emb-1", "source": "embedded", "language": "spa",
+                              "forced": false, "cues": 10, "offered": true, "sync": verified(0) });
+        for (name, audio, want) in [
+            (
+                "english.mkv",
+                json!([{ "index": 1, "language": "eng" }]),
+                "pending",
+            ),
+            (
+                "untagged.mkv",
+                json!([{ "index": 1, "language": "und" }]),
+                "pending",
+            ),
+            (
+                "japanese.mkv",
+                json!([{ "index": 1, "language": "jpn" }]),
+                "none",
+            ),
+        ] {
+            let id = b.movie(name, json!([])).await;
+            sqlx::query("UPDATE media_files SET audio_tracks_json = ? WHERE id = ?")
+                .bind(audio.to_string())
+                .bind(id)
+                .execute(&b.db.pool)
+                .await
+                .unwrap();
+            b.mock.answer(name, 200, json!({ "tracks": [spanish] }));
+            b.pass(Duration::from_secs(60)).await;
+            assert_eq!(b.generation(id).await.as_deref(), Some(want), "{name}");
+        }
     }
 
     #[tokio::test]

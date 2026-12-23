@@ -70,13 +70,54 @@ impl Offer {
     }
 }
 
-/// The offers of every track in `manifest` a player may be shown.
+/// The household's subtitle languages in order, from
+/// `TRANSCODER_SUBTITLE_LANGUAGES` (comma-separated tags, English when unset).
+fn preferred_languages() -> &'static [String] {
+    static LANGUAGES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    LANGUAGES.get_or_init(|| {
+        parse_languages(&std::env::var("TRANSCODER_SUBTITLE_LANGUAGES").unwrap_or_default())
+    })
+}
+
+fn parse_languages(setting: &str) -> Vec<String> {
+    let listed: Vec<String> = setting
+        .split(',')
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if listed.is_empty() {
+        return vec!["eng".into()];
+    }
+    listed
+}
+
+/// Put the household's languages first, in their order; every other track
+/// keeps the file's order after them.
+pub fn in_household_order(offers: Vec<Offer>) -> Vec<Offer> {
+    order_by(offers, preferred_languages())
+}
+
+fn order_by(mut offers: Vec<Offer>, languages: &[String]) -> Vec<Offer> {
+    let code = media_core::lang_gate::whisper_code;
+    offers.sort_by_key(|o| {
+        let tag = o.language.as_deref().and_then(code);
+        languages
+            .iter()
+            .position(|l| tag.is_some() && code(l) == tag)
+            .unwrap_or(languages.len())
+    });
+    offers
+}
+
+/// The offers of every track in `manifest` a player may be shown, the
+/// household's languages first.
 pub fn offers(manifest: &super::Manifest) -> Vec<Offer> {
-    manifest
+    let offers = manifest
         .offered()
         .filter(|t| is_valid_key(&t.key))
         .map(Offer::of)
-        .collect()
+        .collect();
+    in_household_order(offers)
 }
 
 /// English names for the language tags ffprobe reports most (ISO 639-2, both
@@ -231,6 +272,30 @@ mod tests {
         assert_eq!(json["shifted"], true);
         assert_eq!(json["sdh"], true);
         assert_eq!(json["title"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_households_languages_come_first_and_the_rest_keep_the_files_order() {
+        let file = || {
+            vec![
+                offer("emb-2", Some("ger"), None),
+                offer("emb-3", None, None),
+                offer("emb-4", Some("en"), None),
+                offer("emb-5", Some("spa"), None),
+                offer("emb-6", Some("eng"), None),
+            ]
+        };
+        let keys = |setting: &str| -> Vec<String> {
+            order_by(file(), &parse_languages(setting))
+                .into_iter()
+                .map(|o| o.key)
+                .collect()
+        };
+        assert_eq!(keys(""), ["emb-4", "emb-6", "emb-2", "emb-3", "emb-5"]);
+        assert_eq!(
+            keys("es, eng"),
+            ["emb-5", "emb-4", "emb-6", "emb-2", "emb-3"]
+        );
     }
 
     #[test]

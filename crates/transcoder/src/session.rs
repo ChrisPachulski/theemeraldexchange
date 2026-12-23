@@ -93,7 +93,8 @@ pub(crate) struct SessionSubs {
 
 impl SessionSubs {
     fn ready(&self) -> Vec<Offer> {
-        self.ready.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        let ready = self.ready.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        crate::subs::offer::in_household_order(ready)
     }
 
     fn add(&self, offer: Offer) {

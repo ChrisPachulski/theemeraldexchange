@@ -3388,10 +3388,10 @@ mod tests {
             json!([
                 { "key": "emb-2", "url": url("emb-2"), "language": "eng", "title": null,
                   "forced": false, "sdh": false, "source": "embedded", "shifted": false },
-                { "key": "emb-3", "url": url("emb-3"), "language": "spa", "title": null,
-                  "forced": true, "sdh": false, "source": "embedded", "shifted": false },
                 { "key": "emb-5", "url": url("emb-5"), "language": "eng", "title": "English SDH",
                   "forced": false, "sdh": true, "source": "embedded", "shifted": false },
+                { "key": "emb-3", "url": url("emb-3"), "language": "spa", "title": null,
+                  "forced": true, "sdh": false, "source": "embedded", "shifted": false },
             ]),
             "the image stream (index 4) is not a text track"
         );
@@ -3485,7 +3485,7 @@ mod tests {
             .iter()
             .map(|t| t["key"].as_str().unwrap())
             .collect();
-        assert_eq!(listed, ["emb-2", "emb-3", "emb-5"]);
+        assert_eq!(listed, ["emb-2", "emb-5", "emb-3"]);
         for track in v["subtitles"].as_array().unwrap() {
             let (status, _, body) = get(&app, track["url"].as_str().unwrap().to_string()).await;
             assert_eq!(status, StatusCode::OK, "{track}");
@@ -3745,8 +3745,8 @@ mod tests {
             .iter()
             .map(|t| t["key"].as_str().unwrap())
             .collect();
-        assert_eq!(keys, ["emb-2", "emb-3", "emb-5"]);
-        assert_eq!(listed["tracks"][2]["sdh"], true);
+        assert_eq!(keys, ["emb-2", "emb-5", "emb-3"]);
+        assert_eq!(listed["tracks"][1]["sdh"], true);
         assert!(listed["tracks"][0].get("vtt").is_none());
 
         // The cue text, by key.
@@ -3766,7 +3766,7 @@ mod tests {
         assert_eq!(v["directPlay"], true);
         assert_eq!(v["subtitles"].as_array().unwrap().len(), 3);
         assert_eq!(
-            v["subtitles"][1],
+            v["subtitles"][2],
             json!({
                 "key": "emb-3", "url": "/api/media/stream/movie/7/subs/emb-3.vtt",
                 "language": "spa", "title": null, "forced": true, "sdh": false,

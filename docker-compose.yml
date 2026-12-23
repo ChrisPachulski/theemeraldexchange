@@ -373,7 +373,12 @@ services:
       # Nightly subtitle preparation (src/subtitle_prep.rs): the local hours in
       # which the transcoder may read, check and transcribe subtitles, one file
       # at a time, as HH:MM-HH:MM (may cross midnight). Empty = off.
+      # Suggested: 01:00-07:00.
       MEDIA_SUBTITLE_WINDOW: "${MEDIA_SUBTITLE_WINDOW:-}"
+      # Subtitle languages in the household's order. The first is the only one
+      # ever generated; the rest order the menu, and any other language a file
+      # has follows. The transcoder reads the same setting.
+      MEDIA_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
       RUST_LOG: "${MEDIA_CORE_LOG:-media_core=info}"
 
   # ── iptv — Rust live TV / EPG / DVR service ───────────────────────────────
@@ -570,6 +575,8 @@ services:
       # (crates/transcoder/src/langid.rs): whisper threads per detection, one
       # file at a time at nice 19. The binary and model paths come from the image.
       TRANSCODER_WHISPER_THREADS: "${TRANSCODER_WHISPER_THREADS:-2}"
+      # Subtitle menu order, the same setting media-core reads.
+      TRANSCODER_SUBTITLE_LANGUAGES: "${SUBTITLE_LANGUAGES:-eng}"
       RUST_LOG: "${TRANSCODER_LOG:-transcoder=info,tower_http=info}"
 
   cloudflared:
