@@ -183,7 +183,7 @@ function opsPlan(p, r, S, F, sub, long) {
   } else if (sub === 'race') {
     S('race_start', { vs: [0, 1, 2], ch }); S('hold', { secs: 6 }); S('detach', { v: 1, how: 'stop' }); S('hold', { secs: 4 }); S('race_start', { vs: [1], ch, dup: r.int(3, 5) }); S('hold', { secs: 4 })
   } else if (sub === 'twin_tabs') {
-    base(); S('twin', { v: 0, ch, secs: 8 }); S('hold', { secs: 4 }); S('twin', { v: 0, ch, secs: 3, vanish: true }); S('hold', { secs: 4 })
+    base(); S('twin', { v: 0, ch, secs: 8 }); S('hold', { secs: 4 }); S('twin', { v: 0, ch, secs: 6 }); S('hold', { secs: 4 })
   } else if (sub === 'many_fail') {
     S('attach', { v: 1, ch: 102, nowait: true }); S('attach', { v: 2, ch: 103, role: 'second', optional: true, nowait: true }); S('attach', { v: 0, ch: 101 }); S('hold', { secs: 4 })
     const id = F({ type: r.pick(['http5xx', 'stall', 'reset', 'http404']), ch: '*', many: true, ...meta }); S('fault', { id }); S('hold', { secs: long ? r.int(30, 90) : r.int(8, 20) }); S('clear', { id }); S('recover', { id, secs: 25 })

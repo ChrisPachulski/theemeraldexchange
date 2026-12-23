@@ -23,6 +23,7 @@ const VB = {
   AV: 1.0, // |audio start - video start| per segment: a second of lip-sync error is visible; healthy muxing skew is < 0.1 s
   STUCK: 14, // no new segment in the playlist for this long while strict (7 target durations)
   TTFF: 30, // channel change / start with no fault -> first decoded frame. Measured healthy startups are 3-8 s here.
+  KICKS: 3, // a granted playlist refused this many times while nothing is wrong (one hand-over is tolerated, a loop is not)
   MISS: 3, // a segment listed by this many consecutive playlists that still does not download
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -100,7 +101,7 @@ function attach(env, v, { mode, label, expectAudio = true }) {
     buffered: 0, play: 0, lastTick: null, stallFrom: null, stalls: [], lastAppendAt: null, appended: [], // [at, mediaSecs]
     prev: null, segs: 0, bad: 0, maxAv: 0, maxGap: 0, backSeq: 0, stop: false, done: null, recov: [], lastStatus: null,
     flags: {}, // invariant -> first detail (violations raised once per viewer per invariant)
-    polls: 0, strictAppend: 0, strictMs: 0, stallStrictMs: 0, longestStrict: 0, longest: 0, stallMs: 0, noGrantReason: null, lastNewSegAt: null,
+    polls: 0, kicks: 0, strictKicks: 0, strictAppend: 0, strictMs: 0, stallStrictMs: 0, longestStrict: 0, longest: 0, stallMs: 0, noGrantReason: null, lastNewSegAt: null,
   }
   let tmpN = 0
   const flag = (inv, detail) => { if (!S.flags[inv]) { S.flags[inv] = detail; env.violate(inv, `${label}: ${detail}`) } }
@@ -157,7 +158,13 @@ function attach(env, v, { mode, label, expectAudio = true }) {
     if (r.status !== 200) {
       S.errStreak++
       // What a player does: a gone/forbidden session is re-requested at once, a failing one after three tries.
-      if ([401, 403, 404, 410].includes(r.status) || S.errStreak >= 3) { env.note(`${label}: manifest ${r.status} x${S.errStreak}; asking for the same ${mode === 'live' ? 'channel' : 'title'} again`); S.url = null }
+      if ([401, 403, 404, 410].includes(r.status) || S.errStreak >= 3) {
+        if (S.kicks < 4) env.note(`${label}: manifest ${r.status} x${S.errStreak}; asking for the same ${mode === 'live' ? 'channel' : 'title'} again`)
+        S.kicks++
+        // The server took back a playlist it had handed out while nothing was wrong with the channel. Once can be a hand-over; again and again is a session that does not hold.
+        if (strictNow() || (S.firstFrameAt === null && !env.faultView(v).active && S.grants > 0)) { S.strictKicks++; if (S.strictKicks >= VB.KICKS) flag('session-stable', `the playlist this viewer was granted was refused ${S.strictKicks} times (last status ${r.status}) with no fault active on its ${mode === 'live' ? 'channel' : 'title'}; each time it had to ask again`) }
+        S.url = null
+      }
       return
     }
     S.errStreak = 0
@@ -301,7 +308,7 @@ function attach(env, v, { mode, label, expectAudio = true }) {
         viewer: label, mode, startupMs: S.firstFrameAt === null ? null : S.firstFrameAt - S.attachedAt, segments: S.segs, undecodable: S.bad,
         stallMs: Math.round(S.stallMs), longestStallMs: Math.round(S.longest), strictStallMs: Math.round(S.stallStrictMs), longestStrictStallMs: Math.round(S.longestStrict), strictMs: Math.round(S.strictMs),
         stalls: S.stalls.slice(0, 40), recoveries: S.recov, pendingRecovery: S.pendingClear ? { fault: S.pendingClear.type, waitedMs: Date.now() - S.pendingClear.at } : null,
-        grants: S.grants, regrants: S.regrants, mediaRate: rate, maxAvOffsetMs: Math.round(S.maxAv * 1000), maxGapMs: Math.round(S.maxGap * 1000), mediaSeqBackwards: S.backSeq, flags: S.flags,
+        grants: S.grants, regrants: S.regrants, playlistRefusedWhileHealthy: S.strictKicks, mediaRate: rate, maxAvOffsetMs: Math.round(S.maxAv * 1000), maxGapMs: Math.round(S.maxGap * 1000), mediaSeqBackwards: S.backSeq, flags: S.flags,
       }
     },
   }

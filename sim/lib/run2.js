@@ -8,7 +8,7 @@ const { UP2 } = require('./scenario2')
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 // Verdict lines these invariants get in the canonical trace, in this order, whatever happened.
-const VIEWER_INVS = ['start-playable', 'viewer-recovers', 'playback-stalls', 'playback-rate', 'timestamps-continuous', 'av-sync', 'audio-video-present',
+const VIEWER_INVS = ['start-playable', 'session-stable', 'viewer-recovers', 'playback-stalls', 'playback-rate', 'timestamps-continuous', 'av-sync', 'audio-video-present',
   'segments-decodable', 'segment-params-match', 'manifest-advances', 'manifest-segments-exist', 'dead-mark-accurate']
 const BROWSER_INVS = ['player-plays', 'player-recovers', 'player-stalls', 'player-audio-video-present', 'player-rate']
 const CAPPY = /429|cap|limit|concurr|max_|slot|busy|too_many/i
