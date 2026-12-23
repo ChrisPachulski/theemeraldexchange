@@ -471,9 +471,13 @@ const UNTIL_TERM: &str = "touch \"$c/ready\"\nexec sleep 30\n";
 /// Like real ffmpeg: traps SIGTERM, exits 255 (no signal).
 const TRAP_255: &str =
     "trap 'kill $! 2>/dev/null; exit 255' TERM\ntouch \"$c/ready\"\nsleep 30 &\nwait\n";
-/// Exits 0 a beat after SIGTERM (ffmpeg flushing the file).
-const SLOW_TERM: &str =
-    "trap 'kill $! 2>/dev/null; sleep 0.3; exit 0' TERM\ntouch \"$c/ready\"\nsleep 30 &\nwait\n";
+/// ffmpeg flushing the file: on SIGTERM it leaves `$c/term`, then exits 0 only
+/// once the test has made `$c/flushed` (Rig::flushing, Rig::flush). A fixed
+/// flush time raced the test's own timer: a test thread that woke later than
+/// the flush took saw the stop already resolved.
+const HELD_TERM: &str = "trap 'kill $! 2>/dev/null; touch \"$c/term\"; \
+    while [ ! -e \"$c/flushed\" ] && [ -d \"$c\" ]; do sleep 0.05; done; exit 0' TERM\n\
+    touch \"$c/ready\"\nsleep 30 &\nwait\n";
 
 struct Stub {
     dir: tempfile::TempDir,
@@ -481,6 +485,9 @@ struct Stub {
 
 impl Stub {
     /// `run` is sourced with `$out` set to the output file (the last arg).
+    /// The argv file is renamed into place: the shell writes it one argument
+    /// at a time, and a test that read it mid-write saw a non-empty list
+    /// without the upstream URL or `-t` (CI, 2026-10).
     fn new(run: &str) -> Stub {
         let dir = tempfile::tempdir().unwrap();
         let ctl = dir.path().join("ctl");
@@ -491,7 +498,8 @@ impl Stub {
             &bin,
             format!(
                 "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\nc='{}'\n\
-                 for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$c/argv\"\n\
+                 for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$c/argv.tmp\"\n\
+                 mv \"$c/argv.tmp\" \"$c/argv\"\n\
                  echo $$ > \"$c/pid\"\neval \"out=\\${{$#}}\"\n. \"$c/run\"\n",
                 ctl.display()
             ),
@@ -552,8 +560,19 @@ struct Rig {
 }
 
 /// A recorder on the stub at a fixed clock (`AppState` supplies the tracker,
-/// remux and egress proxy, as in prod).
+/// remux and egress proxy, as in prod). No SIGKILL backstop: a stub's trap
+/// handler on a busy machine must not race a grace timer in tests that are
+/// not about the backstop.
 async fn rig(run: &str, now: &'static str, extra: &[(&str, &str)]) -> Rig {
+    rig_with_grace(run, now, extra, Duration::from_secs(3600)).await
+}
+
+async fn rig_with_grace(
+    run: &str,
+    now: &'static str,
+    extra: &[(&str, &str)],
+    kill_grace: Duration,
+) -> Rig {
     let stub = Stub::new(run);
     let (pool, db_dir) = pool().await;
     let (bin, dir) = (stub.bin(), stub.rec_dir());
@@ -574,7 +593,7 @@ async fn rig(run: &str, now: &'static str, extra: &[(&str, &str)]) -> Rig {
         state.streams.tracker.clone(),
         state.streams.live.remux.clone(),
         Box::new(move || t(now)),
-        Duration::from_secs(1),
+        kill_grace,
     );
     Rig {
         pool,
@@ -596,6 +615,16 @@ impl Rig {
     async fn ready(&self) {
         let f = self.stub.dir.path().join("ctl/ready");
         wait_for(|| f.exists()).await;
+    }
+
+    /// HELD_TERM got its SIGTERM and now holds its exit until [`Rig::flush`].
+    async fn flushing(&self) {
+        let f = self.stub.dir.path().join("ctl/term");
+        wait_for(|| f.exists()).await;
+    }
+
+    fn flush(&self) {
+        std::fs::write(self.stub.dir.path().join("ctl/flushed"), "").unwrap();
     }
 
     async fn exited(&self, id: &str) -> Recording {
@@ -754,7 +783,7 @@ async fn a_spawn_error_fails_the_row_and_releases_the_slot() {
 
 #[tokio::test]
 async fn stop_resolves_only_once_ffmpeg_has_exited() {
-    let r = rig(SLOW_TERM, NOW, &[]).await;
+    let r = rig(HELD_TERM, NOW, &[]).await;
     let row = r.started().await;
     r.ready().await;
     let stopping = tokio::spawn({
@@ -762,8 +791,9 @@ async fn stop_resolves_only_once_ffmpeg_has_exited() {
         let id = row.id.clone();
         async move { rec.stop(&id).await }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    r.flushing().await;
     assert!(!stopping.is_finished(), "ffmpeg is still flushing");
+    r.flush();
     stopping.await.unwrap();
     assert!(!r.rec.running().contains(&row.id));
     // Unknown and already-exited ids resolve at once.
@@ -778,10 +808,11 @@ async fn stop_resolves_only_once_ffmpeg_has_exited() {
 #[tokio::test]
 async fn sigkill_backstop_fires_only_while_ffmpeg_still_runs() {
     // Ignores SIGTERM: killed after the (test) 1 s grace.
-    let r = rig(
+    let r = rig_with_grace(
         "trap '' TERM\ntouch \"$c/ready\"\nexec sleep 30\n",
         AFTER_WINDOW,
         &[],
+        Duration::from_secs(1),
     )
     .await;
     let row = r.started().await;
@@ -807,16 +838,18 @@ async fn sigkill_backstop_fires_only_while_ffmpeg_still_runs() {
 
 #[tokio::test]
 async fn tick_waits_for_the_real_exit_before_completing() {
-    let r = rig(SLOW_TERM, AFTER_WINDOW, &[]).await;
+    let r = rig(HELD_TERM, AFTER_WINDOW, &[]).await;
     let row = r.started().await;
     r.ready().await;
     let ticking = tokio::spawn({
         let (pool, rec) = (r.pool.clone(), r.rec.clone());
         async move { tick(&pool, &rec, t(AFTER_WINDOW)).await.unwrap() }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    r.flushing().await;
     // Signalled but still writing: not completed yet.
     assert_eq!(status(&r.pool, &row.id).await.status, "recording");
+    assert!(!ticking.is_finished());
+    r.flush();
     ticking.await.unwrap();
     assert_eq!(status(&r.pool, &row.id).await.status, "completed");
     assert!(!r.rec.running().contains(&row.id));
