@@ -57,6 +57,7 @@ impl Store {
             .pragma("cache_size", "-16384");
         let pool = SqlitePoolOptions::new()
             .max_connections(3)
+            .test_before_acquire(false)
             .connect_with(options)
             .await?;
         Self::with(pool).await

@@ -853,6 +853,7 @@ async fn a_damage_repair_resumes_where_the_copy_ended() {
             principal_mode: media_core::config::PrincipalMode::Off,
             internal_principal_secret: None,
             langid: transcoder::langid::LangId::default(),
+            subtext: transcoder::subtext::Subtext::new(&ffmpeg_bin(), f64::INFINITY),
         });
         let body = json!({
             "file": {

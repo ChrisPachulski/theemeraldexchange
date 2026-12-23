@@ -747,6 +747,24 @@ pub fn rows() -> Vec<Row> {
             "the caller's click on a suggestion",
         )
         .body(json!({"kind": "movie", "tmdbId": 5, "signal": "clicked"})),
+        row(
+            Edge,
+            "POST",
+            "/api/search/plain",
+            Member,
+            "plain-language title search, off here as by default",
+        )
+        .body(json!({"query": "something funny"}))
+        .ok(503),
+        row(
+            Edge,
+            "POST",
+            "/api/search/moments",
+            Member,
+            "where a remembered line is said, each title under the caller's cap; off here as by default",
+        )
+        .body(json!({"query": "never tell me the odds"}))
+        .ok(503),
         row(Edge, "GET", "/api/tmdb/credits", Member, "cast and crew")
             .at("/api/tmdb/credits?type=movie&tmdbId=5"),
         row(Edge, "GET", "/api/tmdb/stills", Member, "episode images")
@@ -1402,6 +1420,9 @@ pub fn rows() -> Vec<Row> {
         m("GET", "/api/media/duplicates", Admin, "duplicate files, for cleanup"),
         m("GET", "/api/media/language-checks", Admin, "files the language gate flagged"),
         m("GET", "/api/media/second-reading", Admin, "matches the scanner would change, with library paths"),
+        m("GET", "/api/media/moments", Admin, "how far the subtitle index has got"),
+        m("POST", "/api/media/moments/search", Internal, "lines of any title, for the gateway to put under the cap")
+            .body(json!({"query": "never tell me the odds"})),
     ]);
 
     // ---- transcoder ----------------------------------------------------------------------
@@ -1441,6 +1462,13 @@ pub fn rows() -> Vec<Row> {
             "media-core's language gate runs speech recognition on a file path",
         )
         .body(json!({"path": "/x", "windows": []})),
+        t(
+            "POST",
+            "/api/transcode/subtext",
+            Internal,
+            "media-core's subtitle index copies text tracks out of a file path",
+        )
+        .body(json!({"path": "/x", "streams": [2]})),
         t(
             "GET",
             "/api/transcode/sessions",

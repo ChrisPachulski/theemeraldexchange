@@ -217,7 +217,7 @@ struct Transcoder {
     url: String,
     secret: Option<String>,
     server_id: String,
-    http: reqwest::Client,
+    http: emerald_fetch::InternalFetcher,
 }
 
 impl Transcoder {
@@ -227,10 +227,13 @@ impl Transcoder {
             url: format!("{url}/api/transcode/subtext"),
             secret: config.internal_principal_secret.clone(),
             server_id: config.server_id.clone(),
-            http: reqwest::Client::builder()
+            http: emerald_fetch::InternalFetcher::builder()
+                .origin(url)
                 .timeout(REQUEST_TIMEOUT)
+                // Never take the principal to wherever a redirect points.
+                .no_redirects()
                 .build()
-                .unwrap_or_default(),
+                .expect("HTTP client (TLS init)"),
         })
     }
 

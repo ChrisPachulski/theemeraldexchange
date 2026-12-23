@@ -17,7 +17,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::process::Command;
+use media_core::launch::{self, Tool};
+use media_core::local_input::LOCAL_INPUT;
 use tokio::sync::Semaphore;
 
 use crate::concurrency::Limiter;
@@ -79,7 +80,12 @@ impl Subtext {
             tracing::warn!("subtext: no temp dir");
             return Ok(vec![None; streams.len()]);
         };
-        let mut cmd = command(&self.ffmpeg_bin, path, streams, dir.path());
+        let args = args(path, streams, dir.path());
+        let Ok(mut cmd) = launch::niced(Tool::Ffmpeg, &self.ffmpeg_bin, &args) else {
+            return Ok(vec![None; streams.len()]);
+        };
+        cmd.stdout(std::process::Stdio::null());
+        cmd.stderr(std::process::Stdio::piped());
         let copying = output_within(&mut cmd, COPY_TIMEOUT);
         let session_started = async {
             while !transcoding() {
@@ -107,17 +113,19 @@ impl Subtext {
     }
 }
 
-fn command(ffmpeg: &str, path: &str, streams: &[i64], dir: &Path) -> Command {
-    let mut cmd = Command::new("nice");
-    cmd.args(["-n", "19", ffmpeg, "-nostdin", "-v", "error", "-y"]);
-    cmd.args(["-readrate", READ_RATE, "-i", path]);
+pub(crate) fn args(path: &str, streams: &[i64], dir: &Path) -> Vec<String> {
+    let mut args: Vec<String> = ["-nostdin", "-v", "error", "-y", "-readrate", READ_RATE]
+        .into_iter()
+        .chain(LOCAL_INPUT)
+        .chain(["-i"])
+        .map(String::from)
+        .collect();
+    args.push(launch::file_arg(path));
     for (n, stream) in streams.iter().enumerate() {
-        cmd.args(["-map", &format!("0:{stream}"), "-c:s", "ass", "-f", "ass"]);
-        cmd.arg(dir.join(format!("{n}.ass")));
+        args.extend(["-map", &format!("0:{stream}"), "-c:s", "ass", "-f", "ass"].map(String::from));
+        args.push(dir.join(format!("{n}.ass")).to_string_lossy().into_owned());
     }
-    cmd.stdout(std::process::Stdio::null());
-    cmd.stderr(std::process::Stdio::piped());
-    cmd
+    args
 }
 
 async fn read(path: &Path) -> Option<String> {
@@ -241,16 +249,15 @@ mod tests {
 
     #[test]
     fn only_the_named_streams_are_mapped_and_nothing_is_decoded_for_them() {
-        let cmd = command("ffmpeg", "/m/a.mkv", &[3, 5], Path::new("/t"));
-        let args: Vec<_> = cmd
-            .as_std()
-            .get_args()
-            .map(|a| a.to_string_lossy())
-            .collect();
+        let args = args("/m/a.mkv", &[3, 5], Path::new("/t"));
+        launch::check(Tool::Ffmpeg, &args).unwrap();
         assert_eq!(
             args.join(" "),
-            "-n 19 ffmpeg -nostdin -v error -y -readrate 100 -i /m/a.mkv \
-             -map 0:3 -c:s ass -f ass /t/0.ass -map 0:5 -c:s ass -f ass /t/1.ass"
+            format!(
+                "-nostdin -v error -y -readrate 100 {} -i /m/a.mkv \
+                 -map 0:3 -c:s ass -f ass /t/0.ass -map 0:5 -c:s ass -f ass /t/1.ass",
+                LOCAL_INPUT.join(" ")
+            )
         );
     }
 }

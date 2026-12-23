@@ -272,11 +272,11 @@ await section('transcoder: ffmpeg is only given files in the library', async () 
   const url = (w) => `http://127.0.0.1:${j.canary}/ffmpeg-${w}`
   const cases = { 'a file outside the library': lib.outside + '/film.mkv', 'a path that climbs out of the library': `${lib.root}/movies/../../outside/film.mkv`, 
     'a URL': url('url'), 'a file: URL': `file://${lib.outside}/film.mkv`, 'a concat: list': `concat:${lib.clip}|${lib.outside}/film.mkv`, 'a URL dressed as a library path': `${lib.root}/movies/../../../../../../http://127.0.0.1:${j.canary}/x`, 'an option': '-i' }
-  for (const r of routes.transcoder.routes.filter((x) => x.method === 'POST' && /\/(grant|warm|langid)$/.test(x.path))) {
+  for (const r of routes.transcoder.routes.filter((x) => x.method === 'POST' && /\/(grant|warm|langid|subtext)$/.test(x.path))) {
     const took = []
     for (const [what, p] of Object.entries(cases)) {
       const before = s.spawned().length
-      const body = r.path.endsWith('/grant') ? grantBody(p) : { path: p, windows: [] }
+      const body = r.path.endsWith('/grant') ? grantBody(p) : { path: p, windows: [], streams: [2] }
       const res = await s.as('admin', 'POST', r.path, body)
       await sleep(80)
       if (s.spawned().slice(before).some((l) => l.includes(p)) || (res.status < 300 && what !== 'an option')) took.push(what)

@@ -94,6 +94,10 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
             args::sidecar_vtt_args(&input, 2, &format!("{dir}/subtitles.vtt.partial")),
         ));
         out.push(ffmpeg(
+            "transcoder subtitle text",
+            crate::subtext::args(&input, &[2, 3], std::path::Path::new(&dir)),
+        ));
+        out.push(ffmpeg(
             "transcoder thumbnails",
             trickplay::thumb_args(&input, &dir, 10, 320),
         ));
