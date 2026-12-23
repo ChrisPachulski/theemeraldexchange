@@ -408,7 +408,7 @@ async fn categories(State(s): State<AppState>, Query(q): Params) -> ApiResult {
 fn list_opts(q: &[(String, String)]) -> ListOpts {
     ListOpts {
         category_id: int_or_undef(param(q, "categoryId")),
-        q: param(q, "q").map(String::from),
+        q: search_term(q).map(String::from),
         limit: int_or_undef(param(q, "limit")),
         offset: int_or_undef(param(q, "offset")),
     }
