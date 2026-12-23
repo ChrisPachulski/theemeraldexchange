@@ -6,7 +6,7 @@ import { postTonightPlay, type TonightItem } from '../../lib/api/tonight'
 import { useAuth } from '../../lib/auth'
 import { pickPoster } from '../../lib/hooks/useRecentlyAdded'
 import { useTonight } from '../../lib/hooks/useTonight'
-import { TONIGHT_LEAD, loadRoom, roomFor, saveRoom, toggleMember, tonightPlayerTitle, tonightProgress } from './tonight'
+import { TONIGHT_LEAD, loadRoom, saveRoom, toggleMember, tonightPlayerTitle, tonightProgress } from './tonight'
 import './TonightShelf.css'
 
 // The player only loads once something is played.
@@ -32,16 +32,16 @@ function posters(items: Library[] | undefined): Map<number, string> {
 // plays straight away (the movie, or the room's next episode) and tells the
 // gateway the evening started here, with the room the picker showed.
 export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Library[] }) {
-  const me = useAuth().user?.sub ?? ''
+  const sub = useAuth().user?.sub ?? ''
   const qc = useQueryClient()
   const [picked, setPicked] = useState<string[] | null>(null)
-  const asked = useMemo(() => roomFor(picked ?? loadRoom(me), me), [picked, me])
-  const row = useTonight(asked, !!me)
+  const asked = useMemo(() => picked ?? loadRoom(sub), [picked, sub])
+  const row = useTonight(asked, !!sub)
   const [playing, setPlaying] = useState<TonightItem | null>(null)
   const moviePosters = useMemo(() => posters(movies), [movies])
   const showPosters = useMemo(() => posters(shows), [shows])
 
-  if (!me) return null
+  if (!sub) return null
   if (row.isPending) return <p role="status">Loading Tonight…</p>
   if (row.isError) {
     return (
@@ -52,13 +52,15 @@ export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Li
     )
   }
   const { items, source, household } = row.data
-  // The server's room wins: it drops anyone who has left the household.
-  const room = row.data.room.length > 0 ? row.data.room : asked
+  // The server's room wins: it drops anyone who has left the household. The
+  // signed-in member is its first.
+  const { room } = row.data
+  const me = room[0]
   if (source === 'none' && items.length === 0) return null
 
-  const toggle = (sub: string) => {
-    const next = toggleMember(room, me, sub)
-    saveRoom(me, next)
+  const toggle = (id: string) => {
+    const next = toggleMember(room, me, id)
+    saveRoom(sub, next)
     setPicked(next)
   }
   const open = (item: TonightItem, rank: number) => {
@@ -77,14 +79,14 @@ export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Li
               <div className="tonight__who-list">
                 {household.map((p) => (
                   <button
-                    key={p.sub}
+                    key={p.id}
                     type="button"
                     className="tonight__person"
-                    aria-pressed={room.includes(p.sub)}
-                    disabled={p.sub === me}
-                    onClick={() => toggle(p.sub)}
+                    aria-pressed={room.includes(p.id)}
+                    disabled={p.id === me}
+                    onClick={() => toggle(p.id)}
                   >
-                    {p.sub === me ? 'You' : p.name}
+                    {p.id === me ? 'You' : p.name}
                   </button>
                 ))}
               </div>

@@ -5,14 +5,15 @@
 //!   and show in media.db with each room member's watch state; the
 //!   recommender's `/tonight` orders them. With the recommender off, slow or
 //!   failing, the row is "recently added, unwatched" instead, so it never
-//!   breaks. A room always contains the caller and only active members.
+//!   breaks. A room always contains the caller and only active members. The
+//!   browser knows the other members by name and an opaque [`handle`], never
+//!   by sub; handles are resolved here.
 //! - `POST /api/tonight/event`: a card in the row started playback. Stored in
 //!   `tonight-events.jsonl` beside the usage log, with the room the picker
 //!   showed: play history only knows who pressed play, so the picker is the
 //!   one record of who else was watching. Every playback grant appends a
-//!   `playback_start` line to the same file; the share of evenings that start
-//!   from the row is the members' first `playback_start` of an evening that
-//!   has a `row_play` for the same title beside it.
+//!   `playback_start` line to the same file.
+//!   The file holds subs (it joins the watch history) and stays on this box.
 //! - A background reconcile sends what members finished (Emerald plays and
 //!   the Plex plays `scripts/import-plex-watch.sh` copies into media.db) to
 //!   the recommender as `watched` feedback, 500 rows a pass, so history
@@ -76,22 +77,42 @@ pub fn router() -> Router<AppState> {
 
 // --- the room ----------------------------------------------------------------
 
-/// The caller first, then the other subs asked for. 403 when the caller is
-/// left out or a sub is not an active member.
+/// The name the browser knows a member by: 128 bits of HKDF-SHA256 (an HMAC)
+/// over the sub, keyed by SESSION_SECRET under this feature's own label. The
+/// same member has the same handle until that secret changes, another server
+/// gives them another, and a sub cannot be recovered from it or checked
+/// against it without the secret.
+fn handle(st: &AppState, sub: &str) -> String {
+    use base64::Engine as _;
+    let info = format!("eex/tonight-member/v1:{sub}");
+    let key = emerald_contracts::hkdf::derive_key(
+        st.config.auth.session_secret.as_bytes(),
+        info.as_bytes(),
+    );
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&key[..16])
+}
+
+/// The subs of the room asked for by handle: the caller first, then the
+/// others. 403 when the caller is left out or a handle is not an active
+/// member's.
 async fn room(
     st: &AppState,
     caller: &auth::Principal,
+    people: &[Person],
     asked: Option<&[String]>,
 ) -> Result<Vec<String>, Response> {
     let me = &caller.session.sub;
     let Some(asked) = asked.filter(|a| !a.is_empty()) else {
         return Ok(vec![me.clone()]);
     };
-    if !asked.contains(me) {
+    if !asked.contains(&handle(st, me)) {
         return Err(err(StatusCode::FORBIDDEN, "room_without_caller"));
     }
     let mut room = vec![me.clone()];
-    for sub in asked {
+    for asked in asked {
+        let Some(Person { sub, .. }) = people.iter().find(|p| p.id == *asked) else {
+            return Err(err(StatusCode::FORBIDDEN, "unknown_member"));
+        };
         if room.contains(sub) {
             continue;
         }
@@ -109,14 +130,18 @@ async fn room(
 
 #[derive(Serialize)]
 struct Person {
-    sub: String,
+    /// The member's [`handle`].
+    id: String,
     name: String,
+    #[serde(skip)]
+    sub: String,
 }
 
 /// Who the picker can offer: the caller, then every active member.
 async fn household(st: &AppState, caller: &auth::Principal) -> Vec<Person> {
     let me = &caller.session;
     let mut out = vec![Person {
+        id: handle(st, &me.sub),
         sub: me.sub.clone(),
         name: me.username.clone(),
     }];
@@ -128,6 +153,7 @@ async fn household(st: &AppState, caller: &auth::Principal) -> Vec<Person> {
                 }
                 let name = m.display_name.filter(|n| !n.trim().is_empty());
                 out.push(Person {
+                    id: handle(st, &m.sub),
                     sub: m.sub,
                     name: name.unwrap_or_else(|| "Member".into()),
                 });
@@ -138,7 +164,7 @@ async fn household(st: &AppState, caller: &auth::Principal) -> Vec<Person> {
     if out[0].name.trim().is_empty() {
         out[0].name = "You".into();
     }
-    out[1..].sort_by(|a, b| a.name.cmp(&b.name).then(a.sub.cmp(&b.sub)));
+    out[1..].sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     out
 }
 
@@ -465,6 +491,21 @@ fn rank_request(
     })
 }
 
+/// `now` on the household's wall clock. `tz` is JavaScript's
+/// `getTimezoneOffset()`: minutes behind UTC. The server's own zone when the
+/// client sent none, or nonsense.
+fn local(now: chrono::DateTime<chrono::Utc>, tz: Option<i64>) -> chrono::NaiveDateTime {
+    match tz.filter(|m| (-14 * 60..=14 * 60).contains(m)) {
+        Some(minutes) => (now - chrono::Duration::minutes(minutes)).naive_utc(),
+        None => now.with_timezone(&chrono::Local).naive_local(),
+    }
+}
+
+/// The date the evening began: before 05:00 belongs to the night before.
+fn evening(now: chrono::DateTime<chrono::Utc>, tz: Option<i64>) -> chrono::NaiveDate {
+    (local(now, tz) - chrono::Duration::hours(5)).date()
+}
+
 /// The household's wall clock.
 #[derive(Clone, Copy, Debug)]
 pub struct Clock {
@@ -476,28 +517,15 @@ pub struct Clock {
 }
 
 impl Clock {
-    /// `tz` is JavaScript's `getTimezoneOffset()`: minutes behind UTC. The
-    /// server's own zone when the client sent none.
     pub fn at(now: chrono::DateTime<chrono::Utc>, tz: Option<i64>) -> Clock {
         use chrono::{Datelike, Timelike};
-        let local = match tz.filter(|m| (-14 * 60..=14 * 60).contains(m)) {
-            Some(minutes) => (now - chrono::Duration::minutes(minutes)).naive_utc(),
-            None => now.with_timezone(&chrono::Local).naive_local(),
-        };
+        let local = local(now, tz);
         Clock {
             now: now.timestamp(),
             hour: local.hour(),
             minute: local.minute(),
             weekday: local.weekday().num_days_from_monday(),
         }
-    }
-
-    /// The date the evening began: before 05:00 belongs to the night before.
-    fn evening(now: chrono::DateTime<chrono::Utc>, tz: Option<i64>) -> String {
-        let shift = tz.filter(|m| (-14 * 60..=14 * 60).contains(m)).unwrap_or(0);
-        (now - chrono::Duration::minutes(shift) - chrono::Duration::hours(5))
-            .format("%Y-%m-%d")
-            .to_string()
     }
 }
 
@@ -616,20 +644,21 @@ async fn row(
             .map(String::from)
             .collect()
     });
-    let room = match room(&st, &p, asked.as_deref()).await {
+    let people = household(&st, &p).await;
+    let room = match room(&st, &p, &people, asked.as_deref()).await {
         Ok(r) => r,
         Err(res) => return res,
     };
+    let room_ids: Vec<String> = room.iter().map(|sub| handle(&st, sub)).collect();
     let n = param(&q, "n")
         .and_then(|v| v.parse::<usize>().ok())
         .map_or(DEFAULT_N, |n| n.clamp(1, MAX_N));
     let tz = param(&q, "tz").and_then(|v| v.parse::<i64>().ok());
-    let people = household(&st, &p).await;
     let reply = |items: Vec<Value>, source: &str| {
         axum::Json(json!({
             "items": items,
             "source": source,
-            "room": room,
+            "room": room_ids,
             "household": people,
         }))
         .into_response()
@@ -753,7 +782,8 @@ async fn event(
             .map(String::from)
             .collect()
     });
-    let room = match room(&st, &p, asked.as_deref()).await {
+    let people = household(&st, &p).await;
+    let room = match room(&st, &p, &people, asked.as_deref()).await {
         Ok(r) => r,
         Err(res) => return res,
     };
@@ -775,7 +805,7 @@ async fn event(
         "media_id": media_id,
         "rank": int("rank").filter(|r| (0..1000).contains(r)),
         "source": source,
-        "evening": Clock::evening(now, tz),
+        "evening": evening(now, tz).to_string(),
     });
     if let Err(e) = st.tonight.events.append(&line.to_string()).await {
         tracing::warn!(event = "tonight", error = %e, "row event not stored");

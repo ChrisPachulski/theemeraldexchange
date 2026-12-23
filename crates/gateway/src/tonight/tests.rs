@@ -88,6 +88,12 @@ async fn get(t: &T, path: &str, cookie: Option<&str>) -> (StatusCode, Value) {
     )
 }
 
+/// `/api/tonight` for these members, by handle.
+fn row_of(t: &T, room: &[&str]) -> String {
+    let ids: Vec<String> = room.iter().map(|sub| handle(&t.st, sub)).collect();
+    format!("/api/tonight?members={}", ids.join(","))
+}
+
 fn titles(body: &Value) -> Vec<&str> {
     body["items"]
         .as_array()
@@ -113,56 +119,65 @@ async fn a_room_is_the_caller_plus_active_members() {
     assert_eq!(status, 401);
     let (status, body) = get(&t, "/api/tonight", Some(&alice)).await;
     assert_eq!(status, 200);
-    assert_eq!(body["room"], json!([ALICE]));
+    let (a, b) = (handle(&t.st, ALICE), handle(&t.st, BOB));
+    assert_eq!(body["room"], json!([a]));
     assert_eq!(
         body["household"],
-        json!([{ "sub": ALICE, "name": "alice" }, { "sub": BOB, "name": "bob" }])
+        json!([{ "id": a, "name": "alice" }, { "id": b, "name": "bob" }])
     );
 
-    let (status, body) = get(
-        &t,
-        &format!("/api/tonight?members={BOB},{ALICE}"),
-        Some(&alice),
-    )
-    .await;
-    assert_eq!(
-        (status, &body["room"]),
-        (StatusCode::OK, &json!([ALICE, BOB]))
-    );
+    let (status, body) = get(&t, &row_of(&t, &[BOB, ALICE]), Some(&alice)).await;
+    assert_eq!((status, &body["room"]), (StatusCode::OK, &json!([a, b])));
 
-    let (status, body) = get(&t, &format!("/api/tonight?members={BOB}"), Some(&alice)).await;
+    let (status, body) = get(&t, &row_of(&t, &[BOB]), Some(&alice)).await;
     assert_eq!(
         (status, &body["error"]),
         (StatusCode::FORBIDDEN, &json!("room_without_caller"))
     );
-    let stranger = "plex:424242";
-    let (status, body) = get(
-        &t,
-        &format!("/api/tonight?members={ALICE},{stranger}"),
-        Some(&alice),
-    )
-    .await;
-    assert_eq!(
-        (status, &body["error"]),
-        (StatusCode::FORBIDDEN, &json!("unknown_member"))
-    );
+    // A stranger's handle, and a member's sub in place of a handle.
+    for other in [handle(&t.st, "plex:424242"), BOB.to_string()] {
+        let path = format!("/api/tonight?members={a},{other}");
+        let (status, body) = get(&t, &path, Some(&alice)).await;
+        assert_eq!(
+            (status, &body["error"]),
+            (StatusCode::FORBIDDEN, &json!("unknown_member"))
+        );
+    }
 
     sqlx::query("UPDATE members SET revoked_at = '2026-01-01T00:00:00Z' WHERE sub = ?")
         .bind(BOB)
         .execute(&t.st.auth.pool)
         .await
         .unwrap();
-    let (status, _) = get(
-        &t,
-        &format!("/api/tonight?members={ALICE},{BOB}"),
-        Some(&alice),
-    )
-    .await;
+    let (status, _) = get(&t, &row_of(&t, &[ALICE, BOB]), Some(&alice)).await;
     assert_eq!(
         status,
         StatusCode::FORBIDDEN,
         "a revoked member is not in the household"
     );
+}
+
+#[tokio::test]
+async fn the_browser_never_sees_another_members_sub() {
+    let t = setup(false, &[]).await;
+    let alice = member(&t.st, ALICE, "alice", "user").await;
+    add_member(&t.st, BOB, "bob", "user").await;
+    for path in ["/api/tonight".to_string(), row_of(&t, &[ALICE, BOB])] {
+        let r = send(&t.app, json_req("GET", &path, Some(&alice), None)).await;
+        assert_eq!(r.status, 200);
+        let id = BOB.split(':').next_back().unwrap();
+        assert!(!r.body.contains(BOB) && !r.body.contains(id), "{}", r.body);
+        assert!(!r.body.contains(ALICE), "{}", r.body);
+    }
+    // Stable on one server, different per member, and keyed by its secret.
+    assert_eq!(handle(&t.st, BOB), handle(&t.st, BOB));
+    assert_ne!(handle(&t.st, BOB), handle(&t.st, ALICE));
+    assert_eq!(handle(&t.st, BOB).len(), 22);
+    let mut other = t.st.clone();
+    let mut config = (*other.config).clone();
+    config.auth.session_secret = "another-server-secret-placeholder-xxxxxxxxxx".into();
+    other.config = config.into();
+    assert_ne!(handle(&other, BOB), handle(&t.st, BOB));
 }
 
 #[tokio::test]
@@ -230,7 +245,7 @@ async fn the_recommender_orders_the_row_and_sees_the_rooms_watch_state() {
     t.rec.fail("/tonight", 200, &ranked.to_string());
     capture_logs();
     // 20:30 on Tuesday 2026-12-22 for a client five hours behind UTC.
-    let path = format!("/api/tonight?members={ALICE},{BOB}&n=5&tz=300");
+    let path = format!("{}&n=5&tz=300", row_of(&t, &[ALICE, BOB]));
     let (status, body) = get(&t, &path, Some(&alice)).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["source"], "recommender");
@@ -327,12 +342,7 @@ async fn a_capped_member_in_the_room_caps_the_row() {
     t.st.stores.policies.set(BOB, policy).await.unwrap();
     let (_, body) = get(&t, "/api/tonight", Some(&alice)).await;
     assert_eq!(titles(&body).len(), 4, "Alice alone has no cap");
-    let (_, body) = get(
-        &t,
-        &format!("/api/tonight?members={ALICE},{BOB}"),
-        Some(&alice),
-    )
-    .await;
+    let (_, body) = get(&t, &row_of(&t, &[ALICE, BOB]), Some(&alice)).await;
     // R is over the cap and an unrated title fails closed.
     assert_eq!(titles(&body), vec!["Meadow", "Harbour"]);
 }
@@ -358,8 +368,9 @@ async fn a_play_from_the_row_is_stored_with_its_room() {
             send(&app, req).await.status
         }
     };
+    let (a, b) = (handle(&t.st, ALICE), handle(&t.st, BOB));
     let play = json!({ "kind": "tv", "tmdbId": 1399, "mediaKind": "episode", "mediaId": 101,
-                       "room": [ALICE, BOB], "rank": 0, "source": "recommender", "tz": 300 });
+                       "room": [a, b], "rank": 0, "source": "recommender", "tz": 300 });
     assert_eq!(post(play.clone(), None).await, 401);
     assert_eq!(post(play.clone(), Some(alice.clone())).await, 200);
     for bad in [
@@ -370,8 +381,11 @@ async fn a_play_from_the_row_is_stored_with_its_room() {
         assert_eq!(post(bad, Some(alice.clone())).await, 400);
     }
     let mut without_me = play.clone();
-    without_me["room"] = json!([BOB]);
+    without_me["room"] = json!([b]);
     assert_eq!(post(without_me, Some(alice.clone())).await, 403);
+    let mut by_sub = play.clone();
+    by_sub["room"] = json!([ALICE, BOB]);
+    assert_eq!(post(by_sub, Some(alice.clone())).await, 403);
 
     // Any playback grant lands in the same log, as the denominator.
     playback_started(&t.st, ALICE, "episode", "101");
@@ -406,22 +420,14 @@ async fn a_play_from_the_row_is_stored_with_its_room() {
 #[test]
 fn the_evening_and_the_clock_follow_the_clients_zone() {
     let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().to_utc();
+    let day = |now, tz| evening(now, tz).to_string();
     // 01:30 UTC on Wednesday is 20:30 on Tuesday five hours west.
     let c = Clock::at(at("2026-12-23T01:30:00Z"), Some(300));
     assert_eq!((c.hour, c.minute, c.weekday), (20, 30, 1));
-    assert_eq!(
-        Clock::evening(at("2026-12-23T01:30:00Z"), Some(300)),
-        "2026-12-22"
-    );
+    assert_eq!(day(at("2026-12-23T01:30:00Z"), Some(300)), "2026-12-22");
     // Half past midnight still belongs to the evening before.
-    assert_eq!(
-        Clock::evening(at("2026-12-23T05:30:00Z"), Some(300)),
-        "2026-12-22"
-    );
-    assert_eq!(
-        Clock::evening(at("2026-12-23T23:00:00Z"), Some(300)),
-        "2026-12-23"
-    );
+    assert_eq!(day(at("2026-12-23T05:30:00Z"), Some(300)), "2026-12-22");
+    assert_eq!(day(at("2026-12-23T23:00:00Z"), Some(300)), "2026-12-23");
     // A nonsense offset is ignored.
     assert_eq!(
         Clock::at(at("2026-12-23T01:30:00Z"), Some(99_999)).now,

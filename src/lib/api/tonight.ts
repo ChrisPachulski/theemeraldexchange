@@ -29,20 +29,22 @@ export type TonightItem = {
   }
 }
 
-export type TonightPerson = { sub: string; name: string }
+/** A household member as the picker knows them: `id` is an opaque handle this
+ *  server made up (never their account id) and the only thing sent back. */
+export type TonightPerson = { id: string; name: string }
 
 export type TonightRow = {
   items: TonightItem[]
   /** 'recommender', or 'recent' when it fell back to recently added. */
   source: 'recommender' | 'recent' | 'none'
-  /** The room the server used: the caller first. */
+  /** The room the server used, by handle: the caller first. */
   room: string[]
   /** Who the picker can offer: the caller first. */
   household: TonightPerson[]
 }
 
 export const tonightApi = {
-  /** `members` empty asks for the default room (just the caller). */
+  /** `members` are handles; empty asks for the default room (just the caller). */
   row: async (members: readonly string[], opts: { signal?: AbortSignal } = {}): Promise<TonightRow> => {
     const q = new URLSearchParams({ tz: String(new Date().getTimezoneOffset()) })
     if (members.length > 0) q.set('members', members.join(','))
@@ -54,7 +56,7 @@ export const tonightApi = {
 
 export type TonightPlay = {
   item: TonightItem
-  /** Who the picker showed when play was pressed. */
+  /** Who the picker showed when play was pressed, by handle. */
   room: readonly string[]
   /** 0-based position in the row. */
   rank: number
