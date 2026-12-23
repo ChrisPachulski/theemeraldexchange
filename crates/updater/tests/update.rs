@@ -350,7 +350,7 @@ fn wrong_product_and_unknown_schema_are_refused() {
         ("product", serde_json::json!("other")),
         ("schema", serde_json::json!(2)),
     ] {
-        let mut m = serde_json::json!({"schema": 1, "product": "emerald", "version": "1.1.0", "released_at": 1, "artifacts": []});
+        let mut m = serde_json::json!({"schema": 1, "product": "emerald", "version": "1.1.0", "released_at": 1, "expires_at": 9999999999u64, "artifacts": []});
         m[k] = v;
         let bytes = serde_json::to_vec(&m).unwrap();
         fs::write(rel.dir.join("release-manifest.json"), &bytes).unwrap();
