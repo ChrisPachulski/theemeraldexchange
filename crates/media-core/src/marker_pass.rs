@@ -17,6 +17,10 @@
 //! judgement no longer supports it. What it concluded for each file, found
 //! or not and why, is in `marker_detections`.
 //!
+//! Order: a show at a time, those with an episode Plex and people have left
+//! unmarked first, each judged as soon as its own files are decoded. With the
+//! recap pass off, a show that lacks nothing is not decoded.
+//!
 //! Cost per file, once. With the recap pass on (the default) the audio of
 //! the whole file is decoded in one read, because a recap is found by looking
 //! the opening up in the whole of the episodes before it. With
@@ -281,16 +285,24 @@ impl PassReport {
 type Candidate = (i64, i64, String, i64, String, Option<i64>);
 
 /// Episode files with no current fingerprint (or, with the recap pass on,
-/// one that lacks the whole-file part), grouped by show.
+/// one that lacks the whole-file part), grouped by show. Shows with an episode
+/// that has no intro or credits from a person or Plex come first: they are
+/// where a marker is missing today. With the recap pass off the other shows
+/// have nothing to gain and are not decoded at all.
 async fn candidates(db: &Db, recap: bool) -> Result<Vec<Candidate>, sqlx::Error> {
     sqlx::query_as::<_, Candidate>(
-        "SELECT DISTINCT e.show_id, mf.id, mf.path, mf.size_bytes, mf.mtime, mf.duration_secs \
+        "WITH lacking AS (SELECT DISTINCT l.show_id FROM episodes l WHERE 2 > ( \
+           SELECT COUNT(*) FROM media_markers m WHERE m.media_kind = 'episode' \
+             AND m.media_id = l.id AND m.marker_type IN ('intro', 'credits') \
+             AND m.source <> 'detected')) \
+         SELECT DISTINCT e.show_id, mf.id, mf.path, mf.size_bytes, mf.mtime, mf.duration_secs \
          FROM episodes e JOIN media_files mf ON mf.id = e.file_id \
          LEFT JOIN marker_fingerprints fp ON fp.file_id = mf.id \
-         WHERE fp.file_id IS NULL OR fp.rule <> ?1 \
+         WHERE (fp.file_id IS NULL OR fp.rule <> ?1 \
             OR fp.size_bytes <> mf.size_bytes OR fp.mtime <> mf.mtime \
-            OR (?2 AND fp.error IS NULL AND fp.body_fp IS NULL) \
-         ORDER BY e.show_id, mf.id",
+            OR (?2 AND fp.error IS NULL AND fp.body_fp IS NULL)) \
+           AND (?2 OR e.show_id IN (SELECT show_id FROM lacking)) \
+         ORDER BY e.show_id NOT IN (SELECT show_id FROM lacking), e.show_id, mf.id",
     )
     .bind(FINGERPRINT_RULE)
     .bind(recap)
@@ -652,9 +664,40 @@ async fn judge_show(
     Ok(())
 }
 
-/// One pass: fingerprint every episode file lacking a current fingerprint,
-/// serially, then judge the seasons that gained one. Never errors: failures
-/// are counted and logged. Never touches a file, and never a marker a person
+/// Add every season holding a fingerprinted file nobody has judged yet.
+async fn collect_unjudged(db: &Db, touched: &mut HashMap<i64, BTreeSet<i64>>) {
+    match unjudged_seasons(db).await {
+        Ok(seasons) => {
+            for (show_id, season) in seasons {
+                touched.entry(show_id).or_default().insert(season);
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "marker detection: unjudged query failed"),
+    }
+}
+
+/// Judge what is waiting for one show, if anything.
+async fn judge_touched(
+    db: &Db,
+    show_id: i64,
+    touched: &mut HashMap<i64, BTreeSet<i64>>,
+    scanning: &AtomicBool,
+    pacing: Pacing,
+    settings: Settings,
+    report: &mut PassReport,
+) {
+    let Some(seasons) = touched.remove(&show_id) else {
+        return;
+    };
+    if let Err(e) = judge_show(db, show_id, &seasons, scanning, pacing, settings, report).await {
+        tracing::warn!(show_id, error = %e, "marker detection: judging failed");
+    }
+}
+
+/// One pass, a show at a time: fingerprint its episode files that lack a
+/// current fingerprint, serially, then judge its seasons that gained one, so
+/// a show has its markers as soon as its own files are read and not when the
+/// whole library is. Never errors: failures are counted and logged. Never touches a file, and never a marker a person
 /// set.
 pub async fn run_pass(
     db: &Db,
@@ -681,16 +724,10 @@ pub async fn run_pass(
     };
     let unique: HashSet<i64> = rows.iter().map(|r| r.1).collect();
     report.candidates = unique.len() as u64;
-    // show -> seasons to judge.
+    // show -> seasons to judge, starting with what an earlier pass decoded and
+    // did not get to judge.
     let mut touched: HashMap<i64, BTreeSet<i64>> = HashMap::new();
-    match unjudged_seasons(db).await {
-        Ok(seasons) => {
-            for (show_id, season) in seasons {
-                touched.entry(show_id).or_default().insert(season);
-            }
-        }
-        Err(e) => tracing::warn!(error = %e, "marker detection: unjudged query failed"),
-    }
+    collect_unjudged(db, &mut touched).await;
     if rows.is_empty() && touched.is_empty() {
         return report;
     }
@@ -702,10 +739,38 @@ pub async fn run_pass(
     let started = std::time::Instant::now();
 
     let mut done: HashSet<i64> = HashSet::new();
-    let mut order: Vec<i64> = Vec::new();
-    for (show_id, file_id, path, size_bytes, mtime, duration_secs) in &rows {
-        if !order.contains(show_id) {
-            order.push(*show_id);
+    let waiting: HashSet<i64> = rows.iter().map(|r| r.0).collect();
+    let mut ready: Vec<i64> = touched.keys().copied().collect();
+    ready.retain(|show| !waiting.contains(show));
+    ready.sort_unstable();
+    for show_id in ready {
+        judge_touched(
+            db,
+            show_id,
+            &mut touched,
+            scanning,
+            pacing,
+            settings,
+            &mut report,
+        )
+        .await;
+    }
+    for (at, (show_id, file_id, path, size_bytes, mtime, duration_secs)) in rows.iter().enumerate()
+    {
+        // The rows are grouped by show: a new one means the last is decoded.
+        if at > 0 && rows[at - 1].0 != *show_id {
+            let show = rows[at - 1].0;
+            collect_unjudged(db, &mut touched).await;
+            judge_touched(
+                db,
+                show,
+                &mut touched,
+                scanning,
+                pacing,
+                settings,
+                &mut report,
+            )
+            .await;
         }
         if !done.insert(*file_id) {
             continue;
@@ -756,35 +821,21 @@ pub async fn run_pass(
             }
         }
     }
-    // Every season a freshly fingerprinted file sits in.
-    match unjudged_seasons(db).await {
-        Ok(seasons) => {
-            for (show_id, season) in seasons {
-                touched.entry(show_id).or_default().insert(season);
-                if !order.contains(&show_id) {
-                    order.push(show_id);
-                }
-            }
-        }
-        Err(e) => tracing::warn!(error = %e, "marker detection: unjudged query failed"),
-    }
-    for show_id in order {
-        let Some(seasons) = touched.get(&show_id) else {
-            continue;
-        };
-        if let Err(e) = judge_show(
+    // The last show, and any other that shares a file with one judged above.
+    collect_unjudged(db, &mut touched).await;
+    let mut left: Vec<i64> = touched.keys().copied().collect();
+    left.sort_unstable();
+    for show_id in left {
+        judge_touched(
             db,
             show_id,
-            seasons,
+            &mut touched,
             scanning,
             pacing,
             settings,
             &mut report,
         )
-        .await
-        {
-            tracing::warn!(show_id, error = %e, "marker detection: judging failed");
-        }
+        .await;
     }
 
     tracing::info!(
@@ -957,6 +1008,56 @@ mod tests {
             ids.push(seed_episode(db, dir, show, 1, i as i64 + 1, &pcm).await);
         }
         ids
+    }
+
+    #[tokio::test]
+    async fn the_show_missing_markers_is_finished_before_another_is_decoded() {
+        let db = Db::connect_memory().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = stub_ffmpeg(dir.path());
+        let scanning = AtomicBool::new(false);
+        // Plex has marked every episode of the first show, none of the second.
+        let complete = seed_show(&db, "Complete").await;
+        for (episode, _) in seed_season(&db, dir.path(), complete).await {
+            seed_marker(&db, episode, "intro", 1, 50, "imported").await;
+            seed_marker(&db, episode, "credits", 100, 150, "imported").await;
+        }
+        let lacking = seed_show(&db, "Lacking").await;
+        seed_season(&db, dir.path(), lacking).await;
+
+        // Without the recap search the first show has nothing to gain.
+        let off = Settings {
+            recap: false,
+            ..Settings::default()
+        };
+        let found = candidates(&db, off.recap).await.unwrap();
+        assert!(!found.is_empty() && found.iter().all(|c| c.0 == lacking));
+
+        let report = run_pass(&db, &ffmpeg, &scanning, NO_WAIT, Settings::default()).await;
+        assert_eq!((report.fingerprinted, report.judged), (8, 8), "{report:?}");
+        let stamp = |sql: &'static str, show: i64| {
+            let pool = db.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(sql)
+                    .bind(show)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        let judged = stamp(
+            "SELECT MAX(d.judged_at) FROM marker_detections d \
+             JOIN episodes e ON e.file_id = d.file_id WHERE e.show_id = ?",
+            lacking,
+        )
+        .await;
+        let decoded = stamp(
+            "SELECT MIN(f.computed_at) FROM marker_fingerprints f \
+             JOIN episodes e ON e.file_id = f.file_id WHERE e.show_id = ?",
+            complete,
+        )
+        .await;
+        assert!(judged < decoded, "judged {judged}, then decoded {decoded}");
     }
 
     #[tokio::test]
