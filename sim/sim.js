@@ -3,7 +3,17 @@
 const fs = require('fs')
 const path = require('path')
 const { spawn } = require('child_process')
-const { plan: makePlan } = require('./lib/scenario')
+const { plan: plan1 } = require('./lib/scenario')
+const { plan2, cellsOf, UP2, LIVE_W, PHASES } = require('./lib/scenario2')
+const { ensureFixtures } = require('./lib/fixtures')
+// Scenario version. Generator 1 stays the default for seeds below 1000, so every seed quoted in FINDINGS.md (24, 42, 69, ...)
+// still gives the plan and canonical trace it always gave. Seeds from 1000 up default to generator 2; `--gen 2` (or SIM_GEN=2)
+// selects it for any seed, `--gen 1` forces the old one.
+const NEW_RANGE = 1000
+const genOf = (seed, o = {}) => o.gen || Number(process.env.SIM_GEN) || (seed >= NEW_RANGE ? 2 : 1)
+const makePlan = (seed, o = {}) => (genOf(seed, o) === 2 ? plan2(seed, o) : plan1(seed, o))
+/** file stem of a seed's saved trace: generator 2 forced onto an old-range seed must not overwrite the generator-1 trace */
+const stem = (seed, o = {}) => (genOf(seed, o) === 2 && seed < NEW_RANGE ? `seed-g2-${seed}` : `seed-${seed}`) + (o.long ? '-long' : '')
 const { runPlan } = require('./lib/run')
 
 const SIM = __dirname
@@ -28,6 +38,9 @@ function args() {
     else if (k === '--json') o.json = true
     else if (k === '--no-save') o.noSave = true
     else if (k === '--print-plan') o.printPlan = true
+    else if (k === '--gen') o.gen = Number(a[++i])
+    else if (k === '--long') { o.long = true; if (!o.gen) o.gen = 2 }
+    else if (k === '--coverage') o.coverage = true
     else { console.error('unknown argument ' + k); process.exit(2) }
   }
   return o
@@ -42,11 +55,14 @@ async function browserFor(plan) {
 async function runOne(plan, o) {
   return runPlan(plan, { repo: REPO, outDir: OUT, keep: o.keep, browser: await browserFor(plan) })
 }
-const tracePath = (seed, tag = '') => path.join(TR, `seed-${seed}${tag}.trace`)
+let OPTS = {}
+const tracePath = (seed, tag = '') => path.join(TR, `${stem(seed, OPTS)}${tag}.trace`)
 function save(seed, r, tag = '') {
   fs.mkdirSync(TR, { recursive: true })
   fs.writeFileSync(tracePath(seed, tag), r.trace.join('\n') + '\n')
-  fs.writeFileSync(path.join(TR, `seed-${seed}${tag}.json`), JSON.stringify({ ...r, trace: undefined }, null, 1))
+  fs.writeFileSync(path.join(TR, `${stem(seed, OPTS)}${tag}.json`), JSON.stringify({ ...r, trace: undefined, metrics: undefined }, null, 1))
+  // measured numbers (startup, stall, recovery times) live next to the trace, never in it: they differ run to run
+  if (r.metrics) fs.writeFileSync(path.join(TR, `${stem(seed, OPTS)}${tag}.metrics.json`), JSON.stringify(r.metrics, null, 1))
 }
 const exitCode = (r) => (r.verdict === 'pass' ? 0 : r.verdict === 'violation' ? 1 : 2)
 function line(r) {
@@ -54,10 +70,66 @@ function line(r) {
     (r.error ? ` error=${r.error.split('\n')[0]}` : '') + ` wall=${(r.durationMs / 1000).toFixed(1)}s sim=${r.simSecs}s`
 }
 
+/** the few numbers of a run worth comparing between commits */
+function digest(m) {
+  if (!m) return {}
+  const vs = m.viewers || []
+  const max = (xs) => (xs.length ? Math.max(...xs) : null)
+  return {
+    startupMsMax: max((m.startups || []).filter((x) => !x.underFault).map((x) => x.ms)), zapMsMax: max((m.zaps || []).filter((x) => !x.underFault).map((x) => x.ms)),
+    strictStallMs: vs.reduce((a, v) => a + (v.strictStallMs || 0), 0), stallMs: vs.reduce((a, v) => a + (v.stallMs || 0), 0),
+    recoveredMsMax: max(vs.flatMap((v) => (v.recoveries || []).map((x) => x.recoveredAfterMs))), regrants: vs.reduce((a, v) => a + (v.regrants || 0), 0),
+  }
+}
+
+/** --coverage: which (fault type x workload x phase) cells a seed range reaches. Runs nothing. */
+function coverage(o) {
+  const from = o.from !== undefined ? o.from : 1; const to = o.to !== undefined ? o.to : 200
+  const hit = new Map(); const kinds = {}; let longFaults = 0; let nFaults = 0; const longTypes = new Set()
+  for (let s = from; s <= to; s++) {
+    const p = makePlan(s, o)
+    kinds[p.kind] = (kinds[p.kind] || 0) + 1
+    nFaults += p.faults.length
+    for (const c of cellsOf(p)) { const k = `${c.fault}|${c.workload}|${c.phase}`; hit.set(k, (hit.get(k) || 0) + 1) }
+    for (const [id, c] of new Map(cellsOf(p).filter((c) => c.long).map((c) => [c.id, c]))) { longFaults++; longTypes.add(c.fault) }
+  }
+  const letter = { startup: 'S', steady: 'T', zap: 'Z', recovery: 'R', second_viewer: '2', after_restart: 'A' }
+  const W = LIVE_W
+  let cells = 0; const perPhase = {}; const missing = []
+  const rows = []
+  for (const f of UP2) {
+    let line = f.padEnd(15)
+    for (const w of W) {
+      let cell = ''
+      for (const ph of PHASES) { const n = hit.get(`${f}|${w}|${ph}`) || 0; if (n) { cells++; perPhase[ph] = (perPhase[ph] || 0) + 1 } else missing.push(`${f}|${w}|${ph}`); cell += n ? letter[ph] : '.' }
+      line += ' ' + cell.padEnd(13)
+    }
+    rows.push(line)
+  }
+  const total = UP2.length * W.length * PHASES.length
+  const other = [...hit.keys()].filter((k) => !UP2.includes(k.split('|')[0]))
+  if (o.json) { console.log(JSON.stringify({ seeds: `${from}..${to}`, gen: genOf(from, o), upstreamCells: { hit: cells, total }, perPhase, otherCells: other.length, kinds, faults: nFaults, missing: missing.slice(0, 2000) })); return 0 }
+  console.log(`coverage of seeds ${from}..${to}, generator ${genOf(from, o)}${o.long ? ', long profile' : ''}: ${to - from + 1} scenarios, ${nFaults} faults`)
+  console.log(`phases: S startup  T steady  Z during a channel change  R during recovery from a previous fault  2 second viewer attached  A right after a service restart\n`)
+  console.log('upstream fault'.padEnd(15) + ' ' + W.map((w) => w.padEnd(13)).join(' '))
+  for (const r of rows) console.log(r)
+  console.log(`\nupstream fault x live workload x phase: ${cells} of ${total} cells hit` + ` (${PHASES.map((ph) => `${ph} ${perPhase[ph] || 0}/${UP2.length * W.length}`).join(', ')})`)
+  console.log(`fault instances held 20 s or longer: ${longFaults} (${longTypes.size} fault types)`)
+  console.log(`other fault cells (service kill/stop, ffmpeg, provider panel/EPG; any workload): ${other.length}`)
+  for (const k of other.sort()) console.log('  ' + k.replace(/\|/g, ' x ') + `  (${hit.get(k)})`)
+  console.log('scenarios by workload: ' + JSON.stringify(kinds))
+  return 0
+}
+
 async function main() {
   const o = args()
+  OPTS = o
   fs.mkdirSync(OUT, { recursive: true })
+  if (o.coverage) return coverage(o)
   if (o.printPlan) { console.log(JSON.stringify(makePlan(o.seed, o), null, 1)); return 0 }
+
+  // Fixture clips are generated here, in the parent, before any worker starts (a first run with --jobs N used to race on them).
+  if (!o.printPlan) ensureFixtures(path.join(OUT, 'fixtures'))
 
   if (o.seed !== undefined || o.planFile) {
     const plan = o.planFile ? JSON.parse(fs.readFileSync(o.planFile, 'utf8')) : makePlan(o.seed, o)
@@ -117,16 +189,18 @@ async function main() {
 
   if (o.from !== undefined) {
     const seeds = []; for (let s = o.from; s <= o.to; s++) seeds.push(s)
+    // build the SPA once, before the workers, if any scenario of the batch needs the browser
+    if (seeds.some((s) => makePlan(s, o).kind === 'browser_live')) await browserFor({ kind: 'browser_live' })
     const results = []; const t0 = Date.now()
     let next = 0
     const child = (seed, tag) => new Promise((resolve) => {
-      const c = spawn(process.execPath, [path.join(SIM, 'sim.js'), '--seed', String(seed), '--json', '--no-save', ...(o.keep ? ['--keep'] : [])], { stdio: ['ignore', 'pipe', 'pipe'] })
+      const c = spawn(process.execPath, [path.join(SIM, 'sim.js'), '--seed', String(seed), '--json', '--no-save', ...(o.keep ? ['--keep'] : []), ...(o.gen ? ['--gen', String(o.gen)] : []), ...(o.long ? ['--long'] : []), ...(o.kind ? ['--kind', o.kind] : [])], { stdio: ['ignore', 'pipe', 'pipe'] })
       let out = ''; let err = ''
       c.stdout.on('data', (d) => (out += d)); c.stderr.on('data', (d) => (err += d))
       c.on('exit', () => {
         const m = /SIMRESULT (.*)/.exec(out)
         let r
-        try { r = JSON.parse(m[1]) } catch { r = { seed, kind: makePlan(seed).kind, verdict: 'harness-error', error: 'runner crashed: ' + err.slice(-500), violations: [], violated: [], trace: ['harness-error'], durationMs: 0, simSecs: 0 } }
+        try { r = JSON.parse(m[1]) } catch { r = { seed, kind: makePlan(seed, o).kind, verdict: 'harness-error', error: 'runner crashed: ' + err.slice(-500), violations: [], violated: [], trace: ['harness-error'], durationMs: 0, simSecs: 0 } }
         save(seed, r, tag); resolve(r)
       })
     })
@@ -134,12 +208,12 @@ async function main() {
       while (next < seeds.length) {
         const seed = seeds[next++]
         const r = await child(seed, '')
-        const row = { seed, kind: r.kind, verdict: r.verdict, violated: r.violated || [], durationSecs: +(r.durationMs / 1000).toFixed(1), simSecs: r.simSecs, error: r.error ? r.error.split('\n')[0] : undefined }
+        const row = { seed, gen: genOf(seed, o), kind: r.kind, verdict: r.verdict, violated: r.violated || [], durationSecs: +(r.durationMs / 1000).toFixed(1), simSecs: r.simSecs, error: r.error ? r.error.split('\n')[0] : undefined, ...digest(r.metrics) }
         if (o.twice) {
           const r2 = await child(seed, '.second')
           row.deterministic = r.trace.join('\n') === r2.trace.join('\n')
           row.verdict2 = r2.verdict
-          if (row.deterministic) { try { fs.unlinkSync(tracePath(seed, '.second')); fs.unlinkSync(path.join(TR, `seed-${seed}.second.json`)) } catch {} }
+          if (row.deterministic) { for (const f of [tracePath(seed, '.second'), path.join(TR, `${stem(seed, o)}.second.json`), path.join(TR, `${stem(seed, o)}.second.metrics.json`)]) { try { fs.unlinkSync(f) } catch {} } }
         }
         results.push(row)
         console.log(line(r) + (o.twice ? ` deterministic=${row.deterministic}` : ''))
@@ -151,7 +225,7 @@ async function main() {
     const by = {}
     for (const r of results) for (const v of r.violated) by[v] = (by[v] || 0) + 1
     const summary = {
-      seeds: `${o.from}..${o.to}`, count: results.length, jobs: o.jobs, wallSecs: +wall.toFixed(1),
+      seeds: `${o.gen === 2 ? 'g2:' : ''}${o.from}..${o.to}${o.long ? ':long' : ''}`, count: results.length, jobs: o.jobs, wallSecs: +wall.toFixed(1),
       scenariosPerMinute: +((results.length * (o.twice ? 2 : 1)) / (wall / 60)).toFixed(2),
       pass: results.filter((r) => r.verdict === 'pass').length,
       violation: results.filter((r) => r.verdict === 'violation').length,

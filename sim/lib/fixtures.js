@@ -18,12 +18,13 @@ function ensureFixtures(dir) {
   const out = {
     clipA: path.join(dir, 'clipA.ts'),
     clipB: path.join(dir, 'clipB.ts'),
+    clipC: path.join(dir, 'clipC.ts'),
     hlsDir: path.join(dir, 'hls'),
     library: lib,
     movies: path.join(lib, 'Movies'),
     clipSecs: CLIP_SECS,
   }
-  if (fs.existsSync(done)) return out
+  if (fs.existsSync(done)) return ensureClipC(dir, out)
   try { fs.rmSync(lib, { recursive: true, force: true }); fs.rmSync(out.hlsDir, { recursive: true, force: true }) } catch {}
   const lock = path.join(dir, '.lock')
   try { fs.mkdirSync(lock) } catch {
@@ -55,6 +56,19 @@ function ensureFixtures(dir) {
       path.join(m2, 'Other Feature (2021).mkv')])
     fs.writeFileSync(done, 'ok')
   } finally { try { fs.rmdirSync(lock) } catch {} }
+  return ensureClipC(dir, out)
+}
+
+/** v2 clip: the same feed "come back with different parameters" (H.264 High 640x360 @30 fps, GOP 60, mono audio). Own marker so the v1 cache stays valid. */
+function ensureClipC(dir, out) {
+  const done = path.join(dir, '.done-c1')
+  if (fs.existsSync(done)) return out
+  const tmp = path.join(dir, `clipC.${process.pid}.ts`)
+  ff(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000',
+    '-t', String(CLIP_SECS), '-c:v', 'libx264', '-preset', 'ultrafast', '-profile:v', 'high', '-b:v', '500k', '-bf', '0', '-g', '60', '-keyint_min', '60', '-sc_threshold', '0',
+    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '64k', '-ac', '1', '-f', 'mpegts', tmp])
+  fs.renameSync(tmp, out.clipC)
+  fs.writeFileSync(done, 'ok')
   return out
 }
 module.exports = { ensureFixtures, CLIP_SECS }

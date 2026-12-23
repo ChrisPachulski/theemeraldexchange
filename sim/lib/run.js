@@ -35,62 +35,68 @@ async function runPlan(plan, { repo, outDir, keep, browser }) {
   }
   const violate = (inv, detail) => { if (!violations.some((v) => v.invariant === inv)) { T(`inv ${inv} FAIL`) } violations.push({ invariant: inv, detail: String(detail || '').slice(0, 1500) }); note(`VIOLATION ${inv}: ${detail}`) }
   let simSecs = 0
-  let stack = null; let provider = null; let br = null
+  let stack = null; let provider = null; let br = null; let need = []
   const result = { seed: plan.seed, kind: plan.kind, verdict: 'pass', violations, runDir }
   try {
     const era = detectEra(repo)
     if (era.lacks[plan.kind]) throw new HarnessError(`scenario kind ${plan.kind} cannot run on this commit (${era.name} era: ${era.describe}): ${era.lacks[plan.kind]}`)
     const fx = ensureFixtures(path.join(outDir, 'fixtures'))
-    provider = await startProvider(fx)
+    provider = await startProvider(fx, plan.gen === 2 ? { maxConns: plan.params.maxConns } : {})
     const vod = plan.kind === 'vod'
-    const need = vod ? ['transcoder', 'mediacore', 'gateway'] : ['iptv', 'gateway']
+    need = vod ? ['transcoder', 'mediacore', 'gateway'] : ['iptv', 'gateway']
     let spaDir = null
     if (plan.kind === 'browser_live') {
       spaDir = browser && browser.spaDir
       if (!spaDir) throw new HarnessError('browser scenario but no SPA build available: ' + (browser && browser.reason))
     }
-    stack = await startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck: plan.params.feedCheck, diskFull: plan.params.disk, era })
+    stack = await startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck: plan.params.feedCheck, diskFull: plan.params.disk, era, v2: plan.gen === 2 ? { maxConns: plan.params.maxConns, syncCron: plan.params.syncCron } : null })
     if (era.node) note(`stack era: ${era.name}: ${era.describe}`)
     if (era.bootClockMs) note(`this commit refuses to boot from ${era.bootDeadline} on: its Date.now() is held one day before that until the listener opens, then real time`)
     if (plan.params.disk && stack.diskNote) note('disk-full surface unavailable: ' + stack.diskNote)
     await stack.up()
     const ctx = await makeCtx({ stack, provider, fx, plan, note, violate, T, runDir })
     await ctx.prepare()
-    if (plan.kind === 'browser_live') br = await require('./browser').open({ stack, ctx, note })
+    if (plan.gen === 2) {
+      // generator 2: continuously attached viewers, explicit fault steps (lib/run2.js)
+      for (const st of plan.steps) simSecs += st.op === 'hold' || st.op === 'settle' || st.op === 'twin' ? st.secs : st.op === 'recover' ? 5 : 3
+      await require('./run2').body({ plan, ctx, stack, provider, T, note, verdict, violations, need, browser, result })
+    } else {
+      if (plan.kind === 'browser_live') br = await require('./browser').open({ stack, ctx, note })
 
-    // ---- body: steps with faults bound to step indexes ----------------------
-    const active = new Map() // fault id -> {clearAt, undo}
-    for (let i = 0; i < plan.steps.length; i++) {
-      const step = plan.steps[i]
-      const here = plan.faults.filter((f) => f.at === i)
-      const racing = []
-      for (const f of here) {
-        T(`fault@${i} ${faultLabel(f)}`)
-        const undo = await ctx.inject(f, racing)
-        if (undo) active.set(f.id, { clearAt: i + (f.hold || 1), undo })
+      // ---- body: steps with faults bound to step indexes ----------------------
+      const active = new Map() // fault id -> {clearAt, undo}
+      for (let i = 0; i < plan.steps.length; i++) {
+        const step = plan.steps[i]
+        const here = plan.faults.filter((f) => f.at === i)
+        const racing = []
+        for (const f of here) {
+          T(`fault@${i} ${faultLabel(f)}`)
+          const undo = await ctx.inject(f, racing)
+          if (undo) active.set(f.id, { clearAt: i + (f.hold || 1), undo })
+        }
+        ctx.faultsActive = active.size > 0 || racing.length > 0
+        T(`step ${i} ${stepLabel(step)}`)
+        note(`step ${i} ${stepLabel(step)} faultsActive=${ctx.faultsActive}`)
+        simSecs += nominal(step)
+        await (br && step.op.startsWith('br_') ? br.step(step, ctx) : ctx.exec(step))
+        await Promise.all(racing)
+        for (const [id, a] of [...active]) if (a.clearAt <= i + 1) { await a.undo(); active.delete(id); T(`clear fault#${id}`) }
+        ctx.sampleDirs()
       }
-      ctx.faultsActive = active.size > 0 || racing.length > 0
-      T(`step ${i} ${stepLabel(step)}`)
-      note(`step ${i} ${stepLabel(step)} faultsActive=${ctx.faultsActive}`)
-      simSecs += nominal(step)
-      await (br && step.op.startsWith('br_') ? br.step(step, ctx) : ctx.exec(step))
-      await Promise.all(racing)
-      for (const [id, a] of [...active]) if (a.clearAt <= i + 1) { await a.undo(); active.delete(id); T(`clear fault#${id}`) }
-      ctx.sampleDirs()
+      // ---- heal: every fault cleared, every service back ------------------------
+      for (const [id, a] of active) { await a.undo(); T(`clear fault#${id}`) }
+      active.clear(); ctx.faultsActive = false
+      provider.clearFaults(); stack.ffMode('ok')
+      T('heal')
+      for (const svc of need) {
+        stack.sigcont(svc)
+        if (stack.procs[svc].exited) { note(`${svc} was down at heal; restarting`); await stack.restart(svc) }
+      }
+      let allUp = true
+      for (const svc of need) { const ok = await probeRetry(stack, svc, 15); if (!ok) allUp = false; verdict(`health:${svc}`, ok, `${svc} did not answer health within 15 s after faults cleared`) }
+      simSecs += 30
+      if (allUp) await (br ? br.tail(ctx, verdict) : ctx.tail(verdict))
     }
-    // ---- heal: every fault cleared, every service back ------------------------
-    for (const [id, a] of active) { await a.undo(); T(`clear fault#${id}`) }
-    active.clear(); ctx.faultsActive = false
-    provider.clearFaults(); stack.ffMode('ok')
-    T('heal')
-    for (const svc of need) {
-      stack.sigcont(svc)
-      if (stack.procs[svc].exited) { note(`${svc} was down at heal; restarting`); await stack.restart(svc) }
-    }
-    let allUp = true
-    for (const svc of need) { const ok = await probeRetry(stack, svc, 15); if (!ok) allUp = false; verdict(`health:${svc}`, ok, `${svc} did not answer health within 15 s after faults cleared`) }
-    simSecs += 30
-    if (allUp) await (br ? br.tail(ctx, verdict) : ctx.tail(verdict))
     ctx.sampleDirs()
     verdict('dir-growth-bounded', ctx.dirPeak.remux <= B.REMUX_CAP && ctx.dirPeak.scratch <= B.SCRATCH_CAP,
       `peak remux=${ctx.dirPeak.remux} scratch=${ctx.dirPeak.scratch}`)
@@ -135,6 +141,7 @@ async function runPlan(plan, { repo, outDir, keep, browser }) {
   result.trace = trace
   result.durationMs = Date.now() - t0
   result.simSecs = simSecs
+  if (result.metrics) { result.metrics.wallMs = result.durationMs; result.metrics.verdict = result.verdict; fs.writeFileSync(path.join(runDir, 'metrics.json'), JSON.stringify(result.metrics, null, 1)) }
   fs.writeFileSync(path.join(runDir, 'notes.log'), notes.join('\n') + '\n')
   fs.writeFileSync(path.join(runDir, 'trace.txt'), trace.join('\n') + '\n')
   fs.writeFileSync(path.join(runDir, 'plan.json'), JSON.stringify(plan, null, 1))
@@ -572,6 +579,7 @@ async function makeCtx({ stack, provider, fx, plan, note, violate, T, runDir }) 
     verdict('temp-dirs-cleaned', res.remux <= B.RESIDUAL && res.scratch <= B.RESIDUAL, `after all sessions ended: remux=${res.remux}B scratch=${res.scratch}B (limit ${B.RESIDUAL}B) ${listDir(path.join(stack.state, isVod ? 'scratch' : 'remux'))}`)
   }
   ctx.liveStart = liveStart; ctx.liveStop = liveStop; ctx.req = req
+  ctx.liveGrant = liveGrant; ctx.vodGrant = vodGrant; ctx.vodStop = vodStop; ctx.tmp = tmp; ctx.J = J; ctx.decodes = decodes // used by the v2 executor (lib/run2.js)
   return ctx
 }
 function fillerBytes(stack, d) { try { return fs.statSync(path.join(stack.state, d, '.sim-filler')).size } catch { return 0 } }
