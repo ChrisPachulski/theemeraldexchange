@@ -293,6 +293,114 @@ async fn cors_is_off_without_allowed_origins() {
     assert!(r.headers.get("access-control-allow-origin").is_none());
 }
 
+#[tokio::test]
+async fn packaged_app_origins_pair_or_carry_a_live_device_token() {
+    const WRITES: &[(&str, &str)] = &[
+        ("POST", "/api/setup/claim"),
+        ("POST", "/api/auth/local/login"),
+        ("POST", "/api/auth/plex/check"),
+        ("POST", "/api/auth/logout"),
+        ("POST", "/api/auth/device/link/claim"),
+        ("DELETE", "/api/account/self"),
+        ("PUT", "/api/watchlist/movie/1"),
+    ];
+    let sub = "google:1234567890";
+    for origins in ["", "https://app.example"] {
+        let dir = tempfile::tempdir().unwrap();
+        let env = [("ALLOWED_ORIGINS", origins), ("ADMIN_SUBS", sub)];
+        let st = state_in(&dir, &env).await;
+        let device_id = "01J0000000000000000000000A";
+        let token = auth::device_tokens::mint(
+            &st.auth.pool,
+            st.auth.device_keys.as_deref().unwrap(),
+            &auth::device_tokens::MintInput {
+                sub,
+                role: auth::Role::Admin,
+                auth_mode: auth::AuthMode::Google,
+                device_id,
+                device_platform: "tv",
+                device_name: "TV",
+                username: None,
+                server_id: "s",
+            },
+        )
+        .await
+        .unwrap();
+        let app = router(st.clone());
+        for origin in auth::csrf::PACKAGED_APP_ORIGINS {
+            let call = async |method: &str, path: &str, extra: &[(&str, &str)]| {
+                let mut req = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("origin", *origin)
+                    .header("content-type", "application/json");
+                for (k, v) in extra {
+                    req = req.header(*k, *v);
+                }
+                let r = send(&app, req.body(Body::from("{}")).unwrap()).await;
+                assert!(r.headers.get("access-control-allow-credentials").is_none());
+                let readable = r.headers.get("access-control-allow-origin").is_some();
+                (r.status, readable)
+            };
+            let live = format!("Bearer {token}");
+            let refused = [
+                vec![],
+                vec![("authorization", "Bearer junk")],
+                vec![("authorization", "Bearer ")],
+                vec![("authorization", live.as_str()), ("cookie", "a=b")],
+            ];
+            for headers in &refused {
+                for (method, path) in WRITES {
+                    let got = call(method, path, headers).await;
+                    assert_eq!(got, (StatusCode::FORBIDDEN, false), "{method} {path}");
+                }
+                for path in ["/api/me", "/api/limits", "/api/version", "/nowhere"] {
+                    assert!(!call("GET", path, headers).await.1, "{path}");
+                }
+            }
+            let bearer = [("authorization", live.as_str())];
+            assert_eq!(
+                call("GET", "/api/me", &bearer).await,
+                (StatusCode::OK, true)
+            );
+            let (status, readable) = call("POST", "/api/auth/device/link/claim", &bearer).await;
+            assert!(status != StatusCode::FORBIDDEN && readable);
+
+            let preflight = [("access-control-request-method", "GET")];
+            let got = call("OPTIONS", "/api/me", &preflight).await;
+            assert_eq!(got, (StatusCode::NO_CONTENT, true));
+            for path in ["/api/auth/device/link/start", "/api/auth/device/link/poll"] {
+                let (status, readable) = call("POST", path, &[]).await;
+                assert!(status != StatusCode::FORBIDDEN && readable, "{path}");
+                let got = call("POST", path, &[("cookie", "a=b")]).await;
+                assert_eq!(got, (StatusCode::FORBIDDEN, false), "{path}");
+            }
+        }
+        auth::device_tokens::cascade_revoke_for_sub(&st.auth.pool, sub, "test")
+            .await
+            .unwrap();
+        for (method, path) in [("GET", "/api/me"), ("PUT", "/api/watchlist/movie/1")] {
+            let req = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("origin", "null")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let r = send(&app, req).await;
+            assert!(r.status == StatusCode::UNAUTHORIZED || r.status == StatusCode::FORBIDDEN);
+            assert!(r.headers.get("access-control-allow-origin").is_none());
+        }
+        let other = Request::get("/api/me")
+            .header("origin", "https://evil.example")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let r = send(&app, other).await;
+        assert!(r.headers.get("access-control-allow-origin").is_none());
+    }
+}
+
 async fn limits_body(extra: &[(&str, &str)], cookie: bool) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let st = state_in(&dir, extra).await;
