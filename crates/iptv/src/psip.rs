@@ -693,6 +693,11 @@ impl Psip {
         Some(())
     }
 
+    /// The channel table, as far as it was read.
+    pub fn channels(&self) -> impl Iterator<Item = &Channel> {
+        self.channels.values()
+    }
+
     /// What has been read so far.
     pub fn guide(&self) -> Guide {
         let offset = self

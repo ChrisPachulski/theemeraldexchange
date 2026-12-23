@@ -22,6 +22,10 @@
 //! that was warm is told to close at once ([`TunerPool::must_close`]) and the
 //! new hub waits for that socket before it dials ([`TunerPool::wait_slot`]).
 //!
+//! With whole-frequency tuning ([`super::carrier`], off by default) channels
+//! that are broadcast on one frequency can share one connection. The tuner is
+//! then a [`Unit::Carrier`]: shared leases on any of its channels count as one.
+//!
 //! # API for callers (live grants today, the DVR next)
 //!
 //! - [`TunerPool::capacity`] / [`TunerPool::in_use`] / [`TunerPool::free`]:
@@ -123,28 +127,40 @@ pub struct TunerBusy {
     pub holders: Vec<LeaseInfo>,
 }
 
+/// What one connection to the device carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unit {
+    /// One channel, as the device picks it out of the broadcast.
+    Channel(i64),
+    /// Everything on this frequency (Hz).
+    Carrier(i64),
+}
+
 struct Held {
     info: LeaseInfo,
+    unit: Unit,
     /// Lifetime follows the holder's tracker session, not a `Lease` value.
     detached: bool,
     /// Reads through the hub: one tuner with every other shared lease on the
-    /// same device and channel.
+    /// same device and unit.
     shared: bool,
     last_active: Instant,
 }
 
 /// The leases that stand for one physical tuner.
 type Group<'a> = Vec<&'a Held>;
-type Channel = (String, i64);
+type Socket = (String, Unit);
 
 #[derive(Default)]
 struct State {
     capacity: HashMap<String, usize>,
     leases: Vec<Held>,
-    /// Hubs whose socket to the device is open (or being opened).
-    open: HashSet<Channel>,
-    /// Open hubs whose tuner now belongs to someone else.
-    closing: HashSet<Channel>,
+    /// Channels that are taken from their whole frequency, and which.
+    carriers: HashMap<(String, i64), i64>,
+    /// Sockets to a device that are open (or being opened).
+    open: HashSet<Socket>,
+    /// Open ones whose tuner now belongs to someone else.
+    closing: HashSet<Socket>,
     /// When this service last gave a tuner of the device back.
     freed: HashMap<String, Instant>,
 }
@@ -269,8 +285,7 @@ impl TunerPool {
     fn tuners<'a>(st: &'a State, device: &str) -> Vec<Group<'a>> {
         let mut out: Vec<Group> = Vec::new();
         for h in st.leases.iter().filter(|h| h.info.device_id == device) {
-            let same =
-                |g: &&mut Group| h.shared && g[0].shared && g[0].info.channel == h.info.channel;
+            let same = |g: &&mut Group| h.shared && g[0].shared && g[0].unit == h.unit;
             match out.iter_mut().find(same) {
                 Some(g) => g.push(h),
                 None => out.push(vec![h]),
@@ -287,27 +302,42 @@ impl TunerPool {
     /// Give a tuner back that is only used for something idle and weaker than
     /// `purpose`: the weakest, of those the oldest. False when there is none.
     fn drop_idle(st: &mut State, device: &str, purpose: Purpose) -> bool {
-        let Some(channel) = Self::tuners(st, device)
+        let Some(unit) = Self::tuners(st, device)
             .iter()
             .filter(|g| Self::strongest(g).is_idle() && Self::strongest(g) < purpose)
             .min_by_key(|g| Self::strongest(g))
-            .map(|g| g[0].info.channel)
+            .map(|g| g[0].unit)
         else {
             return false;
         };
         st.leases
-            .retain(|h| !(h.shared && h.info.device_id == device && h.info.channel == channel));
+            .retain(|h| !(h.shared && h.info.device_id == device && h.unit == unit));
         Self::close_unheld(st, device);
         true
+    }
+
+    /// The connection a new shared lease on `channel` reads from. What is open
+    /// already stays as it is: a viewer is not moved to another connection.
+    fn unit(st: &State, device: &str, channel: i64) -> Unit {
+        let same = |h: &&Held| h.shared && h.info.device_id == device && h.info.channel == channel;
+        if let Some(h) = st.leases.iter().find(same) {
+            return h.unit;
+        }
+        let own = (device.to_string(), Unit::Channel(channel));
+        if st.open.contains(&own) && !st.closing.contains(&own) {
+            return own.1;
+        }
+        let whole = st.carriers.get(&(own.0, channel));
+        whole.map_or(own.1, |f| Unit::Carrier(*f))
     }
 
     /// Hubs that nobody leases any more, on a device whose tuners are needed.
     /// True when that is news to one of them.
     fn close_unheld(st: &mut State, device: &str) -> bool {
-        let gone: Vec<Channel> = st
+        let gone: Vec<Socket> = st
             .open
             .iter()
-            .filter(|(d, c)| d == device && !Self::held(st, d, *c))
+            .filter(|(d, u)| d == device && !Self::held(st, d, *u))
             .cloned()
             .collect();
         let before = st.closing.len();
@@ -315,17 +345,17 @@ impl TunerPool {
         st.closing.len() != before
     }
 
-    fn held(st: &State, device: &str, channel: i64) -> bool {
+    fn held(st: &State, device: &str, unit: Unit) -> bool {
         st.leases
             .iter()
-            .any(|h| h.shared && h.info.device_id == device && h.info.channel == channel)
+            .any(|h| h.shared && h.info.device_id == device && h.unit == unit)
     }
 
-    /// Physical tuners taken on `device` by anything but `channel`'s hub.
-    fn taken(st: &State, device: &str, channel: i64) -> usize {
+    /// Physical tuners taken on `device` by anything but `unit`'s socket.
+    fn taken(st: &State, device: &str, unit: Option<Unit>) -> usize {
         st.open
             .iter()
-            .filter(|(d, c)| d == device && *c != channel)
+            .filter(|(d, u)| d == device && Some(*u) != unit)
             .count()
             + Self::on_device(st, device).filter(|h| !h.shared).count()
     }
@@ -426,10 +456,11 @@ impl TunerPool {
         {
             let mut st = self.0.st.lock().unwrap();
             self.reap(&mut st);
+            let unit = Self::unit(&st, device, channel);
             if st.leases.iter().any(|h| {
                 h.shared
                     && h.info.device_id == device
-                    && h.info.channel == channel
+                    && h.unit == unit
                     && !h.info.purpose.is_idle()
                     && !leaving.contains(&h.info.holder)
             }) {
@@ -450,7 +481,7 @@ impl TunerPool {
         purpose: Purpose,
         holder: &str,
     ) -> Result<Lease, TunerBusy> {
-        self.take(device, channel, purpose, holder, false)
+        self.take(device, channel, None, purpose, holder, false)
     }
 
     /// Lease `channel` on `device` for a hub reader. When the channel is
@@ -464,13 +495,26 @@ impl TunerPool {
         purpose: Purpose,
         holder: &str,
     ) -> Result<Lease, TunerBusy> {
-        self.take(device, channel, purpose, holder, true)
+        self.take(device, channel, None, purpose, holder, true)
+    }
+
+    /// Lease the whole frequency, to find out whether it can be used.
+    pub fn join_carrier(
+        &self,
+        device: &str,
+        frequency: i64,
+        purpose: Purpose,
+        holder: &str,
+    ) -> Result<Lease, TunerBusy> {
+        let unit = Some(Unit::Carrier(frequency));
+        self.take(device, 0, unit, purpose, holder, true)
     }
 
     fn take(
         &self,
         device: &str,
         channel: i64,
+        unit: Option<Unit>,
         purpose: Purpose,
         holder: &str,
         shared: bool,
@@ -491,7 +535,12 @@ impl TunerPool {
             st.leases.retain(|h| h.info.holder != holder);
         }
         let capacity = st.capacity.get(device).copied().unwrap_or(0);
-        let joins = shared && Self::held(&st, device, channel);
+        let unit = match unit {
+            Some(u) => u,
+            None if shared => Self::unit(&st, device, channel),
+            None => Unit::Channel(channel),
+        };
+        let joins = shared && Self::held(&st, device, unit);
         while !joins && Self::tuners(&st, device).len() >= capacity {
             if !Self::drop_idle(&mut st, device, purpose) {
                 return Err(TunerBusy {
@@ -513,15 +562,16 @@ impl TunerPool {
         };
         st.leases.push(Held {
             info: info.clone(),
+            unit,
             detached: false,
             shared,
             last_active: Instant::now(),
         });
         if shared {
-            st.closing.remove(&(device.to_string(), channel));
+            st.closing.remove(&(device.to_string(), unit));
         }
         // The socket of a channel somebody just left may still be open.
-        if Self::taken(&st, device, if shared { channel } else { -1 }) >= capacity {
+        if Self::taken(&st, device, shared.then_some(unit)) >= capacity {
             Self::close_unheld(&mut st, device);
         }
         drop(st);
@@ -539,7 +589,57 @@ impl TunerPool {
     pub fn is_held(&self, device: &str, channel: i64) -> bool {
         let mut st = self.0.st.lock().unwrap();
         self.reap(&mut st);
-        Self::held(&st, device, channel)
+        st.leases
+            .iter()
+            .any(|h| h.shared && h.info.device_id == device && h.info.channel == channel)
+    }
+
+    /// The connection the channel's shared leases read from.
+    pub fn unit_of(&self, device: &str, channel: i64) -> Unit {
+        Self::unit(&self.0.st.lock().unwrap(), device, channel)
+    }
+
+    /// The tuners somebody watches or records with, and the channels they
+    /// watch or record.
+    pub fn wanted_in_use(&self, device: &str) -> (HashSet<Unit>, HashSet<i64>, usize) {
+        let mut st = self.0.st.lock().unwrap();
+        self.reap(&mut st);
+        let groups = Self::tuners(&st, device);
+        let used = groups
+            .iter()
+            .filter(|g| !Self::strongest(g).is_idle())
+            .count();
+        let held = Self::on_device(&st, device).filter(|h| !h.info.purpose.is_idle());
+        let (mut units, mut channels) = (HashSet::new(), HashSet::new());
+        for h in held {
+            channels.insert(h.info.channel);
+            if h.shared {
+                units.insert(h.unit);
+            }
+        }
+        (units, channels, used)
+    }
+
+    /// Which channels are taken from their whole frequency from now on, on
+    /// every device. Connections that are open stay.
+    pub fn set_carriers(&self, all: HashMap<(String, i64), i64>) {
+        self.0.st.lock().unwrap().carriers = all;
+    }
+
+    /// The whole frequency cannot be used after all. Its channels need a tuner
+    /// each now, so what was only kept warm on it goes.
+    pub fn split(&self, device: &str, frequency: i64) {
+        let mut st = self.0.st.lock().unwrap();
+        st.carriers
+            .retain(|(d, _), f| d != device || *f != frequency);
+        let on_it = |h: &Held| h.info.device_id == device && h.unit == Unit::Carrier(frequency);
+        st.leases
+            .retain(|h| !(on_it(h) && h.info.purpose.is_idle()));
+        for h in st.leases.iter_mut().filter(|h| on_it(h)) {
+            h.unit = Unit::Channel(h.info.channel);
+        }
+        drop(st);
+        self.0.changed.notify_waiters();
     }
 
     /// The strongest purpose among the channel's shared leases.
@@ -553,10 +653,10 @@ impl TunerPool {
             .max()
     }
 
-    /// The hub's tuner was given to someone else: close the socket now.
-    pub fn must_close(&self, device: &str, channel: i64) -> bool {
+    /// The socket's tuner was given to someone else: close it now.
+    pub fn must_close(&self, device: &str, unit: Unit) -> bool {
         let st = self.0.st.lock().unwrap();
-        st.closing.contains(&(device.to_string(), channel))
+        st.closing.contains(&(device.to_string(), unit))
     }
 
     /// Resolves at the next lease or hub change.
@@ -575,15 +675,15 @@ impl TunerPool {
 
     /// Before a hub dials: mark its socket open, and wait (at most `limit`)
     /// until the sockets it is replacing are closed.
-    pub async fn wait_slot(&self, device: &str, channel: i64, limit: Duration) {
+    pub async fn wait_slot(&self, device: &str, unit: Unit, limit: Duration) {
         let until = Instant::now() + limit;
         loop {
             let changed = self.0.changed.notified();
             let told = {
                 let mut st = self.0.st.lock().unwrap();
-                st.open.insert((device.to_string(), channel));
+                st.open.insert((device.to_string(), unit));
                 let cap = st.capacity.get(device).copied().unwrap_or(0);
-                if Self::taken(&st, device, channel) < cap {
+                if Self::taken(&st, device, Some(unit)) < cap {
                     return;
                 }
                 Self::close_unheld(&mut st, device)
@@ -598,10 +698,10 @@ impl TunerPool {
         }
     }
 
-    /// The hub's socket is closed.
-    pub fn socket_closed(&self, device: &str, channel: i64) {
+    /// The socket is closed.
+    pub fn socket_closed(&self, device: &str, unit: Unit) {
         let mut st = self.0.st.lock().unwrap();
-        let k = (device.to_string(), channel);
+        let k = (device.to_string(), unit);
         st.open.remove(&k);
         st.closing.remove(&k);
         st.freed.insert(k.0, Instant::now());

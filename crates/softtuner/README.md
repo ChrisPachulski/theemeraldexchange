@@ -71,6 +71,7 @@ Stream port (`stream_port`; a real device uses 5004):
 | --- | --- |
 | `GET /auto/v<GuideNumber>[?duration=<secs>]` | endless `video/mpeg` on the lowest free tuner |
 | `GET /tuner<N>/v<GuideNumber>` | the same on tuner N |
+| `GET /auto/ch<Hz>` | everything on one frequency, on one tuner: each channel with that `frequency` and a `program`, PIDs moved apart, with a PAT, a PMT each and a virtual channel table. 404 when there is none. See `whole_frequency` |
 | all tuners (or tuner N) busy | 503 with `X-HDHomeRun-Error: 805 All Tuners In Use` |
 | a `drm` channel | 403 with `X-HDHomeRun-Error: 811 Content Protection Required`; it never takes a tuner and never streams |
 | unknown channel, tuner or path | 404 |
@@ -137,7 +138,13 @@ the config file's folder. Unknown keys are refused. Other keys:
 `friendly_name`, `model_number`, `join` (`live` | `file_start`),
 `epoch_unix_ms` (the broadcast's time zero, default 0), `timestamp_offset_seconds`
 (added to every timestamp, e.g. to sit just below the 26.5 h wrap), and per
-channel `frequency` (what status.json reports). Ports of 0 mean "any free
+channel `frequency` (what status.json reports). Channels of one `frequency`
+that each have a `program` (their programme number, 1 to 100) are one broadcast
+for `/auto/ch<Hz>`; a `drm` channel among them is announced there as protected
+and none of it is sent. `whole_frequency` says what that request does: `all`
+(default), `first_only` (one programme, like `/auto/v`) or `refuse` (404). What
+a real device does is not known, nor how real channels are grouped: name the
+grouping with any result. Ports of 0 mean "any free
 port"; `discovery_port: null` turns discovery off.
 
 ## Fault plan

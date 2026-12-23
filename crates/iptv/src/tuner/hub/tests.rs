@@ -360,7 +360,8 @@ async fn a_hub_whose_task_panics_gives_its_tuner_back() {
         .lock()
         .unwrap()
         .insert(("A".into(), ch.stream_id), hub.clone());
-    pool.wait_slot("A", ch.stream_id, Duration::ZERO).await;
+    pool.wait_slot("A", Unit::Channel(ch.stream_id), Duration::ZERO)
+        .await;
     let died = tokio::spawn(async move {
         let _guard = Unwound {
             reg,

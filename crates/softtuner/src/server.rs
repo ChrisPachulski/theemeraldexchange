@@ -14,12 +14,13 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::config::{Config, Join};
+use crate::config::{Config, Join, WholeFrequency};
 use crate::discovery;
 use crate::fault::{FaultPlan, Kind, PullMode};
 use crate::media::{Media, MediaInfo};
 use crate::replay::{Replay, ReplayArgs, Step};
 use crate::truth::{Event, GroundTruth, Interval, State, unix_ms};
+use crate::whole::Whole;
 
 /// A client this far behind what is due has what it missed thrown away.
 const OVERRUN: Duration = Duration::from_secs(1);
@@ -671,6 +672,9 @@ impl Shared {
                     .and_then(|n| n.parse::<usize>().ok())
                     .map(Some),
             };
+            if let (Some(tuner), Some(hz)) = (tuner, rest.strip_prefix("ch")) {
+                return self.tune_whole(sock, peer, &req, hz, tuner).await;
+            }
             let (Some(tuner), Some(number)) = (tuner, rest.strip_prefix('v')) else {
                 return respond_text(&mut sock, 404, &[], "Not Found\n").await;
             };
@@ -758,6 +762,16 @@ impl Shared {
                         let Some(t) = t else {
                             return json!({ "Resource": resource });
                         };
+                        if let Some(hz) = t.channel.strip_prefix("ch") {
+                            return json!({
+                                "Resource": resource,
+                                "Frequency": hz.parse::<u64>().unwrap_or(0),
+                                "SignalStrengthPercent": 100,
+                                "SignalQualityPercent": 95,
+                                "SymbolQualityPercent": 100,
+                                "TargetIP": t.peer.to_string(),
+                            });
+                        }
                         let at = self
                             .cfg
                             .channels
@@ -896,7 +910,8 @@ impl Shared {
             self.reject(&channel.guide_number, status, "http_error");
             return respond_text(&mut sock, status, &[], "softtuner: scripted http_error\n").await;
         }
-        self.stream(sock, peer, index, None, "xtream", None).await;
+        self.stream(sock, peer, vec![index], None, "xtream", None)
+            .await;
     }
 
     async fn tune(
@@ -928,6 +943,62 @@ impl Shared {
             self.reject(number, status, "http_error");
             return respond_text(&mut sock, status, &[], "softtuner: scripted http_error\n").await;
         }
+        let Some(slot) = self.take_tuner(number, peer, wanted) else {
+            return self.all_in_use(sock, number).await;
+        };
+        let duration = duration_of(req);
+        self.stream(sock, peer, vec![index], Some(slot), "hdhr", duration)
+            .await;
+    }
+
+    /// `/auto/ch<Hz>`: everything on one frequency.
+    async fn tune_whole(
+        self: Arc<Self>,
+        mut sock: TcpStream,
+        peer: SocketAddr,
+        req: &Request,
+        hz: &str,
+        wanted: Option<usize>,
+    ) {
+        let on_it: Vec<usize> = (0..self.cfg.channels.len())
+            .filter(|i| {
+                let c = &self.cfg.channels[*i];
+                c.program.is_some() && c.frequency.is_some_and(|f| f.to_string() == hz)
+            })
+            .collect();
+        let clear: Vec<usize> = (on_it.iter().copied())
+            .filter(|i| !self.cfg.channels[*i].drm)
+            .collect();
+        let ours = wanted.is_none_or(|t| t < self.cfg.tuner_count);
+        let refused = self.cfg.whole_frequency == WholeFrequency::Refuse;
+        if refused || clear.is_empty() || !ours || req.method != "GET" {
+            return respond_text(&mut sock, 404, &[], "Not Found\n").await;
+        }
+        let name = format!("ch{hz}");
+        let Some(slot) = self.take_tuner(&name, peer, wanted) else {
+            return self.all_in_use(sock, &name).await;
+        };
+        let sent = match self.cfg.whole_frequency {
+            WholeFrequency::FirstOnly => clear[..1].to_vec(),
+            _ => on_it,
+        };
+        let duration = duration_of(req);
+        self.stream(sock, peer, sent, Some(slot), "whole", duration)
+            .await;
+    }
+
+    async fn all_in_use(&self, mut sock: TcpStream, number: &str) {
+        self.reject(number, 503, "all_tuners_in_use");
+        let h = [("X-HDHomeRun-Error", "805 All Tuners In Use")];
+        respond_text(&mut sock, 503, &h, "805 All Tuners In Use\n").await;
+    }
+
+    fn take_tuner(
+        self: &Arc<Self>,
+        number: &str,
+        peer: SocketAddr,
+        wanted: Option<usize>,
+    ) -> Option<(TunerSlot, u64)> {
         let conn = self.next_conn.fetch_add(1, Ordering::SeqCst);
         let slot = {
             let mut tuners = self.tuners.lock().unwrap();
@@ -947,35 +1018,31 @@ impl Shared {
                 }
             })
         };
-        let Some(slot) = slot else {
-            self.reject(number, 503, "all_tuners_in_use");
-            let h = [("X-HDHomeRun-Error", "805 All Tuners In Use")];
-            return respond_text(&mut sock, 503, &h, "805 All Tuners In Use\n").await;
-        };
-        let duration = req
-            .query
-            .get("duration")
-            .and_then(|d| d.parse::<f64>().ok())
-            .filter(|d| *d > 0.0);
-        self.clone()
-            .stream(sock, peer, index, Some((slot, conn)), "hdhr", duration)
-            .await;
+        slot.map(|s| (s, conn))
     }
 
-    /// Send one channel to one client until it leaves or the tuner cuts it.
+    /// Send a channel, or the channels of a frequency, to one client until it
+    /// leaves or the tuner cuts it.
     async fn stream(
         self: Arc<Self>,
         mut sock: TcpStream,
         peer: SocketAddr,
-        index: usize,
+        sent: Vec<usize>,
         slot: Option<(TunerSlot, u64)>,
         via: &'static str,
         duration: Option<f64>,
     ) {
-        let channel = &self.cfg.channels[index];
-        let Some(media) = self.media[index].clone() else {
+        // A frequency's connection is logged as "ch<Hz>".
+        let name = slot
+            .as_ref()
+            .and_then(|(s, _)| self.tuners.lock().unwrap()[s.index].clone())
+            .map_or_else(
+                || self.cfg.channels[sent[0]].guide_number.clone(),
+                |t| t.channel,
+            );
+        if sent.len() == 1 && self.media[sent[0]].is_none() {
             return respond_text(&mut sock, 500, &[], "no media\n").await;
-        };
+        }
         let mut cut_rx = self.cut.subscribe();
         cut_rx.mark_unchanged();
         if !*self.running.borrow() {
@@ -987,21 +1054,35 @@ impl Shared {
         };
         let start = Instant::now();
         let start_ms = unix_ms();
-        let mut replay = Replay::new(ReplayArgs {
-            media,
-            plan: self.plan.clone(),
-            channel: index,
-            guide_number: &channel.guide_number,
-            tuner_secs: (start - self.started).as_secs_f64(),
-            broadcast_ticks: match self.cfg.join {
-                Join::Live => start_ms.saturating_sub(self.cfg.epoch_unix_ms) * 27_000,
-                Join::FileStart => 0,
-            },
-            timestamp_offset: self.cfg.timestamp_offset_seconds,
-        });
+        let replay = |index: usize| {
+            Some(Replay::new(ReplayArgs {
+                media: self.media[index].clone()?,
+                plan: self.plan.clone(),
+                channel: index,
+                guide_number: &self.cfg.channels[index].guide_number,
+                tuner_secs: (start - self.started).as_secs_f64(),
+                broadcast_ticks: match self.cfg.join {
+                    Join::Live => start_ms.saturating_sub(self.cfg.epoch_unix_ms) * 27_000,
+                    Join::FileStart => 0,
+                },
+                timestamp_offset: self.cfg.timestamp_offset_seconds,
+            }))
+        };
+        // A frequency with one channel on it is still a frequency.
+        let single = (via != "whole" || self.cfg.whole_frequency == WholeFrequency::FirstOnly)
+            .then(|| replay(sent[0]))
+            .flatten();
+        let mut replay = match single {
+            Some(one) => Source::One(one),
+            None => Source::Whole(Whole::new(
+                sent.iter()
+                    .map(|i| (&self.cfg.channels[*i], replay(*i)))
+                    .collect(),
+            )),
+        };
         let template = Interval {
             conn,
-            channel: channel.guide_number.clone(),
+            channel: name.clone(),
             via: via.to_string(),
             tuner: slot.as_ref().map(|s| s.index),
             state: State::Carried,
@@ -1014,7 +1095,7 @@ impl Shared {
         self.truth.record(Event::Connect {
             unix_ms: start_ms,
             conn,
-            channel: channel.guide_number.clone(),
+            channel: name.clone(),
             via: via.to_string(),
             tuner: template.tuner,
             peer: peer.to_string(),
@@ -1039,7 +1120,7 @@ impl Shared {
                 let step = match replay.next_step() {
                     Ok(step) => step,
                     Err(e) => {
-                        tracing::error!("{}: {e}", channel.guide_number);
+                        tracing::error!("{name}: {e}");
                         break "read_error";
                     }
                 };
@@ -1092,7 +1173,7 @@ impl Shared {
                                 unix_ms: unix_ms(),
                                 fault: Kind::ClockJump.as_str().into(),
                                 phase: "at".into(),
-                                channel: Some(channel.guide_number.clone()),
+                                channel: Some(name.clone()),
                                 conn: Some(conn),
                                 seconds: Some(offset - clock_offset),
                             });
@@ -1132,6 +1213,38 @@ impl Shared {
             reset(sock);
         }
     }
+}
+
+/// What goes out on one connection.
+enum Source {
+    One(Replay),
+    Whole(Whole),
+}
+
+impl Source {
+    fn lock_delay(&self) -> Option<(Duration, bool)> {
+        match self {
+            Source::One(r) => r.lock_delay(),
+            Source::Whole(w) => w.lock_delay(),
+        }
+    }
+    fn next_step(&mut self) -> std::io::Result<Step> {
+        match self {
+            Source::One(r) => r.next_step(),
+            Source::Whole(w) => w.next_step(),
+        }
+    }
+    fn skip_to(&mut self, rel: u64) {
+        match self {
+            Source::One(r) => r.skip_to(rel),
+            Source::Whole(w) => w.skip_to(rel),
+        }
+    }
+}
+
+fn duration_of(req: &Request) -> Option<f64> {
+    let d = req.query.get("duration")?.parse::<f64>().ok()?;
+    (d > 0.0).then_some(d)
 }
 
 fn cut_reason(rx: &watch::Receiver<(u64, Cut)>) -> &'static str {

@@ -40,6 +40,9 @@ pub struct Config {
     /// Also look for tuners by UDP broadcast, at boot and periodically
     /// (HDHOMERUN_DISCOVER, on unless 0/false/off/no).
     pub hdhomerun_discover: bool,
+    /// Tune whole frequencies where that works (IPTV_TUNER_WHOLE=1, off
+    /// otherwise): see tuner/carrier.rs.
+    pub iptv_tuner_whole: bool,
     /// Warm tuners per device at most (IPTV_TUNER_WARM, 0 turns warming off),
     /// and tuners never used for it (IPTV_TUNER_WARM_SPARE).
     pub iptv_tuner_warm: u64,
@@ -182,6 +185,12 @@ impl Config {
                 Some("0" | "false" | "off" | "no")
             ),
             iptv_tuner_warm: nat("IPTV_TUNER_WARM", 3)?,
+            iptv_tuner_whole: matches!(
+                opt("IPTV_TUNER_WHOLE")
+                    .map(|v| v.trim().to_ascii_lowercase())
+                    .as_deref(),
+                Some("1" | "true" | "on" | "yes")
+            ),
             iptv_tuner_warm_spare: nat("IPTV_TUNER_WARM_SPARE", 0)?,
             iptv_tuner_ring_secs: pos("IPTV_TUNER_RING_SECS", 10)?,
             iptv_tuner_ring_mb: pos("IPTV_TUNER_RING_MB", 32)?,
@@ -316,6 +325,19 @@ mod tests {
         assert_eq!((c.iptv_tuner_warm, c.iptv_tuner_ring_secs), (3, 10));
         let off = test_config(&[("IPTV_TUNER_WARM", "0")]);
         assert_eq!((off.iptv_tuner_warm, off.iptv_tuner_max_height), (0, 0));
+        assert!(!off.iptv_tuner_whole);
+        for (v, on) in [("1", true), ("true", true), ("ON", true), ("yes", true)]
+            .into_iter()
+            .chain([
+                ("0", false),
+                ("false", false),
+                ("off", false),
+                ("no", false),
+            ])
+        {
+            let c = test_config(&[("IPTV_TUNER_WHOLE", v)]);
+            assert_eq!(c.iptv_tuner_whole, on, "{v}");
+        }
         let unset = Config::from_lookup(|k| (k == "STREAM_TOKEN_SECRET").then(|| "s".repeat(40)));
         assert!(unset.unwrap().hdhomerun_discover, "discovery defaults on");
         let c = test_config(&[

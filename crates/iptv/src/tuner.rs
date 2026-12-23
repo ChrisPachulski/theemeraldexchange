@@ -52,6 +52,7 @@
 //! (`is_tuner_stream(resource_id)`).
 
 pub mod api;
+pub mod carrier;
 pub mod device;
 pub mod hub;
 pub mod pool;
@@ -295,6 +296,13 @@ pub struct Tuners {
     /// for them).
     on_warm: std::sync::OnceLock<OnWarm>,
     trust: DeviceTrust,
+    /// IPTV_TUNER_WHOLE.
+    whole: bool,
+    learning: tokio::sync::Mutex<()>,
+    /// Devices with something left to find out, and tuners to do it with.
+    to_learn: Mutex<HashSet<String>>,
+    /// Channels tuned once to find their frequency since the start or a scan.
+    tried: Mutex<HashSet<i64>>,
     hosts: Vec<String>,
     discover: bool,
     enabled: bool,
@@ -334,6 +342,10 @@ impl Tuners {
             leases,
             client,
             trust,
+            whole: config.iptv_tuner_whole,
+            learning: tokio::sync::Mutex::new(()),
+            to_learn: Mutex::default(),
+            tried: Mutex::default(),
             hosts: config.hdhomerun_hosts.clone(),
             discover: config.hdhomerun_discover,
             enabled: config.tuners_enabled(),
@@ -382,6 +394,7 @@ impl Tuners {
         }));
         self.known.store(devices.len(), Ordering::Relaxed);
         self.hubs.set_addresses(store::addresses(db).await?);
+        self.load_whole(db).await?;
         Ok(devices)
     }
 
@@ -604,6 +617,11 @@ impl Tuners {
                         _ => break,
                     }
                 }
+                // Channels can have moved.
+                if let Err(e) = store::forget_frequencies(&db, &id).await {
+                    tracing::warn!(device = id, "old frequencies were not cleared: {e}");
+                }
+                me.tried.lock().unwrap().clear();
                 me.scans.lock().unwrap().remove(&id);
                 match me.sync_lineup(&db, &id).await {
                     Ok(s) => tracing::info!(
@@ -713,6 +731,18 @@ pub(crate) fn now_iso() -> String {
 pub fn spawn(tuners: Arc<Tuners>, db: SqlitePool) -> Option<tokio::task::JoinHandle<()>> {
     if !tuners.enabled {
         return None;
+    }
+    if tuners.whole {
+        carrier::remember(&tuners.hubs, db.clone());
+        let (tuners, db) = (tuners.clone(), db.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(warm::EVERY).await;
+                if let Err(e) = tuners.learn(&db).await {
+                    tracing::warn!("looking for whole frequencies failed: {e}");
+                }
+            }
+        });
     }
     Some(tokio::spawn(async move {
         let mut tick = tokio::time::interval(REFRESH_EVERY);

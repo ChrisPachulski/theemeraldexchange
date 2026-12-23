@@ -75,15 +75,20 @@ pub struct Counters {
 
 /// One PSI PID: assembles sections and keeps the packets of the last good one.
 #[derive(Default)]
-struct Psi {
+pub(super) struct Psi {
     buf: Vec<u8>,
     packets: Vec<u8>,
     good: Vec<u8>,
 }
 
 impl Psi {
+    /// The packets of the last good section.
+    pub(super) fn good(&self) -> &[u8] {
+        &self.good
+    }
+
     /// A complete, CRC-valid section, once per arrival.
-    fn push(&mut self, pkt: &[u8], pusi: bool, payload: &[u8]) -> Option<Vec<u8>> {
+    pub(super) fn push(&mut self, pkt: &[u8], pusi: bool, payload: &[u8]) -> Option<Vec<u8>> {
         if pusi {
             let start = 1 + *payload.first()? as usize;
             self.buf.clear();
@@ -113,7 +118,7 @@ impl Psi {
 }
 
 /// CRC-32/MPEG-2; zero over a section that includes its own CRC.
-fn crc32(data: &[u8]) -> u32 {
+pub(super) fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for b in data {
         crc ^= (*b as u32) << 24;
