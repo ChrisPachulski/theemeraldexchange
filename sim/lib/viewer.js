@@ -71,6 +71,50 @@ async function probeSegment(file, decode = true) {
   return info
 }
 
+
+// ---- MPEG-TS timestamps without spawning anything -------------------------------------------------------------
+// A live segment is MPEG-TS. Reading PTS/DTS of every PES header here costs microseconds; ffprobe + ffmpeg on every
+// segment of every viewer cost a process start each and starved the simulator on a busy machine. The real tools
+// still run on the first segment after each grant and on every 4th after it (codec, size, an actual decode).
+const WRAP = 2 ** 33
+const TYPES = { 0x1b: ['video', 'h264'], 0x24: ['video', 'hevc'], 0x02: ['video', 'mpeg2video'], 0x01: ['video', 'mpeg1video'], 0x0f: ['audio', 'aac'], 0x11: ['audio', 'aac_latm'], 0x03: ['audio', 'mp3'], 0x04: ['audio', 'mp3'], 0x81: ['audio', 'ac3'], 0x06: ['audio', 'private'] }
+const rd33 = (b, o) => ((b[o] >> 1) & 7) * 2 ** 30 + (((b[o + 1] << 7) | (b[o + 2] >> 1)) & 0x7fff) * 2 ** 15 + (((b[o + 3] << 7) | (b[o + 4] >> 1)) & 0x7fff)
+/** signed distance a -> b on the 33-bit clock, in seconds */
+const tsDiff = (a, b) => { let d = (b - a) % WRAP; if (d > WRAP / 2) d -= WRAP; if (d < -WRAP / 2) d += WRAP; return d / 90000 }
+function demuxTs(buf) {
+  if (buf.length < 376 || buf[0] !== 0x47 || buf[188] !== 0x47) return null
+  let pmtPid = -1; const streams = new Map() // pid -> { type, codec, first, last, n, back, lastDts, min, max }
+  for (let o = 0; o + 188 <= buf.length; o += 188) {
+    if (buf[o] !== 0x47) return null
+    const pusi = buf[o + 1] & 0x40; const pid = ((buf[o + 1] & 0x1f) << 8) | buf[o + 2]; const afc = (buf[o + 3] >> 4) & 3
+    if (!(afc & 1)) continue
+    let p = o + 4; if (afc & 2) p += 1 + buf[o + 4]
+    if (p >= o + 188) continue
+    if (pid === 0 && pusi) { const q = p + 1 + buf[p]; if (q + 12 < o + 188) pmtPid = ((buf[q + 10] & 0x1f) << 8) | buf[q + 11]; continue }
+    if (pid === pmtPid && pusi) {
+      const q = p + 1 + buf[p]; const secLen = ((buf[q + 1] & 0x0f) << 8) | buf[q + 2]; const progLen = ((buf[q + 10] & 0x0f) << 8) | buf[q + 11]
+      for (let e = q + 12 + progLen; e + 5 <= Math.min(q + 3 + secLen - 4, o + 188); ) { const t = TYPES[buf[e]]; const epid = ((buf[e + 1] & 0x1f) << 8) | buf[e + 2]; if (t && !streams.has(epid)) streams.set(epid, { type: t[0], codec: t[1], n: 0, back: 0, lastDts: null, min: null, max: null }); e += 5 + (((buf[e + 3] & 0x0f) << 8) | buf[e + 4]) }
+      continue
+    }
+    const st = streams.get(pid)
+    if (!st || !pusi || p + 14 > o + 188 || buf[p] !== 0 || buf[p + 1] !== 0 || buf[p + 2] !== 1) continue
+    const flags = buf[p + 7] >> 6
+    if (!(flags & 2)) continue
+    const pts = rd33(buf, p + 9); const dts = flags === 3 ? rd33(buf, p + 14) : pts
+    st.n++
+    if (st.min === null) { st.min = pts; st.max = pts } else { if (tsDiff(st.min, pts) < 0) st.min = pts; if (tsDiff(st.max, pts) > 0) st.max = pts }
+    if (st.lastDts !== null && tsDiff(st.lastDts, dts) < -0.001) st.back++
+    st.lastDts = dts
+  }
+  const out = { ok: true, v: null, a: null, ticks: true }
+  for (const st of streams.values()) {
+    if (!st.n || out[st.type === 'video' ? 'v' : 'a']) continue
+    const span = tsDiff(st.min, st.max); const frame = st.n > 1 ? span / (st.n - 1) : 0
+    out[st.type === 'video' ? 'v' : 'a'] = { start: st.min / 90000, end: st.min / 90000 + span + frame, startTick: st.min, endTick: (st.min + Math.round((span + frame) * 90000)) % WRAP, n: st.n, back: st.back, codec: st.codec, w: null, h: null }
+  }
+  return out.v || out.a ? out : null
+}
+
 function parsePlaylist(text, base, gw) {
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
   const abs = (u) => new URL(u, new URL(base, gw)).toString()
@@ -105,7 +149,7 @@ function attach(env, v, { mode, label, expectAudio = true }) {
     buffered: 0, play: 0, lastTick: null, stallFrom: null, stalls: [], lastAppendAt: null, appended: [], // [at, mediaSecs]
     prev: null, segs: 0, bad: 0, maxAv: 0, maxGap: 0, backSeq: 0, stop: false, done: null, recov: [], lastStatus: null,
     flags: {}, // invariant -> first detail (violations raised once per viewer per invariant)
-    polls: 0, sinceDecode: 0, probeN: 0, probeMsTotal: 0, probeMsMax: 0, probeExcess: 0, harnessLagMs: 0, runStart: null, edge: null, edgeMedia: 0, edgeWall: 0, epoch: 0, kicks: 0, strictKicks: 0, strictAppend: 0, strictMs: 0, stallStrictMs: 0, longestStrict: 0, longest: 0, stallMs: 0, noGrantReason: null, lastNewSegAt: null,
+    polls: 0, dims: null, sinceDecode: 0, probeN: 0, probeMsTotal: 0, probeMsMax: 0, probeExcess: 0, harnessLagMs: 0, runStart: null, edge: null, edgeMedia: 0, edgeWall: 0, epoch: 0, kicks: 0, strictKicks: 0, strictAppend: 0, strictMs: 0, stallStrictMs: 0, longestStrict: 0, longest: 0, stallMs: 0, noGrantReason: null, lastNewSegAt: null,
   }
   let tmpN = 0
   const flag = (inv, detail) => { if (!S.flags[inv]) { S.flags[inv] = detail; env.violate(inv, `${label}: ${detail}`) } }
@@ -233,13 +277,21 @@ function attach(env, v, { mode, label, expectAudio = true }) {
         if (S.initBuf) buf = Buffer.concat([S.initBuf, s.buf])
       }
       const f = path.join(env.tmp, `v${v.i}-${tmpN++}.bin`)
-      fs.writeFileSync(f, buf)
+      if (S.sinceDecode === 0 || S.sinceDecode >= 4 || s.buf[0] !== 0x47 || buf !== s.buf) fs.writeFileSync(f, buf)
       const tp = Date.now()
-      // demux + timestamps of every segment; a real decode of the first segment after each grant and of every 3rd after it
-      const info = await probeSegment(f, S.sinceDecode === 0 || S.sinceDecode >= 3)
-      S.sinceDecode = S.sinceDecode >= 3 ? 1 : S.sinceDecode + 1
-      const probeMs = Date.now() - tp
-      S.probeN++; S.probeMsTotal += probeMs; S.probeMsMax = Math.max(S.probeMsMax, probeMs); S.probeExcess += Math.max(0, probeMs - 400) // 400 ms: what both tools take on an idle box, with margin
+      // timestamps of every segment in-process; the real ffprobe + ffmpeg decode on the first segment after each grant and every 4th after it
+      const js = demuxTs(s.buf) // null when the segment is not MPEG-TS (fMP4): then the tools do everything, every time
+      const full = !js || S.sinceDecode === 0 || S.sinceDecode >= 4
+      let info = js
+      if (full) {
+        const tool = await probeSegment(f, true)
+        if (tool.ok && tool.v) S.dims = { codec: tool.v.codec, w: tool.v.w, h: tool.v.h }
+        if (!js || !tool.ok || !tool.v) info = tool // not TS, or the real decoder refuses it: the tool's word counts
+        const probeMs = Date.now() - tp
+        S.probeN++; S.probeMsTotal += probeMs; S.probeMsMax = Math.max(S.probeMsMax, probeMs); S.probeExcess += Math.max(0, probeMs - 500) // 500 ms: what both tools take on an idle box, with margin
+        S.sinceDecode = 1
+      } else S.sinceDecode++
+      if (info === js && js.v && S.dims && js.v.codec === S.dims.codec) { js.v.w = S.dims.w; js.v.h = S.dims.h }
       try { fs.unlinkSync(f) } catch {}
       if (ep !== S.epoch) return
       S.nextIdx = seg.seq + 1
@@ -256,11 +308,11 @@ function attach(env, v, { mode, label, expectAudio = true }) {
       const vd = Math.max(0, V.end - V.start)
       // continuity against the previous segment of this playlist
       if (S.prev && S.prev.seq + 1 === seg.seq && !seg.disc) {
-        const gap = V.start - S.prev.vEnd
+        const gap = info.ticks && S.prev.vEndTick !== undefined ? tsDiff(S.prev.vEndTick, V.startTick) : S.prev.vEndTick !== undefined || info.ticks ? 0 : V.start - S.prev.vEnd // TS: on the 33-bit clock, which may wrap between two segments
         if (strict && S.prev.strict) {
           S.maxGap = Math.max(S.maxGap, Math.abs(gap))
           if (Math.abs(gap) > VB.GAP) flag('timestamps-continuous', `segment #${seg.seq} starts at pts ${V.start.toFixed(3)} but #${S.prev.seq} ended at ${S.prev.vEnd.toFixed(3)} (jump ${gap.toFixed(3)} s) and the playlist declares no discontinuity`)
-          if (S.prev.codec !== V.codec || S.prev.w !== V.w || S.prev.h !== V.h) flag('segment-params-match', `segment #${seg.seq} is ${V.codec} ${V.w}x${V.h}, the one before was ${S.prev.codec} ${S.prev.w}x${S.prev.h}, with no discontinuity declared`)
+          if (S.prev.codec !== V.codec || (S.prev.w && V.w && (S.prev.w !== V.w || S.prev.h !== V.h))) flag('segment-params-match', `segment #${seg.seq} is ${V.codec} ${V.w}x${V.h}, the one before was ${S.prev.codec} ${S.prev.w}x${S.prev.h}, with no discontinuity declared`)
         }
       }
       if (strict) {
@@ -268,17 +320,17 @@ function attach(env, v, { mode, label, expectAudio = true }) {
         if (S.promised) {
           const fam = (S.promised.codecs || '').split(',').map((c) => codecFamily(c.trim()))
           if (S.promised.codecs && !fam.includes(codecFamily(V.codec))) flag('segment-params-match', `master playlist promises CODECS="${S.promised.codecs}", segment #${seg.seq} carries ${V.codec}`)
-          if (S.promised.w && (S.promised.w !== V.w || S.promised.h !== V.h)) flag('segment-params-match', `master playlist promises ${S.promised.w}x${S.promised.h}, segment #${seg.seq} is ${V.w}x${V.h}`)
+          if (S.promised.w && V.w && (S.promised.w !== V.w || S.promised.h !== V.h)) flag('segment-params-match', `master playlist promises ${S.promised.w}x${S.promised.h}, segment #${seg.seq} is ${V.w}x${V.h}`)
           if (S.promised.codecs && /mp4a/.test(S.promised.codecs) && !A) flag('audio-video-present', `master playlist promises audio (${S.promised.codecs}), segment #${seg.seq} has none`)
         }
         if (expectAudio && !A) flag('audio-video-present', `segment #${seg.seq} has video but no audio; the source has both`)
         if (A) {
-          const off = A.start - V.start
+          const off = info.ticks ? tsDiff(V.startTick, A.startTick) : A.start - V.start
           S.maxAv = Math.max(S.maxAv, Math.abs(off))
           if (Math.abs(off) > VB.AV) flag('av-sync', `segment #${seg.seq}: audio starts ${off.toFixed(3)} s ${off > 0 ? 'after' : 'before'} video (bound ${VB.AV} s)`)
         }
       }
-      S.prev = { seq: seg.seq, vEnd: V.end, codec: V.codec, w: V.w, h: V.h, strict }
+      S.prev = { seq: seg.seq, vEnd: V.end, vEndTick: info.ticks ? V.endTick : undefined, codec: V.codec, w: V.w, h: V.h, strict }
       S.buffered += vd > 0 ? Math.min(vd, 3 * Math.max(pl.target, seg.dur || 2)) : seg.dur
       S.appended.push([now, S.buffered])
       if (strict) S.strictAppend += vd > 0 ? vd : seg.dur
@@ -350,4 +402,4 @@ function attach(env, v, { mode, label, expectAudio = true }) {
   }
 }
 
-module.exports = { attach, VB, parsePlaylist, probeSegment }
+module.exports = { attach, VB, parsePlaylist, probeSegment, demuxTs }

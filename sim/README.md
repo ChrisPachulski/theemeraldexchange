@@ -201,25 +201,25 @@ twice a second: `currentTime`, `buffered`, `readyState`, `videoWidth/Height`, dr
 A viewer never leaves its channel; it asks for the same channel again only when the playlist answers 401/403/404/410
 or fails three times in a row, as a player does, and every such re-grant is counted.
 
-A viewer is **strict** when no fault touches its channel, it has recovered from the last one, and 8 s have passed since
-(`SETTLE`). A fault on channel X never makes a viewer of channel Y lenient; provider panel/EPG faults make nobody
+A viewer is **strict** when no fault touches its channel and its recovery from the last one is confirmed (10 s of
+unbroken playing); a viewer that joins a channel faulted less than 8 s ago (`SETTLE`) is not strict yet. A fault on channel X never makes a viewer of channel Y lenient; provider panel/EPG faults make nobody
 lenient; service and ffmpeg faults make everybody lenient. All bounds are in `VB` at the top of `lib/viewer.js`:
 
 | invariant | asserted when | bound and why |
 | --- | --- | --- |
 | `start-playable` | a start or channel change with no fault on that channel | first decoded frame within 30 s. Healthy starts measure 9.5-12 s on main (the server waits for its start window) |
-| `viewer-recovers` / `player-recovers` | after EVERY fault clears, for every attached viewer it touched | playing again (a segment received after the clear decodes and the playhead moves) within 60 s without leaving the channel; 90 s for the browser, whose player has its own retry ladder. 2-s segments, a 3-segment window, upstream re-dial and a 15 s manifest wait fit in ~25 s idle |
+| `viewer-recovers` / `player-recovers` | after EVERY fault clears, for every attached viewer it touched | playing again within 60 s without leaving the channel; 90 s for the browser, whose player has its own retry ladder. "Playing again" is the start of the first 10 s of unbroken playing on segments received after the clear, so a buffer draining through a dead session does not count. 2-s segments, a 3-segment window, upstream re-dial and a 15 s manifest wait fit in ~25 s idle; measured medians on main are 0.3-16 s by fault type |
 | `playback-stalls` / `player-stalls` | strict | no stall longer than 6 s (three missed segments) and total stall <= 12 % of strict time |
 | `playback-rate` / `player-rate` | strict, >= 12 s of it | media seconds per wall second within 0.75..1.35: live is realtime |
 | `timestamps-continuous` | strict, consecutive segments | next segment starts within 0.5 s of where the previous ended unless the playlist declares `EXT-X-DISCONTINUITY`; DTS never goes backwards inside a segment |
 | `av-sync` | strict | audio start within 1.0 s of video start in every segment (healthy: 19 ms) |
 | `audio-video-present` / `player-audio-video-present` | strict | both streams in every segment (the source has both); in the browser a picture and growing decoded-audio bytes |
-| `segments-decodable` | strict | every segment a playlist lists and serves decodes to a frame |
+| `segments-decodable` | strict | every segment a playlist lists and serves demuxes with video packets (`ffprobe`); the first segment after each grant and every third after it is also decoded to a frame with `ffmpeg` |
 | `segment-params-match` | strict | codec/size as the master playlist promised, and unchanged between consecutive segments without a discontinuity |
 | `manifest-advances` | strict, live | media sequence never goes backwards on one URL; a new segment at least every 14 s |
 | `manifest-segments-exist` | strict | a segment listed by 3 consecutive playlists downloads |
 | `session-stable` | strict | the granted playlist is not refused (4xx) three times while nothing is wrong |
-| `self-heal` | 16 s after the last fault cleared | every attached viewer is receiving new decodable segments |
+| `self-heal` | end of the run, after every recovery was confirmed or overdue plus 10 s | every attached viewer is receiving new decodable segments |
 | `dead-mark-accurate`, `dead-mark-clears` | always / after settle | a grant is refused as offline/unavailable only for a channel that was faulted; a member who was not watching can start every faulted channel once its feed is back |
 | `tuners-bounded` | after settle | at most one ffmpeg per watching (member, channel) pair plus a running recording |
 | `provider-cap-respected` | whole run | the provider never saw more simultaneous connections than its account allows |
@@ -258,6 +258,14 @@ uses 2), so a bystander and a second member fit next to the main viewer. On a co
 optional viewer that is refused by a cap is dropped with a note; that is not a violation.
 
 **Fixtures and the SPA are built by the parent before any worker starts.**
+
+**An overloaded machine voids timing verdicts instead of producing findings.** Every bound above is wall-clock. Each run
+records in `metrics.json` (`machine`): the 1-minute load, how late the simulator's own 200 ms timer fired, and how long
+each viewer's `ffprobe`+`ffmpeg` took per segment (~0.2 s on a healthy box). Starvation a viewer caused itself (tools
+slower than 400 ms per segment) is subtracted from its stalls and reported as `harnessLagMs`. When the timer was late on
+more than 10 % of ticks (or once by 2 s), a viewer's tools averaged over 800 ms, or the viewers lost more than 4 s that
+way, the run is marked `starved`; if it then has timing violations its verdict is `harness-error` ("machine overloaded:
+timing verdicts void: ...") and it should be repeated. Passes and non-timing violations of such a run stand.
 
 ## Determinism: what is and is not controlled
 

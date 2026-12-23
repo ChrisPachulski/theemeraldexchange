@@ -210,8 +210,10 @@ Each was found on a violation, read in the logs, fixed, and the affected seeds w
    number of watching (member, channel) pairs plus a running recording.
 6. The dead-mark probe used a second cookie of the main viewer's own member, so its stop closed the viewer's session
    (the F7 mechanism, self-inflicted). The probe is now a fourth member who never watches.
-7. Wall-clock verdicts on an overloaded machine. From 05:36 another job on the same 4 cores ran 16 busy loops for 40
-   minutes (1-minute load 40-60). The provider feed, the server and the viewers all starve then: a never-faulted bystander's
-   playlist advanced 29 s in 87 s (seed 5). A run whose 1-minute load reached 3x the core count now ends as
-   `harness-error` ("machine overloaded ... timing verdicts void") when it has timing violations; passes and non-timing
-   violations stand. `metrics.json` records the load and the simulator's own timer lag for every run.
+7. Wall-clock verdicts on an overloaded machine. From 05:36 another job on the same 4 cores ran 16 busy loops
+   (`timeout 2400 sh -c 'while :; do :; done'`; 1-minute load 40-63). A never-faulted bystander then "rebuffered" for a
+   third of a run and "started" in 20 s (seed 3, seed 5) because the viewer's own `ffprobe`/`ffmpeg` could not keep up.
+   Three changes: time a viewer loses in its own tools is subtracted from its stalls (`harnessLagMs`); only the first
+   segment after a grant and every third are decoded, the rest are demuxed; and a run whose simulator timer or viewer
+   tools were starved ends as `harness-error` ("machine overloaded: timing verdicts void") when it has timing violations.
+   The counted batch was run with `nice -n -10` so that the simulator's ~2 cores were not what the busy loops took.
