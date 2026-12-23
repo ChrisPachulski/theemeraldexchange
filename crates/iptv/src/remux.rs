@@ -705,17 +705,6 @@ impl Remux {
         remembered(&self.0.reencode, stream_id)
     }
 
-    /// The caller already knows this channel's video is not H.264 (a tuner
-    /// lineup says MPEG-2): the next launch re-encodes from the start instead
-    /// of copying, probing, killing and relaunching.
-    pub fn expect_reencode(&self, stream_id: &str) {
-        self.0
-            .reencode
-            .lock()
-            .unwrap()
-            .insert(stream_id.into(), Instant::now() + REENCODE_MEMORY);
-    }
-
     /// True while this channel was recently seen padding film to 30 fps.
     pub fn is_film(&self, stream_id: &str) -> bool {
         remembered(&self.0.film, stream_id)

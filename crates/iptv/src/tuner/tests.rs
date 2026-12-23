@@ -811,7 +811,7 @@ async fn one_resolver_answers_for_both_sources() {
         "http://provider.example:8080/live/us%20er/p%2Fw/42.ts"
     );
     assert_eq!(x.source, Source::Xtream);
-    assert!(x.tuner.is_none() && !x.reencode_hint());
+    assert!(x.tuner.is_none());
     assert_eq!(
         x.feed_url("43"),
         "http://provider.example:8080/live/us%20er/p%2Fw/43.ts"
@@ -829,18 +829,10 @@ async fn one_resolver_answers_for_both_sources() {
         (ch.device_id.as_str(), ch.guide_number.as_str()),
         ("10A1B2C3", "5.1")
     );
-    assert!(a.reencode_hint(), "MPEG-2 is known before the first launch");
     assert_eq!(
         a.feed_url("43"),
         a.url,
         "a tuner channel has no provider sibling"
-    );
-    assert!(
-        !resolve(&id_of(1, "8.1").to_string())
-            .await
-            .ok()
-            .unwrap()
-            .reencode_hint()
     );
 
     // Protected, never listed, another device's block, a disabled channel.

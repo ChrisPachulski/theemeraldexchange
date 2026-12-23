@@ -1249,6 +1249,7 @@ async fn a_redirect_into_a_private_address_is_skipped_for_the_next_sibling() {
         async { "secret" }
     }))
     .await;
+    crate::xtream::test_private(&internal);
     let files = live_files(move |f| match f.as_str() {
         "900.ts" => (
             StatusCode::FOUND,
@@ -1617,6 +1618,7 @@ async fn a_segment_redirect_into_a_private_address_is_refused() {
         async { "internal-secret" }
     }))
     .await;
+    crate::xtream::test_private(&internal);
     let cdn = public(Router::new().fallback(move || {
         let to = format!("{internal}/latest/meta-data/");
         async move { (StatusCode::FOUND, [(header::LOCATION, to)]) }

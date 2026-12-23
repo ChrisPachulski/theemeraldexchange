@@ -317,6 +317,9 @@ mod tests {
         let t = test_config(&[("HDHOMERUN_HOSTS", " 127.0.0.1:8080 ,, tuner.lan ")]);
         assert_eq!(t.hdhomerun_hosts, ["127.0.0.1:8080", "tuner.lan"]);
         assert!(t.tuners_enabled() && !t.sync_enabled());
+        assert_eq!((c.iptv_tuner_warm, c.iptv_tuner_ring_secs), (3, 10));
+        let off = test_config(&[("IPTV_TUNER_WARM", "0"), ("IPTV_TUNER_LINGER_SECS", "0")]);
+        assert_eq!((off.iptv_tuner_warm, off.iptv_tuner_linger_secs), (0, 0));
         let unset = Config::from_lookup(|k| (k == "STREAM_TOKEN_SECRET").then(|| "s".repeat(40)));
         assert!(unset.unwrap().hdhomerun_discover, "discovery defaults on");
         let c = test_config(&[
