@@ -1063,6 +1063,9 @@ fn leased_hub(s: &AppState, session_id: &str) -> Option<Arc<Hub>> {
     tuners.hubs.get(&lease.device_id, lease.channel)
 }
 
+/// A player asks for its playlist at least this often.
+const STILL_WATCHED: Duration = Duration::from_secs(3);
+
 /// Get the viewer's encoder going, as part of the grant.
 fn start_tuner_encoder(s: &AppState, id: &str, sub: &str, audio: Audio) {
     let live = &s.streams.live;
@@ -1074,10 +1077,11 @@ fn start_tuner_encoder(s: &AppState, id: &str, sub: &str, audio: Audio) {
     else {
         return;
     };
-    // Two devices of one member share a session: it has to suit both.
-    if audio == Audio::Aac
-        && let Some(e) = live.get_active(id, sub)
-        && e.audio == Some(Audio::Ac3)
+    // Two devices of one member share a session. It has to suit both, and one
+    // nobody reads any more is not taken up again: its picture is old.
+    if let Some(e) = live.get_active(id, sub)
+        && ((audio == Audio::Aac && e.audio == Some(Audio::Ac3))
+            || !live.remux.polled_within(&e.session_id, STILL_WATCHED))
     {
         live.forget(id, sub, &e.session_id);
     }
@@ -1398,6 +1402,12 @@ async fn tuner_manifest(
             Ok(None) => return remux_unavailable(live, &[]),
             Err(e) => return internal(&e),
         };
+        // The viewer left at this very moment, and what `ensure` started would
+        // run on for nobody.
+        if tracker.find(sub, Kind::Remux, id).is_none() {
+            live.forget(id, sub, &entry.session_id);
+            return json_error(StatusCode::GONE, "session_gone");
+        }
         live.remux.heartbeat(&entry.session_id);
         let text = tokio::fs::read_to_string(&entry.manifest_path)
             .await

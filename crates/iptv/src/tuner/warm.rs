@@ -198,6 +198,9 @@ impl Tuners {
     pub async fn warm(&self, db: &SqlitePool) -> Result<(), TunerError> {
         let w = &self.warmer;
         if w.policy.max == 0 {
+            if let Some(tell) = self.on_warm.get() {
+                tell(Vec::new());
+            }
             return Ok(());
         }
         let _one = w.one.lock().await;

@@ -324,6 +324,8 @@ struct Session {
     last_seen: Instant,
     child: u64,
     ctl: UnboundedSender<Sig>,
+    /// What a tuner session is making, once it is.
+    picture: Option<tuner::Picture>,
 }
 
 #[derive(Default)]
@@ -413,8 +415,10 @@ struct Shared {
     encoder_threads: u64,
     /// Tuner pictures at most this high; 0: the CPU budget decides.
     tuner_height: u64,
-    /// Encoders waiting for input, by the warm channel each is for.
-    spares: Mutex<HashMap<i64, tuner::Spare>>,
+    /// Encoders waiting for input.
+    spares: Mutex<Vec<tuner::Spare>>,
+    /// The stream formats watched last.
+    recent: Mutex<Vec<crate::tuner::ts::StreamInfo>>,
     spare_turn: AtomicU64,
     /// When a tuner channel was last started, and with which sound.
     last_tune: Mutex<Instant>,
@@ -517,6 +521,7 @@ impl Remux {
             tuner_height: config.iptv_tuner_max_height,
             too_dear: Mutex::default(),
             spares: Mutex::default(),
+            recent: Mutex::default(),
             spare_turn: AtomicU64::new(0),
             last_tune: Mutex::new(Instant::now()),
             last_audio: Mutex::new(tuner::Audio::Aac),
@@ -907,6 +912,7 @@ impl Remux {
                         last_seen: now,
                         child: id,
                         ctl: tx,
+                        picture: None,
                     },
                 );
                 drop(inner);

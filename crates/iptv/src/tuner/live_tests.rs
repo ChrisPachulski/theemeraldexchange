@@ -640,12 +640,8 @@ mod encoder {
         let out = Command::new("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(&file)
-            .args([
-                "-frames:v",
-                "1",
-                "-vf",
-                "extractplanes=y,scale=1:1:flags=area",
-            ])
+            // The luma as it is coded: a grey format would stretch its range.
+            .args(["-frames:v", "1", "-vf", "crop=2:2", "-pix_fmt", "yuv420p"])
             .args(["-f", "rawvideo", "-"])
             .output()
             .unwrap();
