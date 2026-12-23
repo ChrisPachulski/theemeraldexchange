@@ -2705,18 +2705,23 @@ mod tests {
         let path = dir.join("ffmpeg_stub.sh");
         let mut f = std::fs::File::create(&path).unwrap();
         // The stub finds the index.m3u8 path among its args (the final arg)
-        // and writes a fake playlist + segment beside it.
+        // and writes a fake playlist + segment beside it. It also stands in
+        // for the one-shot passes (thumbnails, audio renditions), which
+        // `start` spawns before the main child: only the MAIN invocation
+        // writes pid.txt, args.txt and seg_00000.ts, so a test waiting on one
+        // of those is never answered by a pass that merely ran first.
         let script = format!(
             "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
-             printf '%s' \"$$\" > \"$d/pid.txt\"\n\
-             case \"$last\" in */index.m3u8) {{ printf '%s\\n' \"$@\"; echo {ARGV_END}; }} > \"$d/args.txt\";; esac\n\
+             main=no; case \"$last\" in */index.m3u8) main=yes;; esac\n\
+             if [ $main = yes ]; then printf '%s' \"$$\" > \"$d/pid.txt\"; fi\n\
+             if [ $main = yes ]; then {{ printf '%s\\n' \"$@\"; echo {ARGV_END}; }} > \"$d/args.txt\"; fi\n\
              case \"$last\" in *subtitles.vtt.partial)\n\
                printf 'WEBVTT\\n' > \"$last\"; exit 0;; esac\n\
              printf '#EXTM3U\\n#EXT-X-VERSION:3\\n' > \"$last\"\n\
-             printf 'seg' > \"$d/seg_00000.ts\"\n\
+             if [ $main = yes ]; then printf 'seg' > \"$d/seg_00000.ts\"; fi\n\
              if [ \"{mode}\" = crash ]; then exit 1; fi\n\
              sleep 30\n"
         );
