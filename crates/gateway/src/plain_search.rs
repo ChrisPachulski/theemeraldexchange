@@ -46,6 +46,9 @@ const BODY_LIMIT: usize = 16 * 1024;
 const QUERY_MAX_CHARS: usize = 500;
 /// Titles per answer; each one outside the library is a TMDB lookup.
 const RESULTS: usize = 16;
+/// Asked for when someone asking has a cap: this server drops what it cannot
+/// rate, and a short answer would read as "nothing else fits".
+const RESULTS_UNDER_CAP: usize = 48;
 /// TMDB art and certifications change rarely.
 const DETAILS_TTL: Duration = Duration::from_secs(24 * 3600);
 const DETAILS_MAX_KEYS: usize = 5000;
@@ -346,11 +349,16 @@ async fn search(
 
     let household = asks_for_household(query);
     let caps = askers(&st, &p.session, household).await?;
+    let ask_for = if caps.values().any(Option::is_some) {
+        RESULTS_UNDER_CAP
+    } else {
+        RESULTS
+    };
     let req = json!({
         "query": query,
         "members": caps.keys().collect::<Vec<_>>(),
         "caps": caps,
-        "k": RESULTS,
+        "k": ask_for,
     });
     let caller = Caller::new(&p, &headers);
     let answer: Answer = search_once(&st, &req, Some(&caller), st.plain_search.timeout)
@@ -372,42 +380,49 @@ async fn search(
         .results
         .into_iter()
         .filter_map(|h| Some((Kind::parse(&h.kind)?, h)))
-        .take(RESULTS)
+        .take(ask_for)
         .collect();
     let owned = library_certs(&st).await;
     let (st, owned, caps) = (&st, &owned, &caps);
-    let results: Vec<Title> = map_limit(
-        hits,
-        tmdb::LOOKUP_CONCURRENCY,
-        |(_, (kind, h))| async move {
-            let library = owned.get(&(kind, h.tmdb_id));
-            // The app has its own poster and rating for a library title.
-            let d = match library {
-                Some(cert) => Details {
-                    certification: cert.clone(),
-                    poster_path: None,
-                },
-                None => details(st, kind, h.tmdb_id).await,
-            };
-            let allowed = caps
-                .values()
-                .all(|cap| rating_allowed(d.certification.as_deref(), cap.as_deref()));
-            allowed.then(|| Title {
-                tmdb_id: h.tmdb_id,
-                kind,
-                title: h.title,
-                year: h.year,
-                runtime: h.runtime,
-                poster_path: d.poster_path,
-                certification: d.certification,
-                why: reasons(h.why, household),
-            })
-        },
-    )
-    .await
-    .into_iter()
-    .flatten()
-    .collect();
+    let mut results: Vec<Title> = Vec::with_capacity(RESULTS);
+    let mut hits = hits.into_iter();
+    while results.len() < RESULTS {
+        let batch: Vec<_> = hits.by_ref().take(RESULTS).collect();
+        if batch.is_empty() {
+            break;
+        }
+        let kept = map_limit(
+            batch,
+            tmdb::LOOKUP_CONCURRENCY,
+            |(_, (kind, h))| async move {
+                let library = owned.get(&(kind, h.tmdb_id));
+                // The app has its own poster and rating for a library title.
+                let d = match library {
+                    Some(cert) => Details {
+                        certification: cert.clone(),
+                        poster_path: None,
+                    },
+                    None => details(st, kind, h.tmdb_id).await,
+                };
+                let allowed = caps
+                    .values()
+                    .all(|cap| rating_allowed(d.certification.as_deref(), cap.as_deref()));
+                allowed.then(|| Title {
+                    tmdb_id: h.tmdb_id,
+                    kind,
+                    title: h.title,
+                    year: h.year,
+                    runtime: h.runtime,
+                    poster_path: d.poster_path,
+                    certification: d.certification,
+                    why: reasons(h.why, household),
+                })
+            },
+        )
+        .await;
+        results.extend(kept.into_iter().flatten());
+    }
+    results.truncate(RESULTS);
 
     let parsed: Map<String, Value> = answer
         .parsed

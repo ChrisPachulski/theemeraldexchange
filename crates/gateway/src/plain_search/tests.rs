@@ -220,7 +220,7 @@ async fn the_client_cannot_name_a_member_or_a_cap() {
     let call = sent(&t).await;
     assert_eq!(
         call.body,
-        json!({ "query": "funny", "members": [ALICE], "caps": { ALICE: "PG" }, "k": RESULTS })
+        json!({ "query": "funny", "members": [ALICE], "caps": { ALICE: "PG" }, "k": RESULTS_UNDER_CAP })
     );
     // The fake ignored the cap; the second barrier did not. Unrated is out.
     assert_eq!(titles(&body), ["Owned PG", "New PG"]);
@@ -259,6 +259,34 @@ async fn under_a_cap_a_title_tmdb_cannot_rate_is_dropped() {
     t.fake.set_routes(routes(200, &answer()));
     let (_, body) = ask(&t, &c, json!({ "query": "funny" })).await;
     assert_eq!(titles(&body), ["Owned PG", "Owned R", "New PG", "New R"]);
+}
+
+#[tokio::test]
+async fn a_capped_answer_is_filled_from_further_down_the_list() {
+    let t = setup().await;
+    let c = member(&t.st, ALICE, "a", "user").await;
+    cap(&t.st, ALICE, json!({ "maxContentRating": "PG" })).await;
+    // 20 titles the cap blocks ahead of 28 it allows, all in the library.
+    let ids = 101..=148;
+    let results: Vec<Value> = ids.clone().map(|i| hit(i, &format!("T{i}"), &[])).collect();
+    let library: Vec<Value> = ids
+        .map(|i| json!({ "tmdbId": i, "certification": if i <= 120 { "R" } else { "PG" } }))
+        .collect();
+    t.fake.set_routes(vec![
+        Route::json(
+            "POST",
+            "/rec/search",
+            200,
+            &json!({ "results": results, "parsed": {} }),
+        ),
+        Route::json("GET", "/radarr/api/v3/movie", 200, &json!(library)),
+        Route::json("GET", "/sonarr/api/v3/series", 200, &json!([])),
+    ]);
+    let (_, body) = ask(&t, &c, json!({ "query": "funny" })).await;
+    let got = titles(&body);
+    assert_eq!(got.len(), RESULTS);
+    // In order, starting at the first allowed one.
+    assert_eq!((got[0], got[RESULTS - 1]), ("T121", "T136"));
 }
 
 #[tokio::test]
