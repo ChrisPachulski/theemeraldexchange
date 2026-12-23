@@ -571,9 +571,6 @@ async fn transcribe(
     if let Some(preset) = dtw_preset(&tools.model_path) {
         cmd.args(["-dtw", preset, "-nfa"]);
     }
-    if let Ok(extra) = std::env::var("TRANSCODER_WHISPER_EXTRA_ARGS") {
-        cmd.args(extra.split_whitespace());
-    }
     cmd.arg("-of").arg(work.out_base());
     cmd.arg("-f").arg(work.wav());
     cmd.stdout(std::process::Stdio::null());
@@ -1329,6 +1326,11 @@ fn wrap(words: &[Word]) -> Option<String> {
         if la > lb {
             cost += 2;
         }
+        // Do not leave an article or preposition dangling at the line end.
+        let last = &words[i - 1].text;
+        if char_len(last) <= 3 && last.chars().all(char::is_alphabetic) {
+            cost += 6;
+        }
         if best.as_ref().is_none_or(|(c, _)| cost < *c) {
             best = Some((cost, format!("{a}\n{b}")));
         }
@@ -1772,6 +1774,24 @@ mod tests {
         assert_eq!(
             cues[0].text,
             "Well, I never thought of that,\nand neither did my brother"
+        );
+    }
+
+    #[test]
+    fn a_line_does_not_end_on_a_dangling_short_word() {
+        let c = chunk(
+            0,
+            10_000,
+            &[(1000, 5000)],
+            vec![seg(
+                1000,
+                5000,
+                "Later that day I was driving around this property",
+            )],
+        );
+        assert_eq!(
+            shape(&[c])[0].text,
+            "Later that day I was driving\naround this property"
         );
     }
 
