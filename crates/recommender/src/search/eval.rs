@@ -5,7 +5,8 @@
 //! in:  `{"id", "query", "member"?, "members"?, "k"?}`
 //! out: `{"id", "results": [{"tmdb_id", "kind"}]}`
 //!
-//! The catalog is opened read-only and never migrated.
+//! The catalog is opened read-only and never migrated. `--cache DIR` keeps the
+//! keyword vectors between runs.
 
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -39,9 +40,14 @@ fn request(line: &Value) -> Request {
     }
 }
 
-pub async fn run(db: &Path, model_dir: &Path) -> Result<()> {
+pub async fn run(db: &Path, model_dir: &Path, cache_dir: Option<&Path>) -> Result<()> {
     let pool = crate::db::open_read_only(db).await?;
-    let service = Arc::new(Service::new(pool.clone(), model_dir.to_path_buf()));
+    let mut service = Service::new(pool.clone(), model_dir.to_path_buf());
+    // Nothing is written next to a catalog unless a cache directory is named.
+    if let Some(dir) = cache_dir {
+        service = service.with_cache_dir(dir.to_path_buf());
+    }
+    let service = Arc::new(service);
     service.warm().await?;
     let trace = std::env::var_os("SEARCH_EVAL_TRACE").is_some();
     let stdin = std::io::stdin();
