@@ -168,6 +168,7 @@ function Shell() {
       {linkCode !== null && (
         <LinkDeviceModal
           initialCode={linkCode}
+          isAdmin={isAdmin}
           onClose={() => {
             clearPendingLinkCode()
             setLinkCode(null)

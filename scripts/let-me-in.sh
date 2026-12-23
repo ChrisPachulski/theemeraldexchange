@@ -71,9 +71,15 @@ if [[ "$check" == "1" ]]; then
   exit 0
 fi
 
+# Linked devices are plain members unless told otherwise; this one is the
+# owner's. Servers before migration 0014 have no such column.
+admin=""
+if [[ -n "$(sql "SELECT 1 FROM pragma_table_info('device_link_codes') WHERE name = 'admin_allowed'")" ]]; then
+  admin="admin_allowed = 1,"
+fi
 approve="WITH pick AS ($waiting)
   UPDATE device_link_codes SET claimed_sub = pick.sub, claimed_username = pick.name,
-    claimed_role = 'admin', claimed_auth_mode = substr(pick.sub, 1, instr(pick.sub, ':') - 1),
+    claimed_role = 'admin', $admin claimed_auth_mode = substr(pick.sub, 1, instr(pick.sub, ':') - 1),
     claimed_at = CAST(strftime('%s','now') AS INTEGER)
   FROM pick WHERE device_link_codes.code = pick.code AND device_link_codes.claimed_sub IS NULL
   RETURNING device_link_codes.code"

@@ -117,7 +117,7 @@ async function linkDevice(as, id, name) {
   const code = parse(await post('/api/auth/device/link/start', { device_id: id, device_name: name, device_platform: 'tvos' }, ORIGIN))?.code
   let token = null
   if (code) {
-    await post('/api/auth/device/link/claim', { code }, cookie(as))
+    await post('/api/auth/device/link/claim', { code, typed: true }, cookie(as))
     token = findToken(parse(await post('/api/auth/device/link/poll', { code, device_id: id }, ORIGIN)))
   }
   if (!token && session.mintDeviceToken) {
