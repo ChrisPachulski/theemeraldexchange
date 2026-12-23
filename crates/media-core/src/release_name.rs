@@ -26,6 +26,57 @@
 //! `season: None`, an episode whose show is named nowhere (`S01E02.mkv` in a
 //! generic folder) has an empty title, and a name with nothing usable is
 //! `Unknown`. A show's year is returned in `year`, never inside the title.
+//!
+//! # The marker grammar
+//!
+//! Every family below has one reader (`read_*` for explicit markers, the
+//! `Draft` number readers for bare ones), and the `matrix_*` tests cross each
+//! family's forms with the dimensions it must not depend on.
+//!
+//! | Family | Forms | Result |
+//! |---|---|---|
+//! | Season+episode tag | `S02E05`, `S2E5`, `S02.E05`, `S02 E05`, `S02-E05`, `S02xE05`, `S02x05`, `S02EP05`, `S02 Ep. 05`, `S02 Episode 05`, `S02 E 05`, `S02 05`, `T02E05` | season, episode |
+//! | Cross | `2x05`, `02x05`, `2X05`, `2 x 05`, `2×05`, `2016x231` | season, episode |
+//! | Season word + episode word | `Season 2 Episode 5`, `Saison 2 Épisode 5`, `Temporada 2 Capitulo 5`, `Staffel 2 Folge 5`, `Stagione 2 Episodio 5`, `Seizoen 2 Aflevering 5`, `Sezon 2 Odcinek 5`, `Сезон 2 Серия 5`, `시즌 2 에피소드 5`; number first: `2.Sezon 5.Bölüm`, `2 сезон 5 серия`, `2 sezon 5 seria`, `2nd Season`, `Season Two`; counters: `第2季 第5集`, `第5話`, `5화`, `5회`, `2기` | season, episode |
+//! | Season then number | `Season 2 05`, `Season 2 - 05`, `2nd Season - 05`, `S2 - 05`, `(S2-05)`, `Series 2 Part 5` | season, episode |
+//! | Episode word alone | `Episode 5`, `Ep 5`, `Ep.5`, `Ep05`, `E05`, `#05`, `Episode #5`, `Capitulo 5`, `Folge 5`, `Серия 5`, `5 серия`, `Cap.205` (season 2, episode 5), `Episode 2.05` | episode, season `None` |
+//! | N of M | `5of9`, `5 of 9`, `Part 5 of 9`, `5 de 9`, `5 von 9`, `5 из 9`, `5iz9`; not `CD2 of 3` | episode |
+//! | Bare number | `Name - 05`, `[Grp] Name 05 [720p]`, `Name [05]`, `Name.05.Title`, `05 - Title` in a show folder, `Name 05` before tags | episode |
+//! | Compact number | `name.205.hdtv`, `Name.0205`, `Name [205]`, `Name 1013 HDTV`, `Name.103.104` | season, episode |
+//! | Pair | `Name 02-05`, `Name 02.05`, `Name 02_05`, `[2.05]`, `- 2.05 -`, `4-13 Title` | season, episode |
+//! | Season pack | any season form with no episode: `Name S02`, `Name Season 2 Complete`, `Name 2ª Temporada`, a `Season 2` folder | season, episode `None` |
+//! | Several seasons | `S01-S03`, `S01 S02 S03`, `Seasons 1-3`, `Season 1, 2, 3`, `Season 1 & 2`, `Complete Series` | no season, no episode |
+//!
+//! Dimensions every family is read across:
+//!
+//! - **Separator**: space, dot, underscore; a spaced dash before the marker
+//!   (`Name - S02E05`).
+//! - **Zero padding and width**: `5`, `05`, `005`; seasons up to four digits
+//!   (`S2019E05`), episodes up to five.
+//! - **Letter case** and accents (`Épisode`, `EPISODE`, `bölüm`).
+//! - **Optional punctuation**: `Ep.`, `Ep`, `Season 2, Episode 5`, `Сезон: 2`,
+//!   `Серия №5`, `Episode #5`.
+//! - **Brackets**: `[S02E05]`, `(2x05)`, `{01}`, `(Season 2 Episode 5)`.
+//! - **Position**: after the show's name, before the episode's name, alone
+//!   in a file under the show's and the season's folders.
+//! - **Suffixes**: a version (`05v2`), a half (`S02E05a`, `107b`), `END`,
+//!   `FINAL`.
+//! - **More than one episode**: `E05-E06`, `E05E06`, `E05-06`, `E05+E06`,
+//!   `E05 & E06`, `E05 to E07`, `05~06`, `2x05-06`, `2x05x06`,
+//!   `Episodes 5-7`, `Ep(05-07)` all report the first episode.
+//!
+//! What the grammar deliberately leaves alone:
+//!
+//! - `Part 2`, `Chapter 3`, `Vol 2` on their own stay in a film's title.
+//! - A number in a title is not an episode when a year follows it
+//!   (`Name 13 (1995)`), when nothing follows it in a name written with
+//!   spaces (`Room 237`), when the source is one only films come from, or
+//!   anywhere under a `movies/` folder. In scene spelling (`name.237.mkv`)
+//!   the same digits are season and episode.
+//! - `S01-03` is read as season 1, episode 3 (the `(S4-24)` form), not as a
+//!   range of seasons; `Season 1 2` as season 1, episode 2.
+//! - `Name S2 - 05` reports season 2 and also keeps `S2` in the title.
+//! - A full date is never an episode number.
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -119,20 +170,25 @@ struct Tok {
     soft: bool,
     /// Inside round brackets.
     round: bool,
+    /// Joined to the previous token by `+` or `~` (a list or a range).
+    joined: bool,
     /// A marker whose episode is a bare number (`S2 - 07`).
     bare: bool,
 }
 
 #[derive(Default, Clone, Copy)]
 struct Sep {
+    joined: bool,
     dash: bool,
     dot: bool,
     space: bool,
 }
 
 fn fold(s: &str) -> String {
+    // Decompose to drop accents, then recompose so Hangul stays whole.
     s.nfkd()
         .filter(|c| !is_combining_mark(*c))
+        .nfc()
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -228,6 +284,12 @@ fn is_tech_shape(low: &str) -> bool {
             return true;
         }
     }
+    // CD1of2
+    if let Some((_, _, rest)) = low.strip_prefix("cd").and_then(take_digits)
+        && rest.strip_prefix("of").is_some_and(all_digits)
+    {
+        return true;
+    }
     if let Some((_, _, rest)) = take_digits(low) {
         return [
             "mb", "gb", "mib", "gib", "kbps", "kbit", "fps", "mbits", "mbps", "bit", "bits", "ch",
@@ -289,9 +351,8 @@ fn is_lang_code(low: &str) -> bool {
     .contains(&low)
 }
 
-const SEASON_WORDS: [&str; 11] = [
-    "сезон",
-    "сезона",
+/// Season words written before the number (accent-folded, lowercase).
+const SEASON_WORDS: [&str; 12] = [
     "season",
     "saison",
     "staffel",
@@ -299,26 +360,43 @@ const SEASON_WORDS: [&str; 11] = [
     "stagione",
     "seizoen",
     "sezon",
+    "сезон",
+    "сезона",
+    "시즌",
     "temp",
     "tem",
 ];
 
-fn is_episode_word(low: &str) -> bool {
+/// `Seasons`, `Temporadas`: more than one season follows.
+fn is_season_plural(low: &str) -> bool {
     listed(
-        "episode episodio episodul ep eps epi capitulo cap folge aflevering afl bolum серия \
-         серии эпизод сер эп",
+        "seasons saisons temporadas staffeln stagioni seizoenen sezony сезоны сезонов",
         low,
     )
 }
 
-/// Words written after the number: `2.sezon`, `8.sez`.
-fn is_season_suffix(low: &str) -> bool {
-    matches!(low, "sezon" | "sez" | "сезон")
+/// Episode words written before the number, singular and plural.
+fn is_episode_word(low: &str) -> bool {
+    listed(
+        "episode episodes episodio episodios episodul ep eps epi capitulo capitulos cap folge \
+         folgen aflevering afleveringen afl puntata odcinek odcinki bolum seriya seria serija \
+         серия серии эпизод эпизоды сер эп 에피소드",
+        low,
+    )
 }
 
-/// `7.bolum`, `22.seria`, `21.ser`, `5 серия`.
+/// Season words written after the number: `2.sezon`, `8.sez`, `2 сезон`.
+fn is_season_suffix(low: &str) -> bool {
+    matches!(low, "sezon" | "sez" | "сезон" | "сезона")
+}
+
+/// Episode words written after the number: `7.bolum`, `22.seria`,
+/// `21.ser`, `5 серия`.
 fn is_episode_suffix(low: &str) -> bool {
-    listed("bolum blm seria seriya ser серия сер", low)
+    listed(
+        "bolum blm seria seriya serija ser серия серии сер odcinek",
+        low,
+    )
 }
 
 fn is_count_connector(low: &str) -> bool {
@@ -484,6 +562,7 @@ fn new_tok(text: &str, depth: u8, group: u32, sep: Sep, hyph: bool) -> Tok {
         episode: None,
         soft: false,
         round: false,
+        joined: sep.joined,
         bare: false,
     };
     // `2006г.` is a year the Russian way.
@@ -541,6 +620,16 @@ fn emit_word(word: &str, depth: u8, group: u32, sep: &mut Sep, out: &mut Vec<Tok
         sep.dash = true;
         return;
     }
+    // `1,2,3`: a list of numbers written without spaces.
+    if word.contains(',') && word.split(',').all(|p| all_digits(p) && p.len() <= 2) {
+        for (k, part) in word.split(',').enumerate() {
+            let mut tok = new_tok(part, depth, group, *sep, false);
+            tok.joined |= k > 0;
+            out.push(tok);
+            *sep = Sep::default();
+        }
+        return;
+    }
     for piece in split_cjk(word) {
         let text = match piece {
             Piece::Text(t) => t,
@@ -593,6 +682,9 @@ fn emit_word(word: &str, depth: u8, group: u32, sep: &mut Sep, out: &mut Vec<Tok
                 if !tok.low.is_empty() || tok.text == "&" {
                     out.push(tok);
                     *sep = Sep::default();
+                } else if tok.text.contains(',') {
+                    // A free-standing comma joins the items of a list.
+                    sep.joined = true;
                 }
                 hyph = true;
                 i += 1;
@@ -645,6 +737,10 @@ fn tokenize(seg: &str) -> Vec<Tok> {
                 stack.pop();
             }
             '.' => sep.dot = true,
+            '+' | '~' => {
+                sep.joined = true;
+                sep.space = true;
+            }
             _ => sep.space = true,
         }
     }
@@ -857,7 +953,16 @@ fn classify_sequences(toks: &mut [Tok]) {
             && [a, b, c]
                 .iter()
                 .all(|t| t.class == Class::Number && t.digits == 2 && !t.versioned);
-        if ymd || dmy || soft {
+        // `name.18.09.00`: a short date that closes the name.
+        let short = i > 0
+            && i + 3 >= n
+            && a.depth == 0
+            && toks[i - 1].class == Class::Word
+            && [a, b, c]
+                .iter()
+                .all(|t| t.class == Class::Number && t.digits == 2 && !t.versioned)
+            && (small(a, 12) || small(b, 12));
+        if ymd || dmy || soft || short {
             for t in &mut toks[i..i + 3] {
                 t.class = Class::Date;
                 t.soft = soft;
@@ -867,324 +972,609 @@ fn classify_sequences(toks: &mut [Tok]) {
 }
 
 /// Turn every token that states a season or an episode into a `Marker`.
-fn classify_markers(toks: &mut [Tok], season_words: bool) {
+///
+/// Each family of the grammar (see the module doc) has one reader. A reader
+/// looks at `toks[i..]`; when its family starts there it marks the tokens
+/// and says how many it used.
+fn classify_markers(toks: &mut [Tok], o: Opts) {
     let n = toks.len();
     let mut i = 0;
+    let mut seen_season = false;
     while i < n {
-        let low = toks[i].low.clone();
-        let class = toks[i].class;
-        // Se.1 afl.2
-        if season_words
-            && low == "se"
-            && i + 2 < n
-            && is_plain_number(&toks[i + 1], 2)
-            && is_episode_word(&toks[i + 2].low)
-        {
-            let s = toks[i + 1].num;
-            mark(&mut toks[i], s, None);
-            toks[i + 1].class = Class::Part;
-            i += 2;
-            continue;
-        }
-        if class != Class::Word && class != Class::Number && class != Class::Code {
-            i += 1;
-            continue;
-        }
-        if class == Class::Word {
-            if let Some((s, e, _)) = parse_sxe(&low) {
-                mark(&mut toks[i], Some(s), Some(e));
-                i += 1;
-                continue;
-            }
-            // `5.1x2` counts audio tracks.
-            let decimal = i > 0
-                && toks[i].dot
-                && !toks[i].space
-                && toks[i - 1].class == Class::Number
-                && toks[i - 1].digits == 1;
-            if !decimal && let Some((s, e)) = parse_nxm(&low) {
-                mark(&mut toks[i], Some(s), Some(e));
-                // Ep 2x03
-                if i > 0 && is_episode_word(&toks[i - 1].low) {
-                    toks[i - 1].class = Class::Part;
-                }
-                i += 1;
-                continue;
-            }
-            // `DD5.1-S56`: a group named like a season, after the tags.
-            let group_name = toks[i].hyph && toks[..i].iter().any(|t| t.class == Class::Tech);
-            if !group_name && let Some(s) = parse_s(&low) {
-                // S01.E03, S16 - E29, s03-e01, S2 (Ep 6), (S4-24), S2 - 01
-                if i + 1 < n {
-                    let next = &toks[i + 1];
-                    if let Some(e) = parse_e(&next.low).filter(|_| next.class == Class::Word) {
-                        mark(&mut toks[i], Some(s), Some(e));
-                        toks[i + 1].class = Class::Part;
-                        i += 2;
-                        continue;
-                    }
-                    if is_episode_word(&next.low) && i + 2 < n && toks[i + 2].class == Class::Number
-                    {
-                        let e = toks[i + 2].num;
-                        mark(&mut toks[i], Some(s), e);
-                        toks[i + 1].class = Class::Part;
-                        toks[i + 2].class = Class::Part;
-                        i += 3;
-                        continue;
-                    }
-                    if is_plain_number(next, 3) && (next.hyph || next.dash) {
-                        let (e, bare) = (next.num, next.dash);
-                        mark(&mut toks[i], Some(s), e);
-                        toks[i].bare = bare;
-                        toks[i + 1].class = Class::Part;
-                        i += 2;
-                        continue;
-                    }
-                    // S01.E.01
-                    if next.low == "e" && i + 2 < n && is_plain_number(&toks[i + 2], 3) {
-                        let e = toks[i + 2].num;
-                        mark(&mut toks[i], Some(s), e);
-                        toks[i + 1].class = Class::Part;
-                        toks[i + 2].class = Class::Part;
-                        i += 3;
-                        continue;
-                    }
-                    // S02 01, s06.01, and the absolute S21 999
-                    let same_place = next.depth == toks[i].depth && (next.space || next.dot);
-                    let closes = i + 2 >= n || toks[i + 2].class != Class::Word;
-                    if is_plain_number(next, 4) && same_place && closes {
-                        let (e, bare) = (next.num, next.digits >= 3);
-                        mark(&mut toks[i], Some(s), e);
-                        toks[i].bare = bare;
-                        toks[i + 1].class = Class::Part;
-                        i += 2;
-                        continue;
-                    }
-                }
-                mark(&mut toks[i], Some(s), None);
-                i += 1;
-                continue;
-            }
-            if toks[i].hyph && low.len() == 3 && low.starts_with('x') && all_digits(&low[1..]) {
-                toks[i].class = Class::Extra;
-                i += 1;
-                continue;
-            }
-            if toks[i].hyph
-                && i + 1 < n
-                && toks[i + 1].hyph
-                && (2..=4).contains(&low.len())
-                && low.starts_with('f')
-                && all_digits(&low[1..])
-            {
-                toks[i].class = Class::FilmNo;
-                i += 1;
-                continue;
-            }
-            if let Some(e) = parse_of(&low) {
-                mark(&mut toks[i], None, Some(e));
-                i += 1;
-                continue;
-            }
-            if season_words && let Some(s) = parse_glued_season(&low) {
-                mark(&mut toks[i], Some(s), None);
-                i += 1;
-                continue;
-            }
-            // 2nd Season
-            if season_words
-                && i + 1 < n
-                && SEASON_WORDS.contains(&toks[i + 1].low.as_str())
-                && let Some((s, d, rest)) = take_digits(&low)
-                && d <= 2
-                && matches!(
-                    rest,
-                    "st" | "nd" | "rd" | "th" | "o" | "a" | "ao" | "e" | "er"
-                )
-            {
-                mark(&mut toks[i], Some(s), None);
-                toks[i + 1].class = Class::Part;
-                i += 2;
-                continue;
-            }
-            if season_words && SEASON_WORDS.contains(&low.as_str()) && i + 1 < n {
-                let next = &toks[i + 1];
-                // Season 11 01
-                if is_plain_number(next, 2)
-                    && !next.dash
-                    && i + 2 < n
-                    && is_plain_number(&toks[i + 2], 3)
-                    && toks[i + 2].depth == next.depth
-                    && !toks[i + 2].dash
-                    && !toks[i + 2].hyph
-                    && toks[i + 2].space
-                    && !toks[i + 2].dot
-                {
-                    let (s, e) = (next.num, toks[i + 2].num);
-                    mark(&mut toks[i], s, e);
-                    toks[i + 1].class = Class::Part;
-                    toks[i + 2].class = Class::Part;
-                    i += 3;
-                    continue;
-                }
-                if is_plain_number(next, 2) && !next.dash {
-                    let s = next.num;
-                    mark(&mut toks[i], s, None);
-                    toks[i + 1].class = Class::Part;
-                    i += 2;
-                    continue;
-                }
-                // Season.2of5
-                if let Some(s) = parse_of(&next.low) {
-                    mark(&mut toks[i], Some(s), None);
-                    toks[i + 1].class = Class::Part;
-                    i += 2;
-                    continue;
-                }
-            }
-            // Series 2 Part 11
-            if season_words
-                && low == "series"
-                && i + 3 < n
-                && is_plain_number(&toks[i + 1], 2)
-                && matches!(toks[i + 2].low.as_str(), "part" | "episode" | "ep")
-                && is_plain_number(&toks[i + 3], 3)
-            {
-                let (s, e) = (toks[i + 1].num, toks[i + 3].num);
-                mark(&mut toks[i], s, e);
-                for t in &mut toks[i + 1..=i + 3] {
-                    t.class = Class::Part;
-                }
-                i += 4;
-                continue;
-            }
-            // Episode 1.22
-            if is_episode_word(&low)
-                && i + 2 < n
-                && is_plain_number(&toks[i + 1], 2)
-                && is_plain_number(&toks[i + 2], 3)
-                && toks[i + 2].digits >= 2
-                && toks[i + 2].dot
-                && !toks[i + 2].space
-            {
-                let (s, e) = (toks[i + 1].num, toks[i + 2].num);
-                mark(&mut toks[i], s, e);
-                toks[i + 1].class = Class::Part;
-                toks[i + 2].class = Class::Part;
-                i += 3;
-                continue;
-            }
-            if is_episode_word(&low) && i + 1 < n && toks[i + 1].class == Class::Number {
-                let next = &toks[i + 1];
-                let v = next.num.unwrap_or(0);
-                if low == "cap" && (3..=4).contains(&next.digits) {
-                    mark(&mut toks[i], Some(v / 100), Some(v % 100));
-                } else if next.digits <= 5 {
-                    mark(&mut toks[i], None, Some(v));
-                } else {
-                    i += 1;
-                    continue;
-                }
-                toks[i + 1].class = Class::Part;
-                i += 2;
-                continue;
-            }
-            if let Some(e) = parse_e(&low) {
-                mark(&mut toks[i], None, Some(e));
-                i += 1;
-                continue;
-            }
-        }
-        if toks[i].class == Class::Number
-            && !toks[i].versioned
-            && toks[i].digits <= 2
-            && i + 1 < n
-            && is_plain_number(&toks[i + 1], 3)
-            && toks[i + 1].digits >= 2
-            && !toks[i + 1].dash
-            && !toks[i + 1].hyph
-        {
-            let (a, b) = (&toks[i], &toks[i + 1]);
-            // [5.134]: season and episode alone in square brackets.
-            let boxed = a.depth > 0
-                && !a.round
-                && a.group == b.group
-                && b.dot
-                && !b.space
-                && (i == 0 || toks[i - 1].group != a.group)
-                && (i + 2 >= n || toks[i + 2].group != a.group);
-            // 02_17, 02.10: a padded pair that is not part of a date.
-            let lone = |j: usize| j >= n || toks[j].class != Class::Number || toks[j].dash;
-            let padded_pair = a.depth == 0
-                && b.depth == 0
-                && a.digits == 2
-                && b.digits == 2
-                && a.text.starts_with('0')
-                && i > 0
-                && (toks[i - 1].class == Class::Word
-                    || (toks[i - 1].class == Class::Year && a.hyph))
-                && !a.dash
-                && lone(i + 2)
-                && !toks[..i].iter().any(|t| t.class == Class::Tech);
-            if boxed || padded_pair {
-                let (s, e) = (a.num, b.num);
-                mark(&mut toks[i], s, e);
-                toks[i + 1].class = Class::Part;
-                i += 2;
-                continue;
-            }
-        }
-        if toks[i].class == Class::Number && !toks[i].versioned && toks[i].digits <= 3 && i + 1 < n
-        {
-            let v = toks[i].num;
-            let next_low = toks[i + 1].low.clone();
-            // 2.Sezon, 7.Bolum, 5.серия
-            if season_words && is_season_suffix(&next_low) {
-                mark(&mut toks[i], v, None);
-                toks[i + 1].class = Class::Part;
-                i += 2;
-                continue;
-            }
-            // 10 th season
-            if season_words
-                && i + 2 < n
-                && matches!(next_low.as_str(), "st" | "nd" | "rd" | "th")
-                && SEASON_WORDS.contains(&toks[i + 2].low.as_str())
-            {
-                mark(&mut toks[i], v, None);
-                toks[i + 1].class = Class::Part;
-                toks[i + 2].class = Class::Part;
-                i += 3;
-                continue;
-            }
-            if is_episode_suffix(&next_low) {
-                mark(&mut toks[i], None, v);
-                toks[i + 1].class = Class::Part;
-                i += 2;
-                continue;
-            }
-            if i + 2 < n && is_plain_number(&toks[i + 2], 3) {
-                // 14 of 21
-                if is_count_connector(&next_low) && toks[i + 2].num >= v {
-                    mark(&mut toks[i], None, v);
-                    toks[i + 1].class = Class::Part;
-                    toks[i + 2].class = Class::Part;
-                    i += 3;
-                    continue;
-                }
-                // 1 x 03
-                if next_low == "x" && toks[i].digits <= 2 && toks[i + 2].digits == 2 {
-                    let e = toks[i + 2].num;
-                    mark(&mut toks[i], v, e);
-                    toks[i + 1].class = Class::Part;
-                    toks[i + 2].class = Class::Part;
-                    i += 3;
-                    continue;
-                }
-            }
-        }
-        i += 1;
+        let used = read_sxe(toks, i)
+            .or_else(|| read_nxm(toks, i))
+            .or_else(|| read_season_tag(toks, i))
+            .or_else(|| read_extra_tags(toks, i))
+            .or_else(|| read_count(toks, i, o))
+            .or_else(|| o.season_words.then(|| read_season_word(toks, i)).flatten())
+            .or_else(|| read_episode_word(toks, i, seen_season))
+            .or_else(|| read_counted_suffix(toks, i, o))
+            .or_else(|| read_pair(toks, i, o));
+        seen_season |= toks[i].class == Class::Marker && toks[i].season.is_some();
+        i += used.unwrap_or(1);
     }
+}
+
+fn is_markable(t: &Tok) -> bool {
+    matches!(
+        t.class,
+        Class::Word | Class::Number | Class::Code | Class::Loud
+    )
+}
+
+/// Mark `toks[i]` and turn the `used - 1` tokens after it into parts of it.
+fn mark_run(toks: &mut [Tok], i: usize, used: usize, season: Option<i64>, episode: Option<i64>) {
+    mark(&mut toks[i], season, episode);
+    let end = (i + used).min(toks.len());
+    for t in &mut toks[i + 1..end] {
+        t.class = Class::Part;
+    }
+}
+
+/// English number words up to twelve, cardinal and ordinal, as seasons are
+/// sometimes written (`Season Two`, `Second Season`).
+fn word_number(low: &str) -> Option<i64> {
+    const WORDS: [(&str, &str); 12] = [
+        ("one", "first"),
+        ("two", "second"),
+        ("three", "third"),
+        ("four", "fourth"),
+        ("five", "fifth"),
+        ("six", "sixth"),
+        ("seven", "seventh"),
+        ("eight", "eighth"),
+        ("nine", "ninth"),
+        ("ten", "tenth"),
+        ("eleven", "eleventh"),
+        ("twelve", "twelfth"),
+    ];
+    WORDS
+        .iter()
+        .position(|(c, o)| *c == low || *o == low)
+        .map(|p| p as i64 + 1)
+}
+
+/// `2nd`, `3rd`, `2ª`, `3º`, `2e`: a number with an ordinal ending.
+fn ordinal(low: &str) -> Option<i64> {
+    let (n, d, rest) = take_digits(low)?;
+    (d <= 2
+        && matches!(
+            rest,
+            "st" | "nd" | "rd" | "th" | "o" | "a" | "ao" | "e" | "er" | "eme"
+        ))
+    .then_some(n)
+}
+
+fn is_list_word(low: &str) -> bool {
+    matches!(
+        low,
+        "&" | "and" | "to" | "thru" | "through" | "ao" | "al" | "und" | "et" | "y" | "bis" | "tot"
+    )
+}
+
+/// Episodes that follow the first one: `-06`, `~06`, `-E06`, `- E07`,
+/// `& 06`, `to 07`. They become parts of the marker; the first episode is
+/// the one reported. Returns the index after them.
+fn skip_more_episodes(toks: &mut [Tok], mut j: usize) -> usize {
+    let n = toks.len();
+    while j < n {
+        let t = &toks[j];
+        let e_form = t.class == Class::Word && parse_e(&t.low).is_some();
+        let number = is_plain_number(t, 4);
+        if (e_form && (t.hyph || t.joined || t.dash || t.space || t.dot))
+            || (number && (t.hyph || t.joined))
+        {
+            toks[j].class = Class::Part;
+            j += 1;
+        } else if (is_list_word(&t.low) || t.text == "&")
+            && j + 1 < n
+            && (is_plain_number(&toks[j + 1], 4)
+                || (toks[j + 1].class == Class::Word && parse_e(&toks[j + 1].low).is_some()))
+        {
+            toks[j].class = Class::Part;
+            toks[j + 1].class = Class::Part;
+            j += 2;
+        } else {
+            break;
+        }
+    }
+    j
+}
+
+/// After the first season at `toks[j - 1]`: does a list or a range of
+/// seasons follow (`1-3`, `1, 2, 3`, `1 & 2`, `1 2 3`, `S01-S03`)? If so,
+/// every token of it becomes a part and the index after it is returned.
+fn skip_season_list(toks: &mut [Tok], j: usize, first: i64) -> Option<usize> {
+    let n = toks.len();
+    if j >= n {
+        return None;
+    }
+    let depth = toks[j].depth;
+    let season_like = move |t: &Tok| {
+        (is_plain_number(t, 2) && t.depth == depth)
+            || (t.class == Class::Word && parse_s(&t.low).is_some())
+    };
+    let t = &toks[j];
+    let value = t.num.or_else(|| parse_s(&t.low)).unwrap_or(0);
+    let tagged = t.class == Class::Word && parse_s(&t.low).is_some();
+    let comma = toks[j - 1].text.ends_with(',');
+    let unpadded = !t.text.starts_with('0') && t.digits == 1;
+    let starts = if is_list_word(&t.low) || t.text == "&" {
+        j + 1 < n && season_like(&toks[j + 1])
+    } else if tagged {
+        // `Season 2 S02` says the same season twice.
+        value != first
+    } else if is_plain_number(t, 2) && t.depth == toks[j - 1].depth {
+        comma
+            || t.joined
+            || ((t.hyph || t.dash) && unpadded && value > first)
+            || (!t.dash
+                && !t.hyph
+                && value == first + 1
+                && j + 1 < n
+                && is_plain_number(&toks[j + 1], 2)
+                && toks[j + 1].num == Some(first + 2))
+    } else {
+        false
+    };
+    if !starts {
+        return None;
+    }
+    let mut k = j;
+    while k < n && (season_like(&toks[k]) || is_list_word(&toks[k].low) || toks[k].text == "&") {
+        toks[k].class = Class::Part;
+        k += 1;
+    }
+    Some(k)
+}
+
+/// `S02E05` in every spelling of one token.
+fn read_sxe(toks: &mut [Tok], i: usize) -> Option<usize> {
+    if toks[i].class != Class::Word {
+        return None;
+    }
+    let (s, e, _) = parse_sxe(&toks[i].low)?;
+    mark(&mut toks[i], Some(s), Some(e));
+    Some(skip_more_episodes(toks, i + 1) - i)
+}
+
+/// `2x05`, `1 x 03`.
+fn read_nxm(toks: &mut [Tok], i: usize) -> Option<usize> {
+    let n = toks.len();
+    if toks[i].class == Class::Word {
+        // `AC3 5.1x2` counts audio tracks.
+        let decimal = i > 0
+            && toks[i].dot
+            && !toks[i].space
+            && toks[i - 1].class == Class::Number
+            && toks[i - 1].digits == 1
+            && toks[..i].iter().any(|t| t.class == Class::Tech);
+        if decimal {
+            return None;
+        }
+        let (s, e) = parse_nxm(&toks[i].low)?;
+        mark(&mut toks[i], Some(s), Some(e));
+        // Ep 2x03
+        if i > 0 && is_episode_word(&toks[i - 1].low) {
+            toks[i - 1].class = Class::Part;
+        }
+        // 2x05-2x06
+        let mut j = skip_more_episodes(toks, i + 1);
+        while j < n && toks[j].hyph && parse_nxm(&toks[j].low).is_some() {
+            toks[j].class = Class::Part;
+            j += 1;
+        }
+        return Some(j - i);
+    }
+    if is_plain_number(&toks[i], 2)
+        && i + 2 < n
+        && toks[i + 1].low == "x"
+        && is_plain_number(&toks[i + 2], 3)
+        && toks[i + 2].digits >= 2
+    {
+        let (s, e) = (toks[i].num, toks[i + 2].num);
+        mark_run(toks, i, 3, s, e);
+        return Some(3);
+    }
+    None
+}
+
+/// `S02` and what may follow it: `E05`, `Ep 05`, `E 05`, `05`, `- 05`,
+/// `-05`, a list of seasons, or nothing (a season pack).
+fn read_season_tag(toks: &mut [Tok], i: usize) -> Option<usize> {
+    let n = toks.len();
+    if toks[i].class != Class::Word {
+        return None;
+    }
+    let s = parse_s(&toks[i].low)?;
+    // `DD5.1-S56`: a group named like a season, after the tags.
+    if toks[i].hyph && toks[..i].iter().any(|t| t.class == Class::Tech) {
+        return None;
+    }
+    if let Some(k) = skip_season_list(toks, i + 1, s) {
+        mark(&mut toks[i], None, None);
+        return Some(k - i);
+    }
+    if i + 1 < n {
+        let next = &toks[i + 1];
+        // S02 E05, S02 - E05, S02.E05
+        if next.class == Class::Word
+            && let Some(e) = parse_e(&next.low)
+        {
+            mark_run(toks, i, 2, Some(s), Some(e));
+            return Some(skip_more_episodes(toks, i + 2) - i);
+        }
+        // S02 Ep 05, S02 Ep(05-07), S02 E 05
+        if (is_episode_word(&next.low) || next.low == "e")
+            && i + 2 < n
+            && toks[i + 2].class == Class::Number
+        {
+            let e = toks[i + 2].num;
+            mark_run(toks, i, 3, Some(s), e);
+            return Some(skip_more_episodes(toks, i + 3) - i);
+        }
+        // (S4-24), S2 - 07: the number is the episode, often an absolute one.
+        if is_plain_number(next, 3) && (next.hyph || next.dash) {
+            let (e, bare) = (next.num, next.dash);
+            mark_run(toks, i, 2, Some(s), e);
+            toks[i].bare = bare;
+            return Some(2);
+        }
+        // S1-(001-035): the episodes in brackets after the tag.
+        if next.depth > toks[i].depth
+            && is_plain_number(next, 4)
+            && i + 2 < n
+            && toks[i + 2].group == next.group
+            && toks[i + 2].hyph
+            && is_plain_number(&toks[i + 2], 4)
+        {
+            let e = next.num;
+            mark_run(toks, i, 2, Some(s), e);
+            return Some(skip_more_episodes(toks, i + 2) - i);
+        }
+        // S02 05, s06.01, and the absolute S21 999
+        let same_place = next.depth == toks[i].depth && (next.space || next.dot);
+        let closes = i + 2 >= n || toks[i + 2].class != Class::Word;
+        if is_plain_number(next, 4) && same_place && (next.digits <= 2 || closes) {
+            let (e, bare) = (next.num, next.digits >= 3);
+            mark_run(toks, i, 2, Some(s), e);
+            toks[i].bare = bare;
+            return Some(2);
+        }
+    }
+    mark(&mut toks[i], Some(s), None);
+    Some(1)
+}
+
+/// `-x02-` (an extra) and `-f17-` (a film's number in its series).
+fn read_extra_tags(toks: &mut [Tok], i: usize) -> Option<usize> {
+    let t = &toks[i];
+    if t.class != Class::Word || !t.hyph {
+        return None;
+    }
+    let low = t.low.as_str();
+    if low.len() == 3 && low.starts_with('x') && all_digits(&low[1..]) {
+        toks[i].class = Class::Extra;
+        return Some(1);
+    }
+    if i + 1 < toks.len()
+        && toks[i + 1].hyph
+        && (2..=4).contains(&low.len())
+        && low.starts_with('f')
+        && all_digits(&low[1..])
+    {
+        toks[i].class = Class::FilmNo;
+        return Some(1);
+    }
+    None
+}
+
+/// `5of9`, `5 of 9`, `Part 5 of 9`, `5 de 9`, `5 из 9`. A disc count
+/// (`CD2 of 3`) is not an episode.
+fn read_count(toks: &mut [Tok], i: usize, _o: Opts) -> Option<usize> {
+    let n = toks.len();
+    let disc = i > 0 && matches!(toks[i - 1].low.as_str(), "cd" | "disc" | "disk" | "dvd");
+    let episode;
+    let used;
+    if toks[i].class == Class::Word {
+        episode = parse_of(&toks[i].low)?;
+        used = 1;
+    } else if is_plain_number(&toks[i], 3)
+        && i + 2 < n
+        && is_count_connector(&toks[i + 1].low)
+        && is_plain_number(&toks[i + 2], 3)
+        && toks[i + 2].num >= toks[i].num
+        && toks[i + 2].depth == toks[i].depth
+    {
+        episode = toks[i].num?;
+        used = 3;
+    } else {
+        return None;
+    }
+    if disc {
+        return None;
+    }
+    mark_run(toks, i, used, None, Some(episode));
+    // `Part 5 of 9`, `Ep 5 of 9`: the word before belongs to the marker.
+    if i > 0 && (toks[i - 1].low == "part" || is_episode_word(&toks[i - 1].low)) {
+        toks[i - 1].class = Class::Part;
+    }
+    Some(used)
+}
+
+/// A season word before its number, in any supported language: `Season 2`,
+/// `Saison 02`, `Temporada1`, `Сезон: 2`, `シーズン2`, `Season Two`, with
+/// what may follow: an episode (`Season 2 05`, `Season 2 - 05`), a list of
+/// seasons, or nothing. A plural (`Seasons 1-3`) is always a list.
+fn read_season_word(toks: &mut [Tok], i: usize) -> Option<usize> {
+    let n = toks.len();
+    if !is_markable(&toks[i]) {
+        return None;
+    }
+    let low = toks[i].low.clone();
+    // Complete Series, The Complete Series: every season.
+    if low == "complete" && i + 1 < n && toks[i + 1].low == "series" && i > 0 {
+        mark_run(toks, i, 2, None, None);
+        if i > 1 && toks[i - 1].low == "the" {
+            toks[i - 1].class = Class::Part;
+        }
+        return Some(2);
+    }
+    if is_season_plural(&low) {
+        let mut k = i + 1;
+        while k < n
+            && (is_plain_number(&toks[k], 2) || is_list_word(&toks[k].low) || toks[k].text == "&")
+        {
+            k += 1;
+        }
+        if k == i + 1 {
+            return None;
+        }
+        for t in &mut toks[i + 1..k] {
+            t.class = Class::Part;
+        }
+        mark(&mut toks[i], None, None);
+        return Some(k - i);
+    }
+    if let Some(s) = parse_glued_season(&low) {
+        mark(&mut toks[i], Some(s), None);
+        return Some(1);
+    }
+    // 2nd Season, Second Season, 2ª Temporada
+    if i + 1 < n
+        && SEASON_WORDS.contains(&toks[i + 1].low.as_str())
+        && let Some(s) = ordinal(&low).or_else(|| word_number(&low))
+    {
+        mark_run(toks, i, 2, Some(s), None);
+        return Some(read_after_season(toks, i, i + 2, s) - i);
+    }
+    // Series 2 Part 11, Series 2 5of9: `Series` is a season word only when
+    // an episode follows.
+    if low == "series" && i + 2 < n && is_plain_number(&toks[i + 1], 2) {
+        let s = toks[i + 1].num;
+        let then = &toks[i + 2];
+        if i + 3 < n
+            && (then.low == "part" || is_episode_word(&then.low))
+            && is_plain_number(&toks[i + 3], 3)
+        {
+            let e = toks[i + 3].num;
+            mark_run(toks, i, 4, s, e);
+            return Some(4);
+        }
+        let counted = (then.class == Class::Word && parse_of(&then.low).is_some())
+            || (i + 3 < n && is_plain_number(then, 3) && is_count_connector(&toks[i + 3].low));
+        if counted {
+            mark_run(toks, i, 2, s, None);
+            return Some(2);
+        }
+    }
+    // Se.1 afl.2
+    let short = low == "se"
+        && i + 2 < n
+        && is_plain_number(&toks[i + 1], 2)
+        && is_episode_word(&toks[i + 2].low);
+    if (!SEASON_WORDS.contains(&low.as_str()) && !short) || i + 1 >= n {
+        return None;
+    }
+    let next = &toks[i + 1];
+    // Season.2of5
+    if let Some(s) = parse_of(&next.low).filter(|_| next.class == Class::Word) {
+        mark_run(toks, i, 2, Some(s), None);
+        return Some(2);
+    }
+    let s = if is_plain_number(next, 2) && !next.dash {
+        next.num?
+    } else {
+        word_number(&next.low)?
+    };
+    if let Some(k) = skip_season_list(toks, i + 2, s) {
+        mark(&mut toks[i], None, None);
+        toks[i + 1].class = Class::Part;
+        return Some(k - i);
+    }
+    mark_run(toks, i, 2, Some(s), None);
+    Some(read_after_season(toks, i, i + 2, s) - i)
+}
+
+/// A number right after a season (`Season 2 05`, `Season 2 - 05`) is its
+/// episode. Returns the index after what was read.
+fn read_after_season(toks: &mut [Tok], marker: usize, j: usize, _season: i64) -> usize {
+    let n = toks.len();
+    if j >= n || !is_plain_number(&toks[j], 4) && !toks[j].versioned {
+        return j;
+    }
+    let t = &toks[j];
+    if t.class != Class::Number || t.depth != toks[marker].depth || t.hyph {
+        return j;
+    }
+    // A year-like or resolution-like number is neither.
+    if t.digits == 4 && !toks[j].dash {
+        return j;
+    }
+    toks[marker].episode = t.num;
+    toks[j].class = Class::Part;
+    skip_more_episodes(toks, j + 1)
+}
+
+/// An episode word before its number: `Episode 5`, `Ep. 05`, `Ep #5`,
+/// `Capitulo 5`, `Серия 11`, `Episodes 5-7`, `Episode 1.22`, `Cap.102`,
+/// and the glued `E05`, `Ep05`, `#05`.
+fn read_episode_word(toks: &mut [Tok], i: usize, seen_season: bool) -> Option<usize> {
+    let n = toks.len();
+    // #05
+    if toks[i].class == Class::Number
+        && toks[i].text.starts_with('#')
+        && (2..=4).contains(&toks[i].digits)
+    {
+        let e = toks[i].num;
+        mark(&mut toks[i], None, e);
+        return Some(skip_more_episodes(toks, i + 1) - i);
+    }
+    if !is_markable(&toks[i]) || toks[i].class == Class::Number {
+        return None;
+    }
+    let low = toks[i].low.clone();
+    let word = is_episode_word(&low) || (low == "e" && seen_season);
+    if word && i + 1 < n && toks[i + 1].class == Class::Number {
+        let next = &toks[i + 1];
+        let v = next.num.unwrap_or(0);
+        // Episode 1.22
+        if i + 2 < n
+            && is_plain_number(next, 2)
+            && is_plain_number(&toks[i + 2], 3)
+            && toks[i + 2].digits >= 2
+            && toks[i + 2].dot
+            && !toks[i + 2].space
+            && !seen_season
+        {
+            let e = toks[i + 2].num;
+            mark_run(toks, i, 3, Some(v), e);
+            return Some(3);
+        }
+        if low == "cap" && (3..=4).contains(&next.digits) {
+            mark_run(toks, i, 2, Some(v / 100), Some(v % 100));
+            return Some(2);
+        }
+        if next.digits <= 5 {
+            mark_run(toks, i, 2, None, Some(v));
+            return Some(skip_more_episodes(toks, i + 2) - i);
+        }
+        return None;
+    }
+    if toks[i].class == Class::Word
+        && let Some(e) = parse_e(&low).or_else(|| parse_counter(&low, false))
+    {
+        mark(&mut toks[i], None, Some(e));
+        return Some(skip_more_episodes(toks, i + 1) - i);
+    }
+    None
+}
+
+/// `5화`, `5회`, `5話` (episodes) and `2기` (a season): a number with its
+/// counter glued on.
+fn parse_counter(low: &str, season: bool) -> Option<i64> {
+    let (n, d, rest) = take_digits(low)?;
+    let hit = if season {
+        matches!(rest, "기" | "季" | "期")
+    } else {
+        matches!(rest, "화" | "회" | "話" | "话" | "集")
+    };
+    (d <= 4 && hit).then_some(n)
+}
+
+/// A number before its word: `2.Sezon`, `5.Bölüm`, `2 сезон`, `5 серия`,
+/// `21.ser`, `10 th season`, and the glued `2기`.
+///
+/// Several of these words are also written before the number (`Sezon 2
+/// Bölüm 5`). The word belongs to the number after it when that number is
+/// there and is not itself followed by such a word.
+fn read_counted_suffix(toks: &mut [Tok], i: usize, o: Opts) -> Option<usize> {
+    let n = toks.len();
+    if toks[i].class == Class::Word
+        && o.season_words
+        && let Some(s) = parse_counter(&toks[i].low, true)
+    {
+        mark(&mut toks[i], Some(s), None);
+        return Some(1);
+    }
+    if !is_plain_number(&toks[i], 3) || i + 1 >= n {
+        return None;
+    }
+    let v = toks[i].num;
+    let next_low = toks[i + 1].low.clone();
+    // 10 th season
+    if o.season_words
+        && i + 2 < n
+        && matches!(next_low.as_str(), "st" | "nd" | "rd" | "th")
+        && SEASON_WORDS.contains(&toks[i + 2].low.as_str())
+    {
+        mark_run(toks, i, 3, v, None);
+        return Some(3);
+    }
+    let season = o.season_words && is_season_suffix(&next_low);
+    let episode = is_episode_suffix(&next_low);
+    if !season && !episode {
+        return None;
+    }
+    let suffix_word =
+        |j: usize| j < n && (is_season_suffix(&toks[j].low) || is_episode_suffix(&toks[j].low));
+    let number = |j: usize| j < n && toks[j].class == Class::Number;
+    // `2 Sezon 5 …`: prefix form unless the 5 has its own word after it
+    // and no number after that.
+    let prefix_form = number(i + 2) && !(suffix_word(i + 3) && !number(i + 4));
+    let prefix_capable = SEASON_WORDS.contains(&next_low.as_str()) || is_episode_word(&next_low);
+    if prefix_form && prefix_capable {
+        return None;
+    }
+    if season {
+        mark_run(toks, i, 2, v, None);
+    } else {
+        mark_run(toks, i, 2, None, v);
+    }
+    Some(2)
+}
+
+/// Two numbers that are season and episode by their shape alone: `[5.134]`
+/// in square brackets, a padded `02_17` or `02.10`, and `- 2.05 -` between
+/// dashes.
+fn read_pair(toks: &mut [Tok], i: usize, o: Opts) -> Option<usize> {
+    let n = toks.len();
+    if !o.weak_numbers
+        || !is_plain_number(&toks[i], 2)
+        || i + 1 >= n
+        || !is_plain_number(&toks[i + 1], 3)
+        || toks[i + 1].digits < 2
+        || toks[i + 1].dash
+        || toks[i + 1].hyph
+    {
+        return None;
+    }
+    let (a, b) = (&toks[i], &toks[i + 1]);
+    let dotted = b.dot && !b.space;
+    let boxed = a.depth > 0
+        && !a.round
+        && a.group == b.group
+        && dotted
+        && (i == 0 || toks[i - 1].group != a.group)
+        && (i + 2 >= n || toks[i + 2].group != a.group);
+    // Not part of a date, and not among the tags.
+    let lone = |j: usize| j >= n || toks[j].class != Class::Number || toks[j].dash;
+    let free = a.depth == 0 && b.depth == 0 && i > 0 && lone(i + 2);
+    let no_tags = !toks[..i].iter().any(|t| t.class == Class::Tech);
+    let padded_pair = free
+        && no_tags
+        && a.digits == 2
+        && b.digits == 2
+        && a.text.starts_with('0')
+        && !a.dash
+        && (toks[i - 1].class == Class::Word || (toks[i - 1].class == Class::Year && a.hyph));
+    let dashed_pair = free && no_tags && a.dash && dotted && (i + 2 >= n || toks[i + 2].dash);
+    if !(boxed || padded_pair || dashed_pair) {
+        return None;
+    }
+    let (s, e) = (a.num, b.num);
+    mark_run(toks, i, 2, s, e);
+    Some(2)
 }
 
 // ---------------------------------------------------------------------------
@@ -1222,6 +1612,9 @@ struct Seg {
     tech: bool,
     /// Carries a full air date (`2015.07.21`).
     dated: bool,
+    /// Names several seasons (`S01-S03`, `Seasons 1-3`): a pack with no
+    /// single season.
+    many_seasons: bool,
     sample: bool,
     /// The year written between the show name and the marker.
     show_year: Option<i64>,
@@ -1410,6 +1803,22 @@ impl Scan<'_> {
                     continue;
                 }
             }
+            // Name Complete Season 2, Name The Complete Series
+            let stop_is_marker =
+                end < toks.len() && matches!(toks[end].class, Class::Marker | Class::Part);
+            if (t.low == "complete" || t.low == "all") && (stop_is_marker || followed) {
+                end -= 1;
+                if end > ts + 1 && toks[end - 1].low == "the" {
+                    end -= 1;
+                }
+                followed = true;
+                continue;
+            }
+            if t.low == "series" && end - 1 > ts + 1 && toks[end - 2].low == "complete" {
+                end -= 1;
+                followed = true;
+                continue;
+            }
             // Name Audio Latino DVDRip
             if followed && t.low == "audio" && t.class == Class::Word {
                 end -= 1;
@@ -1514,6 +1923,9 @@ struct Draft {
     anime: bool,
     /// Carries a source only films come from (`BluRay`, `CAM`, `PPV`).
     film_source: bool,
+    /// Written with spaces, the way a library names things, not with
+    /// dots or underscores the way releases are.
+    spaced: bool,
     /// The name starts with its episode number.
     lead_episode: bool,
     /// The name starts with its year (`2009.some.title.dvd`).
@@ -1527,7 +1939,7 @@ fn analyze(text: &str, o: Opts) -> Seg {
     let mut toks = tokenize(text);
     promote_bracket_title(&mut toks);
     classify_sequences(&mut toks);
-    classify_markers(&mut toks, o.season_words);
+    classify_markers(&mut toks, o);
     let mut d = Draft::new(text, toks, o);
     if d.toks.is_empty() {
         return d.seg;
@@ -1636,6 +2048,7 @@ impl Draft {
         };
         Self {
             caseless: !text.chars().any(char::is_lowercase),
+            spaced: text.contains(' '),
             anime,
             film_source,
             toks,
@@ -1694,6 +2107,7 @@ impl Draft {
                 continue;
             }
             self.marker.get_or_insert(i);
+            self.seg.many_seasons |= t.season.is_none() && t.episode.is_none();
             if self.seg.episode.is_some() {
                 continue;
             }
@@ -1935,6 +2349,15 @@ impl Draft {
             skip = 2;
         }
         let has_year = toks.iter().any(|t| t.class == Class::Year);
+        // `[Grp] 86 - Name - 09`: the number further on is the episode.
+        if !padded
+            && !self.o.tv
+            && toks[ts + skip..]
+                .iter()
+                .any(|t| t.depth == 0 && t.dash && t.class == Class::Number)
+        {
+            return;
+        }
         let rest_free = toks[ts + skip..]
             .iter()
             .any(|t| t.depth == 0 && !is_noise(t));
@@ -2093,6 +2516,7 @@ impl Draft {
                 || toks[j + 1].depth > 0
                 || toks[j + 1].dash
                 || is_noise(&toks[j + 1])
+                || toks[j + 1].text == "&"
                 || matches!(toks[j + 1].class, Class::Number | Class::Date | Class::Year);
             let sequel = t.digits == 1 && !t.versioned && !self.anime && !self.o.tv;
             if (t.digits == 4 && v >= 1900) || !terminal || sequel {
@@ -2175,6 +2599,13 @@ impl Draft {
                 self.seg.episode = Some(v);
                 self.end -= 1;
             }
+            return;
+        }
+        // `Name 237` and nothing else: a number in a title. Tags after it,
+        // a fansub group, a season folder or zero padding make it an episode.
+        // So does scene spelling (`name.525`, `name_102`), where the digits
+        // are how releases number episodes.
+        if end >= n && self.spaced && !self.anime && !self.o.tv && !padded && !t.versioned {
             return;
         }
         // A film source says a plain number is part of the title.
@@ -2621,6 +3052,17 @@ pub fn parse_path(path: &str) -> ParsedRelease {
         };
         if !title.is_empty() || file.season_word {
             return episode(title, file.show_year, file.season, None);
+        }
+    }
+    // Several seasons in one pack: a show, with no single season.
+    if file.many_seasons && !movie_hint {
+        let title = if file.title.is_empty() {
+            show_title
+        } else {
+            &file.title
+        };
+        if !title.is_empty() {
+            return episode(title, file.show_year, None, None);
         }
     }
     // A dated broadcast (`Show.2015.07.21.Guest`) is an episode with no number.
@@ -3521,6 +3963,862 @@ mod tests {
         );
         let heidi = parse_path("Tin Audio Latino DVDRip [cap. 3 Al 18]");
         assert_eq!((heidi.title.as_str(), heidi.episode), ("Tin", Some(3)));
+    }
+
+    // -----------------------------------------------------------------
+    // The grammar matrix: every marker family crossed with the dimensions
+    // it must not depend on (see the module doc).
+    // -----------------------------------------------------------------
+
+    /// Invented shows: plain, with a sequel digit, with a number inside,
+    /// hyphenated, and with a year in brackets (which goes to `year`).
+    const SHOWS: [(&str, &str); 5] = [
+        ("Quiet Harbor", "Quiet Harbor"),
+        ("Nine Lanterns 2", "Nine Lanterns 2"),
+        ("The 4400 Club", "The 4400 Club"),
+        ("Mid-Winter", "Mid-Winter"),
+        ("Quiet Harbor (2015)", "Quiet Harbor"),
+    ];
+
+    fn key(s: &str) -> String {
+        key_of(s)
+    }
+
+    /// Write `words` with spaces, dots or underscores between them.
+    fn lay(words: &str, sep: char) -> String {
+        if sep == ' ' {
+            words.to_string()
+        } else {
+            words.replace(' ', &sep.to_string())
+        }
+    }
+
+    struct Matrix {
+        cells: usize,
+        failed: Vec<String>,
+    }
+
+    impl Matrix {
+        fn new() -> Self {
+            Self {
+                cells: 0,
+                failed: Vec::new(),
+            }
+        }
+
+        fn check(
+            &mut self,
+            name: &str,
+            kind: ReleaseKind,
+            title: Option<&str>,
+            season: Option<i64>,
+            episode: Option<i64>,
+        ) {
+            self.cells += 1;
+            let p = parse_path(name);
+            let title_ok = title.is_none_or(|t| key(t) == key(&p.title));
+            if p.kind != kind || !title_ok || p.season != season || p.episode != episode {
+                self.failed.push(format!(
+                    "{name}  => {:?} {:?} s{:?} e{:?} (want {kind:?} {title:?} s{season:?} e{episode:?})",
+                    p.kind, p.title, p.season, p.episode
+                ));
+            }
+        }
+
+        /// Every show, every separator, with and without release tags.
+        fn episode_after_title(&mut self, marker: &str, season: Option<i64>, episode: i64) {
+            for (written, title) in SHOWS {
+                for sep in [' ', '.', '_'] {
+                    for tail in ["", " 720p HDTV x264-GRP", " Some Name 1080p WEB-DL"] {
+                        let name = lay(&format!("{written} {marker}{tail}"), sep);
+                        self.check(
+                            &name,
+                            ReleaseKind::Episode,
+                            Some(title),
+                            season,
+                            Some(episode),
+                        );
+                    }
+                }
+            }
+        }
+
+        fn finish(self, family: &str) {
+            println!("{family}: {} cells", self.cells);
+            let n = self.failed.len();
+            assert!(
+                n == 0,
+                "{family}: {n} of {} cells failed\n{}",
+                self.cells,
+                self.failed.join("\n")
+            );
+        }
+    }
+
+    #[test]
+    fn matrix_season_and_episode_in_one_marker() {
+        let mut m = Matrix::new();
+        for (marker, s, e) in [
+            ("S02E05", 2, 5),
+            ("s02e05", 2, 5),
+            ("S2E5", 2, 5),
+            ("S002E005", 2, 5),
+            ("S02E105", 2, 105),
+            ("S12E05", 12, 5),
+            ("S00E05", 0, 5),
+            ("S2019E05", 2019, 5),
+            ("S02.E05", 2, 5),
+            ("S02 E05", 2, 5),
+            ("S02-E05", 2, 5),
+            ("S02 - E05", 2, 5),
+            ("S02xE05", 2, 5),
+            ("S02x05", 2, 5),
+            ("S02EP05", 2, 5),
+            ("S02 EP05", 2, 5),
+            ("S02 Ep.05", 2, 5),
+            ("S02 Ep 05", 2, 5),
+            ("S02 Ep. 05", 2, 5),
+            ("S02 Episode 05", 2, 5),
+            ("S02 E 05", 2, 5),
+            ("S02 05", 2, 5),
+            ("[S02E05]", 2, 5),
+            ("(S02E05)", 2, 5),
+            ("{S02E05}", 2, 5),
+            ("- S02E05 -", 2, 5),
+            ("S02E05v2", 2, 5),
+            ("S02E05a", 2, 5),
+            ("S02E05 END", 2, 5),
+            ("S02E05 FINAL", 2, 5),
+            ("S02E05-E06", 2, 5),
+            ("S02E05E06", 2, 5),
+            ("S02E05-06", 2, 5),
+            ("S02E05+E06", 2, 5),
+            ("S02E05 & E06", 2, 5),
+            ("S02E05-E06-E07", 2, 5),
+            ("S02E05 - E07", 2, 5),
+            ("S02 E05-E07", 2, 5),
+            ("S02 Ep.05-07", 2, 5),
+            ("S02 Ep(05-07)", 2, 5),
+            ("S02 Ep #05", 2, 5),
+            ("S02 Eps 05-07", 2, 5),
+            ("S02E05 to E07", 2, 5),
+            ("S02E05~07", 2, 5),
+            ("[2x05-08 of 16]", 2, 5),
+            ("2x005", 2, 5),
+            ("T02E05", 2, 5),
+            ("2x05", 2, 5),
+            ("02x05", 2, 5),
+            ("2X05", 2, 5),
+            ("2x5", 2, 5),
+            ("12x05", 12, 5),
+            ("2x105", 2, 105),
+            ("2 x 05", 2, 5),
+            ("[2x05]", 2, 5),
+            ("(2x05)", 2, 5),
+            ("- 2x05 -", 2, 5),
+            ("2x05-06", 2, 5),
+            ("2x05x06", 2, 5),
+            ("2x05-2x06", 2, 5),
+            ("2×05", 2, 5),
+        ] {
+            m.episode_after_title(marker, Some(s), e);
+        }
+        // In folders: the show above, the marker alone in the file.
+        for file in [
+            "S02E05.mkv",
+            "S02E05 - Some Name.mkv",
+            "2x05 - Some Name.mkv",
+            "s02e05.720p.web.mkv",
+        ] {
+            for (written, title) in SHOWS {
+                m.check(
+                    &format!("tv/{written}/Season 2/{file}"),
+                    ReleaseKind::Episode,
+                    Some(title),
+                    Some(2),
+                    Some(5),
+                );
+                m.check(
+                    &format!("{written}/{file}"),
+                    ReleaseKind::Episode,
+                    Some(title),
+                    Some(2),
+                    Some(5),
+                );
+            }
+        }
+        m.finish("SxxEyy / NxNN");
+    }
+
+    #[test]
+    fn matrix_season_word_and_episode_word() {
+        let mut m = Matrix::new();
+        // (season word, episode word) written before their numbers.
+        for (sw, ew) in [
+            ("Season", "Episode"),
+            ("Season", "Ep"),
+            ("Season", "Ep."),
+            ("Season", "E"),
+            ("Saison", "Épisode"),
+            ("Saison", "Episode"),
+            ("Temporada", "Capitulo"),
+            ("Temporada", "Capítulo"),
+            ("Temporada", "Episodio"),
+            ("Temporada", "Episódio"),
+            ("Temp", "Cap"),
+            ("Stagione", "Episodio"),
+            ("Stagione", "Puntata"),
+            ("Staffel", "Folge"),
+            ("Staffel", "Episode"),
+            ("Seizoen", "Aflevering"),
+            ("Seizoen", "Afl"),
+            ("Sezon", "Odcinek"),
+            ("Sezon", "Bölüm"),
+            ("Sezon", "Seriya"),
+            ("Сезон", "Серия"),
+            ("Сезон", "Эпизод"),
+            ("시즌", "에피소드"),
+        ] {
+            for form in [
+                format!("{sw} 2 {ew} 5"),
+                format!("{sw} 02 {ew} 05"),
+                format!("{} 2 {} 5", sw.to_uppercase(), ew.to_uppercase()),
+                format!("{} 2 {} 5", sw.to_lowercase(), ew.to_lowercase()),
+                format!("{sw} 2 - {ew} 5"),
+                format!("{sw} 2, {ew} 5"),
+                format!("({sw} 2 {ew} 5)"),
+                format!("[{sw} 2 {ew} 5]"),
+                format!("- {sw} 2 {ew} 5 -"),
+                format!("{sw} 2 {ew} 5-7"),
+                format!("{sw} 2 {ew} 5 END"),
+            ] {
+                m.episode_after_title(&form, Some(2), 5);
+            }
+        }
+        // Words written after their numbers, and the CJK counters.
+        for form in [
+            "2.Sezon 5.Bölüm",
+            "2. Sezon 5. Bölüm",
+            "2 Sezon 5 Bolum",
+            "2 сезон 5 серия",
+            "2 sezon 5 seria",
+            "2 sezon 5 seriya",
+            "2.sez.5.ser",
+            "2nd Season Episode 5",
+            "2nd Season - 05",
+            "Season 2 - 05",
+            "Season 2 05",
+            "Season 2 Episodes 5-7",
+            "Season 2 Ep(05-07)",
+            "Season 2 Ep 5 & 6",
+            "Season 2 Ep #5",
+            "Season 2 - Episode 05 - Some Name",
+            "2ª Temporada - 05",
+            "Temporada 2 - 05 ao 07",
+            "Temporada 2 [Cap.205]",
+            "Season Two Episode 5",
+            "Second Season - 05",
+            "第2季 第5集",
+            "第2期 第5話",
+            "第二季 第五集",
+            "第2季第5集",
+            "시즌 2 5화",
+            "시즌2 5회",
+            "2기 5화",
+        ] {
+            m.episode_after_title(form, Some(2), 5);
+        }
+        // `Name S2 - 05`: the season tag before a bare number is reported
+        // and also stays in the title (the Sonarr reading of fansub names).
+        for (written, _) in SHOWS {
+            for name in [
+                format!("{written} S2 - 05"),
+                format!("[Grp] {written} S2 - 05 [720p].mkv"),
+                format!("[Grp] {written} - 05 [S2-05] [720p].mkv"),
+            ] {
+                let p = parse_path(&name);
+                m.cells += 1;
+                if (p.kind, p.episode) != (ReleaseKind::Episode, Some(5))
+                    || p.season.is_some_and(|s| s != 2)
+                {
+                    m.failed.push(format!("{name} => {p:?}"));
+                }
+            }
+        }
+        // An episode word alone: the season is not invented.
+        for form in [
+            "Episode 5",
+            "Episode 05",
+            "EPISODE 5",
+            "episode 5",
+            "Episode.5",
+            "Episode #5",
+            "Episode 5 END",
+            "Episode 5-7",
+            "Ep 5",
+            "Ep.5",
+            "Ep. 05",
+            "Ep05",
+            "EP05",
+            "E05",
+            "e05",
+            "E005",
+            "E05v2",
+            "E05-E07",
+            "E05 - E07",
+            "E05E06",
+            "#05",
+            "#005",
+            "#005",
+            "(Ep 5)",
+            "[E05]",
+            "- Episode 5 -",
+            "Épisode 5",
+            "Capitulo 5",
+            "Capítulo 05",
+            "Cap 5",
+            "Episodio 5",
+            "Puntata 5",
+            "Folge 5",
+            "Aflevering 5",
+            "Odcinek 5",
+            "Bölüm 5",
+            "5.Bölüm",
+            "Серия 5",
+            "5 серия",
+            "Эпизод 05",
+            "5 seriya",
+            "第5話",
+            "第5集",
+            "第五話",
+            "5화",
+            "5회",
+            "에피소드 5",
+        ] {
+            m.episode_after_title(form, None, 5);
+        }
+        // In folders.
+        for (written, title) in SHOWS {
+            for (folder, file) in [
+                ("Season 2", "Episode 5.mkv"),
+                ("Season 02", "Ep 05 - Some Name.mkv"),
+                ("Saison 2", "Épisode 5.mkv"),
+                ("Temporada 2", "Capitulo 5.mkv"),
+                ("Staffel 2", "Folge 5.mkv"),
+                ("Stagione 2", "Episodio 5.mkv"),
+                ("Seizoen 2", "Aflevering 5.mkv"),
+                ("Сезон 2", "Серия 5.mkv"),
+                ("2 сезон", "5 серия.mkv"),
+                ("S02", "E05.mkv"),
+                ("Season 2", "E05 - Some Name.mkv"),
+                ("第2季", "第5集.mkv"),
+            ] {
+                m.check(
+                    &format!("{written}/{folder}/{file}"),
+                    ReleaseKind::Episode,
+                    Some(title),
+                    Some(2),
+                    Some(5),
+                );
+            }
+        }
+        m.finish("season word + episode word");
+    }
+
+    #[test]
+    fn matrix_bare_and_absolute_numbers() {
+        let mut m = Matrix::new();
+        for (written, title) in SHOWS {
+            let under = written.replace(' ', "_");
+            let dotted = written.replace(' ', ".");
+            for (name, episode) in [
+                (format!("[Grp] {written} - 05 [720p].mkv"), 5),
+                (format!("[Grp] {written} - 005 [720p].mkv"), 5),
+                (format!("[Grp] {written} - 105 [720p].mkv"), 105),
+                (format!("[Grp] {written} - 1005 [720p].mkv"), 1005),
+                (format!("[Grp] {written} - 05v2 [720p].mkv"), 5),
+                (format!("[Grp] {written} - 05 END [720p].mkv"), 5),
+                (format!("[Grp] {written} - 05 FINAL [720p].mkv"), 5),
+                (format!("[Grp] {written} - 05 (1080p) [ABCD1234].mkv"), 5),
+                (format!("[Grp]_{under}_-_05_[ABCD1234].mkv"), 5),
+                (format!("[Grp].{dotted}.-.05.[720p].mkv"), 5),
+                (format!("[Grp] {written} 05 [720p].mkv"), 5),
+                (format!("[Grp] {written} [05][720p].mkv"), 5),
+                (format!("[Grp] {written} - 05-06 [720p].mkv"), 5),
+                (format!("[Grp] {written} - 05~06 [720p].mkv"), 5),
+                (format!("[Grp] {written} - 05 & 06 [720p].mkv"), 5),
+                (format!("[Grp] {written} - 05 - Some Name [720p].mkv"), 5),
+                (format!("[Grp] {written} - Episode 05 [720p].mkv"), 5),
+                (format!("[Grp] {written} - E05 [720p].mkv"), 5),
+                (format!("[Grp] {written} - #05 [720p].mkv"), 5),
+                (format!("{written} - 05.mkv"), 5),
+                (format!("{written} - 05 - Some Name.mkv"), 5),
+                (format!("{written} - 05 (1080p).mkv"), 5),
+                (format!("{written} - 005.mkv"), 5),
+                (format!("{written} - 05v2.mkv"), 5),
+                (format!("{under}_-_05.mkv"), 5),
+                (format!("{dotted}.-.05.720p.mkv"), 5),
+            ] {
+                m.check(
+                    &name,
+                    ReleaseKind::Episode,
+                    Some(title),
+                    None,
+                    Some(episode),
+                );
+            }
+            // The season from a folder, the number from the file.
+            for file in [
+                "05.mkv".to_string(),
+                "05 - Some Name.mkv".to_string(),
+                "5 - Some Name.mkv".to_string(),
+                "05 Some Name.mkv".to_string(),
+                "005.mkv".to_string(),
+                format!("{written} - 05.mkv"),
+                format!("{written} - 05 - Some Name.mkv"),
+                format!("{written} 05.mkv"),
+                format!("[Grp] {written} - 05 [720p].mkv"),
+            ] {
+                for folder in ["Season 2", "Season 02", "S02", "Saison 2", "Staffel 2"] {
+                    m.check(
+                        &format!("tv/{written}/{folder}/{file}"),
+                        ReleaseKind::Episode,
+                        Some(title),
+                        Some(2),
+                        Some(5),
+                    );
+                }
+            }
+            m.check(
+                &format!("{written}/05.mkv"),
+                ReleaseKind::Episode,
+                Some(title),
+                None,
+                Some(5),
+            );
+            m.check(
+                &format!("{written}/05 - Some Name.mkv"),
+                ReleaseKind::Episode,
+                Some(title),
+                None,
+                Some(5),
+            );
+        }
+        // Dates are not episodes.
+        for name in [
+            "quiet.harbor.18.09.00.avi",
+            "Quiet Harbor 10-19-12.mp4",
+            "Quiet Harbor 2012-10-19.mp4",
+            "Quiet Harbor 19.10.2012 720p HDTV.mkv",
+        ] {
+            m.cells += 1;
+            let p = parse_path(name);
+            if p.episode.is_some() || p.season.is_some() {
+                m.failed.push(format!("{name} => {p:?}"));
+            }
+        }
+        m.check(
+            "Quiet Harbor - 105 - Some Name - 1-09-70.avi",
+            ReleaseKind::Episode,
+            Some("Quiet Harbor"),
+            None,
+            Some(105),
+        );
+        m.check(
+            "[Grp] 86 - Quiet Harbor - 09 (1080p) [ABCD1234].mkv",
+            ReleaseKind::Episode,
+            Some("86 - Quiet Harbor"),
+            None,
+            Some(9),
+        );
+        m.check(
+            "[Grp] Quiet Harbor - 14.5 - Some Name.mkv",
+            ReleaseKind::Episode,
+            Some("Quiet Harbor"),
+            None,
+            Some(14),
+        );
+        m.check(
+            "9-1-1 S02",
+            ReleaseKind::Episode,
+            Some("9-1-1"),
+            Some(2),
+            None,
+        );
+        m.check(
+            "Quiet Harbor HD - S1-(001-035)",
+            ReleaseKind::Episode,
+            None,
+            Some(1),
+            Some(1),
+        );
+        m.finish("bare and absolute numbers");
+    }
+
+    #[test]
+    fn matrix_compact_numbers_and_pairs() {
+        let mut m = Matrix::new();
+        // Digits that hold season and episode. A show whose own name ends in
+        // a digit is left out: there the reading is anyone's guess.
+        for (written, title) in [SHOWS[0], SHOWS[3]] {
+            let dotted = written.replace(' ', ".");
+            let under = written.replace(' ', "_");
+            for name in [
+                format!("{dotted}.205.mkv"),
+                format!("{under}_205.mp4"),
+                format!("{dotted}.205.hdtv-grp.mkv"),
+                format!("{dotted}.0205.hdtv-grp.mkv"),
+                format!("{written} 205 720p HDTV x264"),
+                format!("{under}_205_hdtv.mkv"),
+                format!("{dotted}.S02.05.720p.mkv"),
+                format!("{written} S02 05.mkv"),
+                format!("{written} S2 5.mkv"),
+                format!("{written} S2-05.mkv"),
+                format!("{written} [S2-05].mkv"),
+                format!("{written} (S2-05).mkv"),
+                format!("{written} 02-05.mkv"),
+                format!("{written} 2-05.mkv"),
+                format!("{written} 02.05.mkv"),
+                format!("{dotted}.02.05.hdtv.mkv"),
+                format!("{written} 02_05.mkv"),
+                format!("{written} [2.05].mkv"),
+                format!("{written} [02.05].mkv"),
+                format!("{written} - 2.05 - Some Name.mkv"),
+                format!("{written} - 02.05 - Some Name.mkv"),
+                format!("{written} Season 2 05.mkv"),
+                format!("{written} [205] Some Name.mkv"),
+                format!("tv/{written}/Season 2/{written} 205.mkv"),
+                format!("tv/{written}/Season 2/205.mkv"),
+                format!("tv/{written}/Season 2/205 - Some Name.mkv"),
+                format!("tv/{written}/Season 2/2-05 - Some Name.mkv"),
+            ] {
+                m.check(&name, ReleaseKind::Episode, Some(title), Some(2), Some(5));
+            }
+        }
+        m.finish("compact numbers and pairs");
+    }
+
+    #[test]
+    fn matrix_n_of_m() {
+        let mut m = Matrix::new();
+        for form in [
+            "5of9",
+            "5Of9",
+            "5OF9",
+            "05of09",
+            "5 of 9",
+            "05 of 09",
+            "5 Of 9",
+            "(5 of 9)",
+            "[5 of 9]",
+            "(5of9)",
+            "- 5 of 9 -",
+            "Part 5 of 9",
+            "Part 5of9",
+            "Ep 5 of 9",
+            "Episode 5 of 9",
+            "5 de 9",
+            "5 di 9",
+            "5 von 9",
+            "5 van 9",
+            "5 из 9",
+            "5 iz 9",
+            "5iz9",
+        ] {
+            m.episode_after_title(form, None, 5);
+        }
+        for form in [
+            "Series 2 5of9",
+            "Series 2 5 of 9",
+            "Season 2 5of9",
+            "Season 2 5 of 9",
+            "S02 5of9",
+            "Season 2 (5 of 9)",
+        ] {
+            m.episode_after_title(form, Some(2), 5);
+        }
+        // Discs are not episodes.
+        for name in [
+            "Quiet Harbor CD2 of 3.avi",
+            "Quiet Harbor Disc 2 of 3",
+            "Quiet.Harbor.1999.CD1of2.DVDRip.avi",
+        ] {
+            let p = parse_path(name);
+            m.cells += 1;
+            if p.kind != ReleaseKind::Movie {
+                m.failed.push(format!("{name} => {p:?}"));
+            }
+        }
+        m.finish("N of M");
+    }
+
+    #[test]
+    fn matrix_season_packs() {
+        let mut m = Matrix::new();
+        for (written, title) in SHOWS {
+            for form in [
+                "S02",
+                "s02",
+                "S2",
+                "Season 2",
+                "Season 02",
+                "SEASON 2",
+                "season 2",
+                "Season 2 Complete",
+                "Complete Season 2",
+                "Season Two",
+                "2nd Season",
+                "Second Season",
+                "Saison 2",
+                "Temporada 2",
+                "2ª Temporada",
+                "2a Temporada",
+                "Temp 2",
+                "Staffel 2",
+                "Stagione 2",
+                "Seizoen 2",
+                "Sezon 2",
+                "2.Sezon",
+                "2 Sezon",
+                "Сезон 2",
+                "Сезон: 2",
+                "2 сезон",
+                "第2季",
+                "第二季",
+                "第2期",
+                "시즌 2",
+                "시즌2",
+                "2기",
+                "(Season 2)",
+                "[Season 2]",
+                "[S02]",
+                "- Season 2",
+                "- S02 -",
+                "Season 2 (2016)",
+                "S02 1080p WEB-DL x264-GRP",
+                "Season 2 720p BluRay",
+                "S02 COMPLETE 720p",
+                "S02 Season 2 720p WebRip",
+                "Season 2 S02 720p WEBRip x265 Complete",
+                "Season 2 [1080p] [Multi-Subs]",
+            ] {
+                for sep in [' ', '.', '_'] {
+                    let name = lay(&format!("{written} {form}"), sep);
+                    m.check(&name, ReleaseKind::Episode, Some(title), Some(2), None);
+                }
+            }
+            for folder in [
+                "Season 2",
+                "Season 02",
+                "S02",
+                "Saison 2",
+                "Temporada 2",
+                "Staffel 2",
+                "Сезон 2",
+                "第2季",
+            ] {
+                m.check(
+                    &format!("{written}/{folder}"),
+                    ReleaseKind::Episode,
+                    Some(title),
+                    Some(2),
+                    None,
+                );
+                m.check(
+                    &format!("tv/{written}/{folder}/"),
+                    ReleaseKind::Episode,
+                    Some(title),
+                    Some(2),
+                    None,
+                );
+            }
+            // Several seasons: no single one is reported.
+            for form in [
+                "S01-S03",
+                "S01--S03",
+                "S01-S02-S03",
+                "S01 S02 S03",
+                "S01 - S03",
+                "S01 to S03",
+                "Seasons 1-3",
+                "Season 1-3",
+                "Seasons 1 - 3",
+                "Season 1 2 3",
+                "Season 1, 2, 3",
+                "Seasons 1 & 2",
+                "Season 1 & 2",
+                "Seasons 1 to 3",
+                "Season 1 to 3",
+                "Seasons 1 + 2",
+                "Season 1,2,3",
+                "Season 1 , 2 , 3",
+                "Season 1, 2 & 3",
+                "Complete Season 1,2,3 406p",
+                "Season 20 21 22",
+                "(Season 1 2 3)",
+                "Seasons 1-14",
+                "Season 1 2 3 + 4 Movies",
+                "Seasons 01 & 02 1080p",
+                "All Seasons (1-3)",
+                "Complete Seasons 1-3",
+                "Temporadas 1 2 3",
+                "Temporadas 1-3",
+                "Staffel 1-3",
+                "Saisons 1-3",
+                "Сезон: 1-3",
+                "Сезоны 1-3",
+                "Сезон: 1, 2",
+                "Complete Series",
+                "The Complete Series",
+                "Complete Series S01-S03 720p",
+            ] {
+                for sep in [' ', '.'] {
+                    let name = lay(&format!("{written} {form}"), sep);
+                    let p = parse_path(&name);
+                    m.cells += 1;
+                    if p.kind != ReleaseKind::Episode
+                        || p.season.is_some()
+                        || p.episode.is_some()
+                        || key(&p.title) != key(title)
+                    {
+                        m.failed.push(format!(
+                            "{name} => {:?} {:?} s{:?} e{:?}",
+                            p.kind, p.title, p.season, p.episode
+                        ));
+                    }
+                }
+            }
+        }
+        m.finish("season packs");
+    }
+
+    #[test]
+    fn matrix_films_with_numbers_stay_films() {
+        let mut m = Matrix::new();
+        for (name, title, year) in [
+            ("Nine Lanterns 2 (2019)", "Nine Lanterns 2", Some(2019)),
+            (
+                "Nine Lanterns 2 (2019) [1080p]",
+                "Nine Lanterns 2",
+                Some(2019),
+            ),
+            (
+                "Nine.Lanterns.2.2019.1080p.BluRay.x264-GRP",
+                "Nine Lanterns 2",
+                Some(2019),
+            ),
+            ("Nine Lanterns 2", "Nine Lanterns 2", None),
+            ("Nine Lanterns 2.mkv", "Nine Lanterns 2", None),
+            (
+                "Nine.Lanterns.2.1080p.BluRay.x264-GRP.mkv",
+                "Nine Lanterns 2",
+                None,
+            ),
+            ("The 4400 Club", "The 4400 Club", None),
+            ("The 4400 Club.mkv", "The 4400 Club", None),
+            ("The 4400 Club (2004)", "The 4400 Club", Some(2004)),
+            (
+                "The.4400.Club.2004.1080p.BluRay.x264-GRP",
+                "The 4400 Club",
+                Some(2004),
+            ),
+            ("The.4400.Club.1080p.WEB-DL.mkv", "The 4400 Club", None),
+            ("Room 237", "Room 237", None),
+            ("Room 237.mkv", "Room 237", None),
+            ("Room 237 (2012)", "Room 237", Some(2012)),
+            ("Room.237.2012.720p.BluRay.x264-GRP", "Room 237", Some(2012)),
+            ("Room.237.720p.BluRay.x264-GRP", "Room 237", None),
+            ("Apollo 13 1995 1080p", "Apollo 13", Some(1995)),
+            ("Apollo 13 (1995)", "Apollo 13", Some(1995)),
+            (
+                "Apollo.13.1995.1080p.BluRay.x264-GRP",
+                "Apollo 13",
+                Some(1995),
+            ),
+            ("Apollo 13.mkv", "Apollo 13", None),
+            ("Apollo.13.1080p.BluRay.x264-GRP.mkv", "Apollo 13", None),
+            ("Quiet Harbor 1999", "Quiet Harbor", Some(1999)),
+            ("Quiet Harbor 2049 (2017)", "Quiet Harbor 2049", Some(2017)),
+            (
+                "Quiet Harbor Part 2 (2011)",
+                "Quiet Harbor Part 2",
+                Some(2011),
+            ),
+            (
+                "Quiet Harbor Vol 2 (2004)",
+                "Quiet Harbor Vol 2",
+                Some(2004),
+            ),
+            (
+                "Quiet Harbor Chapter 3 (2019)",
+                "Quiet Harbor Chapter 3",
+                Some(2019),
+            ),
+            (
+                "Quiet.Harbor.Chapter.3.2019.1080p.BluRay",
+                "Quiet Harbor Chapter 3",
+                Some(2019),
+            ),
+            ("Mid-Winter 2 (2011)", "Mid-Winter 2", Some(2011)),
+            ("Mid-Winter 2 1080p BluRay x264", "Mid-Winter 2", None),
+            ("Quiet Harbor 2 1080p BluRay", "Quiet Harbor 2", None),
+            ("Quiet Harbor - 2 (2013)", "Quiet Harbor - 2", Some(2013)),
+            (
+                "movies/Quiet Harbor 3/Quiet Harbor 3.mkv",
+                "Quiet Harbor 3",
+                None,
+            ),
+            ("movies/Room 205.mkv", "Room 205", None),
+            ("movies/Room 205 1080p.mkv", "Room 205", None),
+            ("movies/Quiet Harbor 13.mkv", "Quiet Harbor 13", None),
+            (
+                "movies/Quiet.Harbor.13.HDTV.x264-GRP.mkv",
+                "Quiet Harbor 13",
+                None,
+            ),
+            (
+                "movies/Quiet.Harbor.205.hdtv-grp.mkv",
+                "Quiet Harbor 205",
+                None,
+            ),
+            ("movies/Quiet Harbor 02 10.mkv", "Quiet Harbor 02 10", None),
+            ("movies/Quiet Harbor 11-13.mkv", "Quiet Harbor 11-13", None),
+            (
+                "movies/[Grp] Quiet Harbor 13 [1080p].mkv",
+                "Quiet Harbor 13",
+                None,
+            ),
+            (
+                "movies/Quiet Harbor Season 2 (2008).mkv",
+                "Quiet Harbor Season 2",
+                Some(2008),
+            ),
+            (
+                "Movies/Nine Lanterns 2 (2019)/Nine Lanterns 2 (2019).mkv",
+                "Nine Lanterns 2",
+                Some(2019),
+            ),
+            (
+                "Movies/Nine Lanterns 2 (2019)/Nine Lanterns 2.mkv",
+                "Nine Lanterns 2",
+                Some(2019),
+            ),
+            (
+                "films/Room 237 (2012)/Room 237 (2012) - 1080p.mkv",
+                "Room 237",
+                Some(2012),
+            ),
+        ] {
+            m.check(name, ReleaseKind::Movie, Some(title), None, None);
+            m.cells += 1;
+            if parse_path(name).year != year {
+                m.failed.push(format!(
+                    "{name} => year {:?}, want {year:?}",
+                    parse_path(name).year
+                ));
+            }
+        }
+        m.finish("films with numbers");
     }
 
     #[test]
