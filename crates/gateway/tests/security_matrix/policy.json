@@ -1686,6 +1686,92 @@
     },
     {
       "access": "member",
+      "at": "/api/recommender/seen",
+      "body": {
+        "impressionId": "0123456789abcdef0123456789abcdef",
+        "kind": "movie",
+        "tmdbIds": [
+          5
+        ]
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/recommender/seen",
+      "purpose": "which suggestion cards the caller had on screen",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "member",
+      "at": "/api/tonight",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/tonight",
+      "purpose": "owned titles the caller has not finished",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "member",
+      "at": "/api/tonight/event",
+      "body": {
+        "kind": "movie",
+        "mediaId": 1,
+        "mediaKind": "movie",
+        "tmdbId": 5
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/tonight/event",
+      "purpose": "the caller pressed play in the Tonight row",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "member",
       "at": "/api/tmdb/credits?type=movie&tmdbId=5",
       "body": null,
       "capped": null,
