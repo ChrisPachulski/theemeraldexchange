@@ -130,6 +130,16 @@ for (const n of Object.keys(SIDECARS)) {
   })))
 }
 
+// What anyone may ask a service says nothing about the household.
+for (const n of Object.keys(SIDECARS)) if (svc[n]) await section(`${n}: its public answers`, async () => {
+  for (const p of ['/health', '/healthz', '/version']) {
+    const r = await svc[n].ask('GET', p)
+    for (const [what, words] of [['where its files are', [svc[n].home, lib.root]], ["the IPTV provider's address", [PANEL_HOST]], ['a secret', Object.values(SECRETS)]]) {
+      if (words.some((w) => r.body.includes(w))) fail('sidecars', 'leak', `${n} GET ${p}`, `tells anyone ${what}`)
+    }
+  }
+})
+
 // ── 2. a member is not an administrator, nor a service ──────────────────────
 
 const roles = ['user', 'ADMIN', 'administrator', '']

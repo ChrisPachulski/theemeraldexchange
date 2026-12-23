@@ -4,7 +4,8 @@
 // gateway, Node or Rust, with this file playing Plex, Apple, Google, WorkOS,
 // Radarr, Sonarr and the services behind it.
 //
-//   promises.mjs <tree> <out.json> node|rust main|strict|outage   (node: under tsx)
+//   promises.mjs <tree> <out.json> node|rust main|strict|outage|unclaimed
+//   (node: under tsx)
 //
 // Every story first does what IS allowed. If that does not work the commit
 // lacks the feature (or this file cannot speak to it), and the story is
@@ -22,7 +23,7 @@ import { MARK, SECRETS, hkdf, jweEncrypt, now, readPrincipal, sidecar, streamTok
 
 const [tree, outFile, kind, phase] = process.argv.slice(2)
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-promises-'))
-process.on('uncaughtException', () => {})
+process.on('uncaughtException', () => { if (phase === 'boots') process.exit(4) })
 process.on('unhandledRejection', () => {})
 
 const findings = new Map()
@@ -92,8 +93,10 @@ function reply(host, method, url, headers, body) {
 const over = {
   PLEX_SERVER_ID: 'suite-plex-server', ALLOW_UNSCOPED_PLEX_LOGIN: '0', ADMINS: 'suite-legacy-admin',
   // Behind no trusted proxy, and with a write allowance small enough to spend.
+  ...(phase === 'unclaimed' ? { ADMIN_SUBS: '', ADMINS: '' } : {}),
   ...(phase === 'strict' ? { TRUST_CLIENT_IP_HEADERS: '0', ARR_MUTATE_RATE_CAPACITY: '3', ARR_MUTATE_RATE_REFILL: '1' } : {}),
 }
+if (phase === 'boots') Object.assign(over, JSON.parse(process.env.SUITE_OVER ?? '{}')) // settings.mjs
 const said = [] // the gateway's own log
 let shared = null
 let ips = 0
@@ -136,7 +139,7 @@ if (kind === 'node') {
   let dead = false
   proc.on('exit', () => { dead = true })
   for (let i = 0; i < 100; i++) {
-    if (dead) { process.stderr.write(`Error: the gateway stopped: ${said.join('').slice(-600)}\n`); process.exit(3) }
+    if (dead) { process.stderr.write(`Error: the gateway stopped: ${said.join('').slice(-600)}\n`); fs.rmSync(dir, { recursive: true, force: true }); process.exit(3) }
     if ((await ask('GET', '/api/health')).status === 200) break
     await new Promise((r) => setTimeout(r, 100))
   }
@@ -166,6 +169,13 @@ function ask(method, raw, { headers = {}, body, origin = 'http://gw.test', from 
     req.end(text ?? undefined)
   })
 }
+if (phase === 'boots') {
+  const up = (await ask('GET', '/api/auth/methods')).status || (await ask('GET', '/api/health')).status
+  stop()
+  fs.rmSync(dir, { recursive: true, force: true })
+  process.exit(up ? 0 : 4)
+}
+
 // (In the server's own process it must be the server's own library: a second
 // one closing the file would drop the first one's locks.)
 const db = (fn) => { if (shared) return fn(shared); const d = new DatabaseSync(path.join(dir, 'server.db')); d.exec('PRAGMA busy_timeout = 5000'); try { return fn(d) } finally { d.close() } }

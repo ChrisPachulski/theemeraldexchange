@@ -155,11 +155,11 @@ async function nodePermissions(why) {
   say('Node permissions done')
 }
 
-/** The stories of promises.mjs, in three households: one as it is deployed,
- *  one behind no trusted proxy and with small allowances, and one whose Radarr
- *  and Sonarr are down. */
+/** The stories of promises.mjs, in four households: one as it is deployed,
+ *  one behind no trusted proxy and with small allowances, one whose Radarr and
+ *  Sonarr are down, and a new one nobody owns yet. */
 async function promises(kind, env = {}) {
-  const phases = await Promise.all(['main', 'strict', 'outage'].map(async (phase) => {
+  const phases = await Promise.all(['main', 'strict', 'outage', 'unclaimed'].map(async (phase) => {
     const f = path.join(out, `promises-${kind}-${phase}.json`)
     const args = [tree, f, kind, phase]
     const log = `promises-${kind}-${phase}`
@@ -169,6 +169,10 @@ async function promises(kind, env = {}) {
     if (!j) skip(`promises (${phase}), ${kind === 'node' ? 'Node' : 'Rust'} gateway`, `it did not finish: ${tail(r)}`)
     return j
   }))
+  const f = path.join(out, `promises-${kind}-settings.json`)
+  const r = await run('node', ['--no-warnings', path.join(here, 'settings.mjs'), tree, f, kind, ...(kind === 'node' ? ['--import', tsx] : [])], { log: `promises-${kind}-settings`, limit: 300, env: { TMPDIR: tmp, ...env } })
+  if (read(f)) phases.push(read(f))
+  else skip(`settings, ${kind === 'node' ? 'Node' : 'Rust'} gateway`, `it did not finish: ${tail(r)}`)
   say(`${kind === 'node' ? 'Node' : 'Rust'} promises done`)
   const got = phases.filter(Boolean)
   return got.length ? { gateway: kind, findings: got.flatMap((x) => x.findings), asked: got.flatMap((x) => x.asked), not_asked: got.flatMap((x) => x.not_asked) } : null

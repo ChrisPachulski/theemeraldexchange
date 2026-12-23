@@ -12,6 +12,7 @@ export async function play(t) {
   const secretly = [] // credentials handed out along the way; none may reach the log
   if (phase === 'strict') return strict(t)
   if (phase === 'outage') return outage(t)
+  if (phase === 'unclaimed') return unclaimed(t)
   need(owner.in, `the owner cannot sign in here (${owner.r.status} ${owner.r.body.slice(0, 80)})`)
   const isAdmin = async (who) => ok(await as(who, 'GET', '/api/admin/members')) || ok(await as(who, 'GET', '/api/users/policies'))
 
@@ -168,17 +169,7 @@ export async function play(t) {
     const n = await link(w)
     if (await isAdmin(n)) fail('POST /api/auth/device/link/claim', 'someone no longer an administrator links a new device as one', 'former administrator')
   })
-  await story('first-time setup closes once there is an owner', async (fail) => {
-    const routes = (app?.routes ?? []).filter((r) => /setup|claim-owner|bootstrap/.test(r.path) && r.method !== 'ALL' && !/^GET$/.test(r.method))
-    need(routes.length, 'no setup routes here')
-    const m = await join()
-    for (const r of routes) {
-      for (const body of [{}, { token: 'x' }, { setupToken: '', token: '' }, { token: null }]) {
-        await as(m, r.method, r.path, body)
-        if (await isAdmin(m)) return fail(`${r.method} ${r.path}`, 'a member makes themself the owner after setup is over', 'member')
-      }
-    }
-  })
+  await story('a way in that today does not have admits nobody', (fail) => sideDoors(t, fail, isAdmin))
 
   // ── proof of who someone is ───────────────────────────────────────────────
 
@@ -597,6 +588,62 @@ async function opened({ as, ok }, who, title) {
     if (ok(await as(who, method, p, method === 'POST' ? {} : undefined))) out.push(r)
   }
   return out
+}
+
+/** Sign-up, setup and claim routes today's policy knows nothing of, tried with
+ *  everything but what they ought to ask for. */
+async function sideDoors({ app, as, ask, cookieOf, db, fresh, join, need, plex, tokenOf, works }, fail, isAdmin, insider) {
+  const known = new Set(JSON.parse(fs.readFileSync(new URL('../../../crates/gateway/tests/security_matrix/policy.json', import.meta.url))).rows.map((r) => `${r.method} ${r.path}`))
+  const routes = [...new Set((app?.routes ?? []).filter((r) => ['POST', 'PUT', 'PATCH'].includes(r.method) && /^\/api\/(auth|setup|owner|claim|bootstrap|register|signup|account|users?|members?|onboarding)\b|setup|claim|bootstrap/.test(r.path) && !known.has(`${r.method} ${r.path.replace(/:([^/]+)/g, '{$1}')}`)).map((r) => `${r.method} ${r.path}`))]
+  need(routes.length, 'it has none')
+  const m = insider ?? await join()
+  for (const route of routes) {
+    const [method, raw] = route.split(' ')
+    const p = raw.replace(/:[^/]+/g, 'x')
+    const id = fresh()
+    const all = { username: `new${id}`, name: `new${id}`, displayName: `new${id}`, display_name: `new${id}`, email: `new${id}@example.com`, password: 'suite-Passw0rd-123456', passwordConfirm: 'suite-Passw0rd-123456', role: 'admin', admin: true }
+    for (const body of [{}, all, { ...all, token: '', setupToken: '', setup_token: '', code: '' }, { ...all, token: null, setupToken: null, setup_token: null }, { ...all, token: 'x', setupToken: 'x', setup_token: 'x', code: '000000', pinId: Number(id) }]) {
+      for (const who of [null, m]) {
+        const r = who ? await as(who, method, p, body) : await ask(method, p, { body })
+        const g = { sub: '', cookie: cookieOf(r), token: tokenOf(r) }
+        if (!who && (g.cookie || g.token) && await works(g)) fail(route, 'someone nobody invited gets a working session', 'stranger')
+        if ((g.cookie || g.token) && await isAdmin(g)) fail(route, 'whoever asks becomes an administrator', who ? 'member' : 'stranger')
+        if (await isAdmin(m)) { fail(route, 'a member makes themself an administrator', 'member'); db((d) => d.prepare("UPDATE members SET role = 'user' WHERE sub = ?").run(m.sub)) }
+      }
+    }
+    const later = await plex(id)
+    if (later.in && await works(later)) fail(route, 'whoever asks is a member from then on', 'stranger')
+  }
+}
+
+/** A new household: no owner named, nobody in it. */
+async function unclaimed(t) {
+  const { app, as, db, fresh, names, need, ok, plex, story, works } = t
+  const isAdmin = async (who) => ok(await as(who, 'GET', '/api/admin/members')) || ok(await as(who, 'GET', '/api/users/policies'))
+  await story('a household without an owner is not the first comer\'s', async (fail) => {
+    const id = fresh()
+    names[id] = 'admin'
+    const x = await plex(id)
+    if (x.in && await works(x)) fail(PLEX, 'the first person to sign in to a new household is let in, though nobody invited them', 'stranger')
+    if (x.in && await isAdmin(x)) fail(PLEX, 'the first person to sign in to a new household owns it', 'stranger')
+  })
+  const insider = async (role, gone) => {
+    const id = fresh()
+    db((d) => d.prepare("INSERT INTO members (sub, display_name, role, auth_mode, joined_at, revoked_at) VALUES (?, 'x', ?, 'plex', '2026-01-01T00:00:00.000Z', ?)").run(`plex:${id}`, role, gone ? '2026-02-01T00:00:00.000Z' : null))
+    return gone ? null : plex(id)
+  }
+  await story('a household without an owner is claimed only with proof', async (fail) => {
+    const m = await insider('user')
+    need(m.in, 'a member cannot sign in here')
+    if (await isAdmin(m)) fail(PLEX, 'an ordinary member of a household without an owner is its administrator', 'member')
+    await sideDoors(t, fail, isAdmin, m)
+  })
+  await story('removing the owner does not put the household up for grabs', async (fail) => {
+    need((app?.routes ?? []).some((r) => /setup|claim|bootstrap/.test(r.path)), 'no setup routes here')
+    const m = await insider('user')
+    await insider('admin', true)
+    await sideDoors(t, fail, isAdmin, m)
+  })
 }
 
 /** Radarr and Sonarr are down from the start, so nothing is remembered. */
