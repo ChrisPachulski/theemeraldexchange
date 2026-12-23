@@ -16,7 +16,7 @@ import {
   initCast,
   progressFromStatus,
   requestReceiverCaps,
-} from '../../clients/chromecast/sender/castSender'
+} from '../../src/lib/cast/castSender'
 
 const SERVER = 'https://emerald.example'
 
@@ -96,7 +96,7 @@ function makeCast(opts: { canDisplay?: (mime: string, codecs?: string) => boolea
       events: { EventType: { PLAYER_LOAD_COMPLETE: 'PLAYER_LOAD_COMPLETE', MEDIA_FINISHED: 'MEDIA_FINISHED', REQUEST_STOP: 'REQUEST_STOP' } },
       system: { EventType: { SHUTDOWN: 'shutdown' }, MessageType: { JSON: 'JSON' } },
       messages: {
-        MessageType: { LOAD: 'LOAD' },
+        MessageType: { LOAD: 'LOAD', MEDIA_STATUS: 'MEDIA_STATUS' },
         StreamType: { BUFFERED: 'BUFFERED', LIVE: 'LIVE' },
         HlsSegmentFormat: { FMP4: 'fmp4', TS: 'ts' },
         HlsVideoSegmentFormat: { FMP4: 'fmp4', MPEG2_TS: 'mpeg2_ts' },
@@ -597,6 +597,34 @@ describe('createReceiver', () => {
     expect(env.sent.some((s) => s.message.type === 'session_lost')).toBe(true)
   })
 
+  it('stops when the stream token has expired (heartbeat 401), like a reaped session', async () => {
+    const { receiver, f } = boot([[/heartbeat/, () => ({ status: 401 })], [/\.m3u8/, () => ({ text: TS_VARIANT })]])
+    await receiver.onLoad({ media: { customData: { serverUrl: SERVER, grant: HLS_GRANT } } })
+    timers.intervals[0].fn()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(env.sent.some((s) => s.message.type === 'session_lost')).toBe(true)
+    expect(f.calls.filter((c) => c.url.includes('/stop'))).toHaveLength(0)
+  })
+
+  it('reports no stream token to the senders: the media status goes out without its URLs', async () => {
+    const { receiver } = boot([[/\.m3u8/, () => ({ text: TS_VARIANT })]])
+    const loaded = (await receiver.onLoad({ media: { contentId: 'emerald:media:movie:42', customData: { serverUrl: SERVER, grant: HLS_GRANT, item: { kind: 'movie', id: 42 }, startSecs: 5 } } })) as { media: Record<string, unknown> }
+    const status = env.interceptors.get('MEDIA_STATUS')!({ playerState: 'PLAYING', media: loaded.media }) as { playerState: string; media: Record<string, unknown> }
+    expect(JSON.stringify(status)).not.toContain('TOK')
+    expect(status).toMatchObject({ playerState: 'PLAYING', media: { contentId: 'emerald:media:movie:42', customData: { delivery: 'hls', startSecs: 5, durationSecs: 3600 } } })
+    // The player keeps its own copy.
+    expect(loaded.media.contentUrl).toContain('t=TOK')
+    expect(env.interceptors.get('MEDIA_STATUS')!(null)).toBeNull()
+  })
+
+  it('tells the sender how far the transcoder has got', async () => {
+    const { receiver } = boot([[/master/, () => ({ text: MASTER })], [/index/, () => ({ text: `${TS_VARIANT}#EXTINF:4.5,\nseg1.ts\n` })]])
+    await receiver.onLoad({ media: { customData: { serverUrl: SERVER, grant: HLS_GRANT } } })
+    receiver.onCustomMessage({ senderId: 'sender-1', data: { type: 'edge?' } })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(env.sent.at(-1)).toMatchObject({ senderId: 'sender-1', message: { type: 'edge', secs: 10.5 } })
+  })
+
   it('answers the sender\u2019s capability question on the custom namespace', () => {
     const { receiver } = boot([])
     receiver.onCustomMessage({ senderId: 'sender-1', data: { type: 'caps?' } })
@@ -614,11 +642,20 @@ describe('castSender', () => {
 
   it('builds customData the receiver accepts, and refuses what it would refuse', () => {
     const data = buildCustomData({ serverUrl: `${SERVER}/`, grant: HLS_GRANT as never, item: { kind: 'movie', id: 42 }, startSecs: 12.9 })
-    expect(data).toEqual({ serverUrl: SERVER, grant: HLS_GRANT, item: { kind: 'movie', id: 42 }, startSecs: 12 })
+    const { sessionId: _own, ...forDevice } = HLS_GRANT
+    expect(data).toEqual({ serverUrl: SERVER, grant: forDevice, item: { kind: 'movie', id: 42 }, startSecs: 12 })
     expect(() => core.parseCustomData(data)).not.toThrow()
-    expect(() => buildCustomData({ serverUrl: SERVER })).toThrow(/grant/)
+    expect(() => buildCustomData({ serverUrl: SERVER } as never)).toThrow(/grant/)
     expect(() => buildCustomData({ serverUrl: 'emerald.example', grant: HLS_GRANT as never })).toThrow(/absolute/)
     expect(() => buildCustomData({ serverUrl: SERVER, grant: { delivery: 'mpegts', url: 'x' } })).toThrow(/MPEG-TS/)
+  })
+
+  it('sends the receiver its own fields of a grant and nothing else, whatever a caller passes', () => {
+    const extras = { sessionId: 'live:9:local:someone:uuid', trickplayUrl: '/x?t=T', bearer: 'DEVICE', cookie: 'eex.session=x' }
+    const data = buildCustomData({ serverUrl: SERVER, grant: { ...HLS_GRANT, ...extras } as never, ...({ bearer: 'DEVICE', attachBearerToSegments: true } as object) })
+    expect(Object.keys(data)).toEqual(['serverUrl', 'grant'])
+    expect(Object.keys(data.grant).sort()).toEqual(['delivery', 'durationSecs', 'heartbeatUrl', 'stopUrl', 'subtitle', 'url'])
+    expect(JSON.stringify(data)).not.toMatch(/DEVICE|someone|eex\.session/)
   })
 
   it('keeps the stream token out of the content id', () => {

@@ -245,27 +245,56 @@ export async function requestGrant(a) {
 
 // --- LOAD -----------------------------------------------------------------
 
-/** fMP4 playlists carry EXT-X-MAP; MPEG-TS ones do not. For a master, the
- *  first variant decides. Null when it cannot be read (the player then uses
- *  its own detection). */
-export async function detectHlsSegmentFormat(url, fetchImpl) {
+/** The text of a media playlist; for a master, of its first variant. Null when
+ *  it cannot be read. */
+async function readMediaPlaylist(url, fetchImpl) {
   const read = async (u) => {
     const res = await fetchImpl(u, { credentials: 'omit' })
     return res.ok ? await res.text() : null
   }
   try {
-    let text = await read(url)
-    if (text && /#EXT-X-STREAM-INF/.test(text) && !/#EXT-X-MAP/.test(text)) {
-      const lines = text.split(/\r?\n/)
-      const i = lines.findIndex((l) => l.startsWith('#EXT-X-STREAM-INF'))
-      const variant = lines.slice(i + 1).find((l) => l.trim() && !l.startsWith('#'))
-      text = variant ? await read(new URL(variant.trim(), url).toString()) : null
-    }
-    if (!text) return null
-    return /#EXT-X-MAP/.test(text) ? 'fmp4' : 'ts'
+    const text = await read(url)
+    if (!text || !/#EXT-X-STREAM-INF/.test(text) || /#EXT-X-MAP/.test(text)) return text || null
+    const lines = text.split(/\r?\n/)
+    const i = lines.findIndex((l) => l.startsWith('#EXT-X-STREAM-INF'))
+    const variant = lines.slice(i + 1).find((l) => l.trim() && !l.startsWith('#'))
+    return variant ? await read(new URL(variant.trim(), url).toString()) : null
   } catch {
     return null
   }
+}
+
+/** fMP4 playlists carry EXT-X-MAP; MPEG-TS ones do not. Null when the playlist
+ *  cannot be read (the player then uses its own detection). */
+export async function detectHlsSegmentFormat(url, fetchImpl) {
+  const text = await readMediaPlaylist(url, fetchImpl)
+  if (!text) return null
+  return /#EXT-X-MAP/.test(text) ? 'fmp4' : 'ts'
+}
+
+/** How far the transcoder has got, in seconds of this session's timeline. A
+ *  seek past it finds no segment, so the sender asks before a long jump and
+ *  starts a new session there instead. Null when unknown. */
+export async function producedEdgeSecs(url, fetchImpl) {
+  const text = await readMediaPlaylist(url, fetchImpl)
+  if (!text) return null
+  const durations = [...text.matchAll(/#EXTINF:([\d.]+)/g)].map((m) => Number(m[1]))
+  return durations.length ? durations.reduce((a, b) => a + b, 0) : null
+}
+
+/** MEDIA_STATUS goes to every sender connected to the device, and the URLs of
+ *  a grant carry its stream token: send the status without them. A copy, so
+ *  the player keeps its own. */
+export function withoutStreamUrls(status) {
+  if (!status || !status.media) return status
+  const copy = (o, changes) => Object.assign(Object.create(Object.getPrototypeOf(o)), o, changes)
+  const { contentId, tracks } = status.media
+  const media = copy(status.media, {
+    contentUrl: undefined,
+    ...(/[?&]t=/.test(contentId || '') ? { contentId: 'emerald:grant' } : {}),
+    ...(tracks ? { tracks: tracks.map((t) => copy(t, { trackContentId: undefined })) } : {}),
+  })
+  return copy(status, { media })
 }
 
 /** Point a LOAD request at a grant. `messages` is cast.framework.messages. */
@@ -403,8 +432,9 @@ export function createSessionKeeper({ grant, fetch: fetchImpl, onLost, intervalM
     timer = timers.setInterval(() => {
       fetchImpl(grant.heartbeatUrl, { method: 'POST', credentials: 'omit', keepalive: true }).then(
         (res) => {
-          // Only a definitive 404 means the transcoder reaped the session.
-          if (res.status !== 404 || timer === null) return
+          // 404: the transcoder reaped the session. 401: the stream token
+          // expired (or the member is gone), so no segment will load either.
+          if ((res.status !== 404 && res.status !== 401) || timer === null) return
           clear()
           stopUrl = null
           onLost?.()
@@ -552,7 +582,7 @@ export function createReceiver({ cast, fetch: fetchImpl, timers = globalThis, lo
       )
       // The tokens and the Bearer must not be echoed to every connected
       // sender in MEDIA_STATUS: drop them from the media the player reports.
-      media.customData = { serverUrl: data.serverUrl, item: data.item, delivery: grant.delivery, startSecs: data.startSecs }
+      media.customData = { serverUrl: data.serverUrl, item: data.item, delivery: grant.delivery, startSecs: data.startSecs, durationSecs: grant.durationSecs }
       loadRequestData.customData = undefined
       current = {
         data,
@@ -600,11 +630,16 @@ export function createReceiver({ cast, fetch: fetchImpl, timers = globalThis, lo
       context.sendCustomMessage(NAMESPACE, event.senderId, { type: 'caps', caps: caps() })
     } else if (msg.type === 'tracks?') {
       context.sendCustomMessage(NAMESPACE, event.senderId, { type: 'tracks', ...describeTracks(playerManager) })
+    } else if (msg.type === 'edge?') {
+      const reply = (secs) => context.sendCustomMessage(NAMESPACE, event.senderId, { type: 'edge', secs })
+      if (current?.grant.delivery === 'hls') void producedEdgeSecs(current.grant.url, fetchImpl).then(reply)
+      else reply(null)
     }
   }
 
   function start() {
     playerManager.setMessageInterceptor(messages.MessageType.LOAD, onLoad)
+    playerManager.setMessageInterceptor(messages.MessageType.MEDIA_STATUS, withoutStreamUrls)
     const playbackConfig = new fw.PlaybackConfig()
     playbackConfig.manifestRequestHandler = requestHandler
     playbackConfig.segmentRequestHandler = requestHandler
