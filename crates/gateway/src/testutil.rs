@@ -57,8 +57,16 @@ pub fn config(extra: &[(&str, &str)]) -> Config {
     config
 }
 
-/// State over a fresh server.db in `dir` (kept alive by the caller).
+/// State over a fresh server.db in `dir` (kept alive by the caller). The
+/// server has an owner (see [`mark_claimed`]); [`unclaimed_state_in`] has not.
 pub async fn state_in(dir: &tempfile::TempDir, extra: &[(&str, &str)]) -> AppState {
+    let st = unclaimed_state_in(dir, extra).await;
+    mark_claimed(&st.auth.pool).await;
+    st
+}
+
+/// A first-run server: no ADMIN_SUBS (unless `extra` sets it), no owner.
+pub async fn unclaimed_state_in(dir: &tempfile::TempDir, extra: &[(&str, &str)]) -> AppState {
     let db = dir.path().join("server.db");
     let mut extra = extra.to_vec();
     let db = db.to_str().unwrap().to_string();
@@ -66,6 +74,19 @@ pub async fn state_in(dir: &tempfile::TempDir, extra: &[(&str, &str)]) -> AppSta
     let config = config(&extra);
     let pool = auth::db::open(&config.auth.server_db_path).await.unwrap();
     AppState::new(pool, config)
+}
+
+/// The one-way marker an owner claim leaves in server.db, so a test server
+/// without ADMIN_SUBS is past first-run setup (the edge serves only the claim
+/// screen until then) without gaining an administrator the test did not seed.
+pub async fn mark_claimed(pool: &sqlx::SqlitePool) {
+    sqlx::query(
+        "INSERT OR IGNORE INTO server_state (key, value, ts) \
+         VALUES ('owner_claimed_by', 'local:01HABCDEFGHJKMNPQRSTVWXYZ0', datetime('now'))",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 pub struct Reply {

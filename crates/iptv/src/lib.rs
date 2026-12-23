@@ -1,8 +1,10 @@
 //! iptv service: sole owner of `iptv.db` and the only process that dials the
 //! Xtream provider. Hono keeps auth and policy and forwards `/api/iptv/*` and
 //! `/api/dvr/*` here (see `api`); the binary also runs the catalog + EPG sync
-//! scheduler, the DVR recorder and the nightly iptv.db snapshot.
+//! scheduler, the DVR recorder, ad break detection on finished recordings and
+//! the nightly iptv.db snapshot.
 
+pub mod ad_detect;
 pub mod api;
 pub mod backup;
 pub mod catalog;

@@ -10,7 +10,7 @@ import { NavTransitionProvider } from './lib/navTransition'
 import { ReplayButton } from './components/nav/ReplayButton'
 import { LinkDeviceModal } from './components/auth/LinkDeviceModal'
 import { clearPendingLinkCode, readPendingLinkCode } from './lib/linkFragment'
-import { AuthProvider, useAuth } from './lib/auth'
+import { AuthProvider, useAuth, useSetupStatus } from './lib/auth'
 import { isPlexUser } from './lib/hooks/usePlexLinks'
 import { useLimits } from './lib/hooks/useLimits'
 import { useRatingGate, useSectionAccess } from './lib/hooks/usePolicy'
@@ -70,6 +70,11 @@ const TvPairing = lazy(() => import('./tv/TvPairing'))
 
 const Walkthrough = lazy(() =>
   import('./components/walkthrough/Walkthrough').then((m) => ({ default: m.Walkthrough })),
+)
+
+// First-run only: a server with no owner shows this instead of sign-in.
+const ClaimServer = lazy(() =>
+  import('./components/auth/ClaimServer').then((m) => ({ default: m.ClaimServer })),
 )
 
 const TABS: Record<Route, React.ComponentType> = {
@@ -188,6 +193,7 @@ function Shell() {
 // instead of flashing the logged-out walkthrough.
 function AuthGate({ initialInviteCode }: { initialInviteCode: string }) {
   const { sessionState, sessionError, retrySession, user } = useAuth()
+  const setup = useSetupStatus()
   useEffect(() => {
     if (sessionState === 'anonymous' && castAppId()) void import('./lib/cast/cast').then((m) => m.cast.signedOut())
   }, [sessionState])
@@ -209,7 +215,18 @@ function AuthGate({ initialInviteCode }: { initialInviteCode: string }) {
       </Suspense>
     )
   }
+  // null while /api/setup/status is in flight. An unclaimed server answers
+  // nothing else (/api/me included), so it gets the claim screen whatever the
+  // session read says; a signed-in member never waits on this.
+  if (setup && !setup.claimed) {
+    return (
+      <Suspense fallback={null}>
+        <ClaimServer />
+      </Suspense>
+    )
+  }
   if (sessionState === 'loading') return null
+  if (sessionState !== 'authenticated' && !setup) return null
   if (sessionState === 'unavailable' || (sessionState === 'authenticated' && !user)) {
     return (
       <main role="main" aria-labelledby="session-unavailable-title">
@@ -230,7 +247,11 @@ function AuthGate({ initialInviteCode }: { initialInviteCode: string }) {
     // is already in HTTP cache. Render nothing during the brief gap.
     return (
       <Suspense fallback={null}>
-        {isTvMode() ? <TvPairing /> : <Walkthrough initialInviteCode={initialInviteCode} />}
+        {isTvMode() ? (
+          <TvPairing />
+        ) : (
+          <Walkthrough initialInviteCode={initialInviteCode} localSignIn={setup?.local === true} />
+        )}
       </Suspense>
     )
   }

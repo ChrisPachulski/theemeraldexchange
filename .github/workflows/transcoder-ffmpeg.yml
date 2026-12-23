@@ -155,3 +155,6 @@ jobs:
 
       - name: Run the iptv live-remux real-ffmpeg test
         run: cargo test -p iptv --features requires-ffmpeg -- real_ffmpeg --nocapture
+
+      - name: Run the skip-marker detection real-ffmpeg test
+        run: cargo test -p media-core --features requires-ffmpeg --test marker_real_ffmpeg -- --nocapture
