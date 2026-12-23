@@ -5,12 +5,13 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use axum::http::HeaderMap;
 
-/// The client's rate-limit bucket from CF-Connecting-IP, then True-Client-IP,
-/// only when TRUST_CLIENT_IP_HEADERS says the proxy in front sets them.
-/// X-Forwarded-For is never read: picking a safe hop needs a validated proxy
-/// chain. An IPv6 client is its /64, the block one subscriber controls. A
-/// value that is no address gets one bucket shared by all such values.
-pub(crate) fn bucket(headers: &HeaderMap, trust_proxy_headers: bool) -> Option<String> {
+/// `(source, address)` from CF-Connecting-IP, then True-Client-IP, only when
+/// TRUST_CLIENT_IP_HEADERS says the proxy in front sets them. X-Forwarded-For
+/// is never read: picking a safe hop needs a validated proxy chain.
+pub(crate) fn trusted(
+    headers: &HeaderMap,
+    trust_proxy_headers: bool,
+) -> Option<(&'static str, &str)> {
     if !trust_proxy_headers {
         return None;
     }
@@ -21,7 +22,16 @@ pub(crate) fn bucket(headers: &HeaderMap, trust_proxy_headers: bool) -> Option<S
             .map(str::trim)
             .filter(|a| !a.is_empty())
     };
-    let address = forwarded("cf-connecting-ip").or_else(|| forwarded("true-client-ip"))?;
+    forwarded("cf-connecting-ip")
+        .map(|a| ("cf", a))
+        .or_else(|| forwarded("true-client-ip").map(|a| ("true-client", a)))
+}
+
+/// The client's rate-limit bucket: its trusted address, an IPv6 client being
+/// its /64, the block one subscriber controls. A value that is no address gets
+/// one bucket shared by all such values.
+pub(crate) fn bucket(headers: &HeaderMap, trust_proxy_headers: bool) -> Option<String> {
+    let (_, address) = trusted(headers, trust_proxy_headers)?;
     Some(
         match address.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
             Ok(IpAddr::V4(v4)) => v4.to_string(),
