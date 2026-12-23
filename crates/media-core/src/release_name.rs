@@ -1521,7 +1521,7 @@ fn read_counted_suffix(toks: &mut [Tok], i: usize, o: Opts) -> Option<usize> {
     let number = |j: usize| j < n && toks[j].class == Class::Number;
     // `2 Sezon 5 …`: prefix form unless the 5 has its own word after it
     // and no number after that.
-    let prefix_form = number(i + 2) && !(suffix_word(i + 3) && !number(i + 4));
+    let prefix_form = number(i + 2) && (!suffix_word(i + 3) || number(i + 4));
     let prefix_capable = SEASON_WORDS.contains(&next_low.as_str()) || is_episode_word(&next_low);
     if prefix_form && prefix_capable {
         return None;
