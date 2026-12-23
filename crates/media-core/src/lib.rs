@@ -383,6 +383,34 @@ pub fn spawn_duplicate_gate(state: AppState) -> Option<tokio::task::JoinHandle<(
     }))
 }
 
+/// Spawn the episode text gate ([`scanner::text_gate::run_pass`]) on its own
+/// task: one pass after its boot delay, then one after every idle period.
+/// It reads subtitle text that already exists (sidecars, the subtitle store)
+/// against TMDB's episode overviews, places unnumbered files on a clear match
+/// and flags numbered ones whose text names another episode. Returns `None`
+/// unless `MEDIA_TEXT_GATE=on`.
+pub fn spawn_text_gate(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+    use scanner::text_gate;
+    if !text_gate::enabled_from_env() {
+        tracing::info!("episode text gate disabled (set MEDIA_TEXT_GATE=on to enable)");
+        return None;
+    }
+    Some(tokio::spawn(async move {
+        tokio::time::sleep(text_gate::BOOT_DELAY).await;
+        loop {
+            text_gate::run_pass(
+                &state.db,
+                &state.tmdb,
+                &state.config.subtitles_dir,
+                &state.scanning,
+                text_gate::Pacing::default(),
+            )
+            .await;
+            tokio::time::sleep(text_gate::IDLE).await;
+        }
+    }))
+}
+
 /// Spawn the spoken-language gate (`lang_gate`): after a boot delay, one pass
 /// over unchecked episode and movie files, then another after every idle
 /// period. The listening happens in the transcoder; media-core only asks and

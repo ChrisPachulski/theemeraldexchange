@@ -28,6 +28,7 @@ use crate::tmdb_split::SplitChain;
 
 pub(crate) mod fix_match;
 pub(crate) mod refresh;
+pub mod text_gate;
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct ScanReport {

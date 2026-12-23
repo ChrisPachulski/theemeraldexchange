@@ -20,7 +20,7 @@
 //! names, a subtitle in another language, a forced-only track or a show whose
 //! overviews are empty all yield `None`.
 //!
-//! Two uses: placing a file the parser
+//! Two uses, both in [`crate::scanner::text_gate`]: placing a file the parser
 //! left unnumbered when exactly one episode clearly wins, and flagging (never
 //! moving) a file whose text clearly matches another episode than its slot.
 //!

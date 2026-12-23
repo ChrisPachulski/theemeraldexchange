@@ -1323,6 +1323,48 @@ impl TmdbClient {
         }
     }
 
+    /// Every episode of series `id` with its name and overview, specials
+    /// included, for a subtitle text to be matched against
+    /// ([`crate::episode_text`]): `/tv/{id}` for the season numbers, then one
+    /// `/tv/{id}/season/{n}` each, at most `max_seasons` (a series with more
+    /// is `DefinitiveMiss`: not worth the requests). Not cached and not kept:
+    /// the overviews of a whole library do not belong in the scan cache.
+    /// `Transient` when any request fails, so a partial listing is never
+    /// judged against.
+    pub(crate) async fn episode_texts(
+        &self,
+        id: i64,
+        max_seasons: usize,
+    ) -> TmdbFetch<Vec<crate::episode_text::EpisodeText>> {
+        let doc = match self.get_json(&format!("/tv/{id}"), &[]).await {
+            TmdbFetch::Found(doc) => doc,
+            TmdbFetch::DefinitiveMiss => return TmdbFetch::DefinitiveMiss,
+            TmdbFetch::Transient => return TmdbFetch::Transient,
+        };
+        let seasons: Vec<i64> = doc
+            .get("seasons")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.get("season_number")?.as_i64())
+            .collect();
+        if seasons.len() > max_seasons {
+            return TmdbFetch::DefinitiveMiss;
+        }
+        let mut episodes = Vec::new();
+        for season in seasons {
+            match self
+                .get_json(&format!("/tv/{id}/season/{season}"), &[])
+                .await
+            {
+                TmdbFetch::Found(doc) => episodes.extend(crate::episode_text::season_texts(&doc)),
+                TmdbFetch::DefinitiveMiss => {}
+                TmdbFetch::Transient => return TmdbFetch::Transient,
+            }
+        }
+        TmdbFetch::Found(episodes)
+    }
+
     /// `/tv/{id}?append_to_response=external_ids`, cached per scan.
     async fn tv_details(&self, id: i64) -> TmdbFetch<serde_json::Value> {
         self.get_json_cached(
