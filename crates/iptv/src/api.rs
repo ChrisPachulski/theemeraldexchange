@@ -410,7 +410,6 @@ async fn categories(State(s): State<AppState>, Query(q): Params) -> ApiResult {
 fn list_opts(q: &[(String, String)]) -> ListOpts {
     ListOpts {
         category_id: int_or_undef(param(q, "categoryId")),
-        // Capped like the guide search: each word adds a clause to the SQL.
         q: search_term(q).map(String::from),
         limit: int_or_undef(param(q, "limit")),
         offset: int_or_undef(param(q, "offset")),
