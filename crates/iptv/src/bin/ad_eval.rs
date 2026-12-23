@@ -99,9 +99,8 @@ fn parse_args() -> Args {
         verbose: false,
     };
     let mut it = std::env::args().skip(1);
-    let number = |v: Option<String>| -> f64 {
-        v.and_then(|s| s.parse().ok()).unwrap_or_else(|| usage())
-    };
+    let number =
+        |v: Option<String>| -> f64 { v.and_then(|s| s.parse().ok()).unwrap_or_else(|| usage()) };
     while let Some(arg) = it.next() {
         let mut value = || it.next().unwrap_or_else(|| usage());
         match arg.as_str() {
@@ -181,13 +180,17 @@ fn row(file: &str, who: &str, s: &Score, cpu: Option<f64>, wall: Option<f64>) ->
 
 fn main() {
     let args = parse_args();
-    let labels: HashMap<String, Vec<Span>> = args.labels.as_deref().map_or_else(HashMap::new, |p| {
-        eval::parse_labels(&read(p)).unwrap_or_else(|e| {
-            eprintln!("ad-eval: {e}");
-            std::process::exit(1)
-        })
-    });
-    let holdout = args.holdout.as_deref().map(|p| eval::parse_holdout(&read(p)));
+    let labels: HashMap<String, Vec<Span>> =
+        args.labels.as_deref().map_or_else(HashMap::new, |p| {
+            eval::parse_labels(&read(p)).unwrap_or_else(|e| {
+                eprintln!("ad-eval: {e}");
+                std::process::exit(1)
+            })
+        });
+    let holdout = args
+        .holdout
+        .as_deref()
+        .map(|p| eval::parse_holdout(&read(p)));
 
     let mut library = Library::default();
     let mut files_json = Vec::new();
@@ -244,7 +247,10 @@ fn main() {
             "scored": truth.is_some(),
         });
         if args.verbose && !args.json_only {
-            for (what, list) in [("break", &a.detection.breaks), ("rejected", &a.detection.rejected)] {
+            for (what, list) in [
+                ("break", &a.detection.breaks),
+                ("rejected", &a.detection.rejected),
+            ] {
                 for b in list {
                     eprintln!(
                         "  {what} {:.2}-{:.2} conf {:.2} {}",
@@ -314,8 +320,19 @@ fn main() {
     if !args.json_only {
         println!(
             "{:<28} {:<14} {:>5} {:>7} {:>9} {:>7} {:>7} {:>7} {:>7} {:>4} {:>5} {:>7} {:>7}",
-            "file", "who", "hours", "found%", "wrong s/h", "edge50", "edge95", "<=0.5s%", "brk p/l",
-            "miss", "false", "cpu s/h", "wall s/h"
+            "file",
+            "who",
+            "hours",
+            "found%",
+            "wrong s/h",
+            "edge50",
+            "edge95",
+            "<=0.5s%",
+            "brk p/l",
+            "miss",
+            "false",
+            "cpu s/h",
+            "wall s/h"
         );
         for l in &lines {
             println!("{l}");

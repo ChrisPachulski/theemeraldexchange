@@ -186,7 +186,9 @@ impl Config {
                     .ok()
                     .filter(|c| (0.5..=1.0).contains(c))
                     .ok_or_else(|| {
-                        format!("Invalid env var AD_DETECT_MIN_CONFIDENCE: expected 0.5-1, got {v:?}")
+                        format!(
+                            "Invalid env var AD_DETECT_MIN_CONFIDENCE: expected 0.5-1, got {v:?}"
+                        )
                     })?,
             },
             db_backup_dir: raw("DB_BACKUP_DIR", "./data/backups"),

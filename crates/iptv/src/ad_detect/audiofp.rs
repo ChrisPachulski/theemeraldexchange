@@ -399,9 +399,10 @@ pub(crate) mod tests {
 
     #[test]
     fn unrelated_audio_never_matches_at_any_pair_of_cut_points() {
-        // An hour of nothing repeated, a cut point every 7 s: 130 000 pairs.
-        let (words, ok) = hashed(&sound(31, 3600.0));
-        let anchors: Vec<f64> = (0..510).map(|i| i as f64 * 7.0).collect();
+        // Twenty minutes of nothing repeated, a cut point every 3 s: 72 000
+        // pairs, nine shifts each.
+        let (words, ok) = hashed(&sound(31, 1200.0));
+        let anchors: Vec<f64> = (0..400).map(|i| i as f64 * 3.0).collect();
         assert!(self_repeats(&words, &ok, &anchors).iter().all(|h| !h));
     }
 

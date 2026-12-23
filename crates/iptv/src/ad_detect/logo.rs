@@ -139,7 +139,11 @@ pub fn learn(edges: &[u64], info: &[bool]) -> Option<Logo> {
 /// Presence with the unknown seconds filled from the last known one and a
 /// 5-second median over it, so one odd second does not read as a transition.
 pub fn smoothed(presence: &[f32]) -> Vec<f32> {
-    let first = presence.iter().copied().find(|v| !v.is_nan()).unwrap_or(0.0);
+    let first = presence
+        .iter()
+        .copied()
+        .find(|v| !v.is_nan())
+        .unwrap_or(0.0);
     let mut last = first;
     let filled: Vec<f32> = presence
         .iter()
@@ -263,7 +267,7 @@ pub(crate) mod tests {
         let still: Vec<usize> = (0..CORNER_BITS).filter(|p| p % 5 < 2).collect();
         assert!(learn(&edge_maps(&never, &still, 4), &vec![true; 600]).is_none());
         let short = vec![true; 60];
-        assert!(learn(&edge_maps(&short, &[], 5), &vec![true; 60]).is_none());
+        assert!(learn(&edge_maps(&short, &[], 5), &[true; 60]).is_none());
         // A logo shown for a fifth of the recording is not a channel logo.
         let rare: Vec<bool> = (0..600).map(|s| s < 120).collect();
         assert!(learn(&edge_maps(&rare, &[], 6), &vec![true; 600]).is_none());
@@ -277,6 +281,9 @@ pub(crate) mod tests {
         let logo = learn(&edge_maps(&on, &[], 7), &info).unwrap();
         assert!(logo.presence[101].is_nan());
         assert!(smoothed(&logo.presence)[101] > 0.8);
-        assert_eq!(smoothed(&[f32::NAN, 0.25, f32::NAN]), vec![0.25, 0.25, 0.25]);
+        assert_eq!(
+            smoothed(&[f32::NAN, 0.25, f32::NAN]),
+            vec![0.25, 0.25, 0.25]
+        );
     }
 }

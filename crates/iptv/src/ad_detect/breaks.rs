@@ -15,7 +15,8 @@
 //!
 //! Marking programme as an ad is far worse than missing an ad, so every rule
 //! leans to silence: spot structure alone needs three spots in a row, a
-//! present logo vetoes, a repeat or a missing logo alone never marks.
+//! present logo vetoes, a repeat or a missing logo alone never marks, and a
+//! break needs at least two spots between cut points in it.
 //!
 //! The weights are priors from how broadcasts are built, not fitted values:
 //! there was no labelled recording to fit to. `ad-eval` scores a change to
@@ -181,11 +182,7 @@ pub fn hard_cuts(diff: &[u8]) -> Vec<HardCut> {
 }
 
 /// Fuse black runs, silences and hard cuts into the strong cut points.
-pub fn cut_points(
-    black: &[(f64, f64)],
-    silence: &[(f64, f64)],
-    cuts: &[HardCut],
-) -> Vec<CutPoint> {
+pub fn cut_points(black: &[(f64, f64)], silence: &[(f64, f64)], cuts: &[HardCut]) -> Vec<CutPoint> {
     /// Black and silence this close count as meeting.
     const NEAR: f64 = 0.25;
     let mut out: Vec<CutPoint> = Vec::new();
@@ -319,7 +316,9 @@ const MIN_LOGO_GAP_SECS: usize = 20;
 /// The stretches (in whole seconds, half-open) the logo is off for, with
 /// hysteresis between LOGO_OFF and LOGO_ON.
 fn logo_gaps(presence: &[f32]) -> Vec<(usize, usize)> {
-    let mut on = presence.first().is_none_or(|&v| v >= (LOGO_OFF + LOGO_ON) / 2.0);
+    let mut on = presence
+        .first()
+        .is_none_or(|&v| v >= (LOGO_OFF + LOGO_ON) / 2.0);
     let state = presence.iter().map(|&v| {
         if v < LOGO_OFF {
             on = false;
@@ -343,7 +342,11 @@ pub fn boundaries(t: &Timeline) -> Vec<CutPoint> {
         secs: 0.0,
         kind: CutKind::Edge,
     }];
-    out.extend(t.cuts.iter().filter(|c| c.secs > 0.5 && c.secs < t.duration - 0.5));
+    out.extend(
+        t.cuts
+            .iter()
+            .filter(|c| c.secs > 0.5 && c.secs < t.duration - 0.5),
+    );
     for (a, b) in t.logo.as_deref().map(logo_gaps).unwrap_or_default() {
         for s in [a, b] {
             let s = s as f64;
@@ -594,7 +597,12 @@ pub fn assemble(t: &Timeline, p: &Params) -> Detection {
             Some(total / secs)
         };
         let spots = run.iter().filter(|s| s.spot).count();
-        let spot_share = run.iter().filter(|s| s.spot).map(Segment::secs).sum::<f64>() / secs;
+        let spot_share = run
+            .iter()
+            .filter(|s| s.spot)
+            .map(Segment::secs)
+            .sum::<f64>()
+            / secs;
         let logo_off = weighted(&|s| s.logo_off);
         let logo_on = weighted(&|s| s.logo_on);
         let library_repeat = audiofp::share(&t.lib_repeat, start, stop);
@@ -612,7 +620,6 @@ pub fn assemble(t: &Timeline, p: &Params) -> Detection {
             })
             .unwrap_or(0.0);
         let (start_kind, end_kind) = (run[0].left, run[run.len() - 1].right);
-        let any_strong = run.iter().any(|s| s.left.strong() || s.right.strong());
 
         let mut score = 1.2 * spot_share;
         score += 0.3 * spots.saturating_sub(1).min(3) as f64;
@@ -637,19 +644,6 @@ pub fn assemble(t: &Timeline, p: &Params) -> Detection {
         if outer(start_kind) && outer(end_kind) && (black(start_kind) || black(end_kind)) {
             score += 0.3;
         }
-        // No spot structure, but a length that is a sum of spots between two
-        // placed cuts.
-        let placed = |k: CutKind| k >= CutKind::LogoCut;
-        if spots == 0
-            && placed(start_kind)
-            && placed(end_kind)
-            && (secs - 5.0 * (secs / 5.0).round()).abs() <= 0.7
-        {
-            score += 0.4;
-        }
-        if !any_strong {
-            score -= 0.6;
-        }
         for k in [start_kind, end_kind] {
             if k == CutKind::LogoOnly {
                 score -= 1.0;
@@ -667,8 +661,12 @@ pub fn assemble(t: &Timeline, p: &Params) -> Detection {
         let structure = |n: usize| spots >= n && spot_share >= 0.8;
         let refused = if secs > 900.0 {
             Some("longer than any break")
+        } else if spots < 2 {
+            // The logo is gone and little else: a film's titles, a replay
+            // package, a studio piece. A break is spots, in the plural.
+            Some("fewer than two spots")
         } else if logo_off.is_some_and(|v| v >= 0.5) {
-            // The logo is gone: the score decides.
+            // The logo is gone around the spots: the score decides.
             None
         } else if library_repeat >= 0.5 && structure(2) {
             // Known ad audio, and at least two spots of structure.
@@ -832,7 +830,10 @@ mod tests {
         // Black with sound over it (a dark scene) is not one.
         assert!(cut_points(&[(10.0, 10.6)], &[(30.0, 30.5)], &[]).is_empty());
         // Touching within a quarter second: the middle of the black.
-        assert_eq!(cut_points(&[(10.0, 10.4)], &[(10.5, 10.9)], &[]), vec![bs(10.2)]);
+        assert_eq!(
+            cut_points(&[(10.0, 10.4)], &[(10.5, 10.9)], &[]),
+            vec![bs(10.2)]
+        );
     }
 
     #[test]
@@ -879,8 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn a_break_of_spots_between_black_cut_points_with_the_logo_gone_is_marked_at_its_cut_points()
-    {
+    fn a_break_of_spots_between_black_cut_points_with_the_logo_gone_is_marked_at_its_cut_points() {
         let mut t = timeline(900.0, spots(300.2, &[30.0, 15.1, 14.9, 30.0, 30.0], bs));
         t.logo = logo(900, &[(300, 420)]);
         let d = assemble(&t, &Params::default());
@@ -907,7 +907,10 @@ mod tests {
             d.rejected[0].evidence.refused,
             Some("spot structure alone needs three spots")
         );
-        assert_eq!(d.quiet_reason, Some("candidates below the confidence threshold"));
+        assert_eq!(
+            d.quiet_reason,
+            Some("candidates below the confidence threshold")
+        );
     }
 
     #[test]
@@ -944,7 +947,10 @@ mod tests {
         t.logo = logo(900, &[(240, 330)]);
         let d = assemble(&t, &Params::default());
         assert_eq!(d.breaks.len(), 1);
-        assert_eq!((d.breaks[0].start_secs, d.breaks[0].end_secs), (240.1, 330.1));
+        assert_eq!(
+            (d.breaks[0].start_secs, d.breaks[0].end_secs),
+            (240.1, 330.1)
+        );
         assert_eq!(d.breaks[0].evidence.start_kind, CutKind::SilenceCut);
     }
 
@@ -969,6 +975,18 @@ mod tests {
         assert!(d.breaks.is_empty());
         assert_eq!(d.rejected.len(), 1);
         assert_eq!(d.rejected[0].evidence.start_kind, CutKind::LogoCut);
+        assert_eq!(d.rejected[0].evidence.refused, Some("fewer than two spots"));
+        // Not even between two fades to black exactly two minutes apart and
+        // with fast cutting: one spot length is not a break.
+        let mut faded = timeline(900.0, vec![bs(300.0), bs(420.0)]);
+        faded.logo = logo(900, &[(300, 420)]);
+        faded.hard_cuts = (0..60)
+            .map(|i| HardCut {
+                secs: 301.0 + 2.0 * i as f64,
+                strength: 50,
+            })
+            .collect();
+        assert!(assemble(&faded, &Params::default()).breaks.is_empty());
         // And with no cut to place the edges on it scores lower still.
         t.hard_cuts.clear();
         let unplaced = assemble(&t, &Params::default());
@@ -985,7 +1003,10 @@ mod tests {
         t.logo = logo(900, &[(300, 392)]);
         let b = boundaries(&t);
         assert_eq!(b.len(), 6);
-        assert!(b.iter().all(|c| c.kind != CutKind::LogoCut && c.kind != CutKind::LogoOnly));
+        assert!(
+            b.iter()
+                .all(|c| c.kind != CutKind::LogoCut && c.kind != CutKind::LogoOnly)
+        );
         assert_eq!(found(&t), vec![(301.4, 391.4)]);
     }
 

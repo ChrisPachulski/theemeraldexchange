@@ -85,8 +85,8 @@ impl Score {
         self.edge_median_secs = percentile(&self.edge_errors, 0.5);
         self.edge_p95_secs = percentile(&self.edge_errors, 0.95);
         let within = self.edge_errors.iter().filter(|e| **e <= 0.5).count();
-        self.edges_within_half_sec_pct =
-            (!self.edge_errors.is_empty()).then(|| 100.0 * within as f64 / self.edge_errors.len() as f64);
+        self.edges_within_half_sec_pct = (!self.edge_errors.is_empty())
+            .then(|| 100.0 * within as f64 / self.edge_errors.len() as f64);
         self
     }
 
@@ -163,7 +163,10 @@ pub fn parse_labels(text: &str) -> Result<HashMap<String, Vec<Span>>, String> {
         }
         let cols: Vec<&str> = line.split(',').collect();
         if cols.len() < 3 {
-            return Err(format!("labels line {}: expected file,start_secs,end_secs", n + 1));
+            return Err(format!(
+                "labels line {}: expected file,start_secs,end_secs",
+                n + 1
+            ));
         }
         // The file may itself hold commas: times are the last two columns.
         let file = key(cols[..cols.len() - 2].join(",").trim().trim_matches('"'));
@@ -274,7 +277,10 @@ mod tests {
     #[test]
     fn overlapping_and_out_of_range_spans_are_merged_and_clipped() {
         assert_eq!(
-            normalise(&[(50.0, 70.0), (-5.0, 10.0), (60.0, 90.0), (95.0, 200.0)], 100.0),
+            normalise(
+                &[(50.0, 70.0), (-5.0, 10.0), (60.0, 90.0), (95.0, 200.0)],
+                100.0
+            ),
             vec![(0.0, 10.0), (50.0, 90.0), (95.0, 100.0)]
         );
     }
@@ -308,7 +314,10 @@ mod tests {
 
     #[test]
     fn holdout_lists_file_names() {
-        assert_eq!(parse_holdout("# held out\n/rec/a.ts\n\nb.ts\n"), vec!["a.ts", "b.ts"]);
+        assert_eq!(
+            parse_holdout("# held out\n/rec/a.ts\n\nb.ts\n"),
+            vec!["a.ts", "b.ts"]
+        );
     }
 
     #[test]

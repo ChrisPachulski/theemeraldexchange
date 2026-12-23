@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use iptv::{ad_detect, api, backup, config::Config, db, dvr, feed_sweep, scheduler, sync::CatalogSync};
+use iptv::{
+    ad_detect, api, backup, config::Config, db, dvr, feed_sweep, scheduler, sync::CatalogSync,
+};
 use tracing::Level;
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::{LevelFilter, filter_fn};

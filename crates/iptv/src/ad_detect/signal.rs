@@ -87,9 +87,9 @@ impl Features {
         self.level_db.len() as f64 * BLOCK_SECS
     }
 
-    /// The length both streams cover.
+    /// The recording's length: the picture's, which is what a player shows.
     pub fn duration_secs(&self) -> f64 {
-        self.video_secs().min(self.audio_secs())
+        self.video_secs()
     }
 
     /// Heap bytes held, for the memory bound test and the eval report.
@@ -364,7 +364,11 @@ impl AudioAnalyzer {
             self.block_n += 1;
             if self.block_n == BLOCK {
                 let rms = (self.block_sq / BLOCK as f64).sqrt();
-                let db = if rms > 0.0 { 20.0 * rms.log10() } else { -100.0 };
+                let db = if rms > 0.0 {
+                    20.0 * rms.log10()
+                } else {
+                    -100.0
+                };
                 self.level_db.push(db.clamp(-100.0, 0.0).round() as i8);
                 self.block_sq = 0.0;
                 self.block_n = 0;
@@ -554,7 +558,9 @@ pub fn analyse_file(path: &Path, opts: &DecodeOpts) -> Result<(Features, DecodeS
         });
     }
     let started = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| format!("ffmpeg spawn error: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("ffmpeg spawn error: {e}"))?;
     // Our copy of the write end must go, or the PCM reader never sees EOF.
     drop(pcm_wr);
     let pid = child.id() as libc::pid_t;

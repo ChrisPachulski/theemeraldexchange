@@ -944,4 +944,4 @@ async fn serve_file(path: &str, range: Option<&str>) -> Response {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

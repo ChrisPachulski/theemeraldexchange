@@ -116,13 +116,8 @@ pub fn analyse(
             if audiofp::share(lib_hit, w[0], w[1]) >= 0.7 {
                 continue;
             }
-            let print = audiofp::print_of(
-                &features.words,
-                &features.word_ok,
-                w[0],
-                w[1],
-                recording_id,
-            );
+            let print =
+                audiofp::print_of(&features.words, &features.word_ok, w[0], w[1], recording_id);
             if let Some(p) = print {
                 new_prints.push((w[0], p));
             }
@@ -414,7 +409,7 @@ impl Job {
         while let Some((id, file, channel)) = next_pending(&self.pool).await? {
             // Start nothing while the box is busy.
             while (self.busy)() {
-                tokio::time::sleep(BUSY_POLL * 5).await;
+                tokio::time::sleep(BUSY_POLL).await;
             }
             if !self.run_one(&id, &file, channel).await? {
                 break;
