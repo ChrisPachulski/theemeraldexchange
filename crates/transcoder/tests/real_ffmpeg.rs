@@ -29,7 +29,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use transcoder::args::{HwEncoder, ffmpeg_args};
+use transcoder::args::{ArgSpec, HwEncoder, ffmpeg_args, ffmpeg_args_for};
 use transcoder::plan::{AudioOp, SegmentFormat, SubtitleOp, TranscodePlan, VideoOp};
 
 /// Resolve an ffmpeg-family binary: honor the same `TRANSCODER_FFMPEG_BIN`
@@ -327,6 +327,127 @@ fn short_audio_is_padded_to_the_last_segment() {
     assert!(
         padded.iter().all(|n| *n >= 60),
         "every segment must carry audio, got packet counts {padded:?}"
+    );
+}
+
+/// Rig case `v-h264-odd-853x479-yuv444-mkv`: an odd-sized source that has to
+/// be re-encoded. libx264 refused the picture ("width not divisible by 2"),
+/// ffmpeg was respawned to the restart cap and the manifest answered 404.
+#[test]
+fn odd_sized_source_reencodes_to_even_dimensions() {
+    let ffmpeg = ffmpeg_bin();
+    let ffprobe = ffprobe_bin();
+    if !runnable(&ffmpeg) || !runnable(&ffprobe) {
+        eprintln!(
+            "SKIP odd_sized_source_reencodes_to_even_dimensions: ffmpeg/ffprobe not runnable"
+        );
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let fixture = tmp.path().join("odd.mkv");
+    // 4:4:4 is the only H.264 chroma layout that can carry odd dimensions.
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=853x479:rate=24:duration=1",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv444p",
+        ])
+        .arg(&fixture)
+        .status()
+        .expect("spawn ffmpeg to build the odd-size fixture");
+    assert!(status.success(), "ffmpeg failed to build the fixture");
+
+    let session_dir = tmp.path().join("session");
+    std::fs::create_dir_all(&session_dir).expect("create session dir");
+    let plan = TranscodePlan::Transcode {
+        video: VideoOp::EncodeH264 {
+            scale_to_height: None,
+            tone_map: false,
+            burn_subtitle_index: None,
+            source_height: Some(479),
+        },
+        audio: AudioOp::Copy,
+        subtitle: SubtitleOp::None,
+        segment_format: SegmentFormat::MpegTs,
+        audio_index: 0,
+        extra_audio: Vec::new(),
+        alt_audio: Vec::new(),
+        reason: "real-ffmpeg integration: odd picture size".into(),
+    };
+    let input = fixture.to_string_lossy();
+    let argv_for = |dir: &Path, source_odd_size: bool| {
+        std::fs::create_dir_all(dir).expect("create session dir");
+        let dir = dir.to_string_lossy();
+        ffmpeg_args_for(&ArgSpec {
+            plan: &plan,
+            input: &input,
+            session_dir: &dir,
+            start_secs: 0,
+            encoder: HwEncoder::Cpu,
+            hw_decode: false,
+            source_codec: Some("h264"),
+            media_kind: "movie",
+            start_number: 0,
+            source_avg_kbps: None,
+            client_max_kbps: None,
+            source_odd_size,
+        })
+    };
+
+    // The bug, as a control: without the odd-size handling libx264 refuses.
+    let out = Command::new(&ffmpeg)
+        .args(argv_for(&tmp.path().join("control"), false))
+        .output()
+        .expect("spawn real ffmpeg");
+    assert!(
+        !out.status.success(),
+        "the fixture should be un-encodable as it is"
+    );
+
+    let argv = argv_for(&session_dir, true);
+    let out = Command::new(&ffmpeg)
+        .args(&argv)
+        .output()
+        .expect("spawn real ffmpeg with production argv");
+    assert!(
+        out.status.success(),
+        "real ffmpeg rejected an odd-sized re-encode:\nargv={argv:?}\nstderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let probe = Command::new(&ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,pix_fmt",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(session_dir.join("seg_00000.ts"))
+        .output()
+        .expect("spawn ffprobe on segment");
+    let text = String::from_utf8_lossy(&probe.stdout);
+    // Cropped by one pixel each way, not rescaled; MPEG-TS lists the stream
+    // under its program too, so the line may repeat.
+    assert!(
+        text.lines()
+            .next()
+            .is_some_and(|l| l.trim() == "852,478,yuv420p"),
+        "expected an 852x478 yuv420p picture, ffprobe reported {text:?}"
     );
 }
 

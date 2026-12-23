@@ -254,6 +254,11 @@ pub struct ArgSpec<'a> {
     /// a video re-encode's peak (see [`h264_rate_control`]); `None` (every
     /// client that sends no cap) leaves the ladder exactly as it was.
     pub client_max_kbps: Option<u32>,
+    /// The source picture is KNOWN to have an odd width or height (probed at
+    /// spawn for a video re-encode). Only then does an unscaled re-encode get
+    /// the even-dimension handling (see [`EVEN_CROP_FILTER`]); `false`, which
+    /// includes "not probed", leaves every argv exactly as it was.
+    pub source_odd_size: bool,
 }
 
 /// Build the ffmpeg argument vector for a transcode plan (software-decode path).
@@ -304,6 +309,7 @@ pub fn ffmpeg_args_hw(
         start_number: 0,
         source_avg_kbps: None,
         client_max_kbps: None,
+        source_odd_size: false,
     })
 }
 
@@ -325,6 +331,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         start_number,
         source_avg_kbps,
         client_max_kbps,
+        source_odd_size,
     } = *spec;
     let (video, audio, subtitle, segment_format, audio_index, extra_audio, alt_audio) = match plan {
         TranscodePlan::DirectPlay { .. } => return Vec::new(),
@@ -623,11 +630,24 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                 // AV1/VP9 HDR: CPU-decoded frames are hwuploaded to Vulkan for
                 // libplacebo (tone-map + scale), then hwmapped to a VAAPI surface
                 // for h264_vaapi. No trailing hwupload (already a GPU surface).
-                Some(build_cpu_vulkan_tonemap_filter(*scale_to_height))
+                Some(build_cpu_vulkan_tonemap_filter(
+                    *scale_to_height,
+                    source_odd_size,
+                ))
             } else if full_hw {
-                Some(build_vaapi_hw_filter(*scale_to_height, *tone_map))
+                Some(build_vaapi_hw_filter(
+                    *scale_to_height,
+                    *tone_map,
+                    source_odd_size,
+                ))
             } else {
-                build_video_filter(*scale_to_height, *tone_map, *burn_subtitle_index, input)
+                build_video_filter(
+                    *scale_to_height,
+                    *tone_map,
+                    *burn_subtitle_index,
+                    input,
+                    source_odd_size,
+                )
             };
 
             // VAAPI/QSV software-decode path: the CPU-decoded (and CPU-scaled/
@@ -689,7 +709,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
             push(&mut a, "-force_key_frames");
             a.push(format!("expr:gte(t,n_forced*{HLS_SEGMENT_SECS})"));
             push(&mut a, "-vf");
-            a.push(build_vaapi_dv_filter(*scale_to_height));
+            a.push(build_vaapi_dv_filter(*scale_to_height, source_odd_size));
         }
         VideoOp::EncodeDolbyVision {
             scale_to_height,
@@ -736,6 +756,8 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
             );
             if let Some(h) = scale_to_height {
                 vf.push_str(&format!(",scale=-2:{h}"));
+            } else if source_odd_size {
+                vf.push_str(&format!(",{EVEN_CROP_FILTER}"));
             }
             push(&mut a, "-vf");
             a.push(vf);
@@ -968,6 +990,17 @@ fn padded_audio_filter(pad_to_secs: u32, start_secs: u64) -> String {
     }
 }
 
+/// Even output width and height as filter expressions of the input size.
+const EVEN_SIZE_ARGS: &str = "w=trunc(iw/2)*2:h=trunc(ih/2)*2";
+
+/// Guard for an unscaled re-encode of a source KNOWN to have an odd width or
+/// height. Every H.264 encoder here writes 4:2:0, which has no odd
+/// dimensions: libx264 refuses an 853x479 picture outright ("width not
+/// divisible by 2"), the session is respawned to the restart cap and the
+/// manifest answers 404. The crop cuts the odd last column and/or row from
+/// CPU frames; nothing is resampled or stretched.
+const EVEN_CROP_FILTER: &str = "crop=trunc(iw/2)*2:trunc(ih/2)*2";
+
 /// Compose the `-vf` filtergraph from scale / tone-map / burn-in. Returns
 /// `None` when no filter is needed (e.g. an encode driven solely by an audio
 /// or container change).
@@ -976,8 +1009,14 @@ fn build_video_filter(
     tone_map: bool,
     burn_subtitle_index: Option<i64>,
     input: &str,
+    source_odd_size: bool,
 ) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
+    if source_odd_size && scale_to_height.is_none() {
+        // First, so every later link sees an encoder-legal size. A scaled
+        // re-encode needs nothing: `scale=-2:h` already yields an even width.
+        parts.push(EVEN_CROP_FILTER.to_string());
+    }
     if tone_map {
         // HDR → SDR BT.709 tone-map (§8). zscale+tonemap is the standard chain.
         parts.push(
@@ -1021,11 +1060,16 @@ fn build_video_filter(
 /// implemented"), unlike HEVC/H264 which take the faster VAAPI-decode route in
 /// [`build_vaapi_hw_filter`]. `format=p010` normalizes the 10-bit input the
 /// Vulkan upload expects.
-fn build_cpu_vulkan_tonemap_filter(scale_to_height: Option<i64>) -> String {
+fn build_cpu_vulkan_tonemap_filter(scale_to_height: Option<i64>, source_odd_size: bool) -> String {
     let placebo = "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12";
     match scale_to_height {
         Some(h) => format!(
             "format=p010,hwupload=derive_device=vulkan,{placebo}:w=-2:h={h},hwmap=derive_device=vaapi"
+        ),
+        // GPU surfaces cannot take the CPU crop: libplacebo rounds the size
+        // (at most one pixel each way). Only for a source known to be odd.
+        None if source_odd_size => format!(
+            "format=p010,hwupload=derive_device=vulkan,{placebo}:{EVEN_SIZE_ARGS},hwmap=derive_device=vaapi"
         ),
         None => {
             format!("format=p010,hwupload=derive_device=vulkan,{placebo},hwmap=derive_device=vaapi")
@@ -1077,17 +1121,24 @@ fn push_vaapi_h264_quality(a: &mut Vec<String>) {
 /// same frame without `apply_dolbyvision` came out green and magenta.
 /// Measured 2.6x realtime on the NAS for a 3840x1608 P5 source scaled to 1080p,
 /// against 0.47x for the CPU-decode + libx264 path (2026-11-23).
-fn build_vaapi_dv_filter(scale_to_height: Option<i64>) -> String {
+fn build_vaapi_dv_filter(scale_to_height: Option<i64>, source_odd_size: bool) -> String {
     let placebo = "libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12";
     match scale_to_height {
         Some(h) => {
             format!("hwmap=derive_device=vulkan,{placebo}:w=-2:h={h},hwmap=derive_device=vaapi")
         }
+        None if source_odd_size => format!(
+            "hwmap=derive_device=vulkan,{placebo}:{EVEN_SIZE_ARGS},hwmap=derive_device=vaapi"
+        ),
         None => format!("hwmap=derive_device=vulkan,{placebo},hwmap=derive_device=vaapi"),
     }
 }
 
-fn build_vaapi_hw_filter(scale_to_height: Option<i64>, tone_map: bool) -> String {
+fn build_vaapi_hw_filter(
+    scale_to_height: Option<i64>,
+    tone_map: bool,
+    source_odd_size: bool,
+) -> String {
     // HDR->SDR: libplacebo on Vulkan, NOT tonemap_vaapi. tonemap_vaapi errors
     // "No mastering display data from input" -> "Invalid argument" on HDR10 lacking
     // that side-data (x265 rips) and crash-loops the session; libplacebo tone-maps
@@ -1103,12 +1154,17 @@ fn build_vaapi_hw_filter(scale_to_height: Option<i64>, tone_map: bool) -> String
             Some(h) => {
                 format!("hwmap=derive_device=vulkan,{placebo}:w=-2:h={h},hwmap=derive_device=vaapi")
             }
+            None if source_odd_size => format!(
+                "hwmap=derive_device=vulkan,{placebo}:{EVEN_SIZE_ARGS},hwmap=derive_device=vaapi"
+            ),
             None => format!("hwmap=derive_device=vulkan,{placebo},hwmap=derive_device=vaapi"),
         };
     }
     // Non-HDR: pure VAAPI scale/format pass (fast, no Vulkan interop needed).
     match scale_to_height {
         Some(h) => format!("scale_vaapi=w=-2:h={h}:format=nv12"),
+        // As with libplacebo above: the GPU scaler rounds the size.
+        None if source_odd_size => format!("scale_vaapi={EVEN_SIZE_ARGS}:format=nv12"),
         None => "scale_vaapi=format=nv12".to_string(),
     }
 }
@@ -1309,6 +1365,7 @@ mod tests {
             start_number: 0,
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
         })
     }
 
@@ -1458,6 +1515,7 @@ mod tests {
         let args = ffmpeg_args_for(&ArgSpec {
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
@@ -1813,6 +1871,276 @@ mod tests {
         assert_eq!(
             a[a.iter().position(|s| s == "-vf").expect("-vf") + 1],
             "format=yuv420p"
+        );
+    }
+
+    /// Full argv of one re-encode of `/in.mkv`.
+    fn argv_of(
+        plan: &TranscodePlan,
+        encoder: HwEncoder,
+        hw_decode: bool,
+        codec: &str,
+        source_odd_size: bool,
+    ) -> Vec<String> {
+        ffmpeg_args_for(&ArgSpec {
+            plan,
+            input: "/in.mkv",
+            session_dir: "/tmp/s",
+            start_secs: 0,
+            encoder,
+            hw_decode,
+            source_codec: Some(codec),
+            media_kind: "movie",
+            start_number: 0,
+            source_avg_kbps: None,
+            client_max_kbps: None,
+            source_odd_size,
+        })
+    }
+
+    fn vf_in(args: &[String]) -> String {
+        let i = args.iter().position(|s| s == "-vf").expect("missing -vf");
+        args[i + 1].clone()
+    }
+
+    fn h264_encode(scale: Option<i64>, tone_map: bool) -> TranscodePlan {
+        transcode(
+            VideoOp::EncodeH264 {
+                scale_to_height: scale,
+                tone_map,
+                burn_subtitle_index: None,
+                source_height: Some(480),
+            },
+            AudioOp::Copy,
+            SubtitleOp::None,
+        )
+    }
+
+    fn dv_encode(scale: Option<i64>) -> TranscodePlan {
+        transcode(
+            VideoOp::EncodeDolbyVision {
+                scale_to_height: scale,
+                source_height: Some(1608),
+            },
+            AudioOp::Copy,
+            SubtitleOp::None,
+        )
+    }
+
+    const PLACEBO_HDR: &str = "libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12";
+    const PLACEBO_DV: &str = "libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=nv12";
+    const EVEN: &str = "w=trunc(iw/2)*2:h=trunc(ih/2)*2";
+    const CROP: &str = "crop=trunc(iw/2)*2:trunc(ih/2)*2";
+
+    /// Every unscaled re-encode route in `ffmpeg_args_for`, with the `-vf`
+    /// that `main` produced for it before the odd-size handling existed
+    /// (ba5d742a), and the one a source known to be odd gets.
+    #[allow(clippy::type_complexity)]
+    fn unscaled_routes() -> Vec<(
+        &'static str,
+        TranscodePlan,
+        HwEncoder,
+        bool,
+        &'static str,
+        String,
+        String,
+    )> {
+        let tonemap_cpu =
+            "zscale=t=linear:npl=100,tonemap=hable,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
+        let dv_sw = "format=p010le,hwupload,libplacebo=apply_dolbyvision=true:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,hwdownload,format=yuv420p";
+        let h = |tm| h264_encode(None, tm);
+        vec![
+            (
+                "libx264",
+                h(false),
+                HwEncoder::Cpu,
+                false,
+                "h264",
+                "format=yuv420p".into(),
+                format!("{CROP},format=yuv420p"),
+            ),
+            (
+                "libx264 hdr",
+                h(true),
+                HwEncoder::Cpu,
+                false,
+                "hevc",
+                tonemap_cpu.into(),
+                format!("{CROP},{tonemap_cpu}"),
+            ),
+            (
+                "nvenc",
+                h(false),
+                HwEncoder::Nvenc,
+                false,
+                "h264",
+                "format=yuv420p".into(),
+                format!("{CROP},format=yuv420p"),
+            ),
+            (
+                "videotoolbox",
+                h(false),
+                HwEncoder::VideoToolbox,
+                false,
+                "h264",
+                "format=yuv420p".into(),
+                format!("{CROP},format=yuv420p"),
+            ),
+            (
+                "qsv upload",
+                h(false),
+                HwEncoder::Qsv,
+                false,
+                "h264",
+                "format=nv12,hwupload=extra_hw_frames=64".into(),
+                format!("{CROP},format=nv12,hwupload=extra_hw_frames=64"),
+            ),
+            (
+                "qsv upload hdr",
+                h(true),
+                HwEncoder::Qsv,
+                false,
+                "hevc",
+                format!("{tonemap_cpu},format=nv12,hwupload=extra_hw_frames=64"),
+                format!("{CROP},{tonemap_cpu},format=nv12,hwupload=extra_hw_frames=64"),
+            ),
+            (
+                "vaapi upload",
+                h(false),
+                HwEncoder::Vaapi,
+                false,
+                "h264",
+                "format=nv12,hwupload".into(),
+                format!("{CROP},format=nv12,hwupload"),
+            ),
+            (
+                "vaapi full-hw",
+                h(false),
+                HwEncoder::Vaapi,
+                true,
+                "h264",
+                "scale_vaapi=format=nv12".into(),
+                format!("scale_vaapi={EVEN}:format=nv12"),
+            ),
+            (
+                "vaapi full-hw hdr",
+                h(true),
+                HwEncoder::Vaapi,
+                true,
+                "hevc",
+                format!("hwmap=derive_device=vulkan,{PLACEBO_HDR},hwmap=derive_device=vaapi"),
+                format!(
+                    "hwmap=derive_device=vulkan,{PLACEBO_HDR}:{EVEN},hwmap=derive_device=vaapi"
+                ),
+            ),
+            (
+                "vaapi av1 hdr",
+                h(true),
+                HwEncoder::Vaapi,
+                true,
+                "av1",
+                format!(
+                    "format=p010,hwupload=derive_device=vulkan,{PLACEBO_HDR},hwmap=derive_device=vaapi"
+                ),
+                format!(
+                    "format=p010,hwupload=derive_device=vulkan,{PLACEBO_HDR}:{EVEN},hwmap=derive_device=vaapi"
+                ),
+            ),
+            (
+                "dolby vision full-hw",
+                dv_encode(None),
+                HwEncoder::Vaapi,
+                true,
+                "hevc",
+                format!("hwmap=derive_device=vulkan,{PLACEBO_DV},hwmap=derive_device=vaapi"),
+                format!("hwmap=derive_device=vulkan,{PLACEBO_DV}:{EVEN},hwmap=derive_device=vaapi"),
+            ),
+            (
+                "dolby vision software",
+                dv_encode(None),
+                HwEncoder::Cpu,
+                false,
+                "hevc",
+                dv_sw.into(),
+                format!("{dv_sw},{CROP}"),
+            ),
+        ]
+    }
+
+    #[test]
+    fn an_even_source_keeps_the_argv_main_produced_on_every_encoder_path() {
+        // The owner's NAS runs the VAAPI and libplacebo routes and nothing
+        // here can execute them: a source not known to be odd must get the
+        // filtergraph it always got, byte for byte.
+        for (name, plan, encoder, hw_decode, codec, on_main, _) in unscaled_routes() {
+            let args = argv_of(&plan, encoder, hw_decode, codec, false);
+            assert_eq!(vf_in(&args), on_main, "{name}");
+            let j = args.join(" ");
+            assert!(!j.contains("trunc("), "{name}: {j}");
+            assert!(!j.contains("crop="), "{name}: {j}");
+        }
+        // The flag-less wrappers every older call site uses are "even" too.
+        let plan = h264_encode(None, false);
+        assert_eq!(
+            ffmpeg_args_hw(&plan, "/in.mkv", "/tmp/s", 0, HwEncoder::Vaapi, true),
+            argv_of(&plan, HwEncoder::Vaapi, true, "h264", false)
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_source_known_to_be_odd_gets_even_dimensions_on_every_encoder_path() {
+        // Rig case v-h264-odd-853x479-yuv444-mkv: `-vf format=yuv420p` alone
+        // handed libx264 an 853x479 picture, which it refuses.
+        for (name, plan, encoder, hw_decode, codec, _, when_odd) in unscaled_routes() {
+            let even = argv_of(&plan, encoder, hw_decode, codec, false);
+            let odd = argv_of(&plan, encoder, hw_decode, codec, true);
+            assert_eq!(vf_in(&odd), when_odd, "{name}");
+            // Nothing but the filtergraph changes.
+            let vf = odd.iter().position(|s| s == "-vf").unwrap() + 1;
+            let mut odd_with_even_vf = odd.clone();
+            odd_with_even_vf[vf] = vf_in(&even);
+            assert_eq!(odd_with_even_vf, even, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_scaled_reencode_is_the_same_for_odd_and_even_sources() {
+        // `scale=-2:h` / `w=-2:h=` already produce an even size.
+        let routes = [
+            (h264_encode(Some(720), false), HwEncoder::Cpu, false, "h264"),
+            (h264_encode(Some(720), true), HwEncoder::Cpu, false, "hevc"),
+            (h264_encode(Some(720), false), HwEncoder::Qsv, false, "h264"),
+            (
+                h264_encode(Some(720), false),
+                HwEncoder::Vaapi,
+                false,
+                "h264",
+            ),
+            (
+                h264_encode(Some(720), false),
+                HwEncoder::Vaapi,
+                true,
+                "h264",
+            ),
+            (h264_encode(Some(720), true), HwEncoder::Vaapi, true, "hevc"),
+            (h264_encode(Some(720), true), HwEncoder::Vaapi, true, "av1"),
+            (dv_encode(Some(1080)), HwEncoder::Vaapi, true, "hevc"),
+            (dv_encode(Some(1080)), HwEncoder::Cpu, false, "hevc"),
+        ];
+        for (plan, encoder, hw_decode, codec) in routes {
+            assert_eq!(
+                argv_of(&plan, encoder, hw_decode, codec, true),
+                argv_of(&plan, encoder, hw_decode, codec, false),
+                "{encoder:?} hw_decode={hw_decode} {codec}"
+            );
+        }
+        // A copy never looks at the flag.
+        let copy = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
+        assert_eq!(
+            argv_of(&copy, HwEncoder::Vaapi, true, "h264", true),
+            argv_of(&copy, HwEncoder::Vaapi, true, "h264", false)
         );
     }
 
@@ -2205,6 +2533,7 @@ mod tests {
             start_number: 0,
             source_avg_kbps: Some(4_000),
             client_max_kbps: None,
+            source_odd_size: false,
         })
         .join(" ");
         assert!(j.contains("-b:v 3600k"), "source cap must apply: {j}");
@@ -2222,6 +2551,7 @@ mod tests {
             start_number: 0,
             source_avg_kbps: Some(40_000),
             client_max_kbps: None,
+            source_odd_size: false,
         })
         .join(" ");
         assert!(j.contains("-b:v 10000k"), "rich source keeps ladder: {j}");
@@ -2286,6 +2616,7 @@ mod tests {
                 start_number: 0,
                 source_avg_kbps: None,
                 client_max_kbps: Some(4_000),
+                source_odd_size: false,
             })
             .join(" ");
             assert!(
@@ -2416,6 +2747,7 @@ mod tests {
         ffmpeg_args_for(&ArgSpec {
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
@@ -2434,6 +2766,7 @@ mod tests {
         let spec = |n: u64| ArgSpec {
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
@@ -2618,6 +2951,7 @@ mod tests {
             start_number: 0,
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
         });
         let j = args.join(" ");
         let vf_idx = args.iter().position(|s| s == "-vf").expect("missing -vf");
@@ -2654,6 +2988,7 @@ mod tests {
             start_number: 0,
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
         });
         let joined = args.join(" ");
         let vf = args
@@ -2694,6 +3029,7 @@ mod tests {
             start_number: 0,
             source_avg_kbps: None,
             client_max_kbps: None,
+            source_odd_size: false,
         });
         let j = args.join(" ");
         assert!(j.contains("-hwaccel vaapi"), "hevc keeps VAAPI decode: {j}");
