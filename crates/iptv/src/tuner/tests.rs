@@ -1372,11 +1372,11 @@ async fn the_devices_805_is_the_same_tuner_busy() {
 
 /// An ffmpeg stand-in: records its argv, writes a ready playlist, stays up.
 fn fake_ffmpeg(dir: &std::path::Path) -> (String, String) {
-    fake_ffmpeg_that(dir, "exec sleep 30")
+    fake_ffmpeg_that(dir, ":")
 }
 
-/// The same, ending in `then` once the playlist is written.
-fn fake_ffmpeg_that(dir: &std::path::Path, then: &str) -> (String, String) {
+/// The same, running `first` before any playlist is written.
+fn fake_ffmpeg_that(dir: &std::path::Path, first: &str) -> (String, String) {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("ffmpeg");
     let tmp = dir.join("remux");
@@ -1387,9 +1387,10 @@ fn fake_ffmpeg_that(dir: &std::path::Path, then: &str) -> (String, String) {
             "#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n\
              for a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}/argv'\n\
              for a in \"$@\"; do out=\"$a\"; done\n\
+             {first}\n\
              {{ echo '#EXTM3U'; echo '#EXT-X-MEDIA-SEQUENCE:0'; \
              for n in 0 1 2 3; do echo '#EXTINF:2.0,'; echo \"seg_0000$n.ts\"; done; }} > \"$out\"\n\
-             {then}\n",
+             exec sleep 30\n",
             dir.display()
         ),
     )
@@ -1473,7 +1474,7 @@ async fn a_tuner_remux_dials_the_lineup_url_and_reencodes_mpeg2_from_the_start()
 async fn a_remux_the_device_refuses_reports_tuner_busy_not_an_endless_warm_up() {
     // ffmpeg gets the device's 805 as a failed open: it exits with no playlist.
     let scratch = tempfile::tempdir().unwrap();
-    let (bin, tmp) = fake_ffmpeg_that(scratch.path(), "rm -f \"$out\"; exit 1");
+    let (bin, tmp) = fake_ffmpeg_that(scratch.path(), "exit 1");
     let (t, dev) = with_device(
         2,
         &[

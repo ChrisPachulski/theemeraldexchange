@@ -1317,8 +1317,6 @@ async fn supervise(
         if patient_found {
             plan.patient = true;
         }
-        let lived = spawned.elapsed();
-        // The exit can win the select while the child's last lines still sit in
         if film_found {
             plan.film = true;
             plan.reencode = true;
