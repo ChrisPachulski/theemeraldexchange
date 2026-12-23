@@ -49,6 +49,9 @@ export type Limits = {
   /** /api/dvr is mounted (DVR_ENABLED with IPTV on). Record and Recordings
    *  show only when true; absent on older backends, so DVR stays hidden. */
   dvrEnabled?: boolean
+  /** Plain-language search is on (PLAIN_SEARCH_ENABLED with the local
+   *  recommender). The search box adds its suggestions only when true. */
+  plainSearchEnabled?: boolean
 }
 
 const DEFAULT_LIMITS: Limits = {

@@ -10,7 +10,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { openIntentMock, allShowsMock, searchEpisodesMock, limits } = vi.hoisted(() => ({
+const { openIntentMock, allShowsMock, searchEpisodesMock, plainSearchMock, limits } = vi.hoisted(() => ({
+  plainSearchMock: vi.fn(),
   openIntentMock: vi.fn(),
   allShowsMock: vi.fn(),
   searchEpisodesMock: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('../../lib/router', () => ({ openIntent: openIntentMock }))
 vi.mock('../../lib/api/media', () => ({
   mediaApi: { allShows: allShowsMock, searchEpisodes: searchEpisodesMock },
 }))
+vi.mock('../../lib/api/plainSearch', () => ({ plainSearch: plainSearchMock, PLAIN_SEARCH_MAX_CHARS: 500 }))
 vi.mock('../../lib/hooks/useDebounced', () => ({ useDebounced: <T,>(v: T) => v }))
 vi.mock('../../lib/hooks/useLimits', () => ({ useLimits: () => limits }))
 vi.mock('../../lib/hooks/usePolicy', () => ({
@@ -131,6 +133,125 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+})
+
+const suggestion = (tmdbId: number, title: string, more: object = {}) => ({
+  tmdbId,
+  kind: 'movie',
+  title,
+  year: 2001,
+  runtime: 88,
+  posterPath: null,
+  certification: 'PG',
+  why: ['comedy', '88 min'],
+  ...more,
+})
+const FUNNY = 'something funny under 90 minutes'
+const funnyAnswer = {
+  scope: 'you',
+  parsed: { runtime: { min: null, max: 89 }, tone: [{ genre: 'comedy', weight: 1 }], watched: false },
+  results: [
+    suggestion(104, 'Heat'),
+    suggestion(900, 'Airplane!'),
+    suggestion(901, 'Too Strong', { certification: 'R' }),
+    suggestion(902, 'A Show', { kind: 'tv' }),
+  ],
+}
+
+describe('SearchTab in plain words', () => {
+  beforeEach(() => {
+    limits.data = { plainSearchEnabled: true }
+    searchEpisodesMock.mockResolvedValue({ items: [], total: 0 })
+  })
+
+  it('is off unless the server says so', () => {
+    limits.data = {}
+    mount()
+    search(FUNNY)
+    expect(plainSearchMock).not.toHaveBeenCalled()
+    expect(screen.queryByRole('region', { name: 'Suggestions' })).not.toBeInTheDocument()
+  })
+
+  it('shows what was understood, why each title fits, and opens it', async () => {
+    plainSearchMock.mockResolvedValue(funnyAnswer)
+    mount()
+    search(FUNNY)
+    // The space is held while the answer loads, above everything else.
+    const region = screen.getByRole('region', { name: 'Suggestions' })
+    expect(region).toHaveAttribute('aria-busy', 'true')
+    expect(within(region).queryAllByRole('button')).toHaveLength(0)
+    expect(within(region).getByRole('status')).toHaveTextContent('Looking for suggestions')
+
+    const heat = await within(region).findByRole('button', { name: /Heat/ })
+    expect(plainSearchMock.mock.calls[0][0]).toBe(FUNNY)
+    expect(
+      within(within(region).getByRole('list', { name: 'Understood as' }))
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual(['comedy', 'under 90 minutes', 'not seen by you'])
+    expect(within(region).getByRole('status')).toHaveTextContent('3 suggestions')
+    expect(heat).toHaveTextContent('In library')
+    expect(heat).toHaveTextContent('Comedy, 88 min')
+    expect(region).not.toHaveTextContent('Too Strong')
+
+    fireEvent.click(heat)
+    expect(openIntentMock).toHaveBeenCalledWith('movies', 4)
+    fireEvent.click(within(region).getByRole('button', { name: /Airplane/ }))
+    expect(openIntentMock).toHaveBeenCalledWith('movies', 'tmdb:900')
+    fireEvent.click(within(region).getByRole('button', { name: /A Show/ }))
+    expect(openIntentMock).toHaveBeenCalledWith('tv', 'tmdb:902')
+  })
+
+  it('keeps a plain title search as it was', async () => {
+    plainSearchMock.mockResolvedValue({ scope: 'you', parsed: { title: { title: 'Heat' } }, results: [suggestion(900, 'Ronin')] })
+    mount()
+    search('heat')
+    expect(titlesIn('Movies').join()).toContain('Heat')
+    await vi.waitFor(() => expect(plainSearchMock).toHaveBeenCalled())
+    await Promise.resolve()
+    expect(screen.queryByRole('region', { name: 'Suggestions' })).not.toBeInTheDocument()
+  })
+
+  it('puts suggestions after the title matches when both answer, without repeats', async () => {
+    plainSearchMock.mockResolvedValue({
+      scope: 'you',
+      parsed: { like: [{ title: 'Scooby-Doo' }] },
+      results: [suggestion(102, 'Scooby-Doo'), suggestion(900, 'Airplane!')],
+    })
+    mount()
+    search('scooby')
+    const region = await screen.findByRole('region', { name: 'Suggestions' })
+    expect(within(region).getAllByRole('button')).toHaveLength(1)
+    const regions = screen.getAllByRole('region').map((r) => r.getAttribute('aria-label'))
+    expect(regions.indexOf('Suggestions')).toBe(regions.length - 1)
+  })
+
+  it('falls back to the title search alone, and stops holding space, when it fails', async () => {
+    plainSearchMock.mockRejectedValue(new Error('503'))
+    mount()
+    search(FUNNY)
+    expect(screen.getByRole('region', { name: 'Suggestions' })).toBeInTheDocument()
+    await vi.waitFor(() => expect(screen.queryByRole('region', { name: 'Suggestions' })).not.toBeInTheDocument())
+    expect(screen.getByRole('region', { name: 'Channels' })).toBeInTheDocument()
+    expect(screen.queryByText(/503/)).not.toBeInTheDocument()
+    search(FUNNY + ' please')
+    expect(screen.queryByRole('region', { name: 'Suggestions' })).not.toBeInTheDocument()
+  })
+
+  it('says so when nothing fits, and shows the rest on request', async () => {
+    plainSearchMock.mockResolvedValue({ ...funnyAnswer, results: [] })
+    mount()
+    search(FUNNY)
+    expect(await screen.findByText(/No titles fit all of that/)).toBeInTheDocument()
+
+    plainSearchMock.mockResolvedValue({
+      ...funnyAnswer,
+      results: Array.from({ length: 9 }, (_, i) => suggestion(900 + i, `Title ${i}`)),
+    })
+    search(FUNNY + ' please')
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all 9' }))
+    expect(screen.getAllByRole('button', { name: /Title \d/ })).toHaveLength(9)
+  })
 })
 
 describe('SearchTab', () => {

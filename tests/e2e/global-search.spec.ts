@@ -165,3 +165,57 @@ test('"/" opens Search from anywhere but a text field', async ({ page }) => {
   }).toPass()
   await expect(page.getByRole('searchbox', { name: 'Search everything' })).toBeFocused()
 })
+
+const FUNNY = 'something funny under 90 minutes we haven’t seen'
+const SUGGESTIONS = {
+  scope: 'household',
+  parsed: { runtime: { min: null, max: 89 }, tone: [{ genre: 'comedy', weight: 1 }], watched: false },
+  results: [
+    { tmdbId: 1, kind: 'movie', title: 'Scooby-Doo', year: 2002, runtime: 86, posterPath: null, certification: 'PG', why: ['comedy', '86 min'] },
+    { tmdbId: 813, kind: 'movie', title: 'Airplane!', year: 1980, runtime: 88, posterPath: null, certification: 'PG', why: ['comedy', '88 min', 'nobody here has seen it'] },
+  ],
+}
+
+test('a request in plain words shows what was understood and opens a suggestion', async ({ page }) => {
+  await setup(page)
+  await page.route('**/api/limits', (route) =>
+    route.fulfill(json({ maxMovieGb: 10, iptvEnabled: false, mediaEnabled: false, plainSearchEnabled: true })),
+  )
+  const bodies: unknown[] = []
+  await page.route('**/api/search/plain', (route) => {
+    bodies.push(route.request().postDataJSON())
+    return route.fulfill(json(SUGGESTIONS))
+  })
+  await page.goto('/#/search')
+  await page.getByRole('searchbox', { name: 'Search everything' }).fill(FUNNY)
+
+  const region = page.getByRole('region', { name: 'Suggestions' })
+  await expect(region.getByRole('list', { name: 'Understood as' }).getByRole('listitem')).toHaveText([
+    'comedy',
+    'under 90 minutes',
+    'not seen by anyone here',
+  ])
+  await expect(region).toContainText('Comedy, 88 min, nobody here has seen it')
+  // Only the text is sent; the server knows who is asking.
+  expect(bodies).toEqual([{ query: FUNNY }])
+
+  // By keyboard: from the box straight to the first suggestion.
+  await page.keyboard.press('Tab')
+  await expect(region.getByRole('button', { name: /Scooby-Doo/ })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/#\/movies$/)
+  await expect(page.getByRole('dialog', { name: /Scooby-Doo/ })).toBeVisible()
+})
+
+test('when plain-language search is not ready the title search is unchanged', async ({ page }) => {
+  await setup(page)
+  await page.route('**/api/limits', (route) =>
+    route.fulfill(json({ maxMovieGb: 10, iptvEnabled: true, mediaEnabled: true, plainSearchEnabled: true })),
+  )
+  await page.route('**/api/search/plain', (route) => route.fulfill(json({ error: 'plain_search_not_ready' }, 503)))
+  await page.goto('/#/search')
+  await page.getByRole('searchbox', { name: 'Search everything' }).fill('scooby-doo')
+  await expect(page.getByRole('region', { name: 'Movies' })).toContainText('Scooby-Doo')
+  await expect(page.getByRole('region', { name: 'Not in your library' }).getByRole('button')).toHaveCount(2)
+  await expect(page.getByRole('region', { name: 'Suggestions' })).toHaveCount(0)
+})
