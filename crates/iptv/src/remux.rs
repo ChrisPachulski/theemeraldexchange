@@ -37,9 +37,6 @@ mod history;
 pub(crate) mod memory;
 mod picture;
 
-/// How long an exited child's last stderr lines may take to arrive.
-const STDERR_DRAIN: Duration = Duration::from_millis(500);
-
 /// A channel seen serving non-H.264 video is re-encoded this long.
 const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
 /// A channel seen padding film to 30 fps is decimated back to 24 this long.
@@ -1051,9 +1048,6 @@ async fn supervise(
         let mut stall: Option<Instant> = None;
         let mut term_kill: Option<Instant> = None;
         let mut stderr_open = true;
-        let mut exited = None;
-        let mut lived = Duration::ZERO;
-        let mut drain_by = spawned;
         let mut killed = false;
         let mut relaunch = false;
         let mut run = history::Run {
@@ -1070,23 +1064,9 @@ async fn supervise(
             let cadence = cadence::watch(&remux, &plan, !initial_launch);
             tokio::pin!(cadence);
             loop {
-                // The last lines say why it died, and the exit can be seen before
-                // they are read: finish them first. After a kill they are ignored.
-                if (killed || !stderr_open)
-                    && let Some(st) = exited.take()
-                {
-                    break st;
-                }
-                let running = exited.is_none();
                 tokio::select! {
-                    st = child.wait(), if running => {
-                        lived = spawned.elapsed();
-                        drain_by = Instant::now() + STDERR_DRAIN;
-                        exited = Some(st);
-                    }
-                    // A grandchild can hold the pipe open past the exit.
-                    _ = sleep_until(drain_by), if !running => stderr_open = false,
-                    _ = &mut cadence, if running && watch_cadence && !killed && term_kill.is_none() => {
+                    st = child.wait() => break st,
+                    _ = &mut cadence, if watch_cadence && !killed && term_kill.is_none() => {
                         // Same source, slot and playlist; the next child re-encodes
                         // with decimate, and later tunes start that way.
                         watch_cadence = false;
@@ -1101,7 +1081,7 @@ async fn supervise(
                         killed = true;
                         stall = None;
                     }
-                    _ = &mut watch, if running && watch_picture && !killed && term_kill.is_none() => {
+                    _ = &mut watch, if watch_picture && !killed && term_kill.is_none() => {
                         // One confirmed freeze repair per session. Reuse the
                         // same source, slot and signed window after the old
                         // process exits, exactly like a segment stall.
@@ -1157,7 +1137,7 @@ async fn supervise(
                             }
                         }
                     }
-                    _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if running && !killed && term_kill.is_none() => {
+                    _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if !killed && term_kill.is_none() => {
                         run.outcome = if run.segments == 0 { "startup_timeout" } else { "stall" };
                         let reason = if stall.is_none() {
                             format!("no first segment (startupMs={})", FIRST_SEGMENT_LIMIT.as_millis())
@@ -1177,11 +1157,11 @@ async fn supervise(
                         killed = true;
                         stall = None;
                     }
-                    _ = sleep_until(term_kill.unwrap_or_else(Instant::now)), if running && term_kill.is_some() => {
+                    _ = sleep_until(term_kill.unwrap_or_else(Instant::now)), if term_kill.is_some() => {
                         term_kill = None;
                         let _ = child.start_kill();
                     }
-                    sig = rx.recv(), if running && rx_open => match sig {
+                    sig = rx.recv(), if rx_open => match sig {
                         Some(Sig::Term) => {
                             #[cfg(unix)]
                             if let Some(pid) = pid {
@@ -1204,6 +1184,7 @@ async fn supervise(
             plan.film = true;
             plan.reencode = true;
         }
+        let lived = spawned.elapsed();
         let (code, signal) = match &status {
             Ok(st) => (st.code(), exit_signal(st)),
             Err(_) => (None, None),
