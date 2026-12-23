@@ -46,7 +46,8 @@ const WATCH_QUALIFY_FRACTION: f64 = 0.4;
 pub struct AppState {
     pub pool: SqlitePool,
     pub config: Arc<Config>,
-    http: reqwest::Client,
+    /// The recommender sidecar.
+    http: emerald_fetch::InternalFetcher,
     search_limit: Arc<RateLimiter>,
     /// Concurrency slots, raw live leases, dead-feed memory, the panel probe.
     pub streams: Arc<crate::streams::Streams>,
@@ -70,12 +71,13 @@ impl AppState {
             )
         });
         AppState {
-            http: reqwest::Client::builder()
+            http: emerald_fetch::InternalFetcher::builder()
+                .origin(&config.recommender_url)
                 .timeout(MIRROR_TIMEOUT)
                 // Never take the recommender secret to wherever a redirect points.
-                .redirect(reqwest::redirect::Policy::none())
+                .no_redirects()
                 .build()
-                .expect("reqwest client builds"),
+                .expect("HTTP client builds"),
             // A read, not an indexer budget: a literal 10 req/s per caller.
             search_limit: Arc::new(RateLimiter::new(10, 10, Duration::from_secs(1))),
             dvr_limit: Arc::new(RateLimiter::new(
@@ -326,7 +328,7 @@ fn js_truthy(v: &Value) -> bool {
 }
 
 /// `s.slice(0, n)` in UTF-16 code units (a split surrogate pair is dropped).
-fn js_slice(s: &str, n: usize) -> &str {
+pub(crate) fn js_slice(s: &str, n: usize) -> &str {
     let mut units = 0;
     for (i, c) in s.char_indices() {
         units += c.len_utf16();
@@ -998,6 +1000,39 @@ pub(crate) fn limit_key(claims: &Claims) -> String {
     claims
         .as_ref()
         .map_or_else(|| "anon".to_string(), |c| format!("sub:{}", c.sub))
+}
+
+/// Fuzz entry: the query-string coercions every route runs on caller input.
+#[doc(hidden)]
+pub fn fuzz_query(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    let q: Vec<(String, String)> = text
+        .split('&')
+        .map(|kv| match kv.split_once('=') {
+            Some((k, v)) => (k.to_string(), v.to_string()),
+            None => (kv.to_string(), String::new()),
+        })
+        .collect();
+    let _ = epg_window(&q, 6);
+    assert!(category_ids(&q).len() <= 500);
+    if let Some(term) = search_term(&q) {
+        assert!(term.encode_utf16().count() <= 100);
+    }
+    let _ = positive_limit(&q);
+    for (k, v) in &q {
+        let _ = js_int(v);
+        let _ = int_or_undef(Some(v));
+        let _ = js_date(v);
+        for n in [0, 1, 2, 100] {
+            let cut = js_slice(v, n);
+            assert!(cut.encode_utf16().count() <= n && v.starts_with(cut));
+        }
+        let _ = param(&q, k);
+    }
+    if let Ok(v) = serde_json::from_slice::<Value>(data) {
+        let _ = js_number(&v);
+        let _ = js_truthy(&v);
+    }
 }
 
 #[cfg(test)]

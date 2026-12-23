@@ -161,6 +161,11 @@
             "description": "True for a NATIVE HLS player (AVPlayer on the Apple apps) that exposes\nmultiple in-band audio tracks as switchable renditions. Only such clients\nget ALL audio tracks muxed in (for language switching, English defaulted);\nhls.js/MSE clients (the web SPA) can't select in-band alt-audio, so they\nkeep the single English-preferred track. Defaults false so any client that\npredates this field — and the whole browser path — is unaffected.",
             "type": "boolean"
           },
+          "original_file": {
+            "default": false,
+            "description": "True when the client opens the ORIGINAL file itself: it reads the\ncontainer (Matroska, transport stream, MP4), and handles every sound\nformat, disc subtitles and Dolby Vision on the device. Such a client gets\nthe file as it is, and asks again with `force_transcode` for the rare one\nit cannot play. `max_bitrate` still applies. Defaults false: a browser\ncan do none of this, so its decision is unchanged.",
+            "type": "boolean"
+          },
           "video_codecs": {
             "default": [],
             "items": {
@@ -21152,6 +21157,142 @@
         "x-eex-via": "gateway -> media-core"
       }
     },
+    "/api/media/second-reading": {
+      "get": {
+        "operationId": "getMediaSecondreading",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {},
+                "x-eex-schema-source": "unspecified"
+              }
+            },
+            "description": "handler-built JSON, not typed in the contract yet"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "Bad request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "No valid session (or stream token)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "Internal error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar could not be reached"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                },
+                "x-eex-schema-source": "declared"
+              }
+            },
+            "description": "The sidecar did not answer in time"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "deviceBearer": []
+          }
+        ],
+        "summary": "Titles a second reading of the file names would change (admin)",
+        "tags": [
+          "admin"
+        ],
+        "x-eex-auth": "admin",
+        "x-eex-auth-probed": true,
+        "x-eex-condition": "USE_MEDIA_CORE=1",
+        "x-eex-service": "media-core",
+        "x-eex-typing": "unspecified",
+        "x-eex-via": "gateway -> media-core"
+      }
+    },
     "/api/media/shows": {
       "get": {
         "operationId": "getMediaShows",
@@ -39120,7 +39261,7 @@
   "x-eex-summary": {
     "client_reachable": {
       "by_auth": {
-        "admin": 55,
+        "admin": 56,
         "public": 22,
         "session": 138,
         "stream-token": 8,
@@ -39130,13 +39271,13 @@
         "auth": 30,
         "gateway": 92,
         "iptv": 38,
-        "media-core": 64,
+        "media-core": 65,
         "transcoder": 7
       },
       "by_typing": {
         "non-json": 26,
         "typed": 100,
-        "unspecified": 91,
+        "unspecified": 92,
         "untyped": 14
       },
       "in_tv_client_subset": 80,
@@ -39155,10 +39296,10 @@
       "unspecified": 16
     },
     "operations": {
-      "client_reachable": 231,
+      "client_reachable": 232,
       "gateway_proxy_routes": 7,
       "internal_only": 28,
-      "registered_method_paths_all_routers": 266
+      "registered_method_paths_all_routers": 267
     },
     "schemas": 80,
     "server_conformance": {

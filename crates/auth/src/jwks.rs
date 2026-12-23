@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use emerald_fetch::InternalFetcher;
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use serde_json::{Map, Value};
 use subtle::ConstantTimeEq;
@@ -88,7 +89,7 @@ pub struct Identity {
 }
 
 #[derive(Clone)]
-struct Key {
+pub(crate) struct Key {
     n: Vec<u8>,
     e: Vec<u8>,
 }
@@ -106,7 +107,7 @@ pub struct Jwks {
     url: String,
     namespace: &'static str,
     issuers: &'static [&'static str],
-    http: reqwest::Client,
+    http: InternalFetcher,
     pub(crate) timeout: Duration,
     cache: Mutex<Cache>,
 }
@@ -135,10 +136,11 @@ impl Jwks {
             url: url.to_string(),
             namespace,
             issuers,
-            http: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+            http: InternalFetcher::builder()
+                .origin(url)
+                .no_redirects()
                 .build()
-                .expect("reqwest client builds"),
+                .expect("HTTP client builds"),
             timeout: FETCH_TIMEOUT,
             cache: Mutex::new(Cache::default()),
         }
@@ -282,7 +284,7 @@ impl Jwks {
                 .send()
                 .await
                 .ok()?;
-            if res.status() != reqwest::StatusCode::OK {
+            if res.status() != emerald_fetch::StatusCode::OK {
                 return None;
             }
             parse_jwks(&res.bytes().await.ok()?)
@@ -303,7 +305,7 @@ impl Jwks {
 }
 
 /// Length of `header.payload` (the signing input) in a three-part token.
-fn header_len(token: &str) -> usize {
+pub(crate) fn header_len(token: &str) -> usize {
     token.rfind('.').unwrap_or(token.len())
 }
 
@@ -311,12 +313,12 @@ fn text<'a>(m: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     m.get(k).and_then(Value::as_str)
 }
 
-fn json_object(segment: &str) -> Option<Map<String, Value>> {
+pub(crate) fn json_object(segment: &str) -> Option<Map<String, Value>> {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(segment).ok()?).ok()
 }
 
 /// RSA signing keys with a kid. Others (EC, `use: enc`, another alg) are skipped.
-fn parse_jwks(body: &[u8]) -> Option<HashMap<String, Key>> {
+pub(crate) fn parse_jwks(body: &[u8]) -> Option<HashMap<String, Key>> {
     let set: Value = serde_json::from_slice(body).ok()?;
     let keys = set.get("keys")?.as_array()?;
     let field = |k: &Value, f: &str| k.get(f).and_then(Value::as_str).map(String::from);

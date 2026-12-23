@@ -144,7 +144,7 @@ fn ms(from: Instant, to: Instant) -> f64 {
 struct Engine {
     state: AppState,
     base: String,
-    http: reqwest::Client,
+    http: emerald_fetch::InternalFetcher,
     origin: Option<Origin>,
     _dirs: (tempfile::TempDir, tempfile::TempDir),
 }
@@ -186,8 +186,11 @@ impl Engine {
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         Engine {
             state,
+            http: emerald_fetch::InternalFetcher::builder()
+                .origin(&base)
+                .build()
+                .unwrap(),
             base,
-            http: reqwest::Client::new(),
             origin,
             _dirs: (dir, tmp),
         }
@@ -210,7 +213,7 @@ impl Engine {
         format!("Bearer {jwe}")
     }
 
-    async fn send(&self, method: reqwest::Method, path: &str) -> (StatusCode, Vec<u8>) {
+    async fn send(&self, method: emerald_fetch::Method, path: &str) -> (StatusCode, Vec<u8>) {
         let res = self
             .http
             .request(method, format!("{}{path}", self.base))
@@ -231,7 +234,7 @@ impl Engine {
     async fn grant(&self, id: &str) -> (String, String, &'static str) {
         let start = env("LIVESTART_START").map_or(String::new(), |v| format!("&start={v}"));
         let path = format!("/api/iptv/stream/live/{id}/grant?client=avplayer");
-        let (status, body) = self.send(reqwest::Method::POST, &path).await;
+        let (status, body) = self.send(emerald_fetch::Method::POST, &path).await;
         if status == StatusCode::OK {
             let v: Value = serde_json::from_slice(&body).unwrap();
             let (url, slot) = (v["url"].as_str().unwrap(), v["sessionId"].as_str().unwrap());
@@ -262,7 +265,7 @@ impl Engine {
         let mut tries = 0;
         loop {
             tries += 1;
-            let (status, body) = self.send(reqwest::Method::GET, url).await;
+            let (status, body) = self.send(emerald_fetch::Method::GET, url).await;
             if status == StatusCode::OK {
                 return Ok((String::from_utf8_lossy(&body).into_owned(), tries));
             }
@@ -277,7 +280,7 @@ impl Engine {
     /// provider connection is closed and the launch summary is saved.
     async fn release(&self, slot: &str, rows_before: i64) -> Value {
         let path = format!("/api/iptv/sessions/{slot}");
-        self.send(reqwest::Method::DELETE, &path).await;
+        self.send(emerald_fetch::Method::DELETE, &path).await;
         let until = Instant::now() + Duration::from_secs(15);
         let mut rows = Vec::new();
         while Instant::now() < until {
@@ -327,7 +330,7 @@ impl Engine {
             if held.last().is_some_and(|h| h.seq >= s.seq) {
                 continue;
             }
-            let (status, body) = self.send(reqwest::Method::GET, &s.uri).await;
+            let (status, body) = self.send(emerald_fetch::Method::GET, &s.uri).await;
             if status != StatusCode::OK {
                 break;
             }

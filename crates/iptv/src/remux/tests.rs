@@ -1377,9 +1377,8 @@ fn capped() -> R {
 }
 
 fn capture_args(url: &str) -> Vec<String> {
-    ["-i", url, "-f", "rawvideo", "pipe:1"]
-        .map(String::from)
-        .to_vec()
+    let proxy = ["-http_proxy", "http://127.0.0.1:1"].map(String::from);
+    crate::fingerprint::live_capture_args(url, 1, "ua", &proxy)
 }
 
 #[tokio::test]
@@ -1483,7 +1482,7 @@ async fn cancelling_an_idle_comparison_reaps_its_decoder_and_leaves_playback_alo
 
 #[tokio::test]
 async fn a_running_optional_decoder_yields_to_memory_pressure() {
-    let child = Command::new("sleep")
+    let child = tokio::process::Command::new("sleep")
         .arg("10")
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -1722,7 +1721,7 @@ mod real_ffmpeg {
     #[tokio::test]
     async fn a_real_late_audio_track_is_in_the_published_segments() {
         let dir = tempfile::tempdir().unwrap();
-        let out = Command::new("ffmpeg")
+        let out = tokio::process::Command::new("ffmpeg")
             .args("-v error -f lavfi -i testsrc2=size=160x90:rate=30 -itsoffset 5 -f lavfi -i sine=frequency=440 -map 0:v -map 1:a -t 30 -c:v libx264 -preset ultrafast -threads 1 -g 30 -c:a aac -max_interleave_delta 0 -f mpegts pipe:1".split(' '))
             .output()
             .await
@@ -1731,7 +1730,7 @@ mod real_ffmpeg {
         let (remux, s) = play_as(dir.path(), out.stdout, false, true).await;
         published(&remux, &s, 8).await;
         assert!(remux.0.patient.lock().unwrap().contains_key("1"));
-        let seg = Command::new("ffprobe")
+        let seg = tokio::process::Command::new("ffprobe")
             .args("-v error -show_entries stream=codec_type -of csv=p=0".split(' '))
             .arg(s.dir.join("seg_00007.ts"))
             .output()
@@ -1750,7 +1749,7 @@ mod real_ffmpeg {
     #[tokio::test]
     async fn a_real_reencode_starts_from_a_feed_joined_between_keyframes() {
         let dir = tempfile::tempdir().unwrap();
-        let out = Command::new("ffmpeg")
+        let out = tokio::process::Command::new("ffmpeg")
             .args("-v error -f lavfi -i testsrc2=size=160x90:rate=30 -f lavfi -i sine=frequency=440 -t 30 -c:v libx264 -preset ultrafast -threads 1 -g 90 -c:a aac -f mpegts pipe:1".split(' '))
             .output()
             .await
@@ -1837,7 +1836,7 @@ mod real_ffmpeg {
 
     /// Eight seconds of reordered H.264 video with keyframes every two seconds.
     async fn piece(offset: &str, extra: &[&str]) -> Vec<u8> {
-        let output = Command::new("ffmpeg")
+        let output = tokio::process::Command::new("ffmpeg")
             .args([
                 "-v",
                 "error",
@@ -1885,7 +1884,7 @@ mod real_ffmpeg {
         // MPEG-2 on the same PIDs and stays there; a new connection carries
         // MPEG-2 from its first packet. The copy session kept publishing
         // segments labelled H.264 that held MPEG-2.
-        let mpeg2 = Command::new("ffmpeg")
+        let mpeg2 = tokio::process::Command::new("ffmpeg")
             .args(["-v", "error", "-f", "lavfi", "-i"])
             .arg("testsrc2=size=160x90:rate=30")
             .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"])
@@ -1925,7 +1924,7 @@ mod real_ffmpeg {
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         for name in &segments[..2] {
-            let out = Command::new("ffmpeg")
+            let out = tokio::process::Command::new("ffmpeg")
                 .args(["-v", "error", "-xerror", "-i"])
                 .arg(s.dir.join(name))
                 .args(["-map", "0:v:0", "-f", "framecrc", "pipe:1"])
@@ -1985,7 +1984,7 @@ mod real_ffmpeg {
         remux.stop(&s.session_id, "test");
         let clip = dir.path().join("out.ts");
         std::fs::write(&clip, data).unwrap();
-        let out = Command::new("ffprobe")
+        let out = tokio::process::Command::new("ffprobe")
             .args([
                 "-v",
                 "error",

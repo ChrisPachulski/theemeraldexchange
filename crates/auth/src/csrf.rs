@@ -205,7 +205,7 @@ fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
 }
 
 /// A non-empty Cookie header (Hono's truthy `c.req.header('cookie')`).
-fn has_cookie_value(headers: &HeaderMap) -> bool {
+pub(crate) fn has_cookie_value(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -215,7 +215,7 @@ fn has_cookie_value(headers: &HeaderMap) -> bool {
 /// `Authorization: Bearer` and no cookie: a browser never auto-attaches an
 /// Authorization header, so there is nothing for a forged request to ride. A
 /// Bearer beside a cookie stays gated.
-fn bearer_only(headers: &HeaderMap) -> bool {
+pub(crate) fn bearer_only(headers: &HeaderMap) -> bool {
     headers
         .get(header::AUTHORIZATION)
         .is_some_and(|v| v.as_bytes().trim_ascii().starts_with(b"Bearer "))
@@ -234,7 +234,7 @@ fn has_stream_token(uri: &Uri) -> bool {
 }
 
 /// A non-empty first `t` query value, no cookie, on a token-authed route.
-fn stream_token_only(uri: &Uri, headers: &HeaderMap) -> bool {
+pub(crate) fn stream_token_only(uri: &Uri, headers: &HeaderMap) -> bool {
     has_stream_token(uri)
         && !has_cookie_value(headers)
         && TOKEN_AUTH_PREFIXES
@@ -243,7 +243,7 @@ fn stream_token_only(uri: &Uri, headers: &HeaderMap) -> bool {
 }
 
 /// Presence, not value: an empty Cookie or Origin header still disqualifies.
-fn native_bootstrap(uri: &Uri, headers: &HeaderMap) -> bool {
+pub(crate) fn native_bootstrap(uri: &Uri, headers: &HeaderMap) -> bool {
     !headers.contains_key(header::COOKIE)
         && !headers.contains_key(header::ORIGIN)
         && NATIVE_BOOTSTRAP_PATHS.contains(&uri.path())
@@ -271,7 +271,7 @@ fn packaged_app_bootstrap(uri: &Uri, headers: &HeaderMap) -> bool {
 /// dropped) equals the Host header. A hostile page cannot make the browser
 /// stamp the target's own origin. The scheme is ignored so a TLS-terminating
 /// sidecar in front of plain-http still matches.
-fn same_host(origin: Option<&str>, host: Option<&str>) -> bool {
+pub(crate) fn same_host(origin: Option<&str>, host: Option<&str>) -> bool {
     let (Some(origin), Some(host)) = (origin, host) else {
         return false;
     };

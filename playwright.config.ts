@@ -136,7 +136,14 @@ export default defineConfig({
         // Mocked tier: Vite alone (not the full `npm run dev`, which also
         // runs the gateway) because every /api/* call is intercepted
         // via page.route() in each spec.
-        command: OWN_PORT ? `npx vite --port ${VITE_PORT} --strictPort` : 'npm run dev:vite',
+        // PW_CSP=1 serves the built ./dist with the full content security
+        // policy enforced instead (tests/e2e/helpers/cspServer.ts).
+        command:
+          process.env.PW_CSP === '1'
+            ? 'npx tsx tests/e2e/helpers/cspServer.ts'
+            : OWN_PORT
+              ? `npx vite --port ${VITE_PORT} --strictPort`
+              : 'npm run dev:vite',
         url: `http://localhost:${VITE_PORT}`,
         reuseExistingServer: !process.env.CI && !OWN_PORT,
         timeout: 120_000,

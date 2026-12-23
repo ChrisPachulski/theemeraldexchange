@@ -3189,6 +3189,32 @@
   },
   {
     "method": "GET",
+    "path": "/api/media/second-reading",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "admin": {
+      "status": 404,
+      "error": "no fixture"
+    },
+    "restricted": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "capped": {
+      "status": 403,
+      "error": "forbidden"
+    },
+    "derived_auth": "admin",
+    "derived_gates": []
+  },
+  {
+    "method": "GET",
     "path": "/api/media/shows",
     "anonymous": {
       "status": 401,

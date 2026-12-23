@@ -11,6 +11,8 @@ pub mod db;
 mod device_link;
 pub mod device_tokens;
 mod devices;
+#[doc(hidden)]
+pub mod fuzz_api;
 pub mod invites;
 pub mod jwks;
 pub mod members;
@@ -79,7 +81,10 @@ impl AuthState {
                 .device_token_secret
                 .as_deref()
                 .map(|s| Arc::new(device_tokens::Keys::from_secret(s))),
-            limiter: Arc::new(ratelimit::Limiter::new(config.trust_client_ip_headers)),
+            limiter: Arc::new(ratelimit::Limiter::new(
+                config.trust_client_ip_headers,
+                config.rate_limits,
+            )),
             apple_jwks: Arc::new(jwks::Jwks::apple()),
             google_jwks: Arc::new(jwks::Jwks::google()),
             apple_nonces: Arc::default(),

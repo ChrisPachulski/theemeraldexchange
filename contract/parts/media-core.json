@@ -270,6 +270,14 @@
       "service": false
     },
     {
+      "path": "/api/media/second-reading",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
       "path": "/api/media/shows",
       "methods": [
         "GET"
@@ -4975,6 +4983,98 @@
     },
     {
       "method": "GET",
+      "path": "/api/media/second-reading",
+      "tag": "admin",
+      "summary": "Titles a second reading of the file names would change (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
       "path": "/api/media/shows",
       "tag": "library",
       "summary": "Shows, title order; `q` is a full-text prefix search",
@@ -7142,6 +7242,11 @@
         "native_hls": {
           "default": false,
           "description": "True for a NATIVE HLS player (AVPlayer on the Apple apps) that exposes\nmultiple in-band audio tracks as switchable renditions. Only such clients\nget ALL audio tracks muxed in (for language switching, English defaulted);\nhls.js/MSE clients (the web SPA) can't select in-band alt-audio, so they\nkeep the single English-preferred track. Defaults false so any client that\npredates this field — and the whole browser path — is unaffected.",
+          "type": "boolean"
+        },
+        "original_file": {
+          "default": false,
+          "description": "True when the client opens the ORIGINAL file itself: it reads the\ncontainer (Matroska, transport stream, MP4), and handles every sound\nformat, disc subtitles and Dolby Vision on the device. Such a client gets\nthe file as it is, and asks again with `force_transcode` for the rare one\nit cannot play. `max_bitrate` still applies. Defaults false: a browser\ncan do none of this, so its decision is unchanged.",
           "type": "boolean"
         },
         "video_codecs": {

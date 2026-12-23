@@ -29,6 +29,7 @@ use emerald_contracts::routes::{Route, TRANSCODE_ROUTES, TranscodeRoute};
 use media_core::auth::verify_principal;
 use media_core::capability::ClientCaps;
 use media_core::config::PrincipalMode;
+use media_core::launch::{self, Tool};
 use media_core::models::MediaFileRow;
 use media_core::route_table::mount;
 use serde::Deserialize;
@@ -305,7 +306,7 @@ fn empty_json_array() -> String {
 }
 
 impl GrantFile {
-    fn into_row(self) -> MediaFileRow {
+    pub(crate) fn into_row(self) -> MediaFileRow {
         MediaFileRow {
             id: 0,
             path: self.path,
@@ -427,14 +428,8 @@ pub(crate) fn ffprobe_bin(ffmpeg_bin: &str) -> String {
     }
 }
 
-/// Best-effort Dolby Vision probe of `path`'s first video frame + streams.
-/// Returns true when the source carries DV (RPU side-data or a DOVI config
-/// record). Bounded by a timeout; ANY failure returns false (worst case is the
-/// prior copy behavior, never a panic). See the grant-time back-fill for why
-/// this is needed beyond media-core's stream-only scan probe.
-async fn probe_dolby_vision(ffmpeg_bin: &str, path: &str) -> bool {
-    let mut cmd = tokio::process::Command::new(ffprobe_bin(ffmpeg_bin));
-    cmd.args([
+pub(crate) fn dolby_args(path: &str) -> Vec<String> {
+    let mut a: Vec<String> = [
         "-v",
         "error",
         "-select_streams",
@@ -445,8 +440,24 @@ async fn probe_dolby_vision(ffmpeg_bin: &str, path: &str) -> bool {
         "-show_streams",
         "-print_format",
         "json",
-    ]);
-    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
+    ]
+    .map(String::from)
+    .into();
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend(["-i".into(), launch::file_arg(path)]);
+    a
+}
+
+/// Best-effort Dolby Vision probe of `path`'s first video frame + streams.
+/// Returns true when the source carries DV (RPU side-data or a DOVI config
+/// record). Bounded by a timeout; ANY failure returns false (worst case is the
+/// prior copy behavior, never a panic). See the grant-time back-fill for why
+/// this is needed beyond media-core's stream-only scan probe.
+async fn probe_dolby_vision(ffmpeg_bin: &str, path: &str) -> bool {
+    let Ok(mut cmd) = launch::command(Tool::Ffprobe, ffprobe_bin(ffmpeg_bin), &dolby_args(path))
+    else {
+        return false;
+    };
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     let output = match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
@@ -457,13 +468,8 @@ async fn probe_dolby_vision(ffmpeg_bin: &str, path: &str) -> bool {
     text.contains("Dolby Vision") || text.contains("DOVI configuration")
 }
 
-/// Start time (seconds) of every audio stream in `path`, keyed by absolute
-/// stream index. The probe window matches Plex's (20 s / 20 MB): ffmpeg's
-/// default 5 s window misses a track that starts at 5.4 s. Bounded by a
-/// timeout; ANY failure returns an empty map, which leaves the plan unchanged.
-async fn probe_audio_start_secs(ffmpeg_bin: &str, path: &str) -> HashMap<i64, f64> {
-    let mut cmd = tokio::process::Command::new(ffprobe_bin(ffmpeg_bin));
-    cmd.args([
+pub(crate) fn audio_start_args(path: &str) -> Vec<String> {
+    let mut a: Vec<String> = [
         "-v",
         "error",
         "-analyzeduration",
@@ -476,8 +482,26 @@ async fn probe_audio_start_secs(ffmpeg_bin: &str, path: &str) -> HashMap<i64, f6
         "stream=index,start_time",
         "-print_format",
         "json",
-    ]);
-    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
+    ]
+    .map(String::from)
+    .into();
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend(["-i".into(), launch::file_arg(path)]);
+    a
+}
+
+/// Start time (seconds) of every audio stream in `path`, keyed by absolute
+/// stream index. The probe window matches Plex's (20 s / 20 MB): ffmpeg's
+/// default 5 s window misses a track that starts at 5.4 s. Bounded by a
+/// timeout; ANY failure returns an empty map, which leaves the plan unchanged.
+async fn probe_audio_start_secs(ffmpeg_bin: &str, path: &str) -> HashMap<i64, f64> {
+    let Ok(mut cmd) = launch::command(
+        Tool::Ffprobe,
+        ffprobe_bin(ffmpeg_bin),
+        &audio_start_args(path),
+    ) else {
+        return HashMap::new();
+    };
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
@@ -489,7 +513,7 @@ async fn probe_audio_start_secs(ffmpeg_bin: &str, path: &str) -> HashMap<i64, f6
 /// Parse ffprobe's `-show_entries stream=index,start_time -print_format json`
 /// output. ffprobe prints `start_time` as a string; a stream without one
 /// (or with "N/A") is left out.
-fn parse_stream_start_secs(stdout: &[u8]) -> HashMap<i64, f64> {
+pub(crate) fn parse_stream_start_secs(stdout: &[u8]) -> HashMap<i64, f64> {
     let Ok(doc) = serde_json::from_slice::<Value>(stdout) else {
         return HashMap::new();
     };
@@ -505,21 +529,31 @@ fn parse_stream_start_secs(stdout: &[u8]) -> HashMap<i64, f64> {
         .collect()
 }
 
-/// End time (seconds from the file start) of the first video stream and of
-/// every audio stream in `path`. A header-only read (~40 ms): MP4 carries a
-/// per-stream `duration`, Matroska a per-stream `DURATION` tag. Bounded by a
-/// timeout; ANY failure returns empty ends, which leaves the plan unchanged.
-async fn probe_stream_ends(ffmpeg_bin: &str, path: &str) -> StreamEnds {
-    let mut cmd = tokio::process::Command::new(ffprobe_bin(ffmpeg_bin));
-    cmd.args([
+pub(crate) fn stream_ends_args(path: &str) -> Vec<String> {
+    let mut a: Vec<String> = [
         "-v",
         "error",
         "-show_entries",
         "stream=index,codec_type,duration:stream_tags=DURATION",
         "-print_format",
         "json",
-    ]);
-    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
+    ]
+    .map(String::from)
+    .into();
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend(["-i".into(), launch::file_arg(path)]);
+    a
+}
+
+/// End time (seconds from the file start) of the first video stream and of
+/// every audio stream in `path`. A header-only read (~40 ms): MP4 carries a
+/// per-stream `duration`, Matroska a per-stream `DURATION` tag. Bounded by a
+/// timeout; ANY failure returns empty ends, which leaves the plan unchanged.
+async fn probe_stream_ends(ffmpeg_bin: &str, path: &str) -> StreamEnds {
+    let args = stream_ends_args(path);
+    let Ok(mut cmd) = launch::command(Tool::Ffprobe, ffprobe_bin(ffmpeg_bin), &args) else {
+        return StreamEnds::default();
+    };
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
@@ -581,6 +615,29 @@ const SHORT_AUDIO_CONFIRM_WINDOW_SECS: f64 = 10.0;
 /// frame is ~21 ms, so a correct header leaves nothing here).
 const SHORT_AUDIO_CONFIRM_MARGIN_SECS: f64 = 0.5;
 
+/// ffprobe's arguments for the packets of stream `index` in two windows of
+/// [`SHORT_AUDIO_CONFIRM_WINDOW_SECS`], from `threshold` and from `tail`.
+pub(crate) fn audio_packet_args(path: &str, index: i64, threshold: f64, tail: f64) -> Vec<String> {
+    let w = SHORT_AUDIO_CONFIRM_WINDOW_SECS;
+    let mut a: Vec<String> = [
+        "-v",
+        "error",
+        "-select_streams",
+        &index.to_string(),
+        "-read_intervals",
+        &format!("{threshold:.3}%+{w},{tail:.3}%+{w}"),
+        "-show_entries",
+        "packet=pts_time",
+        "-of",
+        "csv=p=0",
+    ]
+    .map(String::from)
+    .into();
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend(["-i".into(), launch::file_arg(path)]);
+    a
+}
+
 /// Whether audio stream `short.stream_index` has a packet after the end its
 /// header claims: `Some(true)` = the claim is stale, `Some(false)` = two
 /// bounded reads (right after the claimed end, and the last seconds of the
@@ -589,21 +646,8 @@ const SHORT_AUDIO_CONFIRM_MARGIN_SECS: f64 = 0.5;
 async fn audio_packet_after(ffmpeg_bin: &str, path: &str, short: &ShortAudio) -> Option<bool> {
     let threshold = short.audio_end + SHORT_AUDIO_CONFIRM_MARGIN_SECS;
     let tail = (short.video_end - SHORT_AUDIO_CONFIRM_WINDOW_SECS).max(threshold);
-    let w = SHORT_AUDIO_CONFIRM_WINDOW_SECS;
-    let mut cmd = tokio::process::Command::new(ffprobe_bin(ffmpeg_bin));
-    cmd.args([
-        "-v",
-        "error",
-        "-select_streams",
-        &short.stream_index.to_string(),
-        "-read_intervals",
-        &format!("{threshold:.3}%+{w},{tail:.3}%+{w}"),
-        "-show_entries",
-        "packet=pts_time",
-        "-of",
-        "csv=p=0",
-    ]);
-    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
+    let args = audio_packet_args(path, short.stream_index, threshold, tail);
+    let mut cmd = launch::command(Tool::Ffprobe, ffprobe_bin(ffmpeg_bin), &args).ok()?;
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
@@ -919,7 +963,7 @@ const NATIVE_SEGMENT_POLL: Duration = Duration::from_millis(500);
 /// forwards User-Agent to the transcoder (see server/routes/transcode.ts), so
 /// this distinguishes native players — which need a finite VOD playlist — from
 /// hls.js in a browser, which keeps the proven growing EVENT playlist.
-fn is_native_hls_client(headers: &HeaderMap) -> bool {
+pub(crate) fn is_native_hls_client(headers: &HeaderMap) -> bool {
     headers
         .get(USER_AGENT)
         .and_then(|v| v.to_str().ok())

@@ -8,7 +8,7 @@
 
 use chrono::Utc;
 use emerald_contracts::stream_token::{self, StreamClaims, StreamKind, TokenError};
-use reqwest::Url;
+use emerald_fetch::Url;
 use serde::Serialize;
 use sqlx::SqlitePool;
 
@@ -334,11 +334,16 @@ pub fn is_allowed_public_host(host: &str, allowed_origins: &[String]) -> bool {
         }
         _ => &lower,
     };
+    // Only the characters a name can hold: "evil.test#.<allowed>" also ends
+    // with an allowed name, but a URL built from it points at evil.test.
+    let name = hostname
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
     allowed_origins.iter().any(|origin| {
         Url::parse(origin)
             .ok()
             .and_then(|u| u.host_str().map(str::to_lowercase))
-            .is_some_and(|o| hostname == o || hostname.ends_with(&format!(".{o}")))
+            .is_some_and(|o| hostname == o || (name && hostname.ends_with(&format!(".{o}"))))
     })
 }
 
@@ -382,6 +387,23 @@ mod tests {
         assert_eq!(escape_m3u_attr("a\r\nb\tc"), "a b c");
         assert_eq!(escape_m3u_attr("say \"hi\""), "say 'hi'");
         assert_eq!(escape_m3u_attr("  trim me  "), "trim me");
+    }
+
+    /// Fuzz regression: the suffix check alone let a forwarded host smuggle a
+    /// fragment, query or user part that moves the URL to another host.
+    #[test]
+    fn a_host_with_url_syntax_is_never_echoed() {
+        let allowed = vec!["https://tv.example.test".to_string()];
+        for host in [
+            "evil.test#.tv.example.test",
+            "evil.test?.tv.example.test",
+            "a@tv.example.test",
+            "evil.test:8.tv.example.test",
+            "é.tv.example.test",
+        ] {
+            assert!(!is_allowed_public_host(host, &allowed), "{host}");
+        }
+        assert!(is_allowed_public_host("api.tv.example.test:8443", &allowed));
     }
 
     #[test]

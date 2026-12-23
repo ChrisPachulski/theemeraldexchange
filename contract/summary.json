@@ -1,7 +1,7 @@
 {
   "client_reachable": {
     "by_auth": {
-      "admin": 55,
+      "admin": 56,
       "public": 22,
       "session": 138,
       "stream-token": 8,
@@ -11,13 +11,13 @@
       "auth": 30,
       "gateway": 92,
       "iptv": 38,
-      "media-core": 64,
+      "media-core": 65,
       "transcoder": 7
     },
     "by_typing": {
       "non-json": 26,
       "typed": 100,
-      "unspecified": 91,
+      "unspecified": 92,
       "untyped": 14
     },
     "in_tv_client_subset": 80,
@@ -36,10 +36,10 @@
     "unspecified": 16
   },
   "operations": {
-    "client_reachable": 231,
+    "client_reachable": 232,
     "gateway_proxy_routes": 7,
     "internal_only": 28,
-    "registered_method_paths_all_routers": 266
+    "registered_method_paths_all_routers": 267
   },
   "schemas": 80,
   "server_conformance": {

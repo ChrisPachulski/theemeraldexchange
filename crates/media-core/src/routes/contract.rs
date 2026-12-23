@@ -541,6 +541,12 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             "admin",
             "Audio-language gate results (admin)",
         ),
+        (
+            "GET",
+            "/second-reading",
+            "admin",
+            "Titles a second reading of the file names would change (admin)",
+        ),
     ];
     ops.extend(
         tail.iter()

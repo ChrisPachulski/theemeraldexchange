@@ -45,7 +45,7 @@ pub fn generate_code() -> String {
 }
 
 /// Trimmed, upper-cased, spaces and dashes dropped ("abcd-efgh" works).
-fn normalize_code(raw: Option<&Value>) -> String {
+pub(crate) fn normalize_code(raw: Option<&Value>) -> String {
     raw.and_then(Value::as_str)
         .map(|s| {
             js_trim(s)
@@ -57,7 +57,7 @@ fn normalize_code(raw: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
-fn code_shape(code: &str) -> bool {
+pub(crate) fn code_shape(code: &str) -> bool {
     code.len() == CODE_LENGTH
         && code
             .bytes()

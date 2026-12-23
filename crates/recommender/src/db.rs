@@ -103,7 +103,8 @@ pub async fn open(path: &std::path::Path) -> Result<SqlitePool> {
         .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
         .pragma("mmap_size", "268435456")
-        .pragma("temp_store", "MEMORY");
+        .pragma("temp_store", "MEMORY")
+        .row_buffer_size(media_core::db::ROW_BUFFER);
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
         // No ping per acquire: a local file has no peer that can hang up, and the

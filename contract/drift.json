@@ -1,8 +1,8 @@
 {
   "generated_by": "node contract/tools/drift.mjs",
   "documented_rows": 161,
-  "contract_operations": 231,
-  "served_but_undocumented": 72,
+  "contract_operations": 232,
+  "served_but_undocumented": 73,
   "documented_but_not_served": [],
   "auth_class_mismatches": 0,
   "auth_class_mismatch_list": [],
@@ -42,6 +42,7 @@
     "GET /api/media/podcasts",
     "GET /api/media/podcasts/{id}/episodes",
     "GET /api/media/scan/status",
+    "GET /api/media/second-reading",
     "GET /api/media/shows",
     "GET /api/media/shows/{id}",
     "GET /api/media/shows/{id}/episodes",

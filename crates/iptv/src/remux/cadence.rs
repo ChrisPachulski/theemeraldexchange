@@ -4,10 +4,10 @@
 //! [`super::picture`], and shares its one decoder slot.
 
 use super::{Plan, Remux, memory, picture};
+use media_core::launch::{self, Tool};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(10);
 const W: usize = 64;
@@ -28,9 +28,9 @@ pub(super) enum Cadence {
 }
 
 /// Every frame, decoded on one thread to a tiny grayscale thumbnail.
-pub(super) fn args(files: &[String]) -> Vec<String> {
-    let input = format!("concat:{}", files.join("|"));
-    [
+pub(super) fn args(files: &[String]) -> Option<Vec<String>> {
+    let input = launch::concat_operand(files)?;
+    let args = [
         "-v",
         "error",
         "-nostdin",
@@ -55,8 +55,8 @@ pub(super) fn args(files: &[String]) -> Vec<String> {
         "rawvideo",
         "pipe:1",
     ]
-    .map(String::from)
-    .to_vec()
+    .map(String::from);
+    Some(args.to_vec())
 }
 
 /// `Film` when one frame position in every five barely changes from the
@@ -143,8 +143,8 @@ async fn sample(remux: &Remux, plan: &Plan, after: &mut Option<u64>) -> Option<C
     if !memory::room_for(1) {
         return None;
     }
-    let mut child = Command::new(&remux.0.ffmpeg)
-        .args(args(&files))
+    let mut child = launch::command(Tool::Ffmpeg, &remux.0.ffmpeg, &args(&files)?)
+        .ok()?
         .current_dir(&plan.dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -194,6 +194,28 @@ pub(super) async fn watch(remux: &Remux, plan: &Plan, resumed: bool) {
             return;
         }
     }
+}
+
+/// Fuzz entry: frame-cadence classification of raw thumbnail bytes and the
+/// playlist duration sum.
+pub(super) fn fuzz(data: &[u8]) {
+    let seconds_in = f64::from(data.first().copied().unwrap_or(0)) / 8.0;
+    let _ = classify(data, seconds_in);
+    // A length ffmpeg would really give: whole frames at ~30 fps.
+    let n = 100 + data.len() % 64;
+    let frames: Vec<u8> = data.iter().copied().cycle().take(FRAME * n).collect();
+    if frames.len() == FRAME * n {
+        let _ = classify(&frames, n as f64 / 30.0);
+    }
+    let text = String::from_utf8_lossy(data);
+    let files: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.ends_with(".ts"))
+        .take(20)
+        .collect();
+    let total = seconds(&text, &files);
+    assert!(!total.is_nan() || text.contains("NaN") || text.contains("nan"));
 }
 
 #[cfg(test)]
@@ -359,7 +381,10 @@ w 0 5
                 .iter()
                 .map(|s| dir.path().join(s).display().to_string())
                 .collect();
-            let out = Command::new("ffmpeg").args(args(&paths)).output().unwrap();
+            let out = Command::new("ffmpeg")
+                .args(args(&paths).unwrap())
+                .output()
+                .unwrap();
             assert!(
                 out.status.success(),
                 "{}",

@@ -61,23 +61,22 @@ impl Default for Timings {
 }
 
 pub struct Proxy {
-    client: reqwest::Client,
+    client: emerald_fetch::InternalFetcher,
     pub timings: Timings,
 }
 
-impl Default for Proxy {
-    fn default() -> Self {
-        Proxy::new(Timings::default())
-    }
-}
-
 impl Proxy {
-    pub fn new(timings: Timings) -> Proxy {
+    pub fn new(timings: Timings, config: &crate::config::Config) -> Proxy {
         Proxy {
             // The services never redirect; a redirect is never followed to
             // wherever it points.
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
+            client: emerald_fetch::InternalFetcher::builder()
+                .origins([
+                    config.media_core_url.as_str(),
+                    &config.transcoder_url,
+                    &config.auth.iptv_service_url,
+                ])
+                .no_redirects()
                 .build()
                 .expect("static client config"),
             timings,
@@ -271,8 +270,10 @@ pub fn decode_uri_component(s: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
+            // from_str_radix alone also takes a sign ("%+f").
+            let digit = |b: u8| char::from(b).to_digit(16);
+            let hex = bytes.get(i + 1..i + 3)?;
+            out.push((digit(hex[0])? * 16 + digit(hex[1])?) as u8);
             i += 3;
         } else {
             out.push(bytes[i]);

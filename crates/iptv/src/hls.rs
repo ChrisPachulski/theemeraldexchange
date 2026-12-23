@@ -9,12 +9,12 @@ use std::time::Duration;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use emerald_contracts::stream_token::StreamKind;
+use emerald_fetch::Url;
 use regex::{Captures, Regex};
-use reqwest::Url;
 use serde_json::json;
 
 use crate::playlist;
-use crate::xtream::{FetchError, fetch_guarded};
+use crate::xtream::{FetchError, Upstream, fetch_guarded};
 
 pub const SEGMENT_PATH: &str = "/api/iptv/stream/segment";
 
@@ -102,7 +102,7 @@ pub fn json_error(status: StatusCode, error: &str) -> Response {
     (status, axum::Json(json!({ "error": error }))).into_response()
 }
 
-pub fn upstream_status(status: reqwest::StatusCode) -> Response {
+pub fn upstream_status(status: emerald_fetch::StatusCode) -> Response {
     json_error(
         StatusCode::BAD_GATEWAY,
         &format!("upstream_{}", status.as_u16()),
@@ -116,7 +116,7 @@ pub fn internal(e: &str) -> Response {
 }
 
 pub struct Rewrite<'a> {
-    pub http: &'a reqwest::Client,
+    pub http: &'a Upstream,
     pub secret: &'a str,
     pub sub: &'a str,
     pub ttl: i64,
@@ -134,7 +134,7 @@ pub async fn fetch_and_rewrite(r: &Rewrite<'_>, upstream: &str, owner: Option<&O
     };
     enum Got {
         Text(String, String),
-        Status(reqwest::StatusCode),
+        Status(emerald_fetch::StatusCode),
         TooLarge,
     }
     let fetch = async {
