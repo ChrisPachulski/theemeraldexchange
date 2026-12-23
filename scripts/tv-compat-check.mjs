@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Static compatibility audit of the TV build (dist-tv/) against old TV
-// engines. It cannot prove the build runs: no Chromium 53/69 binary runs
-// here. It answers three narrower questions from the built files:
+// Static compatibility audit of the TV build (dist-tv/) against the oldest
+// supported TV engine: Chromium 85 (Samsung Tizen 6.5, 2022 sets; LG webOS 22
+// is Chromium 87). It cannot prove the build runs: no Chromium 85 binary
+// runs here. It answers three narrower questions from the built files:
 //
-//   1. Syntax: does every script parse as ES2016, the newest edition that
-//      Chromium 53 implements in full (async functions arrive in 55)?
+//   1. Syntax: does every script parse as ES2020, which Chromium 85
+//      implements in full?
 //   2. CSS: which features of the compiled stylesheet does each target lack
 //      (doiuse / caniuse data)? Are any oklch()/color-mix() values left?
 //   3. DOM APIs: which APIs newer than the target does the bundle call, and
@@ -23,7 +24,7 @@ import postcss from 'postcss'
 const root = path.resolve(import.meta.dirname, '..')
 const dist = path.join(root, 'dist-tv')
 const out = process.env.TV_COMPAT_OUT ?? path.join(root, 'tests/tv/results/compat-static.json')
-const TARGETS = ['chrome 53', 'chrome 69']
+const TARGETS = ['chrome 85', 'chrome 87']
 
 const scripts = readdirSync(path.join(dist, 'assets')).filter((f) => f.endsWith('.js'))
 const js = scripts.map((f) => readFileSync(path.join(dist, 'assets', f), 'utf-8')).join('\n')
@@ -34,12 +35,12 @@ let syntax
 try {
   execFileSync(
     path.join(root, 'node_modules/.bin/es-check'),
-    ['es2016', path.join(dist, 'assets/*.js'), path.join(dist, 'config.js')],
+    ['es2020', path.join(dist, 'assets/*.js'), path.join(dist, 'config.js')],
     { stdio: 'pipe' },
   )
-  syntax = { edition: 'es2016', files: scripts.length + 1, pass: true }
+  syntax = { edition: 'es2020', files: scripts.length + 1, pass: true }
 } catch (err) {
-  syntax = { edition: 'es2016', files: scripts.length + 1, pass: false, output: String(err.stdout ?? err.message).slice(0, 4000) }
+  syntax = { edition: 'es2020', files: scripts.length + 1, pass: false, output: String(err.stdout ?? err.message).slice(0, 4000) }
 }
 const html = readFileSync(path.join(dist, 'index.html'), 'utf-8')
 const moduleScripts = (html.match(/<script[^>]*type="module"/g) ?? []).length
@@ -80,14 +81,14 @@ postcss.parse(css).walkRules((rule) => {
 // 3. DOM APIs -------------------------------------------------------------
 // [pattern, first Chromium with it, how the build copes]
 const APIS = [
-  ['AbortController', /\bAbortController\b/, 66, 'polyfilled (abortcontroller-polyfill)'],
+  ['AbortController', /\bAbortController\b/, 66, 'native'],
   ['AbortSignal.timeout', /AbortSignal\.timeout\b/, 103, 'polyfilled (legacyPolyfills.js)'],
   ['AbortSignal.any', /AbortSignal\.any\b/, 116, 'polyfilled (legacyPolyfills.js)'],
-  ['ResizeObserver', /\bResizeObserver\b/, 64, 'polyfilled (resize-observer-polyfill)'],
+  ['ResizeObserver', /\bResizeObserver\b/, 64, 'native'],
   ['IntersectionObserver', /\bIntersectionObserver\b/, 51, 'native'],
   ['popover (showPopover/hidePopover)', /\b(?:showPopover|hidePopover|popoverTarget)\b/, 114, 'polyfilled (@oddbird/popover-polyfill)'],
-  [':popover-open in a selector string', /:popover-open/, 114, 'UNGUARDED in MediaControls (Escape handler); TV mode handles Back before it runs'],
-  ['Element.toggleAttribute', /\.toggleAttribute\(/, 69, 'polyfilled (legacyPolyfills.js)'],
+  [':popover-open in a selector string', /:popover-open/, 114, 'unguarded in MediaControls (Escape handler); TV mode consumes Back first (stopImmediatePropagation)'],
+  ['Element.toggleAttribute', /\.toggleAttribute\(/, 69, 'native'],
   ['Intl.DisplayNames', /Intl\.DisplayNames\b/, 81, 'guarded (try/catch, falls back to the code)'],
   ['Intl.RelativeTimeFormat', /Intl\.RelativeTimeFormat\b/, 71, 'unknown'],
   ['Intl dateStyle/timeStyle', /\b(?:dateStyle|timeStyle)\s*:/, 76, 'ignored by older Intl (falls back to default format)'],
@@ -110,7 +111,7 @@ const apis = APIS.filter(([, re]) => re.test(js)).map(([name, , since, coping]) 
 
 const result = {
   generatedAt: new Date().toISOString(),
-  verdict: 'static check only: unproven on a real Chromium 53/69 engine',
+  verdict: 'static check only: unproven on a real Chromium 85/87 engine',
   buildTarget: JSON.parse(readFileSync(path.join(dist, 'tv-css-report.json'), 'utf-8')).target,
   syntax,
   html: { moduleScripts, absoluteUrls },

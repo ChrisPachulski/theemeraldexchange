@@ -27,10 +27,12 @@ import { flooredFontShorthand, flooredFontSize } from './src/tv/fontFloorRule.ts
 //   - The 24px type floor is applied to the stylesheets at build time too
 //     (a file:// page may not read its own cssRules at runtime).
 //
-// TV_TARGET (a browserslist query) picks the engine; default "chrome 53"
-// (webOS 4). `npm run check:tv` reports what a given engine still lacks.
+// TV_TARGET (a browserslist query) picks the engine. Default "chrome 85":
+// the oldest supported sets are 2022 models, Samsung Tizen 6.5 (Chromium 85)
+// and LG webOS 22 (Chromium 87). `npm run check:tv` reports what that engine
+// still lacks.
 
-const TARGET = process.env.TV_TARGET ?? 'chrome 53'
+const TARGET = process.env.TV_TARGET ?? 'chrome 85'
 const TOKENS = path.resolve(import.meta.dirname, 'src/styles/tokens.css')
 
 /** `--name: value` for every custom property in tokens.css (first definition

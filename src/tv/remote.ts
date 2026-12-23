@@ -432,9 +432,12 @@ function caretAtEdge(field: HTMLInputElement | HTMLTextAreaElement, dir: Directi
   }
 }
 
+/** A handled key is finished: no default action, and no later handler, not
+ *  even one on the same node (the player's own document-level Escape
+ *  listener queries `:popover-open`, a selector Chromium < 114 rejects). */
 function swallow(e: KeyboardEvent) {
   e.preventDefault()
-  e.stopPropagation()
+  e.stopImmediatePropagation()
 }
 
 function onKeyDown(e: KeyboardEvent) {
