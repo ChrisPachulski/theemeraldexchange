@@ -251,6 +251,8 @@ pub struct Totals {
     pub first_charges: u64,
     pub members: u64,
     pub charged_wrong: Vec<String>,
+    /// Bundles with something wrong in the database, and what.
+    pub bad: Vec<String>,
 }
 
 impl Totals {
@@ -260,6 +262,7 @@ impl Totals {
         self.first_charges += o.first_charges;
         self.members += o.members;
         self.charged_wrong.extend(o.charged_wrong);
+        self.bad.extend(o.bad);
     }
 
     pub fn wrong(&self) -> u64 {
@@ -272,11 +275,7 @@ impl Totals {
             "silently wrong: {} in the database, {} at the first charge\n{:#?}\n{:#?}",
             self.score.failures(),
             self.charged_wrong.len(),
-            self.score
-                .notes
-                .iter()
-                .filter(|n| !n.starts_with("(miss"))
-                .collect::<Vec<_>>(),
+            self.bad,
             &self.charged_wrong[..self.charged_wrong.len().min(20)]
         );
     }
@@ -653,6 +652,16 @@ pub async fn judge(h: &Harness, s: &Studio, g: &Generated, t: &mut Totals) {
     }
     assert_eq!(rentals.len(), longest.len(), "access out of nowhere");
     let sc = score(&g.truth, &db, &rep);
+    if sc.failures() > 0 {
+        let wrong = |c: &&PlanPlan| c.needs_human.is_empty();
+        t.bad.push(format!(
+            "{}: {:?}\nlive prices {:?}\ntrue prices {:?}",
+            s.slug,
+            sc.notes,
+            db.plans.iter().filter(wrong).collect::<Vec<_>>(),
+            g.truth.prices
+        ));
+    }
     t.score.add(&sc);
     t.members += g.truth.members.len() as u64;
     t.bundles += 1;

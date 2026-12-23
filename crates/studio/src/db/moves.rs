@@ -598,22 +598,10 @@ impl Settle {
     }
 
     fn products(&mut self) {
-        let priced: HashSet<String> = self
-            .items
-            .get(&K::Plan)
-            .into_iter()
-            .flat_map(|m| m.values())
-            .filter(|i| self.decisions.prices.contains_key(&i.id))
-            .filter_map(|i| match &i.doc {
-                Doc::Plan(p) => Some(p.product_id.clone()),
-                _ => None,
-            })
-            .collect();
         self.each(K::Product, |me, i| {
             let mut why = i.doc.flags().to_vec();
-            if priced.contains(&i.id) {
-                why.retain(|w| !w.contains("price"));
-            }
+            // A price given for one of its plans does not clear "no price":
+            // it may have had others, and nothing else would say so.
             let Doc::Product(p) = &i.doc else { return };
             if p.name.is_none() && i.given_title().is_none() {
                 why.push("no_name".into());

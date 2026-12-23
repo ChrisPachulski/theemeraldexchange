@@ -86,12 +86,34 @@ async fn fifty_thousand_members() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(50_000);
-    let seed = 7_700;
-    let g = generate(&GenConfig {
-        seed,
-        members,
-        corrupt: true,
-    });
+    // The first damaged export that still has renewals to get wrong. (Many
+    // have no readable date at all, and then everything is held.)
+    let (seed, g) = (7_700..)
+        .map(|seed| {
+            let corrupt = true;
+            (
+                seed,
+                generate(&GenConfig {
+                    seed,
+                    members,
+                    corrupt,
+                }),
+            )
+        })
+        .find(|(_, g)| {
+            let (plan, _) = studio_mover::run_move(&g.bundle, &g.options).unwrap();
+            let renewing = |x: &&studio_mover::model::PlanSubscription| {
+                x.next_renewal_at.is_some()
+                    && x.billing_platform == "stripe"
+                    && plan
+                        .plans
+                        .iter()
+                        .any(|p| Some(&p.id) == x.plan_id.as_ref() && p.needs_human.is_empty())
+            };
+            plan.subscriptions.iter().filter(renewing).count() > members / 5
+        })
+        .unwrap();
+    println!("seed {seed}");
     let size: usize = g.bundle.0.values().map(Vec::len).sum();
     println!(
         "{members} members, {size} bytes, damage: {}",

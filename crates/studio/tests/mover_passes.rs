@@ -684,7 +684,12 @@ async fn kill_moves(members: usize, kills: u32) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let start = std::time::Instant::now();
-        let until = if k == 0 { whole } else { whole * k / kills };
+        // Every other one close to the end, where the commit is.
+        let until = match k {
+            0 => whole,
+            k if k % 2 == 0 => whole * (80 + 25 * k / kills) / 100,
+            k => whole * k / kills,
+        };
         while start.elapsed() < until && !there("finished") {
             std::thread::sleep(std::time::Duration::from_micros(200));
         }

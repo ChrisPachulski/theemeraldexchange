@@ -111,7 +111,8 @@ impl Db {
             .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(std::time::Duration::from_secs(10))
+            // Moving 50,000 members over holds the database for some seconds.
+            .busy_timeout(std::time::Duration::from_secs(30))
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true);
         let pool = SqlitePoolOptions::new()
