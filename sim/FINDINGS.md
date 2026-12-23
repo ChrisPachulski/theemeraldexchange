@@ -182,12 +182,35 @@ numbers quoted come from `metrics.json` / `notes.log` of the named run.
   error reason (`channel_offline_upstream`); for a failed segment it throws instead, in an event handler, so nothing catches it.
 - Playback itself resumed in the run inspected (23.3 s after the last fault cleared; the bound for the browser is 90 s).
 
+## F10 — live: after a 30 s audio dropout on the feed the output audio stays 26-28 s behind the video
+
+- **Seed**: 161 (`live_watch`). `av-sync` in the batch and in 4 of 5 replays (**3/3** in `confirm.sh`, then 1 of 2 more).
+- **Invariant**: `av-sync` (strict: audio starts within 1.0 s of video in every segment; healthy segments measure 19 ms).
+- **Schedule from the seed**: `no_audio @steady` on channels 101 and 102 at once (`many`), held 30 s; then `dup_pkts ch=101 @zap +second_viewer` held 11 s.
+- **Minimal schedule** (`--minimize 161 --gen 2 --tries 2`): the `no_audio` fault alone. Dropping it removed the violation in
+  2 of 2 tries; `dup_pkts` was dropped and the violation stayed.
+- **What happens**: a member is watching 101. The feed's audio packets stop for 30 s and come back on the same connection;
+  video never stops. 30-45 s after the audio returned, with the viewer playing and no fault anywhere, the segments it
+  receives carry audio stamped 26.6-28.4 s earlier than their video (-28.416, -26.685, -26.595 s in three runs): the audio
+  track resumed where it had stopped instead of where the video is.
+- **Evidence**: the segment itself, kept by the run as `<run>/evidence/v2-av-sync.bin` (106,596 bytes) and read with the real
+  ffprobe: `h264,video,start_time=67.442656,duration=2.0` and `aac,audio,start_time=40.781333,duration=1.92`; first video
+  packets 67.44, 67.48, 67.52; first audio packets 40.78, 40.80, 40.82; 96 audio packets from 40.78 to 42.81. The remux
+  copies video and re-encodes audio (`Stream #0:1 -> #0:1 (aac (native) -> aac (native))`). Nothing in `iptv.log` marks the
+  session as unhealthy and it is not relaunched.
+- **Short dropouts are fine**: `no_audio @steady` held 4 s (seed 39) and 5 s (seed 37) left the largest A/V offset of the
+  attached viewer at 16-19 ms. Where between 5 s and 30 s it breaks was not measured.
+- F8 is the same fault at session start (no audio track at all); this is the mid-session form.
+
 ## Known findings seen again by generator 2
 
 - **F2** (`temp-dirs-cleaned` after `kill -9` of iptv): @@F2N@@ seeds. Every plan with the `after_restart` phase or an iptv
   kill leaves the killed process's `remux_*` directories behind (2-5 MB each here).
-- **F4** (codec switch is stream-copied forever): @@F4SEEDS@@, now as `viewer-recovers` / `self-heal` on the attached viewer:
-  `not playing again within 60 s after codec_change cleared ... last manifest status 200, re-grants since the clear 0`.
+- **F4** (codec switch is stream-copied forever): @@F4SEEDS@@. The attached viewer now shows what that session serves after the
+  switch, with no fault active (seed 20 / seed 166): the playlist advances 1362.8 s of media in 71.1 s (rate 19.2) /
+  586.6 s in 30.1 s (rate 19.5) in segments of 8-11 KB; a listed segment that does not decode; audio 414.2 s / 360.7 s
+  away from video; video-only segments; 0.5 s timestamp jumps with no `EXT-X-DISCONTINUITY`
+  (`playback-rate`, `segments-decodable`, `av-sync`, `audio-video-present`, `timestamps-continuous`).
 
 ## Invariant and harness mistakes fixed while running (generator 2)
 

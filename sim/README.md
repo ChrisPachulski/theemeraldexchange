@@ -48,6 +48,7 @@ Output, all under `sim/out/` (gitignored):
   counts. Not part of the canonical trace: compare them between commits. `summary.json` carries a digest per seed.
 - `runs/seed-N-*/` — `notes.log` (timed, human detail), `logs/<service>.log`, `plan.json`; state dirs are kept for non-passing runs.
 - `summary.json` — per seed: verdict, violated invariants, scenario kind, wall duration, simulated seconds.
+- `runs/seed-N-*/evidence/` (generator 2) — the segment bytes a segment-level verdict was about (`v<viewer>-<invariant>.bin`), to read with ffprobe.
 - `minimal/seed-N.json` — original and minimal fault schedule.
 
 Needs: `node` >= 20, `ffmpeg`/`ffprobe`, `python3` (sqlite `integrity_check`),
@@ -259,6 +260,10 @@ uses 2), so a bystander and a second member fit next to the main viewer. On a co
 optional viewer that is refused by a cap is dropped with a note; that is not a violation.
 
 **Fixtures and the SPA are built by the parent before any worker starts.**
+
+**`--jobs` is a ceiling for generator 2.** A batch starts at min(jobs, 3) scenarios at a time, drops one whenever a
+finished run reports that it was starved, adds one back after three runs that were not, and queues a run that ended as
+"machine overloaded" again (twice at most).
 
 **An overloaded machine voids timing verdicts instead of producing findings.** Every bound above is wall-clock. Each run
 records in `metrics.json` (`machine`): the 1-minute load, how late the simulator's own 200 ms timer fired, and how long
