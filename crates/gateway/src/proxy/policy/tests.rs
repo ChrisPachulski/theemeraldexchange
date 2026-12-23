@@ -716,7 +716,7 @@ fn no_proxy_handler_sends_around_the_core() {
         ("iptv.rs", include_str!("../iptv.rs")),
         ("gate.rs", include_str!("../gate.rs")),
     ] {
-        for way in ["reqwest::Client", "upstream", ".dial("] {
+        for way in ["emerald_fetch", "upstream", ".dial("] {
             assert!(!text.contains(way), "{name}: {way}");
         }
     }
