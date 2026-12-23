@@ -60,6 +60,9 @@ function start(name, args, env, cwd = data) {
     // Nothing is inherited but PATH: a developer's shell may hold real keys.
     env: { PATH: process.env.PATH, HOME: data, TMPDIR: join(data, 'tmp'), ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
+    // Out of the terminal's reach: Ctrl-C comes to this process alone, which
+    // stops them in order (the recorder before the tuner).
+    detached: true,
   })
   const out = createWriteStream(log, { flags: 'w' })
   child.stdout.pipe(out, { end: false })

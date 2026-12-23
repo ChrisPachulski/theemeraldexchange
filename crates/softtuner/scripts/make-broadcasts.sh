@@ -56,7 +56,8 @@ trap 'rm -rf "$TMP"' EXIT
 FF=(ffmpeg -hide_banner -loglevel warning -nostdin -y -threads "$THREADS")
 # Newer ffmpegs dropped -top; setfield in the filter chain says the same.
 TOP=""
-if "${FF[@]}" -h full 2>/dev/null | grep -q '^ *-top '; then TOP="-top 1"; fi
+HELP=$("${FF[@]}" -h full 2>/dev/null)
+case $HELP in *$'\n-top '*) TOP="-top 1" ;; esac
 FONT=$(fc-match -f '%{file}' monospace 2>/dev/null || true)
 FONTARG=""
 if [ -n "$FONT" ] && [ -f "$FONT" ]; then FONTARG="fontfile=$FONT:"; fi

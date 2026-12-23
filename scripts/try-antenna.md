@@ -20,6 +20,9 @@ What to try:
   Record series. Five Shorts (5.2) has five-minute programmes, so a recording is
   finished soonest there. A recording runs three minutes past the end unless you
   change End late.
+  Recordings do not play back in the browser yet: they are kept as broadcast
+  (MPEG-2 picture, AC-3 sound), which browsers cannot play. The files are fine;
+  see below for where they are.
 - **Two tuners**: watch one channel, record another, and a third says who has
   the tuners.
 - **Setup**: account menu, Antenna TV. One channel there is encrypted and left
@@ -34,7 +37,8 @@ Docker image. Docker's build cache is shared with your other builds, so it stays
 
 Other options: `--port 9000`, and `--native` to run without Docker (Rust, Node
 22 or newer, python3, and ffmpeg 6 or newer with the drawtext filter). Native
-data is in `~/.cache/emerald-try-antenna`.
+data is in `~/.cache/emerald-try-antenna`, with the recordings in
+`data/recordings` as `.ts` files that VLC plays.
 
 The Docker way has not been run from start to finish yet. If its build or start
 fails, `--native` is the other way in.

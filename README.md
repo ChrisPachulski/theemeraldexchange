@@ -131,7 +131,7 @@ the full stack; single-image runs on either are fully supported.
 
 `scripts/try-antenna.sh` starts the app on your own computer with a software
 tuner and made-up channels, already signed in: live TV, a guide, recording and
-series recording. It needs only Docker. See
+series recording. It needs Docker, or Rust, Node and ffmpeg. See
 [scripts/try-antenna.md](scripts/try-antenna.md) for what to try, how to stop it
 and what it cannot show.
 
