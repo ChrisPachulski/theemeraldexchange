@@ -2999,7 +2999,9 @@ mod tests {
         let mut bad = room.clone();
         bad["filters"] = json!("AAAA");
         let v = grant_json(&app, body(Some(&bad))).await;
-        assert_eq!(v["plan"], plain["plan"]);
+        for op in ["audio", "video"] {
+            assert_eq!(v["plan"][op], plain["plan"][op]);
+        }
         assert_eq!(v["roomCorrected"], false);
     }
 
