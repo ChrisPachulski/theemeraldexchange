@@ -39,7 +39,7 @@ mod tests {
             let out = dir.path().join(format!("a.{ext}"));
             let made = Command::new("ffmpeg")
                 .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
-                .args(["color=c=black:s=64x64:d=0.2", "-c:v", "mpeg4"])
+                .args(["testsrc=s=320x240:d=2", "-c:v", "mpeg4"])
                 .arg(&out)
                 .status()
                 .unwrap();

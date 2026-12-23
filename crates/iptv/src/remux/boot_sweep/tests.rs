@@ -15,6 +15,7 @@ fn session_dir(root: &Path, name: &str) -> PathBuf {
 /// dirs stayed in the temp dir for good, and outside a container so did the
 /// ffmpeg of each, still cutting segments into its dir.
 #[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "orphans are found through /proc")]
 fn the_boot_sweep_removes_a_dead_process_session_dirs_and_their_writers_only() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
