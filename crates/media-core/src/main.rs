@@ -30,7 +30,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let db = Db::connect(&config.db_path).await?;
     let port = config.port;
-    let tmdb = TmdbClient::new(config.tmdb_api_key.clone());
+    // MEDIA_SECOND_READING (off | dry-run | on), read once: how far the path
+    // parser's second reading of a file acts. Default dry-run: list only.
+    let second_reading = media_core::config::SecondReading::from_env();
+    tracing::info!(mode = second_reading.as_str(), "second reading");
+    let tmdb = TmdbClient::new(config.tmdb_api_key.clone()).with_second_reading(second_reading);
     // Seeds the image-cache byte counter with one walk of <data>/images/cache.
     let artwork = Arc::new(ArtworkStore::open(
         config.images_dir.clone(),

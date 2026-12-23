@@ -24,6 +24,53 @@ fn parse_bool_env(key: &str, default: bool) -> bool {
     }
 }
 
+/// How far the path parser's second reading of a file acts
+/// (`MEDIA_SECOND_READING`): the episode number it reads in a name the older
+/// readings find none in, and the one more TMDB search under its title for a
+/// film or show the first search does not find. Locked and overridden
+/// titles are outside it in every mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SecondReading {
+    /// No second reading and no second search: the scanner as it was before
+    /// the reading existed.
+    Off,
+    /// Nothing it proposes is applied; each proposal is listed
+    /// (`second_reading_proposals`, `GET /api/media/second-reading`). Its
+    /// only cost is the one more search for an unmatched film or show, spent
+    /// under the same budget and negative cache as `on`, so the list can
+    /// say what would match.
+    #[default]
+    DryRun,
+    /// Its proposals are applied.
+    On,
+}
+
+impl SecondReading {
+    /// `off`, `dry-run` or `on`; anything else, or nothing, is `dry-run`
+    /// (a typo must neither apply changes nor hide the list).
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" | "false" | "no" => SecondReading::Off,
+            "on" | "1" | "true" | "yes" => SecondReading::On,
+            _ => SecondReading::DryRun,
+        }
+    }
+
+    /// `MEDIA_SECOND_READING`, read once at startup.
+    pub fn from_env() -> Self {
+        Self::parse(&std::env::var("MEDIA_SECOND_READING").unwrap_or_default())
+    }
+
+    /// The setting's own spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SecondReading::Off => "off",
+            SecondReading::DryRun => "dry-run",
+            SecondReading::On => "on",
+        }
+    }
+}
+
 /// A configured library root plus its authoritative kind, inferred from the
 /// path's final component (`tv`/`shows`/`series` → Shows, `movies`/`films` →
 /// Movies, else Auto). The kind, not the filename, decides movie-vs-episode.
@@ -431,6 +478,21 @@ mod tests {
             LibraryRoot::from_path(PathBuf::from("/media/misc")).kind,
             RootKind::Auto
         );
+    }
+
+    #[test]
+    fn second_reading_defaults_to_dry_run() {
+        assert_eq!(SecondReading::default(), SecondReading::DryRun);
+        for (text, want) in [
+            ("", SecondReading::DryRun),
+            ("dry-run", SecondReading::DryRun),
+            ("sometimes", SecondReading::DryRun),
+            (" OFF ", SecondReading::Off),
+            ("on", SecondReading::On),
+        ] {
+            assert_eq!(SecondReading::parse(text), want, "{text:?}");
+            assert_eq!(SecondReading::parse(want.as_str()), want);
+        }
     }
 
     #[test]

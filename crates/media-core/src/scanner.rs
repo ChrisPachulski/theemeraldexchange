@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, Utc};
 use walkdir::WalkDir;
 
-use crate::config::LibraryRoot;
+use crate::config::{LibraryRoot, SecondReading};
 use crate::db::Db;
 use crate::error::AppError;
 use crate::filename::{self, ParsedName};
@@ -28,6 +28,7 @@ use crate::tmdb_split::SplitChain;
 
 pub(crate) mod fix_match;
 pub(crate) mod refresh;
+pub(crate) mod second_reading;
 pub mod text_gate;
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
@@ -395,7 +396,14 @@ pub(crate) async fn scan_once_with_probe_bin(
             Ok(Some((prev_size, prev_mtime)))
                 if prev_size == file.size_bytes && prev_mtime == file.mtime =>
             {
-                let parsed = filed_reading(db, file.root_kind, &file.path, &file.name).await?;
+                let parsed = filed_reading(
+                    db,
+                    tmdb.second_reading(),
+                    file.root_kind,
+                    &file.path,
+                    &file.name,
+                )
+                .await?;
                 match backfill_metadata(db, path_str, &parsed, tmdb).await {
                     Ok(true) => report.backfilled += 1,
                     Ok(false) => {}
@@ -454,7 +462,14 @@ pub(crate) async fn scan_once_with_probe_bin(
                 };
                 // Successful probe: clear any stale probe-failure negcache row.
                 clear_probe_failure(db, path_str).await?;
-                let parsed = filed_reading(db, file.root_kind, &file.path, &file.name).await?;
+                let parsed = filed_reading(
+                    db,
+                    tmdb.second_reading(),
+                    file.root_kind,
+                    &file.path,
+                    &file.name,
+                )
+                .await?;
                 match index_file(
                     db,
                     path_str,
@@ -567,6 +582,13 @@ pub(crate) async fn scan_once_with_probe_bin(
 
     // Split TMDB shows: decide stale chains and re-enrich episodes labelled
     // from the wrong entry (zero requests once every show is decided).
+    // The second reading's list: drop what no longer applies, apply the
+    // listed films under `on`, and say how many proposals stand.
+    if let Err(e) = second_reading::settle(db, tmdb).await {
+        tracing::warn!("second reading settle failed: {e}");
+        report.errors += 1;
+    }
+
     match reconcile_split_shows(db, tmdb).await {
         Ok(split) if split.checked > 0 => tracing::info!(
             checked = split.checked,
@@ -754,7 +776,7 @@ async fn hand_rows_to_surviving_copies(db: &Db, gone: &HashSet<i64>) -> Result<K
             };
             let copy = surviving_copy(db, &folder, gone, |p, name| {
                 matches!(
-                    filename::classify(filename::RootKind::Shows, p, name),
+                    filename::classify_without_fallback(filename::RootKind::Shows, p, name),
                     ParsedName::Episode { season: s, episode: e, .. } if (s, e) == (season, episode)
                 )
             })
@@ -1417,7 +1439,7 @@ pub async fn reconcile_show_matches(
             let title = representative_file(&paths).and_then(|p| {
                 let path = Path::new(p);
                 let name = path.file_name()?.to_str()?;
-                match filename::classify(filename::RootKind::Shows, path, name) {
+                match filename::classify_without_fallback(filename::RootKind::Shows, path, name) {
                     ParsedName::Episode { show, .. } => Some((show, path)),
                     _ => None,
                 }
@@ -1481,7 +1503,7 @@ pub async fn reconcile_show_matches(
         }
     }
     // With every row on its series, files filed under the wrong one go home.
-    let mut strays = fold_stray_folder_episodes(db).await?;
+    let mut strays = fold_stray_folder_episodes_under(db, tmdb.second_reading()).await?;
     report.strays_moved = strays.moved;
     report.strays_repointed = strays.repointed;
     report.orphans_attached = strays.attached;
@@ -1525,7 +1547,7 @@ async fn rekey_stale_shows(db: &Db) -> Result<usize, AppError> {
             continue;
         };
         let ParsedName::Episode { show: parsed, .. } =
-            filename::classify(filename::RootKind::Shows, path, name)
+            filename::classify_without_fallback(filename::RootKind::Shows, path, name)
         else {
             continue;
         };
@@ -1954,10 +1976,20 @@ struct StrayReport {
 /// takes that row's slot for its parsed season and episode if the slot is
 /// empty (a second copy of a held slot stays unbound). Local only: no TMDB
 /// requests; a folder with no single home row is left alone.
+#[cfg(test)]
 async fn fold_stray_folder_episodes(db: &Db) -> Result<StrayReport, AppError> {
+    fold_stray_folder_episodes_under(db, SecondReading::Off).await
+}
+
+/// [`fold_stray_folder_episodes`] under the scan's second reading, which
+/// only [`reslot_unnumbered_episodes`] reads.
+async fn fold_stray_folder_episodes_under(
+    db: &Db,
+    mode: SecondReading,
+) -> Result<StrayReport, AppError> {
     use crate::show_match::show_folder;
     let mut report = StrayReport::default();
-    reslot_unnumbered_episodes(db, &mut report).await?;
+    reslot_unnumbered_episodes(db, &mut report, mode).await?;
     let rows: Vec<(i64, i64, i64, i64, i64, String)> = sqlx::query_as(
         "SELECT e.id, e.show_id, e.season, e.episode, e.file_id, m.path \
          FROM episodes e JOIN media_files m ON m.id = e.file_id \
@@ -2582,7 +2614,20 @@ async fn titled_number(
 /// ([`move_episode`]); when another row already has the slot (the backfill
 /// bound the file there, or a second copy holds it) the two fold the same
 /// way. Local only.
-async fn reslot_unnumbered_episodes(db: &Db, report: &mut StrayReport) -> Result<(), AppError> {
+///
+/// Under [`SecondReading::On`] the slot may be the path parser's
+/// ([`filed_reading`]), so a row the scan filed at S0E0 before the second
+/// reading applied moves too. A dry run lists such a file from the scan
+/// loop, not here.
+async fn reslot_unnumbered_episodes(
+    db: &Db,
+    report: &mut StrayReport,
+    mode: SecondReading,
+) -> Result<(), AppError> {
+    let mode = match mode {
+        SecondReading::On => SecondReading::On,
+        SecondReading::Off | SecondReading::DryRun => SecondReading::Off,
+    };
     let rows: Vec<(i64, i64, i64, i64, i64, String)> = sqlx::query_as(
         "SELECT e.id, e.show_id, e.season, e.episode, e.file_id, m.path FROM episodes e \
          JOIN media_files m ON m.id = e.file_id \
@@ -2599,7 +2644,7 @@ async fn reslot_unnumbered_episodes(db: &Db, report: &mut StrayReport) -> Result
         if !unnumbered && !filename::has_resolution_token(name) {
             continue;
         }
-        let parsed = match filed_reading(db, filename::RootKind::Shows, path, name).await? {
+        let parsed = match filed_reading(db, mode, filename::RootKind::Shows, path, name).await? {
             ParsedName::Episode {
                 season, episode, ..
             } if (season, episode) != (was_season, was_episode)
@@ -4065,9 +4110,14 @@ async fn index_file(
             let locked = locked_movie_for(db, file_id).await?.is_some();
             let m = match locked {
                 true => None,
-                false => match tmdb
-                    .match_movie_at(path, title, *year, probe.duration_secs)
-                    .await
+                false => match second_reading::match_film(
+                    db,
+                    tmdb,
+                    path,
+                    (title, *year),
+                    probe.duration_secs,
+                )
+                .await?
                 {
                     TmdbFetch::Found(m) => Some(m),
                     TmdbFetch::DefinitiveMiss | TmdbFetch::Transient => None,
@@ -4100,9 +4150,15 @@ async fn index_file(
                     let stored = stored_show_match(db, show).await?.and_then(|(_, t, _)| t);
                     let siblings = new_show_siblings(db, path, stored).await?;
                     let runtime = folder_median_runtime(db, Path::new(path)).await?;
-                    let m = tmdb
-                        .match_show_with(show, Path::new(path), stored, &siblings, runtime)
-                        .await;
+                    let m = second_reading::match_show(
+                        db,
+                        tmdb,
+                        (show, Path::new(path)),
+                        stored,
+                        &siblings,
+                        runtime,
+                    )
+                    .await?;
                     let show_id = upsert_show(db, show, &scanned_at, m.as_ref()).await?;
                     (show_id, m.map(|m| m.tmdb_id))
                 }
@@ -4143,37 +4199,66 @@ async fn index_file(
     Ok(enriched)
 }
 
-/// The reading the scan files `path` by: [`filename::classify`], whose
-/// number for a name the older readings find none in comes from the path
-/// parser ([`filename::classify_without_fallback`] says whether it did).
-/// That second reading only fills a gap. It is dropped, and the file read
-/// as it always was, when:
+/// The reading the scan files `path` by under second reading `mode`.
+/// `Off`: the older readings' ([`filename::classify_without_fallback`]),
+/// and nothing else is looked at. `On`: the second reading's where it may
+/// act ([`second_reading_for`]). `DryRun`: the older readings', and the
+/// second reading's is listed ([`second_reading::record_episode`]).
+async fn filed_reading(
+    db: &Db,
+    mode: SecondReading,
+    kind: filename::RootKind,
+    path: &Path,
+    name: &str,
+) -> Result<ParsedName, AppError> {
+    if mode == SecondReading::Off {
+        return Ok(filename::classify_without_fallback(kind, path, name));
+    }
+    match (mode, second_reading_for(db, kind, path, name).await?) {
+        (SecondReading::On, Ok(read)) => Ok(read),
+        (_, Ok(read)) => {
+            let plain = filename::classify_without_fallback(kind, path, name);
+            if let Some(path) = path.to_str() {
+                second_reading::record_episode(db, path, &plain, &read).await?;
+            }
+            Ok(plain)
+        }
+        (_, Err(plain)) => Ok(plain),
+    }
+}
+
+/// The path parser's reading of the episode file at `path`
+/// ([`filename::classify`]) where it differs from the older readings' and
+/// may act; else `Err` with the older readings'
+/// ([`filename::classify_without_fallback`]). The second reading only
+/// fills a gap. It may not act when:
 ///
+/// - the older readings number the file (it is never asked then);
 /// - an episode row with a number (episode above 0) already holds the file:
 ///   a later pass placed it (by TMDB's season orders, an episode title, its
 ///   subtitles), and a slot that exists is never changed or doubled;
 /// - an admin bound the file by its path (a `show` row in
 ///   `match_overrides`), or its show is one an admin bound
 ///   ([`locked_show_for`]): a bound show's files stay as they are.
-async fn filed_reading(
+async fn second_reading_for(
     db: &Db,
     kind: filename::RootKind,
     path: &Path,
     name: &str,
-) -> Result<ParsedName, AppError> {
+) -> Result<Result<ParsedName, ParsedName>, AppError> {
     let plain = filename::classify_without_fallback(kind, path, name);
     let numbered = matches!(&plain, ParsedName::Episode { episode, .. } if *episode > 0);
     if kind != filename::RootKind::Shows || numbered {
-        return Ok(plain);
+        return Ok(Err(plain));
     }
     let read = filename::classify(kind, path, name);
     let (ParsedName::Episode { show, .. }, false, Some(path)) =
         (&read, read == plain, path.to_str())
     else {
-        return Ok(plain);
+        return Ok(Err(plain));
     };
     if fix_match::override_for(db, "show", path).await?.is_some() {
-        return Ok(plain);
+        return Ok(Err(plain));
     }
     let file_id: Option<i64> = sqlx::query_scalar("SELECT id FROM media_files WHERE path = ?")
         .bind(path)
@@ -4186,7 +4271,7 @@ async fn filed_reading(
                 .fetch_optional(&db.pool)
                 .await?;
         if placed.is_some() {
-            return Ok(plain);
+            return Ok(Err(plain));
         }
     }
     // A file not indexed yet has no row; its folder can still be a bound
@@ -4195,9 +4280,9 @@ async fn filed_reading(
         .await?
         .is_some()
     {
-        return Ok(plain);
+        return Ok(Err(plain));
     }
-    Ok(read)
+    Ok(Ok(read))
 }
 
 /// The episode row holding `file_id`, if any: `(episode id, show id, show
@@ -4344,7 +4429,7 @@ async fn locked_show_for(
             continue;
         };
         if let ParsedName::Episode { show: s, .. } =
-            filename::classify(filename::RootKind::Shows, held, name)
+            filename::classify_without_fallback(filename::RootKind::Shows, held, name)
             && filename::normalize_show_name(&s) == key
         {
             *counts.entry((id, tmdb_id)).or_default() += 1;
@@ -4571,7 +4656,7 @@ async fn backfill_metadata(
                     .fetch_optional(&db.pool)
                     .await?
                     .flatten();
-            match tmdb.match_movie_at(path, title, *year, duration).await {
+            match second_reading::match_film(db, tmdb, path, (title, *year), duration).await? {
                 TmdbFetch::Found(m) => {
                     upsert_movie(db, title, *year, file_id, &scanned_at, Some(&m)).await?;
                     Ok(true)
@@ -4674,9 +4759,15 @@ async fn backfill_metadata(
                     let stored = stored.and_then(|(_, t, _)| t);
                     let siblings = new_show_siblings(db, path, stored).await?;
                     let runtime = folder_median_runtime(db, Path::new(path)).await?;
-                    let m = tmdb
-                        .match_show_with(show, Path::new(path), stored, &siblings, runtime)
-                        .await;
+                    let m = second_reading::match_show(
+                        db,
+                        tmdb,
+                        (show, Path::new(path)),
+                        stored,
+                        &siblings,
+                        runtime,
+                    )
+                    .await?;
                     let show_id = upsert_show(db, show, &scanned_at, m.as_ref()).await?;
                     (show_id, m.map(|m| m.tmdb_id))
                 }
@@ -7468,7 +7559,8 @@ mod tests {
             .await
             .unwrap();
         let stub = tallow_stub();
-        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone())
+            .with_second_reading(SecondReading::On);
         let did = backfill_metadata(&db, TALLOW, &tallow_parsed(), &tmdb)
             .await
             .unwrap();
@@ -7493,7 +7585,8 @@ mod tests {
             .await
             .unwrap();
         let stub = tallow_stub();
-        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone())
+            .with_second_reading(SecondReading::On);
         let parsed = ParsedName::Movie {
             title: "Marrow Lane TRUEFRENCH".into(),
             year: None,
@@ -7525,7 +7618,8 @@ mod tests {
             .await
             .unwrap();
         let stub = tallow_stub();
-        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone())
+            .with_second_reading(SecondReading::On);
         assert!(
             !backfill_metadata(&db, TALLOW, &tallow_parsed(), &tmdb)
                 .await
@@ -7565,7 +7659,8 @@ mod tests {
         .await
         .unwrap();
         let stub = tallow_stub();
-        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone())
+            .with_second_reading(SecondReading::On);
         backfill_metadata(&db, TALLOW, &tallow_parsed(), &tmdb)
             .await
             .unwrap();
@@ -7608,7 +7703,7 @@ mod tests {
     async fn filed(db: &Db, path: &str) -> ParsedName {
         let path = Path::new(path);
         let name = path.file_name().unwrap().to_str().unwrap();
-        filed_reading(db, filename::RootKind::Shows, path, name)
+        filed_reading(db, SecondReading::On, filename::RootKind::Shows, path, name)
             .await
             .unwrap()
     }
@@ -7622,7 +7717,9 @@ mod tests {
         assert_eq!(filed(&db, UNNUMBERED).await, glass_harbor(2, 7));
         // The S0E0 row moves to the slot; nothing is added.
         let mut report = StrayReport::default();
-        reslot_unnumbered_episodes(&db, &mut report).await.unwrap();
+        reslot_unnumbered_episodes(&db, &mut report, SecondReading::On)
+            .await
+            .unwrap();
         assert_eq!(report.reslotted, 1);
         assert_eq!(slots(&db).await, vec![(show, 2, 7)]);
         // A name the older readings number is read by them alone.
@@ -7642,7 +7739,9 @@ mod tests {
             .unwrap();
         assert_eq!(filed(&db, UNNUMBERED).await, glass_harbor(0, 0));
         let mut report = StrayReport::default();
-        reslot_unnumbered_episodes(&db, &mut report).await.unwrap();
+        reslot_unnumbered_episodes(&db, &mut report, SecondReading::On)
+            .await
+            .unwrap();
         assert_eq!(report.reslotted, 0);
         assert_eq!(slots(&db).await, vec![(show, 2, 9)]);
     }
@@ -7662,7 +7761,9 @@ mod tests {
         let new = "/tv/Glass Harbor/Season 2/Glass Harbor 08.mkv";
         assert_eq!(filed(&db, new).await, glass_harbor(0, 0));
         let mut report = StrayReport::default();
-        reslot_unnumbered_episodes(&db, &mut report).await.unwrap();
+        reslot_unnumbered_episodes(&db, &mut report, SecondReading::On)
+            .await
+            .unwrap();
         assert_eq!(report.reslotted, 0);
         assert_eq!(slots(&db).await, vec![(show, 0, 0)]);
         let title: String = sqlx::query_scalar("SELECT title FROM shows WHERE id = ?")
@@ -7684,8 +7785,419 @@ mod tests {
         .unwrap();
         assert_eq!(filed(&db, UNNUMBERED).await, glass_harbor(0, 0));
         let mut report = StrayReport::default();
-        reslot_unnumbered_episodes(&db, &mut report).await.unwrap();
+        reslot_unnumbered_episodes(&db, &mut report, SecondReading::On)
+            .await
+            .unwrap();
         assert_eq!(slots(&db).await, vec![(show, 0, 0)]);
+    }
+
+    // ── MEDIA_SECOND_READING: off, dry-run, on ────────────────────────────
+
+    /// [`tallow_stub`], plus `/movie/5150` (the film a dry run lists) and a
+    /// `/search/tv` that knows one series, "Glass Harbor" (4242).
+    fn modes_stub() -> crate::tmdb::stub::StubServer {
+        crate::tmdb::stub::StubServer::start(|raw| {
+            let (path, query) = raw.split_once('?').unwrap_or((raw, ""));
+            let q = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("query="))
+                .unwrap_or("")
+                .replace('+', " ")
+                .replace("%20", " ");
+            let film = r#"{"id":5150,"title":"Tallow Street","release_date":"2011-04-01"}"#;
+            match (path, q.as_str()) {
+                ("/3/search/movie", "Tallow Street") => (200, format!(r#"{{"results":[{film}]}}"#)),
+                ("/3/search/tv", "Glass Harbor") => (
+                    200,
+                    r#"{"results":[{"id":4242,"name":"Glass Harbor","first_air_date":"2019-03-01"}]}"#
+                        .to_string(),
+                ),
+                ("/3/search/movie" | "/3/search/tv", _) => (200, r#"{"results":[]}"#.to_string()),
+                ("/3/movie/5150", _) => (200, film.to_string()),
+                _ => (404, "{}".to_string()),
+            }
+        })
+    }
+
+    fn client(stub: &crate::tmdb::stub::StubServer, mode: SecondReading) -> TmdbClient {
+        TmdbClient::with_base(Some("k".into()), stub.base.clone()).with_second_reading(mode)
+    }
+
+    /// `(path, kind, proposed season, episode, TMDB id, first_seen, last_seen)`.
+    type Listed = (
+        String,
+        String,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        String,
+        String,
+    );
+
+    async fn listed(db: &Db) -> Vec<Listed> {
+        sqlx::query_as(
+            "SELECT path, kind, proposed_season, proposed_episode, proposed_tmdb_id, \
+             first_seen, last_seen FROM second_reading_proposals ORDER BY path",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn filed_under(db: &Db, mode: SecondReading, path: &str) -> ParsedName {
+        let path = Path::new(path);
+        let name = path.file_name().unwrap().to_str().unwrap();
+        filed_reading(db, mode, filename::RootKind::Shows, path, name)
+            .await
+            .unwrap()
+    }
+
+    async fn seed_unmatched_tallow(db: &Db) -> i64 {
+        let file_id = seed_media_file(db, TALLOW).await;
+        upsert_movie(db, "Tallow Street TRUEFRENCH", None, file_id, "t", None)
+            .await
+            .unwrap();
+        file_id
+    }
+
+    async fn film_row(db: &Db, file_id: i64) -> (String, Option<i64>, i64) {
+        sqlx::query_as("SELECT title, tmdb_id, match_lookup_attempts FROM movies WHERE file_id = ?")
+            .bind(file_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn off_files_and_searches_as_before_the_second_reading() {
+        let db = Db::connect_memory().await.unwrap();
+        let stub = modes_stub();
+        let tmdb = client(&stub, SecondReading::Off);
+        // The episode stays where the older readings put it.
+        let (show, _) = seed_unnumbered(&db).await;
+        assert_eq!(
+            filed_under(&db, SecondReading::Off, UNNUMBERED).await,
+            glass_harbor(0, 0)
+        );
+        let mut report = StrayReport::default();
+        reslot_unnumbered_episodes(&db, &mut report, SecondReading::Off)
+            .await
+            .unwrap();
+        assert_eq!(report.reslotted, 0);
+        assert_eq!(fold_stray_folder_episodes(&db).await.unwrap().reslotted, 0);
+        assert_eq!(slots(&db).await, vec![(show, 0, 0)]);
+        // The film is searched once, under the scanner's own title.
+        let file_id = seed_unmatched_tallow(&db).await;
+        assert!(
+            !backfill_metadata(&db, TALLOW, &tallow_parsed(), &tmdb)
+                .await
+                .unwrap()
+        );
+        assert_eq!(stub.total_hits(), 1);
+        assert_eq!(
+            film_row(&db, file_id).await,
+            ("Tallow Street TRUEFRENCH".into(), None, 1)
+        );
+        second_reading::settle(&db, &tmdb).await.unwrap();
+        assert_eq!(stub.total_hits(), 1);
+        assert_eq!(listed(&db).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_lists_an_episode_slot_and_fills_none() {
+        let db = Db::connect_memory().await.unwrap();
+        let (show, _) = seed_unnumbered(&db).await;
+        let stub = modes_stub();
+        let tmdb = client(&stub, SecondReading::DryRun);
+        assert_eq!(
+            filed_under(&db, SecondReading::DryRun, UNNUMBERED).await,
+            glass_harbor(0, 0)
+        );
+        let first = listed(&db).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            (
+                first[0].0.as_str(),
+                first[0].1.as_str(),
+                first[0].2,
+                first[0].3
+            ),
+            (UNNUMBERED, "episode", Some(2), Some(7))
+        );
+        let standing: (Option<String>, Option<i64>, Option<i64>) = sqlx::query_as(
+            "SELECT standing_title, standing_season, standing_episode FROM second_reading_proposals",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(standing, (Some("Glass Harbor".into()), Some(0), Some(0)));
+        // The rest of a scan: nothing moves, the row stays.
+        let mut report = StrayReport::default();
+        reslot_unnumbered_episodes(&db, &mut report, SecondReading::DryRun)
+            .await
+            .unwrap();
+        let left = second_reading::settle(&db, &tmdb).await.unwrap();
+        assert_eq!((left.episode, left.film, left.show), (1, 0, 0));
+        assert_eq!(slots(&db).await, vec![(show, 0, 0)]);
+        // A second scan refreshes the one row.
+        assert_eq!(
+            filed_under(&db, SecondReading::DryRun, UNNUMBERED).await,
+            glass_harbor(0, 0)
+        );
+        second_reading::settle(&db, &tmdb).await.unwrap();
+        let second = listed(&db).await;
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].5, first[0].5, "first_seen is kept");
+        assert!(second[0].6 >= first[0].6);
+        assert_eq!(stub.total_hits(), 0, "episode proposals ask TMDB nothing");
+        // The file leaves the library: so does its row.
+        sqlx::query("DELETE FROM media_files WHERE path = ?")
+            .bind(UNNUMBERED)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        second_reading::settle(&db, &tmdb).await.unwrap();
+        assert_eq!(listed(&db).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_lists_a_film_match_and_stores_none() {
+        let db = Db::connect_memory().await.unwrap();
+        let file_id = seed_unmatched_tallow(&db).await;
+        let stub = modes_stub();
+        let tmdb = client(&stub, SecondReading::DryRun);
+        assert!(
+            !backfill_metadata(&db, TALLOW, &tallow_parsed(), &tmdb)
+                .await
+                .unwrap()
+        );
+        // Unmatched as before, and stamped like any miss.
+        assert_eq!(
+            film_row(&db, file_id).await,
+            ("Tallow Street TRUEFRENCH".into(), None, 1)
+        );
+        let searches = stub.hit_count_containing("/search/movie");
+        assert_eq!(searches, 2, "the dry run's whole cost: one more search");
+        let first = listed(&db).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            (first[0].0.as_str(), first[0].1.as_str(), first[0].4),
+            (TALLOW, "film", Some(5150))
+        );
+        let row: (Option<String>, Option<String>, Option<i64>, Option<String>) = sqlx::query_as(
+            "SELECT standing_title, proposed_title, proposed_year, proposed_tmdb_title \
+             FROM second_reading_proposals",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                Some("Tallow Street TRUEFRENCH".into()),
+                Some("Tallow Street".into()),
+                Some(2011),
+                Some("Tallow Street".into())
+            )
+        );
+        // The next scan is inside the cooldown: no search, no details read,
+        // and the row is still the one row.
+        let before = stub.total_hits();
+        assert!(
+            !backfill_metadata(&db, TALLOW, &tallow_parsed(), &tmdb)
+                .await
+                .unwrap()
+        );
+        let left = second_reading::settle(&db, &tmdb).await.unwrap();
+        assert_eq!((left.episode, left.film, left.show), (0, 1, 0));
+        assert_eq!(stub.total_hits(), before);
+        assert_eq!(listed(&db).await, first);
+        assert_eq!(film_row(&db, file_id).await.1, None);
+    }
+
+    #[tokio::test]
+    async fn on_applies_what_a_dry_run_listed_and_leaves_no_row() {
+        let db = Db::connect_memory().await.unwrap();
+        let (show, _) = seed_unnumbered(&db).await;
+        let file_id = seed_unmatched_tallow(&db).await;
+        let stub = modes_stub();
+        let dry = client(&stub, SecondReading::DryRun);
+        filed_under(&db, SecondReading::DryRun, UNNUMBERED).await;
+        backfill_metadata(&db, TALLOW, &tallow_parsed(), &dry)
+            .await
+            .unwrap();
+        second_reading::settle(&db, &dry).await.unwrap();
+        assert_eq!(listed(&db).await.len(), 2);
+
+        // The mode is set to `on`: the next scan.
+        let on = client(&stub, SecondReading::On);
+        assert_eq!(
+            filed_under(&db, SecondReading::On, UNNUMBERED).await,
+            glass_harbor(2, 7)
+        );
+        let mut report = StrayReport::default();
+        reslot_unnumbered_episodes(&db, &mut report, SecondReading::On)
+            .await
+            .unwrap();
+        assert_eq!(slots(&db).await, vec![(show, 2, 7)]);
+        // The film's search is cooling down after the dry run's miss; the
+        // listed match is applied by its id, with no search.
+        let searches = stub.hit_count_containing("/search/");
+        backfill_metadata(&db, TALLOW, &tallow_parsed(), &on)
+            .await
+            .unwrap();
+        let left = second_reading::settle(&db, &on).await.unwrap();
+        assert_eq!(stub.hit_count_containing("/search/"), searches);
+        assert_eq!(
+            film_row(&db, file_id).await,
+            ("Tallow Street".into(), Some(5150), 1)
+        );
+        assert_eq!((left.episode, left.film, left.show), (0, 0, 0));
+        assert_eq!(listed(&db).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn on_from_the_start_lists_nothing() {
+        let db = Db::connect_memory().await.unwrap();
+        seed_unnumbered(&db).await;
+        let file_id = seed_unmatched_tallow(&db).await;
+        let stub = modes_stub();
+        let on = client(&stub, SecondReading::On);
+        assert_eq!(
+            filed_under(&db, SecondReading::On, UNNUMBERED).await,
+            glass_harbor(2, 7)
+        );
+        assert!(
+            backfill_metadata(&db, TALLOW, &tallow_parsed(), &on)
+                .await
+                .unwrap()
+        );
+        assert_eq!(film_row(&db, file_id).await.1, Some(5150));
+        assert_eq!(listed(&db).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_lists_a_show_once_under_its_folder() {
+        let db = Db::connect_memory().await.unwrap();
+        let folder = "/nowhere/tv/GH";
+        let show = upsert_show(&db, "GH", "t", None).await.unwrap();
+        let mut files = Vec::new();
+        for e in [2, 3] {
+            let path = format!("{folder}/Season 1/Glass.Harbor.S01E0{e}.1080p.WEB.x264-GRP.mkv");
+            let file_id = seed_media_file(&db, &path).await;
+            upsert_episode(&db, show, 1, e, file_id, None)
+                .await
+                .unwrap();
+            files.push((path, e));
+        }
+        let parsed = |e: i64| ParsedName::Episode {
+            show: "GH".into(),
+            season: 1,
+            episode: e,
+        };
+        let stub = modes_stub();
+        let dry = client(&stub, SecondReading::DryRun);
+        for (path, e) in &files {
+            backfill_metadata(&db, path, &parsed(*e), &dry)
+                .await
+                .unwrap();
+        }
+        let left = second_reading::settle(&db, &dry).await.unwrap();
+        assert_eq!((left.episode, left.film, left.show), (0, 0, 1));
+        let rows = listed(&db).await;
+        assert_eq!(
+            (rows[0].0.as_str(), rows[0].1.as_str(), rows[0].4),
+            (folder, "show", Some(4242))
+        );
+        let matched: Option<i64> = sqlx::query_scalar("SELECT tmdb_id FROM shows WHERE id = ?")
+            .bind(show)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(matched, None, "the show stays unmatched");
+        assert_eq!(stub.hit_count_containing("/search/tv"), 2);
+
+        // `on`: the show takes the match and its row goes.
+        let on = client(&stub, SecondReading::On);
+        backfill_metadata(&db, &files[0].0, &parsed(2), &on)
+            .await
+            .unwrap();
+        second_reading::settle(&db, &on).await.unwrap();
+        let matched: Vec<Option<i64>> = sqlx::query_scalar("SELECT tmdb_id FROM shows")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(matched, vec![Some(4242)]);
+        assert_eq!(listed(&db).await, vec![]);
+    }
+
+    #[tokio::test]
+    async fn bound_titles_are_never_listed() {
+        // A show an admin bound, and a new file in its folder.
+        let db = Db::connect_memory().await.unwrap();
+        let (show, _) = seed_unnumbered(&db).await;
+        let stub = modes_stub();
+        let dry = client(&stub, SecondReading::DryRun);
+        filed_under(&db, SecondReading::DryRun, UNNUMBERED).await;
+        assert_eq!(listed(&db).await.len(), 1);
+        // Bound after it was listed: the row goes at the next scan's end.
+        sqlx::query("UPDATE shows SET tmdb_id = 4242, match_locked = 1 WHERE id = ?")
+            .bind(show)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        second_reading::settle(&db, &dry).await.unwrap();
+        assert_eq!(listed(&db).await, vec![]);
+        for path in [UNNUMBERED, "/tv/Glass Harbor/Season 2/Glass Harbor 08.mkv"] {
+            assert_eq!(
+                filed_under(&db, SecondReading::DryRun, path).await,
+                glass_harbor(0, 0)
+            );
+        }
+        assert_eq!(listed(&db).await, vec![]);
+
+        // An episode file and a film bound by their paths.
+        let db = Db::connect_memory().await.unwrap();
+        seed_unnumbered(&db).await;
+        let file_id = seed_unmatched_tallow(&db).await;
+        for (path, kind) in [(UNNUMBERED, "show"), (TALLOW, "movie")] {
+            sqlx::query(
+                "INSERT INTO match_overrides (path, kind, tmdb_id, set_at) VALUES (?, ?, 949, 't')",
+            )
+            .bind(path)
+            .bind(kind)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        }
+        filed_under(&db, SecondReading::DryRun, UNNUMBERED).await;
+        let got =
+            second_reading::match_film(&db, &dry, TALLOW, ("Tallow Street TRUEFRENCH", None), None)
+                .await
+                .unwrap();
+        assert_eq!(got, TmdbFetch::DefinitiveMiss);
+        assert_eq!(listed(&db).await, vec![]);
+
+        // A film whose row an admin locked: not searched by the scan at all.
+        sqlx::query("DELETE FROM match_overrides")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE movies SET tmdb_id = 949, match_locked = 1, content_rating = 'R' \
+             WHERE file_id = ?",
+        )
+        .bind(file_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let before = stub.total_hits();
+        backfill_metadata(&db, TALLOW, &tallow_parsed(), &dry)
+            .await
+            .unwrap();
+        second_reading::settle(&db, &dry).await.unwrap();
+        assert_eq!(stub.total_hits(), before);
+        assert_eq!(listed(&db).await, vec![]);
     }
 
     #[tokio::test]
