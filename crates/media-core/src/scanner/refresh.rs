@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use super::{
     backfill_metadata, filed_reading, lookup_episode, new_show_siblings, representative_file,
-    shown_title, upsert_episode_metadata, upsert_movie, upsert_show,
+    second_reading, shown_title, upsert_episode_metadata, upsert_movie, upsert_show,
 };
 use crate::db::Db;
 use crate::error::AppError;
@@ -119,7 +119,7 @@ pub(super) async fn refresh_movie_with(
                     .fetch_optional(&db.pool)
                     .await?
                     .flatten();
-            tmdb.match_movie_at(&path, &title, year, duration).await
+            second_reading::match_film(db, tmdb, &path, (&title, year), duration).await?
         }
     };
     let found = match fetched {
@@ -318,7 +318,7 @@ async fn refresh_unmatched_show(
     let searched = representative_file(&paths).and_then(|p| {
         let path = Path::new(p);
         let name = path.file_name()?.to_str()?;
-        match filename::classify(RootKind::Shows, path, name) {
+        match filename::classify_without_fallback(RootKind::Shows, path, name) {
             ParsedName::Episode { show, .. } => Some((show, p)),
             _ => None,
         }
@@ -341,7 +341,7 @@ async fn refresh_unmatched_show(
         let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let parsed = filed_reading(db, RootKind::Shows, p, name).await?;
+        let parsed = filed_reading(db, tmdb.second_reading(), RootKind::Shows, p, name).await?;
         if backfill_metadata(db, path, &parsed, tmdb).await? {
             updated += 1;
         }

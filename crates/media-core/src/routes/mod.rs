@@ -43,6 +43,7 @@ mod playlists;
 mod podcasts;
 mod refresh;
 mod scan;
+mod second_reading;
 mod stores;
 mod stream;
 mod subtitles;
@@ -84,6 +85,7 @@ use self::podcasts::{
 };
 use self::refresh::refresh_title;
 use self::scan::{scan_status, trigger_scan};
+use self::second_reading::list_second_reading;
 use self::stream::{play_grant, stream_file};
 use self::subtitles::{
     download_subtitle, list_subtitles, subtitle_file, subtitle_job_status, transcribe_subtitle,
@@ -190,6 +192,7 @@ pub fn router(state: AppState) -> Router {
         .route("/match/{kind}/{id}", post(fix_match))
         .route("/duplicates", get(list_duplicates))
         .route("/language-checks", get(list_language_checks))
+        .route("/second-reading", get(list_second_reading))
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             API_REQUEST_TIMEOUT,
