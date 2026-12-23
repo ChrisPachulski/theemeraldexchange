@@ -127,10 +127,14 @@ COPY --from=spa-dist /spa/dist ./dist
 # usage logs and DB snapshots. Created here so a fresh host directory still has
 # the right ownership inside the container. uid 10001 is the uid the NAS data
 # dir is chowned to (scripts/deploy-nas.sh), as it was for the Node image.
-RUN mkdir -p /app/data \
+#
+# /run/eex-tunnel: mount point of the tunnel-sock volume, where the gateway
+# binds TUNNEL_SOCKET_PATH. A new named volume takes this directory's owner,
+# so the non-root gateway can create its socket there.
+RUN mkdir -p /app/data /run/eex-tunnel \
  && groupadd --system --gid 10001 emerald \
  && useradd --system --uid 10001 --gid emerald --home-dir /app --no-create-home emerald \
- && chown -R emerald:emerald /app
+ && chown -R emerald:emerald /app /run/eex-tunnel
 USER emerald
 
 # NODE_ENV is the production switch the gateway's config reads (the same key

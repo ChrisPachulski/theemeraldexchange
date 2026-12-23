@@ -129,3 +129,8 @@ clients/android/screenshots/
 
 # CI keeps the shared compile cache here.
 /.ci-cache/
+
+# Playback rig and fault simulator: generated clips, work dirs, traces, reports.
+/rig/.cache/
+/rig/out/
+/sim/out/

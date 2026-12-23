@@ -1,0 +1,161 @@
+# Self-healing topology for the production NAS deployment. OPT-IN.
+#
+# Nothing reads this file until .env.production has the line
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.self-healing.yml
+# Turning it on is a planned evening with a change in Cloudflare's dashboard:
+# DEPLOY.md, "Cutover to the self-healing topology".
+#
+# Merged over docker-compose.yml it changes how the containers find each other,
+# so that they recover from this deployment's recorded outages unaided:
+#   1. Siblings resolve through /etc/hosts, not Docker's DNS. Every service has
+#      a fixed address and the same list of names. Docker's DNS is served by
+#      dockerd itself: on 2026-12-05 dockerd died, the containers ran on, and
+#      Live TV and search failed for six hours. A hosts file needs no daemon.
+#   2. Outside names (the IPTV provider, TMDB, Cloudflare) resolve through the
+#      host's resolver list for the same reason. EEX_RESOLV_CONF names another
+#      file when the host's lists only a loopback address, which a container
+#      cannot reach. It is read at container start: restart the stack after
+#      changing the NAS's DNS servers.
+#   3. No container joins another's network namespace. cloudflared was left in
+#      a dead one whenever the backend was replaced outside a deploy
+#      (2026-06-28, public API down until someone noticed).
+#   4. `restart: always`: after a daemon restart `unless-stopped` left every
+#      container down that something had stopped first (2026-12-05).
+# A new service in docker-compose.yml needs an entry here too;
+# tests/contracts/selfHealingOverlay.contract.test.ts says so when it is missing.
+#
+# EEX_NET_PREFIX (first three octets) moves the network if 172.31.251.0/24 is
+# taken. Change it with the stack down.
+
+x-service-hosts: &service-hosts
+  - "backend:${EEX_NET_PREFIX:-172.31.251}.10"
+  - "recommender:${EEX_NET_PREFIX:-172.31.251}.11"
+  - "media-core:${EEX_NET_PREFIX:-172.31.251}.12"
+  - "iptv:${EEX_NET_PREFIX:-172.31.251}.13"
+  - "transcoder:${EEX_NET_PREFIX:-172.31.251}.14"
+  - "glitchtip:${EEX_NET_PREFIX:-172.31.251}.20"
+  - "exchange-glitchtip:${EEX_NET_PREFIX:-172.31.251}.20"
+  - "glitchtip-db:${EEX_NET_PREFIX:-172.31.251}.21"
+  - "glitchtip-redis:${EEX_NET_PREFIX:-172.31.251}.22"
+
+services:
+  backend:
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.10"
+    extra_hosts: *service-hosts
+    volumes:
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
+      # The image owns this directory as the gateway's user; a new volume takes
+      # the owner of the directory it is first mounted over.
+      - tunnel-sock:/run/eex-tunnel
+    environment:
+      # The gateway also listens on this unix socket and believes client-address
+      # headers only there. On TCP it removes them (crates/gateway/src/ingress.rs).
+      TUNNEL_SOCKET_PATH: "/run/eex-tunnel/gateway.sock"
+
+  recommender:
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.11"
+    extra_hosts: *service-hosts
+    volumes:
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
+
+  media-core:
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.12"
+    extra_hosts: *service-hosts
+    volumes:
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
+
+  iptv:
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.13"
+    extra_hosts: *service-hosts
+    volumes:
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
+
+  transcoder:
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.14"
+    extra_hosts: *service-hosts
+    volumes:
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
+
+  # The tunnel's origin in Cloudflare's dashboard must be
+  # unix:/run/eex-tunnel/gateway.sock. A socket is looked up by path on every
+  # connection, so a replaced gateway is found without touching this container.
+  # It mounts the socket read-only (it can connect, not replace it) and is on a
+  # network with no other container.
+  cloudflared:
+    restart: always
+    user: "65532:65532"
+    network_mode: !reset null
+    networks:
+      - tunnel-egress
+    volumes:
+      - "${EEX_RESOLV_CONF:-/etc/resolv.conf}:/etc/resolv.conf:ro"
+      - tunnel-sock:/run/eex-tunnel:ro
+
+  # Proxies to http://backend:3001, where client-address headers are not believed.
+  tailscale:
+    restart: always
+    network_mode: !reset null
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.15"
+    extra_hosts: *service-hosts
+    volumes:
+      - ./deploy/tailscale-serve.self-healing.json:/config/serve.json:ro
+
+  glitchtip:
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.20"
+    extra_hosts: *service-hosts
+
+  glitchtip-db:
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.21"
+    extra_hosts: *service-hosts
+
+  glitchtip-redis:
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.22"
+    extra_hosts: *service-hosts
+
+  glitchtip-worker:
+    restart: always
+    networks:
+      default:
+        ipv4_address: "${EEX_NET_PREFIX:-172.31.251}.23"
+    extra_hosts: *service-hosts
+
+volumes:
+  # A plain directory on purpose: after a daemon restart a tmpfs volume can be
+  # mounted twice, and the two sides would look at different sockets.
+  tunnel-sock:
+
+networks:
+  # Addresses Docker hands out itself come from the upper half and cannot
+  # collide with the fixed ones.
+  default:
+    ipam:
+      config:
+        - subnet: "${EEX_NET_PREFIX:-172.31.251}.0/24"
+          ip_range: "${EEX_NET_PREFIX:-172.31.251}.128/25"
+  tunnel-egress:
