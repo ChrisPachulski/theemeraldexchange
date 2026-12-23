@@ -252,7 +252,17 @@ fn suffix_for<'a>(base: &'a str, stem: &str, stems: &[String]) -> Option<&'a str
     if stems.iter().any(|s| s.len() > stem.len() && claims(s)) {
         return None;
     }
-    Some(&base[stem.len()..])
+    let suffix = &base[stem.len()..];
+    // `Show S01E01-E02.en.srt` is a two-episode file, not episode one's, even
+    // when no video of that exact name is here to claim it.
+    let rest = suffix.trim_start_matches(['-', '_', ' ', '.']);
+    let mut chars = rest.chars();
+    let continues = match chars.next() {
+        Some('e' | 'E') => chars.next().is_some_and(|c| c.is_ascii_digit()),
+        Some(c) if c.is_ascii_digit() => suffix.starts_with('-'),
+        _ => false,
+    };
+    (!continues).then_some(suffix)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1715,6 +1725,15 @@ mod tests {
         assert_eq!(
             files(&found(d, "Show S01E01-E02.mkv")),
             ["Show S01E01-E02.en.srt"]
+        );
+        // A multi-episode file with no video of its own is still not E01's.
+        fs::remove_file(d.join("Show S01E01-E02.mkv")).unwrap();
+        fs::remove_file(d.join("Show S01E01E02.mkv")).unwrap();
+        touch(d, "Show S01E01-02.en.srt");
+        touch(d, "Show S01E01.E02.en.srt");
+        assert_eq!(
+            files(&found(d, "Show S01E01.mkv")),
+            ["Show S01E01 - Pilot.en.srt", "Show S01E01.en.srt"]
         );
         let pilot = found(d, "Show S01E01.mkv");
         let pilot = by_name(&pilot, "Show S01E01 - Pilot.en.srt");
