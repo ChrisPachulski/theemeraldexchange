@@ -178,6 +178,8 @@ pub(crate) struct Probe {
     input_opened: bool,
     got_bytes: bool,
     http_status: Option<u16>,
+    /// ffmpeg read the answer and it was not video (a page, or nothing).
+    not_media: bool,
 }
 
 impl Probe {
@@ -192,6 +194,7 @@ impl Probe {
             input_opened: false,
             got_bytes: false,
             http_status: None,
+            not_media: false,
         }
     }
 
@@ -210,12 +213,26 @@ impl Probe {
         }
     }
 
+    /// The provider's answer says this feed is not on the air: not there (404,
+    /// 410), or not video. Any other status is about the account, its
+    /// connections or the panel (401, 403, 429, 5xx), and silence or damaged
+    /// video is a feed in trouble: those channels may be fine a moment later.
+    pub fn off_air(&self) -> bool {
+        !self.input_opened
+            && !self.got_bytes
+            && match self.http_status {
+                Some(status) => matches!(status, 404 | 410),
+                None => self.not_media,
+            }
+    }
+
     pub fn line(&mut self, line: &str, now: Instant) -> Verdict {
         self.input_opened |= line.starts_with("Input #");
         self.got_bytes |= MEDIA_COMPLAINT_RE.is_match(line);
         if let Some(c) = HTTP_ERROR_RE.captures(line) {
             self.http_status = c[1].parse().ok();
         }
+        self.not_media |= line.contains("Error opening input: Invalid data found");
         // The Output dump has a "Video:" line too; only the INPUT codec counts.
         if line.starts_with("Output #") {
             self.saw_output = true;
@@ -1230,6 +1247,9 @@ async fn supervise(
                     "clean EOF; tagging stream as a dead feed (fail over to a sibling)"
                 );
             }
+            if probe.input_opened {
+                sh.dead.opened(&plan.stream_id);
+            }
             tracing::info!(
                 session_id = plan.session_id,
                 code,
@@ -1271,6 +1291,9 @@ async fn supervise(
                         || (run.segments == 0 && matches!(run.outcome, "startup_timeout" | "error"))
                     {
                         sh.dead.fail(&plan.stream_id);
+                    }
+                    if run.outcome == "error" && probe.off_air() {
+                        sh.dead.refuse(&plan.stream_id);
                     }
                     inner.sessions.remove(&plan.session_id);
                 }

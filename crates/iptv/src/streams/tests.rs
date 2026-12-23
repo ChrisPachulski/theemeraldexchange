@@ -2122,6 +2122,52 @@ async fn a_feed_that_dies_before_its_window_is_503_remux_warming_with_retry_afte
     assert_eq!(fake.pids().len(), 1);
 }
 
+/// 404 on every feed: warming once (it may be a hiccup), then off the air as
+/// soon as the reconnect throttle lets the second dial out, not after minutes.
+#[tokio::test]
+async fn a_channel_the_provider_refuses_is_offline_on_the_second_dial() {
+    let (t, fake) = remux_setup("echo '[http @ 0x1] HTTP error 404 Not Found' >&2\nexit 8\n").await;
+    let first = t.watch("10").await;
+    assert_eq!(first.json(), json!({"error": "remux_warming"}));
+    let uri = manifest_uri("10", "plex:42");
+    let poll = || t.get(&uri);
+    pass(3).await;
+    assert_eq!(poll().await.json(), json!({"error": "remux_warming"}));
+    assert_eq!(fake.pids().len(), 1, "the throttle still holds");
+    pass(3).await;
+    let r = poll().await;
+    assert_eq!(
+        (r.status, r.json()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error": "channel_offline_upstream"})
+        )
+    );
+    assert!(r.headers.get(header::RETRY_AFTER).is_none());
+    // Asking again costs no dial until it is time to look again.
+    assert_eq!(
+        poll().await.json(),
+        json!({"error": "channel_offline_upstream"})
+    );
+    assert_eq!(fake.pids().len(), 2);
+}
+
+/// The same dials against a connection limit stay "warming".
+#[tokio::test]
+async fn a_channel_refused_for_the_connection_limit_keeps_warming() {
+    let (t, fake) =
+        remux_setup("echo '[http @ 0x1] HTTP error 429 Too Many Requests' >&2\nexit 8\n").await;
+    let first = t.watch("10").await;
+    assert_eq!(first.json(), json!({"error": "remux_warming"}));
+    for wait in [6, 11, 21] {
+        pass(wait).await;
+        let r = t.get(&manifest_uri("10", "plex:42")).await;
+        assert_eq!(r.json(), json!({"error": "remux_warming"}));
+        assert_eq!(r.headers[header::RETRY_AFTER], "3");
+    }
+    assert_eq!(fake.pids().len(), 4);
+}
+
 #[tokio::test]
 async fn a_dead_feed_is_terminal_channel_offline_without_a_dial() {
     let (t, fake) = remux_setup(SEGS).await;

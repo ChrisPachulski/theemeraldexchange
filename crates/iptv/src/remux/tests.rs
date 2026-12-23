@@ -651,6 +651,98 @@ fn the_probe_tells_a_refusal_from_silence_and_from_unreadable_bytes() {
     }
 }
 
+/// ffmpeg's own words for each answer (6.1 and 7.1 print the same ones).
+#[test]
+fn only_an_answer_about_the_channel_itself_is_off_the_air() {
+    let off_air = |lines: &[&str]| {
+        let mut p = Probe::new(false, Duration::from_secs(10));
+        for l in lines {
+            p.line(l, Instant::now());
+        }
+        p.off_air()
+    };
+    let http = |text: &str| format!("[http @ 0x558a8e45a540] HTTP error {text}");
+    let not_media =
+        "[in#0 @ 0x555b10956e40] Error opening input: Invalid data found when processing input";
+    for text in ["404 Not Found", "410 Gone"] {
+        assert!(off_air(&[&http(text)]), "{text}");
+    }
+    assert!(off_air(&[not_media]));
+    // The account, its connection limit, or a panel in trouble.
+    for text in [
+        "401 Unauthorized",
+        "403 Forbidden",
+        "429 Too Many Requests",
+        "456 Unknown",
+        "458 Unknown",
+        "500 Internal Server Error",
+        "502 Bad Gateway",
+        "503 Service Unavailable",
+        "509 Bandwidth Limit Exceeded",
+    ] {
+        assert!(!off_air(&[&http(text), not_media]), "{text}");
+    }
+    assert!(!off_air(&[]), "silence");
+    assert!(!off_air(&["Error opening input: Connection refused"]));
+    let damaged = "[h264 @ 0x55e3706a3780] non-existing SPS 0 referenced in buffering period";
+    assert!(!off_air(&[damaged, not_media]), "video, but damaged");
+    assert!(!off_air(&[
+        "Input #0, mpegts, from 'x':",
+        &http("404 Not Found")
+    ]));
+}
+
+/// A launch the provider refuses, by feed.
+fn refusing(answer: &str) -> String {
+    format!("echo '[http @ 0x1] HTTP error {answer}' >&2\nexit 8\n")
+}
+
+#[tokio::test]
+async fn a_feed_refused_twice_running_is_off_the_air_and_once_is_not() {
+    let r = r(&refusing("404 Not Found"));
+    let a = r.start("70", "plex:test").unwrap();
+    r.gone(&a.session_id).await;
+    assert!(!r.dead.is_dead("70"), "one refusal may be a hiccup");
+    let b = r.start("70", "plex:test").unwrap();
+    r.gone(&b.session_id).await;
+    assert!(r.dead.is_dead("70"));
+}
+
+#[tokio::test]
+async fn a_connection_limit_or_a_panel_error_never_takes_a_channel_off_the_air() {
+    for answer in ["403 Forbidden", "429 Too Many Requests", "503 Unavailable"] {
+        let r = r(&refusing(answer));
+        for _ in 0..3 {
+            let s = r.start("70", "plex:test").unwrap();
+            r.gone(&s.session_id).await;
+        }
+        assert!(!r.dead.is_dead("70"), "{answer}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_is_forgotten_before_the_next_re_probe_and_by_video() {
+    let dead = DeadFeeds::default();
+    dead.refuse("1");
+    dead.refuse("1");
+    assert!(dead.is_dead("1"));
+    // The app looks again after 30 s: the channel is dialed, not presumed dead.
+    tokio::time::advance(Duration::from_secs(30)).await;
+    assert!(!dead.is_dead("1"));
+    // Still refusing: said at once this time.
+    dead.refuse("1");
+    assert!(dead.is_dead("1"));
+    // Back on the air: a later single refusal is a hiccup again.
+    dead.opened("1");
+    assert!(!dead.is_dead("1"));
+    dead.refuse("1");
+    assert!(!dead.is_dead("1"));
+    // Two hiccups minutes apart are not two in a row.
+    tokio::time::advance(Duration::from_secs(180)).await;
+    dead.refuse("1");
+    assert!(!dead.is_dead("1"));
+}
+
 /// A launch that never opens the provider's stream still says why.
 #[tokio::test]
 async fn a_refused_launch_keeps_the_providers_status() {
