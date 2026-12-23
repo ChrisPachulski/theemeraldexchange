@@ -83,6 +83,8 @@ const ORPHAN_BOUND_SECS: u64 = MAX_EXTEND_SECS as u64 + 60;
 /// A read that gets no byte for this long fails, so a stalled upstream is a
 /// reconnect within seconds (ffmpeg `-rw_timeout`, microseconds).
 const RW_TIMEOUT_US: &str = "5000000";
+/// How long ffmpeg analyses the input before its first write (microseconds).
+const ANALYZE_US: &str = "2000000";
 
 #[derive(Clone, Debug, Default, Serialize, sqlx::FromRow)]
 pub struct Recording {
@@ -338,6 +340,23 @@ pub fn plan_transitions(now: DateTime<Utc>, rows: Vec<Recording>) -> Plan {
 
 // ---- db ---------------------------------------------------------------------------
 
+/// Every column of a recording, named, never a star: a pool connection that
+/// loaded the schema before a migration added columns would prepare the star
+/// with the old column count, and sqlx then indexes past its column list
+/// when SQLite re-prepares at the first step (a worker-thread panic, seen on
+/// the first query after migrating). A named column that the stale schema
+/// lacks makes SQLite reload the schema at prepare instead.
+const COLUMNS: &str = "id, channel_stream_id, channel_name, title, start_utc, stop_utc, status, \
+     file_path, error, created_at, updated_at, pad_start_secs, pad_stop_secs, extend_secs, \
+     priority, protected, rule_id, program_key, epg_channel_id, series_key, program_id, \
+     sub_title, season, episode, original_air_date, is_live, captured_secs, gap_secs, bytes, \
+     partial, coverage_json";
+
+/// Recordings matching `tail` (a WHERE/ORDER BY clause with `?` binds).
+pub(crate) fn select(tail: &str) -> sqlx::AssertSqlSafe<String> {
+    sqlx::AssertSqlSafe(format!("SELECT {COLUMNS} FROM dvr_recordings {tail}"))
+}
+
 pub async fn schedule(
     pool: &SqlitePool,
     input: &NewRecording,
@@ -387,7 +406,7 @@ pub async fn schedule(
     .bind(p.is_some_and(|p| p.is_live))
     .execute(pool)
     .await?;
-    sqlx::query_as("SELECT * FROM dvr_recordings WHERE id = ?")
+    sqlx::query_as(select("WHERE id = ?"))
         .bind(&id)
         .fetch_one(pool)
         .await
@@ -395,22 +414,22 @@ pub async fn schedule(
 
 /// Newest scheduled first.
 pub async fn list(pool: &SqlitePool) -> sqlx::Result<Vec<Recording>> {
-    sqlx::query_as("SELECT * FROM dvr_recordings ORDER BY start_utc DESC")
+    sqlx::query_as(select("ORDER BY start_utc DESC"))
         .fetch_all(pool)
         .await
 }
 
 /// Rows that hold or will hold a tuner.
 pub async fn pending(pool: &SqlitePool) -> sqlx::Result<Vec<Recording>> {
-    sqlx::query_as(
-        "SELECT * FROM dvr_recordings WHERE status IN ('scheduled','recording') ORDER BY start_utc DESC",
-    )
+    sqlx::query_as(select(
+        "WHERE status IN ('scheduled','recording') ORDER BY start_utc DESC",
+    ))
     .fetch_all(pool)
     .await
 }
 
 pub async fn get_recording(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Recording>> {
-    sqlx::query_as("SELECT * FROM dvr_recordings WHERE id = ?")
+    sqlx::query_as(select("WHERE id = ?"))
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -509,6 +528,12 @@ pub trait Recorder: Send + Sync {
     /// Tuners the source group can record on at once (`plan::Capacity`).
     fn capacity(&self, _group: &str) -> usize {
         usize::MAX
+    }
+    /// Resolves when the schedule changed under the scheduler (something was
+    /// scheduled, edited or cancelled), so it ticks now instead of after its
+    /// sleep: a recording that starts in five seconds must not wait twenty.
+    fn woken(&self) -> impl Future<Output = ()> + Send {
+        std::future::pending()
     }
     /// Where recordings live, for retention deletes.
     fn dvr_dir(&self) -> Option<PathBuf> {
@@ -650,7 +675,10 @@ pub fn spawn_scheduler<R: Recorder + 'static>(
                     Err(e) => tracing::error!(error = %e, "dvr rule expansion failed"),
                 }
             }
-            tokio::time::sleep(next_delay(every, &info, Utc::now())).await;
+            tokio::select! {
+                _ = tokio::time::sleep(next_delay(every, &info, Utc::now())) => {}
+                _ = recorder.woken() => {}
+            }
         }
     })
 }
@@ -660,6 +688,9 @@ pub fn spawn_scheduler<R: Recorder + 'static>(
 ///
 /// - `-rw_timeout`: a read with no byte for 5 s fails, so a stalled upstream
 ///   ends the attempt (and the supervisor redials) instead of wedging.
+/// - `-analyzeduration`: ffmpeg holds what it reads in memory until it has
+///   analysed the input (5 s by default, measured on 6.1), and a kill in that
+///   time loses it. 2 s is enough to find the streams of a transport stream.
 /// - `-copyts`, no mux delay: parts keep the broadcast's own timestamps, so
 ///   the parts played end to end have one forward-running clock with a jump
 ///   exactly where air time is missing.
@@ -688,6 +719,8 @@ pub fn build_record_args(
             RW_TIMEOUT_US,
             "-user_agent",
             UPSTREAM_USER_AGENT,
+            "-analyzeduration",
+            ANALYZE_US,
             "-copyts",
             "-t",
         ]
@@ -860,12 +893,13 @@ async fn dto_of(s: &AppState, rec: &Recording) -> sqlx::Result<Value> {
 }
 
 /// After any change to what is scheduled: re-run the rule expander, so
-/// conflicts move to repeats (and back) straight away.
+/// conflicts move to repeats (and back) straight away, and wake the scheduler.
 pub(crate) async fn reschedule(s: &AppState) {
-    if let Some(d) = &s.dvr
-        && let Err(e) = rules::expand(&s.pool, d, Utc::now()).await
-    {
-        tracing::error!(error = %e, "dvr rule expansion failed");
+    if let Some(d) = &s.dvr {
+        if let Err(e) = rules::expand(&s.pool, d, Utc::now()).await {
+            tracing::error!(error = %e, "dvr rule expansion failed");
+        }
+        d.wake();
     }
 }
 

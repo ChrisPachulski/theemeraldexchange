@@ -200,6 +200,9 @@ pub struct Coverage {
 /// A gap this short is the handover between two parts, not lost air time
 /// worth a line of its own. It still counts in `gap_secs`.
 const MIN_GAP_MS: i64 = 1;
+/// How much stream the first write of a part already holds: ffmpeg's input
+/// analysis (`-analyzeduration`, see `build_record_args`).
+pub const FIRST_WRITE_LAG_MS: i64 = 2_000;
 
 /// What was captured and what was not, over the programme `window`
 /// (`[start, stop)`, cut at `now` while the programme is still on).
@@ -226,7 +229,15 @@ pub fn coverage(events: &[Event], parts: &[PartFile], window: (i64, i64), now: i
                 _ => {}
             }
         }
-        let start = data.or(started).unwrap_or(p.created_ms.min(p.modified_ms));
+        // The first write holds what ffmpeg read while it analysed the
+        // input, so the part covers air time from that much before it, but
+        // not from before ffmpeg was started.
+        let start = match (data, started) {
+            (Some(d), Some(s)) => (d - FIRST_WRITE_LAG_MS).max(s),
+            (Some(d), None) => d - FIRST_WRITE_LAG_MS,
+            (None, Some(s)) => s,
+            (None, None) => p.created_ms.min(p.modified_ms),
+        };
         let (stop, reason) = match end {
             Some((last, reason)) => (last, reason),
             None => (p.modified_ms, "interrupted".to_string()),
@@ -457,15 +468,17 @@ mod tests {
         assert_eq!(
             cov.parts,
             [
+                // First byte at 2 s: on air from 1 s (the spawn), not before.
                 Interval {
                     part: 1,
-                    start: 2_000,
+                    start: 1_000,
                     stop: 10_000,
                     bytes: 100
                 },
+                // First byte at 14 s: the 2 s ffmpeg held before writing.
                 Interval {
                     part: 2,
-                    start: 14_000,
+                    start: 12_000,
                     stop: 20_000,
                     bytes: 50
                 },
@@ -479,19 +492,19 @@ mod tests {
         assert_eq!(
             gaps,
             [
-                (0, 2_000, "not_started"),
-                (10_000, 14_000, "stall"),
+                (0, 1_000, "not_started"),
+                (10_000, 12_000, "stall"),
                 (20_000, 30_000, "stop"),
             ]
         );
-        assert_eq!((cov.captured_secs, cov.gap_secs, cov.bytes), (14.0, 16.0, 150));
+        assert_eq!((cov.captured_secs, cov.gap_secs, cov.bytes), (17.0, 13.0, 150));
         // While the programme is on, the window ends at `now`.
         let live = coverage(&events, &[p1.clone(), p2.clone()], (0, 30_000), 20_000);
         assert_eq!(live.gaps.len(), 2);
         // Time captured outside the programme window (padding) is no gap.
         let padded = coverage(&events, &[p1, p2], (5_000, 9_000), 60_000);
         assert!(padded.gaps.is_empty());
-        assert_eq!(padded.captured_secs, 14.0);
+        assert_eq!(padded.captured_secs, 17.0);
     }
 
     #[test]

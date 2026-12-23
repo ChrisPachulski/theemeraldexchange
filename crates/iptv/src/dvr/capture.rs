@@ -119,6 +119,7 @@ struct Shared {
     now: Clock,
     tuning: Tuning,
     children: Mutex<HashMap<String, Ctl>>,
+    wake: Arc<tokio::sync::Notify>,
 }
 
 /// Runs one supervised capture per recording. Cheap to clone; clones share
@@ -167,6 +168,7 @@ impl FfmpegRecorder {
             now,
             tuning,
             children: Mutex::default(),
+            wake: Arc::default(),
         }))
     }
 
@@ -177,6 +179,11 @@ impl FfmpegRecorder {
 
     pub fn dvr_dir(&self) -> &Path {
         &self.0.dir
+    }
+
+    /// Have the scheduler tick now: the schedule changed.
+    pub fn wake(&self) {
+        self.0.wake.notify_one();
     }
 
     /// Provider connections in use: tracker live/remux reservations or the
@@ -326,12 +333,16 @@ impl FfmpegRecorder {
             let signal = signal.map(signal_name).unwrap_or_default();
             format!("ffmpeg exited code={code} signal={signal}")
         };
-        let mut look = |size: &mut u64, grew_at: &mut Instant, had_data: &mut bool| {
+        // `closing`: what ffmpeg flushed as it exited was read earlier, so
+        // it adds bytes without moving the time the part last grew.
+        let mut look = |size: &mut u64, grew_at: &mut Instant, had_data: &mut bool, closing| {
             let len = std::fs::metadata(path).map_or(0, |m| m.len());
             if len > *size {
                 *size = len;
                 *grew_at = Instant::now();
-                last_wall = self.now_ms();
+                if !(closing && *had_data) {
+                    last_wall = self.now_ms();
+                }
                 if !std::mem::replace(had_data, true) {
                     self.log(
                         id,
@@ -355,7 +366,7 @@ impl FfmpegRecorder {
                     break (exit.clone(), exit);
                 }
                 _ = tokio::time::sleep(t.watch_every) => {
-                    look(&mut size, &mut grew_at, &mut had_data);
+                    look(&mut size, &mut grew_at, &mut had_data, false);
                     let quiet = grew_at.elapsed();
                     if (had_data && quiet >= t.stall_after)
                         || (!had_data && quiet >= t.first_byte_after)
@@ -381,7 +392,7 @@ impl FfmpegRecorder {
             }
         };
         // What ffmpeg flushed on its way out.
-        let last = look(&mut size, &mut grew_at, &mut had_data);
+        let last = look(&mut size, &mut grew_at, &mut had_data, true);
         let at = self.now_ms();
         self.log(
             id,
@@ -740,6 +751,11 @@ impl Recorder for FfmpegRecorder {
 
     fn dvr_dir(&self) -> Option<PathBuf> {
         Some(self.0.dir.clone())
+    }
+
+    fn woken(&self) -> impl Future<Output = ()> + Send {
+        let wake = self.0.wake.clone();
+        async move { wake.notified().await }
     }
 }
 

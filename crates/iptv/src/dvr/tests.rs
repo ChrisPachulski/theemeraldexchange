@@ -1707,6 +1707,9 @@ mod range_props {
     }
 }
 
+#[cfg(feature = "requires-ffmpeg")]
+mod real;
+
 // ---- crash safety ------------------------------------------------------------------
 
 /// Opens its output the way ffmpeg does (`-y` truncates; without it an

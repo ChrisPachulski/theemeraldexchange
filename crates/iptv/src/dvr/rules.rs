@@ -426,14 +426,23 @@ pub fn parse_rule(body: &Value, base: Option<&Rule>) -> Result<Rule, &'static st
     Ok(r)
 }
 
+/// Named columns, for the reason given at `dvr::COLUMNS`.
+const RULE_COLUMNS: &str = "id, title, title_norm, series_id, channel_stream_id, channel_name, \
+     any_channel, new_only, keep_last, priority, pad_start_secs, pad_stop_secs, extend_mode, \
+     extend_secs, enabled, created_at, updated_at";
+
+fn select_rules(tail: &str) -> sqlx::AssertSqlSafe<String> {
+    sqlx::AssertSqlSafe(format!("SELECT {RULE_COLUMNS} FROM dvr_rules {tail}"))
+}
+
 pub async fn list_rules(pool: &SqlitePool) -> sqlx::Result<Vec<Rule>> {
-    sqlx::query_as("SELECT * FROM dvr_rules ORDER BY priority DESC, created_at, id")
+    sqlx::query_as(select_rules("ORDER BY priority DESC, created_at, id"))
         .fetch_all(pool)
         .await
 }
 
 pub async fn get_rule(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Rule>> {
-    sqlx::query_as("SELECT * FROM dvr_rules WHERE id = ?")
+    sqlx::query_as(select_rules("WHERE id = ?"))
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -480,7 +489,7 @@ pub async fn save_rule(pool: &SqlitePool, rule: &Rule, now: DateTime<Utc>) -> sq
     .bind(&now)
     .execute(pool)
     .await?;
-    sqlx::query_as("SELECT * FROM dvr_rules WHERE id = ?")
+    sqlx::query_as(select_rules("WHERE id = ?"))
         .bind(&id)
         .fetch_one(pool)
         .await
@@ -1064,10 +1073,9 @@ pub async fn expand<R: Recorder>(
 
     // 4. History, then keep-last-N. Only finished, unprotected recordings are
     // ever deleted.
-    let done: Vec<Recording> = sqlx::query_as(
-        "SELECT * FROM dvr_recordings WHERE rule_id IS NOT NULL AND status = 'completed'
-          ORDER BY start_utc DESC, id DESC",
-    )
+    let done: Vec<Recording> = sqlx::query_as(super::select(
+        "WHERE rule_id IS NOT NULL AND status = 'completed' ORDER BY start_utc DESC, id DESC",
+    ))
     .fetch_all(pool)
     .await?;
     for rec in &done {
@@ -1282,10 +1290,9 @@ async fn create(s: &AppState, rule: Rule) -> ApiResult {
 }
 
 async fn upcoming(s: &AppState, rule_id: &str) -> sqlx::Result<Vec<Value>> {
-    let rows: Vec<Recording> = sqlx::query_as(
-        "SELECT * FROM dvr_recordings WHERE rule_id = ? AND status IN ('scheduled','recording')
-          ORDER BY start_utc, id",
-    )
+    let rows: Vec<Recording> = sqlx::query_as(super::select(
+        "WHERE rule_id = ? AND status IN ('scheduled','recording') ORDER BY start_utc, id",
+    ))
     .bind(rule_id)
     .fetch_all(&s.pool)
     .await?;
