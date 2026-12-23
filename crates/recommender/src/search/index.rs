@@ -44,9 +44,8 @@ const PERSON_STANDING_CUED: f32 = 3.0;
 /// A bare surname means one person only when they tower over the namesakes.
 const SURNAME_STANDING: f32 = 120.0;
 const SURNAME_DOMINANCE: f32 = 2.5;
-/// Typo tolerance only reaches titles and people someone would ask for.
-const FUZZY_TITLE_VOTES: u32 = 100;
-const FUZZY_PERSON_STANDING: f32 = 60.0;
+/// Typo tolerance for names only reaches people someone would ask for.
+const FUZZY_PERSON_STANDING: f32 = 30.0;
 
 const PAGE: i64 = 50_000;
 
@@ -68,6 +67,7 @@ pub struct Doc {
     pub cert: u8,
     /// Distinct non-stopword terms in the title.
     pub title_terms: u8,
+    pub adult: bool,
 }
 
 #[derive(Default)]
@@ -106,7 +106,9 @@ pub struct Index {
     doc_kws: Vec<u32>,
     /// (hash of squashed title, doc), sorted; original titles included.
     title_keys: Vec<(u64, u32)>,
-    title_fuzzy: Vec<(u64, u32)>,
+    /// (low half of the hash of the key minus one character, doc), sorted:
+    /// candidates only, every hit is checked by edit distance.
+    title_fuzzy: Vec<(u32, u32)>,
     /// (kind, tmdb_id) -> doc.
     by_id: HashMap<(Kind, u32), u32>,
     people: People,
@@ -158,7 +160,7 @@ fn csr(mut pairs: Vec<(u32, u32)>, n: usize) -> (Vec<u32>, Vec<u32>) {
     (off, pairs.into_iter().map(|(_, v)| v).collect())
 }
 
-fn lookup(table: &[(u64, u32)], h: u64) -> impl Iterator<Item = u32> + '_ {
+fn lookup<K: Ord + Copy>(table: &[(K, u32)], h: K) -> impl Iterator<Item = u32> + '_ {
     let start = table.partition_point(|&(k, _)| k < h);
     table[start..]
         .iter()
@@ -182,7 +184,7 @@ impl Index {
         };
         let sql = format!(
             "SELECT t.rowid AS rid, t.tmdb_id, t.kind, t.title, t.original_title, t.year,
-                    t.overview, t.vote_average, t.vote_count, t.runtime, t.original_language,
+                    t.overview, t.vote_average, t.vote_count, t.runtime, t.original_language, t.adult,
                     {cert_sql} AS cert, f.embedding
              FROM titles t
              LEFT JOIN title_features f ON f.kind = t.kind AND f.tmdb_id = t.tmdb_id
@@ -259,9 +261,12 @@ impl Index {
                 {
                     ix.title_keys.push((text::hash(&o), doc));
                 }
-                if votes >= i64::from(FUZZY_TITLE_VOTES) && key.len() >= 5 {
-                    ix.title_fuzzy
-                        .extend(text::delete_hashes(&key).into_iter().map(|h| (h, doc)));
+                if key.len() >= 5 {
+                    ix.title_fuzzy.extend(
+                        text::delete_hashes(&key)
+                            .into_iter()
+                            .map(|h| (h as u32, doc)),
+                    );
                 }
 
                 match r.try_get::<Option<&[u8]>, _>("embedding")? {
@@ -297,6 +302,7 @@ impl Index {
                     kind,
                     cert: cert.as_deref().and_then(severity).unwrap_or(NO_CERT),
                     title_terms,
+                    adult: r.try_get::<i64, _>("adult")? != 0,
                 });
             }
         }
@@ -678,27 +684,41 @@ impl Catalog for Index {
             .map(|d| self.title_ref(d, true))
     }
 
-    fn title_fuzzy(&self, key: &str) -> Option<TitleRef> {
+    fn title_dated(&self, key: &str, year: i32) -> Option<TitleRef> {
+        self.titles_keyed(key)
+            .filter(|&d| (i32::from(self.docs[d as usize].year) - year).abs() <= 1)
+            .max_by_key(|&d| (self.docs[d as usize].votes, std::cmp::Reverse(d)))
+            .map(|d| self.title_ref(d, true))
+    }
+
+    fn title_fuzzy(&self, key: &str, year: Option<i32>) -> Option<TitleRef> {
         let budget = text::typo_budget(key.len());
         if budget == 0 {
             return None;
         }
-        let mut best: Option<(usize, u32, u32)> = None;
-        for h in text::delete_hashes(key) {
+        // (off-year, distance, fewer votes): smallest wins.
+        let mut best: Option<((bool, usize, std::cmp::Reverse<u32>), u32)> = None;
+        let mut hashes: Vec<u32> = text::delete_hashes(key).iter().map(|&h| h as u32).collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        for h in hashes {
             for doc in lookup(&self.title_fuzzy, h) {
-                let have = text::squash(self.title_of(doc));
-                let Some(dist) = text::edit_distance(&have, key, budget) else {
+                let d = &self.docs[doc as usize];
+                let Some(dist) =
+                    text::edit_distance(&text::squash(self.title_of(doc)), key, budget)
+                else {
                     continue;
                 };
-                let votes = self.docs[doc as usize].votes;
-                if best.is_none_or(|(d, v, _)| {
-                    (dist, std::cmp::Reverse(votes)) < (d, std::cmp::Reverse(v))
-                }) {
-                    best = Some((dist, votes, doc));
+                let off_year = year.is_some_and(|y| (i32::from(d.year) - y).abs() > 1);
+                let rank = (off_year, dist, std::cmp::Reverse(d.votes));
+                if best.is_none_or(|(have, _)| rank < have) {
+                    best = Some((rank, doc));
                 }
             }
         }
-        best.map(|(_, _, doc)| self.title_ref(doc, false))
+        // A year that matches nothing means this is not the title meant.
+        best.filter(|((off_year, _, _), _)| !off_year)
+            .map(|(_, doc)| self.title_ref(doc, false))
     }
 
     fn person(&self, key: &str, cued: bool) -> Option<PersonRef> {

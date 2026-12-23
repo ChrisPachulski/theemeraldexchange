@@ -66,12 +66,20 @@ impl Catalog for Fake {
             .position(|t| text::squash(t.0) == key)
             .map(|i| title_ref(i, true))
     }
-    fn title_fuzzy(&self, key: &str) -> Option<TitleRef> {
+    fn title_dated(&self, key: &str, year: i32) -> Option<TitleRef> {
+        TITLES
+            .iter()
+            .position(|t| text::squash(t.0) == key && (t.1 - year).abs() <= 1)
+            .map(|i| title_ref(i, true))
+    }
+    fn title_fuzzy(&self, key: &str, year: Option<i32>) -> Option<TitleRef> {
         TITLES
             .iter()
             .position(|t| {
                 let k = text::squash(t.0);
-                k.len() >= 5 && text::edit_distance(&k, key, 1).is_some()
+                k.len() >= 5
+                    && text::edit_distance(&k, key, 1).is_some()
+                    && year.is_none_or(|y| (t.1 - y).abs() <= 1)
             })
             .map(|i| title_ref(i, false))
     }
@@ -110,7 +118,15 @@ impl Catalog for Fake {
 const NOW: i32 = 2026;
 
 fn p(q: &str) -> Parsed {
-    parse(q, &Fake, NOW)
+    let members: Vec<String> = ["alex", "sam", "kid"].map(String::from).to_vec();
+    parse(
+        q,
+        &Fake,
+        &Context {
+            now_year: NOW,
+            members: &members,
+        },
+    )
 }
 
 fn runtime(q: &str) -> (Option<u32>, Option<u32>) {
@@ -142,8 +158,9 @@ fn funny_under_ninety_unseen() {
     let r = p("something funny under 90 minutes we haven't seen");
     assert_eq!((r.runtime_min, r.runtime_max), (None, Some(89)));
     assert_eq!(r.watched, Some(false));
-    assert!(r.genres.is_empty(), "funny is a tone, not a stated genre");
-    assert_eq!(leans(&r, Comedy), 1.0);
+    // "funny" names comedy as plainly as the genre word does.
+    assert_eq!(r.genres, vec![Comedy]);
+    assert_eq!(r.watchers, Vec::<String>::new());
     assert_eq!(r.soft, "funny");
     assert_eq!(r.kind, None);
 }
@@ -479,10 +496,10 @@ fn negation_stops_where_it_should() {
     assert!(r.genres.contains(&Action));
     let r = p("no horror, something funny instead");
     assert_eq!(r.genres_not, vec![Horror]);
-    assert_eq!(leans(&r, Comedy), 1.0);
+    assert_eq!(r.genres, vec![Comedy]);
     let r = p("not scary but funny");
     assert_eq!(r.genres_not, vec![Horror]);
-    assert_eq!(leans(&r, Comedy), 1.0);
+    assert_eq!(r.genres, vec![Comedy]);
     let r = p("comedy, not too long, no romance");
     assert_eq!(r.genres, vec![Comedy]);
     assert_eq!(r.genres_not, vec![Romance]);
@@ -503,13 +520,8 @@ fn unknown_negated_words_become_avoid_terms() {
 #[test]
 fn tones_lean_without_filtering() {
     for (q, g) in [
-        ("something funny", Comedy),
-        ("hilarious", Comedy),
-        ("make us laugh", Comedy),
         ("feel-good", Comedy),
         ("heartwarming", Family),
-        ("scary", Horror),
-        ("creepy", Horror),
         ("a tearjerker", Drama),
         ("edge of your seat", Thriller),
         ("mind-bending", Mystery),
@@ -521,8 +533,7 @@ fn tones_lean_without_filtering() {
         ("superheroes", Action),
         ("whodunit", Mystery),
         ("magical", Fantasy),
-        ("funy", Comedy),
-        ("hillarious", Comedy),
+        ("lighthearted", Comedy),
     ] {
         let r = p(q);
         assert!(leans(&r, g) > 0.0, "{q}: {:?}", r.lean);
@@ -532,11 +543,39 @@ fn tones_lean_without_filtering() {
 }
 
 #[test]
+fn funny_and_scary_name_their_genres() {
+    for q in [
+        "something funny",
+        "hilarious",
+        "make us laugh",
+        "funy",
+        "hillarious",
+    ] {
+        assert_eq!(p(q).genres, vec![Comedy], "{q}");
+    }
+    for q in ["something scary", "creepy", "terrifying"] {
+        assert_eq!(p(q).genres, vec![Horror], "{q}");
+    }
+    assert_eq!(p("spanish-language funny flick").langs, vec!["es"]);
+}
+
+#[test]
 fn tone_words_stay_in_the_soft_text() {
     assert_eq!(p("something funny").soft, "funny");
     assert_eq!(p("a feel-good movie").soft, "feel good");
     assert_eq!(p("mind-bending sci-fi").soft, "mind bending");
     assert_eq!(p("gritty heist thriller").soft, "gritty heist");
+}
+
+#[test]
+fn moods_are_not_matched_literally_but_themes_are() {
+    let r = p("something funny about a heist");
+    assert_eq!(r.soft, "funny heist");
+    assert_eq!(r.words, "heist");
+    let r = p("scary robot movie");
+    assert_eq!(r.soft, "scary robot");
+    assert_eq!(r.words, "robot");
+    assert_eq!(p("feel-good").words, "");
 }
 
 #[test]
@@ -761,7 +800,7 @@ fn like_is_sometimes_a_verb() {
 #[test]
 fn anchor_modifiers() {
     let r = p("like Alien but funnier");
-    assert_eq!(leans(&r, Comedy), 1.0);
+    assert_eq!(r.genres, vec![Comedy]);
     let r = p("like heat but shorter");
     assert_eq!(r.runtime_max, Some(169));
     let r = p("like alien but newer");
@@ -906,7 +945,7 @@ fn sloppy_and_odd_input_does_not_panic() {
     }
     let r = p("UNDER 90 MINUTES, FUNNY!!");
     assert_eq!(r.runtime_max, Some(89));
-    assert_eq!(leans(&r, Comedy), 1.0);
+    assert_eq!(r.genres, vec![Comedy]);
     let r = p("comedy!!! <90 minutes >1980");
     assert_eq!(r.runtime_max, Some(89));
 }
@@ -916,13 +955,12 @@ fn long_combined_requests() {
     let r = p(
         "a funny animated movie from the 2010s under 100 minutes that the kids haven't seen and we own",
     );
-    assert_eq!(r.genres, vec![Animation]);
+    assert_eq!(r.genres, vec![Comedy, Animation]);
     assert_eq!(r.kind, Some(Kind::Movie));
     assert_eq!((r.year_min, r.year_max), (Some(2010), Some(2019)));
     assert_eq!(r.runtime_max, Some(99));
     assert_eq!(r.watched, Some(false));
     assert_eq!(r.owned, Some(true));
-    assert_eq!(leans(&r, Comedy), 1.0);
     assert_eq!(r.soft, "funny");
 
     let r = p("recent korean thriller series, nothing too gory, to add");
@@ -953,4 +991,171 @@ fn parsed_json_reports_only_what_was_understood() {
     assert!(v.get("kind").is_none());
     assert!(v.get("owned").is_none());
     assert_eq!(p("").to_json(), json!({}));
+}
+
+// ---- named members, wrapped titles, long descriptions --------------------------
+
+#[test]
+fn named_members_are_the_ones_who_have_not_seen_it() {
+    for (q, who) in [
+        ("comedy that kid hasn't seen", vec!["kid"]),
+        (
+            "something cartoon sam and alex both haven't seen, in our library lol",
+            vec!["sam", "alex"],
+        ),
+        ("a western alex hanst watched yet", vec!["alex"]),
+        (
+            "sth german that neither kid nor sam has seen",
+            vec!["kid", "sam"],
+        ),
+        ("like Alien but that alex hasn't seen", vec!["alex"]),
+        ("thrillers not seen by sam", vec!["sam"]),
+        ("unwatched by kid and alex", vec!["kid", "alex"]),
+        ("drama we haven't seen", vec![]),
+        ("new to me (not watched)", vec![]),
+    ] {
+        let r = p(q);
+        assert_eq!(r.watched, Some(false), "{q}");
+        assert_eq!(r.watchers, who, "{q}");
+        assert!(
+            !r.soft.contains("kid") && !r.soft.contains("alex"),
+            "{q}: {}",
+            r.soft
+        );
+    }
+    // A member's name elsewhere is just a word.
+    assert!(p("movie about a kid and his dog").watchers.is_empty());
+}
+
+#[test]
+fn what_do_we_have_is_not_a_library_filter() {
+    assert_eq!(p("what do we have with tom hanks").owned, None);
+    assert_eq!(p("do we have any westerns").owned, None);
+    assert_eq!(
+        p("tom hanks to add to the library (not one we have)").owned,
+        Some(false)
+    );
+    assert_eq!(p("fantasy series from what we own").owned, Some(true));
+    assert_eq!(
+        p("fairytale films that we don't have yet").owned,
+        Some(false)
+    );
+}
+
+#[test]
+fn rating_lists_and_bounds() {
+    let r = p("a war movie and pg or g we don't own");
+    assert_eq!((r.cert_min, r.cert_max), (None, Some(1)));
+    assert_eq!(r.owned, Some(false));
+    let r = p("PG-13 or R thriller");
+    assert_eq!((r.cert_min, r.cert_max), (Some(2), Some(3)));
+    assert_eq!(p("nothing rated higher than PG").cert_max, Some(1));
+    assert_eq!(p("rated PG or lower").cert_max, Some(1));
+    assert_eq!(p("nothing above pg-13!").cert_max, Some(2));
+    assert_eq!(p("below PG-13").cert_max, Some(1));
+}
+
+#[test]
+fn sloppy_request_words_are_repaired() {
+    assert_eq!(p("a war moovie").kind, Some(Kind::Movie));
+    assert_eq!(p("spoof moviie").soft, "spoof");
+    assert_eq!(p("lookking for soomething under 90 minutes").soft, "");
+    assert_eq!(like(&p("filsm similar to Jaws")), ["Jaws"]);
+    assert_eq!(p("something sifi < 90 min, in french").genres, vec![SciFi]);
+    assert_eq!(p("a geramn docu, but not horror").langs, vec!["de"]);
+    assert_eq!(p("no fantasy sttuff").genres_not, vec![Fantasy]);
+    assert_eq!(p("fantasy series aftter 2018").year_min, Some(2019));
+    // "movie night" is an occasion, not a request for a movie.
+    assert_eq!(p("movie night tonight, a 00s docu").kind, None);
+    assert_eq!(
+        years("movie nighht tonight, a 00s docu"),
+        (Some(2000), Some(2009))
+    );
+}
+
+#[test]
+fn wrapped_and_dated_titles() {
+    for (q, want) in [
+        ("play the matrix", "The Matrix"),
+        ("find home alone", "Home Alone"),
+        ("is die hard on here", "Die Hard"),
+        ("where can i watch paddington", "Paddington"),
+        ("that movie called up", "Up"),
+        ("jaws movie", "Jaws"),
+        ("Heat 1995", "Heat"),
+        ("alien from 1979", "Alien"),
+        ("jurassic park (1993)", "Jurassic Park"),
+        ("blade runner 2049", "Blade Runner 2049"),
+        ("a jurasic park (1993)", "Jurassic Park"),
+        ("find se7en", "Se7en"),
+    ] {
+        let r = p(q);
+        assert_eq!(
+            r.title.as_ref().map(|t| t.title.as_str()),
+            Some(want),
+            "{q}"
+        );
+        assert!(!r.has_hard_filter(), "{q}: a title query grew filters");
+    }
+    // The year has to fit: with no 2015 Heat it stays a year limit, which
+    // the 1995 film then fails.
+    let r = p("heat 2015");
+    assert_eq!((r.year_min, r.year_max), (Some(2015), Some(2015)));
+    // A wrapped lexicon word is an ask, not the obscure title of that name.
+    assert_eq!(p("find a thriller").title, None);
+    assert_eq!(p("find a thriller").genres, vec![Thriller]);
+}
+
+#[test]
+fn anchors_in_other_shapes() {
+    for (q, want) in [
+        (
+            "just watched home alone and want more of that",
+            "Home Alone",
+        ),
+        (
+            "my favorite is die hard, find me similar ones that kid hasn't seen",
+            "Die Hard",
+        ),
+        ("what to watch after jurassic park", "Jurassic Park"),
+        ("heat but something else new to me", "Heat"),
+        ("films similar to Jaws - under 100 min", "Jaws"),
+        ("like alien (1979) but that alex hasn't seen", "Alien"),
+        (
+            "filsm similar to Jurasic Park (1993) from the 2020s",
+            "Jurassic Park",
+        ),
+        ("in the mood for something like the matrix", "The Matrix"),
+    ] {
+        let r = p(q);
+        assert_eq!(like(&r), [want], "{q}");
+        assert_eq!(r.soft, "", "{q}");
+    }
+    let r = p("filsm similar to Jurasic Park (1993) from the 2020s");
+    assert_eq!((r.year_min, r.year_max), (Some(2020), Some(2029)));
+    let r = p("my favorite is die hard, find me similar ones that kid hasn't seen");
+    assert_eq!(r.watchers, vec!["kid"]);
+    let r = p("similar to heat, not too long");
+    assert_eq!(r.runtime_max, Some(NOT_LONG_MAX));
+}
+
+#[test]
+fn a_long_description_has_no_hard_filters() {
+    let post = "Trying to remember a horror movie from the 90s. I watched it as a teen on \
+                cable around 1996, it was under 90 minutes I think. A family moves into an old \
+                house and the kids find a door in the basement. It felt like \
+                Home Alone meets The Shining, or \"Jaws\" in a house.";
+    let r = p(post);
+    assert!(r.descriptive);
+    assert!(!r.has_hard_filter(), "{:?}", r.to_json());
+    assert!(leans(&r, Horror) > 0.0);
+    // The titles it mentions are hints, found by their capitals or quotes.
+    assert!(like(&r).contains(&"Home Alone"), "{:?}", like(&r));
+    assert!(like(&r).contains(&"Jaws"), "{:?}", like(&r));
+    assert!(r.soft.starts_with("Trying to remember"));
+    assert!(r.words.contains("basement"));
+    // A short ask with the same words keeps its limits.
+    let r = p("horror movie from the 90s under 90 minutes");
+    assert!(!r.descriptive);
+    assert_eq!(r.runtime_max, Some(89));
 }

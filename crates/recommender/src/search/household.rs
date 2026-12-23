@@ -69,6 +69,18 @@ impl Household {
             .await?)
     }
 
+    /// The household's member names, for requests that name one ("that sam
+    /// hasn't seen"). The product keys members by opaque sub, which nobody
+    /// types: there the asker is always the request's own member.
+    pub async fn member_names(&self) -> Result<Vec<String>> {
+        match self.source {
+            MemberSource::Tables => Ok(sqlx::query_scalar("SELECT member FROM members")
+                .fetch_all(&self.pool)
+                .await?),
+            MemberSource::Feedback => Ok(Vec::new()),
+        }
+    }
+
     /// (kind, tmdb_id) of everything in the library.
     pub async fn owned(&self) -> Result<Vec<(String, i64)>> {
         Ok(sqlx::query_as("SELECT kind, tmdb_id FROM library_items")

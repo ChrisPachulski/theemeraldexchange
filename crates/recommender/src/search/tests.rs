@@ -328,7 +328,12 @@ async fn hard_filters_hold_for_every_result() {
                 .await
                 .unwrap();
             // Rebuild the filter view independently and re-check each hit.
-            let mut parsed = parse::parse(q, &*ix, ix.now_year);
+            let names = household.member_names().await.unwrap();
+            let ctx = parse::Context {
+                now_year: ix.now_year,
+                members: &names,
+            };
+            let mut parsed = parse::parse(q, &*ix, &ctx);
             if members.is_empty() {
                 parsed.watched = None;
             }

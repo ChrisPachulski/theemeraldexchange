@@ -54,6 +54,10 @@ pub struct Hit {
 pub fn passes(ix: &Index, p: &Parsed, view: &MemberView, doc: u32) -> bool {
     let d = &ix.docs[doc as usize];
     let i = doc as usize;
+    // TMDB's adult flag: never surfaced by a household search.
+    if d.adult {
+        return false;
+    }
     // Unknown never satisfies a bound: a missing runtime is not "under 90".
     let within = |v: i64, lo: Option<i64>, hi: Option<i64>| {
         (lo.is_none() && hi.is_none())
@@ -84,14 +88,8 @@ pub fn passes(ix: &Index, p: &Parsed, view: &MemberView, doc: u32) -> bool {
     if p.kind.is_some_and(|k| k != d.kind) {
         return false;
     }
-    for &g in &p.genres {
-        // TMDB cannot tag a show Horror or Romance: there it only ranks.
-        if d.kind == Kind::Tv && !g.tv_taggable() {
-            continue;
-        }
-        if d.genres & genre_mask(g) == 0 {
-            return false;
-        }
+    if p.genres.iter().any(|&g| d.genres & genre_mask(g) == 0) {
+        return false;
     }
     if p.genres_not.iter().any(|&g| d.genres & genre_mask(g) != 0) {
         return false;
@@ -112,10 +110,11 @@ pub fn passes(ix: &Index, p: &Parsed, view: &MemberView, doc: u32) -> bool {
         _ => {}
     }
     for person in &p.people {
-        if !ix
+        // Credits are sorted by title.
+        if ix
             .person_docs(person.idx)
-            .iter()
-            .any(|&c| Index::credit_doc(c) == doc)
+            .binary_search_by_key(&doc, |&c| Index::credit_doc(c))
+            .is_err()
         {
             return false;
         }
@@ -189,7 +188,7 @@ pub fn rank(
     }
 
     // ---- words ----
-    let mut words: Vec<String> = text::terms(&p.soft);
+    let mut words: Vec<String> = text::terms(&p.words);
     if let Some(t) = &p.title {
         words.extend(text::terms(&t.title));
     }
@@ -252,15 +251,21 @@ pub fn rank(
     // ---- the named title ----
     if let Some(t) = &p.title {
         let bonus = if t.exact { W_NAMED } else { W_NAMED_FUZZY };
-        for doc in ix.titles_keyed(&text::squash(&t.title)) {
+        for doc in ix.titles_keyed(&text::squash(ix.title_of(t.doc))) {
             score[doc as usize] += bonus;
             seen[doc as usize] |= 8;
         }
+        // The very title the parser resolved (by year or by fame) leads its
+        // namesakes.
+        score[t.doc as usize] += 1.0;
+        seen[t.doc as usize] |= 8;
     }
 
     // ---- like X ----
     for anchor in &p.like {
-        let share = W_LIKE / p.like.len() as f32;
+        // Titles a long description merely mentions are weaker hints.
+        let w_like = if p.descriptive { W_LIKE * 0.5 } else { W_LIKE };
+        let share = w_like / p.like.len() as f32;
         if let Some(v) = ix.vector(anchor.doc) {
             ix.similarities(&v, &mut sims);
             let (mean, sd) = spread(ix, &sims);
@@ -435,7 +440,7 @@ fn why(ix: &Index, p: &Parsed, view: &MemberView, doc: u32, seen: u8) -> Vec<Str
     {
         out.push(format!("keyword: {name}"));
     } else if seen & 1 != 0 {
-        out.push(format!("matches \"{}\"", p.soft));
+        out.push(format!("matches \"{}\"", p.words));
     } else if seen & 2 != 0 {
         out.push("similar plot".into());
     }

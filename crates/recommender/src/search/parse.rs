@@ -45,8 +45,11 @@ pub struct PersonRef {
 pub trait Catalog {
     /// The best-known title with exactly this key.
     fn title(&self, key: &str) -> Option<TitleRef>;
-    /// A well-known title within a typo of this key.
-    fn title_fuzzy(&self, key: &str) -> Option<TitleRef>;
+    /// The title with exactly this key released in `year` (give or take one:
+    /// festival and release years differ).
+    fn title_dated(&self, key: &str, year: i32) -> Option<TitleRef>;
+    /// A title within a typo of this key; `year` picks among namesakes.
+    fn title_fuzzy(&self, key: &str, year: Option<i32>) -> Option<TitleRef>;
     /// A credited person by full name. Uncued (no "with", "starring", "by"
     /// before the name) only people of some standing match, so that two
     /// ordinary words are not read as an obscure actor.
@@ -86,8 +89,11 @@ pub struct Parsed {
     pub cert_min: Option<u8>,
     pub cert_max: Option<u8>,
     pub owned: Option<bool>,
-    /// Some(false): not yet watched by the asking member(s).
+    /// Some(false): not yet watched by `watchers`, or by the asking
+    /// member(s) when the request names nobody.
     pub watched: Option<bool>,
+    /// Household members the request names: "that sam hasn't seen".
+    pub watchers: Vec<String>,
     pub langs: Vec<&'static str>,
     pub langs_not: Vec<&'static str>,
     pub people: Vec<PersonRef>,
@@ -96,8 +102,13 @@ pub struct Parsed {
     // ---- soft ----
     /// The request names this title: it leads when it passes the filters.
     pub title: Option<TitleRef>,
-    /// Tone / theme / plot words for the embedder and the lexical match.
+    /// A long description rather than a request: nothing in it was read as
+    /// a hard filter, and the titles it mentions are only hints.
+    pub descriptive: bool,
+    /// Tone / theme / plot words, for the embedder.
     pub soft: String,
+    /// `soft` without the mood words: what is worth matching literally.
+    pub words: String,
     /// Genre leanings from tone words; negative for "less scary".
     pub lean: Vec<(Genre, f32)>,
     pub keywords: Vec<&'static str>,
@@ -180,6 +191,12 @@ impl Parsed {
         }
         if let Some(watched) = self.watched {
             put("watched", json!(watched));
+        }
+        if !self.watchers.is_empty() {
+            put("watched_by", json!(self.watchers));
+        }
+        if self.descriptive {
+            put("descriptive", json!(true));
         }
         if !self.langs.is_empty() {
             put("languages", json!(self.langs));
@@ -324,248 +341,308 @@ struct Parser<'a> {
     used: Vec<bool>,
     /// Tone words: understood, but left in the soft text.
     seen: Vec<bool>,
+    /// The seen words that are moods, not themes.
+    mood: Vec<bool>,
     cat: &'a dyn Catalog,
     now_year: i32,
+    /// Folded household member names.
+    members: Vec<String>,
     out: Parsed,
 }
 
-/// Parse `query` against `cat`. `now_year` anchors "recent" and "new".
-pub fn parse(query: &str, cat: &dyn Catalog, now_year: i32) -> Parsed {
-    let whole = text::squash(query);
-    let named = (!whole.is_empty()).then(|| cat.title(&whole)).flatten();
-    let mut p = Parser::new(query, cat, now_year);
+/// What a request is read against besides the catalog.
+#[derive(Clone, Copy, Debug)]
+pub struct Context<'a> {
+    /// Anchors "recent" and "new".
+    pub now_year: i32,
+    /// Household member names, so "that sam hasn't seen" finds its subject.
+    pub members: &'a [String],
+}
+
+/// Past this many words a request is a description (a forum post, a
+/// half-remembered plot), not a command: its "90s" and "horror" are colour,
+/// and reading them as hard limits would filter out the very title sought.
+const DESCRIPTIVE_WORDS: usize = 24;
+
+/// Parse `query` against `cat`.
+pub fn parse(query: &str, cat: &dyn Catalog, ctx: &Context) -> Parsed {
+    let words = text::words(query);
+    let mut p = Parser::new(query, cat, ctx);
     p.run();
-    let mut out = p.out;
-    if let Some(t) = named {
-        // The whole request is a catalog title. "Scary Movie" and "Home
-        // Alone" are titles first; a lone word that is also a genre or filter
-        // ("thriller") stays a filter unless the title is a famous one.
-        let filtered = out.has_hard_filter() || !out.like.is_empty();
-        let famous = t.votes
-            >= if text::words(query).len() > 1 {
-                150
-            } else {
-                2000
-            };
-        if !filtered {
-            out.title = Some(t);
-        } else if famous {
-            return Parsed {
-                title: Some(t),
-                soft: text::words(query).join(" "),
-                ..Parsed::default()
-            };
+    let out = p.out;
+    if words.len() > DESCRIPTIVE_WORDS {
+        return describe(query, cat, out);
+    }
+    if out.like.is_empty()
+        && out.people.is_empty()
+        && let Some((title, soft)) = named_title(&words, cat, &out)
+    {
+        // The request is a catalog title, maybe with "find ..." around it or
+        // a year after it. A title query has no filters: "Scary Movie" and
+        // "Home Alone" are titles first.
+        return Parsed {
+            title: Some(title),
+            words: soft.clone(),
+            soft,
+            ..Parsed::default()
+        };
+    }
+    out
+}
+
+/// Words that wrap a title without being part of the ask: "find", "play",
+/// "is ... on here", "that movie called ...".
+#[rustfmt::skip]
+const WRAPPERS: &[&str] = &[
+    "play", "find", "watch", "called", "named", "titled", "here", "stream", "streaming",
+    "available", "movie", "film", "flick", "show", "series", "version", "where", "can", "i", "we",
+    "is", "on", "do", "you", "have", "got", "the", "that", "me", "please", "pls", "for", "search",
+    "look", "up", "put", "does", "it", "one", "anyone", "know", "get", "want", "to", "see", "a",
+    "us", "lets", "let", "show", "pull", "queue", "start", "open", "hey", "hi", "ok", "there",
+    "any", "copy", "of", "did", "add", "need", "looking", "whats", "what", "about", "how",
+];
+
+fn is_year(w: &str) -> Option<i32> {
+    (w.len() == 4)
+        .then(|| w.parse::<i32>().ok())
+        .flatten()
+        .filter(|y| (1900..=2035).contains(y))
+}
+
+/// The catalog title a short request names, with the text to rank the rest
+/// by. Tries the request with less and less wrapping stripped, the year
+/// first as part of the title ("Fantasia 2000") and then as a hint
+/// ("Savior 1998"), exact before typo'd.
+fn named_title(
+    words: &[String],
+    cat: &dyn Catalog,
+    general: &Parsed,
+) -> Option<(TitleRef, String)> {
+    if words.is_empty() || words.len() > 12 {
+        return None;
+    }
+    let n = words.len();
+    let lead = words
+        .iter()
+        .take_while(|w| WRAPPERS.contains(&w.as_str()))
+        .count();
+    let trail = words
+        .iter()
+        .rev()
+        .take_while(|w| WRAPPERS.contains(&w.as_str()))
+        .count();
+    // What the general parse made of the request decides how much proof a
+    // title needs: "thriller" or "pirates" is an ask unless the title is big.
+    let understood =
+        general.has_hard_filter() || !general.lean.is_empty() || !general.keywords.is_empty();
+    let filters_only = general.soft.is_empty() && general.has_hard_filter();
+    let accept = |t: &TitleRef, span: &[String], dated: bool, wrapped: bool| -> bool {
+        if span.len() >= 2 {
+            return !filters_only || t.votes >= 150;
+        }
+        let rare = cat.word_df(&span[0]) < 50;
+        dated || t.votes >= 2000 || (!understood && (rare || !wrapped))
+    };
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for a in 0..=lead.min(n - 1) {
+        for b in 0..=trail.min(n - 1 - a) {
+            spans.push((a, n - b));
+        }
+    }
+    spans.sort_by_key(|&(a, b)| std::cmp::Reverse(b - a));
+    let dated = |a: usize, b: usize| -> Option<(usize, i32)> {
+        // "<title> 1998", "<title> from 1992", "<title> (2010)".
+        let y = is_year(&words[b - 1])?;
+        let mut end = b - 1;
+        while end > a && matches!(words[end - 1].as_str(), "from" | "in" | "of" | "circa") {
+            end -= 1;
+        }
+        (end > a).then_some((end, y))
+    };
+    for &(a, b) in &spans {
+        let wrapped = a > 0 || b < n;
+        let span = &words[a..b];
+        if let Some(t) = cat.title(&text::squash(&span.join(" ")))
+            && accept(&t, span, false, wrapped)
+        {
+            return Some((t, span.join(" ")));
+        }
+        if let Some((end, y)) = dated(a, b) {
+            let span = &words[a..end];
+            if let Some(t) = cat.title_dated(&text::squash(&span.join(" ")), y)
+                && accept(&t, span, true, wrapped)
+            {
+                return Some((t, span.join(" ")));
+            }
+        }
+    }
+    // Typos: only when the general parse found nothing firmer than a year
+    // or a kind to hold on to, and only on the least-stripped spans.
+    let firm = general.has_hard_filter()
+        && !(general.genres.is_empty()
+            && general.genres_not.is_empty()
+            && general.runtime_max.is_none()
+            && general.runtime_min.is_none()
+            && general.cert_max.is_none()
+            && general.owned.is_none()
+            && general.watched.is_none()
+            && general.langs.is_empty()
+            && general.langs_not.is_empty());
+    if firm || !general.lean.is_empty() {
+        return None;
+    }
+    for &(a, b) in spans.iter().take(4) {
+        let (end, year) = match dated(a, b) {
+            Some((end, y)) => (end, Some(y)),
+            None => (b, None),
+        };
+        let span = &words[a..end];
+        let key = text::squash(&span.join(" "));
+        let unknown = span.iter().any(|w| cat.word_df(w) == 0);
+        if key.len() >= 5
+            && (unknown || year.is_some() || span.len() >= 2)
+            && let Some(t) = cat.title_fuzzy(&key, year)
+            // A typo'd title still has to look like the request.
+            && (year.is_some() || unknown)
+        {
+            return Some((t, span.join(" ")));
+        }
+    }
+    None
+}
+
+/// A long description: keep what steers ranking, drop every hard filter,
+/// and take the titles it mentions ("movies like The Thing or Sphere") as
+/// hints of what the writer already knows.
+fn describe(query: &str, cat: &dyn Catalog, parsed: Parsed) -> Parsed {
+    let mut out = Parsed {
+        descriptive: true,
+        lean: parsed.lean,
+        keywords: parsed.keywords,
+        like: parsed.like,
+        ..Parsed::default()
+    };
+    // Stated genres become leanings; excluded ones lean away.
+    for g in parsed.genres {
+        add_lean(&mut out.lean, g, 1.0);
+    }
+    for g in parsed.genres_not {
+        add_lean(&mut out.lean, g, -0.5);
+    }
+    let words = text::words(query);
+    out.soft = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    out.words = words
+        .iter()
+        .filter(|w| !FILLER.contains(&w.as_str()))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    // Capitalised runs and quoted strings that are catalog titles.
+    let quoted = query
+        .split(['"', '“', '”'])
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string);
+    let mut runs: Vec<String> = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    let mut sentence_start = true;
+    let capitals = query
+        .split_whitespace()
+        .filter(|w| w.chars().next().is_some_and(char::is_uppercase))
+        .count();
+    let shouting = capitals * 2 > query.split_whitespace().count();
+    for raw in query.split_whitespace() {
+        let word = raw.trim_matches(|c: char| !c.is_alphanumeric());
+        let capital = word
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit());
+        let joiner = matches!(
+            word,
+            "of" | "the" | "and" | "a" | "in" | "to" | "on" | "for" | "from" | "with" | "&"
+        );
+        if !shouting
+            && !word.is_empty()
+            && (capital || (joiner && !run.is_empty()))
+            && !(sentence_start && run.is_empty() && FILLER.contains(&text::fold(word).as_str()))
+        {
+            run.push(word);
+        } else if !run.is_empty() {
+            runs.push(run.join(" "));
+            run.clear();
+        }
+        // A run also ends at punctuation: "Sphere, but any genre".
+        if raw.ends_with([',', '.', '!', '?', ';', ':', ')']) && !run.is_empty() {
+            runs.push(run.join(" "));
+            run.clear();
+        }
+        sentence_start = raw.ends_with(['.', '!', '?']);
+    }
+    if !run.is_empty() {
+        runs.push(run.join(" "));
+    }
+    for mention in quoted.chain(runs) {
+        if out.like.len() >= 6 {
+            break;
+        }
+        let mut words = text::words(&mention);
+        let year = words.last().and_then(|w| is_year(w));
+        if year.is_some() && words.len() > 1 {
+            words.pop();
+        }
+        // Longest sub-run first; trailing joiners never end a title mention.
+        'spans: for len in (1..=words.len().min(7)).rev() {
+            for start in 0..=words.len() - len {
+                let span = &words[start..start + len];
+                let key = text::squash(&span.join(" "));
+                let hit = year
+                    .and_then(|y| cat.title_dated(&key, y))
+                    .or_else(|| cat.title(&key));
+                if let Some(t) = hit
+                    && t.votes >= if len >= 2 { 150 } else { 3000 }
+                    && !(len == 1 && cat.word_df(&span[0]) >= 200)
+                {
+                    if !out.like.iter().any(|l| l.doc == t.doc) {
+                        out.like.push(t);
+                    }
+                    break 'spans;
+                }
+            }
         }
     }
     out
 }
 
+#[rustfmt::skip]
 const FILLER: &[&str] = &[
-    "something",
-    "anything",
-    "somethin",
-    "sth",
-    "smth",
-    "a",
-    "an",
-    "the",
-    "some",
-    "any",
-    "we",
-    "i",
-    "us",
-    "me",
-    "my",
-    "our",
-    "want",
-    "wanna",
-    "wants",
-    "wanted",
-    "need",
-    "to",
-    "watch",
-    "watching",
-    "see",
-    "find",
-    "looking",
-    "look",
-    "for",
-    "give",
-    "get",
-    "recommend",
-    "recommendation",
-    "recommendations",
-    "recommended",
-    "suggest",
-    "suggestion",
-    "suggestions",
-    "please",
-    "pls",
-    "plz",
-    "can",
-    "could",
-    "you",
-    "would",
-    "should",
-    "id",
-    "wed",
-    "tonight",
-    "today",
-    "now",
-    "this",
-    "evening",
-    "weekend",
-    "that",
-    "thats",
-    "which",
-    "is",
-    "are",
-    "be",
-    "with",
-    "and",
-    "or",
-    "but",
-    "of",
-    "in",
-    "on",
-    "from",
-    "about",
-    "one",
-    "ones",
-    "thing",
-    "things",
-    "stuff",
-    "kind",
-    "kinda",
-    "sort",
-    "sorta",
-    "type",
-    "maybe",
-    "just",
-    "really",
-    "very",
-    "pretty",
-    "quite",
-    "bit",
-    "little",
-    "im",
-    "were",
-    "mood",
-    "feel",
-    "feeling",
-    "hey",
-    "hi",
-    "hello",
-    "ok",
-    "okay",
-    "what",
-    "whats",
-    "whatever",
-    "got",
-    "have",
-    "has",
-    "pick",
-    "picks",
-    "ideas",
-    "idea",
-    "options",
-    "option",
-    "titles",
-    "title",
-    "also",
-    "ideally",
-    "preferably",
-    "though",
-    "too",
-    "so",
-    "more",
-    "most",
-    "lets",
-    "let",
-    "do",
-    "does",
-    "there",
-    "where",
-    "who",
-    "its",
-    "it",
-    "show",
-    "tell",
-    "search",
-    "set",
-    "featuring",
-    "involving",
-    "themed",
-    "based",
-    "vibe",
-    "vibes",
-    "ish",
-    "type",
-    "style",
-    "all",
-    "both",
-    "either",
-    "night",
-    "put",
-    "play",
-    "by",
-    "at",
-    "if",
-    "possible",
-    "than",
-    "as",
-    "not",
-    "no",
-    "only",
-    "ones",
-    "will",
-    "them",
-    "they",
-    "he",
-    "she",
-    "enjoy",
-    "nice",
-    "fancy",
-    "after",
-    "how",
-    "other",
-    "such",
-    "bunch",
-    "few",
-    "lot",
-    "lots",
-    "plenty",
-    "tho",
-    "yet",
-    "still",
-    "ever",
-    "been",
+    "something", "anything", "somethin", "sth", "smth", "a", "an", "the", "some", "any", "we", "i",
+    "us", "me", "my", "our", "want", "wanna", "wants", "wanted", "need", "to", "watch", "watching",
+    "see", "find", "looking", "look", "for", "give", "get", "recommend", "recommendation",
+    "recommendations", "recommended", "suggest", "suggestion", "suggestions", "please", "pls",
+    "plz", "can", "could", "you", "would", "should", "id", "wed", "tonight", "today", "now",
+    "this", "evening", "weekend", "that", "thats", "which", "is", "are", "be", "with", "and", "or",
+    "but", "of", "in", "on", "from", "about", "one", "ones", "thing", "things", "stuff", "stuf", "kind",
+    "kinda", "sort", "sorta", "type", "maybe", "just", "really", "very", "pretty", "quite", "bit",
+    "little", "im", "were", "mood", "feel", "feeling", "hey", "hi", "hello", "ok", "okay", "what",
+    "whats", "whatever", "got", "have", "has", "pick", "picks", "ideas", "idea", "options",
+    "option", "titles", "title", "also", "ideally", "preferably", "though", "too", "so", "more",
+    "most", "lets", "let", "do", "does", "there", "where", "who", "its", "it", "show", "tell",
+    "search", "set", "featuring", "involving", "themed", "based", "vibe", "vibes", "ish", "type",
+    "style", "all", "both", "either", "night", "put", "play", "by", "at", "if", "possible", "than",
+    "as", "not", "no", "only", "ones", "will", "them", "they", "he", "she", "enjoy", "nice",
+    "fancy", "after", "how", "other", "such", "bunch", "few", "lot", "lots", "plenty", "tho",
+    "yet", "still", "ever", "been",
 ];
 
 /// Common words that open place names; "new" before these is not recency.
+#[rustfmt::skip]
 const NEW_PLACES: &[&str] = &[
-    "york",
-    "zealand",
-    "orleans",
-    "jersey",
-    "mexico",
-    "year",
-    "years",
-    "england",
-    "hampshire",
-    "world",
-    "girl",
-    "hope",
-    "kid",
-    "moon",
-    "guy",
-    "neighbor",
-    "neighbors",
-    "neighbour",
+    "york", "zealand", "orleans", "jersey", "mexico", "year", "years", "england", "hampshire",
+    "world", "girl", "hope", "kid", "moon", "guy", "neighbor", "neighbors", "neighbour",
 ];
 
 impl<'a> Parser<'a> {
-    fn new(query: &str, cat: &'a dyn Catalog, now_year: i32) -> Self {
+    fn new(query: &str, cat: &'a dyn Catalog, ctx: &Context) -> Self {
         let folded = text::fold(query)
             .replace('<', " under ")
             .replace('>', " over ");
@@ -594,19 +671,75 @@ impl<'a> Parser<'a> {
             }
             prev = class;
         }
+        // "moovie", "soomething", "filsm": a word the catalog has never seen,
+        // one edit from a word every request uses, is that word.
+        const CORE: &[&str] = &[
+            "something",
+            "anything",
+            "movie",
+            "movies",
+            "films",
+            "flick",
+            "looking",
+            "stuff",
+            "watch",
+            "series",
+            "minutes",
+            "hours",
+            "under",
+            "about",
+            "before",
+            "after",
+            "similar",
+            "night",
+            "tonight",
+            "library",
+            "watched",
+            "between",
+            "starring",
+            "rated",
+            "recommend",
+        ];
+        for t in &mut toks {
+            if t.len() >= 5
+                && t.chars().all(|c| c.is_ascii_lowercase())
+                && !CORE.contains(&t.as_str())
+                && cat.word_df(t) == 0
+                && let Some(fixed) = CORE.iter().find(|w| text::edit_distance(t, w, 1).is_some())
+            {
+                *t = fixed.to_string();
+            }
+        }
         let n = toks.len();
         Parser {
             toks,
             glued,
             used: vec![false; n],
             seen: vec![false; n],
+            mood: vec![false; n],
             cat,
-            now_year,
+            now_year: ctx.now_year,
+            members: ctx.members.iter().map(|m| text::fold(m)).collect(),
             out: Parsed::default(),
         }
     }
 
     fn run(&mut self) {
+        // Occasions, not asks: "movie night" is no request for a movie.
+        const OCCASIONS: &[&str] = &[
+            "movie night",
+            "film night",
+            "movie night tonight",
+            "movie marathon",
+            "movie time",
+            "for movie night",
+            "rainy sunday",
+            "rainy day",
+            "lazy sunday",
+        ];
+        while let Some((i, n)) = self.find_any(OCCASIONS) {
+            self.take(i, n);
+        }
         self.anchors();
         self.membership();
         self.certification();
@@ -675,37 +808,20 @@ impl<'a> Parser<'a> {
     // ---- "like <title>" ---------------------------------------------------
 
     fn anchors(&mut self) {
+        #[rustfmt::skip]
         const TRIGGERS: &[&str] = &[
-            "similar to",
-            "in the vein of",
-            "along the lines of",
-            "reminds me of",
-            "reminiscent of",
-            "in the style of",
-            "same vibe as",
-            "same vibes as",
-            "same feel as",
-            "a la",
-            "something like",
-            "movies like",
-            "movie like",
-            "films like",
-            "film like",
-            "shows like",
-            "show like",
-            "stuff like",
-            "more like",
-            "anything like",
-            "kind of like",
-            "sort of like",
-            "comparable to",
-            "if we liked",
-            "if i liked",
-            "we liked",
-            "i liked",
-            "we loved",
-            "i loved",
-            "fans of",
+            "similar to", "in the vein of", "along the lines of", "reminds me of",
+            "reminiscent of", "in the style of", "same vibe as", "same vibes as", "same feel as",
+            "a la", "something like", "movies like", "movie like", "films like", "film like",
+            "shows like", "show like", "stuff like", "more like", "anything like", "kind of like",
+            "sort of like", "comparable to", "if we liked", "if i liked", "we liked", "i liked",
+            "we loved", "i loved", "fans of", "just watched", "just saw", "just finished",
+            "just rewatched", "we just watched", "i just watched", "to watch after",
+            "watch after", "watch next after", "my favorite is", "my favourite is",
+            "our favorite is", "our favourite is", "my favorite movie is", "we enjoyed",
+            "i enjoyed", "really liked", "really loved", "we really liked", "i really liked",
+            "obsessed with", "cant get enough of", "big fan of", "huge fan of", "in the mood of",
+            "close to", "akin to", "resembling", "that resemble", "the same as", "liked", "loved",
             "like",
         ];
         // "we'd like a comedy": the verb, not a comparison.
@@ -717,7 +833,26 @@ impl<'a> Parser<'a> {
         const STOPS: &[&str] = &[
             "but", "only", "except", "with", "without", "that", "thats", "for", "under", "over",
             "from", "we", "i", "which", "though", "just", "minus", "however", "not", "less",
-            "more", "set", "starring",
+            "more", "set", "starring", "and", "find", "want", "no", "max", "in", "to",
+        ];
+        // What trails a title in "just watched X and want more of that".
+        #[rustfmt::skip]
+        const TAILS: &[&str] = &[
+            "and want more of that", "and want more of it", "and want more like it",
+            "and want more like that", "and want more", "and wanted more", "and loved it",
+            "and liked it", "and want something similar", "and need more", "want more like it",
+            "find me similar ones", "find similar ones", "similar ones", "something similar",
+            "more like it", "more like that", "more of that", "more of the same",
+            "and want something like it", "and want similar", "what next", "whats next",
+        ];
+        // "<title> but something else", "<title> vibes": the anchor comes first.
+        #[rustfmt::skip]
+        const AFTER: &[&str] = &[
+            "but something else", "but something different", "but different", "but not that",
+            "vibes", "vibe", "esque", "type movies", "type films", "type movie", "type stuff",
+            "style movies", "style films", "kind of movie", "kind of film", "kind of thing",
+            "type of movie", "type of film", "or similar", "or something similar",
+            "or something like it", "and similar", "and the like", "again but different",
         ];
         let mut i = 0;
         while i < self.toks.len() {
@@ -746,36 +881,74 @@ impl<'a> Parser<'a> {
                     self.out.like.push(t);
                     end += 1 + len;
                 }
+                end += self.at_any(end, TAILS).unwrap_or(0);
                 self.take(i, end - i);
             }
             i = end.max(i + 1);
+        }
+        if !self.out.like.is_empty() {
+            return;
+        }
+        for i in 1..self.toks.len() {
+            let Some(n) = self.at_any(i, AFTER) else {
+                continue;
+            };
+            // The longest exact title ending right before the phrase.
+            let hit = (i.saturating_sub(7)..i).find_map(|start| {
+                (start..i)
+                    .all(|k| self.free(k))
+                    .then(|| self.cat.title(&self.key(start, i)))
+                    .flatten()
+                    .filter(|t| t.votes >= 50)
+                    .map(|t| (start, t))
+            });
+            if let Some((start, t)) = hit {
+                self.out.like.push(t);
+                self.take(start, i + n - start);
+                break;
+            }
         }
     }
 
     /// The longest run of tokens from `start` that names a catalog title:
     /// exact keys first (titles contain "with", "for", "but"), then a typo'd
-    /// one up to the first word that usually ends a title mention.
+    /// one up to the first word that usually ends a title mention. A year
+    /// right after the title picks among namesakes ("Haunted Mansion (2023)")
+    /// and is consumed with it.
     fn title_span(&self, start: usize, stops: &[&str]) -> Option<(usize, TitleRef)> {
         let limit = (start + 8).min(self.toks.len());
+        let year_at = |k: usize| {
+            self.free(k)
+                .then(|| is_year(self.tok(k)))
+                .flatten()
+                .filter(|_| self.glued.get(k + 1) != Some(&true))
+        };
         for end in (start + 1..=limit).rev() {
             if !(start..end).all(|k| self.free(k)) {
                 continue;
             }
-            if let Some(t) = self.cat.title(&self.key(start, end))
+            let key = self.key(start, end);
+            if let Some(y) = year_at(end)
+                && let Some(t) = self.cat.title_dated(&key, y)
+            {
+                return Some((end + 1 - start, t));
+            }
+            if let Some(t) = self.cat.title(&key)
                 && t.votes >= 20
             {
                 return Some((end - start, t));
             }
         }
         let stop = (start..limit)
-            .find(|&k| !self.free(k) || stops.contains(&self.tok(k)))
+            .find(|&k| !self.free(k) || stops.contains(&self.tok(k)) || year_at(k).is_some())
             .unwrap_or(limit);
         for end in (start + 1..=stop).rev() {
             let key = self.key(start, end);
+            let year = year_at(end);
             if key.len() >= 5
-                && let Some(t) = self.cat.title_fuzzy(&key)
+                && let Some(t) = self.cat.title_fuzzy(&key, year)
             {
-                return Some((end - start, t));
+                return Some((end - start + usize::from(year.is_some()), t));
             }
         }
         None
@@ -784,227 +957,86 @@ impl<'a> Parser<'a> {
     // ---- watched / owned --------------------------------------------------
 
     fn membership(&mut self) {
+        #[rustfmt::skip]
         const SUBJECT: &[&str] = &[
-            "we",
-            "i",
-            "that",
-            "which",
-            "weve",
-            "ive",
-            "the",
-            "kids",
-            "family",
-            "of",
-            "us",
-            "none",
-            "nobody",
-            "noone",
-            "one",
-            "no",
-            "any",
-            "anyone",
-            "ones",
-            "stuff",
-            "things",
-            "titles",
-            "something",
-            "anything",
-            "and",
-            "but",
-            "ours",
-            "they",
-            "theyve",
+            "we", "i", "that", "which", "weve", "ive", "the", "kids", "family", "of", "us", "none",
+            "nobody", "noone", "one", "no", "any", "anyone", "ones", "stuff", "things", "titles",
+            "something", "anything", "and", "but", "ours", "they", "theyve", "both", "nor", "or",
+            "neither", "either", "all", "me", "myself", "ourselves", "you", "he", "she",
         ];
+        #[rustfmt::skip]
         const NOT_OWNED: &[&str] = &[
-            "dont own",
-            "do not own",
-            "dont have",
-            "do not have",
-            "dont already have",
-            "dont already own",
-            "dont yet own",
-            "dont yet have",
-            "havent got",
-            "not in our library",
-            "not in the library",
-            "not in my library",
-            "not in library",
-            "isnt in our library",
-            "isnt in the library",
-            "arent in our library",
-            "not yet in our library",
-            "not already in our library",
-            "not owned",
-            "unowned",
-            "missing from our library",
-            "missing from the library",
-            "outside our library",
-            "to add",
-            "to download",
-            "to request",
-            "to buy",
-            "to grab",
-            "to acquire",
-            "worth adding",
-            "should add",
-            "could add",
-            "we should get",
-            "add to our library",
-            "add to the library",
-            "to add to our library",
-            "to add to the library",
-            "not on plex",
-            "not on the server",
-            "not on our server",
-            "new additions",
-            "dont own yet",
-            "dont have yet",
-            "not in our collection",
-            "not in my collection",
-            "we lack",
-            "we are missing",
-            "were missing",
+            "dont own", "do not own", "dont have", "do not have", "dont already have",
+            "dont already own", "dont yet own", "dont yet have", "havent got",
+            "not in our library", "not in the library", "not in my library", "not in library",
+            "isnt in our library", "isnt in the library", "arent in our library",
+            "not yet in our library", "not already in our library", "not owned", "unowned",
+            "missing from our library", "missing from the library", "outside our library",
+            "to add", "to download", "to request", "to buy", "to grab", "to acquire",
+            "worth adding", "should add", "could add", "we should get", "add to our library",
+            "add to the library", "to add to our library", "to add to the library", "not on plex",
+            "not on the server", "not on our server", "new additions", "dont own yet",
+            "dont have yet", "not in our collection", "not in my collection", "we lack",
+            "we are missing", "were missing", "not one we have", "not ones we have",
+            "not something we have", "not one we own", "not ones we own",
+            "to add to our collection", "for the library", "not have", "not own",
         ];
+        #[rustfmt::skip]
         const OWNED: &[&str] = &[
-            "we own",
-            "i own",
-            "we already own",
-            "we have",
-            "we already have",
-            "weve got",
-            "ive got",
-            "we got",
-            "i have",
-            "in our library",
-            "in my library",
-            "in the library",
-            "in library",
-            "in our collection",
-            "in my collection",
-            "in the collection",
-            "on our server",
-            "on the server",
-            "on my server",
-            "on our plex",
-            "on plex",
-            "on the nas",
-            "already downloaded",
-            "downloaded",
-            "that we have",
-            "already have",
-            "already own",
-            "from our library",
-            "from the library",
-            "from my library",
-            "from our collection",
-            "our library",
-            "my library",
-            "available now",
-            "owned",
-            "ready to watch",
-            "we can watch right now",
-            "on hand",
-            "that we own",
-            "weve already got",
-            "on the shelf",
-            "we already got",
-            "from what we have",
-            "from what we own",
-            "out of what we have",
-            "out of what we own",
-            "of ours",
+            "we own", "i own", "we already own", "we already have", "weve got", "ive got",
+            "one we have", "ones we have", "stuff we have", "something we have",
+            "anything we have", "movies we have", "films we have", "shows we have",
+            "in our library", "in my library", "in the library",
+            "in library", "in our collection", "in my collection", "in the collection",
+            "on our server", "on the server", "on my server", "on our plex", "on plex",
+            "on the nas", "already downloaded", "downloaded", "that we have", "already have",
+            "already own", "from our library", "from the library", "from my library",
+            "from our collection", "our library", "my library", "available now", "owned",
+            "ready to watch", "we can watch right now", "on hand", "that we own",
+            "weve already got", "on the shelf", "we already got", "from what we have",
+            "from what we own", "out of what we have", "out of what we own", "of ours",
         ];
+        #[rustfmt::skip]
         const UNWATCHED: &[&str] = &[
-            "unwatched",
-            "unseen",
-            "new to us",
-            "new to me",
-            "new for us",
-            "new for me",
-            "first watch",
-            "first time watch",
-            "first time viewing",
-            "yet to see",
-            "yet to watch",
-            "still need to watch",
-            "still need to see",
-            "not seen",
-            "never seen",
-            "not watched",
-            "never watched",
-            "not yet seen",
-            "not yet watched",
-            "havent gotten to",
-            "havent got to",
-            "havent got round to",
-            "missed",
-            "havent gotten around to",
-            "new to the family",
-            "fresh to us",
-            "none of us have seen",
-            "none of us has seen",
-            "nobody has seen",
-            "no one has seen",
-            "noone has seen",
-            "none of us have watched",
-            "nobody has watched",
-            "no one has watched",
-            "nobody here has seen",
-            "neither of us has seen",
-            "neither of us have seen",
+            "unwatched", "unseen", "new to us", "new to me", "new for us", "new for me",
+            "first watch", "first time watch", "first time viewing", "yet to see", "yet to watch",
+            "still need to watch", "still need to see", "not seen", "never seen", "not watched",
+            "never watched", "not yet seen", "not yet watched", "havent gotten to",
+            "havent got to", "havent got round to", "missed", "havent gotten around to",
+            "new to the family", "fresh to us", "none of us have seen", "none of us has seen",
+            "nobody has seen", "no one has seen", "noone has seen", "none of us have watched",
+            "nobody has watched", "no one has watched", "nobody here has seen",
+            "neither of us has seen", "neither of us have seen",
         ];
+        #[rustfmt::skip]
         const WATCHED: &[&str] = &[
-            "rewatch",
-            "re watch",
-            "rewatchable",
-            "watch again",
-            "see again",
-            "seen before",
-            "weve seen",
-            "we have seen",
-            "already seen",
-            "already watched",
-            "we watched",
-            "ive seen",
-            "i watched",
-            "weve watched",
-            "ive watched",
-            "to revisit",
-            "revisit",
-            "weve already seen",
-            "weve already watched",
-            "ive already seen",
-            "we saw",
-            "watched before",
-            "i have seen",
-            "i saw",
-            "old favorite",
-            "old favourite",
-            "old favorites",
-            "old favourites",
+            "rewatch", "re watch", "rewatchable", "watch again", "see again", "seen before",
+            "weve seen", "we have seen", "already seen", "already watched", "we watched",
+            "ive seen", "i watched", "weve watched", "ive watched", "to revisit", "revisit",
+            "weve already seen", "weve already watched", "ive already seen", "we saw",
+            "watched before", "i have seen", "i saw", "old favorite", "old favourite",
+            "old favorites", "old favourites",
         ];
+        #[rustfmt::skip]
         const NEGATOR: &[&str] = &[
-            "havent",
-            "have not",
-            "hasnt",
-            "has not",
-            "didnt",
-            "did not",
-            "never",
-            "aint",
-            "havnt",
-            "hadnt",
-            "have never",
-            "has never",
-            "havent ever",
-            "not",
+            "havent", "have not", "hasnt", "has not", "didnt", "did not", "never", "aint", "havnt",
+            "hadnt", "have never", "has never", "havent ever", "not",
         ];
         const BETWEEN: &[&str] = &["yet", "ever", "already", "all", "both", "actually", "even"];
         const SEE: &[&str] = &["seen", "watched", "watch", "see", "caught", "viewed", "saw"];
 
-        // "haven't seen", "has never watched", "didn't see".
+        // "haven't seen", "has never watched", "didn't see"; also the typos
+        // people make of the contraction ("hanst", "havnt").
         for i in 0..self.toks.len() {
-            let Some(n) = self.at_any(i, NEGATOR) else {
+            let typo = self.free(i) && {
+                let t = self.tok(i);
+                (5..=7).contains(&t.len())
+                    && self.cat.word_df(t) == 0
+                    && ["havent", "hasnt", "didnt"]
+                        .iter()
+                        .any(|w| text::edit_distance(t, w, 1).is_some())
+            };
+            let Some(n) = self.at_any(i, NEGATOR).or(typo.then_some(1)) else {
                 continue;
             };
             let mut j = i + n;
@@ -1022,14 +1054,43 @@ impl<'a> Parser<'a> {
                 }
                 self.take(i, end - i);
                 self.take_subject(i, SUBJECT);
+                self.watchers_after(end);
                 self.out.watched = Some(false);
             }
+        }
+        // "neither kid nor sam has seen", "none of us have watched".
+        const SEEN: &[&str] = &[
+            "has seen",
+            "have seen",
+            "has watched",
+            "have watched",
+            "has ever seen",
+            "have ever seen",
+            "saw",
+            "watched",
+        ];
+        for i in 0..self.toks.len() {
+            let Some(n) = self.at_any(i, SEEN) else {
+                continue;
+            };
+            let Some(start) = (i.saturating_sub(7)..i).find(|&k| {
+                self.free(k) && matches!(self.tok(k), "neither" | "none" | "nobody" | "noone")
+            }) else {
+                continue;
+            };
+            self.take(i, n);
+            self.take_subject(i, SUBJECT);
+            self.take(start, 1);
+            self.out.watched = Some(false);
         }
         for (table, value) in [(UNWATCHED, false), (WATCHED, true)] {
             while let Some((i, n)) = self.find_any(table) {
                 // "new to us" can also follow "something".
                 self.take(i, n);
                 self.take_subject(i, SUBJECT);
+                if !value {
+                    self.watchers_after(i + n);
+                }
                 self.out.watched.get_or_insert(value);
             }
         }
@@ -1047,70 +1108,72 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Consume the subject words leading up to a phrase ("that none of us").
+    /// Consume the subject words leading up to a phrase ("that none of
+    /// us"), noting any household member named among them ("sam and alex
+    /// both").
     fn take_subject(&mut self, i: usize, subject: &[&str]) {
         let mut k = i;
-        while k > 0 && self.free(k - 1) && subject.contains(&self.tok(k - 1)) {
+        while k > 0 && self.free(k - 1) {
+            let t = self.tok(k - 1).to_string();
+            let member = self.members.contains(&t);
+            if !member && !subject.contains(&t.as_str()) {
+                break;
+            }
+            if member && !self.out.watchers.contains(&t) {
+                self.out.watchers.insert(0, t);
+            }
             k -= 1;
             self.take(k, 1);
+        }
+    }
+
+    /// "not seen by sam", "unwatched by kid and alex".
+    fn watchers_after(&mut self, end: usize) {
+        if self.tok(end) != "by" {
+            return;
+        }
+        let mut k = end + 1;
+        let mut found = false;
+        while self.free(k) {
+            let t = self.tok(k).to_string();
+            if self.members.contains(&t) {
+                if !self.out.watchers.contains(&t) {
+                    self.out.watchers.push(t);
+                }
+                found = true;
+            } else if !matches!(t.as_str(), "and" | "or" | "nor" | "either" | "both") {
+                break;
+            }
+            k += 1;
+        }
+        if found {
+            self.take(end, k - end);
         }
     }
 
     // ---- certification ----------------------------------------------------
 
     fn certification(&mut self) {
+        #[rustfmt::skip]
         const CEIL_AFTER: &[&str] = &[
-            "or under",
-            "or below",
-            "or lower",
-            "or less",
-            "and under",
-            "and below",
-            "and lower",
-            "or younger",
-            "or milder",
-            "max",
-            "maximum",
-            "at most",
-            "at the most",
-            "tops",
-            "or tamer",
-            "or gentler",
-            "or softer",
-            "or cleaner",
+            "or under", "or below", "or lower", "or less", "and under", "and below", "and lower",
+            "or younger", "or milder", "max", "maximum", "at most", "at the most", "tops",
+            "or tamer", "or gentler", "or softer", "or cleaner",
         ];
+        #[rustfmt::skip]
         const CEIL_BEFORE: &[&str] = &[
-            "up to",
-            "max",
-            "maximum",
-            "no higher than",
-            "nothing above",
-            "nothing over",
-            "at most",
-            "not above",
-            "no more than",
-            "nothing higher than",
-            "capped at",
-            "nothing rated above",
-            "nothing rated higher than",
-            "not over",
-            "no worse than",
-            "nothing worse than",
-            "nothing stronger than",
+            "up to", "max", "maximum", "no higher than", "nothing above", "nothing over",
+            "at most", "not above", "no more than", "nothing higher than", "capped at",
+            "nothing rated above", "nothing rated higher than", "not over", "no worse than",
+            "nothing higher than", "nothing rated over", "rated no higher than", "not rated above",
+            "not rated higher than", "nothing more than", "no more than a", "not higher than",
+            "nothing worse than", "nothing stronger than",
         ];
+        #[rustfmt::skip]
         const EXCLUDE_BEFORE: &[&str] = &[
-            "no",
-            "not",
-            "nothing",
-            "non",
-            "not rated",
-            "nothing rated",
-            "no rated",
-            "isnt",
-            "isnt rated",
-            "arent rated",
-            "not an",
-            "not a",
+            "below", "under", "lower than", "milder than", "rated below", "rated under",
+            "no", "not", "nothing", "non", "not rated", "nothing rated", "no rated", "isnt",
+            "isnt rated", "arent rated", "not an", "not a",
         ];
         const FLOOR_AFTER: &[&str] = &["or above", "or higher", "and above", "and up", "or over"];
         let mut i = 0;
@@ -1124,17 +1187,37 @@ impl<'a> Parser<'a> {
             let rated_before = self.before_any(start, &["rated", "rating", "certificate", "cert"]);
             let rated_after = self.at_any(end, &["rated", "rating", "ratings", "certificate"]);
             // A bare "g" or "r" is a letter, not a rating.
+            let in_list =
+                matches!(self.tok(i + 1), "or" | "and") && matches!(self.tok(i + 2), "pg" | "pg13");
             if n == 1
                 && matches!(self.tok(i), "g" | "r")
                 && rated_before.is_none()
                 && rated_after.is_none()
+                && !in_list
             {
                 i += 1;
                 continue;
             }
             start -= rated_before.unwrap_or(0);
             end += rated_after.unwrap_or(0);
-            if let Some(k) = self.at_any(end, CEIL_AFTER) {
+            // "PG or G", "G and PG": a list of ratings is the range it spans.
+            let listed = matches!(self.tok(end), "or" | "and")
+                .then(|| self.rating_at(end + 1))
+                .flatten()
+                .filter(|&(_, k)| k > 1 || !matches!(self.tok(end + 1), "r") || n > 1);
+            if let Some((other, k)) = listed {
+                end += 1 + k;
+                end += self
+                    .at_any(end, &["rated", "rating", "ratings"])
+                    .unwrap_or(0);
+                let (lo, hi) = (sev.min(other), sev.max(other));
+                self.out.cert_min = Some(lo);
+                self.out.cert_max = Some(self.out.cert_max.map_or(hi, |m| m.min(hi)));
+                // "PG or G" down to G is simply a ceiling.
+                if lo == 0 {
+                    self.out.cert_min = None;
+                }
+            } else if let Some(k) = self.at_any(end, CEIL_AFTER) {
                 end += k;
                 self.out.cert_max = Some(self.out.cert_max.map_or(sev, |m| m.min(sev)));
             } else if let Some(k) = self.at_any(end, FLOOR_AFTER) {
@@ -1198,23 +1281,12 @@ impl<'a> Parser<'a> {
     // ---- decades and years ------------------------------------------------
 
     fn decades(&mut self) {
+        #[rustfmt::skip]
         const WORDS: &[(&str, i32)] = &[
-            ("twenties", 1920),
-            ("thirties", 1930),
-            ("forties", 1940),
-            ("fourties", 1940),
-            ("fifties", 1950),
-            ("sixties", 1960),
-            ("seventies", 1970),
-            ("eighties", 1980),
-            ("nineties", 1990),
-            ("ninties", 1990),
-            ("noughties", 2000),
-            ("aughts", 2000),
-            ("naughties", 2000),
-            ("oughts", 2000),
-            ("teens", 2010),
-            ("tens", 2010),
+            ("twenties", 1920), ("thirties", 1930), ("forties", 1940), ("fourties", 1940),
+            ("fifties", 1950), ("sixties", 1960), ("seventies", 1970), ("eighties", 1980),
+            ("nineties", 1990), ("ninties", 1990), ("noughties", 2000), ("aughts", 2000),
+            ("naughties", 2000), ("oughts", 2000), ("teens", 2010), ("tens", 2010),
         ];
         let mut i = 0;
         while i < self.toks.len() {
@@ -1331,41 +1403,21 @@ impl<'a> Parser<'a> {
 
     /// A comparison word before a year or decade.
     fn bound_before(&self, start: usize) -> Option<(usize, Cmp)> {
+        #[rustfmt::skip]
         const TABLE: &[(&str, Cmp)] = &[
-            ("before", Cmp::Below),
-            ("pre", Cmp::Below),
-            ("prior to", Cmp::Below),
-            ("older than", Cmp::Below),
-            ("earlier than", Cmp::Below),
-            ("until", Cmp::Max),
-            ("up to", Cmp::Max),
-            ("through", Cmp::Max),
-            ("no later than", Cmp::Max),
-            ("not after", Cmp::Max),
-            ("up until", Cmp::Max),
-            ("or earlier", Cmp::Max),
-            ("after", Cmp::Above),
-            ("post", Cmp::Above),
-            ("newer than", Cmp::Above),
-            ("later than", Cmp::Above),
-            ("since", Cmp::Min),
-            ("from", Cmp::Min),
-            ("not before", Cmp::Min),
-            ("no earlier than", Cmp::Min),
-            ("starting", Cmp::Min),
-            ("starting from", Cmp::Min),
-            ("made before", Cmp::Below),
-            ("released before", Cmp::Below),
-            ("made after", Cmp::Above),
-            ("released after", Cmp::Above),
-            ("made since", Cmp::Min),
-            ("released since", Cmp::Min),
-            ("nothing after", Cmp::Max),
-            ("nothing before", Cmp::Min),
-            ("nothing newer than", Cmp::Max),
-            ("nothing older than", Cmp::Min),
-            ("came out before", Cmp::Below),
-            ("came out after", Cmp::Above),
+            ("before", Cmp::Below), ("pre", Cmp::Below), ("prior to", Cmp::Below),
+            ("older than", Cmp::Below), ("earlier than", Cmp::Below), ("until", Cmp::Max),
+            ("up to", Cmp::Max), ("through", Cmp::Max), ("no later than", Cmp::Max),
+            ("not after", Cmp::Max), ("up until", Cmp::Max), ("or earlier", Cmp::Max),
+            ("after", Cmp::Above), ("post", Cmp::Above), ("newer than", Cmp::Above),
+            ("later than", Cmp::Above), ("since", Cmp::Min), ("from", Cmp::Min),
+            ("not before", Cmp::Min), ("no earlier than", Cmp::Min), ("starting", Cmp::Min),
+            ("starting from", Cmp::Min), ("made before", Cmp::Below),
+            ("released before", Cmp::Below), ("made after", Cmp::Above),
+            ("released after", Cmp::Above), ("made since", Cmp::Min), ("released since", Cmp::Min),
+            ("nothing after", Cmp::Max), ("nothing before", Cmp::Min),
+            ("nothing newer than", Cmp::Max), ("nothing older than", Cmp::Min),
+            ("came out before", Cmp::Below), ("came out after", Cmp::Above),
         ];
         TABLE
             .iter()
@@ -1571,50 +1623,25 @@ impl<'a> Parser<'a> {
             self.take(i, n + len);
             self.set_years(Some(now - span), None);
         }
+        #[rustfmt::skip]
         const TABLE: &[(&str, i32)] = &[
-            ("this year", 0),
-            ("this years", 0),
-            ("last year", 1),
-            ("last years", 1),
-            ("just came out", 1),
-            ("just released", 1),
-            ("just out", 1),
-            ("brand new", 1),
-            ("came out recently", RECENT_YEARS),
-            ("released recently", RECENT_YEARS),
-            ("new releases", NEW_YEARS),
-            ("new release", NEW_YEARS),
-            ("recent", RECENT_YEARS),
-            ("recently", RECENT_YEARS),
-            ("recentish", RECENT_YEARS),
-            ("recent ish", RECENT_YEARS),
-            ("newish", RECENT_YEARS),
-            ("fairly recent", RECENT_YEARS),
-            ("latest", NEW_YEARS),
-            ("newest", NEW_YEARS),
-            ("new", NEW_YEARS),
-            ("newer", RECENT_YEARS),
-            ("current", NEW_YEARS),
-            ("fresh", NEW_YEARS),
-            ("this decade", -1),
-            ("modern", -2),
-            ("contemporary", -2),
-            ("modern day", -2),
+            ("this year", 0), ("this years", 0), ("last year", 1), ("last years", 1),
+            ("just came out", 1), ("just released", 1), ("just out", 1), ("brand new", 1),
+            ("came out recently", RECENT_YEARS), ("released recently", RECENT_YEARS),
+            ("new releases", NEW_YEARS), ("new release", NEW_YEARS), ("recent", RECENT_YEARS),
+            ("recently", RECENT_YEARS), ("recentish", RECENT_YEARS), ("recent ish", RECENT_YEARS),
+            ("newish", RECENT_YEARS), ("fairly recent", RECENT_YEARS), ("latest", NEW_YEARS),
+            ("newest", NEW_YEARS), ("new", NEW_YEARS), ("newer", RECENT_YEARS),
+            ("current", NEW_YEARS), ("fresh", NEW_YEARS), ("this decade", -1), ("modern", -2),
+            ("contemporary", -2), ("modern day", -2),
         ];
+        #[rustfmt::skip]
         const OLD: &[(&str, i32)] = &[
-            ("old", OLD_UNTIL),
-            ("older", OLD_UNTIL),
-            ("oldie", OLD_UNTIL),
-            ("oldies", OLD_UNTIL),
-            ("old school", OLD_UNTIL),
-            ("oldschool", OLD_UNTIL),
-            ("old timey", VINTAGE_UNTIL),
-            ("vintage", VINTAGE_UNTIL),
-            ("golden age", VINTAGE_UNTIL),
-            ("classic hollywood", VINTAGE_UNTIL),
-            ("old hollywood", VINTAGE_UNTIL),
-            ("black and white", VINTAGE_UNTIL),
-            ("from back in the day", OLD_UNTIL),
+            ("old", OLD_UNTIL), ("older", OLD_UNTIL), ("oldie", OLD_UNTIL), ("oldies", OLD_UNTIL),
+            ("old school", OLD_UNTIL), ("oldschool", OLD_UNTIL), ("old timey", VINTAGE_UNTIL),
+            ("vintage", VINTAGE_UNTIL), ("golden age", VINTAGE_UNTIL),
+            ("classic hollywood", VINTAGE_UNTIL), ("old hollywood", VINTAGE_UNTIL),
+            ("black and white", VINTAGE_UNTIL), ("from back in the day", OLD_UNTIL),
             ("back in the day", OLD_UNTIL),
         ];
         // An explicit year or decade already says when.
@@ -1850,138 +1877,51 @@ impl<'a> Parser<'a> {
 
     fn runtime(&mut self) {
         use defaults::*;
+        #[rustfmt::skip]
         const BEFORE: &[(&str, Cmp)] = &[
-            ("under", Cmp::Below),
-            ("less than", Cmp::Below),
-            ("below", Cmp::Below),
-            ("shorter than", Cmp::Below),
-            ("fewer than", Cmp::Below),
-            ("inside", Cmp::Below),
-            ("not over", Cmp::Max),
-            ("no longer than", Cmp::Max),
-            ("no more than", Cmp::Max),
-            ("not more than", Cmp::Max),
-            ("not longer than", Cmp::Max),
-            ("at most", Cmp::Max),
-            ("at the most", Cmp::Max),
-            ("max", Cmp::Max),
-            ("maximum", Cmp::Max),
-            ("maximum of", Cmp::Max),
-            ("max of", Cmp::Max),
-            ("up to", Cmp::Max),
-            ("within", Cmp::Max),
-            ("nothing over", Cmp::Max),
-            ("nothing longer than", Cmp::Max),
-            ("doesnt exceed", Cmp::Max),
-            ("not exceeding", Cmp::Max),
-            ("capped at", Cmp::Max),
-            ("only have", Cmp::Max),
-            ("only got", Cmp::Max),
-            ("weve only got", Cmp::Max),
-            ("we only have", Cmp::Max),
-            ("fits in", Cmp::Max),
-            ("fit in", Cmp::Max),
-            ("over", Cmp::Above),
-            ("more than", Cmp::Above),
-            ("longer than", Cmp::Above),
-            ("above", Cmp::Above),
-            ("exceeding", Cmp::Above),
-            ("at least", Cmp::Min),
-            ("minimum", Cmp::Min),
-            ("min", Cmp::Min),
-            ("minimum of", Cmp::Min),
-            ("no less than", Cmp::Min),
-            ("no shorter than", Cmp::Min),
-            ("not shorter than", Cmp::Min),
-            ("nothing under", Cmp::Min),
-            ("nothing shorter than", Cmp::Min),
-            ("about", Cmp::About),
-            ("around", Cmp::About),
-            ("roughly", Cmp::About),
-            ("approximately", Cmp::About),
-            ("approx", Cmp::About),
-            ("close to", Cmp::About),
-            ("nearly", Cmp::About),
-            ("almost", Cmp::About),
+            ("under", Cmp::Below), ("less than", Cmp::Below), ("below", Cmp::Below),
+            ("shorter than", Cmp::Below), ("fewer than", Cmp::Below), ("inside", Cmp::Below),
+            ("not over", Cmp::Max), ("no longer than", Cmp::Max), ("no more than", Cmp::Max),
+            ("not more than", Cmp::Max), ("not longer than", Cmp::Max), ("at most", Cmp::Max),
+            ("at the most", Cmp::Max), ("max", Cmp::Max), ("maximum", Cmp::Max),
+            ("maximum of", Cmp::Max), ("max of", Cmp::Max), ("up to", Cmp::Max),
+            ("within", Cmp::Max), ("nothing over", Cmp::Max), ("nothing longer than", Cmp::Max),
+            ("doesnt exceed", Cmp::Max), ("not exceeding", Cmp::Max), ("capped at", Cmp::Max),
+            ("only have", Cmp::Max), ("only got", Cmp::Max), ("weve only got", Cmp::Max),
+            ("we only have", Cmp::Max), ("fits in", Cmp::Max), ("fit in", Cmp::Max),
+            ("over", Cmp::Above), ("more than", Cmp::Above), ("longer than", Cmp::Above),
+            ("above", Cmp::Above), ("exceeding", Cmp::Above), ("at least", Cmp::Min),
+            ("minimum", Cmp::Min), ("min", Cmp::Min), ("minimum of", Cmp::Min),
+            ("no less than", Cmp::Min), ("no shorter than", Cmp::Min),
+            ("not shorter than", Cmp::Min), ("nothing under", Cmp::Min),
+            ("nothing shorter than", Cmp::Min), ("about", Cmp::About), ("around", Cmp::About),
+            ("roughly", Cmp::About), ("approximately", Cmp::About), ("approx", Cmp::About),
+            ("close to", Cmp::About), ("nearly", Cmp::About), ("almost", Cmp::About),
         ];
+        #[rustfmt::skip]
         const AFTER: &[(&str, Cmp)] = &[
-            ("or less", Cmp::Max),
-            ("or under", Cmp::Max),
-            ("or shorter", Cmp::Max),
-            ("or fewer", Cmp::Max),
-            ("or below", Cmp::Max),
-            ("and under", Cmp::Max),
-            ("and below", Cmp::Max),
-            ("max", Cmp::Max),
-            ("maximum", Cmp::Max),
-            ("tops", Cmp::Max),
-            ("at most", Cmp::Max),
-            ("at the most", Cmp::Max),
-            ("at the outside", Cmp::Max),
-            ("limit", Cmp::Max),
-            ("or more", Cmp::Min),
-            ("or longer", Cmp::Min),
-            ("or over", Cmp::Min),
-            ("plus", Cmp::Min),
-            ("and up", Cmp::Min),
-            ("at least", Cmp::Min),
-            ("minimum", Cmp::Min),
-            ("and over", Cmp::Min),
-            ("and longer", Cmp::Min),
-            ("or so", Cmp::About),
-            ("ish", Cmp::About),
+            ("or less", Cmp::Max), ("or under", Cmp::Max), ("or shorter", Cmp::Max),
+            ("or fewer", Cmp::Max), ("or below", Cmp::Max), ("and under", Cmp::Max),
+            ("and below", Cmp::Max), ("max", Cmp::Max), ("maximum", Cmp::Max), ("tops", Cmp::Max),
+            ("at most", Cmp::Max), ("at the most", Cmp::Max), ("at the outside", Cmp::Max),
+            ("limit", Cmp::Max), ("or more", Cmp::Min), ("or longer", Cmp::Min),
+            ("or over", Cmp::Min), ("plus", Cmp::Min), ("and up", Cmp::Min),
+            ("at least", Cmp::Min), ("minimum", Cmp::Min), ("and over", Cmp::Min),
+            ("and longer", Cmp::Min), ("or so", Cmp::About), ("ish", Cmp::About),
             ("give or take", Cmp::About),
         ];
+        #[rustfmt::skip]
         const LEAD: &[&str] = &[
-            "runtime",
-            "running time",
-            "run time",
-            "thats",
-            "that is",
-            "which is",
-            "lasting",
-            "runs",
-            "that runs",
-            "clocking in",
-            "clocking in at",
-            "length",
-            "that are",
-            "thats only",
-            "a runtime of",
-            "runtime of",
-            "running",
-            "and",
-            "for",
-            "in",
-            "is",
-            "of",
-            "its",
-            "thats just",
-            "just",
-            "only",
-            "to watch in",
-            "to fill",
-            "watchable in",
-            "that fits",
-            "that fit",
-            "we",
-            "i",
-            "weve",
-            "a",
+            "runtime", "running time", "run time", "thats", "that is", "which is", "lasting",
+            "runs", "that runs", "clocking in", "clocking in at", "length", "that are",
+            "thats only", "a runtime of", "runtime of", "running", "and", "for", "in", "is", "of",
+            "its", "thats just", "just", "only", "to watch in", "to fill", "watchable in",
+            "that fits", "that fit", "we", "i", "weve", "a",
         ];
+        #[rustfmt::skip]
         const TRAIL: &[&str] = &[
-            "long",
-            "runtime",
-            "running time",
-            "run time",
-            "in length",
-            "of runtime",
-            "total",
-            "to spare",
-            "to kill",
-            "free",
-            "window",
-            "slot",
+            "long", "runtime", "running time", "run time", "in length", "of runtime", "total",
+            "to spare", "to kill", "free", "window", "slot",
         ];
         let mut i = 0;
         while i < self.toks.len() {
@@ -2067,68 +2007,27 @@ impl<'a> Parser<'a> {
             i = end;
         }
 
+        #[rustfmt::skip]
         const NOT_LONG: &[&str] = &[
-            "not too long",
-            "not long",
-            "not very long",
-            "not so long",
-            "not super long",
-            "nothing long",
-            "nothing too long",
-            "isnt too long",
-            "isnt long",
-            "not overly long",
-            "doesnt drag",
-            "reasonable length",
-            "not that long",
-            "not a long one",
-            "not crazy long",
-            "nothing super long",
-            "wont take all night",
-            "isnt super long",
-            "not really long",
-            "without being too long",
-            "arent too long",
-            "not three hours",
-            "not 3 hours",
-            "nothing epic length",
-            "not too lengthy",
-            "not lengthy",
+            "not too long", "not long", "not very long", "not so long", "not super long",
+            "nothing long", "nothing too long", "isnt too long", "isnt long", "not overly long",
+            "doesnt drag", "reasonable length", "not that long", "not a long one",
+            "not crazy long", "nothing super long", "wont take all night", "isnt super long",
+            "not really long", "without being too long", "arent too long", "not three hours",
+            "not 3 hours", "nothing epic length", "not too lengthy", "not lengthy",
         ];
         const SHORT_FILM: &[&str] = &["short film", "short films", "shorts", "short subject"];
+        #[rustfmt::skip]
         const SHORT: &[&str] = &[
-            "short",
-            "shortish",
-            "quick",
-            "brief",
-            "on the short side",
-            "on the shorter side",
-            "shorter",
-            "short and sweet",
-            "quickie",
-            "bite sized",
-            "bitesized",
-            "snappy",
-            "doesnt take long",
-            "wont take long",
-            "not much time",
-            "short on time",
+            "short", "shortish", "quick", "brief", "on the short side", "on the shorter side",
+            "shorter", "short and sweet", "quickie", "bite sized", "bitesized", "snappy",
+            "doesnt take long", "wont take long", "not much time", "short on time",
         ];
+        #[rustfmt::skip]
         const LONG: &[&str] = &[
-            "long movie",
-            "long film",
-            "long movies",
-            "long films",
-            "something long",
-            "really long",
-            "long one",
-            "lengthy",
-            "long epic",
-            "long runtime",
-            "nice and long",
-            "super long",
-            "very long",
-            "extra long",
+            "long movie", "long film", "long movies", "long films", "something long",
+            "really long", "long one", "lengthy", "long epic", "long runtime", "nice and long",
+            "super long", "very long", "extra long",
         ];
         const SHORT_NOUNS: &[&str] = &[
             "story", "stories", "term", "circuit", "bus", "cut", "cuts", "fuse", "lived",
@@ -2178,32 +2077,12 @@ impl<'a> Parser<'a> {
     // ---- people -----------------------------------------------------------
 
     fn people(&mut self) {
+        #[rustfmt::skip]
         const CUES: &[&str] = &[
-            "with",
-            "starring",
-            "stars",
-            "featuring",
-            "feat",
-            "by",
-            "directed by",
-            "director",
-            "from director",
-            "actor",
-            "actress",
-            "has",
-            "from",
-            "written by",
-            "made by",
-            "starring in",
-            "anything with",
-            "something with",
-            "movies with",
-            "the one with",
-            "that has",
-            "that stars",
-            "played by",
-            "acted by",
-            "led by",
+            "with", "starring", "stars", "featuring", "feat", "by", "directed by", "director",
+            "from director", "actor", "actress", "has", "from", "written by", "made by",
+            "starring in", "anything with", "something with", "movies with", "the one with",
+            "that has", "that stars", "played by", "acted by", "led by",
         ];
         const AFTER: &[&str] = &[
             "movie", "movies", "film", "films", "flick", "flicks", "directed", "stars", "starring",
@@ -2280,202 +2159,61 @@ impl<'a> Parser<'a> {
     // ---- genres, tones, kinds, languages ----------------------------------
 
     fn concepts(&mut self) {
+        #[rustfmt::skip]
         const HARD_NEG: &[&str] = &[
-            "anything but",
-            "nothing too",
-            "not too",
-            "not so",
-            "not very",
-            "not overly",
-            "not super",
-            "not really",
-            "not a",
-            "not an",
-            "not any",
-            "no more",
-            "dont want",
-            "do not want",
-            "dont like",
-            "do not like",
-            "not into",
-            "not in the mood for",
-            "sick of",
-            "tired of",
-            "hate",
-            "hates",
-            "skip the",
-            "skip",
-            "without any",
-            "without the",
-            "without",
-            "minus the",
-            "minus",
-            "except for",
-            "except",
-            "excluding",
-            "other than",
-            "but not",
-            "and not",
-            "not",
-            "no",
-            "non",
-            "nothing",
-            "never",
-            "nor",
-            "isnt",
-            "arent",
-            "thats not",
-            "that isnt",
-            "zero",
-            "free of",
-            "avoid",
-            "avoiding",
-            "exclude",
-            "nothing thats",
-            "nothing that is",
-            "not anything",
-            "that isnt too",
-            "isnt too",
-            "arent too",
-            "without being",
-            "not be",
-            "cant be",
-            "shouldnt be",
-            "cant stand",
-            "doesnt like",
-            "dont do",
-            "not even",
-            "nothing with",
-            "no more of",
-            "enough of",
-            "anything except",
-            "rather not",
+            "anything but", "nothing too", "not too", "not so", "not very", "not overly",
+            "not super", "not really", "not a", "not an", "not any", "no more", "dont want",
+            "do not want", "dont like", "do not like", "not into", "not in the mood for",
+            "sick of", "tired of", "hate", "hates", "skip the", "skip", "without any",
+            "without the", "without", "minus the", "minus", "except for", "except", "excluding",
+            "other than", "but not", "and not", "not", "no", "non", "nothing", "never", "nor",
+            "isnt", "arent", "thats not", "that isnt", "zero", "free of", "avoid", "avoiding",
+            "exclude", "nothing thats", "nothing that is", "not anything", "that isnt too",
+            "isnt too", "arent too", "without being", "not be", "cant be", "shouldnt be",
+            "cant stand", "doesnt like", "dont do", "not even", "nothing with", "no more of",
+            "enough of", "anything except", "rather not",
         ];
+        #[rustfmt::skip]
         const SOFT_NEG: &[&str] = &[
-            "less",
-            "not as",
-            "not quite as",
-            "fewer",
-            "less of",
-            "not so much",
-            "tamer than",
-            "lighter on",
-            "easier on the",
-            "without all the",
-            "without so much",
-            "toned down",
-            "with less",
-            "but less",
-            "but not as",
-            "but not so",
-            "but not quite as",
-            "and not as",
-            "just not as",
-            "only not as",
-            "but without all the",
-            "but with less",
+            "less", "not as", "not quite as", "fewer", "less of", "not so much", "tamer than",
+            "lighter on", "easier on the", "without all the", "without so much", "toned down",
+            "with less", "but less", "but not as", "but not so", "but not quite as", "and not as",
+            "just not as", "only not as", "but without all the", "but with less",
         ];
         // Words a negation reaches across: "no horror or gore", "nothing too scary".
+        #[rustfmt::skip]
         const CARRY: &[&str] = &[
-            "or",
-            "and",
-            "nor",
-            "too",
-            "very",
-            "really",
-            "super",
-            "overly",
-            "a",
-            "an",
-            "any",
-            "the",
-            "that",
-            "thats",
-            "is",
-            "its",
-            "of",
-            "anything",
-            "stuff",
-            "things",
-            "much",
-            "many",
-            "so",
-            "all",
-            "kind",
-            "particularly",
-            "especially",
-            "remotely",
-            "please",
-            "movies",
-            "films",
-            "shows",
+            "or", "and", "nor", "too", "very", "really", "super", "overly", "a", "an", "any",
+            "the", "that", "thats", "is", "its", "of", "anything", "stuff", "things", "much",
+            "many", "so", "all", "kind", "particularly", "especially", "remotely", "please",
+            "movies", "films", "shows",
         ];
+        #[rustfmt::skip]
         const FOREIGN: &[&str] = &[
-            "foreign",
-            "foreign language",
-            "subtitled",
-            "with subtitles",
-            "international",
-            "world cinema",
-            "non english",
-            "not in english",
-            "foreign film",
-            "foreign films",
-            "not english",
-            "non english language",
+            "foreign", "foreign language", "subtitled", "with subtitles", "international",
+            "world cinema", "non english", "not in english", "foreign film", "foreign films",
+            "not english", "non english language",
         ];
         // "we love", "kids love": the verb, not romance.
         const LOVE_SUBJECTS: &[&str] = &[
             "i", "we", "wed", "id", "would", "kids", "they", "you", "really", "will", "ill",
             "gonna", "to", "all", "who", "both", "also",
         ];
+        #[rustfmt::skip]
         const FAMILY_BEFORE: &[&str] = &[
-            "a",
-            "about",
-            "his",
-            "her",
-            "their",
-            "crime",
-            "royal",
-            "mafia",
-            "dysfunctional",
-            "my",
-            "whose",
-            "rich",
-            "one",
-            "mob",
+            "a", "about", "his", "her", "their", "crime", "royal", "mafia", "dysfunctional", "my",
+            "whose", "rich", "one", "mob",
         ];
         const FAMILY_AFTER: &[&str] = &[
             "drama", "saga", "secrets", "business", "feud", "reunion", "dynamics", "of", "man",
             "guy", "who", "that", "moves", "farm", "secret", "curse", "history", "member",
             "members", "ties",
         ];
+        #[rustfmt::skip]
         const KIDS_BEFORE: &[&str] = &[
-            "about",
-            "of",
-            "two",
-            "three",
-            "four",
-            "five",
-            "some",
-            "group",
-            "when",
-            "where",
-            "school",
-            "cool",
-            "rich",
-            "street",
-            "lost",
-            "neighborhood",
-            "whose",
-            "their",
-            "his",
-            "her",
-            "has",
-            "have",
-            "these",
-            "those",
-            "young",
+            "about", "of", "two", "three", "four", "five", "some", "group", "when", "where",
+            "school", "cool", "rich", "street", "lost", "neighborhood", "whose", "their", "his",
+            "her", "has", "have", "these", "those", "young",
         ];
         const KIDS_AFTER: &[&str] = &[
             "who", "that", "in", "on", "find", "discover", "fight", "save", "go", "get", "are",
@@ -2547,6 +2285,7 @@ impl<'a> Parser<'a> {
                 i += 1;
                 continue;
             };
+            let mut advance = n;
             match entry {
                 Entry::Prior(p) => {
                     if neg.is_none() {
@@ -2584,16 +2323,30 @@ impl<'a> Parser<'a> {
                     }
                     self.apply(c, neg);
                     neg_applied = neg.is_some();
+                    // "war movie", "family film": the noun still says what
+                    // kind, so leave it for its own match.
+                    let n = if n > 1
+                        && neg.is_none()
+                        && matches!(
+                            self.tok(i + n - 1),
+                            "movie" | "movies" | "film" | "films" | "show" | "shows" | "series"
+                        ) {
+                        n - 1
+                    } else {
+                        n
+                    };
+                    advance = n;
                     if c.keep && neg.is_none() {
-                        for s in &mut self.seen[i..i + n] {
-                            *s = true;
+                        for k in i..i + n {
+                            self.seen[k] = true;
+                            self.mood[k] = !c.literal;
                         }
                     } else {
                         self.take(i, n);
                     }
                 }
             }
-            i += n;
+            i += advance;
         }
     }
 
@@ -2651,7 +2404,7 @@ impl<'a> Parser<'a> {
         // never seen either, so real plot words are left alone.
         let t = self.tok(i);
         let budget = text::typo_budget(t.len()).min(1 + usize::from(t.len() >= 10));
-        if budget == 0 || self.cat.word_df(t) > 2 {
+        if budget == 0 || FILLER.contains(&t) || self.cat.word_df(t) > 2 {
             return None;
         }
         let (word, _) = single_words()
@@ -2754,16 +2507,25 @@ impl<'a> Parser<'a> {
             .map(|i| self.toks[i].as_str())
             .collect();
         // Tone phrases stay whole ("feel good"); the rest loses its filler.
-        let soft: Vec<&str> = (0..self.toks.len())
+        let kept: Vec<usize> = (0..self.toks.len())
             .filter(|&i| !self.used[i])
-            .map(|i| (self.toks[i].as_str(), self.seen[i]))
-            .filter(|&(t, seen)| {
-                seen || (!FILLER.contains(&t)
-                    && !(t.len() == 1 && t.chars().all(char::is_alphabetic)))
+            .filter(|&i| {
+                let t = self.toks[i].as_str();
+                self.seen[i]
+                    || (!FILLER.contains(&t)
+                        && !(t.len() == 1 && t.chars().all(char::is_alphabetic)))
             })
-            .map(|(t, _)| t)
             .collect();
-        o.soft = soft.join(" ");
+        let join = |keep: &dyn Fn(usize) -> bool| -> String {
+            let words: Vec<&str> = kept
+                .iter()
+                .filter(|&&i| keep(i))
+                .map(|&i| self.toks[i].as_str())
+                .collect();
+            words.join(" ")
+        };
+        o.soft = join(&|_| true);
+        o.words = join(&|i| !self.mood[i]);
         // The leftover may itself name a title: "jurasic park we own".
         if o.title.is_none() && o.like.is_empty() && !raw.is_empty() && raw.len() <= 6 {
             let leftover: Vec<&str> = (0..self.toks.len())
@@ -2792,7 +2554,7 @@ impl<'a> Parser<'a> {
                 o.title = self.cat.title(&key).or_else(|| {
                     let unknown = trimmed.iter().any(|t| self.cat.word_df(t) == 0);
                     (key.len() >= 5 && (unknown || trimmed.len() >= 2))
-                        .then(|| self.cat.title_fuzzy(&key))
+                        .then(|| self.cat.title_fuzzy(&key, None))
                         .flatten()
                 });
             }

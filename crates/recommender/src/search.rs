@@ -191,7 +191,12 @@ impl Service {
             .household
             .get_or_try_init(|| Household::detect(self.pool.clone()))
             .await?;
-        let mut parsed = parse::parse(&req.query, &*ix, ix.now_year);
+        let names = household.member_names().await?;
+        let ctx = parse::Context {
+            now_year: ix.now_year,
+            members: &names,
+        };
+        let mut parsed = parse::parse(&req.query, &*ix, &ctx);
         let mut notes: Vec<&str> = Vec::new();
 
         let cap = household.cap(&req.members, req.caps.as_ref()).await?;
@@ -209,12 +214,18 @@ impl Service {
             v
         };
         if parsed.watched.is_some() {
-            if req.members.is_empty() {
+            // "that sam hasn't seen" names its subject; otherwise the askers.
+            let watchers = if parsed.watchers.is_empty() {
+                &req.members
+            } else {
+                &parsed.watchers
+            };
+            if watchers.is_empty() {
                 // Nobody to check against: say so instead of guessing.
                 parsed.watched = None;
                 notes.push("watched filter ignored: no member given");
             }
-            for member in &req.members {
+            for member in watchers {
                 view.watched
                     .push((member.clone(), flags(household.watched(member).await?)));
             }
