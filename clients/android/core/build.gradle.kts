@@ -34,5 +34,11 @@ tasks.test {
     for (name in listOf("url", "cookie", "upstream")) {
         systemProperty("gateway.$name", providers.environmentVariable("EMERALD_GATEWAY_${name.uppercase()}").getOrElse(""))
     }
-    testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+    testLogging {
+        // check.sh runs with -q, which has a set of its own.
+        for (log in listOf(this, quiet)) {
+            log.events("failed")
+            log.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
+    }
 }

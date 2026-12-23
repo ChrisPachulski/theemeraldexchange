@@ -120,15 +120,19 @@ const guide = (page: Page, channel: Channel) => page.locator(`button[title="Watc
 
 /** Every media request carried the TV's own credential and was readable. */
 async function expectReadable(requests: Request[], bearer: string) {
-  expect(requests.length).toBeGreaterThan(0)
+  let read = 0
   for (const r of requests) {
     expect(r.headers()['authorization'], r.url()).toBe(`Bearer ${bearer}`)
     expect(r.headers()['cookie']).toBeUndefined()
     const res = await r.response()
-    expect(res?.status(), r.url()).toBe(200)
+    // hls.js drops a playlist request it no longer needs; a refused one fails otherwise.
+    if (!res && r.failure()?.errorText === 'net::ERR_ABORTED') continue
+    read += 1
+    expect(res?.status(), `${r.url()} ${r.failure()?.errorText ?? ''}`).toBe(200)
     expect(res?.headers()['access-control-allow-origin'], r.url()).toBe('null')
     expect(res?.headers()['access-control-allow-credentials']).toBeUndefined()
   }
+  expect(read).toBeGreaterThan(requests.length / 2)
 }
 
 test('HLS remux: tune from the guide, channel up, and an off-air channel', async ({ page }) => {

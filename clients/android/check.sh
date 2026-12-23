@@ -8,7 +8,7 @@
 #   clients/android/check.sh apk          debug APK, lint, permissions and SDK levels
 #   clients/android/check.sh all          everything but gateway
 #
-# Needs: a JDK 17+, ANDROID_HOME (platform 35, build-tools 35), and for
+# Needs: a JDK 17 to 24, ANDROID_HOME (platform 35, build-tools 35), and for
 # gateway the repository's `npm ci`. GRADLE overrides the
 # gradle to run (default: the wrapper); GRADLE_ARGS is added to every call.
 set -eu

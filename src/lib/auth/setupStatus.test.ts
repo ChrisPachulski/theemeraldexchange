@@ -3,6 +3,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fetchSetupStatus, passwordError, usernameError } from './setupStatus'
 
+let packaged = false
+vi.mock('../../tv/packaged', () => ({ isPackagedClient: () => packaged }))
+
 function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status })
 }
@@ -20,6 +23,15 @@ describe('fetchSetupStatus', () => {
     expect(fetchMock.mock.calls[0][0]).toContain('/api/setup/status')
     vi.stubGlobal('fetch', vi.fn(async () => reply(200, { claimed: true, local: true })))
     expect(await fetchSetupStatus()).toEqual({ claimed: true, local: true })
+  })
+
+  it('is not asked by a packaged TV, which can only pair', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    packaged = true
+    expect(await fetchSetupStatus()).toEqual({ claimed: true, local: false })
+    packaged = false
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('falls back to an ordinary claimed server when the answer is missing or odd', async () => {

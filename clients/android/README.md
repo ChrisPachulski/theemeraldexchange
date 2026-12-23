@@ -14,7 +14,7 @@ app/    Android: Compose UI, ExoPlayer, MediaCodecList, Keystore, picture-in-pic
 
 ## Build and check
 
-JDK 17+, `ANDROID_HOME` with platform 35 and build-tools 35. `GRADLE` picks a Gradle; the default is the wrapper.
+JDK 17 to 24 (Gradle 8.14 does not run on 25), `ANDROID_HOME` with platform 35 and build-tools 35. `GRADLE` picks a Gradle; the default is the wrapper.
 
 ```sh
 clients/android/check.sh core         # unit tests, tests/vectors/api-*.json, playback lifecycle

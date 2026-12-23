@@ -11,7 +11,7 @@ node clients/shared/stage.mjs androidtv dist-tv clients/androidtv/app/src/main/a
 cd clients/androidtv && ./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Needs JDK 17+, Android SDK `platforms;android-35` and `build-tools;35.0.0`, and network access to
+Needs JDK 17 to 24 (Gradle 8.14 does not run on 25), Android SDK `platforms;android-35` and `build-tools;35.0.0`, and network access to
 `dl.google.com` (Android Gradle Plugin, AndroidX) and Maven Central. Android Gradle Plugin 8.13.0, Gradle
 8.14.3 (wrapper), Java sources only (no Kotlin), one dependency: `androidx.webkit:webkit:1.12.1`.
 

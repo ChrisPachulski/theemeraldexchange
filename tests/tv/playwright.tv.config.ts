@@ -13,6 +13,7 @@ const PORT = Number(process.env.TV_PORT ?? 5193)
 
 export default defineConfig({
   testDir: '.',
+  globalSetup: './warm.ts',
   fullyParallel: false,
   workers: 1,
   retries: 0,
