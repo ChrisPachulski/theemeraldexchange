@@ -406,7 +406,7 @@ async fn a_populated_database_at_0008_takes_the_later_migrations() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(applied, (1..=12).collect::<Vec<i64>>());
+    assert_eq!(applied, (1..=14).collect::<Vec<i64>>());
     let kept: (i64, i64, i64, String, i64) = sqlx::query_as(
         "SELECT l.id, o.via_impression, (SELECT COUNT(*) FROM user_feedback), m.recipe, m.challenger
            FROM rec_log l JOIN rec_outcomes o ON o.rec_id = l.id
