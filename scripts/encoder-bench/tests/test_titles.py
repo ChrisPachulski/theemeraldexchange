@@ -112,11 +112,18 @@ class BundleTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 titles.bundle(out)
 
+    def test_the_predictor_totals_are_carried_along(self):
+        with tempfile.TemporaryDirectory() as out:
+            with open(os.path.join(out, "predictor.json"), "w", encoding="utf-8") as fh:
+                json.dump({"status": "ok", "held_out": []}, fh)
+            doc = json.loads(titles.bundle(out, {"predictor": "ok"}))
+        self.assertEqual(doc["predictor"], {"status": "ok", "held_out": []})
+
     def test_an_evening_with_no_results_still_reports_its_parts(self):
         with tempfile.TemporaryDirectory() as out:
             doc = json.loads(titles.bundle(out, {"baseline": "failed-1"}))
             self.assertEqual(doc, {"parts": {"baseline": "failed-1"}, "summary": None,
-                                   "grades": {}})
+                                   "grades": {}, "predictor": None})
 
 
 if __name__ == "__main__":
