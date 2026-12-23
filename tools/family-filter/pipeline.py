@@ -197,7 +197,11 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
             bounds = net.finish()
             if flash:
                 checked.add("flashing")
-                marks += flashing.events_to_marks(flash.finish(), shots_net.edge_times(bounds), info.duration_ms)
+                lights = flashing.events_to_marks(flash.finish(), shots_net.edge_times(bounds), info.duration_ms)
+                for m in lights:            # for a parent to read; the figures are in v1's note
+                    m["note"] = ("Fast flashing over a large part of the picture" if m["level"] == 3
+                                 else "Flashing close to the safety limit")
+                marks += lights
             timed("decode+shots+flashing", t0)
 
         audio = track = None

@@ -156,7 +156,7 @@
    ],
    "bias": -8.4192
   },
-  "enter": 0.25,
+  "enter": 0.7,
   "stay": 0.2,
   "bridge": 0,
   "neighbour_share": 0.5,

@@ -256,13 +256,16 @@ def main(argv=None) -> int:
         best = int(np.argmin(costs))
         extra = {**SETTINGS[cat][best], **fixed}
         # A person reviews every suggestion, so lean towards finding more: open the
-        # threshold as far as the allowed number of wrong ones goes.
+        # threshold as far as the allowed number of wrong ones goes, where that catches more.
+        caught = evaluate(fit, folded(extra), cat)["total"]["labels_caught"]
         for enter in np.arange(extra["enter"] - 0.05, 0.24, -0.05) if args.allow_wrong else ():
-            looser = {**extra, "enter": round(float(enter), 2), "stay": min(extra["stay"], round(float(enter), 2))}
+            enter = round(float(enter), 2)
+            looser = {**extra, "enter": enter, "stay": min(extra["stay"], enter)}
             t = evaluate(fit, folded(looser), cat)["total"]
             if t["wrong"] > args.allow_wrong * t["films"]:
                 break
-            extra = looser
+            if t["labels_caught"] > caught:
+                extra, caught = looser, t["labels_caught"]
         three = [(level3_cost(evaluate(fit, folded({**extra, "level3": v}), cat)["total"]), abs(v - 0.5), v)
                  for v in (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)]
         extra["level3"] = min(three)[2]
