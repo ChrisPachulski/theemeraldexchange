@@ -92,11 +92,28 @@ html.tv [data-tv-parked] {
   cursor: default;
 }
 
-/* ── Overscan-safe page ───────────────────────────────────────────────── */
+/* ── Overscan-safe page ───────────────────────────────────────────────────
+   Safety is a margin for controls and text, never a box: backgrounds, scrims
+   and scrolling rows run to the physical edge of the picture, and only what
+   has to be read or focused stays inside the safe area. So <main> itself is
+   not padded (that clipped and tinted a column narrower than the screen);
+   each screen's own gutter is raised to the safe margin instead. */
 html.tv main {
-  padding-left: var(--tv-safe-x);
-  padding-right: var(--tv-safe-x);
   padding-bottom: calc(var(--tv-safe-y) + 6rem);
+}
+
+html.tv .home {
+  --home-gutter: max(var(--tv-safe-x), 1.5rem);
+}
+
+html.tv .tv-tab__controls,
+html.tv .library-tab,
+html.tv .downloads-tab,
+html.tv .users-tab,
+html.tv .search-tab,
+html.tv .iptv-tab {
+  padding-left: max(var(--tv-safe-x), 1.5rem);
+  padding-right: max(var(--tv-safe-x), 1.5rem);
 }
 
 /* Links that hand off to another app or a new browser window: a television
@@ -429,6 +446,16 @@ html.tv-playing [class^='top-nav__'],
 html.tv-playing [class^='home-nav'],
 html.tv-playing .home__entries {
   visibility: hidden;
+}
+
+/* Shelf rows scroll from screen edge to screen edge; the gutter is padding
+   inside the scroller, so a row scrolled sideways is cut by the picture's
+   edge on both sides, not by a column. */
+html.tv .home .trending__row {
+  margin-left: calc(-1 * var(--home-gutter));
+  padding-left: var(--home-gutter);
+  scroll-padding-left: var(--home-gutter);
+  scroll-padding-right: var(--home-gutter);
 }
 
 /* The account menu stays inside the safe area and scrolls within itself. */
