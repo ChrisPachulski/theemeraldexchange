@@ -185,11 +185,23 @@ impl Recording {
     }
 }
 
-/// The set of interchangeable tuners a channel is recorded through. One
-/// group today (the provider account); with antenna devices this is the
-/// device that carries the channel.
-pub fn source_group(_channel_stream_id: i64) -> String {
-    "provider".to_string()
+/// The set of interchangeable tuners a channel is recorded through: the
+/// provider account for an Xtream channel, the device for a tuner channel.
+pub fn source_group(channel_stream_id: i64) -> String {
+    if crate::tuner::is_tuner_id(channel_stream_id) {
+        // Every id of one device shares this quotient (see `tuner`).
+        format!("tuner:{}", channel_stream_id / crate::tuner::DEVICE_SPAN)
+    } else {
+        PROVIDER_GROUP.to_string()
+    }
+}
+
+/// The source group of every Xtream channel: one provider account.
+pub const PROVIDER_GROUP: &str = "provider";
+
+/// The source group of the tuner device in registry slot `slot`.
+pub fn device_group(slot: i64) -> String {
+    source_group(crate::tuner::device_range(slot).0)
 }
 
 /// A stable error code, or None when the recording can be scheduled.
@@ -268,6 +280,67 @@ pub fn plan_items(
             })
         })
         .collect()
+}
+
+/// Where else each not-yet-started recording could be made at the same time:
+/// the same channel on another tuner device, as `(airing, stream id, name)`.
+pub(crate) type Elsewhere = HashMap<String, Vec<(plan::Airing, i64, String)>>;
+
+pub(crate) async fn elsewhere<R: Recorder>(recorder: &R, rows: &[Recording]) -> Elsewhere {
+    let mut out = Elsewhere::new();
+    for r in rows.iter().filter(|r| r.status == "scheduled") {
+        let Some((start, stop)) = r.hard() else {
+            continue;
+        };
+        let others: Vec<(plan::Airing, i64, String)> = recorder
+            .elsewhere(r.channel_stream_id)
+            .await
+            .into_iter()
+            .map(|(id, name)| {
+                let airing = plan::Airing {
+                    channel: id,
+                    group: source_group(id),
+                    start,
+                    stop,
+                };
+                (airing, id, name)
+            })
+            .collect();
+        if !others.is_empty() {
+            out.insert(r.id.clone(), others);
+        }
+    }
+    out
+}
+
+fn airings_of(other: &Elsewhere) -> HashMap<String, Vec<plan::Airing>> {
+    other
+        .iter()
+        .map(|(id, v)| (id.clone(), v.iter().map(|(a, _, _)| a.clone()).collect()))
+        .collect()
+}
+
+/// Point a scheduled recording at the same channel on another device.
+pub(crate) async fn rechannel(
+    pool: &SqlitePool,
+    rec: &mut Recording,
+    stream_id: i64,
+    name: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE dvr_recordings SET channel_stream_id = ?, channel_name = ?, updated_at = ?
+          WHERE id = ? AND status = 'scheduled'",
+    )
+    .bind(stream_id)
+    .bind(name)
+    .bind(iso(now))
+    .bind(&rec.id)
+    .execute(pool)
+    .await?;
+    rec.channel_stream_id = stream_id;
+    rec.channel_name = name.to_string();
+    Ok(())
 }
 
 #[derive(Debug, Default)]
@@ -509,7 +582,11 @@ pub trait Recorder: Send + Sync {
     /// Begin (or resume) capturing until `until`: where it is being written,
     /// `Ok(None)` when deferred (no free provider connection; the next tick
     /// retries while the window is open), or the error that fails the row.
-    fn start(&self, rec: &Recording, until: DateTime<Utc>) -> Result<Option<String>, String>;
+    fn start(
+        &self,
+        rec: &Recording,
+        until: DateTime<Utc>,
+    ) -> impl Future<Output = Result<Option<String>, String>> + Send;
     /// Interrupt the capture (a cancel, a lost tuner, shutdown). Resolves once
     /// it has really stopped. The row stays resumable unless it was
     /// cancelled. An unknown id resolves at once.
@@ -528,6 +605,17 @@ pub trait Recorder: Send + Sync {
     /// Tuners the source group can record on at once (`plan::Capacity`).
     fn capacity(&self, _group: &str) -> usize {
         usize::MAX
+    }
+    /// Re-read what `capacity` answers from (the tuner registry). Called
+    /// before each planning pass.
+    fn refresh(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+    /// The same channel on other source groups (the same guide number on
+    /// another tuner device): `(stream id, channel name)`. The planner may
+    /// record there instead.
+    fn elsewhere(&self, _stream_id: i64) -> impl Future<Output = Vec<(i64, String)>> + Send {
+        async { Vec::new() }
     }
     /// Resolves when the schedule changed under the scheduler (something was
     /// scheduled, edited or cancelled), so it ticks now instead of after its
@@ -561,10 +649,22 @@ pub async fn tick<R: Recorder>(
     recorder: &R,
     now: DateTime<Utc>,
 ) -> sqlx::Result<TickInfo> {
-    let rows = pending(pool).await?;
-    let decided = plan::assign(&plan_items(&rows, &HashMap::new()), &|g: &str| {
+    recorder.refresh().await;
+    let mut rows = pending(pool).await?;
+    let other = elsewhere(recorder, &rows).await;
+    let decided = plan::assign(&plan_items(&rows, &airings_of(&other)), &|g: &str| {
         recorder.capacity(g)
     });
+    // A recording with no tuner on its own device and one on another that
+    // carries the channel is made there.
+    for r in rows.iter_mut() {
+        if let Some(p) = decided.get(&r.id).and_then(Outcome::placed)
+            && p.airing > 0
+            && let Some((_, id, name)) = other.get(&r.id).and_then(|o| o.get(p.airing - 1))
+        {
+            rechannel(pool, r, *id, name, now).await?;
+        }
+    }
     let plan = transitions(now, rows, &decided);
     let running = recorder.running();
 
@@ -605,7 +705,7 @@ pub async fn tick<R: Recorder>(
             recorder.extend(&r.id, until);
             continue;
         }
-        match recorder.start(r, until) {
+        match recorder.start(r, until).await {
             // Deferred: recording yields to live viewers rather than opening
             // an over-cap connection that corrupts them.
             Ok(None) => {}
@@ -880,8 +980,15 @@ pub(crate) async fn decisions(
     s: &AppState,
 ) -> sqlx::Result<(BTreeMap<String, Outcome>, HashMap<String, String>)> {
     let rows = pending(&s.pool).await?;
+    let other = match &s.dvr {
+        Some(d) => {
+            d.refresh().await;
+            elsewhere(d, &rows).await
+        }
+        None => Elsewhere::new(),
+    };
     let cap = |g: &str| s.dvr.as_ref().map_or(usize::MAX, |d| d.capacity(g));
-    let decided = plan::assign(&plan_items(&rows, &HashMap::new()), &cap);
+    let decided = plan::assign(&plan_items(&rows, &airings_of(&other)), &cap);
     let titles = rows.into_iter().map(|r| (r.id, r.title)).collect();
     Ok((decided, titles))
 }

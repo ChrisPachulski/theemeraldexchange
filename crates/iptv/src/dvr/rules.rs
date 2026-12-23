@@ -971,6 +971,7 @@ pub async fn expand<R: Recorder>(
     now: DateTime<Utc>,
 ) -> sqlx::Result<ExpandReport> {
     let mut report = ExpandReport::default();
+    recorder.refresh().await;
     let rules = list_rules(pool).await?;
     let linked: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM dvr_recordings WHERE rule_id IS NOT NULL
@@ -1062,17 +1063,39 @@ pub async fn expand<R: Recorder>(
             repeats.insert(rec.id.clone(), others);
         }
     }
-    let alternates: HashMap<String, Vec<plan::Airing>> = repeats
-        .iter()
-        .map(|(id, cs)| (id.clone(), cs.iter().map(Candidate::airing).collect()))
-        .collect();
+    // The same channel on another tuner device comes first among the
+    // alternatives: same showing, other tuners.
+    let other = super::elsewhere(recorder, &rows).await;
+    let mut alternates: HashMap<String, Vec<plan::Airing>> = HashMap::new();
+    for rec in &rows {
+        let mut list: Vec<plan::Airing> = other
+            .get(&rec.id)
+            .into_iter()
+            .flatten()
+            .map(|(a, _, _)| a.clone())
+            .collect();
+        list.extend(repeats.get(&rec.id).into_iter().flatten().map(Candidate::airing));
+        if !list.is_empty() {
+            alternates.insert(rec.id.clone(), list);
+        }
+    }
     let decided = plan::assign(&plan_items(&rows, &alternates), &|g: &str| {
         recorder.capacity(g)
     });
     for rec in &rows {
-        if let Some(Outcome::Record(p)) = decided.get(&rec.id)
-            && p.airing > 0
-            && let Some(c) = repeats.get(&rec.id).and_then(|cs| cs.get(p.airing - 1))
+        let Some(Outcome::Record(p)) = decided.get(&rec.id) else {
+            continue;
+        };
+        if p.airing == 0 {
+            continue;
+        }
+        let devices = other.get(&rec.id).map_or(&[][..], |v| v);
+        if let Some((_, id, name)) = devices.get(p.airing - 1) {
+            super::rechannel(pool, &mut rec.clone(), *id, name, now).await?;
+            report.moved += 1;
+        } else if let Some(c) = repeats
+            .get(&rec.id)
+            .and_then(|cs| cs.get(p.airing - 1 - devices.len()))
             && retime(pool, rec, c, false, now).await?
         {
             report.moved += 1;
