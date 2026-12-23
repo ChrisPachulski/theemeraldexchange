@@ -59,7 +59,7 @@ const gateway = spawn(bin, [], {
   },
 })
 
-let code = 1
+let code: number
 try {
   const until = Date.now() + 30_000
   while (!(await fetch(`${base}/api/health`).then((r) => r.ok, () => false))) {
