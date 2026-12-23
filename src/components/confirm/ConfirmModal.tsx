@@ -1,3 +1,4 @@
+import { isTvMode } from '../../tv/mode'
 import { useEffect, useRef, useState } from 'react'
 import { useDialogDismiss } from '../../lib/useDialogDismiss'
 import './ConfirmModal.css'
@@ -79,6 +80,10 @@ export function ConfirmModal({ intent, onClose }: Props) {
         // Confirm is focused, Enter is intercepted and does nothing — user
         // must click intentionally.
         if (e.key !== 'Enter') return
+        // A TV remote has no click: Enter (OK) is its only way to act. The
+        // safeguard still holds there, because the dialog opens on Cancel
+        // and the viewer has to move to the confirming button first.
+        if (isTvMode() && document.activeElement !== cancelBtnRef.current) return
         e.preventDefault()
         e.stopPropagation()
         if (document.activeElement === cancelBtnRef.current) handleClose()
