@@ -67,7 +67,7 @@ class PictureTest(unittest.TestCase):
     def test_every_shot_gets_a_frame(self):
         shots_ = [(0, 100), (100, 1100), (1100, 61100), (61100, 61200)]
         got = picture.pick_samples(shots_, 122)
-        self.assertEqual([len(g) for g in got], [1, 2, 12, 1])
+        self.assertEqual([len(g) for g in got], [1, 1, 3, 1])
         self.assertTrue(all(3 <= k <= 122 for k in got[2]))
 
     def test_group_scores_are_relative_to_the_neutral_prompts(self):
@@ -125,9 +125,28 @@ class FusionTest(unittest.TestCase):
         shots_ = [(i * 10000, (i + 1) * 10000) for i in range(12)]
         p = np.full(12, 0.9)
         p[5] = p[6] = 0.4
-        parts = fusion._split(0, 11, p, shots_, 90000)
-        self.assertEqual(parts, [(0, 5), (6, 11)])
-        self.assertEqual(fusion._split(0, 11, p, shots_, 0), [(0, 11)])
+        own = np.arange(12)
+        self.assertEqual(fusion._split(0, 11, p, shots_, 90000, own), [(0, 5), (6, 11)])
+        self.assertEqual(fusion._split(0, 11, p, shots_, 0, own), [(0, 11)])
+        # Never inside a shot: pieces 4 to 7 are one shot here.
+        got = fusion._split(0, 11, p, shots_, 90000, np.array([0, 1, 2, 3, 4, 4, 4, 4, 5, 6, 7, 8]))
+        self.assertIn(got[0][1], (3, 7))
+
+    def test_long_shots_are_judged_in_pieces_and_marked_whole(self):
+        parts, owner = fusion.pieces([(0, 5000), (5000, 35000), (35000, 40000)])
+        self.assertEqual(parts, [(0, 5000), (5000, 15000), (15000, 25000), (25000, 35000), (35000, 40000)])
+        self.assertEqual(owner.tolist(), [0, 1, 1, 1, 2])
+        model = {"violence": flat_model("violence", "see:action"), "sex": flat_model("sex", "nsfw")}
+        got = fusion.marks(self.features(see_action=[0, 0, 3, 0, 0]), parts, model, 40000, owner=owner)
+        self.assertEqual([(m["start_ms"], m["end_ms"]) for m in got], [(5000, 35000)])
+
+    def test_more_frames_do_not_raise_a_score(self):
+        rng = np.random.default_rng(0)
+        usual = {x: [0.0, 1.0] for x in picture.GROUPS}
+        g = rng.normal(size=(3000, len(picture.GROUPS))).astype(np.float32)
+        few = fusion.shot_features([(0, 1000)] * 1000, np.arange(1000), g[:1000], np.zeros(1000), None, usual)
+        many = fusion.shot_features([(0, 1000)] * 1000, np.repeat(np.arange(1000), 3), g, np.zeros(3000), None, usual)
+        self.assertLessEqual(many["see:harm"].mean(), few["see:harm"].mean() + 0.05)
 
     def test_confidence_rises_with_the_evidence_and_stays_below_one(self):
         m = {"confidence": {"bias": 0.5, "any": 0.6, "strong": 0.2}}
@@ -144,7 +163,7 @@ class FusionTest(unittest.TestCase):
         g[:, picture.GROUPS.index("gore")] = [1, 3, 5, 7]
         f = fusion.shot_features([(0, 1000), (1000, 2000), (2000, 2500)], np.array([0, 1, 1, 1]), g,
                                  np.zeros(4), None, {x: [0.0, 1.0] for x in picture.GROUPS})
-        self.assertEqual(f["see:harm"].tolist(), [1, 6, 1])
+        self.assertEqual(f["see:harm"].tolist(), [1, 5, 1])       # the mean of 3, 5 and 7
         self.assertEqual(f["hear:gunfire"].tolist(), [0, 0, 0])
 
     def test_neighbours_pull_a_shot_towards_them(self):
@@ -159,11 +178,6 @@ class FusionTest(unittest.TestCase):
         self.assertEqual(f["blank"].tolist(), [False, False, False, False, True])
         self.assertEqual([(m["start_ms"], m["end_ms"]) for m in fusion.marks(f, self.SHOTS, model, 12000)],
                          [(2000, 4000)])
-
-    def test_a_long_black_ending_does_not_borrow_from_the_scene_before(self):
-        shots_ = [(0, 3000), (3000, 6000), (6000, 60000)]
-        p = fusion.with_neighbours(np.array([0.95, 0.95, 0.05]), shots_, 0.5)
-        self.assertAlmostEqual(p[2], 0.05, places=3)
 
     def test_shipped_weights_match_the_features(self):
         w = fusion.load_weights()

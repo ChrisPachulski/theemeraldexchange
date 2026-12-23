@@ -4,7 +4,8 @@
     fit_fusion.py DATA_DIR --hold-out filmA,filmB -o fusion_weights.json
 
 DATA_DIR holds one FILM.npz per film with the evidence and the labels:
-    shots     (n, 2) start and end in ms
+    shots     (n, 2) start and end in ms of every piece, see fusion.pieces
+    owner     (n,) the shot each piece is from
     violence, sex    (n,) hand label 0-3 per shot, -1 = not judged
     shot_of, groups, nsfw    as returned by pipeline.picture_evidence
     sounds    (seconds, sound.KEYS)
@@ -61,7 +62,7 @@ def load(directory: str) -> dict:
         d = np.load(path)
         films[os.path.basename(path)[:-4]] = {
             "shots": [tuple(map(int, s)) for s in d["shots"]], "group": str(d["group"]),
-            "violence": d["violence"], "sex": d["sex"],
+            "owner": d["owner"], "violence": d["violence"], "sex": d["sex"],
             "evidence": (d["shot_of"], d["groups"], d["nsfw"], d["sounds"])}
     return films
 
@@ -119,7 +120,7 @@ def evaluate(films: dict, model_for, cat: str) -> dict:
     per = {}
     for name, f in films.items():
         dur = f["shots"][-1][1]
-        marks = fusion.marks(f["features"], f["shots"], model_for(name), dur, [cat])
+        marks = fusion.marks(f["features"], f["shots"], model_for(name), dur, [cat], f["owner"])
         labels = [{"category": cat, "level": int(v), "start_ms": s, "end_ms": e}
                   for (s, e), v in zip(join(f["shots"], f[cat]), join_levels(f["shots"], f[cat]))]
         doc = {"film": name, "duration_ms": dur, "labels": labels}
@@ -207,10 +208,10 @@ def fit_confidence(films: dict, model_for, cat: str) -> dict:
     rows, right = [], []
     for name, f in films.items():
         m = {**model_for(name), "enter": 0.25, "stay": 0.25, "bridge": 0, "longest_ms": 0}
-        for run in fusion.found(f["features"], f["shots"], {cat: m}, cat):
+        for run in fusion.found(f["features"], f["shots"], {cat: m}, cat, f["owner"]):
             rows.append([fusion._logit(run["any"]), fusion._logit(run["strong"])])
             right.append(float((f[cat][run["first"]:run["last"] + 1] > 0).any()))
-    if len(set(right)) < 2 or len(rows) < 10:
+    if min(sum(right), len(right) - sum(right)) < 10:
         return {}
     mean = np.mean(rows, axis=0).tolist()
     x, y = np.array(rows + [mean, mean]), np.array(right + [1.0, 0.0])

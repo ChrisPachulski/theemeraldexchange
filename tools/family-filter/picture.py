@@ -185,9 +185,9 @@ def _unit(x: np.ndarray) -> np.ndarray:
 # ----------------------------------------------------------------- sampling
 
 def pick_samples(shots: Sequence[tuple[int, int]], n_frames: int, fps: float = SAMPLE_FPS,
-                 every_s: float = 2.0, most: int = 12) -> list[list[int]]:
-    """Sampled-frame indexes for each shot: at least two where the shot has two,
-    about one per `every_s`, at most `most`, evenly spread and off the edges."""
+                 every_s: float = 4.0, most: int = 3) -> list[list[int]]:
+    """Sampled-frame indexes for each piece of film: one per `every_s` begun, at most `most`,
+    evenly spread and off the edges."""
     out = []
     for s, e in shots:
         a, b = int(np.ceil(s * fps / 1000)), int(np.ceil(e * fps / 1000)) - 1
@@ -196,6 +196,6 @@ def pick_samples(shots: Sequence[tuple[int, int]], n_frames: int, fps: float = S
             out.append([min(n_frames - 1, int(round((s + e) / 2 * fps / 1000)))])
             continue
         have = b - a + 1
-        want = min(have, most, max(2, int(round((e - s) / 1000 / every_s))))
+        want = min(have, most, max(1, int(np.ceil((e - s) / 1000 / every_s))))
         out.append(sorted({a + int((k + 0.5) * have / want) for k in range(want)}))
     return out
