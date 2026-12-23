@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use crate::{
     AppState, artwork::Store as ArtworkStore, build_router, config::Config, db::Db,
     spawn_codec_tag_backfill, spawn_duplicate_gate, spawn_language_gate, spawn_marker_detection,
-    spawn_scheduler, spawn_subtitle_prep, spawn_text_gate, tmdb::TmdbClient,
+    spawn_room_cleanup, spawn_scheduler, spawn_subtitle_prep, spawn_text_gate, tmdb::TmdbClient,
 };
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -68,6 +68,8 @@ pub async fn serve(
     // Fill the 0017 video_codec_tag for HEVC mp4 rows scanned before it, so an
     // hev1 file (no picture on AVPlayer) stops direct-playing without a rescan.
     let _codec_tags = spawn_codec_tag_backfill(state.clone());
+    // Expired room-measuring sessions and their encoded test programmes.
+    let _room_cleanup = spawn_room_cleanup(state.clone());
     // Flag episode slots of one show that hold the same recording (a
     // mislabelled release); flags only, never removes a file.
     let _duplicate_gate = spawn_duplicate_gate(state.clone());

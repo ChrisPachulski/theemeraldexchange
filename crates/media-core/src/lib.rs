@@ -35,6 +35,7 @@ pub mod podcasts;
 pub mod probe;
 pub mod rate_limit;
 pub mod release_name;
+pub mod room;
 pub mod route_table;
 pub mod routes;
 pub mod runtime_evidence;
@@ -370,6 +371,21 @@ pub fn spawn_codec_tag_backfill(state: AppState) -> tokio::task::JoinHandle<()> 
             codec_tags::BackfillPacing::default(),
         )
         .await;
+    })
+}
+
+/// Spawn room-correction housekeeping: drop the test programmes an earlier
+/// build encoded, then delete expired measuring sessions every hour. Detached
+/// in `main`.
+pub fn spawn_room_cleanup(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        routes::clear_room_programmes(&state).await;
+        loop {
+            if let Err(e) = routes::purge_room_sessions(&state).await {
+                tracing::warn!("room session cleanup failed: {e}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
     })
 }
 

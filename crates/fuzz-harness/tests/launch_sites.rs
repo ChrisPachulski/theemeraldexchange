@@ -153,7 +153,7 @@ fn hostile_values_stay_inert_operands_at_every_launch_site() {
             list.push(s);
         }
     }
-    assert_eq!(benign.len(), 38, "{:?}", benign.keys());
+    assert_eq!(benign.len(), 40, "{:?}", benign.keys());
     let mut refused = 0;
     for v in HOSTILE {
         check(v, &benign, &mut refused);

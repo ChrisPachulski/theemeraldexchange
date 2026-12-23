@@ -212,6 +212,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0035_plex_import_seen",
         include_str!("../migrations/0035_plex_import_seen.sql"),
     ),
+    (
+        36,
+        "0036_room_correction",
+        include_str!("../migrations/0036_room_correction.sql"),
+    ),
 ];
 
 #[derive(Clone)]

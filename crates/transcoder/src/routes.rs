@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use std::time::Duration;
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::header::{AUTHORIZATION, USER_AGENT};
@@ -31,6 +31,7 @@ use media_core::capability::ClientCaps;
 use media_core::config::PrincipalMode;
 use media_core::launch::{self, Tool};
 use media_core::models::MediaFileRow;
+use media_core::room::{PlayableRoom, RoomMatrix, RoomWire};
 use media_core::route_table::mount;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,9 +39,9 @@ use serde_json::{Value, json};
 use crate::concurrency::Busy;
 use crate::langid::{LangId, LangIdRequest};
 use crate::plan::{
-    ShortAudio, StreamEnds, TranscodePlan, may_copy_dolby_vision, needs_audio_start_probe,
-    pad_short_audio, plan_sidecar_subtitle, plan_transcode, plan_transcode_forced,
-    reencode_late_packet_configured_audio, short_primary_audio,
+    ShortAudio, StreamEnds, TranscodePlan, apply_room, may_copy_dolby_vision,
+    needs_audio_start_probe, pad_short_audio, plan_sidecar_subtitle, plan_transcode,
+    plan_transcode_forced, reencode_late_packet_configured_audio, short_primary_audio,
 };
 use crate::session::{SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index};
 use crate::subs::prepare::{PrepareEnv, PrepareError, PrepareRequest, Tools as SubtitleTools};
@@ -134,6 +135,10 @@ pub fn require_media_root(
     Ok(())
 }
 
+/// A grant carries a room-correction profile's filters: at most 64 filters of
+/// 32768 samples, 11.2 MB as base64.
+const GRANT_BODY_LIMIT: usize = 12 * 1024 * 1024;
+
 /// Build the router. Public health/version; authed `/api/transcode/*`. The
 /// routes are data ([`TRANSCODE_ROUTES`], which the gateway also allow-lists
 /// from): a new route needs an entry there, an arm in [`handler`] and a
@@ -155,7 +160,7 @@ fn handler(id: TranscodeRoute, m: MethodFilter) -> MethodRouter<AppState> {
     match id {
         TranscodeRoute::Health => on(m, health),
         TranscodeRoute::Version => on(m, version),
-        TranscodeRoute::Grant => on(m, grant),
+        TranscodeRoute::Grant => on(m, grant).layer(DefaultBodyLimit::max(GRANT_BODY_LIMIT)),
         TranscodeRoute::Warm => on(m, warm),
         TranscodeRoute::LangId => on(m, langid),
         TranscodeRoute::SubtitlesPrepare => on(m, subtitles_prepare),
@@ -354,6 +359,10 @@ pub struct GrantRequest {
     /// `ClientCaps` — it's a per-grant mode, not a capability.
     #[serde(default)]
     pub force_transcode: bool,
+    /// Room-correction filters to play the audio through; they need a session
+    /// even for a file that could direct-play. Absent = the original sound.
+    #[serde(default)]
+    pub room: Option<RoomWire>,
 }
 
 /// Browse-time keyframe prewarm. media-core fires this (fire-and-forget) when a
@@ -725,6 +734,7 @@ async fn grant(
         sub,
         start_secs,
         force_transcode,
+        room,
     } = req;
     let input_path = file.path.clone();
     // Confinement runs BEFORE anything touches the path (the Dolby Vision
@@ -801,7 +811,8 @@ async fn grant(
         .max_bitrate
         .filter(|bps| *bps > 0)
         .and_then(|bps| u32::try_from(bps / 1000).ok());
-    let mut plan = if force_transcode {
+    let room_requested = room.is_some();
+    let mut plan = if force_transcode || room_requested {
         plan_transcode_forced(&row, &caps)
     } else {
         plan_transcode(&row, &caps)
@@ -813,6 +824,20 @@ async fn grant(
         && let Some(dv) = crate::dovi::probe_p8(state.sessions.ffmpeg_bin(), &input_path).await
     {
         plan.copy_dolby_vision(dv);
+    }
+    if let Some(wire) = room {
+        match RoomMatrix::from_wire(&wire) {
+            // Without a measured gain (logged there) the original plays.
+            Ok(matrix) => {
+                if let Some(gain) = state.sessions.fir_probe().gain().await {
+                    let room = Arc::new(PlayableRoom::new(matrix, gain));
+                    apply_room(&mut plan, &row, &caps, &room);
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "unusable room filters; playing the original sound");
+            }
+        }
     }
 
     // A copied AC-3/E-AC-3 track that starts late breaks the fMP4 init segment
@@ -959,7 +984,7 @@ async fn grant(
                     crate::trickplay::AUDIO_MASTER_NAME
                 )
             });
-            Json(json!({
+            let mut answer = json!({
                 "directPlay": false,
                 "transcode": true,
                 "startSecs": state.sessions.media_start_secs(&session_id).await,
@@ -971,8 +996,11 @@ async fn grant(
                 "subtitle": subtitle,
                 "subtitles": subtitles,
                 "subtitlesUrl": format!("/api/transcode/session/{session_id}/subtitles"),
-            }))
-            .into_response()
+            });
+            if room_requested {
+                answer["roomCorrected"] = json!(plan.plays_corrected());
+            }
+            Json(answer).into_response()
         }
         Err(StartError::Busy(Busy { cpu_cap })) => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -4463,5 +4491,90 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn room_and_original_sessions_never_share_and_each_keeps_its_filters() {
+        use media_core::room::{FirGain, FirProbe};
+        let tmp = tempfile::tempdir().unwrap();
+        let limits = Caps {
+            max_total: 4,
+            max_cpu: 4,
+        };
+        let mut unmeasured = state_with(&tmp, limits, PrincipalMode::Off);
+        unmeasured.sessions = unmeasured
+            .sessions
+            .with_fir_probe(FirProbe::new("/nonexistent/ffmpeg"));
+        let mut measured = unmeasured.clone();
+        measured.sessions = measured
+            .sessions
+            .with_fir_probe(FirProbe::known(FirGain::new(1.0).unwrap()));
+        let app = router(measured);
+        let mut file = h264_file();
+        file.audio_tracks_json = "[{\"index\":1,\"codec\":\"ac3\",\"channels\":6}]".into();
+        // The full size a grant may have: 64 filters of 16384 samples.
+        let taps = 16_384;
+        let mut filters = vec![0u8; 64 * taps * 4];
+        for f in filters.chunks_exact_mut(taps * 4) {
+            f[..4].copy_from_slice(&0.01f32.to_le_bytes());
+        }
+        let pairs: Vec<[usize; 2]> = (0..8).flat_map(|i| (0..8).map(move |o| [i, o])).collect();
+        let room = json!({
+            "layout": "7.1", "taps": taps, "latency_samples": 100, "pairs": pairs,
+            "filters": base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD, &filters),
+        });
+        let body = |room: Option<&Value>| {
+            let mut b = json!({
+                "file": file,
+                "caps": { "containers": ["mp4"], "video_codecs": ["h264"], "native_hls": true },
+                "media_kind": "movie", "media_id": 7, "sub": "u"
+            });
+            if let Some(room) = room {
+                b["room"] = room.clone();
+            }
+            b
+        };
+        let dir = |v: &Value| {
+            let id = v["sessionId"].as_str().unwrap();
+            tmp.path().join("sessions").join(dir_name(id))
+        };
+
+        let plain = grant_json(&app, body(None)).await;
+        assert!(!dir(&plain).join("room.wav").exists());
+        let corrected = grant_json(&app, body(Some(&room))).await;
+        assert_ne!(plain["sessionId"], corrected["sessionId"]);
+        assert!(corrected["plan"]["audio"]["RoomCorrected"].is_object());
+        assert_eq!(corrected["roomCorrected"], true);
+        assert!(plain.get("roomCorrected").is_none());
+        let wav = std::fs::metadata(dir(&corrected).join("room.wav")).unwrap();
+        assert_eq!(wav.len(), 58 + 64 * taps as u64 * 4);
+        // The same request again is the same playback; without the profile it
+        // is not.
+        let again = grant_json(&app, body(Some(&room))).await;
+        assert_eq!(again["sessionId"], corrected["sessionId"]);
+        let back = grant_json(&app, body(None)).await;
+        assert_ne!(back["sessionId"], corrected["sessionId"]);
+        assert_eq!(back["plan"], plain["plan"]);
+
+        // Filters that make no sense play the original sound.
+        let mut bad = room.clone();
+        bad["filters"] = json!("AAAA");
+        let v = grant_json(&app, body(Some(&bad))).await;
+        for op in ["audio", "video"] {
+            assert_eq!(v["plan"][op], plain["plan"][op]);
+        }
+        assert_eq!(v["roomCorrected"], false);
+
+        // So does an ffmpeg whose afir cannot be measured.
+        let v = grant_json(&router(unmeasured), body(Some(&room))).await;
+        assert_eq!(v["roomCorrected"], false);
+        for op in ["audio", "video"] {
+            assert_eq!(v["plan"][op], plain["plan"][op]);
+        }
+    }
+
+    fn dir_name(id: &str) -> String {
+        id.replace(':', "_")
     }
 }

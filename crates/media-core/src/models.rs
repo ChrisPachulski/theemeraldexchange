@@ -217,6 +217,26 @@ impl MediaFileRow {
     }
 }
 
+/// True for a BCP-47 / ISO-639 English audio language tag ("en", "eng",
+/// "en-US", or the bare word "english"). Tag-only, like the client's
+/// `AudioPreference.isEnglish`, so "bn"/"Bengali" never reads as English.
+fn is_english_lang(tag: &str) -> bool {
+    let t = tag.trim().to_ascii_lowercase();
+    t == "en" || t == "eng" || t == "english" || t.starts_with("en-") || t.starts_with("en_")
+}
+
+/// Audio-relative index (`-map 0:a:<n>`) of the track to play: the first
+/// English-tagged audio track, else 0 (the file's first audio). Some releases
+/// flag a foreign track DEFAULT (e.g. Italian on "Hoppers"), so `0:a:0` blindly
+/// played the wrong language; this forces English — the same default-to-English
+/// correction Plex/Jellyfin apply, and the client's `AudioPreference` mirrors.
+pub fn preferred_audio_index(file: &MediaFileRow) -> usize {
+    file.audio_tracks()
+        .iter()
+        .position(|t| t.language.as_deref().map(is_english_lang).unwrap_or(false))
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
