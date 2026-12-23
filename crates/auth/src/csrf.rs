@@ -51,6 +51,17 @@ const PACKAGED_APP_BOOTSTRAP_PATHS: &[&str] =
 /// exemption would disarm the gate on the cookie-minting auth POSTs.
 const TOKEN_AUTH_PREFIXES: &[&str] = &["/api/transcode/session/"];
 
+/// The media a player fetches with the `?t=` stream token as its credential. A
+/// `<video crossorigin>` cannot send a bearer, so a packaged app needs these
+/// replies readable by token alone. Not the m3u export, which lists channels.
+const STREAM_PREFIXES: &[&str] = &[
+    "/api/transcode/session/",
+    "/api/media/stream/",
+    "/api/iptv/stream/",
+    "/api/dvr/recordings/",
+    "/api/tmdb/trailer/",
+];
+
 /// The global gate: POST/PUT/PATCH/DELETE need a trusted Origin unless they
 /// carry no ambient credential (Bearer-only, `?t=`-only on a token route, or a
 /// native bootstrap).
@@ -88,7 +99,8 @@ pub async fn require_trusted_origin(
 
 /// The rules for [`PACKAGED_APP_ORIGINS`], outside [`require_safe_origin`]. A
 /// page there may pair, and may act and read replies with a live device token.
-/// Any other write is refused, and any other reply carries no CORS headers.
+/// Any other write is refused, and any other reply carries no CORS headers,
+/// except media that the server served on its `?t=` token alone.
 /// Allow-credentials is never sent, and a request with a cookie never qualifies.
 pub async fn packaged_app_access(
     State(st): State<AuthState>,
@@ -132,14 +144,24 @@ pub async fn packaged_app_access(
                     false
                 }
             });
+    let by_stream_token = !trusted
+        && matches!(*req.method(), Method::GET | Method::HEAD)
+        && !req.headers().contains_key(header::COOKIE)
+        && has_stream_token(req.uri())
+        && STREAM_PREFIXES
+            .iter()
+            .any(|p| req.uri().path().starts_with(p));
     if !trusted && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         return forbidden("bad_origin");
     }
     let mut res = next.run(req).await;
+    let status = res.status();
     let h = res.headers_mut();
     // The allow-list's CORS layer sets this on every reply.
     h.remove(header::ACCESS_CONTROL_ALLOW_CREDENTIALS);
-    if trusted {
+    // A success on these routes means the token was accepted: nothing else on
+    // the request could have authorized it.
+    if trusted || (by_stream_token && status.is_success()) {
         allow_origin(h, origin);
         h.insert(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
@@ -200,8 +222,8 @@ fn bearer_only(headers: &HeaderMap) -> bool {
         && !has_cookie_value(headers)
 }
 
-/// A non-empty first `t` query value, no cookie, on a token-authed route.
-fn stream_token_only(uri: &Uri, headers: &HeaderMap) -> bool {
+/// A non-empty first `t` query value.
+fn has_stream_token(uri: &Uri) -> bool {
     let token = uri.query().and_then(|q| {
         q.split('&').find_map(|kv| {
             let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
@@ -209,6 +231,11 @@ fn stream_token_only(uri: &Uri, headers: &HeaderMap) -> bool {
         })
     });
     token.is_some_and(|t| !t.is_empty())
+}
+
+/// A non-empty first `t` query value, no cookie, on a token-authed route.
+fn stream_token_only(uri: &Uri, headers: &HeaderMap) -> bool {
+    has_stream_token(uri)
         && !has_cookie_value(headers)
         && TOKEN_AUTH_PREFIXES
             .iter()
