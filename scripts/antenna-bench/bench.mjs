@@ -234,6 +234,7 @@ async function zap() {
         x.already_tuned = held.some((h) => h.channel === x.channel && h.from < x.click_unix_ms && h.to > x.click_unix_ms)
         // How old the first frame was when it was shown.
         x.behind_live_s = x.match[0]?.verdict === 'right' ? x.match[0].behind_live_s : null
+        x.loop_s = x.match[0]?.loop_s ?? null
       }
       const scored = samples.filter((x) => !x.setup)
       result.cells.push({ lock_ms: lockMs, pattern, hover_ms: hoverMs, tuners: Number(opt.tuners), summary: summarize(scored, timeoutMs), samples })
@@ -241,11 +242,11 @@ async function zap() {
     }
   }
   console.log(`\n${opt.label ?? ''} target=${opt.target} seed=${opt['plan-seed']}`)
-  console.log('| lock ms | pattern | n | p50 | p95 | max | failed | timed out | wrong picture | grant / manifest / segment / frame (median) |\n|---|---|---|---|---|---|---|---|---|---|')
+  console.log('| lock ms | pattern | n | p50 | p95 | max | faults | grant / manifest / segment / frame (median) |\n|---|---|---|---|---|---|---|---|')
   for (const c of result.cells) {
     const { summary: m } = c
     const p = m.median_parts_ms
-    console.log(`| ${c.lock_ms} | ${c.pattern} | ${m.n} | ${m.p50_ms} | ${m.p95_ms} | ${m.max_ms} | ${m.failures} | ${m.timeouts} | ${m.pictures.wrong ?? 0} | ${p.grant} / ${p.manifest} / ${p.first_segment} / ${p.first_frame} |`)
+    console.log(`| ${c.lock_ms} | ${c.pattern} | ${m.n} | ${m.p50_ms} | ${m.p95_ms} | ${m.max_ms} | ${JSON.stringify(m.faults)} | ${p.grant} / ${p.manifest} / ${p.first_segment} / ${p.first_frame} |`)
   }
 }
 

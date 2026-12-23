@@ -98,7 +98,7 @@ def main():
         v = judge(shot, s["file"], indexes)
         loop = loops[v["best"]]
         shown = v["frame"] * loop / len(indexes[v["best"]][0])
-        out.append({"sample": s["sample"], "k": s["k"], **v, "behind_live_s": round((s["unix_ms"] / 1000 - shown) % loop, 2)})
+        out.append({"sample": s["sample"], "k": s["k"], **v, "behind_live_s": round((s["unix_ms"] / 1000 - shown) % loop, 2), "loop_s": loop})
     json.dump(out, sys.stdout)
 
 

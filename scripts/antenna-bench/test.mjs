@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mintBearer, openBearer } from './lib/jwe.mjs'
 import { recordPlan, zapPlan } from './lib/plan.mjs'
-import { percentile, summarize } from './lib/stats.mjs'
+import { percentile, scoreOf, summarize } from './lib/stats.mjs'
 
 const files = ['a', 'b', 'c', 'd', 'a', 'b']
 
@@ -34,6 +34,16 @@ test('a flip goes back to where the viewer was', () => {
 test('the mix has its stated proportions', () => {
   const kinds = zapPlan({ pattern: 'mix', n: 40, files, seed: 3 }).filter((s) => !s.setup).map((s) => s.pattern)
   assert.deepEqual(['surf', 'random', 'flip'].map((k) => kinds.filter((x) => x === k).length), [20, 12, 8])
+})
+
+test('an old, blank or doubtful first picture counts as the timeout', () => {
+  const s = (o) => ({ outcome: 'ok', first_frame_ms: 100, picture: 'right', behind_live_s: 1, loop_s: 64, other_cpu_cores: 0, ...o })
+  for (const picture of ['unknown', 'unsure', 'none', 'wrong']) assert.equal(scoreOf(s({ picture }), 9000), 9000, picture)
+  assert.equal(scoreOf(s({}), 9000), 100)
+  assert.equal(scoreOf(s({ behind_live_s: 5 }), 9000), 100)
+  assert.equal(scoreOf(s({ behind_live_s: 5.1 }), 9000), 9000)
+  assert.equal(scoreOf(s({ behind_live_s: 63.8 }), 9000), 100, 'just ahead, not a lap behind')
+  assert.deepEqual(summarize([s({}), s({ behind_live_s: 9 }), s({ picture: 'none' })], 9000).faults, { stale: 1, unrecognised: 1 })
 })
 
 test('failures, timeouts and wrong pictures count as the timeout', () => {

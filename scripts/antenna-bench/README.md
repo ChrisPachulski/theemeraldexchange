@@ -46,13 +46,19 @@ One sample is one channel change:
   `first_segment` are when each response had fully arrived.
 - `moving_ms`: the first of ten frames in a row with no gap over 100 ms.
   `frozen_ms`: time after that in gaps over 250 ms, during the dwell.
-- **Failures count.** A failed grant, a timeout (`--timeout-ms`, default 30 s)
-  or another channel's picture enters the percentiles as the timeout value, and
-  is counted in its own column. Percentiles interpolate linearly.
+- **Failures count.** A failed grant, a timeout (`--timeout-ms`, default 30 s),
+  another channel's picture, a first picture nobody can name (blank, torn) or one
+  more than 5 s old enters the percentiles as the timeout value, and is counted
+  in its own column. Percentiles interpolate linearly.
+- `behind_live_s`: the first picture's age, from its place in the broadcast
+  against the wall clock. The broadcast is a loop (64 s for the made-up ones),
+  so an age is only known modulo the loop: 66 s old reads as 2 s.
+- A frame under a card laid over the video ("Reconnecting") is not a first
+  frame. `frames_under_a_cover` counts them.
 - **Whose picture it is** is decided from pixels: the first frame, and one
   about 0.7 s later, are matched against every frame of every stream on the air
   (`identify.py`). `right`, `wrong`, `unsure` (two streams fit alike) or
-  `unknown` (nothing fits); the last two are reported, not scored as failures.
+  `unknown` (nothing fits).
 
 Patterns come from a seeded generator (`lib/plan.mjs`): `surf` (channel up or
 down, runs of 2 to 6 presses), `flip` (back to the previous channel, a new pair
@@ -74,8 +80,7 @@ own row next to the same pattern without it.
 A service may keep channels tuned that nobody watches. `already_tuned` says, from
 the tuner's log, whether the clicked channel was. That is why the lineup has 24
 channels by default: with six channels and four tuners most random picks would
-be ready by luck. `behind_live_s` is how old the first frame was, to about half a
-second.
+be ready by luck.
 
 The files are spread over the channel numbers in turn, so some channels replay
 the same file. No scored change goes between two of those, since their pictures

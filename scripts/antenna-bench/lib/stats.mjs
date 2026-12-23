@@ -8,10 +8,24 @@ export function percentile(values, p) {
   return Math.round((v[lo] + (v[hi] - v[lo]) * (at - lo)) * 10) / 10
 }
 
+/** A first picture further than this behind the broadcast is an old one. */
+export const STALE_S = 5
+
+/** Why a change failed, or null. A picture nobody can name (blank, torn, or
+ *  fitting two streams alike) is not a channel change. */
+export function faultOf(s) {
+  if (s.outcome !== 'ok') return s.outcome
+  if (s.picture === 'wrong') return 'wrong'
+  if (s.picture !== 'right') return 'unrecognised'
+  // null: a run from before ages were taken. The age wraps at the loop length,
+  // so "just ahead" reads as nearly a whole loop.
+  return s.behind_live_s != null && s.behind_live_s > STALE_S && !(s.loop_s && s.behind_live_s > s.loop_s - 1) ? 'stale' : null
+}
+
 /** What one channel change is worth: its measured time, or the timeout when it
- *  failed, timed out or showed another channel's picture. Never dropped. */
+ *  failed in any way. Never dropped. */
 export function scoreOf(s, timeoutMs) {
-  return s.outcome === 'ok' && s.picture !== 'wrong' ? Math.min(s.first_frame_ms, timeoutMs) : timeoutMs
+  return faultOf(s) ? timeoutMs : Math.min(s.first_frame_ms, timeoutMs)
 }
 
 export function summarize(samples, timeoutMs) {
@@ -27,6 +41,10 @@ export function summarize(samples, timeoutMs) {
     max_ms: scores.length ? Math.max(...scores) : null,
     failures: samples.filter((s) => s.outcome === 'failed').length,
     timeouts: samples.filter((s) => s.outcome === 'timeout').length,
+    faults: samples.reduce((a, s) => {
+      const f = faultOf(s)
+      return f ? { ...a, [f]: (a[f] ?? 0) + 1 } : a
+    }, {}),
     pictures,
     // Channels the tuner was already sending when the viewer clicked.
     already_tuned: samples.filter((s) => s.already_tuned).length,

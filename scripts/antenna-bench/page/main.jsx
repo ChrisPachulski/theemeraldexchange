@@ -40,6 +40,15 @@ function firstOf(kind, since) {
 
 const FREEZE_MS = 250
 
+/** Is the video what the viewer sees at its middle and around it? A card laid
+ *  over it ("Reconnecting") is not a picture. */
+function covered(video) {
+  const { left, top, width, height } = video.getBoundingClientRect()
+  return [[0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.5, 0.2]].some(
+    ([x, y]) => document.elementFromPoint(left + width * x, top + height * y) !== video,
+  )
+}
+
 async function zap({ channel, timeoutMs, dwellMs, hoverMs = 0 }) {
   if (hoverMs) {
     player.hover(channel)
@@ -54,6 +63,11 @@ async function zap({ channel, timeoutMs, dwellMs, hoverMs = 0 }) {
       const onFrame = (_now, m) => {
         if (active !== me) return
         const at = Math.max(m.expectedDisplayTime, m.presentationTime)
+        if (frames.length === 0 && covered(video)) {
+          me.hidden = (me.hidden ?? 0) + 1
+          video.requestVideoFrameCallback(onFrame)
+          return
+        }
         frames.push([at, m.mediaTime])
         // The time above is already taken; reading the picture cannot move it.
         if (frames.length === 1) {
@@ -114,6 +128,7 @@ async function zap({ channel, timeoutMs, dwellMs, hoverMs = 0 }) {
     frozen_ms: round(frozen),
     longest_gap_ms: round(longest),
     frames: frames.length,
+    frames_under_a_cover: me.hidden ?? 0,
     size: me.size ?? null,
     refused: requests.filter((e) => e.responseStatus >= 400).map((e) => `${classify(e.name)} ${e.responseStatus}`),
     shots,
