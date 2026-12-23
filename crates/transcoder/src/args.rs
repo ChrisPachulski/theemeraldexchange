@@ -482,8 +482,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     push(&mut a, "+genpts");
     // Sources are filesystem paths by contract; without this ffmpeg treats
     // "https://…" / "concat:" / "subfile:" inputs as URLs (SSRF, file oracle).
-    push(&mut a, "-protocol_whitelist");
-    push(&mut a, "file");
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
     push(&mut a, "-i");
     a.push(file_arg(input));
 
@@ -872,13 +871,11 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
 /// * `source_index` — absolute stream index to extract (`-map 0:<index>`).
 /// * `out_path` — the sidecar file to write (the session dir's `subtitles.vtt`).
 pub fn sidecar_vtt_args(input: &str, source_index: i64, out_path: &str) -> Vec<String> {
-    vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "warning".into(),
-        "-nostdin".into(),
-        "-protocol_whitelist".into(),
-        "file".into(),
+    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "warning", "-nostdin"]
+        .map(String::from)
+        .into();
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend([
         "-i".into(),
         file_arg(input),
         // Map ONLY the chosen subtitle stream — the output carries no video or
@@ -893,7 +890,8 @@ pub fn sidecar_vtt_args(input: &str, source_index: i64, out_path: &str) -> Vec<S
         // stdin-null child (session ids are unique, so a real clash is unreachable).
         "-y".into(),
         out_path.to_string(),
-    ]
+    ]);
+    a
 }
 
 /// Compose the `-vf` filtergraph from scale / tone-map / burn-in. Returns
@@ -1186,11 +1184,13 @@ mod tests {
         // seekable VOD.
         let plan = transcode(VideoOp::Copy, AudioOp::Copy, SubtitleOp::None);
         let args = ffmpeg_args(&plan, "/lib/m.mkv", "/tmp/sess", 0, HwEncoder::Cpu);
-        let joined = args.join(" ");
+        let joined = args
+            .join(" ")
+            .replace(&media_core::local_input::LOCAL_INPUT.join(" "), "LOCAL");
         assert_eq!(
             joined,
             "-hide_banner -loglevel warning -nostdin -fflags +genpts \
-             -protocol_whitelist file -i /lib/m.mkv \
+             LOCAL -i /lib/m.mkv \
              -map 0:v:0 -map 0:a:0? -c:v copy -c:a copy \
              -f hls -hls_time 2 -hls_list_size 0 -hls_flags append_list \
              -hls_playlist_type event \

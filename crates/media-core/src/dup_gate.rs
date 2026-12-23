@@ -383,7 +383,7 @@ pub(crate) fn decode_args(path: &Path, window: WindowSpec) -> Vec<OsString> {
     let secs = |ms: u64| format!("{:.3}", ms as f64 / 1000.0);
     let mut args: Vec<OsString> = ["-nostdin", "-v", "error", "-ss"].map(Into::into).into();
     args.push(secs(window.start_ms).into());
-    args.extend(launch::FILE_ONLY.map(OsString::from));
+    args.extend(crate::local_input::LOCAL_INPUT.map(OsString::from));
     args.push("-i".into());
     args.push(launch::file_operand(path));
     args.extend(["-t".into(), secs(window.len_ms).into()]);

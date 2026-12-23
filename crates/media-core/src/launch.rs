@@ -5,7 +5,8 @@
 //! starts with `-` (an option), `concat:` / `subfile,,` / `http:` (a protocol),
 //! or a file whose contents name other files. [`command`] parses the finished
 //! argument list the way ffmpeg does and refuses to start it unless every
-//! input is one of the shapes below, under a protocol whitelist:
+//! input is one of the shapes below, under a protocol whitelist (and, for a
+//! file, the containers in [`crate::local_input`]):
 //!
 //! - an absolute path, or one [`file_operand`] made inert with `file:`;
 //! - an `http(s)://` URL, through the egress proxy;
@@ -20,15 +21,13 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
+use crate::local_input::LOCAL_INPUT;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Ffmpeg,
     Ffprobe,
 }
-
-/// Input option every local file is opened under: the demuxer may read files
-/// and nothing else, whatever the file's contents ask for.
-pub const FILE_ONLY: [&str; 2] = ["-protocol_whitelist", "file"];
 
 /// `path` as an operand that can only name a file. An absolute path already
 /// is one; anything else could read as an option or a protocol, so it gets
@@ -110,6 +109,7 @@ const VALUED: &[&str] = &[
     "filter_hw_device",
     "filter_threads",
     "force_key_frames",
+    "format_whitelist",
     "fps_mode",
     "frames",
     "g",
@@ -164,6 +164,7 @@ fn check_input(
     value: &str,
     format: Option<&str>,
     whitelist: Option<&str>,
+    containers: Option<&str>,
     proxied: bool,
 ) -> Result<(), String> {
     if format == Some("lavfi") {
@@ -178,6 +179,9 @@ fn check_input(
     };
     let allows = |p: &str| list.split(',').any(|l| l == p);
     if value.starts_with('/') || value.starts_with("file:") {
+        if containers != Some(LOCAL_INPUT[3]) {
+            return Err("a file input without local_input::LOCAL_INPUT".into());
+        }
         return allows("file")
             .then_some(())
             .ok_or_else(|| "a file input under a network whitelist".into());
@@ -220,7 +224,7 @@ fn check_output(value: &str) -> Result<(), String> {
 /// upstream URL carries the provider's credentials.
 pub fn check<S: AsRef<std::ffi::OsStr>>(tool: Tool, args: &[S]) -> Result<(), String> {
     let args: Vec<_> = args.iter().map(|a| a.as_ref().to_string_lossy()).collect();
-    let (mut format, mut whitelist, mut proxied) = (None, None, false);
+    let (mut format, mut whitelist, mut containers, mut proxied) = (None, None, None, false);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let name = arg.strip_prefix('-').filter(|n| !n.is_empty());
@@ -255,10 +259,11 @@ pub fn check<S: AsRef<std::ffi::OsStr>>(tool: Tool, args: &[S]) -> Result<(), St
         };
         match stem {
             "i" => {
-                check_input(value, format, whitelist, proxied)?;
-                (format, whitelist, proxied) = (None, None, false);
+                check_input(value, format, whitelist, containers, proxied)?;
+                (format, whitelist, containers, proxied) = (None, None, None, false);
             }
             "f" => format = Some(value.as_ref()),
+            "format_whitelist" => containers = Some(value.as_ref()),
             "protocol_whitelist" => whitelist = Some(value.as_ref()),
             "http_proxy" => proxied = true,
             _ => {}
@@ -334,6 +339,10 @@ impl Site {
 mod tests {
     use super::*;
 
+    const P: &str = LOCAL_INPUT[0];
+    const F: &str = LOCAL_INPUT[2];
+    const C: &str = LOCAL_INPUT[3];
+
     fn ffmpeg(args: &[&str]) -> Result<(), String> {
         check(Tool::Ffmpeg, args)
     }
@@ -342,8 +351,10 @@ mod tests {
     fn plain_inputs_pass() {
         ffmpeg(&[
             "-nostdin",
-            "-protocol_whitelist",
+            P,
             "file",
+            F,
+            C,
             "-i",
             "/lib/a -i b: |.mkv",
             "-c:v",
@@ -383,14 +394,7 @@ mod tests {
         .unwrap();
         check(
             Tool::Ffprobe,
-            &[
-                "-v",
-                "error",
-                "-protocol_whitelist",
-                "file",
-                "-i",
-                "file:-x.mkv",
-            ],
+            &["-v", "error", P, "file", F, C, "-i", "file:-x.mkv"],
         )
         .unwrap();
     }
@@ -414,13 +418,17 @@ mod tests {
             "lavfi",
         ] {
             assert!(
-                ffmpeg(&["-protocol_whitelist", "file,concat,http", "-i", input, "/o"]).is_err(),
+                ffmpeg(&[P, "file,concat,http", F, C, "-i", input, "/o"]).is_err(),
                 "{input}"
             );
         }
         assert!(ffmpeg(&["-i", "/a.mkv", "/o"]).is_err(), "no whitelist");
+        assert!(
+            ffmpeg(&[P, "file", "-i", "/a.mkv", "/o"]).is_err(),
+            "any container"
+        );
         // The whitelist belongs to one input, as in ffmpeg.
-        assert!(ffmpeg(&["-protocol_whitelist", "file", "-i", "/a", "-i", "/b", "/o"]).is_err());
+        assert!(ffmpeg(&[P, "file", F, C, "-i", "/a", "-i", "/b", "/o"]).is_err());
         assert!(
             ffmpeg(&["-protocol_whitelist", "http", "-i", "http://h/1.ts", "/o"]).is_err(),
             "no proxy"
@@ -439,7 +447,7 @@ mod tests {
             "a:b",
         ] {
             assert!(
-                ffmpeg(&["-protocol_whitelist", "file", "-i", "/a", out]).is_err(),
+                ffmpeg(&[P, "file", F, C, "-i", "/a", out]).is_err(),
                 "{out}"
             );
         }

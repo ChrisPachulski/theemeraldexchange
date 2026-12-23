@@ -293,13 +293,11 @@ pub(crate) fn probe_args(path: &str) -> Vec<String> {
         "format=duration:stream=index:stream_disposition=default:stream_tags=language",
         "-of",
         "json",
-        "-protocol_whitelist",
-        "file",
-        "-i",
     ]
     .map(String::from)
     .into();
-    a.push(launch::file_arg(path));
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend(["-i".into(), launch::file_arg(path)]);
     a
 }
 
@@ -315,7 +313,7 @@ pub(crate) fn window_args(
         .map(String::from)
         .into();
     a.extend([secs(start_ms), "-t".into(), secs(len_ms)]);
-    a.extend(launch::FILE_ONLY.map(String::from));
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
     a.extend(["-i".into(), launch::file_arg(path)]);
     a.extend(["-map".into(), format!("0:a:{stream}")]);
     a.extend(["-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000"].map(String::from));

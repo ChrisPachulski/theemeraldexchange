@@ -35,13 +35,11 @@ pub(crate) fn probe_args(path: &str) -> Vec<String> {
         "stream_side_data",
         "-print_format",
         "json",
-        "-protocol_whitelist",
-        "file",
-        "-i",
     ]
     .map(String::from)
     .into();
-    a.push(launch::file_arg(path));
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend(["-i".into(), launch::file_arg(path)]);
     a
 }
 

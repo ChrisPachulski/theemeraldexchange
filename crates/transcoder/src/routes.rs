@@ -439,13 +439,11 @@ pub(crate) fn dolby_args(path: &str) -> Vec<String> {
         "-show_streams",
         "-print_format",
         "json",
-        "-protocol_whitelist",
-        "file",
-        "-i",
     ]
     .map(String::from)
     .into();
-    a.push(launch::file_arg(path));
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend(["-i".into(), launch::file_arg(path)]);
     a
 }
 
@@ -483,13 +481,11 @@ pub(crate) fn audio_start_args(path: &str) -> Vec<String> {
         "stream=index,start_time",
         "-print_format",
         "json",
-        "-protocol_whitelist",
-        "file",
-        "-i",
     ]
     .map(String::from)
     .into();
-    a.push(launch::file_arg(path));
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend(["-i".into(), launch::file_arg(path)]);
     a
 }
 

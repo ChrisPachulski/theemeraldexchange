@@ -237,7 +237,7 @@ async fn fresh(path: &Path) -> bool {
 pub(crate) fn mux_args(video: &Path, audio: &Path, out: &Path) -> Vec<OsString> {
     let mut a: Vec<OsString> = ["-nostdin", "-loglevel", "error"].map(Into::into).into();
     for input in [video, audio] {
-        a.extend(launch::FILE_ONLY.map(OsString::from));
+        a.extend(media_core::local_input::LOCAL_INPUT.map(OsString::from));
         a.push("-i".into());
         a.push(launch::file_operand(input));
     }

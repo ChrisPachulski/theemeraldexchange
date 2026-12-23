@@ -149,7 +149,7 @@ pub(crate) fn packet_args(path: &Path) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["-v", "error", "-select_streams", "v:0"]
         .into_iter()
         .chain(["-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"])
-        .chain(launch::FILE_ONLY)
+        .chain(media_core::local_input::LOCAL_INPUT)
         .chain(["-i"])
         .map(OsString::from)
         .collect();

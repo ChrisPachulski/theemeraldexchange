@@ -264,11 +264,12 @@ async fn muxes_the_pair_into_one_file_and_reuses_it_while_fresh() {
     want.extend(pattern(100, 3));
     assert_eq!(std::fs::read(&path).unwrap(), want);
     let mux = ext.mux_dir.to_str().unwrap();
+    let local = media_core::local_input::LOCAL_INPUT.join(" ");
     assert_eq!(
         stubs.take("ffmpeg"),
         [format!(
-            "-nostdin -loglevel error -protocol_whitelist file -i {mux}/muxAAAAAAAA.v.part \
-             -protocol_whitelist file -i {mux}/muxAAAAAAAA.a.part \
+            "-nostdin -loglevel error {local} -i {mux}/muxAAAAAAAA.v.part \
+             {local} -i {mux}/muxAAAAAAAA.a.part \
              -map 0:v:0 -map 1:a:0 -c copy -movflags +faststart -f mp4 -y {mux}/muxAAAAAAAA.out.part"
         )]
     );

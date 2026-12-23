@@ -335,7 +335,7 @@ pub(crate) fn iframe_playlist(total_duration_secs: f64) -> Option<String> {
 /// This writes its OWN throwaway `thumb_index.m3u8` (ffmpeg requires an output
 /// playlist path); the served I-frame playlist is [`iframe_playlist`], not this.
 pub(crate) fn thumb_args(input: &str, session_dir: &str, interval: u32, width: u32) -> Vec<String> {
-    vec![
+    let mut a: Vec<String> = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "warning".into(),
@@ -353,8 +353,9 @@ pub(crate) fn thumb_args(input: &str, session_dir: &str, interval: u32, width: u
         "nokey".into(),
         "-threads".into(),
         "2".into(),
-        "-protocol_whitelist".into(),
-        "file".into(),
+    ];
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend([
         "-i".into(),
         media_core::launch::file_arg(input),
         "-map".into(),
@@ -384,7 +385,8 @@ pub(crate) fn thumb_args(input: &str, session_dir: &str, interval: u32, width: u
         "-hls_segment_filename".into(),
         format!("{session_dir}/thumb_%05d.ts"),
         format!("{session_dir}/thumb_index.m3u8"),
-    ]
+    ]);
+    a
 }
 
 /// ffmpeg argument vector for ONE alternate-audio rendition — a detached,
@@ -440,14 +442,9 @@ pub(crate) fn audio_renditions_args(
         a.push("-ss".into());
         a.push(start_secs.to_string());
     }
-    a.extend([
-        "-fflags".into(),
-        "+genpts".into(),
-        "-protocol_whitelist".into(),
-        "file".into(),
-        "-i".into(),
-        media_core::launch::file_arg(input),
-    ]);
+    a.extend(["-fflags".into(), "+genpts".into()]);
+    a.extend(media_core::local_input::LOCAL_INPUT.map(String::from));
+    a.extend(["-i".into(), media_core::launch::file_arg(input)]);
     for (audio_index, op) in tracks {
         a.extend([
             "-map".into(),
@@ -524,13 +521,8 @@ pub(crate) fn audio_master(variant_bandwidth_bps: u32, audio: &[AudioRendition])
 /// browser preview reuses the thumbnails the sampler already made instead of
 /// decoding the source again. Raw MJPEG of one frame is a plain JPEG file.
 pub(crate) fn thumb_jpeg_args(thumb_ts: &str, out_path: &str) -> Vec<String> {
-    [
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-nostdin",
-        "-protocol_whitelist",
-        "file",
+    let opts = ["-hide_banner", "-loglevel", "error", "-nostdin"];
+    let run = [
         "-i",
         thumb_ts,
         "-frames:v",
@@ -543,9 +535,12 @@ pub(crate) fn thumb_jpeg_args(thumb_ts: &str, out_path: &str) -> Vec<String> {
         "mjpeg",
         "-y",
         out_path,
-    ]
-    .map(String::from)
-    .to_vec()
+    ];
+    opts.into_iter()
+        .chain(media_core::local_input::LOCAL_INPUT)
+        .chain(run)
+        .map(String::from)
+        .collect()
 }
 
 #[cfg(test)]
@@ -862,7 +857,9 @@ mod tests {
             2,
             &crate::plan::AudioOp::Copy,
         );
-        let j = a.join(" ");
+        let j = a
+            .join(" ")
+            .replace(&media_core::local_input::LOCAL_INPUT.join(" "), "LOCAL");
         // Maps exactly the one (audio-relative) track, video/subs stripped.
         assert!(j.contains("-map 0:a:2?"), "{j}");
         assert!(j.contains("-vn -sn"), "{j}");
@@ -903,10 +900,12 @@ mod tests {
     fn native_audio_rendition_argv_is_pinned() {
         // The native (AppleCoreMedia) pass is unchanged by the web renditions:
         // no -ss, no timestamp offset, one track per process.
-        let j = audio_rendition_args("/m.mkv", "/s", 1, &crate::plan::AudioOp::Copy).join(" ");
+        let j = audio_rendition_args("/m.mkv", "/s", 1, &crate::plan::AudioOp::Copy)
+            .join(" ")
+            .replace(&media_core::local_input::LOCAL_INPUT.join(" "), "LOCAL");
         assert_eq!(
             j,
-            "-hide_banner -loglevel warning -nostdin -fflags +genpts -protocol_whitelist file -i /m.mkv \
+            "-hide_banner -loglevel warning -nostdin -fflags +genpts LOCAL -i /m.mkv \
              -map 0:a:1? -vn -sn -c:a copy -f hls -hls_time 2 -hls_list_size 0 \
              -hls_flags append_list -hls_playlist_type vod -hls_segment_type mpegts \
              -hls_segment_filename /s/audio_1_%05d.ts /s/audio_1.m3u8"
@@ -919,12 +918,14 @@ mod tests {
             (0, crate::plan::AudioOp::Copy),
             (2, crate::plan::AudioOp::EncodeAac { bitrate_kbps: 256 }),
         ];
-        let j = audio_renditions_args("/m.mkv", "/s", &tracks, 120, 30).join(" ");
+        let j = audio_renditions_args("/m.mkv", "/s", &tracks, 120, 30)
+            .join(" ")
+            .replace(&media_core::local_input::LOCAL_INPUT.join(" "), "LOCAL");
         // One input, seeked like the main pipeline.
         assert_eq!(j.matches(" -i ").count(), 1, "{j}");
         assert!(
             j.starts_with(
-                "-hide_banner -loglevel warning -nostdin -ss 120 -fflags +genpts -protocol_whitelist file -i /m.mkv "
+                "-hide_banner -loglevel warning -nostdin -ss 120 -fflags +genpts LOCAL -i /m.mkv "
             ),
             "{j}"
         );
@@ -969,7 +970,7 @@ mod tests {
     fn thumb_jpeg_args_convert_one_frame() {
         assert_eq!(
             thumb_jpeg_args("/s/thumb_00003.ts", "/s/thumb_00003.jpg.1.partial").join(" "),
-            "-hide_banner -loglevel error -nostdin -protocol_whitelist file -i /s/thumb_00003.ts -frames:v 1 \
+            "-hide_banner -loglevel error -nostdin LOCAL -i /s/thumb_00003.ts -frames:v 1 \
              -c:v mjpeg -q:v 5 -f mjpeg -y /s/thumb_00003.jpg.1.partial"
         );
     }

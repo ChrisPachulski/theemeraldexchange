@@ -87,7 +87,7 @@ pub(crate) fn probe_args(path: &Path) -> Vec<OsString> {
         .into_iter()
         .chain(["-show_format", "-show_streams", "-show_chapters"])
         .chain(["-analyzeduration", "10000000", "-probesize", "50000000"])
-        .chain(launch::FILE_ONLY)
+        .chain(crate::local_input::LOCAL_INPUT)
         .chain(["-i"])
         .map(OsString::from)
         .collect();
