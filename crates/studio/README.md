@@ -392,7 +392,7 @@ owner of each tenant) on both hosts, three at a time in parallel. After every
 response: nothing of the other tenant's on this host; staff-only data only to
 this tenant's owner; catalogue data only to this tenant's accounts unless it
 is public; a session from the other tenant is nobody. At the end: no write
-landed in the other tenant. Last run: 150 cases, 8,561 requests, 0 leaks.
+landed in the other tenant. Last run: 150 cases, 8,861 requests, 0 leaks.
 
 **Billing.** `tests/billing.rs`: every item of the Billing section over HTTP.
 `tests/billing_crash.rs`: seven commands stopped at six points each, with a
