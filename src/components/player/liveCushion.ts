@@ -32,7 +32,7 @@ export const CUSHION_BUILD_RATE = 0.9
 /** For the first three seconds or so of a cold channel, and whenever the
  *  reserve is that thin: a one-second segment must last until the next is made,
  *  listed and fetched. */
-export const CUSHION_URGENT_RATE = 0.7
+export const CUSHION_URGENT_RATE = 0.6
 /** Longer than a segment, so the lowest reading in it is between segments. */
 export const CUSHION_WINDOW_MS = 5000
 export const CUSHION_URGENT_WINDOW_MS = 3000
@@ -136,7 +136,7 @@ export function alignLiveStart(video: Pick<HTMLVideoElement, 'currentTime' | 'se
 }
 
 /** Between two asks for a playlist that has no new segment yet. */
-export const PLAYLIST_RETRY_MS = 200
+export const PLAYLIST_RETRY_MS = 100
 /** A feed that has listed nothing for this long is paused, not between segments. */
 export const PLAYLIST_HOLD_MS = 5000
 

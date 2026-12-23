@@ -5,7 +5,7 @@
 //   cargo test -p iptv --lib --no-run     # prints ENGINE_TEST_BINARY
 //   npx tsx scripts/live-start-web/measure.ts --bin ENGINE_TEST_BINARY --out FILE.json \
 //     --source realtime:1 [--src SPA_CHECKOUT] [--cold 5] [--cold-watch 8] \
-//     [--watch 1] [--watch-s 50] [--warm 3] [--warm-age 6] [--label NAME]
+//     [--watch 1] [--watch-s 50] [--warm 3] [--warm-age 6] [--rtt MS] [--label NAME]
 //
 // --source: PROFILE:GOP (the built-in origin: realtime|burst3, 1|2|irregular)
 // or capture:ID:DIR (a scripts/live-replay capture set).
@@ -45,6 +45,7 @@ const { values: a } = parseArgs({
     'watch-s': { type: 'string', default: '50' },
     warm: { type: 'string', default: '3' },
     'warm-age': { type: 'string', default: '6' },
+    rtt: { type: 'string', default: '0' },
   },
 })
 if (!a.bin || !a.out) throw new Error('--bin and --out are required')
@@ -130,6 +131,11 @@ try {
     })
     await tab.goto(url)
     await tab.waitForFunction(() => 'watchChannel' in window)
+    if (Number(a.rtt) > 0) {
+      const cdp = await tab.context().newCDPSession(tab)
+      const slow = { offline: false, latency: Number(a.rtt), downloadThroughput: -1, uploadThroughput: -1 }
+      await cdp.send('Network.emulateNetworkConditions', slow)
+    }
     // The page is up first, so the channel's clock starts with the watch.
     const grant = await json(`/bench/grant?id=${id}&phase=${phase}`)
     const alive = age > 0 ? setInterval(() => void fetch(engine + grant.url).catch(() => undefined), 2000) : undefined
@@ -159,7 +165,7 @@ try {
   for (let i = 0; i < warm; i++) runs.push(await run('warm', i, warm, 5, Number(a['warm-age'])))
   await browser.close()
   mkdirSync(dirname(resolve(a.out)), { recursive: true })
-  writeFileSync(a.out, JSON.stringify({ label: a.label, source: a.source, runs }))
+  writeFileSync(a.out, JSON.stringify({ label: a.label, source: a.source, rtt_ms: Number(a.rtt), runs }))
 } finally {
   // Only this run's own engine and origin.
   for (const c of children) {
