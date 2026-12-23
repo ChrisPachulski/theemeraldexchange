@@ -801,6 +801,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         "subtitle": subtitle,
         "subtitles": subtitles,
         "subtitlesUrl": subtitles_url,
+        "startSecs": handoff.get("startSecs").and_then(Value::as_f64),
         "trickplayUrl": trickplay,
     }))
     .into_response()

@@ -710,6 +710,7 @@ async fn grant(
             Json(json!({
                 "directPlay": false,
                 "transcode": true,
+                "startSecs": state.sessions.media_start_secs(&session_id).await,
                 "sessionId": session_id,
                 "plan": plan,
                 "manifestUrl": format!("/api/transcode/session/{session_id}/index.m3u8"),

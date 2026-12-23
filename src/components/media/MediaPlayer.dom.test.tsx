@@ -777,6 +777,12 @@ describe('MediaPlayer (mounted) — subtitles', () => {
     await tick(0)
     expect(engineProps.current?.subtitle?.offsetSecs).toBe(600)
     unmount()
+    // The session began at the segment before: its start wins.
+    playbackMock.mockResolvedValue(hlsGrant({ subtitles: [EN], startSecs: 598.5 }))
+    const snapped = mount({ startPositionSecs: 600 })
+    await tick(0)
+    expect(engineProps.current?.subtitle?.offsetSecs).toBe(598.5)
+    snapped.unmount()
     playbackMock.mockResolvedValue({ ...progressiveGrant(), subtitles: [EN] })
     mount({ startPositionSecs: 600 })
     await tick(0)

@@ -321,6 +321,10 @@ export type PlaybackGrant = {
    *  current list: fetch it (see `mediaApi.subtitleTracks`) to pick up tracks
    *  extracted after the grant. `null` when the title can have none. */
   subtitlesUrl?: string | null
+  /** HLS only: title time of the session's first frame. A resume starts at the
+   *  segment or keyframe before the offset asked for, so this can be a little
+   *  less than it. `null` when the server does not know. */
+  startSecs?: number | null
   /** The session's trick-play (I-frames-only) playlist, which drives the
    *  scrubber's seek previews. Re-encode sessions only; null otherwise. */
   trickplayUrl?: string | null
@@ -686,6 +690,7 @@ type RawPlaybackGrant = {
   subtitle?: { url: string; language?: string | null; forced?: boolean } | null
   subtitles?: RawSubtitleTrack[] | null
   subtitlesUrl?: string | null
+  startSecs?: number | null
   trickplayUrl?: string | null
 }
 
@@ -764,6 +769,7 @@ function absolutizeGrant(g: RawPlaybackGrant): PlaybackGrant {
         ? apiUrl(g.subtitlesUrl)
         : g.subtitlesUrl
       : null,
+    startSecs: g.startSecs ?? null,
     trickplayUrl: g.trickplayUrl
       ? g.trickplayUrl.startsWith('/')
         ? apiUrl(g.trickplayUrl)

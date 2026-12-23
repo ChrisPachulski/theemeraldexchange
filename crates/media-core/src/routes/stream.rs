@@ -371,6 +371,8 @@ pub(super) async fn handoff_to_transcoder(
             .cloned()
             .unwrap_or_else(|| json!([]));
         let subtitles_url = payload.get("subtitlesUrl").cloned().unwrap_or(Value::Null);
+        // Title time of the session's first frame; null when unknown.
+        let start_secs = payload.get("startSecs").cloned().unwrap_or(Value::Null);
         // The alternate-audio master (alt_audio clients with a multi-audio
         // title), forwarded verbatim; null otherwise.
         let master_url = payload.get("masterUrl").cloned().unwrap_or(Value::Null);
@@ -385,6 +387,7 @@ pub(super) async fn handoff_to_transcoder(
             "subtitle": subtitle,
             "subtitles": subtitles,
             "subtitlesUrl": subtitles_url,
+            "startSecs": start_secs,
             "reason": reason,
         }))
         .into_response());

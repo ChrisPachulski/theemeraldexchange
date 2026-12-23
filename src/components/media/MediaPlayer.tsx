@@ -778,15 +778,17 @@ export function MediaPlayer({
     ? hlsPinnedDurationSecs({
         delivery: grant.delivery,
         grantDurationSecs: grant.durationSecs ?? null,
-        startPositionSecs: effectiveStartSecs ?? 0,
+        startPositionSecs: grant.startSecs ?? effectiveStartSecs ?? 0,
       })
     : null
 
   // Where the session's media 0 sits in title time, for the control bar's
-  // absolute display. Only HLS sessions are offset (-ss); progressive serves
+  // absolute display and for the subtitles, which are timed on the title. The
+  // server's word first: it starts at the segment before the offset asked for.
+  // Only HLS sessions are offset (-ss); progressive serves
   // the whole file, its element timeline is already absolute.
   const sessionOffsetSecs =
-    grant?.delivery === 'hls' ? Math.max(0, effectiveStartSecs ?? 0) : 0
+    grant?.delivery === 'hls' ? Math.max(0, grant.startSecs ?? effectiveStartSecs ?? 0) : 0
 
   const { menu: subtitles, subtitle, onAudioLanguage } = useSubtitles({
     grant,

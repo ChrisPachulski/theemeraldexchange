@@ -1715,6 +1715,35 @@ impl SessionManager {
         Some((base.ceil() as u64, start_idx))
     }
 
+    /// Title time, in seconds, of the first frame a session plays. A resume
+    /// starts up to a segment before the offset the grant asked for (see
+    /// [`grid_start`](Self::grid_start)), and a client that puts whole-title
+    /// subtitles on the session's timeline needs the real one. `None` when it
+    /// is not known: a copy-remux without a keyframe map begins at whichever
+    /// keyframe precedes the offset, and a crash moved the recorded start past
+    /// what the playlist still begins with.
+    pub async fn media_start_secs(&self, id: &str) -> Option<f64> {
+        let (start, plan, input, duration, on_grid) = {
+            let sessions = self.sessions.lock().await;
+            let s = sessions.get(id).filter(|s| s.crash_junctions.is_empty())?;
+            (
+                s.start_secs,
+                s.plan.clone(),
+                s.input_path.clone(),
+                s.duration_secs,
+                s.on_grid,
+            )
+        };
+        if start == 0 || plan.reencodes_video() {
+            return Some(start as f64);
+        }
+        let total = duration.filter(|d| *d > 0 && on_grid)? as f64;
+        let kf = crate::keyframes::load(&self.cache_root, std::path::Path::new(&input))
+            .await
+            .filter(|kf| !kf.is_empty())?;
+        Some(crate::vod_manifest::copy_resume_base(&kf, total, start).1)
+    }
+
     /// Produce a segment a native client asks for that the running encoder will
     /// never write: one before its first segment (a scrub back past the resume
     /// point) or far past its frontier (a jump ahead). The synthesized manifest
@@ -4620,6 +4649,31 @@ mod tests {
         // First segment runs to the first keyframe past the 2s grid (11.511s),
         // proving the ragged copy algorithm (not uniform 2s) drove synthesis.
         assert!(m.contains("#EXTINF:11.511000,\n"), "{m}");
+        assert_eq!(mgr.media_start_secs(&sid).await, Some(0.0));
+
+        // A resume at 15 s begins at the keyframe before it; without the
+        // keyframe map the start is not known.
+        let resumed = |input: &str, id: i64| StartOpts {
+            duration_secs: Some(30),
+            source_profile: None,
+            start_secs: 15,
+            plan: TranscodePlan::Transcode {
+                video: VideoOp::Copy,
+                audio: AudioOp::Copy,
+                subtitle: SubtitleOp::None,
+                segment_format: crate::plan::SegmentFormat::Fmp4,
+                audio_index: 0,
+                extra_audio: Vec::new(),
+                alt_audio: Vec::new(),
+                reason: "resume".into(),
+            },
+            ..remux_opts_id(input, id)
+        };
+        let copy = mgr.start(resumed(&src_str, 8)).await.unwrap();
+        assert_eq!(mgr.media_start_secs(&copy).await, Some(13.347));
+        let unmapped = tmp.path().join("other.mkv").to_string_lossy().into_owned();
+        let unmapped = mgr.start(resumed(&unmapped, 9)).await.unwrap();
+        assert_eq!(mgr.media_start_secs(&unmapped).await, None);
     }
 
     #[test]

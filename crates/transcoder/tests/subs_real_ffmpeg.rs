@@ -422,6 +422,24 @@ async fn a_title_with_only_picture_subtitles_shows_text_after_preparation() {
     assert!(two < one / 2.0, "read again: {two} s after {one} s");
 }
 
+/// A resumed re-encode begins on the segment grid, before the offset asked
+/// for, and the grant says where, so subtitles can be placed exactly.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_grant_reports_where_its_media_really_starts() {
+    if !subs_fixture::tools_present() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let fixture = subs_fixture::build(tmp.path(), "fixture.mkv", 30, subs_fixture::Video::Pattern);
+    let tracks = subs_fixture::probe_subtitle_tracks(&fixture);
+    let app = build_router(state(&tmp.path().join("scratch")));
+    let mut body = grant_body(&fixture, 30, &tracks);
+    body["start_secs"] = json!(7);
+    let v = grant(&app, body).await;
+    // Two-second segments.
+    assert_eq!(v["startSecs"], json!(6.0));
+}
+
 fn run_ffmpeg(args: &[String]) -> Duration {
     let started = Instant::now();
     let status = std::process::Command::new("nice")

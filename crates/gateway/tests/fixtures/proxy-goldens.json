@@ -1573,7 +1573,7 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"sessionId\":\"s1\",\"manifestUrl\":\"/api/transcode/session/s1/index.m3u8\",\"masterUrl\":null,\"heartbeatUrl\":\"/api/transcode/session/s1/heartbeat\",\"subtitle\":{\"url\":\"/api/transcode/session/s1/subtitles.vtt\",\"language\":\"en\"},\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/transcode/session/s1/subs/emb-2.vtt\",\"language\":\"en\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"ocr-4\",\"url\":\"/api/transcode/session/s1/subs/ocr-4.vtt?v=2\",\"language\":\"de\",\"title\":\"Deutsch\",\"forced\":true,\"sdh\":true,\"source\":\"ocr\",\"shifted\":true,\"vtt\":\"WEBVTT\",\"cues\":12},{\"key\":\"gen-1\",\"url\":\"/api/transcode/session/s1/subs/gen-1.vtt\",\"source\":\"whisper\",\"forced\":\"yes\"},{\"key\":\"EMB-3\",\"url\":\"/api/transcode/session/s1/subs/EMB-3.vtt\"},{\"key\":\"emb-5\",\"url\":\"\"},\"junk\"],\"subtitlesUrl\":\"/api/transcode/session/s1/subtitles\"}"
+          "body": "{\"sessionId\":\"s1\",\"manifestUrl\":\"/api/transcode/session/s1/index.m3u8\",\"masterUrl\":null,\"startSecs\":598.5,\"heartbeatUrl\":\"/api/transcode/session/s1/heartbeat\",\"subtitle\":{\"url\":\"/api/transcode/session/s1/subtitles.vtt\",\"language\":\"en\"},\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/transcode/session/s1/subs/emb-2.vtt\",\"language\":\"en\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"ocr-4\",\"url\":\"/api/transcode/session/s1/subs/ocr-4.vtt?v=2\",\"language\":\"de\",\"title\":\"Deutsch\",\"forced\":true,\"sdh\":true,\"source\":\"ocr\",\"shifted\":true,\"vtt\":\"WEBVTT\",\"cues\":12},{\"key\":\"gen-1\",\"url\":\"/api/transcode/session/s1/subs/gen-1.vtt\",\"source\":\"whisper\",\"forced\":\"yes\"},{\"key\":\"EMB-3\",\"url\":\"/api/transcode/session/s1/subs/EMB-3.vtt\"},{\"key\":\"emb-5\",\"url\":\"\"},\"junk\"],\"subtitlesUrl\":\"/api/transcode/session/s1/subtitles\"}"
         },
         {
           "method": "GET",
@@ -1610,7 +1610,7 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"delivery\":\"hls\",\"url\":\"/api/transcode/session/s1/index.m3u8?t=<token>\",\"heartbeatUrl\":\"/api/transcode/session/s1/heartbeat?t=<token>\",\"stopUrl\":\"/api/transcode/session/s1/stop?t=<token>\",\"sessionId\":\"s1\",\"durationSecs\":3000,\"subtitle\":{\"url\":\"/api/transcode/session/s1/subtitles.vtt?t=<token>\",\"language\":\"en\",\"forced\":false},\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/transcode/session/s1/subs/emb-2.vtt?t=<token>\",\"language\":\"en\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"ocr-4\",\"url\":\"/api/transcode/session/s1/subs/ocr-4.vtt?v=2&t=<token>\",\"language\":\"de\",\"title\":\"Deutsch\",\"forced\":true,\"sdh\":true,\"source\":\"ocr\",\"shifted\":true},{\"key\":\"gen-1\",\"url\":\"/api/transcode/session/s1/subs/gen-1.vtt?t=<token>\",\"language\":null,\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false}],\"subtitlesUrl\":\"/api/transcode/session/s1/subtitles?t=<token>\",\"trickplayUrl\":\"/api/transcode/session/s1/iframe.m3u8?t=<token>\"}",
+          "body": "{\"delivery\":\"hls\",\"url\":\"/api/transcode/session/s1/index.m3u8?t=<token>\",\"heartbeatUrl\":\"/api/transcode/session/s1/heartbeat?t=<token>\",\"stopUrl\":\"/api/transcode/session/s1/stop?t=<token>\",\"sessionId\":\"s1\",\"durationSecs\":3000,\"subtitle\":{\"url\":\"/api/transcode/session/s1/subtitles.vtt?t=<token>\",\"language\":\"en\",\"forced\":false},\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/transcode/session/s1/subs/emb-2.vtt?t=<token>\",\"language\":\"en\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"ocr-4\",\"url\":\"/api/transcode/session/s1/subs/ocr-4.vtt?v=2&t=<token>\",\"language\":\"de\",\"title\":\"Deutsch\",\"forced\":true,\"sdh\":true,\"source\":\"ocr\",\"shifted\":true},{\"key\":\"gen-1\",\"url\":\"/api/transcode/session/s1/subs/gen-1.vtt?t=<token>\",\"language\":null,\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false}],\"subtitlesUrl\":\"/api/transcode/session/s1/subtitles?t=<token>\",\"startSecs\":598.5,\"trickplayUrl\":\"/api/transcode/session/s1/iframe.m3u8?t=<token>\"}",
           "calls": [
             {
               "method": "POST",
@@ -1724,7 +1724,7 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"delivery\":\"hls\",\"url\":\"/api/transcode/session/s1/master.m3u8?v=2&t=<token>\",\"heartbeatUrl\":null,\"stopUrl\":\"/api/transcode/session/s1/stop?t=<token>\",\"sessionId\":\"s1\",\"durationSecs\":null,\"subtitle\":null,\"subtitles\":[],\"subtitlesUrl\":null,\"trickplayUrl\":null}",
+          "body": "{\"delivery\":\"hls\",\"url\":\"/api/transcode/session/s1/master.m3u8?v=2&t=<token>\",\"heartbeatUrl\":null,\"stopUrl\":\"/api/transcode/session/s1/stop?t=<token>\",\"sessionId\":\"s1\",\"durationSecs\":null,\"subtitle\":null,\"subtitles\":[],\"subtitlesUrl\":null,\"startSecs\":null,\"trickplayUrl\":null}",
           "calls": [
             {
               "method": "POST",
