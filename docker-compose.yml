@@ -210,7 +210,7 @@ services:
     restart: unless-stopped
     # Hardening (audit 9-4): no privilege escalation, drop all Linux caps,
     # read-only root fs. Writes go to the /data volume; /tmp is tmpfs. The
-    # MiniLM model is baked into the image (/srv/minilm, read-only).
+    # models are baked into the image (/srv/minilm, /srv/gte-small, read-only).
     #
     # cap_add (SETUID/SETGID/CHOWN): docker-entrypoint.sh starts as root to
     # chown the bind-mounted /data, then `exec gosu recommender` drops to

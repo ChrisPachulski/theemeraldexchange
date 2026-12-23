@@ -46,6 +46,9 @@ pub struct Config {
     pub holdout_path: Option<PathBuf>,
     /// RECOMMENDER_MODEL_DIR: the pinned MiniLM files the image bakes in.
     pub model_dir: PathBuf,
+    /// RECOMMENDER_SEARCH_MODEL_DIR: the pinned gte-small files, search's own
+    /// encoder. Read only when search is enabled.
+    pub search_model_dir: PathBuf,
     /// RECOMMENDER_SEARCH_ENABLED (1/true/yes/on): build the search index
     /// and answer /search. Off by default: the index costs about 400 MB and
     /// a boot that never searches should not pay for it.
@@ -60,6 +63,13 @@ pub fn model_dir(get: impl Fn(&str) -> Option<String>) -> PathBuf {
     get("RECOMMENDER_MODEL_DIR")
         .filter(|v| !v.is_empty())
         .map_or_else(|| PathBuf::from("/srv/minilm"), PathBuf::from)
+}
+
+/// RECOMMENDER_SEARCH_MODEL_DIR, else the image's baked-in copy.
+pub fn search_model_dir(get: impl Fn(&str) -> Option<String>) -> PathBuf {
+    get("RECOMMENDER_SEARCH_MODEL_DIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("/srv/gte-small"), PathBuf::from)
 }
 
 impl Config {
@@ -155,6 +165,7 @@ impl Config {
             rec_log_retention_days: int("RECOMMENDER_REC_LOG_RETENTION_DAYS", 90)?,
             holdout_path: opt("RECOMMENDER_HOLDOUT_PATH").map(PathBuf::from),
             model_dir: model_dir(&get),
+            search_model_dir: search_model_dir(&get),
             search_enabled: matches!(
                 get("RECOMMENDER_SEARCH_ENABLED")
                     .unwrap_or_default()
@@ -312,6 +323,7 @@ mod tests {
         assert_eq!(c.optimizer_model, "claude-haiku-4-5-20251001");
         assert_eq!(c.rec_log_retention_days, 90);
         assert_eq!(c.model_dir, PathBuf::from("/srv/minilm"));
+        assert_eq!(c.search_model_dir, PathBuf::from("/srv/gte-small"));
         assert!(c.tmdb_api_key.is_none() && c.anthropic_api_key.is_none());
         assert!(c.tmdb_read_access_token.is_none());
         let c = load(&[

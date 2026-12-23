@@ -526,8 +526,8 @@ disposable local identity and generated media.
 `docker-compose.yml`. It owns a SQLite DB (sqlite-vec) at
 `/mnt/user/appdata/exchange-backend/recommender-db/exchange.db` and serves
 ranked picks to the gateway on the internal Docker network. CI builds the
-image (`crates/recommender/Dockerfile`) with the all-MiniLM-L6-v2 files baked
-in at the pinned revision; `deploy-nas.sh` pulls it like the other images.
+image (`crates/recommender/Dockerfile`) with the all-MiniLM-L6-v2 and gte-small
+files baked in at the pinned revisions; `deploy-nas.sh` pulls it like the other images.
 
 ### Roles
 
