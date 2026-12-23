@@ -384,7 +384,7 @@ async function makeCtx({ stack, provider, fx, plan, note, violate, T, runDir }) 
       case 'wait': return sleep(s.secs * 1000)
       case 'dvr_schedule': {
         const start = new Date(Date.now() + s.startIn * 1000); const stop = new Date(start.getTime() + s.len * 1000)
-        const r = await req(viewers[0], 'POST', '/api/dvr/recordings', { json: { channel_stream_id: s.ch, channel_name: 'SIM', title: 'sim recording', start_utc: start.toISOString(), stop_utc: stop.toISOString() } })
+        const r = await req(viewers[0], 'POST', '/api/dvr/recordings', { json: { channel_stream_id: s.ch, channel_name: 'SIM', title: 'sim recording', start_utc: start.toISOString(), stop_utc: stop.toISOString(), pad_start_secs: 0, pad_stop_secs: 0 } })
         const j = J(r)
         if (r.status !== 201 && r.status !== 200) throw new HarnessError(`dvr schedule refused: ${r.status} ${r.text || r.err}`)
         ctx.recording = { id: j.recording.id, stop: stop.getTime(), start: start.getTime(), sawFault: false }
@@ -505,10 +505,12 @@ async function makeCtx({ stack, provider, fx, plan, note, violate, T, runDir }) 
       if (row && row.status === 'completed') {
         const files = fs.readdirSync(path.join(stack.state, 'recordings')).map((f) => path.join(stack.state, 'recordings', f))
         const file = row.file_path && fs.existsSync(row.file_path) ? row.file_path : files[0]
+        // A recorder may keep a recording as one file or as a directory of part files.
+        const parts = !file ? [] : fs.statSync(file).isDirectory() ? fs.readdirSync(file).filter((f) => /\.(ts|mkv|mp4)$/.test(f)).sort().map((f) => path.join(file, f)) : [file]
         let dur = 0
-        if (file) { const p = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8' }); dur = parseFloat(p.stdout) || 0 }
+        for (const f of parts) { const p = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f], { encoding: 'utf8' }); dur += parseFloat(p.stdout) || 0 }
         note(`dvr file ${file} duration=${dur}`)
-        verdict('dvr-complete-is-playable', !!file && dur >= 5 && decodes(fs.readFileSync(file).subarray(0, 4 << 20)), `completed recording file=${file} duration=${dur}`)
+        verdict('dvr-complete-is-playable', parts.length > 0 && dur >= 5 && parts.every((f) => decodes(fs.readFileSync(f).subarray(0, 4 << 20))), `completed recording file=${file} parts=${parts.length} duration=${dur}`)
       }
       return
     }
