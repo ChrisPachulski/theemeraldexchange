@@ -29,6 +29,7 @@ use media_core::auth::verify_principal;
 use media_core::capability::ClientCaps;
 use media_core::config::PrincipalMode;
 use media_core::models::MediaFileRow;
+use media_core::moments::{SubtextReply, SubtextRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -39,6 +40,7 @@ use crate::plan::{
     plan_transcode_forced, reencode_late_packet_configured_audio,
 };
 use crate::session::{SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index};
+use crate::subtext::Subtext;
 
 /// Transcoder app state — the session manager + principal posture.
 #[derive(Clone)]
@@ -48,6 +50,8 @@ pub struct AppState {
     pub internal_principal_secret: Option<Arc<String>>,
     /// Spoken-language identification for media-core's language gate.
     pub langid: LangId,
+    /// Embedded subtitle text for media-core's moments index.
+    pub subtext: Subtext,
 }
 
 impl AppState {
@@ -96,11 +100,13 @@ impl AppState {
                 "language identification unavailable (TRANSCODER_WHISPER_BIN / TRANSCODER_WHISPER_MODEL)"
             );
         }
+        let subtext = Subtext::from_env(sessions.ffmpeg_bin());
         Ok(AppState {
             sessions,
             principal_mode,
             internal_principal_secret: secret,
             langid,
+            subtext,
         })
     }
 }
@@ -131,6 +137,7 @@ pub fn router(state: AppState) -> Router {
         .route("/grant", post(grant))
         .route("/warm", post(warm))
         .route("/langid", post(langid))
+        .route("/subtext", post(subtext))
         .route("/session/{id}/index.m3u8", get(session_manifest))
         .route("/session/{id}/{segment}", get(session_segment))
         .route("/session/{id}/heartbeat", post(session_heartbeat))
@@ -395,6 +402,43 @@ async fn langid(State(state): State<AppState>, Json(req): Json<LangIdRequest>) -
         return unavailable("langid_busy");
     };
     Json(state.langid.identify(&req.path).await).into_response()
+}
+
+/// The text of some embedded subtitle streams, for media-core's moments index
+/// (see `crate::subtext`). For services only: the text is a title's dialogue,
+/// and no rating cap is applied here. Answers when the whole file is read,
+/// seconds to minutes; 503 with a reason while something matters more.
+async fn subtext(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Json(req): Json<SubtextRequest>,
+) -> Response {
+    let service = claims.is_some_and(|Extension(c)| c.role == "service");
+    if state.principal_mode != PrincipalMode::Off && !service {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" }))).into_response();
+    }
+    if req.path.trim().is_empty()
+        || !(1..=crate::subtext::MAX_STREAMS).contains(&req.streams.len())
+        || req.streams.iter().any(|s| *s < 0)
+    {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "bad_request" })),
+        )
+            .into_response();
+    }
+    if !state.sessions.is_source_path_allowed(&req.path) {
+        return source_path_forbidden();
+    }
+    let sessions = state.sessions.limiter();
+    match state.subtext.copy(&req.path, &req.streams, sessions).await {
+        Ok(texts) => Json(SubtextReply { texts }).into_response(),
+        Err(reason) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": reason })),
+        )
+            .into_response(),
+    }
 }
 
 /// 403 for a source path outside the media root(s); never echoes the path.
@@ -1245,6 +1289,7 @@ mod tests {
             principal_mode: mode,
             internal_principal_secret: None,
             langid: LangId::default(),
+            subtext: Subtext::new("ffmpeg", f64::INFINITY),
         }
     }
 
@@ -1306,6 +1351,7 @@ mod tests {
             principal_mode: PrincipalMode::Off,
             internal_principal_secret: None,
             langid: LangId::default(),
+            subtext: Subtext::new("ffmpeg", f64::INFINITY),
         }
     }
 
@@ -1348,6 +1394,58 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         assert!(!tmp.path().join("probe_called").exists());
+    }
+
+    #[tokio::test]
+    async fn subtext_is_for_services_and_stays_inside_the_media_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let media = tmp.path().join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        let secret = "subtext-test-secret-0123456789abcdef";
+        let bearer = |role: &str| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            emerald_contracts::internal_principal::encrypt_with_secret(
+                secret.as_bytes(),
+                &InternalClaims {
+                    iss: "eex".into(),
+                    sub: "x".into(),
+                    role: role.into(),
+                    auth_mode: "x".into(),
+                    server_id: "s".into(),
+                    device_id: None,
+                    req_id: "r".into(),
+                    iat: now,
+                    exp: now + 60,
+                },
+            )
+        };
+        let app = router(AppState {
+            principal_mode: PrincipalMode::Enforce,
+            internal_principal_secret: Some(Arc::new(secret.into())),
+            ..state_confined(&tmp, vec![media.clone()])
+        });
+        let ask = async |role: &str, body: Value| {
+            let req = HttpRequest::builder()
+                .method("POST")
+                .uri("/api/transcode/subtext")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {}", bearer(role)))
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            app.clone().oneshot(req).await.unwrap().status()
+        };
+        let inside = media.join("a.mkv");
+        std::fs::write(&inside, b"x").unwrap();
+        let good = json!({ "path": inside, "streams": [2] });
+        assert_eq!(ask("admin", good.clone()).await, StatusCode::NOT_FOUND);
+        assert_eq!(ask("user", good).await, StatusCode::NOT_FOUND);
+        let outside = json!({ "path": "/etc/passwd", "streams": [2] });
+        assert_eq!(ask("service", outside).await, StatusCode::FORBIDDEN);
+        let none = json!({ "path": inside, "streams": [] });
+        assert_eq!(ask("service", none).await, StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]
@@ -1741,6 +1839,7 @@ mod tests {
             principal_mode: PrincipalMode::Off,
             internal_principal_secret: None,
             langid: LangId::default(),
+            subtext: Subtext::new("ffmpeg", f64::INFINITY),
         });
         let mut file = h264_file();
         file.subtitle_tracks_json =

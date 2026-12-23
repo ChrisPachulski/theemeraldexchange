@@ -23,6 +23,7 @@ pub mod routes;
 pub mod session;
 mod subcache;
 mod subs_manifest;
+pub mod subtext;
 mod trickplay;
 mod vod_manifest;
 
