@@ -49,7 +49,8 @@ pub async fn open(path: &str) -> Result<SqlitePool, sqlx::Error> {
         .journal_mode(SqliteJournalMode::Wal)
         .busy_timeout(std::time::Duration::from_secs(5))
         .synchronous(SqliteSynchronous::Normal)
-        .foreign_keys(true);
+        .foreign_keys(true)
+        .row_buffer_size(media_core::db::ROW_BUFFER);
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
         // No ping per acquire: a local file has no peer that can hang up, and the

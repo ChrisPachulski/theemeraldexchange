@@ -29,6 +29,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .with(sentry_tracing::ErrorLayer::new().with_filter(LevelFilter::ERROR))
         .init();
+    // Before the first connection: see the function.
+    media_core::db::stop_counting_allocations();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first() {

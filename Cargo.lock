@@ -2220,6 +2220,7 @@ dependencies = [
  "image",
  "kamadak-exif",
  "libc",
+ "libsqlite3-sys",
  "lofty",
  "proptest",
  "quick-xml 0.41.0",

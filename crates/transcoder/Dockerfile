@@ -79,7 +79,7 @@ FROM ${BIN_SOURCE} AS bin
 # 8505 has them). The multilingual base model (detection needs a multilingual
 # model, not .en) comes from a pinned Hugging Face revision and is checked
 # against its SHA-256. CARGO_BUILD_JOBS caps this compile too (default 2).
-FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS whisper
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS whisper
 
 ARG TARGETARCH
 ARG CARGO_BUILD_JOBS
@@ -108,7 +108,7 @@ RUN git clone --depth 1 --branch "$WHISPER_CPP_TAG" https://github.com/ggml-org/
  && echo "$WHISPER_MODEL_SHA256  /opt/whisper/ggml-base.bin" | sha256sum -c -
 
 # ---------------------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 WORKDIR /srv
 
