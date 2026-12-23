@@ -435,6 +435,108 @@ fn the_evening_and_the_clock_follow_the_clients_zone() {
     );
 }
 
+fn start(sub: &str, ts: &str, id: i64) -> String {
+    json!({ "ts": ts, "event": "playback_start", "sub": sub, "media_kind": "movie",
+            "media_id": id })
+    .to_string()
+}
+
+fn row_play(sub: &str, ts: &str, id: i64) -> String {
+    json!({ "ts": ts, "event": "row_play", "sub": sub, "room": [sub], "kind": "movie",
+            "tmdb_id": 550, "media_kind": "movie", "media_id": id, "rank": 0 })
+    .to_string()
+}
+
+#[test]
+fn an_evening_counts_once_and_by_how_it_started() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-23T12:00:00Z")
+        .unwrap()
+        .to_utc();
+    // A client five hours behind UTC: its evenings run 22:00Z to 10:00Z.
+    let share = |lines: &[String]| share_of(lines, now, Some(300), 30);
+    let empty = share(&[]);
+    assert_eq!(
+        (empty.evening_sessions, empty.share, empty.lo),
+        (0, None, None)
+    );
+
+    let lines = [
+        // Alice, 20 Dec: from the row, then something else past midnight.
+        row_play(ALICE, "2026-12-21T01:00:00Z", 1),
+        start(ALICE, "2026-12-21T01:00:09Z", 1),
+        start(ALICE, "2026-12-21T06:00:00Z", 2),
+        // Alice, 21 Dec: the row only as her second pick.
+        start(ALICE, "2026-12-22T00:00:00Z", 3),
+        row_play(ALICE, "2026-12-22T02:00:00Z", 1),
+        start(ALICE, "2026-12-22T02:00:05Z", 1),
+        // Bob, 20 Dec: Alice's row play of the same movie is not his.
+        start(BOB, "2026-12-21T01:00:30Z", 1),
+        // Bob, 21 Dec: he pressed play in the row, but on another title, and
+        // on this one long before.
+        row_play(BOB, "2026-12-22T01:00:00Z", 2),
+        row_play(BOB, "2026-12-22T00:30:00Z", 1),
+        start(BOB, "2026-12-22T01:00:10Z", 1),
+        // Bob, 22 Dec: the grant's line can come first.
+        start(BOB, "2026-12-23T01:00:00Z", 2),
+        row_play(BOB, "2026-12-23T01:00:02Z", 2),
+        // Not evenings: 16:59 local; a row play whose grant never came; an
+        // evening before the window; junk.
+        start(ALICE, "2026-12-19T21:59:00Z", 1),
+        row_play(ALICE, "2026-12-19T01:00:00Z", 1),
+        start(ALICE, "2026-11-21T01:00:00Z", 1),
+        "not json".into(),
+    ];
+    let s = share(&lines);
+    assert_eq!((s.evening_sessions, s.started_from_row), (5, 2));
+    assert_eq!(s.share, Some(0.4));
+    // The textbook Wilson interval for 2 of 5.
+    assert!((s.lo.unwrap() - 0.1176).abs() < 1e-3 && (s.hi.unwrap() - 0.7693).abs() < 1e-3);
+    // The log is read newest first; the order does not matter.
+    let mut reversed = lines.to_vec();
+    reversed.reverse();
+    assert_eq!(share(&reversed), s);
+}
+
+#[tokio::test]
+async fn the_admin_metrics_carry_the_live_share() {
+    let t = setup(true, &[]).await;
+    let admin = member(&t.st, ADMIN, "admin", "admin").await;
+    // Just after 20:00 on the clock the request names, whatever the time is.
+    let now = chrono::Utc::now();
+    let tz = {
+        use chrono::Timelike;
+        let minutes = i64::from(now.hour() * 60 + now.minute()) - 20 * 60;
+        if minutes < -14 * 60 {
+            minutes + 24 * 60
+        } else {
+            minutes
+        }
+    };
+    let ts = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    for line in [
+        row_play(ADMIN, &ts, 1),
+        start(ADMIN, &ts, 1),
+        start(BOB, &ts, 2),
+    ] {
+        t.st.tonight.events.append(&line).await.unwrap();
+    }
+    let path = format!("/api/recommender/metrics?windowDays=7&tz={tz}");
+    let (status, body) = get(&t, &path, Some(&admin)).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["window_days"], 7);
+    let live = &body["tonight"];
+    assert_eq!(
+        (
+            &live["evening_sessions"],
+            &live["started_from_row"],
+            &live["share"]
+        ),
+        (&json!(2), &json!(1), &json!(0.5)),
+        "{live}"
+    );
+    assert!(!body.to_string().contains(ADMIN) && !body.to_string().contains(BOB));
+}
+
 #[tokio::test]
 async fn watch_history_reaches_the_recommender_once() {
     let t = setup(

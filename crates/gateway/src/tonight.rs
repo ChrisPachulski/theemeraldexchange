@@ -12,7 +12,8 @@
 //!   `tonight-events.jsonl` beside the usage log, with the room the picker
 //!   showed: play history only knows who pressed play, so the picker is the
 //!   one record of who else was watching. Every playback grant appends a
-//!   `playback_start` line to the same file.
+//!   `playback_start` line to the same file, and [`live_share`] reads the two
+//!   for the admin metrics: the share of evenings that start from the row.
 //!   The file holds subs (it joins the watch history) and stays on this box.
 //! - A background reconcile sends what members finished (Emerald plays and
 //!   the Plex plays `scripts/import-plex-watch.sh` copies into media.db) to
@@ -833,6 +834,134 @@ pub fn playback_started(st: &AppState, sub: &str, media_kind: &str, media_id: &s
             tracing::warn!(event = "tonight", error = %e, "playback start not stored");
         }
     });
+}
+
+// --- the live measure ----------------------------------------------------------
+
+/// Local hour at which an evening opens; it closes at 05:00.
+const EVENING_FROM: u32 = 17;
+/// How far a `row_play` may lie before and after the `playback_start` it
+/// caused. The grant answers once the stream is ready, and the two requests
+/// leave the browser together, so either line can be written first.
+const ROW_PLAY_BEFORE_SECS: i64 = 5 * 60;
+const ROW_PLAY_AFTER_SECS: i64 = 30;
+
+/// The share of evening sessions that started from the Tonight row.
+///
+/// An *evening session* is one member's evening with at least one playback in
+/// it: an evening runs from 17:00 to 05:00 on the household's clock and is
+/// named after the day it began, and everything the member plays in it is the
+/// same session. Its *start* is the first movie or episode granted to that
+/// member that evening; a player that was already rolling into another episode
+/// at 17:00 counts as starting then. The session *started from the row* when
+/// that same member pressed play on that same movie or episode in the Tonight
+/// row, within five minutes before the grant (or half a minute after it: the
+/// two lines race). A row play later in the evening does not count, and neither
+/// does one whose playback was never granted. Only the member who pressed play
+/// has a session: nobody else in the room is known to the play log.
+///
+/// Evenings that opened within the last `window_days` count, tonight's too: its
+/// start is settled as soon as it happens. `share` and its 95% Wilson interval
+/// are null while there are no sessions.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct LiveShare {
+    pub window_days: i64,
+    pub evening_sessions: usize,
+    pub started_from_row: usize,
+    pub share: Option<f64>,
+    pub lo: Option<f64>,
+    pub hi: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct LogLine {
+    ts: chrono::DateTime<chrono::Utc>,
+    event: String,
+    sub: String,
+    media_kind: String,
+    media_id: Option<i64>,
+}
+
+/// The 95% Wilson score interval of `k` successes in `n` trials.
+fn wilson(k: usize, n: usize) -> Option<(f64, f64)> {
+    if n == 0 {
+        return None;
+    }
+    const Z: f64 = 1.959_964;
+    let (n, p) = (n as f64, k as f64 / n as f64);
+    let mid = p + Z * Z / (2.0 * n);
+    let half = Z * (p * (1.0 - p) / n + Z * Z / (4.0 * n * n)).sqrt();
+    let scale = 1.0 + Z * Z / n;
+    Some((
+        ((mid - half) / scale).max(0.0),
+        ((mid + half) / scale).min(1.0),
+    ))
+}
+
+/// [`LiveShare`] over log `lines`, in any order. Unreadable lines are skipped.
+fn share_of(
+    lines: &[String],
+    now: chrono::DateTime<chrono::Utc>,
+    tz: Option<i64>,
+    window_days: i64,
+) -> LiveShare {
+    use chrono::Timelike;
+    let opens = local(now, tz) - chrono::Duration::days(window_days);
+    let mut firsts: HashMap<(String, chrono::NaiveDate), LogLine> = HashMap::new();
+    let mut row_plays: Vec<LogLine> = Vec::new();
+    for line in lines
+        .iter()
+        .filter_map(|l| serde_json::from_str::<LogLine>(l).ok())
+    {
+        match line.event.as_str() {
+            "row_play" => row_plays.push(line),
+            "playback_start" => {
+                let day = evening(line.ts, tz);
+                let opened = day.and_hms_opt(EVENING_FROM, 0, 0).expect("a valid hour");
+                let hour = local(line.ts, tz).hour();
+                if (5..EVENING_FROM).contains(&hour) || opened < opens {
+                    continue;
+                }
+                let key = (line.sub.clone(), day);
+                if firsts.get(&key).is_none_or(|f| line.ts < f.ts) {
+                    firsts.insert(key, line);
+                }
+            }
+            _ => {}
+        }
+    }
+    let from_row = |start: &LogLine| {
+        row_plays.iter().any(|r| {
+            let lead = (start.ts - r.ts).num_seconds();
+            r.sub == start.sub
+                && r.media_kind == start.media_kind
+                && r.media_id.is_some()
+                && r.media_id == start.media_id
+                && (-ROW_PLAY_AFTER_SECS..=ROW_PLAY_BEFORE_SECS).contains(&lead)
+        })
+    };
+    let (n, k) = (
+        firsts.len(),
+        firsts.values().filter(|f| from_row(f)).count(),
+    );
+    let ci = wilson(k, n);
+    LiveShare {
+        window_days,
+        evening_sessions: n,
+        started_from_row: k,
+        share: (n > 0).then(|| k as f64 / n as f64),
+        lo: ci.map(|c| c.0),
+        hi: ci.map(|c| c.1),
+    }
+}
+
+/// The live measure over the event log (the rotated file included). `tz` as
+/// in [`local`].
+pub async fn live_share(st: &AppState, window_days: i64, tz: Option<i64>) -> LiveShare {
+    let log = &st.tonight.events;
+    let mut lines = log.tail(log.path().into(), usize::MAX).await;
+    lines.extend(log.tail(log.rotated(), usize::MAX).await);
+    share_of(&lines, chrono::Utc::now(), tz, window_days)
 }
 
 // --- watch history -> the recommender ----------------------------------------

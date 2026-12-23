@@ -444,7 +444,7 @@ pub async fn funnel_metrics(
 }
 
 /// floor, then 1..=365; NaN or infinite is 30.
-fn clamp_window(n: f64) -> i64 {
+pub(crate) fn clamp_window(n: f64) -> i64 {
     if n.is_finite() {
         (n.floor() as i64).clamp(1, 365)
     } else {
@@ -461,7 +461,9 @@ pub fn router() -> Router<AppState> {
         .route("/api/recommender/metrics", get(metrics))
 }
 
-/// Admin-only, read-only funnel observability.
+/// Admin-only, read-only funnel observability: the sidecar's object as it
+/// wrote it, plus `tonight`, the row's live measure
+/// ([`crate::tonight::LiveShare`]). `tz` is the client's `getTimezoneOffset()`.
 async fn metrics(
     State(st): State<AppState>,
     auth::RequireAdmin(p): auth::RequireAdmin,
@@ -475,8 +477,16 @@ async fn metrics(
         .iter()
         .find(|(k, _)| k == "windowDays")
         .map_or(30.0, |(_, v)| crate::routes::js_str_number(v));
+    let tz = q
+        .iter()
+        .find(|(k, _)| k == "tz")
+        .and_then(|(_, v)| v.parse::<i64>().ok());
     match funnel_metrics(&st, raw, Some(&Caller::new(&p, &headers))).await {
-        Ok(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+        Ok(body) => {
+            let live = crate::tonight::live_share(&st, clamp_window(raw), tz).await;
+            let body = with_member(&body, "tonight", &live);
+            ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+        }
         Err(e) => {
             #[derive(Serialize)]
             struct Unavailable {
@@ -490,6 +500,28 @@ async fn metrics(
             (StatusCode::BAD_GATEWAY, axum::Json(body)).into_response()
         }
     }
+}
+
+/// `object` (JSON text) with one more member at the end, its own text
+/// untouched. Anything but an object passes through as it is.
+fn with_member(object: &[u8], key: &str, value: &impl Serialize) -> Vec<u8> {
+    let Some(head) = object
+        .trim_ascii()
+        .strip_prefix(b"{")
+        .and_then(|b| b.strip_suffix(b"}"))
+    else {
+        return object.to_vec();
+    };
+    let value = serde_json::to_string(value).expect("plain data serializes");
+    let comma = if head.trim_ascii().is_empty() {
+        ""
+    } else {
+        ","
+    };
+    let mut out = b"{".to_vec();
+    out.extend_from_slice(head);
+    out.extend_from_slice(format!("{comma}\"{key}\":{value}}}").as_bytes());
+    out
 }
 
 /// Mirrors the one client-side signal with no other delivery path: a click
