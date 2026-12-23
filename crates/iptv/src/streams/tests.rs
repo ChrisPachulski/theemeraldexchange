@@ -24,10 +24,43 @@ const SECRET: &str = "ssssssssssssssssssssssssssssssssssssssss";
 type Hits = Arc<Mutex<Vec<String>>>;
 
 async fn spawn(app: Router) -> String {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    serve(
+        tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        app,
+    )
+}
+
+/// Serve `app` on a listener the test has just bound. A port the system has
+/// just handed out belongs to nobody else, so whatever an earlier test said
+/// about it is stale: it is private until `public` says otherwise.
+fn serve(l: tokio::net::TcpListener, app: Router) -> String {
     let base = format!("http://{}", l.local_addr().unwrap());
+    crate::xtream::test_private(&base);
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     base
+}
+
+/// The guard that keeps redirects out of internal hosts must not be fooled by
+/// port reuse between tests: a port one test registered as a public host and
+/// then released is private again when the next server gets it. (Seen on
+/// GitHub 2026-12-23: the redirect test below read "secret" from its own
+/// internal server, whose port an earlier test had called public.)
+#[tokio::test]
+async fn a_port_a_finished_test_called_public_is_private_again_when_reused() {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    test_public(&base);
+    let url = reqwest::Url::parse(&format!("{base}/x.ts")).unwrap();
+    assert!(crate::xtream::guard(&url).await.is_ok());
+    drop(l);
+    // The same port again, as an internal server would get it.
+    let internal = serve(
+        tokio::net::TcpListener::bind(addr).await.unwrap(),
+        Router::new().fallback(|| async { "secret" }),
+    );
+    assert_eq!(internal, base);
+    assert!(crate::xtream::guard(&url).await.is_err());
 }
 
 /// A loopback server the tests register as a public host (a CDN).
