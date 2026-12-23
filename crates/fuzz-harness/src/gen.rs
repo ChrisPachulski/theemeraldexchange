@@ -55,7 +55,7 @@ fn number(r: &mut Rng) -> String {
         0..=4 => r.below(100).to_string(),
         5 => r.range(-5, 5).to_string(),
         6 => format!("{}.{}", r.below(5000), r.below(1000)),
-        7 => (r.next() as i64).to_string(),
+        7 => (r.next_u64() as i64).to_string(),
         8 => format!("1e{}", r.below(400)),
         _ => r
             .pick(&[
@@ -660,7 +660,7 @@ pub fn grant(r: &mut Rng) -> Vec<u8> {
         "{{\"path\":{},\"container\":{},\"size_bytes\":{},\"duration_secs\":{},\"video_codec\":\"{}\",\"video_height\":{},\"video_profile\":{},\"video_codec_tag\":\"{}\",\"hdr_format\":{},\"audio_tracks_json\":{},\"subtitle_tracks_json\":{}}}",
         serde_json::Value::String(String::from_utf8_lossy(&path(r)).into_owned()),
         r.pick(&["\"mkv\"", "\"mp4\"", "null", "\"\""]),
-        r.next() as i64,
+        r.next_u64() as i64,
         r.range(-10, 100_000),
         r.pick(&["hevc", "h264", "av1", "vp9", "mpeg4", ""]),
         r.range(-1, 4320),
@@ -690,7 +690,7 @@ pub fn grant(r: &mut Rng) -> Vec<u8> {
         flag(r),
         flag(r),
         json_string(r),
-        r.next() as i64,
+        r.next_u64() as i64,
         r.pick(&["0", "7", "3601", "18446744073709551615"]),
         flag(r)
     )
@@ -861,7 +861,7 @@ pub fn token(r: &mut Rng) -> Vec<u8> {
 }
 
 pub fn range(r: &mut Rng) -> Vec<u8> {
-    let mut v = (r.next() >> r.below(64)).to_le_bytes().to_vec();
+    let mut v = (r.next_u64() >> r.below(64)).to_le_bytes().to_vec();
     v.extend_from_slice(
         format!(
             "{}{}-{}{}",
@@ -945,9 +945,9 @@ pub fn tags(r: &mut Rng) -> Vec<u8> {
 pub fn bytes(r: &mut Rng) -> Vec<u8> {
     let n = r.below(6000);
     let flat = r.chance(3);
-    let b = r.next() as u8;
+    let b = r.next_u64() as u8;
     (0..n)
-        .map(|_| if flat { b } else { r.next() as u8 })
+        .map(|_| if flat { b } else { r.next_u64() as u8 })
         .collect()
 }
 

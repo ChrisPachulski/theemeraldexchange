@@ -1751,7 +1751,7 @@ pub fn fuzz_decoders(data: &[u8]) {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.!~*'()%".contains(&b))
     );
     let _ = is_digits(&text);
-    let _ = mime(&text, data.len() % 2 == 0);
+    let _ = mime(&text, data.len().is_multiple_of(2));
     let mut headers = HeaderMap::new();
     let mut lines = data.split(|&b| b == b'\n');
     for name in ["cf-connecting-ip", "x-forwarded-for"] {

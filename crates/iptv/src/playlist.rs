@@ -330,6 +330,14 @@ pub fn is_allowed_public_host(host: &str, allowed_origins: &[String]) -> bool {
         }
         _ => &lower,
     };
+    // Only the characters a host can hold: "evil.test#.<allowed>" also ends
+    // with an allowed name, but a URL built from it points at evil.test.
+    if !hostname
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".-_[]:".contains(&b))
+    {
+        return false;
+    }
     allowed_origins.iter().any(|origin| {
         Url::parse(origin)
             .ok()
@@ -378,6 +386,22 @@ mod tests {
         assert_eq!(escape_m3u_attr("a\r\nb\tc"), "a b c");
         assert_eq!(escape_m3u_attr("say \"hi\""), "say 'hi'");
         assert_eq!(escape_m3u_attr("  trim me  "), "trim me");
+    }
+
+    /// Fuzz regression: the suffix check alone let a forwarded host smuggle a
+    /// fragment, query or user part that moves the URL to another host.
+    #[test]
+    fn a_host_with_url_syntax_is_never_echoed() {
+        let allowed = vec!["https://tv.example.test".to_string()];
+        for host in [
+            "evil.test#.tv.example.test",
+            "evil.test?.tv.example.test",
+            "a@tv.example.test",
+            "é.tv.example.test",
+        ] {
+            assert!(!is_allowed_public_host(host, &allowed), "{host}");
+        }
+        assert!(is_allowed_public_host("api.tv.example.test:8443", &allowed));
     }
 
     #[test]

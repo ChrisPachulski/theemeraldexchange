@@ -223,10 +223,15 @@ pub fn m3u(data: &[u8]) {
     }
     let allowed = vec!["https://tv.example.test".to_string()];
     let base = playlist::public_base_url(&headers, &allowed);
-    assert_eq!(
-        base, "https://tv.example.test",
-        "an unlisted host was echoed"
-    );
+    // What a client would connect to, not what the text looks like.
+    if let Ok(url) = reqwest::Url::parse(&base) {
+        let host = url.host_str().unwrap_or_default();
+        assert!(
+            host == "tv.example.test" || host.ends_with(".tv.example.test"),
+            "an unlisted host was echoed: {base}"
+        );
+        assert!(url.query().is_none() && url.fragment().is_none() && url.username().is_empty());
+    }
     let open = playlist::public_base_url(&headers, &[]);
     assert!(open.starts_with("http://") || open.starts_with("https://"));
     let host = s.lines().next().unwrap_or("");

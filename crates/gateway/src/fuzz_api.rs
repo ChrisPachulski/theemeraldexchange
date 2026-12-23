@@ -91,16 +91,15 @@ pub fn forwarded_headers(data: &[u8]) {
         }
     }
     let base = tmdb::public_base_url(&h, &["https://app.example.test".into()]);
-    let host = base
-        .split("://")
-        .nth(1)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let host = host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h);
-    assert!(
-        host == "app.example.test" || host.ends_with(".app.example.test"),
-        "an unlisted host was echoed: {base}"
-    );
+    // What a client would connect to, not what the text looks like.
+    if let Ok(url) = reqwest::Url::parse(&base) {
+        let host = url.host_str().unwrap_or_default();
+        assert!(
+            host == "app.example.test" || host.ends_with(".app.example.test"),
+            "an unlisted host was echoed: {base}"
+        );
+        assert!(url.query().is_none() && url.fragment().is_none() && url.username().is_empty());
+    }
     let _ = tmdb::public_base_url(&h, &[]);
 }
 

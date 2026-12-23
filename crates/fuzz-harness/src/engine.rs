@@ -11,7 +11,7 @@ impl Rng {
         Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
 
-    pub fn next(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -23,7 +23,7 @@ impl Rng {
         if n == 0 {
             0
         } else {
-            (self.next() % n as u64) as usize
+            (self.next_u64() % n as u64) as usize
         }
     }
 
@@ -130,12 +130,12 @@ fn step(data: &mut Vec<u8>, rng: &mut Rng, dict: &[Vec<u8>], other: &[u8], max_l
         // Overwrite a byte.
         1 if len > 0 => {
             let i = rng.below(len);
-            data[i] = rng.next() as u8;
+            data[i] = rng.next_u64() as u8;
         }
         // Insert a random byte.
         2 => {
             let i = rng.below(len + 1);
-            data.insert(i, rng.next() as u8);
+            data.insert(i, rng.next_u64() as u8);
         }
         // Delete a range.
         3 if len > 0 => {
@@ -207,7 +207,7 @@ fn step(data: &mut Vec<u8>, rng: &mut Rng, dict: &[Vec<u8>], other: &[u8], max_l
             let b = if len > 0 {
                 data[rng.below(len)]
             } else {
-                rng.next() as u8
+                rng.next_u64() as u8
             };
             let n = 1 + rng.below(512);
             let at = rng.below(len + 1);
@@ -261,7 +261,7 @@ pub fn parse_dict(text: &str) -> Vec<Vec<u8>> {
         if close <= open {
             continue;
         }
-        let body = line[open + 1..close].as_bytes();
+        let body = &line.as_bytes()[open + 1..close];
         let mut tok = Vec::with_capacity(body.len());
         let mut i = 0;
         while i < body.len() {
