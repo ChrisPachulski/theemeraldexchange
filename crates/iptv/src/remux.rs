@@ -81,9 +81,11 @@ static SEG_OPEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Opening '[^']*seg_(\d+)\.ts' for writing").unwrap());
 static INPUT_STREAM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*Stream #0:\d+.*?: (Audio|Video): ").unwrap());
-/// An input sound track's index and PID, and the inputs FFmpeg chose to use.
-static AUDIO_PID_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*Stream #0:(\d+)\[0x([0-9a-f]+)\].*?: Audio: ").unwrap());
+/// An input track's index, PID and kind, and the inputs FFmpeg chose to use
+/// (av_dump_format and transcode_init in 5.1; the same in 9).
+static TRACK_PID_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*Stream #0:(\d+)\[0x([0-9a-f]+)\].*?: (Audio|Video): ").unwrap()
+});
 static MAPPED_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*Stream #0:(\d+) -> #").unwrap());
 static RATE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r", [1-9]\d* Hz\b").unwrap());
@@ -221,10 +223,10 @@ pub(crate) struct Probe {
     input_opened: bool,
     got_bytes: bool,
     http_status: Option<u16>,
-    /// Input sound tracks by index, and what the stream mapping made of them.
-    audio_pids: Vec<(String, u16)>,
+    /// Input tracks: index, PID, whether it is sound. Then the indexes in use.
+    tracks: Vec<(String, u16, bool)>,
     mapping: bool,
-    mapped_audio: Option<u16>,
+    mapped: Vec<String>,
 }
 
 impl Probe {
@@ -244,9 +246,9 @@ impl Probe {
             input_opened: false,
             got_bytes: false,
             http_status: None,
-            audio_pids: Vec::new(),
+            tracks: Vec::new(),
             mapping: false,
-            mapped_audio: None,
+            mapped: Vec::new(),
         }
     }
 
@@ -266,9 +268,16 @@ impl Probe {
     }
 
     /// The PID of the sound this launch plays (None: it plays none), once a
-    /// segment opens after the stream mapping was printed.
+    /// segment opens after the stream mapping was printed. Never when a line
+    /// was not what we know: the feed is then left as it is.
     pub fn plays(&self, arm_stall: bool) -> Option<Option<u16>> {
-        (arm_stall && self.mapping).then_some(self.mapped_audio)
+        if !arm_stall || self.mapped.is_empty() {
+            return None;
+        }
+        let track = |i: &String| self.tracks.iter().find(|(n, ..)| n == i);
+        let used: Option<Vec<_>> = self.mapped.iter().map(track).collect();
+        let sound = used?.into_iter().find(|(.., sound)| *sound);
+        Some(sound.map(|(_, pid, _)| *pid))
     }
 
     /// The launch will not be thrown away for a longer probe.
@@ -289,15 +298,14 @@ impl Probe {
             self.http_status = c[1].parse().ok();
         }
         self.mapping |= line.starts_with("Stream mapping:");
-        if let Some(c) = AUDIO_PID_RE.captures(line) {
+        if let Some(c) = TRACK_PID_RE.captures(line) {
             if let Ok(pid) = u16::from_str_radix(&c[2], 16) {
-                self.audio_pids.push((c[1].into(), pid));
+                self.tracks.push((c[1].into(), pid, &c[3] == "Audio"));
             }
         } else if self.mapping
             && let Some(c) = MAPPED_RE.captures(line)
-            && let Some((_, pid)) = self.audio_pids.iter().find(|(i, _)| *i == c[1])
         {
-            self.mapped_audio = Some(*pid);
+            self.mapped.push(c[1].into());
         }
         if self.judge_probe {
             if let Some(c) = INPUT_STREAM_RE.captures(line) {

@@ -951,6 +951,62 @@ async fn a_silent_clip_that_ends_by_itself_is_not_probed_again() {
     assert_eq!(r.fake.pids().len(), 1);
 }
 
+/// The lines as FFmpeg 5.1.9 prints them (libavformat/dump.c, and
+/// transcode_init in fftools/ffmpeg.c).
+const LOG_5_1: &[&str] = &[
+    "Input #0, mpegts, from 'http://x/1.ts':",
+    "  Stream #0:0[0x100]: Video: h264 (High) ([27][0][0][0] / 0x001B), yuv420p, 1280x720, 30 fps",
+    "  Stream #0:1[0x101](eng): Audio: aac (LC) ([15][0][0][0] / 0x000F), 48000 Hz, stereo, fltp",
+    "Stream mapping:",
+    "  Stream #0:0 -> #0:0 (copy)",
+    "  Stream #0:1 -> #0:1 (aac (native) -> aac (native))",
+    "Output #0, hls, to 'index.m3u8':",
+    "  Stream #0:0: Video: h264 (High) ([27][0][0][0] / 0x001B), yuv420p, 1280x720",
+    "  Stream #0:1(eng): Audio: aac (LC), 48000 Hz, stereo, fltp, 160 kb/s",
+    "[hls @ 0x5581] Opening 'seg_00000.ts' for writing",
+];
+
+#[test]
+fn the_probe_knows_the_sound_ffmpeg_plays_or_says_it_does_not_know() {
+    let plays = |lines: &[String]| {
+        let mut p = Probe::new(false, true, Duration::from_secs(10));
+        lines.iter().fold(None, |known, line| {
+            let v = p.line(line.trim(), Instant::now());
+            let opened = v == Verdict::Log { arm_stall: true };
+            known.or(p.plays(opened))
+        })
+    };
+    let log = |change: &dyn Fn(&str) -> String| -> Vec<String> {
+        LOG_5_1.iter().map(|l| change(l)).collect()
+    };
+    assert_eq!(plays(&log(&|l| l.into())), Some(Some(0x101)));
+    // Sound that could not be described is announced and then not mapped.
+    let mut silent = log(&|l| l.into());
+    silent.remove(5);
+    assert_eq!(plays(&silent), Some(None));
+    // A copy alone opens its output before the mapping is printed.
+    let early = silent.pop().unwrap();
+    silent.insert(3, early.clone());
+    assert_eq!(plays(&silent), None);
+    silent.push(early);
+    assert_eq!(plays(&silent), Some(None));
+    // Any line in another shape: not known, rather than no sound.
+    for (from, to) in [
+        ("Stream mapping:", "Mapping of streams:"),
+        (" -> ", " => "),
+        ("[0x101]", ""),
+        ("[0x101]", "[pid 257]"),
+        ("[0x100]", ""),
+        ("Stream #", "stream "),
+    ] {
+        assert_eq!(
+            plays(&log(&|l| l.replace(from, to))),
+            None,
+            "{from:?} {to:?}"
+        );
+    }
+}
+
 #[test]
 fn the_probe_reads_only_the_input_codec_of_a_copy_session() {
     let now = Instant::now();
