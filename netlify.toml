@@ -29,8 +29,8 @@
 [[headers]]
   for = "/*"
   [headers.values]
-    # Enforced today: nothing here can break a screen.
-    Content-Security-Policy = "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    # Enforced today.
+    Content-Security-Policy = "frame-ancestors 'none'"
     # The full policy, watched but not enforced (violations show in the browser
     # console). To ENFORCE it, delete the Content-Security-Policy line above and
     # drop "-Report-Only" from the key below; the gateway's switch is

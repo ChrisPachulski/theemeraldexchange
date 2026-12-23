@@ -29,11 +29,10 @@ describe('content security policy', () => {
     expect(full).toBe(shared)
   })
 
-  it('always enforces the directives that cannot break a screen', () => {
+  it('enforces only the framing rule until the switch', () => {
     const d = directives(enforced ?? '')
     expect(d.get('frame-ancestors')).toEqual(["'none'"])
-    expect(d.get('object-src')).toEqual(["'none'"])
-    expect(d.get('base-uri')).toEqual(["'self'"])
+    if (reportOnly) expect([...d.keys()]).toEqual(['frame-ancestors'])
   })
 
   it('lets no inline, evaluated or third-party script run', () => {

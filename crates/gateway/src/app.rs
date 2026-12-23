@@ -290,10 +290,10 @@ async fn frame_headers(req: Request, next: Next) -> Response {
     let page = h
         .get(header::CONTENT_TYPE)
         .is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
-    let enforced = match (page, ENFORCE_SPA_CSP) {
-        (true, true) => SPA_CSP,
-        (true, false) => "object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
-        (false, _) => "frame-ancestors 'none'",
+    let enforced = if page && ENFORCE_SPA_CSP {
+        SPA_CSP
+    } else {
+        "frame-ancestors 'none'"
     };
     h.insert(
         header::CONTENT_SECURITY_POLICY,
