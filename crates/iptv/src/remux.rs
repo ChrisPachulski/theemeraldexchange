@@ -1279,9 +1279,6 @@ async fn supervise(
                 }
             }
         };
-        if patient_found {
-            plan.patient = true;
-        }
         if film_found {
             plan.film = true;
             plan.reencode = true;
@@ -1291,6 +1288,15 @@ async fn supervise(
             Ok(st) => (st.code(), exit_signal(st)),
             Err(_) => (None, None),
         };
+        if patient_found {
+            plan.patient = true;
+            if signal.is_none() {
+                // It had ended by itself before the kill: the feed's own exit.
+                patient_found = false;
+                relaunch = false;
+                run.outcome = "";
+            }
+        }
         let next = {
             let mut inner = sh.inner.lock().unwrap();
             // ffmpeg traps SIGTERM and exits (0, none), the same shape as a
