@@ -25,7 +25,7 @@ use axum::extract::{Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, delete, get, post};
 use regex::Regex;
 use serde_json::json;
 
@@ -69,6 +69,14 @@ pub fn router(st: &AppState) -> Router<AppState> {
             .route("/api/dvr/recordings", get(dvr_list).post(dvr_admin))
             .route("/api/dvr/recordings/{id}", get(dvr_list).delete(dvr_admin))
             .route("/api/dvr/recordings/{id}/grant", post(dvr_grant))
+            .route(
+                "/api/dvr/recordings/{id}/markers",
+                get(dvr_list).put(dvr_admin),
+            )
+            .route(
+                "/api/dvr/recordings/{id}/markers/{marker_id}",
+                delete(dvr_admin),
+            )
             .route("/api/dvr/recordings/{id}/play", get(dvr_play));
     }
     r
