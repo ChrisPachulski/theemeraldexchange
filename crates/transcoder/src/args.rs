@@ -3798,6 +3798,10 @@ mod reencode_codec_tests {
             input: "/m/in.mkv",
             session_dir: "/s",
             start_secs: 0,
+            start_millis: 0,
+            keyframe_secs: None,
+            fill_missing_ts: false,
+            source_odd_size: false,
             encoder,
             hw_decode: false,
             source_codec: None,
@@ -3810,7 +3814,13 @@ mod reencode_codec_tests {
 
     fn argv(video: VideoOp, encoder: HwEncoder) -> String {
         let p = plan(video);
-        ffmpeg_args_for(&spec(&p, encoder)).join(" ")
+        joined(&spec(&p, encoder))
+    }
+
+    /// The argv as one line, the options every local input carries as "LOCAL".
+    fn joined(spec: &ArgSpec<'_>) -> String {
+        let local = media_core::local_input::LOCAL_INPUT.join(" ");
+        ffmpeg_args_for(spec).join(" ").replace(&local, "LOCAL")
     }
 
     /// Everything from `-c:v` up to (not including) `-c:a`: the encoder block.
@@ -3821,12 +3831,11 @@ mod reencode_codec_tests {
     }
 
     const HEAD: &str = "-hide_banner -loglevel warning -nostdin";
-    const INPUT: &str =
-        "-fflags +genpts -protocol_whitelist file -i /m/in.mkv -map 0:v:0 -map 0:a:0?";
+    const INPUT: &str = "-fflags +genpts LOCAL -i /m/in.mkv -map 0:v:0 -map 0:a:0?";
     const RATE_HEVC_1080: &str = "-b:v 7000k -maxrate 10500k -bufsize 21000k";
     const RATE_AV1_1080: &str = "-b:v 6000k -maxrate 9000k -bufsize 18000k";
     const KEYFRAMES: &str = "-force_key_frames expr:gte(t,n_forced*2)";
-    const AUDIO: &str = "-c:a aac -ac 2 -b:a 192k";
+    const AUDIO: &str = "-c:a aac -ac 2 -b:a 192k -af aresample=first_pts=0";
     const HLS_FMP4: &str = "-f hls -hls_time 2 -hls_list_size 0 -hls_flags append_list \
         -hls_playlist_type event -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 \
         -hls_segment_options movflags=+frag_discont+negative_cts_offsets:use_editlist=0 \
@@ -3862,12 +3871,11 @@ mod reencode_codec_tests {
     #[test]
     fn hevc_vaapi_full_hardware_argv_is_pinned() {
         let p = plan(encode(VideoCodec::Hevc, Some(1080), false));
-        let got = ffmpeg_args_for(&ArgSpec {
+        let got = joined(&ArgSpec {
             hw_decode: true,
             source_codec: Some("hevc"),
             ..spec(&p, HwEncoder::Vaapi)
-        })
-        .join(" ");
+        });
         assert_eq!(
             got,
             format!(

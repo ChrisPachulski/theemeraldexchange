@@ -4323,7 +4323,7 @@ mod tests {
     mod short_audio_real_media {
         use super::*;
         use crate::args::{HwEncoder, ffmpeg_args};
-        use crate::plan::AudioOp;
+        use crate::plan::{AudioOp, plan_transcode};
         use media_core::models::AudioTrack;
         use std::path::{Path as FsPath, PathBuf};
         use std::process::Command;

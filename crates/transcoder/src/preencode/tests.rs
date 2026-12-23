@@ -783,6 +783,7 @@ async fn titles_per_night_are_capped_in_priority_order() {
                     input: &file.path,
                     source_codec: r.source_codec.as_deref(),
                     source_profile: r.source_profile.as_deref(),
+                    source_odd_size: r.source_odd_size,
                     source_avg_kbps: r.source_avg_kbps,
                     client_max_kbps: r.client_max_kbps,
                     media_kind: "movie",
