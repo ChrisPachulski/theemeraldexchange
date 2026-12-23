@@ -17,6 +17,10 @@ per-feature release; the current package version is 0.9.0.
 - `ORIGINAL_DECODERS=dts,truehd,dolbyVision7` lets the Apple apps decode those
   formats on the device (`originalDecoders` on `/api/limits`). Unset, the server
   converts them as before.
+- "Find a moment": type a remembered line of dialogue in Search and playback
+  starts at that second (`POST /api/search/moments`). media-core indexes the
+  library's text subtitles, embedded and beside the files, into `moments.db`.
+  Off unless `MOMENTS_ENABLED=1`.
 - Web app-wide Search (`#/search`, a Search entry in the nav and on Home, and
   the `/` key from anywhere): one query reaches the library's movies and TV
   shows, episodes by title, live channels and guide programmes, and titles

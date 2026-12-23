@@ -140,9 +140,9 @@ const AD_EDGE_OPENERS: &[&str] = &[
     "transcript by",
     "captioned by",
 ];
-const AD_EDGE: usize = 3;
+pub(crate) const AD_EDGE: usize = 3;
 
-fn is_ad(cue: &str, at_edge: bool) -> bool {
+pub(crate) fn is_ad(cue: &str, at_edge: bool) -> bool {
     let cue = cue.to_lowercase();
     if AD_TEXT.iter().any(|ad| cue.contains(ad)) {
         return true;

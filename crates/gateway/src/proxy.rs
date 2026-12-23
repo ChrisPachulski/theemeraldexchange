@@ -344,5 +344,41 @@ pub async fn iptv_internal(
         .map_err(|_| "The operation was aborted due to timeout".to_string())?
 }
 
+/// media-core's `/moments/search`, which answers with lines of any title and
+/// only to a service principal. For [`crate::moments`], which puts each of
+/// them through the caller's cap. The response, or None when there is none.
+pub async fn search_moments(
+    st: &AppState,
+    inbound: &HeaderMap,
+    body: String,
+    ttfb: Duration,
+) -> Result<Option<reqwest::Response>, Response> {
+    let service = Caller {
+        sub: "service:gateway-moments",
+        role: "service",
+        auth_mode: "service",
+        device_id: None,
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    if let Some(bearer) = principal(st, &service, req_id(inbound)).await? {
+        headers.insert(header::AUTHORIZATION, bearer);
+    }
+    let service = policy::Service::MediaCore;
+    let url = format!("{}/api/media/moments/search", service.base(&st.config));
+    let sent = st.proxy.dial(
+        service.name(),
+        Method::POST,
+        &url,
+        headers,
+        Some(body.into()),
+        ttfb,
+    );
+    Ok(sent.await.ok())
+}
+
 #[cfg(test)]
 mod tests;

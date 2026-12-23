@@ -46,6 +46,16 @@ pub struct Config {
     pub holdout_path: Option<PathBuf>,
     /// RECOMMENDER_MODEL_DIR: the pinned MiniLM files the image bakes in.
     pub model_dir: PathBuf,
+    /// RECOMMENDER_SEARCH_MODEL_DIR: the pinned gte-small files, search's own
+    /// encoder. Read only when search is enabled.
+    pub search_model_dir: PathBuf,
+    /// RECOMMENDER_SEARCH_ENABLED (1/true/yes/on): build the search index
+    /// and answer /search. Off by default: the index costs about 400 MB and
+    /// a boot that never searches should not pay for it.
+    pub search_enabled: bool,
+    /// RECOMMENDER_SEARCH_CACHE_DIR: where search keeps what it can rebuild
+    /// (keyword vectors). Defaults to the directory of the database.
+    pub search_cache_dir: PathBuf,
 }
 
 /// RECOMMENDER_MODEL_DIR, else the image's baked-in copy.
@@ -53,6 +63,13 @@ pub fn model_dir(get: impl Fn(&str) -> Option<String>) -> PathBuf {
     get("RECOMMENDER_MODEL_DIR")
         .filter(|v| !v.is_empty())
         .map_or_else(|| PathBuf::from("/srv/minilm"), PathBuf::from)
+}
+
+/// RECOMMENDER_SEARCH_MODEL_DIR, else the image's baked-in copy.
+pub fn search_model_dir(get: impl Fn(&str) -> Option<String>) -> PathBuf {
+    get("RECOMMENDER_SEARCH_MODEL_DIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("/srv/gte-small"), PathBuf::from)
 }
 
 impl Config {
@@ -117,6 +134,12 @@ impl Config {
         }
 
         let db_path = get("RECOMMENDER_DB_PATH").unwrap_or_else(|| "./data/exchange.db".into());
+        let db_abs = std::path::absolute(&db_path)
+            .map_err(|e| format!("RECOMMENDER_DB_PATH {db_path:?}: {e}"))?;
+        let search_cache_dir = opt("RECOMMENDER_SEARCH_CACHE_DIR").map_or_else(
+            || db_abs.parent().map(PathBuf::from).unwrap_or_default(),
+            PathBuf::from,
+        );
         Ok(Config {
             db_path: std::path::absolute(&db_path)
                 .map_err(|e| format!("RECOMMENDER_DB_PATH {db_path:?}: {e}"))?,
@@ -142,6 +165,16 @@ impl Config {
             rec_log_retention_days: int("RECOMMENDER_REC_LOG_RETENTION_DAYS", 90)?,
             holdout_path: opt("RECOMMENDER_HOLDOUT_PATH").map(PathBuf::from),
             model_dir: model_dir(&get),
+            search_model_dir: search_model_dir(&get),
+            search_enabled: matches!(
+                get("RECOMMENDER_SEARCH_ENABLED")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "1" | "true" | "yes" | "on"
+            ),
+            search_cache_dir,
         })
     }
 }
@@ -160,6 +193,27 @@ mod tests {
 
     const EVENT: &str = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
     const PRINCIPAL: &str = "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy";
+
+    #[test]
+    fn search_is_off_unless_asked_for() {
+        assert!(!load(&[]).unwrap().search_enabled);
+        assert!(
+            !load(&[("RECOMMENDER_SEARCH_ENABLED", "0")])
+                .unwrap()
+                .search_enabled
+        );
+        for on in ["1", "true", "YES", " on "] {
+            assert!(
+                load(&[("RECOMMENDER_SEARCH_ENABLED", on)])
+                    .unwrap()
+                    .search_enabled
+            );
+        }
+        let c = load(&[("RECOMMENDER_DB_PATH", "/srv/data/exchange.db")]).unwrap();
+        assert_eq!(c.search_cache_dir, PathBuf::from("/srv/data"));
+        let c = load(&[("RECOMMENDER_SEARCH_CACHE_DIR", "/var/cache/eex")]).unwrap();
+        assert_eq!(c.search_cache_dir, PathBuf::from("/var/cache/eex"));
+    }
 
     // recommender/tests/test_config_principal_mode.py, case for case.
     #[test]
@@ -269,6 +323,7 @@ mod tests {
         assert_eq!(c.optimizer_model, "claude-haiku-4-5-20251001");
         assert_eq!(c.rec_log_retention_days, 90);
         assert_eq!(c.model_dir, PathBuf::from("/srv/minilm"));
+        assert_eq!(c.search_model_dir, PathBuf::from("/srv/gte-small"));
         assert!(c.tmdb_api_key.is_none() && c.anthropic_api_key.is_none());
         assert!(c.tmdb_read_access_token.is_none());
         let c = load(&[

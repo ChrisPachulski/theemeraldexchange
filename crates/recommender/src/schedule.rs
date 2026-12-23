@@ -109,6 +109,19 @@ async fn nightly(pool: &SqlitePool, config: &Config) {
     if let Err(e) = changes.await {
         tracing::error!("nightly TMDB changes ingest failed: {e}");
     }
+    // Titles hydrated before certificates were ingested: one bounded batch
+    // a night until none is left (then this is a single cheap query).
+    let certificates = async {
+        let client = crate::tmdb::TmdbClient::from_config(config)?;
+        crate::ingest::backfill_certifications(pool, &client, None).await
+    };
+    match certificates.await {
+        Ok((0, 0)) => {}
+        Ok((stored, failed)) => {
+            tracing::info!("nightly certificates: stored={stored} failed={failed}");
+        }
+        Err(e) => tracing::error!("nightly certificate backfill failed: {e}"),
+    }
     let featurize = async {
         let embedder = Arc::new(crate::embed::Embedder::load(&config.model_dir)?);
         crate::featurize::run(pool, embedder, None).await

@@ -1,0 +1,99 @@
+/* Read out, not shown. */
+.plain-results__status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A card grid in an auto column asks for its full max-width, which runs past
+   the window between the breakpoints. Only with suggestions or moments on, so
+   the page is untouched without them. */
+.search-tab__results--plain {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* One line is held for the chips while an answer loads, so the cards below
+   stay put when it arrives; on a phone a few chips take two. */
+.plain-results__understood {
+  min-height: 28px;
+  margin-bottom: var(--s-3);
+}
+
+@media (max-width: 520px) {
+  .plain-results__understood {
+    min-height: calc(2 * 28px + var(--s-2));
+  }
+}
+
+.plain-results__unsure {
+  margin: 0 0 var(--s-3);
+}
+
+.plain-results__chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.plain-results__chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px var(--s-3);
+  border-radius: var(--r-pod);
+  border: 1px solid var(--hairline-emerald);
+  background: var(--emerald-bg);
+  color: var(--text);
+  font-size: var(--t-sm);
+  line-height: 1.3;
+}
+
+/* The last answer, while a newer one is on its way. */
+.plain-results--stale .result-grid {
+  opacity: 0.6;
+}
+
+.plain-results .result-grid {
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+/* An empty card: nothing to press yet. */
+.plain-results__loading,
+.plain-results__loading:hover {
+  background: var(--surface);
+  border-color: var(--border);
+  pointer-events: none;
+}
+
+.plain-results__more {
+  display: block;
+  min-height: 44px;
+  margin: var(--s-4) auto 0;
+  padding: var(--s-3) var(--s-5);
+  border-radius: var(--r-pod);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  font-weight: var(--w-ui);
+  letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+/* The button's place while an answer loads. */
+.plain-results__more--held {
+  visibility: hidden;
+}
+
+.plain-results__more:hover {
+  background: var(--border);
+}

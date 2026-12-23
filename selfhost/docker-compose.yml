@@ -110,6 +110,12 @@ services:
       USE_LOCAL_RECOMMENDER: "1"
       RECOMMENDER_URL: "http://recommender:8000"
       RECOMMENDER_EVENT_SECRET: "${RECOMMENDER_EVENT_SECRET}"
+      # Plain-language search in the app's search box: PLAIN_SEARCH_ENABLED=1 in
+      # .env turns it on; unset keeps it off. Needs the local recommender.
+      PLAIN_SEARCH_ENABLED: "${PLAIN_SEARCH_ENABLED:-}"
+      # "Find a moment": a remembered line in the search box starts the film
+      # there. MOMENTS_ENABLED=1 in .env turns it on here and in media-core.
+      MOMENTS_ENABLED: "${MOMENTS_ENABLED:-}"
       SERVER_DB_PATH: "/app/data/server.db"
       GRAB_LOG_PATH: "/app/data/grabs.jsonl"
 
@@ -145,6 +151,9 @@ services:
       # Disk cap for resized posters/covers and fetched TMDB originals, kept
       # in the media-core-db volume under /data/images.
       MEDIA_IMAGE_CACHE_MB: "${MEDIA_IMAGE_CACHE_MB:-2048}"
+      # Index the library's text subtitles into /data/moments.db (about 30 MB
+      # per 1,000 episodes) for "find a moment". Off unless 1.
+      MOMENTS_ENABLED: "${MOMENTS_ENABLED:-}"
       RUST_LOG: "media_core=info"
 
   iptv:
@@ -238,6 +247,10 @@ services:
       - recommender-db:/data
     environment:
       RECOMMENDER_DB_PATH: "/data/exchange.db"
+      # The same switch as the app's search box: builds the search index
+      # (about 400 MB here) and, over the first day, its own title vectors in the
+      # background at about one core. Unset, it costs nothing.
+      RECOMMENDER_SEARCH_ENABLED: "${PLAIN_SEARCH_ENABLED:-0}"
       # Caps rayon (candle's matmuls) near the CPU quota above.
       RAYON_NUM_THREADS: "2"
       RECOMMENDER_EVENT_SECRET: "${RECOMMENDER_EVENT_SECRET}"

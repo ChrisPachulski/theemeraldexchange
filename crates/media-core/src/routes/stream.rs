@@ -749,6 +749,7 @@ mod tests {
             stream_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 crate::DEFAULT_STREAM_CONCURRENCY,
             )),
+            moments: None,
         }
     }
 

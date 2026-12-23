@@ -4,9 +4,9 @@
 //! AVPlayer; anything else needs the session. Either way the forward carries
 //! an internal principal, which the transcoder's owner binding relies on.
 //!
-//! `/grant`, `/warm` and `/langid` are server-to-server control paths: the
-//! transcoder trusts the principal and takes a file path from the body, and
-//! media-core calls them directly, so a browser never reaches them through
+//! `/grant`, `/warm`, `/langid` and `/subtext` are server-to-server control
+//! paths: the transcoder trusts the principal and takes a file path from the
+//! body, and media-core calls them directly, so a browser never reaches them through
 //! here.
 
 use axum::Router;

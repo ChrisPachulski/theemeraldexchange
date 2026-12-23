@@ -1,5 +1,5 @@
 //! The HTTP surface of `recommender/app/main.py`: /health, /score, /events/*
-//! and /metrics/funnel. Every route but /health
+//! and /metrics/funnel, plus /search. Every route but /health
 //! sits behind the x-recommender-secret gate; /score and the event writers verify
 //! the internal-principal Bearer the gateway mints.
 //!
@@ -9,6 +9,7 @@
 
 pub mod events;
 pub mod score;
+pub mod search;
 pub mod validate;
 
 use std::sync::Arc;
@@ -36,6 +37,8 @@ pub struct AppState {
     pub pool: SqlitePool,
     pub config: Arc<Config>,
     pub caches: Arc<crate::recipes::Caches>,
+    /// Loads its index on first use (main warms it at startup).
+    pub search: Arc<crate::search::Service>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -43,6 +46,7 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/metrics/funnel", get(funnel))
         .route("/score", post(score::score))
+        .route("/search", post(search::search))
         .route("/events/feedback", post(events::feedback))
         .route("/events/feedback/clear", post(events::clear_feedback))
         .route("/events/shown", post(events::shown))

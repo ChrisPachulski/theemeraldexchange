@@ -250,6 +250,16 @@ async fn title_by_id(st: &AppState, kind: Kind, id: u64) -> Option<String> {
         .await
 }
 
+/// `/{kind}/{id}` with one appended response, or None on any failure.
+pub(crate) async fn title(st: &AppState, kind: Kind, id: i64, append: &str) -> Option<Value> {
+    if !configured(st) {
+        return None;
+    }
+    let path = format!("/{}/{id}", kind.as_str());
+    let (status, body) = get(st, &path, &[("append_to_response", append)]).await?;
+    (status.is_success() && body.is_object()).then_some(body)
+}
+
 /// Titles for at most ten untitled rows not already known to be dead.
 async fn resolve_titles(st: &AppState, kind: Kind, needed: &[&IdTitle]) -> HashMap<u64, String> {
     let now = Instant::now();

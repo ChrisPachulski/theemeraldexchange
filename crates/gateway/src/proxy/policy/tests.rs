@@ -182,6 +182,8 @@ const MEDIA: &[(&str, &str, For)] = &[
     ("PUT", "/api/media/markers", For::Admins),
     ("DELETE", "/api/media/markers", For::Admins),
     ("GET", "/api/media/chapters/{kind}/{id}", For::RatedTitle),
+    ("GET", "/api/media/moments", For::Admins),
+    ("POST", "/api/media/moments/search", For::Servers),
     ("POST", "/api/media/scan", For::Admins),
     ("GET", "/api/media/scan/status", For::Admins),
     ("POST", "/api/media/refresh/{kind}/{id}", For::Admins),
@@ -207,6 +209,7 @@ const TRANSCODE: &[(&str, &str, For)] = &[
     ("POST", "/api/transcode/grant", For::Servers),
     ("POST", "/api/transcode/warm", For::Servers),
     ("POST", "/api/transcode/langid", For::Servers),
+    ("POST", "/api/transcode/subtext", For::Servers),
     (
         "GET",
         "/api/transcode/session/{id}/index.m3u8",
