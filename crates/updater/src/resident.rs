@@ -198,21 +198,23 @@ fn docker(runner: &dyn CommandRunner, args: &[&str], limit: Duration) -> Result<
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
+/// None when the image was built without the file. A file that is there but
+/// unreadable or malformed is an error, never "no key".
 fn keys() -> Result<Vec<PublicKey>> {
     match std::fs::read_to_string(KEY_FILE) {
-        Ok(t) if !t.trim().is_empty() => {
-            // One or more PEM blocks: a release that rotates the key carries
-            // the old and the new one.
-            let mut keys = Vec::new();
-            for block in t.split_inclusive("-----END PUBLIC KEY-----") {
-                if !block.trim().is_empty() {
-                    keys.push(PublicKey::parse(block)?);
-                }
-            }
-            Ok(keys)
-        }
-        _ => Ok(Vec::new()),
+        Ok(t) => parse_keys(&t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(Error::io(format!("read {KEY_FILE}"), e)),
     }
+}
+
+/// One or more PEM blocks: a release that changes the key carries the old one
+/// and the new one.
+fn parse_keys(text: &str) -> Result<Vec<PublicKey>> {
+    text.split_inclusive("-----END PUBLIC KEY-----")
+        .filter(|block| !block.trim().is_empty())
+        .map(PublicKey::parse)
+        .collect()
 }
 
 fn install_dir() -> Result<PathBuf> {
@@ -763,6 +765,15 @@ mod tests {
         assert!(fetch("file:///etc/passwd", &mut out).is_err());
         assert!(fetch("/etc/passwd", &mut out).is_err());
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn two_keys_are_trusted_while_the_key_is_being_changed() {
+        let one = include_str!("../tests/fixtures/openssl/release-signing.pub");
+        assert_eq!(parse_keys(one).unwrap().len(), 1);
+        assert_eq!(parse_keys(&format!("{one}{one}")).unwrap().len(), 2);
+        assert!(parse_keys("").unwrap().is_empty());
+        assert!(parse_keys("not a key").is_err());
     }
 
     #[test]
