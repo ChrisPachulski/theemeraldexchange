@@ -9,6 +9,10 @@ import { SubtitleMenu } from './SubtitleMenu'
 import type { SubtitleMenu as SubtitleMenuState } from './useSubtitles'
 import { parseTrickplayPlaylist, thumbAt, type TrickplayThumb } from './trickplay'
 import type { MediaChapter, MediaEpisode, MediaMarker } from '../../lib/api/media'
+import type { Cut, FilterCategory } from '../../lib/familyFilters'
+import type { NewMark } from '../../lib/contentReview'
+import { AddMarkForm } from '../review/AddMarkForm'
+import { createCutEnforcer, type CutEnforcer } from './cutPlayback'
 import {
   SPEED_OPTIONS,
   setPlaybackPrefs,
@@ -132,6 +136,15 @@ function SettingsIcon() {
     </svg>
   )
 }
+function FamilyFilterIcon() {
+  return (
+    <svg className="media-controls__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none"
+      stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 3.5 5 6v5.2c0 4.2 2.8 7.6 7 9.3 4.2-1.7 7-5.1 7-9.3V6l-7-2.5Z" />
+      <path d="m9 12 2.2 2.2L15.2 10" />
+    </svg>
+  )
+}
 function PipIcon() {
   return (
     <svg className="media-controls__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none"
@@ -181,6 +194,8 @@ const SKIP_LABEL: Record<MediaMarker['type'], string> = {
 // On-screen skip buttons (Apple's tvOS chrome: back 10, forward 30).
 const SEEK_BACK_SECS = 10
 const SEEK_FORWARD_SECS = 30
+// How long the "Skipped" note stays up after a family-filter skip.
+const FILTER_SKIP_NOTE_MS = 2500
 // The seek preview requests the thumbnail where the pointer rests this long,
 // not every one a fast sweep crosses (each is a fetch over the tunnel).
 const PREVIEW_SETTLE_MS = 80
@@ -218,6 +233,18 @@ export type EpisodeNav = {
   onPick: (ep: MediaEpisode) => void
 }
 
+/** Family filters for the playing title (present only while the person has a
+ *  filter on): the cut plan this bar applies, the notice, and the reports. */
+export type FamilyFilterControls = {
+  cuts: ReadonlyArray<Cut>
+  /** What will be skipped/muted, or that the film has not been checked. */
+  notice: string
+  /** "Missed one" / "Should not have cut" at an absolute title position. */
+  onReport: (report: 'missed' | 'wrong_cut', positionMs: number, category?: FilterCategory) => Promise<unknown>
+  /** A skip cut runs to the film's end: finish the film. */
+  onCutReachesEnd: () => void
+}
+
 type Props = {
   video: HTMLVideoElement
   /** Title time where the session's media 0 sits (the -ss offset). 0 for
@@ -248,6 +275,10 @@ type Props = {
   /** The grant's trick-play playlist (re-encode sessions): hovering or
    *  dragging the scrubber previews the frame there. Absent = no preview. */
   trickplayUrl?: string | null
+  familyFilter?: FamilyFilterControls | null
+  /** Admin: place a mark by hand at the current position. Offered whether or
+   *  not the admin filters anything in their own viewing. */
+  onAddMark?: (mark: NewMark) => Promise<unknown>
 }
 
 export function MediaControls({
@@ -263,6 +294,8 @@ export function MediaControls({
   episodeNav,
   chapters,
   trickplayUrl,
+  familyFilter,
+  onAddMark,
 }: Props) {
   const [paused, setPaused] = useState(video.paused)
   const [muted, setMuted] = useState(video.muted)
@@ -276,6 +309,7 @@ export function MediaControls({
   const [dragSecs, setDragSecs] = useState<number | null>(null)
   const dragRef = useRef<number | null>(null)
   const settingsId = useId()
+  const filterId = useId()
   const queueId = useId()
   const subtitlesId = useId()
   const hasSubtitles = subtitles != null && (subtitles.options.length > 0 || subtitles.pending)
@@ -419,6 +453,75 @@ export function MediaControls({
     }
   }
 
+  // Family filters: apply the cut plan to the element. A skip goes through
+  // the same seek split as the scrubber (element seek, or a re-grant when the
+  // cut's end is past what this session has produced); a mute only flips
+  // `muted` and puts it back. Latest props ride a ref so the enforcer is
+  // rebuilt only for a new element, plan or session offset.
+  const cuts = familyFilter?.cuts
+  const [filterMuting, setFilterMuting] = useState(false)
+  const [skipNote, setSkipNote] = useState(0)
+  const enforcerRef = useRef<CutEnforcer | null>(null)
+  const filterPropsRef = useRef({ seekableEndSecs, onSeekBelowOffset, totalSecs, familyFilter })
+  useEffect(() => {
+    filterPropsRef.current = { seekableEndSecs, onSeekBelowOffset, totalSecs, familyFilter }
+  })
+  useEffect(() => {
+    if (!cuts || cuts.length === 0) return undefined
+    const enforcer = createCutEnforcer(video, {
+      cuts,
+      offsetSecs,
+      totalSecs: () => filterPropsRef.current.totalSecs,
+      seek: (absoluteSecs) => {
+        const resolved = resolveSeekTarget({
+          targetSecs: absoluteSecs,
+          offsetSecs,
+          seekableEndSecs: filterPropsRef.current.seekableEndSecs,
+        })
+        if (resolved.kind === 'regrant') {
+          // Round up: a session granted a fraction before the cut's end
+          // would start inside the cut again.
+          filterPropsRef.current.onSeekBelowOffset(Math.ceil(absoluteSecs))
+          return 'handoff'
+        }
+        videoElRef.current.currentTime = resolved.sessionSecs
+        return 'element'
+      },
+      onReachEnd: () => filterPropsRef.current.familyFilter?.onCutReachesEnd(),
+      onMuting: setFilterMuting,
+      onSkipped: () => setSkipNote((n) => n + 1),
+    })
+    enforcerRef.current = enforcer
+    return () => {
+      enforcerRef.current = null
+      enforcer.dispose()
+    }
+  }, [video, cuts, offsetSecs])
+  useEffect(() => {
+    if (skipNote === 0) return undefined
+    const timer = window.setTimeout(() => setSkipNote(0), FILTER_SKIP_NOTE_MS)
+    return () => window.clearTimeout(timer)
+  }, [skipNote])
+
+  // Reports carry the position where the viewer reached for the button, not
+  // where playback had got to by the time they picked one.
+  const reportPositionRef = useRef<number | null>(null)
+  const [filterOpenedAtMs, setFilterOpenedAtMs] = useState(0)
+  const [reportState, setReportState] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
+  const absolutePositionMs = () => Math.round((offsetSecs + videoElRef.current.currentTime) * 1000)
+  const sendReport = (report: 'missed' | 'wrong_cut') => {
+    if (!familyFilter) return
+    const positionMs = reportPositionRef.current ?? absolutePositionMs()
+    // A wrong cut is the one just applied; name its category when known.
+    const applied = report === 'wrong_cut' ? enforcerRef.current?.lastApplied() : null
+    const category = applied?.categories[0] as FilterCategory | undefined
+    setReportState('sending')
+    familyFilter.onReport(report, positionMs, category).then(
+      () => setReportState('sent'),
+      () => setReportState('failed'),
+    )
+  }
+
   const shownSecs = dragSecs ?? positionSecs
 
   // Conventional player keys while the bar is mounted (Space/k, arrows, m, f).
@@ -540,6 +643,11 @@ export function MediaControls({
 
   return (
     <div className="media-controls" role="group" aria-label="Playback controls">
+      {familyFilter && (
+        <span className="media-controls__filter-status" role="status">
+          {filterMuting ? '[ Muted by filter ]' : skipNote > 0 ? '[ Skipped by filter ]' : ''}
+        </span>
+      )}
       {activeMarker && (
         <button
           className="media-controls__skip"
@@ -676,6 +784,21 @@ export function MediaControls({
           <EpisodesIcon />
         </button>
       )}
+      {(familyFilter || onAddMark) && (
+        <button
+          className={'media-controls__button' + (familyFilter ? ' media-controls__button--active' : '')}
+          type="button"
+          popoverTarget={filterId}
+          aria-label="Family filters"
+          onClick={() => {
+            reportPositionRef.current = absolutePositionMs()
+            setFilterOpenedAtMs(reportPositionRef.current)
+            setReportState('idle')
+          }}
+        >
+          <FamilyFilterIcon />
+        </button>
+      )}
       <button
         className="media-controls__button"
         type="button"
@@ -730,6 +853,49 @@ export function MediaControls({
           }}
         >
           <SubtitleMenu menu={subtitles} name={subtitlesId} />
+        </div>
+      )}
+      {(familyFilter || onAddMark) && (
+        <div
+          id={filterId}
+          popover="auto"
+          className="media-controls__popover"
+          role="group"
+          aria-label="Family filters"
+        >
+          <h3 className="media-controls__heading media-controls__heading--first">Family filters</h3>
+          {familyFilter && (<>
+          <p className="media-controls__filter-notice">{familyFilter.notice}</p>
+          <p className="media-controls__filter-hint">Tell us when the filter gets it wrong here.</p>
+          <div className="media-controls__filter-actions">
+            <button
+              type="button"
+              className="media-controls__filter-report"
+              onClick={() => sendReport('missed')}
+              disabled={reportState === 'sending'}
+            >
+              Missed one
+            </button>
+            <button
+              type="button"
+              className="media-controls__filter-report"
+              onClick={() => sendReport('wrong_cut')}
+              disabled={reportState === 'sending'}
+            >
+              Should not have cut
+            </button>
+          </div>
+          <p className="media-controls__filter-hint" role="status">
+            {reportState === 'sent'
+              ? 'Noted. Thank you.'
+              : reportState === 'failed'
+                ? 'Could not send the report. Try again.'
+                : ''}
+          </p>
+          </>)}
+          {onAddMark && (
+            <AddMarkForm openedAtMs={filterOpenedAtMs} positionMs={absolutePositionMs} onAdd={onAddMark} />
+          )}
         </div>
       )}
       <div

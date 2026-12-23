@@ -616,6 +616,94 @@ describe('mediaApi playback + watch', () => {
   })
 })
 
+describe('mediaApi family filters', () => {
+  it('contentMarks() reads one title\'s marks and keeps the wire shape', async () => {
+    const body = {
+      analysis: { analyzer_version: '0.1.0', analyzed_at: '2026-01-01T00:00:00Z', duration_ms: 5400000, analysis_secs: 812.4 },
+      items: [
+        { id: 3, category: 'violence', level: 3, start_ms: 61200, end_ms: 75840, action: 'skip', source: 'detected', confidence: 0.91 },
+      ],
+    }
+    fetchMock.mockResolvedValueOnce(jsonRes(body))
+
+    await expect(mediaApi.contentMarks('movie', 12)).resolves.toEqual(body)
+
+    const url = String(fetchMock.mock.calls[0][0])
+    expect(url).toMatch(/\/api\/media\/content-marks\/movie\/12$/)
+    expect(fetchMock.mock.calls[0][1]).toEqual(expect.objectContaining({ credentials: 'include' }))
+  })
+
+  it('contentMarks() reads a film that has not been checked as analysis: null', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ analysis: null, items: [] }))
+    await expect(mediaApi.contentMarks('episode', 7)).resolves.toEqual({ analysis: null, items: [] })
+    // A sparse body is the same thing.
+    fetchMock.mockResolvedValueOnce(jsonRes({}))
+    await expect(mediaApi.contentMarks('episode', 7)).resolves.toEqual({ analysis: null, items: [] })
+  })
+
+  it('contentMarks() rejects on an error status (an older media-core has no route)', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ error: 'not_found' }, { status: 404 }))
+    await expect(mediaApi.contentMarks('movie', 12)).rejects.toBeInstanceOf(ApiError)
+  })
+
+  it('reportContent() POSTs the report with a whole-millisecond position', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ ok: true }))
+
+    await mediaApi.reportContent({ kind: 'movie', id: 12, report: 'missed', positionMs: 300500.4 })
+
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toContain('/api/media/content-reports')
+    expect(init).toEqual(expect.objectContaining({ method: 'POST', credentials: 'include' }))
+    expect(JSON.parse(init.body)).toEqual({ media_kind: 'movie', media_id: 12, kind: 'missed', position_ms: 300500 })
+  })
+
+  it('reportContent() sends the category when known and never a negative position', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ ok: true }))
+
+    await mediaApi.reportContent({ kind: 'episode', id: 7, report: 'wrong_cut', positionMs: -4, category: 'language' })
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      media_kind: 'episode',
+      media_id: 7,
+      kind: 'wrong_cut',
+      position_ms: 0,
+      category: 'language',
+    })
+  })
+})
+
+describe('mediaApi filter review', () => {
+  it('reads the review of one title and of all', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ title: 'A', auto: ['language'], analysis: null, items: [] }))
+    await expect(mediaApi.reviewFilm('movie', 12)).resolves.toEqual({ title: 'A', auto: ['language'], analysis: null, items: [] })
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/api/media/content-marks/review/movie/12')
+    fetchMock.mockResolvedValueOnce(jsonRes({}))
+    await expect(mediaApi.reviewFilms()).resolves.toEqual({ auto: [], films: [] })
+  })
+
+  it('sends decisions, sign-offs, hand-placed marks and removals', async () => {
+    fetchMock.mockImplementation(async () => jsonRes({ ok: true }))
+    await mediaApi.updateMark(3, { status: 'approved', start_ms: 10 })
+    await mediaApi.signOffCategories('movie', 12, ['violence'])
+    await mediaApi.addMark('movie', 12, { category: 'language', level: 2, startMs: 1000.4, endMs: 1500 })
+    await mediaApi.addMark('movie', 12, { category: 'sex', level: 1, startMs: 0, endMs: 9 })
+    await mediaApi.deleteMark(3)
+
+    const calls = fetchMock.mock.calls.map(([url, init]) => [
+      init.method,
+      String(url).replace(/^.*\/api\/media/, ''),
+      init.body === undefined ? null : JSON.parse(init.body),
+    ])
+    expect(calls).toEqual([
+      ['PUT', '/content-marks/3', { status: 'approved', start_ms: 10 }],
+      ['POST', '/content-marks/reviewed', { media_kind: 'movie', media_id: 12, categories: ['violence'] }],
+      ['POST', '/content-marks/manual', { media_kind: 'movie', media_id: 12, category: 'language', level: 2, start_ms: 1000, end_ms: 1500, action: 'mute' }],
+      ['POST', '/content-marks/manual', { media_kind: 'movie', media_id: 12, category: 'sex', level: 1, start_ms: 0, end_ms: 9, action: 'skip' }],
+      ['DELETE', '/content-marks/3', null],
+    ])
+  })
+})
+
 describe('browserCaps', () => {
   it('advertises the conservative mp4/h264 web-safe profile', () => {
     const caps = browserCaps()

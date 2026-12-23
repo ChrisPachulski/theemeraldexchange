@@ -59,6 +59,12 @@ vi.mock('../../lib/api/media', () => ({
 vi.mock('../../lib/hooks/useMediaLibrary', () => ({
   useReportWatch: () => reportMock,
 }))
+// No family filter on: the filtered player has its own mounted suite
+// (MediaPlayer.filters.dom.test.tsx).
+vi.mock('../../lib/auth', () => ({ useAuth: () => ({ isAdmin: false }) }))
+vi.mock('../../lib/hooks/usePolicy', () => ({
+  useFamilyFilters: () => null,
+}))
 vi.mock('../player/IptvPlayer', () => ({
   default: (props: {
     grant: { url: string; delivery: string }

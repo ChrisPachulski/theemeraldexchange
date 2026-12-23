@@ -51,7 +51,7 @@ import {
   releaseDay,
 } from '../../lib/librarySort'
 import { withViewTransition } from '../../lib/viewTransition'
-import { useIntent } from '../../lib/router'
+import { reviewHref, useIntent } from '../../lib/router'
 import { pickDefaultProfileId } from '../../lib/pickDefaultProfileId'
 import { pickDefaultRootFolder } from '../../lib/pickDefaultRootFolder'
 import './TvTab.css'
@@ -694,6 +694,7 @@ export function MoviesTab() {
           />
         ) : undefined}
         autoShowAdvanced={viewing !== null && 'id' in viewing && transient?.id === viewing.id}
+        reviewFiltersHref={isAdmin && localMovieId != null ? reviewHref({ kind: 'movie', id: localMovieId }) : undefined}
         extras={viewing ? { kind: 'movie', id: viewing.tmdbId, tmdbId: viewing.tmdbId } : undefined}
         onPickRelated={(item) => void openTmdb(item.id)}
         relatedPendingId={trendingPending}

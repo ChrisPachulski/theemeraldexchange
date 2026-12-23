@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { nextHash, parseHash, splitEpisodeRef, takeIntent, type Route } from './router'
+import { nextHash, parseHash, parseReview, reviewHref, reviewSearchHref, splitEpisodeRef, takeIntent, type Route } from './router'
 
 // vitest runs in the `node` environment (see vitest.config.ts) where `window`
 // is undefined — there is no jsdom/happy-dom renderer and no @testing-library.
@@ -14,7 +14,7 @@ afterEach(() => {
 })
 
 describe('parseHash', () => {
-  const routes: Route[] = ['home', 'search', 'tv', 'movies', 'live', 'downloads', 'users', 'youtube', 'music']
+  const routes: Route[] = ['home', 'search', 'tv', 'movies', 'live', 'downloads', 'users', 'youtube', 'music', 'review']
 
   it.each(routes)('resolves canonical #/%s to itself', (route) => {
     stubHash(`#/${route}`)
@@ -167,5 +167,27 @@ describe('episode links', () => {
     expect(splitEpisodeRef('tvdb:73871/s9e8')).toEqual({ show: 'tvdb:73871', season: 9, episode: 8 })
     expect(splitEpisodeRef('12/s10e1')).toEqual({ show: '12', season: 10, episode: 1 })
     expect(splitEpisodeRef('tvdb:73871')).toEqual({ show: 'tvdb:73871', season: null, episode: null })
+  })
+})
+
+describe('the review route', () => {
+  it('opens the list, one title, or the list narrowed to a title', () => {
+    stubHash(reviewHref())
+    expect(parseReview()).toEqual({ title: null, query: '' })
+    stubHash(reviewHref({ kind: 'episode', id: 12 }))
+    expect(parseHash()).toBe('review')
+    expect(parseReview()).toEqual({ title: { kind: 'episode', id: 12 }, query: '' })
+    stubHash(reviewSearchHref('Tom & Jerry'))
+    expect(parseHash()).toBe('review')
+    expect(parseReview()).toEqual({ title: null, query: 'tom & jerry' })
+  })
+
+  it('ignores anything else under it', () => {
+    for (const bad of ['#/review/track/1', '#/review/movie/x', '#/review/movie/1/2', '#/reviews']) {
+      stubHash(bad)
+      expect(parseHash()).toBe('home')
+    }
+    stubHash('#/review?q=%')
+    expect(parseReview()).toEqual({ title: null, query: '' })
   })
 })

@@ -1,8 +1,8 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 
-export type Route = 'home' | 'search' | 'tv' | 'movies' | 'downloads' | 'users' | 'live' | 'youtube' | 'music'
+export type Route = 'home' | 'search' | 'tv' | 'movies' | 'downloads' | 'users' | 'live' | 'youtube' | 'music' | 'review'
 
-const ROUTES: Route[] = ['home', 'search', 'tv', 'movies', 'live', 'downloads', 'users', 'youtube', 'music']
+const ROUTES: Route[] = ['home', 'search', 'tv', 'movies', 'live', 'downloads', 'users', 'youtube', 'music', 'review']
 const DEFAULT_ROUTE: Route = 'home'
 
 // `#/<tab>/<ref>` asks that tab to open one item, so any surface (Home shelves,
@@ -15,6 +15,38 @@ const DEFAULT_ROUTE: Route = 'home'
 export type IntentRoute = 'movies' | 'tv' | 'live'
 const INTENT = /^(movies|tv|live)\/((?:tmdb:|tvdb:|guide:\d+:)?\d+(?:\/s\d+e\d+)?)$/
 const EPISODE_SUFFIX = /^(.+)\/s(\d+)e(\d+)$/
+
+// `#/review` is the family-filter review list and `#/review/<kind>/<media-core
+// id>` one title in it. Unlike an intent it stays in the address bar, so Back
+// returns to the list. `#/review?q=<text>` opens the list narrowed to a title.
+const REVIEW = /^review(?:\/(movie|episode)\/(\d+)|\?q=(.*))?$/
+
+export type ReviewView = { title: { kind: 'movie' | 'episode'; id: number } | null; query: string }
+
+export function parseReview(): ReviewView {
+  const m = REVIEW.exec(rawHash())
+  let query = ''
+  try {
+    query = decodeURIComponent(m?.[3] ?? '')
+  } catch {
+    // A malformed escape is just no query.
+  }
+  return { title: m?.[1] ? { kind: m[1] as 'movie' | 'episode', id: Number(m[2]) } : null, query }
+}
+
+export const reviewHref = (title?: { kind: 'movie' | 'episode'; id: number }) =>
+  title ? `#/review/${title.kind}/${title.id}` : '#/review'
+export const reviewSearchHref = (query: string) => `#/review?q=${encodeURIComponent(query)}`
+
+export function useReviewView(): ReviewView {
+  const [view, setView] = useState(parseReview)
+  useEffect(() => {
+    const onChange = () => setView(parseReview())
+    window.addEventListener('hashchange', onChange)
+    return () => window.removeEventListener('hashchange', onChange)
+  }, [])
+  return view
+}
 
 function rawHash(): string {
   return window.location.hash.replace(/^#\/?/, '').trim().toLowerCase()
@@ -43,6 +75,7 @@ export function splitEpisodeRef(ref: string): { show: string; season: number | n
 export function parseHash(): Route {
   const raw = rawHash()
   if ((ROUTES as string[]).includes(raw)) return raw as Route
+  if (REVIEW.test(raw)) return 'review'
   return (matchIntent()?.[1] as Route | undefined) ?? DEFAULT_ROUTE
 }
 
