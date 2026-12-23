@@ -239,12 +239,12 @@ async fn forward_recording(
         });
     let sent = st
         .proxy
-        .send(
+        .send_waiting(
             st,
             cleared,
             &query_without_token(&request.uri),
             headers,
-            Some(reqwest::Body::wrap_stream(stream)),
+            reqwest::Body::wrap_stream(stream),
             ROOM_TTFB,
         )
         .await;
