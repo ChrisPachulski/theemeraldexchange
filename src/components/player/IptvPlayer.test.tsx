@@ -96,28 +96,6 @@ describe('IptvPlayer', () => {
     expect(html).toContain('<video')
   })
 
-  it('renders a sidecar subtitle <track> (cross-origin, forced auto-shows)', () => {
-    const grant: StreamGrant = {
-      url: '/api/transcode/session/sid/index.m3u8?t=TOK',
-      delivery: 'hls',
-      subtitle: {
-        url: 'http://api.test/api/transcode/session/sid/subtitles.vtt?t=TOK',
-        language: 'eng',
-        forced: true,
-      },
-    }
-
-    const html = renderToStaticMarkup(<IptvPlayer grant={grant} />)
-
-    expect(html).toContain('<track')
-    expect(html).toContain('src="http://api.test/api/transcode/session/sid/subtitles.vtt?t=TOK"')
-    expect(html).toContain('srcLang="eng"')
-    // The media element must opt into CORS so the cross-origin .vtt can load.
-    expect(html).toContain('crossorigin="anonymous"')
-    // A forced track is shown by default.
-    expect(html).toMatch(/<track[^>]*\bdefault\b/)
-  })
-
   it('backs off the sidecar .vtt reload exponentially, capped at 5s', () => {
     // The .vtt lands tens of seconds after the grant (slow one-shot extract),
     // so the <track> retries: 0.5s → 1 → 2 → 4 → capped 5s, and the attempt
@@ -134,7 +112,7 @@ describe('IptvPlayer', () => {
     expect(total).toBeGreaterThan(60_000)
   })
 
-  it('omits the <track> and crossorigin when the grant has no sidecar subtitle', () => {
+  it('has no <track> or crossorigin of its own', () => {
     const grant: StreamGrant = {
       url: '/api/transcode/session/sid/index.m3u8?t=TOK',
       delivery: 'hls',

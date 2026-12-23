@@ -69,7 +69,7 @@
   transform: none;
 }
 
-/* Subtitles toggled ON — emerald so the active state reads at a glance
+/* Subtitles ON — emerald so the active state reads at a glance
    (mirrors the scrubber/thumb accent), distinct from the muted rest color. */
 .media-controls__button--active {
   color: var(--emerald);
@@ -317,7 +317,7 @@
   background: var(--emerald-ghost);
 }
 
-/* Episode queue + playback settings popovers (native [popover]: top layer, so
+/* Episode queue, subtitle and playback settings popovers (native [popover]: top layer, so
  * they also show over a fullscreen player; the UA centres them). */
 .media-controls__popover {
   width: min(22rem, calc(100vw - 2rem));
@@ -343,6 +343,63 @@
   letter-spacing: var(--tr-eyebrow);
   text-transform: uppercase;
   color: var(--text-muted);
+}
+
+/* Subtitle menu: one radio row per track, tall enough for a thumb. */
+.subtitle-menu {
+  display: grid;
+  gap: 2px;
+}
+.subtitle-menu__item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: 44px;
+  padding: var(--s-2) var(--s-3);
+  font-size: var(--t-sm);
+  color: var(--text);
+  cursor: pointer;
+  border-radius: var(--r-md);
+  transition: background-color var(--dur-fast) var(--ease);
+}
+.subtitle-menu__item:hover {
+  background: var(--frost-stronger);
+}
+.subtitle-menu__item:has(input:checked) {
+  background: var(--emerald-bg);
+}
+.subtitle-menu__item:has(input:focus-visible) {
+  outline: 2px solid var(--emerald);
+  outline-offset: -2px;
+}
+.subtitle-menu__item input {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--emerald);
+  /* A tap on the dot is a tap on the row. */
+  pointer-events: none;
+  /* The row carries the focus ring. */
+  outline: none;
+}
+.subtitle-menu__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.subtitle-menu__origin {
+  flex: none;
+  font-size: var(--t-xs);
+  color: var(--text-muted);
+}
+.subtitle-menu__pending {
+  margin: 0;
+  font-size: var(--t-xs);
+  color: var(--text-muted);
+}
+.subtitle-menu__pending:not(:empty) {
+  padding: var(--s-2) var(--s-3) 0;
 }
 
 /* Info block at the top of the settings popover (title, duration, delivery,

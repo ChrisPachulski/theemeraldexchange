@@ -1,0 +1,139 @@
+// What the player offers as subtitles: the grant's tracks (or the single one an
+// older server names), their labels, and the tracks that turn up after start.
+import type { PlaybackGrant, PlaybackSubtitleTrack } from './api/media'
+import { languageMatches, languageName } from './playbackPrefs'
+
+/** Every track the grant offers. A server that lists none may still name its
+ *  one legacy track, whose file can appear after playback starts. */
+export function grantSubtitleTracks(
+  grant: Pick<PlaybackGrant, 'subtitle' | 'subtitles'> | null,
+): PlaybackSubtitleTrack[] {
+  if (grant?.subtitles?.length) return grant.subtitles
+  if (!grant?.subtitle) return []
+  const { url, language, forced } = grant.subtitle
+  return [{ key: 'legacy', url, language, title: null, forced, sdh: false, source: 'embedded', shifted: false }]
+}
+
+/** A fresh list over the one in hand. A track already known keeps its object
+ *  (its URL may carry a new token, and must not reload), and one the server
+ *  stopped listing stays: it may be the one on screen. */
+export function mergeSubtitleTracks(
+  known: PlaybackSubtitleTrack[],
+  listed: PlaybackSubtitleTrack[],
+): PlaybackSubtitleTrack[] {
+  const merged = listed.map((t) => known.find((k) => k.key === t.key) ?? t)
+  return [...merged, ...known.filter((k) => !listed.some((t) => t.key === k.key))]
+}
+
+/** What the viewer picked, precise enough to find it again when the list is
+ *  replaced (a re-grant, or the full list succeeding the legacy track). */
+export type SubtitlePick = Pick<PlaybackSubtitleTrack, 'key' | 'language' | 'forced' | 'sdh'>
+
+export function findPickedTrack<T extends SubtitlePick>(tracks: ReadonlyArray<T>, pick: SubtitlePick): T | null {
+  const same = tracks.filter(
+    (t) =>
+      t.forced === pick.forced &&
+      (t.language && pick.language ? languageMatches(t.language, pick.language) : t.language === pick.language),
+  )
+  return tracks.find((t) => t.key === pick.key) ?? same.find((t) => t.sdh === pick.sdh) ?? same[0] ?? null
+}
+
+// ── Labels ───────────────────────────────────────────────────────────
+
+export type SubtitleLabel = {
+  /** "English · Signs & Songs · Forced" */
+  name: string
+  /** How the text was made, when no person wrote it. */
+  origin: string | null
+}
+
+const ORIGIN: Partial<Record<PlaybackSubtitleTrack['source'], string>> = {
+  ocr: 'Read from images',
+  generated: 'Auto-generated',
+}
+
+function labelName(t: Pick<PlaybackSubtitleTrack, 'language' | 'title' | 'forced' | 'sdh'>): string {
+  const language = t.language && !languageMatches(t.language, 'und') ? languageName(t.language) : null
+  const title = t.title?.trim() || null
+  // A title that only repeats the language or the flags ("English (SDH)")
+  // adds nothing next to them.
+  const news = (title ?? '')
+    .toLowerCase()
+    .replaceAll((language ?? '').toLowerCase(), '')
+    .replace(/\b(forced|sdh|subtitles?)\b|[^\p{L}\p{N}]/gu, '')
+  const shownTitle = news ? title : null
+  return [
+    language ?? (shownTitle ? null : 'Unknown language'),
+    shownTitle,
+    t.forced && !/\bforced\b/i.test(shownTitle ?? '') ? 'Forced' : null,
+    t.sdh && !/\bsdh\b/i.test(shownTitle ?? '') ? 'SDH' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** One label per track; tracks that would read the same are numbered. */
+export function subtitleLabels(tracks: ReadonlyArray<PlaybackSubtitleTrack>): SubtitleLabel[] {
+  const seen = new Map<string, number>()
+  return tracks.map((t) => {
+    const name = labelName(t)
+    const origin = ORIGIN[t.source] ?? null
+    const id = `${name}|${origin}`
+    const n = (seen.get(id) ?? 0) + 1
+    seen.set(id, n)
+    return { name: n > 1 ? `${name} ${n}` : name, origin }
+  })
+}
+
+// ── Late tracks ──────────────────────────────────────────────────────
+
+type SubtitleList = { tracks: PlaybackSubtitleTrack[]; pending: boolean; failed?: boolean }
+
+export const SUBTITLE_POLL_MAX_DELAY_MS = 60_000
+/** With the delays below, about two hours: longer than preparing a film takes. */
+export const MAX_SUBTITLE_POLLS = 130
+export const MAX_SUBTITLE_POLL_FAILURES = 5
+const SUBTITLE_POLL_TIMEOUT_MS = 15_000
+
+/** 1s → 2 → 4 → … capped at a minute. */
+export function subtitlePollDelayMs(poll: number): number {
+  return Math.min(1000 * 2 ** poll, SUBTITLE_POLL_MAX_DELAY_MS)
+}
+
+/** Ask for the track list until the server says it is complete, handing every
+ *  answer to `onList`. The grant doesn't say whether more is coming, so it asks
+ *  at least once. Failures in a row, or the poll budget, also end it. Returns
+ *  the stop function. */
+export function pollSubtitleTracks(opts: {
+  fetchList: (signal: AbortSignal) => Promise<SubtitleList>
+  onList: (list: SubtitleList) => void
+}): () => void {
+  let request: AbortController | null = null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
+  let failures = 0
+
+  const poll = async (n: number) => {
+    request = new AbortController()
+    const current = request
+    const timeout = setTimeout(() => current.abort(), SUBTITLE_POLL_TIMEOUT_MS)
+    const list = await opts.fetchList(current.signal)
+    clearTimeout(timeout)
+    if (stopped) return
+    failures = list.failed ? failures + 1 : 0
+    const again = list.failed ? failures < MAX_SUBTITLE_POLL_FAILURES : list.pending
+    const more = again && n + 1 < MAX_SUBTITLE_POLLS
+    // A failed answer says nothing about the tracks; only its end matters.
+    opts.onList({ tracks: list.tracks, pending: more })
+    if (more) schedule(n + 1)
+  }
+  const schedule = (n: number) => {
+    timer = setTimeout(() => void poll(n), subtitlePollDelayMs(n))
+  }
+  schedule(0)
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+    request?.abort()
+  }
+}

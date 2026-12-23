@@ -5,15 +5,13 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEve
 import { formatPlaybackTime } from './playbackSession'
 import { EpisodeList } from './EpisodePicker'
 import { PlaybackSettingsFields } from './PlaybackSettings'
+import { SubtitleMenu } from './SubtitleMenu'
+import type { SubtitleMenu as SubtitleMenuState } from './useSubtitles'
 import { parseTrickplayPlaylist, thumbAt, type TrickplayThumb } from './trickplay'
 import type { MediaChapter, MediaEpisode, MediaMarker } from '../../lib/api/media'
 import {
   SPEED_OPTIONS,
-  getPlaybackPrefs,
-  rememberShowSubtitle,
   setPlaybackPrefs,
-  showTrackMemory,
-  startupSubtitleIndex,
   usePlaybackPrefs,
 } from '../../lib/playbackPrefs'
 import './MediaControls.css'
@@ -73,9 +71,8 @@ function FullscreenExitIcon() {
   )
 }
 function SubtitlesIcon() {
-  // A captions glyph: rounded frame with two stroked "subtitle" lines. The
-  // active/inactive distinction is carried by the button's --active class +
-  // aria-pressed, not the icon, so one glyph serves both states.
+  // A captions glyph: rounded frame with two stroked "subtitle" lines. Whether
+  // a track is on is carried by the button's --active class and its label.
   return (
     <svg className="media-controls__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none"
       stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -206,87 +203,6 @@ export function resolveSeekTarget(args: {
   return { kind: 'element', sessionSecs }
 }
 
-// ── Sidecar subtitle toggle ──────────────────────────────────────────
-//
-// Local-media transcodes ship a sidecar WebVTT as a native <track> on the
-// <video> (rendered by IptvPlayer). Forced/narrative tracks auto-show
-// (the <track default>); a non-forced track is LOADED but off. This bar — the
-// app-drawn controls for local media — owns the on/off toggle, driven entirely
-// through the NATIVE textTracks API.
-//
-// This deliberately sidesteps IptvPlayer's own track <select>, which is
-// hls.js-first: on the MSE path it drives `hls.subtitleTrack` (in-manifest HLS
-// subs) and cannot reach a native sidecar <track> at all — toggling it there is
-// a no-op for local media. Reading/writing `video.textTracks[i].mode` works
-// regardless of the playback engine because the sidecar <track> is a real DOM
-// child of the <video>, independent of the MSE pipeline.
-
-type TextTrackLike = { kind: string; mode: string; label?: string; language?: string }
-export type TextTrackListLike = {
-  length: number
-  [index: number]: TextTrackLike
-}
-type VideoWithTextTracks = HTMLVideoElement & { textTracks?: TextTrackListLike }
-
-// Only subtitle/caption tracks are user-toggleable here; metadata/chapters
-// tracks share the textTracks list but must never be flipped to 'showing'.
-const SUBTITLE_TRACK_KINDS = new Set(['subtitles', 'captions'])
-
-/** Indexes (into the textTracks list) of the subtitle/caption tracks, in
- *  document order. Empty when there are none — the button stays hidden. */
-export function subtitleTrackIndexes(tracks: TextTrackListLike | undefined | null): number[] {
-  if (!tracks) return []
-  const out: number[] = []
-  for (let i = 0; i < tracks.length; i += 1) {
-    if (SUBTITLE_TRACK_KINDS.has(tracks[i].kind)) out.push(i)
-  }
-  return out
-}
-
-/** Index of the subtitle track currently 'showing', or -1 when subtitles are
- *  off (a forced track ships as 'showing'; a non-forced one as 'disabled'). */
-export function showingSubtitleIndex(tracks: TextTrackListLike | undefined | null): number {
-  for (const i of subtitleTrackIndexes(tracks)) {
-    if (tracks![i].mode === 'showing') return i
-  }
-  return -1
-}
-
-/** Next target for a plain on/off toggle: if a subtitle is showing, turn
- *  everything off (-1); otherwise show the first subtitle track. null when
- *  there is nothing to toggle (so the caller can no-op). */
-export function nextSubtitleToggleIndex(
-  tracks: TextTrackListLike | undefined | null,
-): number | null {
-  const subs = subtitleTrackIndexes(tracks)
-  if (subs.length === 0) return null
-  return showingSubtitleIndex(tracks) === -1 ? subs[0] : -1
-}
-
-/** Apply a selection: the chosen subtitle index 'showing', every other
- *  subtitle track 'disabled'. index === -1 turns all subtitle tracks off.
- *  Non-subtitle tracks are left untouched. */
-export function applySubtitleSelection(video: VideoWithTextTracks, index: number): void {
-  const tracks = video.textTracks
-  if (!tracks) return
-  for (const i of subtitleTrackIndexes(tracks)) {
-    tracks[i].mode = i === index ? 'showing' : 'disabled'
-  }
-}
-
-/** The language of the audio track the element is playing, where the engine
- *  exposes one (Safari's audioTracks); null when unknown. */
-function playingAudioLanguage(video: HTMLVideoElement): string | null {
-  const tracks = (video as HTMLVideoElement & {
-    audioTracks?: { length: number; [index: number]: { enabled: boolean; language: string } }
-  }).audioTracks
-  if (!tracks) return null
-  for (let i = 0; i < tracks.length; i += 1) {
-    if (tracks[i].enabled) return tracks[i].language || null
-  }
-  return null
-}
-
 /** A show's episodes around the playing one (from MediaPlayer). */
 export type EpisodeNav = {
   episodes: MediaEpisode[]
@@ -316,7 +232,10 @@ type Props = {
   delivery?: 'progressive' | 'hls'
   /** Intro/credits windows (absolute title secs) that offer a Skip button. */
   markers?: ReadonlyArray<MediaMarker>
-  /** Episode prev/next + queue; its show also keys the remembered subtitle pick. */
+  /** The title's subtitle tracks; the button shows once there is one (or one
+   *  is being prepared). */
+  subtitles?: SubtitleMenuState
+  /** Episode prev/next + queue. */
   episodeNav?: EpisodeNav | null
   /** The file's embedded chapters; the settings popover lists them (none = no list). */
   chapters?: ReadonlyArray<MediaChapter>
@@ -334,6 +253,7 @@ export function MediaControls({
   title = '',
   delivery,
   markers,
+  subtitles,
   episodeNav,
   chapters,
   trickplayUrl,
@@ -346,22 +266,14 @@ export function MediaControls({
   )
   const [fullscreen, setFullscreen] = useState(false)
   const [resolution, setResolution] = useState<string | null>(null)
-  // Sidecar subtitle state, derived from the <video>'s native textTracks.
-  // `available` gates the CC button (no track → no button); `on` reflects
-  // whether a subtitle track is currently showing (a forced track ships on).
-  const [subtitleAvailable, setSubtitleAvailable] = useState(
-    () => subtitleTrackIndexes((video as VideoWithTextTracks).textTracks).length > 0,
-  )
-  const [subtitleOn, setSubtitleOn] = useState(
-    () => showingSubtitleIndex((video as VideoWithTextTracks).textTracks) !== -1,
-  )
   // While dragging, the scrubber shows the drag target, not the playhead.
   const [dragSecs, setDragSecs] = useState<number | null>(null)
   const dragRef = useRef<number | null>(null)
   const settingsId = useId()
   const queueId = useId()
+  const subtitlesId = useId()
+  const hasSubtitles = subtitles != null && (subtitles.options.length > 0 || subtitles.pending)
   const prefs = usePlaybackPrefs()
-  const showId = episodeNav?.episodes.find((e) => e.id === episodeNav.currentId)?.showId ?? null
   // Ref twin of the element prop: the handlers below drive the element
   // imperatively (seek/mute/play), which the immutability lint only permits
   // through a ref.
@@ -420,52 +332,6 @@ export function MediaControls({
     el.defaultPlaybackRate = prefs.speed
     el.playbackRate = prefs.speed
   }, [video, prefs.speed])
-
-  // Subtitle selection. Until the viewer toggles CC, the startup decision
-  // (per-show memory > subtitle mode/language, see playbackPrefs) is re-applied
-  // whenever a track appears: the sidecar <track> remounts on every failed
-  // load while the .vtt is still being extracted, and a fresh track comes up
-  // in its default mode. After a toggle, that pick is what gets re-applied.
-  // The CC button + its on/off state stay in sync with the native textTracks;
-  // jsdom and older engines don't fire these events reliably, so the toggle
-  // handler also sets state optimistically — this effect is the backstop.
-  const subtitleChoiceRef = useRef<number | null>(null)
-  const subtitlePickedRef = useRef(false)
-  useEffect(() => {
-    const tracks = (video as VideoWithTextTracks).textTracks
-    const sync = () => {
-      setSubtitleAvailable(subtitleTrackIndexes(tracks).length > 0)
-      setSubtitleOn(showingSubtitleIndex(tracks) !== -1)
-    }
-    const apply = () => {
-      if (!subtitlePickedRef.current && tracks) {
-        const subs = subtitleTrackIndexes(tracks)
-        const choice = startupSubtitleIndex({
-          tracks: subs.map((i) => tracks[i]),
-          memory: showId != null ? showTrackMemory(showId) : null,
-          prefs: getPlaybackPrefs(),
-          playingAudioLanguage: playingAudioLanguage(video),
-        })
-        subtitleChoiceRef.current = choice == null || choice === -1 ? choice : subs[choice]
-      }
-      if (subtitleChoiceRef.current != null) applySubtitleSelection(video, subtitleChoiceRef.current)
-      sync()
-    }
-    apply()
-    const list = tracks as unknown as EventTarget | undefined
-    list?.addEventListener?.('addtrack', apply)
-    list?.addEventListener?.('removetrack', sync)
-    list?.addEventListener?.('change', sync)
-    // The playing audio language (foreign-audio mode) is known only once
-    // metadata loads.
-    video.addEventListener('loadedmetadata', apply)
-    return () => {
-      list?.removeEventListener?.('addtrack', apply)
-      list?.removeEventListener?.('removetrack', sync)
-      list?.removeEventListener?.('change', sync)
-      video.removeEventListener('loadedmetadata', apply)
-    }
-  }, [video, showId])
 
   const totalSecs =
     totalDurationSecs ?? (elementDurationSecs != null ? offsetSecs + elementDurationSecs : null)
@@ -527,22 +393,6 @@ export function MediaControls({
   const toggleMute = () => {
     const el = videoElRef.current
     el.muted = !el.muted
-  }
-  const toggleSubtitles = () => {
-    const el = videoElRef.current as VideoWithTextTracks
-    const next = nextSubtitleToggleIndex(el.textTracks)
-    if (next === null) return
-    applySubtitleSelection(el, next)
-    subtitlePickedRef.current = true
-    subtitleChoiceRef.current = next
-    // Remember the pick for the show (Apple's per-show track memory): an
-    // explicit Off, or the language turned on.
-    if (showId != null) {
-      const language = next === -1 ? null : el.textTracks?.[next].language || null
-      if (next === -1 || language) rememberShowSubtitle(showId, language)
-    }
-    // Optimistic: don't wait for the (engine-dependent) 'change' event.
-    setSubtitleOn(next !== -1)
   }
   const toggleFullscreen = () => {
     if (document.fullscreenElement) {
@@ -798,16 +648,14 @@ export function MediaControls({
       >
         {muted ? <VolumeOffIcon /> : <VolumeOnIcon />}
       </button>
-      {subtitleAvailable && (
+      {hasSubtitles && (
         <button
           className={
-            'media-controls__button' +
-            (subtitleOn ? ' media-controls__button--active' : '')
+            'media-controls__button' + (subtitles.selectedKey != null ? ' media-controls__button--active' : '')
           }
           type="button"
-          onClick={toggleSubtitles}
-          aria-label={subtitleOn ? 'Turn off subtitles' : 'Turn on subtitles'}
-          aria-pressed={subtitleOn}
+          popoverTarget={subtitlesId}
+          aria-label={`Subtitles: ${subtitles.options.find((o) => o.key === subtitles.selectedKey)?.name ?? 'Off'}`}
         >
           <SubtitlesIcon />
         </button>
@@ -862,6 +710,20 @@ export function MediaControls({
             currentId={episodeNav.currentId}
             onPick={episodeNav.onPick}
           />
+        </div>
+      )}
+      {hasSubtitles && (
+        <div
+          id={subtitlesId}
+          popover="auto"
+          className="media-controls__popover"
+          role="group"
+          aria-label="Subtitles"
+          onToggle={(e) => {
+            if (e.newState === 'open') e.currentTarget.querySelector<HTMLElement>('input:checked')?.focus()
+          }}
+        >
+          <SubtitleMenu menu={subtitles} name={subtitlesId} />
         </div>
       )}
       <div

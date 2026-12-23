@@ -992,18 +992,19 @@ export const mediaApi = {
   /** The title's subtitle tracks as they stand now, from a grant's absolute
    *  `subtitlesUrl` (which carries its own ?t= token). `pending` means an
    *  extraction is still adding tracks, so it is worth asking again. Never
-   *  rejects: a failed lookup is an empty, settled list. */
+   *  rejects: a failed lookup is an empty, settled list marked `failed`, so a
+   *  poller can tell a network blip from "this title has none". */
   subtitleTracks: async (
     url: string,
     req?: RequestOpts,
-  ): Promise<{ tracks: PlaybackSubtitleTrack[]; pending: boolean }> => {
+  ): Promise<{ tracks: PlaybackSubtitleTrack[]; pending: boolean; failed?: true }> => {
     try {
       const res = await fetch(url, { credentials: 'include', signal: req?.signal })
-      if (!res.ok) return { tracks: [], pending: false }
+      if (!res.ok) return { tracks: [], pending: false, failed: true }
       const body = (await res.json()) as { subtitles?: RawSubtitleTrack[] | null; pending?: boolean }
       return { tracks: absolutizeSubtitleTracks(body.subtitles), pending: body.pending === true }
     } catch {
-      return { tracks: [], pending: false }
+      return { tracks: [], pending: false, failed: true }
     }
   },
 }

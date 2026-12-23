@@ -106,6 +106,12 @@ export type IptvPlayerProps = {
    *  (Safari's native audioTracks, or hls.js alternate-audio renditions).
    *  Absent = keep the engine's pick (IPTV). */
   preferredAudioLanguage?: string
+  /** The subtitle to show (the local-media player's choice), or null for none.
+   *  Changing it never touches the engine. */
+  subtitle?: SidecarSubtitle | null
+  /** The language of the audio track that is playing, whenever the engine's
+   *  track list or its selection changes; null when it doesn't say. */
+  onAudioLanguage?: (language: string | null) => void
 }
 
 export function labelForTrack(track: { name?: string; lang?: string; label?: string; language?: string }, index: number): string {
@@ -146,6 +152,10 @@ export function selectedAudioFromVideo(video: VideoWithTracks): number {
     if (tracks[i].enabled) return i
   }
   return 0
+}
+
+function nativeAudioLanguage(video: VideoWithTracks): string | null {
+  return video.audioTracks?.[selectedAudioFromVideo(video)]?.language || null
 }
 
 export function selectedSubtitleFromVideo(video: HTMLVideoElement): number {
@@ -744,13 +754,12 @@ export function createFatalHlsErrorHandler(opts: {
   return { onFatalError, notifyProgress }
 }
 
-// The sidecar .vtt is extracted by a SEPARATE one-shot ffmpeg pass that demuxes
-// the whole container, so on a large remux it lands tens of seconds AFTER the
-// grant (≈54s on a UHD BluRay). The transcoder now publishes it atomically, so
-// the asset 404s until every cue is present rather than serving a 0-byte file.
-// A bare <track> fetches its src exactly once and would give up on that early
-// 404 — leaving the track permanently empty. So retry the load with backoff
-// until the cues arrive (or the budget runs out). Bounded: no runaway.
+// On a first play the .vtt is extracted by a SEPARATE one-shot ffmpeg pass that
+// demuxes the whole container, so on a large remux it lands tens of seconds
+// AFTER the grant (≈54s on a UHD BluRay). The transcoder publishes it
+// atomically, so the asset 404s until every cue is present. Retry the load
+// with backoff until the cues arrive (or the budget runs out). Bounded: no
+// runaway.
 export const MAX_SUBTITLE_LOAD_ATTEMPTS = 30
 export function subtitleRetryDelayMs(attempt: number): number {
   // 0.5s → 1 → 2 → 4 → capped 5s. ~30 attempts ≈ 2.5 min — comfortably past
@@ -758,41 +767,84 @@ export function subtitleRetryDelayMs(attempt: number): number {
   return Math.min(500 * 2 ** attempt, 5000)
 }
 
-/** The sidecar subtitle <track>, re-mounted on each failed load so the browser
- *  re-fetches once the atomically-published .vtt becomes available. A forced
- *  track keeps `default`, so it auto-shows the moment its cues finally load. */
-export function SidecarSubtitleTrack({
-  subtitle,
-}: {
-  subtitle: NonNullable<StreamGrant['subtitle']>
-}) {
-  const [attempt, setAttempt] = useState(0)
+/** The subtitle track to show over the video. */
+export type SidecarSubtitle = {
+  /** Absolute, token-bearing WebVTT URL. */
+  url: string
+  language: string | null
+  label: string
+  /** Title time of the media timeline's 0. The file's cues are in title time,
+   *  but a resumed HLS session's media starts at the resume point. */
+  offsetSecs: number
+}
+
+/** Move a loaded track's cues from title time onto the media timeline. */
+export function shiftCues(track: Pick<TextTrack, 'cues' | 'removeCue'>, offsetSecs: number): void {
+  if (!offsetSecs) return
+  for (const cue of Array.from(track.cues ?? [])) {
+    if (cue.endTime <= offsetSecs) {
+      track.removeCue(cue)
+      continue
+    }
+    cue.startTime = Math.max(0, cue.startTime - offsetSecs)
+    cue.endTime -= offsetSecs
+  }
+}
+
+/** The chosen subtitle as a <track>. The file is fetched here and handed to the
+ *  <track> as a same-origin blob: a cross-origin `src` would need `crossorigin`
+ *  on the <video>, and changing that attribute reloads the media. So a track
+ *  can come, go or be swapped at any time while the picture keeps playing.
+ *  Mount it keyed by URL and offset: one instance loads one file, once. */
+export function SidecarSubtitleTrack({ subtitle }: { subtitle: SidecarSubtitle }) {
+  const { url, offsetSecs } = subtitle
+  const [src, setSrc] = useState<string | null>(null)
   const trackRef = useRef<HTMLTrackElement>(null)
   useEffect(() => {
-    const el = trackRef.current
-    if (!el || attempt >= MAX_SUBTITLE_LOAD_ATTEMPTS) return
+    const abort = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
-    // `error` fires when the .vtt is still 404 (extraction in flight). `load`
-    // fires when the complete file parses — then we stop. No-op cleanup once
-    // loaded keeps the showing/forced cues untouched.
-    const onError = () => {
-      timer = setTimeout(() => setAttempt((a) => a + 1), subtitleRetryDelayMs(attempt))
+    let objectUrl: string | null = null
+    const load = async (attempt: number) => {
+      const text = await fetch(url, { signal: abort.signal })
+        .then((res) => (res.ok ? res.text() : null))
+        .catch(() => null)
+      if (abort.signal.aborted) return
+      if (text !== null) {
+        objectUrl = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }))
+        setSrc(objectUrl)
+      } else if (attempt + 1 < MAX_SUBTITLE_LOAD_ATTEMPTS) {
+        timer = setTimeout(() => void load(attempt + 1), subtitleRetryDelayMs(attempt))
+      }
     }
-    el.addEventListener('error', onError)
+    void load(0)
     return () => {
-      el.removeEventListener('error', onError)
-      if (timer) clearTimeout(timer)
+      abort.abort()
+      clearTimeout(timer)
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [attempt, subtitle.url])
+  }, [url])
+  // 'hidden' makes the browser parse the file without drawing it, so no cue
+  // shows before its time is right.
+  useEffect(() => {
+    const el = trackRef.current
+    if (!el || !src) return undefined
+    const onLoad = () => {
+      shiftCues(el.track, offsetSecs)
+      el.track.mode = 'showing'
+    }
+    el.addEventListener('load', onLoad)
+    el.track.mode = 'hidden'
+    return () => el.removeEventListener('load', onLoad)
+  }, [src, offsetSecs])
+  if (!src) return null
   return (
     <track
-      key={attempt}
       ref={trackRef}
+      data-sidecar=""
       kind="subtitles"
-      src={subtitle.url}
+      src={src}
       srcLang={subtitle.language ?? undefined}
-      label={subtitle.language ?? 'Subtitles'}
-      default={subtitle.forced}
+      label={subtitle.label}
     />
   )
 }
@@ -813,6 +865,8 @@ export default function IptvPlayer({
   finite = false,
   onDeliveryStruggling,
   preferredAudioLanguage,
+  subtitle = null,
+  onAudioLanguage,
 }: IptvPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const hlsRef = useRef<HlsPlayer | null>(null)
@@ -835,10 +889,10 @@ export default function IptvPlayer({
   // Same for the engine's callbacks: a parent passing one inline (a new
   // function every render) tore the engine down on every re-render. Only
   // whether each is given changes how the engine is built.
-  const callbacksRef = useRef({ onDeliveryStruggling, onSeekableEndUpdate, onLiveLost })
+  const callbacksRef = useRef({ onDeliveryStruggling, onSeekableEndUpdate, onLiveLost, onAudioLanguage })
   useEffect(() => {
-    callbacksRef.current = { onDeliveryStruggling, onSeekableEndUpdate, onLiveLost }
-  }, [onDeliveryStruggling, onSeekableEndUpdate, onLiveLost])
+    callbacksRef.current = { onDeliveryStruggling, onSeekableEndUpdate, onLiveLost, onAudioLanguage }
+  }, [onDeliveryStruggling, onSeekableEndUpdate, onLiveLost, onAudioLanguage])
   const escalates = Boolean(onDeliveryStruggling)
   const reportsSeekableEnd = Boolean(onSeekableEndUpdate)
   const reportsLiveLost = Boolean(onLiveLost)
@@ -873,6 +927,7 @@ export default function IptvPlayer({
         const i = preferredTrackIndex(Array.from({ length: audio.length }, (_, k) => audio[k]), preferredAudioLanguage)
         if (i >= 0 && applyAudioTrack(null, video, i) !== null) setSelectedAudio(i)
       }
+      if (!hlsRef.current) callbacksRef.current.onAudioLanguage?.(nativeAudioLanguage(video))
       if (startPositionSecs && Number.isFinite(startPositionSecs) && startPositionSecs > 0) {
         video.currentTime = startPositionSecs
       }
@@ -1009,6 +1064,7 @@ export default function IptvPlayer({
           setSubtitleTracks(hls.subtitleTracks.map((track, id) => ({ id, label: labelForTrack(track, id) })))
           setSelectedAudio(hls.audioTrack)
           setSelectedSubtitle(hls.subtitleTrack)
+          callbacksRef.current.onAudioLanguage?.(hls.audioTracks[hls.audioTrack]?.lang || null)
         }
 
         hls.on(Hls.Events.MANIFEST_PARSED, updateHlsTracks)
@@ -1313,6 +1369,8 @@ export default function IptvPlayer({
       trackId,
     )
     if (applied !== null) setSelectedAudio(applied)
+    // hls.js reports its own switch (AUDIO_TRACK_SWITCHED).
+    if (!hlsRef.current && videoRef.current) onAudioLanguage?.(nativeAudioLanguage(videoRef.current))
   }
 
   const chooseSubtitleTrack = (trackId: number) => {
@@ -1323,9 +1381,9 @@ export default function IptvPlayer({
   // This selector is hls.js-first: chooseSubtitleTrack drives hls.subtitleTrack
   // (in-manifest HLS subs), which is correct for IPTV but cannot reach a native
   // sidecar <track> on the MSE path. When the app draws its own controls
-  // (nativeControls=false — the local-media MediaPlayer), MediaControls owns the
-  // sidecar subtitle toggle via the native textTracks API, so suppress this
-  // duplicate, non-functional-for-sidecar selector. IPTV (nativeControls=true)
+  // (nativeControls=false — the local-media MediaPlayer), MediaControls has the
+  // subtitle menu and the owner passes the choice in as `subtitle`, so suppress
+  // this duplicate, non-functional-for-sidecar selector. IPTV (nativeControls=true)
   // keeps it for genuine in-manifest subtitle tracks.
   const showSubtitleSelect = nativeControls && subtitleTracks.length > 0
 
@@ -1345,20 +1403,8 @@ export default function IptvPlayer({
         // aggressively. MSE deliveries ignore preload (hls.js/mpegts.js own
         // the SourceBuffer), so gating on delivery is about intent, not need.
         preload={grant.delivery === 'progressive' ? 'auto' : 'metadata'}
-        // A cross-origin <track> (the sidecar .vtt on the local-media transcode
-        // path) only loads when the media element opts into CORS. MSE (hls.js)
-        // drives the video through a same-origin blob URL, so this governs ONLY
-        // the track fetch; left unset when there's no sidecar so the progressive
-        // and no-subtitle paths stay byte-identical to before.
-        crossOrigin={grant.subtitle ? 'anonymous' : undefined}
       >
-        {grant.subtitle && (
-          // Forced/narrative tracks auto-show (default); a full subtitle track
-          // is loaded but off until the MediaControls CC button toggles it.
-          // SidecarSubtitleTrack retries the load until the .vtt — extracted by
-          // a slow one-shot pass — is actually published.
-          <SidecarSubtitleTrack subtitle={grant.subtitle} />
-        )}
+        {subtitle && <SidecarSubtitleTrack key={`${subtitle.url}@${subtitle.offsetSecs}`} subtitle={subtitle} />}
       </video>
 
       {(audioTracks.length > 0 || showSubtitleSelect) && (
