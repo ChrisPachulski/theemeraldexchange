@@ -25,7 +25,10 @@ pub mod fuzz_api;
 pub mod lang_gate;
 pub mod launch;
 pub mod local_input;
+pub mod marker_detect;
+pub mod marker_pass;
 pub mod models;
+pub mod night;
 pub mod playback_budget;
 pub mod podcasts;
 pub mod probe;
@@ -386,6 +389,70 @@ pub fn spawn_duplicate_gate(state: AppState) -> Option<tokio::task::JoinHandle<(
             )
             .await;
             tokio::time::sleep(dup_gate::IDLE).await;
+        }
+    }))
+}
+
+/// Spawn skip-marker detection ([`marker_pass::run_pass`]) on its own task. It
+/// works only in the quiet hours of [`night::Limits`], up to that night's
+/// minutes and bytes, and stands still while [`night::Watch`] sees the box in
+/// use; the next night carries on. Detached in `main`; yields to any running
+/// scan and shares its one decode slot with the duplicate gate. Returns `None`
+/// unless `MEDIA_MARKER_DETECT=on`.
+pub fn spawn_marker_detection(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+    if !marker_pass::enabled_from_env() {
+        tracing::info!("skip-marker detection disabled (set MEDIA_MARKER_DETECT=on to enable)");
+        return None;
+    }
+    let settings = marker_pass::settings_from_env();
+    let limits = night::Limits::from_env();
+    let watch = Arc::new(night::Watch::new(
+        state.clone(),
+        stream_concurrency_from_env(),
+        std::env::var("MEDIA_IPTV_URL").ok(),
+    ));
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+    Some(tokio::spawn(async move {
+        tokio::time::sleep(marker_pass::BOOT_DELAY).await;
+        loop {
+            while !limits.open_at(chrono::Utc::now()) {
+                tokio::time::sleep(marker_pass::IDLE).await;
+            }
+            let night = std::time::Instant::now();
+            let gate = night::Gate::tonight(limits);
+            gate.paused.store(
+                watch.in_use().await.is_some(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            let (looking, paused) = (watch.clone(), gate.paused.clone());
+            let lookout = tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(night::CHECK_EVERY).await;
+                    let by = looking.in_use().await;
+                    if paused.swap(by.is_some(), std::sync::atomic::Ordering::Relaxed)
+                        != by.is_some()
+                    {
+                        tracing::debug!(by, "marker detection: the box changed hands");
+                    }
+                }
+            });
+            while gate.has_room(chrono::Utc::now()) && night.elapsed() < DAY {
+                marker_pass::run_pass(
+                    &state.db,
+                    "ffmpeg",
+                    &state.scanning,
+                    marker_pass::Pacing::default(),
+                    settings,
+                    &gate,
+                )
+                .await;
+                tokio::time::sleep(marker_pass::IDLE).await;
+            }
+            lookout.abort();
+            // One allowance a night, also when the hours never close.
+            while limits.open_at(chrono::Utc::now()) && night.elapsed() < DAY {
+                tokio::time::sleep(marker_pass::IDLE).await;
+            }
         }
     }))
 }
