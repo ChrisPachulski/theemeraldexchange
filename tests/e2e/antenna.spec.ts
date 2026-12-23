@@ -213,3 +213,15 @@ test('series rules: edit, pause and delete, each asked about when it costs somet
   await page.keyboard.press('Escape')
   await expect(panel).toHaveCount(0)
 })
+
+test('on a phone the dialog covers the nav instead of sitting under it', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockAntenna(page, { recordings: schedule(), rules: [RULE] })
+  const panel = await openRecordings(page)
+  // Both of these are under the floating nav's band: a covered one can't be clicked.
+  await panel.getByRole('button', { name: 'Recorded' }).click()
+  await expect(panel.locator('.dvr-row').first()).toContainText('City Marathon')
+  await panel.getByRole('button', { name: 'Close' }).click()
+  await expect(panel).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})

@@ -25,11 +25,12 @@ export function dayLabel(iso: string, nowMs: number): string {
 
 export type RecordingDay = { label: string; recordings: DvrRecording[] }
 
-/** Soonest first, one group per local day. */
+/** What is recording now, then soonest first, one group per local day. */
 export function groupByDay(recordings: readonly DvrRecording[], nowMs: number): RecordingDay[] {
   const out: RecordingDay[] = []
-  for (const r of [...recordings].sort((a, b) => at(a.start_utc) - at(b.start_utc))) {
-    const label = dayLabel(r.start_utc, nowMs)
+  const later = (r: DvrRecording) => Number(r.status !== 'recording')
+  for (const r of [...recordings].sort((a, b) => later(a) - later(b) || at(a.start_utc) - at(b.start_utc))) {
+    const label = later(r) ? dayLabel(r.start_utc, nowMs) : 'Now'
     const last = out.at(-1)
     if (last?.label === label) last.recordings.push(r)
     else out.push({ label, recordings: [r] })

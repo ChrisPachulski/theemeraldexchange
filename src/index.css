@@ -192,7 +192,7 @@ div.iptv-conn-modal__empty p { margin: 0 0 .5rem; }
 .dvr-row__title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dvr-row__meta { grid-column: 1; color: var(--text-dim, #888); font-size: .78rem; }
 .dvr-row__badge {
-  grid-column: 2; grid-row: 1 / span 4; padding: .15rem .5rem; border-radius: 999px; font-size: .72rem;
+  grid-column: 2; grid-row: 1; padding: .15rem .5rem; border-radius: 999px; font-size: .72rem;
   border: 1px solid rgba(255, 255, 255, .18); color: var(--text-dim, #bbb);
 }
 .dvr-row__badge--ready { border-color: rgba(127, 224, 176, .5); color: #7fe0b0; }
@@ -257,7 +257,7 @@ div.iptv-conn-modal__empty p { margin: 0 0 .5rem; }
   background: var(--surface); font-size: var(--t-sm);
 }
 .dvr-preview[aria-busy] { opacity: .7; }
-.dvr-preview p { color: var(--text-muted); }
+.dvr-preview p { margin: 0; color: var(--text-muted); }
 .dvr-preview ul { list-style: none; margin: var(--s-2) 0; padding: 0; display: grid; gap: var(--s-2); }
 .dvr-preview li { display: flex; flex-wrap: wrap; gap: 0 var(--s-3); }
 .dvr-preview__when { font-variant-numeric: tabular-nums; }
@@ -306,6 +306,8 @@ div.iptv-conn-modal__empty p { margin: 0 0 .5rem; }
   flex-shrink: 0; width: .85rem; height: .85rem; vertical-align: -.1em;
   fill: none; stroke: var(--emerald); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
 }
+/* The mark takes the space that right-aligns a provider's number. */
+.antenna-mark + :is(.epg-guide__chan-num, .iptv-channel-card__num) { min-width: 0; }
 .antenna { gap: var(--s-5); }
 .antenna__device, .antenna__channels, .antenna__scan { display: grid; gap: var(--s-3); min-width: 0; }
 .antenna__head { display: grid; gap: var(--s-1); }
