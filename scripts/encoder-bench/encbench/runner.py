@@ -80,6 +80,9 @@ class Bench:
         self.journal, self.private, self.gate, self.log = journal, private, gate, log
         self.work = None
         self._lossless_x264 = None
+        self._titles = {}
+        self._refs = {}
+        self.preempted = 0
 
     # ── helpers ────────────────────────────────────────────────────────────
     def _time_left(self):
@@ -120,7 +123,11 @@ class Bench:
         if timeout <= 0:
             raise Stop("window ended")
         began = time.time()
-        rc, _, err = media.run(cmd, timeout, cwd=cwd, nice=nice)
+        rc, _, err = media.run(
+            cmd, timeout, cwd=cwd, nice=nice,
+            should_abort=lambda: "; ".join(self.gate.preempt_reasons()),
+            poll_secs=self.cfg.get("preempt_poll_secs", 3.0),
+        )
         if rc is None:
             if self.cfg["deadline"] is not None and time.time() >= self.cfg["deadline"]:
                 raise Stop(f"window ended during {what}")
@@ -270,22 +277,55 @@ class Bench:
         }
 
     # ── titles ─────────────────────────────────────────────────────────────
-    def run_title(self, title_path, klass):
+    def _prepare(self, title_path, klass):
+        """Probe and sample a title once per run; None when it cannot be used."""
+        if title_path in self._titles:
+            return self._titles[title_path]
         cfg = self.cfg
         key = self.private.key_for(title_path)
+        prepared = None
         try:
             facts = media.probe_title(cfg["ffprobe"], title_path)
+            scenes = sampler.sample_scenes(
+                facts["duration"], cfg["scenes"], cfg["scene_secs"], cfg["seed"],
+                lambda t: media.keyframes_near(cfg["ffprobe"], title_path, t),
+            )
+            self.private.record(key, title_path, klass, scenes)
+            if scenes:
+                prepared = (key, facts, scenes)
+            else:
+                self.log(f"[{key}] shorter than one scene, skipping")
         except (StepError, ValueError, OSError) as exc:
             self.log(f"[{key}] cannot probe, skipping: {exc}")
+        self._titles[title_path] = prepared
+        return prepared
+
+    def _attempt(self, arm, facts, title_path, start, key, index):
+        """One arm, retried when a viewer preempts it. None: leave it for later."""
+        for _ in range(self.cfg.get("preempt_retries", 3) + 1):
+            try:
+                return self.run_arm(arm, facts, title_path, start)
+            except media.Preempted as why:
+                # Whatever was half-written is discarded; nothing is journaled.
+                self.preempted += 1
+                self.log(f"[{key} s{index}] {arm['id']}: stopped mid-step, yielding ({why})")
+                for name in ("enc", "dist.bin", "vmaf.json"):
+                    path = os.path.join(self.work, name)
+                    shutil.rmtree(path, ignore_errors=True)
+                    if os.path.isfile(path):
+                        os.remove(path)
+                if not self.gate.wait_until_clear(self.cfg["deadline"]):
+                    raise Stop("window ended while yielding") from None
+        self.log(f"[{key} s{index}] {arm['id']}: preempted repeatedly, left for another run")
+        return None
+
+    def run_title(self, title_path, klass, arms=None):
+        cfg = self.cfg
+        arms = self.arms if arms is None else arms
+        prepared = self._prepare(title_path, klass)
+        if prepared is None:
             return
-        scenes = sampler.sample_scenes(
-            facts["duration"], cfg["scenes"], cfg["scene_secs"], cfg["seed"],
-            lambda t: media.keyframes_near(cfg["ffprobe"], title_path, t),
-        )
-        self.private.record(key, title_path, klass, scenes)
-        if not scenes:
-            self.log(f"[{key}] shorter than one scene, skipping")
-            return
+        key, facts, scenes = prepared
         src = {
             "codec": facts["file"]["video_codec"],
             "height": facts["file"]["video_height"],
@@ -293,7 +333,7 @@ class Bench:
         }
         for index, start in enumerate(scenes):
             todo = [
-                a for a in self.arms
+                a for a in arms
                 if cfg["dry_run"]
                 or not self.journal.is_done(key, index, a["id"], a["fp"], cfg["retry_failed"])
             ]
@@ -301,7 +341,7 @@ class Bench:
             for arm in todo:
                 began = time.time()
                 try:
-                    result = self.run_arm(arm, facts, title_path, start)
+                    result = self._attempt(arm, facts, title_path, start, key, index)
                 except StepError as exc:
                     result = {"status": "failed", "reason": exc.what,
                               "detail": self._scrub(exc.detail, title_path)}
@@ -346,8 +386,12 @@ class Bench:
         self.work = os.path.join(root, f"eb-work-{os.getpid()}")
         os.makedirs(self.work)
         try:
-            for title_path, klass in titles:
-                self.run_title(title_path, klass)
+            # Tier by tier across ALL titles (baselines first), so a window
+            # that ends early still leaves every title with its tier-0 numbers.
+            for tier in sorted({a.get("priority", 0) for a in self.arms}):
+                tier_arms = [a for a in self.arms if a.get("priority", 0) == tier]
+                for title_path, klass in titles:
+                    self.run_title(title_path, klass, tier_arms)
             return "done"
         except Stop as stop:
             self.log(f"stopping: {stop}")

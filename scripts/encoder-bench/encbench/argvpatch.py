@@ -82,6 +82,7 @@ def expand_arms(doc, encoder):
                 "family": str(render(spec.get("family", "misc"), variables)),
                 "group": str(render(spec.get("group", "default"), variables)),
                 "baseline": bool(spec.get("baseline", False)),
+                "priority": int(spec.get("priority", 0 if spec.get("baseline") else 1)),
                 "request": render(deep_merge(defaults, spec.get("request", {})), variables),
                 "patch": render(spec.get("patch", []), variables),
             }

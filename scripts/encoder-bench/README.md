@@ -60,12 +60,13 @@ unnoticed shift ruins VMAF on anything that moves.
 
 | file | what |
 |---|---|
-| `bench.py` | entry point: `run`, `grade`, `report` |
+| `bench.py` | entry point: `run`, `grade`, `report`, `pick-titles`, `bundle` |
+| `evening.sh` | one unattended evening on the NAS (ships in the image, runs on the host) |
 | `arms.json` | the arms (data) |
 | `encbench/` | sampler, argv patching, runner, yield gate, journal, BD-rate, report |
 | `tests/` | unit tests; CI runs them through `scripts/test_encoder_bench.py` |
 | `make_test_clips.py` | synthetic lavfi sources for trying the bench without a library |
-| `Dockerfile` | the bench image CI builds (transcoder image + python3 + VMAF scorer) |
+| `Dockerfile` | the bench image CI builds (transcoder image + python3 + VMAF scorer + this code) |
 
 ## Outputs (`--out-dir`, default `./encoder-bench-out`)
 
@@ -131,6 +132,8 @@ titles files themselves list paths, so keep them next to it.
   the transcoder reads are inherited by print-args as usual.
 - `patch` operations: `set`, `remove`, `insert`, `scale`, `sub` (see
   `encbench/argvpatch.py`).
+- `priority` orders the run: all titles get their priority-0 arms (the
+  baselines) before any gets a priority-1 arm, and so on.
 - `encoders` limits an arm to an encoder family (`cpu`, `vaapi`, `qsv`);
   `"enabled": false` parks it. `"baseline": true` marks the arm whose VMAF
   the equal-quality comparison uses (one per group).
@@ -152,137 +155,158 @@ The `hevc_vaapi` arms have not been run on hardware. If the driver rejects a
 flag, each is journaled as `failed` with ffmpeg's message and the run goes on;
 fix the patch and run again.
 
-## The scorer
+## The scorer and the image
 
 Debian's ffmpeg (the one in the transcoder image, the only one that can open
 the iGPU) has no libvmaf, and the transcoder image has no Python. So the
 bench runs from its own image, `scripts/encoder-bench/Dockerfile`: the
-CI-built transcoder image of the same commit, plus `python3`, plus the pinned
-static ffmpeg the gateway image already ships (`mwader/static-ffmpeg`) as
-`/opt/encoder-bench/bin/ffmpeg-vmaf`, used for scoring only. The build fails
-if that binary has no libvmaf filter. CI pushes it on main as
-`<image base>-encoder-bench:sha-<commit>` and `:main`; nothing compiles on
-the NAS.
+transcoder image of the same commit, plus `python3`, plus the pinned static
+ffmpeg the gateway image already ships (`mwader/static-ffmpeg`) as
+`/opt/encoder-bench/bin/ffmpeg-vmaf`, used for scoring only, plus this
+directory's code and `evening.sh`. The build fails if that ffmpeg has no
+libvmaf filter. Its build context is this directory behind an allowlist
+`.dockerignore`: no titles file, result or env file can get in.
+
+Nothing compiles on the NAS. A CI workflow builds the image, smoke-tests it
+(libvmaf present, `print-args` answers, one synthetic clip benched end to end
+on the CPU encoder) and pushes one tag, `<base>-transcoder:bench-<full sha>`,
+printing its digest. Deploys pull only `sha-<commit>` tags, so a bench tag is
+never deployed.
 
 `--ffmpeg-encode` and `--ffmpeg-vmaf` (env `TRANSCODER_FFMPEG_BIN`,
-`ENCODER_BENCH_FFMPEG_VMAF`) keep the two apart anywhere else.
+`ENCODER_BENCH_FFMPEG_VMAF`) keep the two binaries apart anywhere else.
 
-## Running it on the NAS in an evening window
+## One evening on the NAS: `evening.sh`
 
-All commands run on the NAS. Nothing here restarts or changes a running
-service.
+`evening.sh` ships inside the image and runs on the NAS host, unattended (no
+tty, no prompt). It is read from the image it then uses:
 
-1. Get the image. After the commit that adds this directory is on main and CI
-   is green, with `IMAGE_BASE` as in `scripts/deploy-nas.sh`:
+```sh
+docker run --rm --entrypoint cat IMAGE@sha256:DIGEST /opt/encoder-bench/evening.sh \
+  | bash -s -- --until 23:30
+```
 
-   ```sh
-   BENCH_IMAGE="$IMAGE_BASE-encoder-bench:sha-<full commit sha>"
-   docker pull "$BENCH_IMAGE"
-   ```
+It needs no input. It finds the image it came from by a revision label and
+runs that digest in `docker run --rm` containers (never compose, never a
+build, never a retag) with the transcoder service's device, group, limits
+(`--cpus 3 --memory 3g`, lowest CPU weight) and read-only library mount.
+Nothing that is running is restarted or changed.
 
-   The image carries its own `transcoder` binary (for `print-args` only), so
-   it measures the settings of that commit. Use the sha that is deployed.
+Parts, each independent: a part that fails is recorded as failed in the
+results file and the rest go on.
 
-2. Make the work dir, owned by the image's user (uid 10003):
+| part | what | share of the window |
+|---|---|---|
+| `titles` | picks titles from media-core's `media.db` (below), unless `--titles` | seconds |
+| `predictor` | the marked hook: runs `ENCODER_BENCH_PREENCODE_CMD` before any encode | its own |
+| `baseline` | today's settings on every tuning title | first 25 % |
+| `sweep` | the other arms, tier by tier across all titles: H.264 rates, then HEVC, then AV1 | to 70 % |
+| `sealed` | the sealed titles, baselines first; per-class numbers only | the rest |
 
-   ```sh
-   BENCH_DIR=/mnt/user/appdata/exchange-backend/encoder-bench
-   mkdir -p "$BENCH_DIR" && chown 10003:10003 "$BENCH_DIR"
-   ```
+At the end there is one file, by default
+`/mnt/user/appdata/exchange-backend/encoder-bench-results.json` (`--results`
+or `ENCODER_BENCH_RESULTS`): the status of each part, the summary and the
+sealed grade, keyed by salted title keys, with no title or path (the writer
+refuses to produce it if one appears). The work dir and the image are then
+removed, so running again pulls the image again. Exit status is 0 if the
+results file was written.
 
-3. Write `$BENCH_DIR/titles.tsv`: one title per line, the path as the
-   container sees it (under `/media`), a tab, then the content class. Classes
-   are free text; the ones the reports are meant for are `film grain`,
-   `animation`, `sport`, `dark`, `hdr`, `dolby vision`.
+`--keep-state` keeps the work dir (titles lists, journal) and the image, so
+the same command on another evening resumes instead of starting over.
+`--dry-run` prints every command and starts nothing. `--max-minutes N`
+instead of `--until`; a window over 8 hours is refused. A missing image is a
+plain error (exit 3), never a build. `--help` lists the rest (`--titles`,
+`--sealed`, `--media`, `--appdata`, `--work-dir`, `--encoder`, `--seed`).
 
-   ```
-   # path<TAB>class
-   /media/movies/Some Film (2019)/some-film.mkv	film grain
-   /media/tv/Some Show/S01/e01.mkv	animation
-   ```
+### Titles picked from the database
 
-   Titles the web client would direct-play or copy (H.264 at or under the
-   arm's height) are skipped by the arms that would not re-encode them; HEVC,
-   AV1, 10-bit and 4K titles are the ones that exercise the ladder.
+With no `--titles`, `pick-titles` opens `media.db` read-only and immutable
+and writes two disjoint lists with a fixed seed: tuning titles for `baseline`
+and `sweep`, and sealed titles that only `grade` reads. A title is eligible
+only if `print-args` says the baseline arm would re-encode its video.
+Classes come from what the database holds: `hdr` and `dolby vision` from the
+HDR label, everything else by codec and size (`sdr hevc 2160p`). The database
+has no genre or content field, so film grain, animation, sport and dark are
+not inferred; pass your own `--titles` / `--sealed` files with the class
+column filled in to get those classes. Defaults: two tuning and one sealed
+title per class, at most ten and five.
 
-4. Run, with the same device, group, media mount and limits as the
-   `transcoder` service in `docker-compose.yml`. Set `MEDIA` to the host path
-   of the library (`MEDIA_LIBRARY_HOST_PATH` in the deploy `.env`).
+### What it yields to, and what it cannot see
 
-   ```sh
-   docker run --rm --name encoder-bench \
-     --network host --pid host \
-     --cpus 3 --memory 3g \
-     --cap-drop ALL --security-opt no-new-privileges:true \
-     --read-only --tmpfs /tmp \
-     --device /dev/dri/renderD128 --group-add 18 \
-     -v "$MEDIA:/media:ro" \
-     -v "$BENCH_DIR:/bench" \
-     -v /etc/localtime:/etc/localtime:ro \
-     -e TRANSCODER_HW_ENCODER=vaapi \
-     -e XDG_CACHE_HOME=/bench/tmp \
-     "$BENCH_IMAGE" run \
-       --titles-file /bench/titles.tsv \
-       --out-dir /bench/out --tmp-dir /bench/tmp \
-       --until 23:30 \
-       --yield-on-process "Plex Transcoder" \
-       --label "NAS iGPU (h264_vaapi), real library"
-   ```
+Checked before every step and every 3 seconds while a step runs. If any of
+these appears mid-encode, the bench stops its own ffmpeg at once, throws that
+arm's partial work away, waits until the box is quiet and runs the arm again
+(after three such interruptions the arm is left for another run):
 
-   Add `--dry-run` first: it prints every arm's argv and encodes nothing.
-   Add `--arms 'baseline-*'` for a first evening that only measures today's
-   settings.
+- a session on this transcoder (its `/health` reports `active` > 0; an
+  unreadable `/health` counts as busy);
+- a Plex transcode: a process named `Plex Transcoder` (seen through
+  `--pid host`);
+- any Plex playback, direct play included, only if
+  `ENCODER_BENCH_PLEX_TOKEN` is set in the environment of `evening.sh`: the
+  bench then asks Plex's `/status/sessions` (default
+  `http://127.0.0.1:32400`, `ENCODER_BENCH_PLEX_URL`). The token is passed to
+  the container by name and never appears on a command line or in a log.
 
-   - `--network host` lets the bench read the service's
-     `http://127.0.0.1:8003/health` (the image's default
-     `ENCODER_BENCH_HEALTH_URL`). `--pid host` is only for
-     `--yield-on-process`: without it the container cannot see Plex's
-     processes and that check never fires.
-   - `/etc/localtime` makes `--until` the NAS's wall clock; without it the
-     container's clock is UTC. `--max-minutes N` needs no clock at all.
-   - `XDG_CACHE_HOME` gives libplacebo (HDR tone-map) a writable shader cache.
-   - `TRANSCODER_HW_ENCODER=vaapi` selects the encoder family the service
-     resolved at boot. If the service log says the full-hardware pipeline
-     probe failed, add `--no-vaapi-hw-decode`.
+Without the token, Plex direct play is not detected. It starts no process
+and leaves no trace the bench can read; it also costs Plex almost no CPU and
+no iGPU, so what it shares with the bench is disk and network.
 
-5. Stop early with `docker stop encoder-bench` (or Ctrl-C). Run the same
-   command another evening: finished (title, scene, arm) results are skipped.
+Between steps the bench also waits while the 1-minute load average is above
+`--max-load` (4.0).
 
-6. Read `$BENCH_DIR/out/summary.md`. To take results off the NAS copy
-   `results.jsonl`, `summary.json` and `summary.md`, never `out/private/` or
-   the titles files.
+## Running the bench by hand
 
-### What keeps it out of the household's way
+`evening.sh --dry-run` prints the exact `docker run` lines. The pieces, for a
+manual run with your own titles file (`/bench` is any host dir writable by
+uid 10003):
+
+```sh
+docker run --rm --network host --pid host --cpus 3 --memory 3g \
+  --cap-drop ALL --security-opt no-new-privileges:true --read-only --tmpfs /tmp \
+  --device /dev/dri/renderD128 --group-add 18 \
+  -v "$MEDIA:/media:ro" -v "$BENCH_DIR:/bench" -v /etc/localtime:/etc/localtime:ro \
+  -e TRANSCODER_HW_ENCODER=vaapi -e XDG_CACHE_HOME=/bench/tmp \
+  IMAGE@sha256:DIGEST run \
+    --titles-file /bench/titles.tsv --out-dir /bench/out --tmp-dir /bench/tmp \
+    --until 23:30 --yield-on-process "Plex Transcoder"
+```
+
+- Titles file: one title per line, the path as the container sees it (under
+  `/media`), a tab, the content class (`film grain`, `animation`, `sport`,
+  `dark`, `hdr`, `dolby vision`, or anything else).
+- `--network host` reaches the service's `http://127.0.0.1:8003/health` (the
+  image's default `ENCODER_BENCH_HEALTH_URL`); `--pid host` is what lets
+  `--yield-on-process` see Plex; `/etc/localtime` makes `--until` the NAS's
+  clock; `XDG_CACHE_HOME` gives libplacebo (HDR tone-map) a writable cache.
+- If the service log says the full-hardware pipeline probe failed, add
+  `--no-vaapi-hw-decode`.
+- `--dry-run` prints every arm's argv and encodes nothing. `--arms
+  'baseline-*'` measures only today's settings. The same command on another
+  evening skips finished (title, scene, arm) results.
+
+### Other limits
 
 - One encode at a time; a second bench on the same temp dir refuses to start.
-- Before every encode, reference build and scoring pass, the yield gate checks:
-  the transcoder's `/health` reports no active session (`--max-active 0`; an
-  unreadable `/health` counts as busy), the 1-minute load average is at most
-  `--max-load` (4.0), no process named by `--yield-on-process` is running, and
-  optionally the whole-machine CPU busy fraction (`--max-cpu-busy`). If any
-  fails it sleeps `--yield-sleep` (30 s) and asks again. It never stops,
-  signals or deprioritises anything that is not its own child.
 - `--until HH:MM` / `--max-minutes`: nothing starts after the window ends and
-  the bench's own running ffmpeg is stopped at that moment. A window longer
-  than `--max-window-hours` (8) is refused as a probable typo.
+  the bench's own running ffmpeg is stopped at that moment.
 - Encodes run at `nice 10`, scoring at `nice 19` on `--vmaf-threads` (2)
-  threads, and the container is capped like the service (`--cpus 3`).
+  threads. The bench never stops, signals or deprioritises anything that is
+  not its own child.
 - Temp space: one scene's references plus one encode, removed after each
-  scene and on exit; capped by `--max-tmp-mb` (4096) and it stops if the disk
-  has under `--min-free-mb` (1024) free. A lossless 1080p reference of 8 s is
-  a few hundred MB; an unscaled 4K one can pass 1 GB.
-
-What it cannot do: a session that starts while a bench encode is already
-running shares the iGPU with it for the rest of that scene (seconds on the
-iGPU). The gate only looks before each step.
+  scene and on exit; capped by `--max-tmp-mb` (4096), and it stops if the
+  disk has under `--min-free-mb` (1024) free. A lossless 1080p reference of
+  8 s is a few hundred MB; an unscaled 4K one can pass 1 GB.
 
 ### How long it takes
 
-Per (scene, arm) on the NAS expect a few seconds of iGPU encode plus 15 to 30
-seconds of scoring on two threads. With the defaults (6 scenes, 26 arms for
-`vaapi`) that is roughly an hour per title; `--arms 'baseline-*'` is about
-five minutes per title. Pick the titles and arms to fit the window; the
-journal carries the rest to the next evening.
+Not measured on the NAS; an estimate. Per (scene, arm) expect a few seconds
+of iGPU encode plus 15 to 30 seconds of scoring on two threads. With the
+defaults (6 scenes, 26 arms for `vaapi`) that is roughly an hour per title
+for everything and about five minutes per title for the two baseline arms.
+Arms run in tiers (`priority` in `arms.json`): every title gets its baselines
+before any title gets a sweep arm, so a short window still measures today's
+settings everywhere.
 
 ## Sealed set
 
@@ -290,7 +314,7 @@ The tuning work reads `summary.*` for the titles in `--titles-file` and can
 overfit to them. A second list, the sealed set, is only ever run by `grade`:
 
 ```sh
-... "$BENCH_IMAGE" grade \
+... IMAGE@sha256:DIGEST grade \
   --sealed-titles-file /bench/sealed.tsv --round r3 \
   --out-dir /bench/out --tmp-dir /bench/tmp --until 23:30
 ```
@@ -300,7 +324,8 @@ output is `grade-<round>.json` / `.md`: per content class, the baseline's
 kbps and VMAF, each family's BD-rate, and old-versus-new bits at the
 baseline's VMAF. A round is graded once (`--force` to redo). If the window
 ends first, the same command resumes and the grade is written only when the
-whole sealed set is done.
+whole sealed set is done; `--allow-partial` (what `evening.sh` uses) writes
+it from what finished, marked `"complete": false`.
 
 ## Trying it without a library (software encoders)
 
@@ -336,5 +361,6 @@ synthetic clips) say nothing about the iGPU or about real films.
 
 ```sh
 python3 -B -m unittest discover -s scripts -p 'test_*.py'   # what CI runs
+scripts/test-encoder-bench-evening.sh                        # evening.sh, docker stubbed
 cargo test -p transcoder print_args
 ```

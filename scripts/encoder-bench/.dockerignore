@@ -1,3 +1,8 @@
-__pycache__
-*.pyc
-tests
+# Allowlist: only what the Dockerfile copies may enter the build context.
+*
+!bench.py
+!arms.json
+!evening.sh
+!encbench
+encbench/__pycache__
+**/*.pyc

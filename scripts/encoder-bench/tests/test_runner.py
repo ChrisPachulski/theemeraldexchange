@@ -68,12 +68,15 @@ class BenchTest(unittest.TestCase):
 
         with mock.patch.object(runner.Bench, "run_arm", run_arm):
             self.assertEqual(self.bench().run([(title, "dark")]), "window ended")
-            self.assertEqual(len(calls), 4)  # 3 arms of scene 0, then cut off in scene 1
+            self.assertEqual(len(calls), 4)
             first = list(calls)
+            # Baselines for every scene come before any sweep arm.
+            self.assertEqual([a for a, _ in first[:2]], ["baseline-1080", "baseline-1080"])
             self.assertEqual(self.bench().run([(title, "dark")]), "done")
         resumed = calls[4:]
-        self.assertEqual(len(resumed), 3, "only scene 1's arms ran again")
-        self.assertEqual({s for _, s in resumed}, {first[3][1]})
+        self.assertEqual(len(resumed), 3, "only what the first run had not finished")
+        self.assertFalse(set(resumed) & set(first[:3]))
+        self.assertIn(first[3], resumed, "the arm that was cut off runs again")
         self.assertEqual(len(Journal(os.path.join(self.out, "results.jsonl")).all()), 6)
         with mock.patch.object(runner.Bench, "run_arm", run_arm):
             self.bench().run([(title, "dark")])
@@ -159,6 +162,67 @@ class BenchTest(unittest.TestCase):
             print_args.return_value = {"argv": ["-i", "x"], "reencodes_video": True,
                                        "ignored_fields": ["out_codec"]}
             self.assertIn("out_codec", bench.run_arm(ARMS[0], FACTS, "/m/x.mkv", 10)["reason"])
+
+    def test_a_viewer_stops_the_running_step_and_the_arm_is_retried(self):
+        """Mid-encode: a real child process is killed, nothing is journaled,
+        and the same arm runs again once the box is quiet."""
+        state = {"active": 0, "polls": 0, "naps": 0}
+
+        def active(_url):
+            state["polls"] += 1
+            if state["polls"] == 2:  # a session starts while our child runs
+                state["active"] = 1
+            return state["active"]
+
+        def nap(_secs):
+            state["naps"] += 1
+            state["active"] = 0  # the viewer stopped
+
+        gate = YieldGate(health_url="http://localhost/health", sleep=nap,
+                         active_sessions=active)
+        bench = self.bench(gate=gate)
+        bench.cfg["preempt_poll_secs"] = 0.05
+        runs = []
+
+        def run_arm(self_, arm, facts, path, start):
+            runs.append(arm["id"])
+            if len(runs) == 1:
+                marker = os.path.join(self_.work, "dist.bin")
+                open(marker, "w").close()
+                began = time.time()
+                # The stand-in for ffmpeg: would run for a minute if not stopped.
+                self_._step("encode", ["sleep", "60"], path)
+                self.fail(f"child was not stopped ({time.time() - began:.1f}s)")
+            self.assertFalse(os.path.exists(os.path.join(self_.work, "dist.bin")),
+                             "the discarded attempt left nothing behind")
+            return dict(OK)
+
+        began = time.time()
+        with mock.patch.object(runner.Bench, "run_arm", run_arm):
+            self.assertEqual(bench.run([(FACTS["file"]["path"], "dark")]), "done")
+        self.assertLess(time.time() - began, 20, "the child was killed promptly")
+        self.assertEqual(runs[:2], ["baseline-1080", "baseline-1080"], "same arm retried")
+        self.assertEqual(bench.preempted, 1)
+        self.assertEqual(state["naps"], 1)
+        recs = Journal(os.path.join(self.out, "results.jsonl")).all()
+        self.assertEqual(len(recs), 6)
+        self.assertTrue(all(r["status"] == "ok" for r in recs), "no record for the stopped try")
+
+    def test_an_arm_preempted_again_and_again_is_left_for_another_evening(self):
+        gate = YieldGate(sleep=lambda s: None)
+        bench = self.bench(gate=gate)
+        bench.cfg["preempt_retries"] = 1
+
+        def run_arm(self_, arm, facts, path, start):
+            if arm["baseline"]:
+                raise runner.media.Preempted("Plex has 1 active session(s)")
+            return dict(OK)
+
+        with mock.patch.object(runner.Bench, "run_arm", run_arm):
+            self.assertEqual(bench.run([(FACTS["file"]["path"], "dark")]), "done")
+        recs = Journal(os.path.join(self.out, "results.jsonl")).all()
+        self.assertEqual({r["arm"] for r in recs}, {"h264-2000", "h264-5000"})
+        self.assertEqual(bench.preempted, 4)
 
     def test_tone_map_detection_reads_the_plan(self):
         self.assertTrue(runner.plan_tone_maps(

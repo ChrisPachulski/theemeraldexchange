@@ -75,8 +75,33 @@ class GateTest(unittest.TestCase):
         w.procs = {"Plex Transcoder"}
         reasons = w.gate(max_load=4.0, process_names=["Plex Transcoder"]).busy_reasons()
         self.assertEqual(len(reasons), 2)
-        self.assertIn("load 5.50", reasons[0])
-        self.assertIn("Plex Transcoder", reasons[1])
+        self.assertIn("Plex Transcoder", reasons[0])
+        self.assertIn("load 5.50", reasons[1])
+
+    def test_plex_sessions_block_and_the_mid_step_check_skips_load(self):
+        w = FakeWorld()
+        w.load = [99.0]
+        seen = []
+
+        def plex(url, token):
+            seen.append((url, token))
+            return 1
+
+        g = gate.YieldGate(plex_url="http://127.0.0.1:32400", plex_token="t0ken",
+                           max_load=4.0, plex_sessions=plex, loadavg=lambda: 99.0)
+        self.assertEqual(g.preempt_reasons(), ["Plex has 1 active session(s)"])
+        self.assertEqual(len(g.busy_reasons()), 2, "load only counts between steps")
+        self.assertEqual(seen[0], ("http://127.0.0.1:32400", "t0ken"))
+        self.assertNotIn("t0ken", " ".join(g.busy_reasons()))
+        # No token: Plex playback (direct play included) is simply not checked.
+        self.assertEqual(gate.YieldGate(plex_url="http://x", plex_sessions=plex)
+                         .preempt_reasons(), [])
+
+        def broken(url, token):
+            raise OSError("refused")
+
+        g = gate.YieldGate(plex_url="http://x", plex_token="t", plex_sessions=broken)
+        self.assertIn("unreadable", g.preempt_reasons()[0])
 
     def test_cpu_busy_fraction_is_sampled_over_an_interval(self):
         w = FakeWorld()

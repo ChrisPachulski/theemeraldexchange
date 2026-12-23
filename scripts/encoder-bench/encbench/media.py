@@ -6,6 +6,7 @@ import re
 import signal
 import subprocess
 import tempfile
+import time
 
 
 class StepError(RuntimeError):
@@ -29,10 +30,17 @@ def _stop_group(proc):
         proc.wait()
 
 
-def run(cmd, timeout, cwd=None, nice=None, capture_stdout=False):
+class Preempted(Exception):
+    """Our own child was stopped because the box is wanted for something else."""
+
+
+def run(cmd, timeout, cwd=None, nice=None, capture_stdout=False, should_abort=None,
+        poll_secs=2.0):
     """Run to completion in its own process group; kill only that group on timeout.
 
     Returns (returncode, stdout, stderr_tail). returncode is None on timeout.
+    `should_abort()` is asked every `poll_secs` while the child runs; a truthy
+    answer (the reason) stops the child at once and raises Preempted.
     """
     if nice:
         cmd = ["nice", "-n", str(int(nice)), *cmd]
@@ -45,11 +53,22 @@ def run(cmd, timeout, cwd=None, nice=None, capture_stdout=False):
             stderr=err,
             start_new_session=True,
         )
+        deadline = time.monotonic() + timeout
         try:
-            rc = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            _stop_group(proc)
-            rc = None
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    _stop_group(proc)
+                    rc = None
+                    break
+                try:
+                    rc = proc.wait(timeout=min(left, poll_secs) if should_abort else left)
+                    break
+                except subprocess.TimeoutExpired:
+                    reason = should_abort() if should_abort else None
+                    if reason:
+                        _stop_group(proc)
+                        raise Preempted(str(reason)) from None
         except BaseException:  # Ctrl-C / SIGTERM: never leave our child running
             _stop_group(proc)
             raise

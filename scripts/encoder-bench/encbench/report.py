@@ -54,6 +54,28 @@ def _arm_points(records):
     return out
 
 
+def _baseline_full(records):
+    """{(title, group): the baseline arm over EVERY scene it finished}.
+
+    Curves compare arms on the scenes they share, which can be few early in a
+    run; the baseline's own headline numbers should not shrink with them.
+    """
+    rows = {}
+    for r in records:
+        if r.get("status") == "ok" and r.get("baseline"):
+            rows.setdefault((r["title"], r["group"]), []).append(r)
+    return {
+        tg: {
+            "scenes": len(rs),
+            "kbps": _mean([r["video_kbps"] for r in rs]),
+            "vmaf_mean": _mean([r["vmaf"]["mean"] for r in rs]),
+            "vmaf_p5": _mean([r["vmaf"]["p5"] for r in rs]),
+            "vmaf_min": min(r["vmaf"]["min"] for r in rs),
+        }
+        for tg, rs in rows.items()
+    }
+
+
 def _families(arms):
     fams = {}
     for arm in arms.values():
@@ -110,8 +132,8 @@ def _class_rollup(per_title, classes):
                 continue
             slot = groups.setdefault(group, {"titles": 0, "base": [], "bd": {}, "bits": {}})
             slot["titles"] += 1
-            if g["baseline"]:
-                slot["base"].append(g["baseline"])
+            if g.get("baseline_full") or g["baseline"]:
+                slot["base"].append(g.get("baseline_full") or g["baseline"])
             for fam, res in g["bd_rate"].items():
                 if res["bd_rate_pct"] is not None:
                     slot["bd"].setdefault(fam, []).append(res["bd_rate_pct"])
@@ -153,9 +175,10 @@ def _class_rollup(per_title, classes):
 def summarise(records, anchor_family="h264", targets=(93.0,), include_titles=True):
     points = _arm_points(records)
     classes = {r["title"]: r.get("class", "unclassified") for r in records}
+    full = _baseline_full(records)
     per_title = {
         tg: dict(analyse_group(g["arms"], anchor_family, targets), scenes=g["scenes"],
-                 arms=g["arms"])
+                 arms=g["arms"], baseline_full=full.get(tg))
         for tg, g in points.items()
     }
     ok = [r for r in records if r.get("status") == "ok"]
@@ -185,7 +208,7 @@ def summarise(records, anchor_family="h264", targets=(93.0,), include_titles=Tru
             src = next((r["src"] for r in ok if r["title"] == title), None)
             entry["src"] = src
             entry["groups"][group] = {
-                "scenes": g["scenes"], "arms": g["arms"],
+                "scenes": g["scenes"], "arms": g["arms"], "baseline_all_scenes": g["baseline_full"],
                 "bd_rate": g["bd_rate"], "bits_at": g["bits_at"],
             }
         summary["titles"] = titles

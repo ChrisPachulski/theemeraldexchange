@@ -95,6 +95,29 @@ class ConcatTest(unittest.TestCase):
             media.concat_segments(self.dir.name, os.path.join(self.dir.name, "o"))
 
 
+class RunTest(unittest.TestCase):
+    def test_abort_hook_kills_the_child_and_its_group_promptly(self):
+        import time
+        asked = []
+
+        def should_abort():
+            asked.append(1)
+            return "Plex Transcoder started" if len(asked) >= 2 else ""
+
+        began = time.time()
+        with self.assertRaises(media.Preempted) as caught:
+            media.run(["sh", "-c", "sleep 60 & wait"], 120, should_abort=should_abort,
+                      poll_secs=0.05)
+        self.assertLess(time.time() - began, 15)
+        self.assertIn("Plex Transcoder", str(caught.exception))
+
+    def test_timeout_and_plain_completion(self):
+        self.assertIsNone(media.run(["sleep", "30"], 0.2)[0])
+        rc, out, _ = media.run(["sh", "-c", "echo hi"], 10, capture_stdout=True,
+                               should_abort=lambda: "")
+        self.assertEqual((rc, out), (0, "hi\n"))
+
+
 class ScoreTest(unittest.TestCase):
     def test_pooled_statistics(self):
         scores = [float(x) for x in range(1, 101)]

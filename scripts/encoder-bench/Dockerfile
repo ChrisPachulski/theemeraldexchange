@@ -8,7 +8,7 @@
 # only the scorer, because Debian's ffmpeg has no libvmaf and a static ffmpeg
 # cannot open the iGPU.
 #
-# Nothing here compiles: it is an apt install and two COPYs. CI builds and
+# Nothing here compiles: it is an apt install and a few COPYs. CI builds and
 # pushes it; the NAS only ever pulls it. Build context = THIS directory (the
 # root .dockerignore drops scripts/ from a repo-root context).
 #
@@ -31,8 +31,17 @@ COPY --from=vmaf /ffmpeg /opt/encoder-bench/bin/ffmpeg-vmaf
 # Fail the build, not the evening window, if the pinned build ever loses libvmaf.
 RUN /opt/encoder-bench/bin/ffmpeg-vmaf -hide_banner -filters | grep -q ' libvmaf '
 
-COPY bench.py arms.json /opt/encoder-bench/
+# Only code goes in (the package is public): the bench, its arms and the host
+# script. No titles file, result or env file is ever part of the context
+# (.dockerignore is an allowlist of exactly these).
+COPY bench.py arms.json evening.sh /opt/encoder-bench/
 COPY encbench /opt/encoder-bench/encbench
+
+# evening.sh finds the image it came from by this label, and runs that digest.
+ARG BENCH_REV=dev
+RUN sed -i "s/@BENCH_REV@/${BENCH_REV}/" /opt/encoder-bench/evening.sh \
+ && chmod 0755 /opt/encoder-bench/evening.sh
+LABEL eex.encoder-bench.rev="${BENCH_REV}"
 
 ENV ENCODER_BENCH_FFMPEG_VMAF=/opt/encoder-bench/bin/ffmpeg-vmaf
 # The service's own /health (loopback; run with --network host). The bench
