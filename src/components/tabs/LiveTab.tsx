@@ -37,6 +37,7 @@ import { ConcurrencyLimitModal } from '../iptv/ConcurrencyLimitModal'
 import { ConnectionsWidget } from '../iptv/ConnectionsWidget'
 import { LibrarySearchResults } from '../iptv/LibrarySearchResults'
 import { LivePlayerModal, type LivePlaying } from '../iptv/LivePlayerModal'
+import { warmChannel } from '../iptv/warmChannel'
 import { ProgrammeResults } from '../iptv/ProgrammeResults'
 import { RecordingsPanel } from '../iptv/RecordingsPanel'
 import {
@@ -222,6 +223,11 @@ export default function LiveTab() {
     return rows
   }, [nowEpg.data])
 
+  // The engine is loaded before the first tune needs it.
+  useEffect(() => {
+    void import('hls.js').catch(() => undefined)
+  }, [])
+
   const playChannel = (stream: { stream_id: number; name: string }) => guardTune(async () => {
     setPlayError(null)
     const attempt = async () => {
@@ -403,7 +409,9 @@ export default function LiveTab() {
               className="iptv-channel-card"
             >
               <button type="button" className="iptv-channel-card__play" aria-label={`Watch ${c.name} live`}
-                aria-describedby={`channel-epg-${itemId}`} onClick={() => void playChannel(c)} />
+                aria-describedby={`channel-epg-${itemId}`}
+                onMouseEnter={() => warmChannel(c.stream_id)} onFocus={() => warmChannel(c.stream_id)}
+                onClick={() => void playChannel(c)} />
               <button
                 className={`iptv-fav-toggle ${isFav ? 'iptv-fav-toggle--on' : ''}`}
                 type="button"

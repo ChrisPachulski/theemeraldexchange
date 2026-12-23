@@ -101,6 +101,8 @@ export type StreamGrant = {
   delivery: StreamDelivery
   sessionId?: string
   mime?: string
+  /** 'tuner': an antenna channel from a network tuner. */
+  source?: 'tuner'
   /** Optional sidecar subtitle (local-media transcode path only) rendered as a
    *  `<track>`. Live/IPTV grants leave it unset. `url` is absolute + token-bearing. */
   subtitle?: { url: string; language: string | null; forced: boolean } | null
@@ -313,6 +315,14 @@ export function preferAvplayer(): boolean {
   return isiOS || isSafari
 }
 
+/** Antenna (network tuner) channels have ids in a range of their own
+ *  (crates/iptv/src/tuner.rs, TUNER_ID_BASE). */
+export function isTunerChannel(streamId: number | string): boolean {
+  return Number(streamId) >= 9e12
+}
+
+const hasMse = () => typeof window !== 'undefined' && ('MediaSource' in window || 'ManagedMediaSource' in window)
+
 export const iptvApi = Object.assign({
   categories: (kind: IptvKind) => get<CategoryDto[]>('/categories', { kind }),
   listLive: (params: ListParams = {}) => get<PagedDto<ChannelDto>>('/live', params),
@@ -368,11 +378,16 @@ export const iptvApi = Object.assign({
   // leaves this account's other live tuners alone (streamLive.ts isPreview).
   grantLive: (streamId: string, opts?: { avplayer?: boolean; intent?: 'preview' }) => {
     const query = new URLSearchParams()
-    if (opts?.avplayer ?? true) query.set('client', 'avplayer')
+    // A tuner channel's stream is made for its player: `web` is hls.js (AAC
+    // sound, blocking reloads), `avplayer` a native one (AC-3 as broadcast).
+    if (opts?.avplayer ?? true) query.set('client', isTunerChannel(streamId) && hasMse() ? 'web' : 'avplayer')
     if (opts?.intent) query.set('intent', opts.intent)
     const qs = query.toString()
     return grant(`/stream/live/${streamId}/grant${qs ? `?${qs}` : ''}`)
   },
+  /** Tell the server a tuner channel may be opened next, so an idle tuner can
+   *  hold it. A hint: takes no slot, and its failure means nothing. */
+  warmLive: (streamId: number) => post<void>(`/stream/live/${streamId}/grant?intent=warm`),
   grantVod: (streamId: string) => grant(`/stream/vod/${streamId}/grant`),
   grantSeries: (episodeId: string) => grant(`/stream/series/${episodeId}/grant`),
   grantCatchup: (streamId: number, startUtc: string, durationMin: number) =>

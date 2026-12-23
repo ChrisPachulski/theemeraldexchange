@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { EpgGridDto } from '../../lib/api/iptv'
 import { useIptvEpgGrid } from '../../lib/hooks/useIptvEpg'
+import { warmChannel } from './warmChannel'
 import { GUIDE_CHANNEL_LIMIT, airingNow, filterGuideRows, guideWindow } from '../../lib/guideRows'
 
 // Channel-surf strip over live playback, the Apple QuickGuide: one card per
@@ -63,6 +64,8 @@ export function MiniGuide({
                   className={'iptv-mini-guide__card' + (current ? ' iptv-mini-guide__card--current' : '')}
                   aria-current={current || undefined}
                   title={`Switch to ${row.name}`}
+                  onMouseEnter={() => warmChannel(row.stream_id)}
+                  onFocus={() => warmChannel(row.stream_id)}
                   onClick={() => onPick(row)}
                 >
                   <span className="iptv-mini-guide__chan">

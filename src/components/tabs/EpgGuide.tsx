@@ -8,8 +8,9 @@
 //
 // Rows are vertically windowed (only the on-screen slice is mounted) so the
 // grid stays smooth across the full has-EPG set (~11.5k channels).
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReplayButton } from '../nav/ReplayButton'
+import { warmChannel } from '../iptv/warmChannel'
 import { GuidePreview } from '../iptv/GuidePreview'
 import { ProgrammeDialog } from '../iptv/ProgrammeDialog'
 import { type EpgGridDto, type EpgProgrammeDto } from '../../lib/api/iptv'
@@ -174,7 +175,11 @@ export default function EpgGuide({
   // The cell the pointer/keyboard is over — drives the pinned now/next detail
   // pane (the Channels-DVR / Apple-guide pattern) so the cells stay compact and
   // never balloon to reveal a synopsis.
-  const [active, setActive] = useState<ActiveCell | null>(null)
+  const [active, setActiveCell] = useState<ActiveCell | null>(null)
+  const setActive = useCallback((cell: ActiveCell) => {
+    setActiveCell(cell)
+    warmChannel(cell.streamId)
+  }, [])
   const [future, setFuture] = useState<FutureSelection | null>(null)
   const activeDetail = useMemo(() => {
     if (!active) return null

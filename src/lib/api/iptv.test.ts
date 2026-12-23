@@ -42,6 +42,17 @@ describe('iptvApi', () => {
     expect(grant.delivery).toBe('hls')
   })
 
+  it('grantLive asks for the hls.js rendition of a tuner channel where hls.js can play it', async () => {
+    const tuner = '9000100005001'
+    const reply = () => new Response(JSON.stringify({ url: '/x', delivery: 'hls', source: 'tuner' }))
+    fetchMock.mockImplementation(async () => reply())
+    vi.stubGlobal('window', { MediaSource: class {}, location: { origin: 'http://localhost' } })
+    await iptvApi.grantLive(tuner)
+    vi.stubGlobal('window', { location: { origin: 'http://localhost' } })
+    await iptvApi.grantLive(tuner)
+    expect(fetchMock.mock.calls.map((c) => String(c[0]).split('?')[1])).toEqual(['client=web', 'client=avplayer'])
+  })
+
   it('grantLive with avplayer:false keeps the raw .ts byte path', async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ url: '/api/iptv/stream/live/1.ts?t=x', delivery: 'mpegts' }), {
