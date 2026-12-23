@@ -225,7 +225,10 @@ async function main() {
     else if (r.blocked) record(c, { status: 'blocked', ttff_ms: null, plan: null, reason: r.blocked.includes('needs a real') ? r.blocked.replace(/^cannot synthesize fixture[^:]*: /, '') : r.blocked, source: null })
   }
   const runnable = cases.filter((c) => fx.get(c.id)?.path)
-  if (args.genOnly) return finish(null)
+  if (args.genOnly) {
+    log(`fixtures ready: ${runnable.length} generated or cached, ${cases.length - runnable.length} blocked`)
+    return 0
+  }
 
   let server = null
   let stack = null
@@ -251,9 +254,10 @@ async function main() {
     const placed = new Map()
     runnable.forEach((c, i) => {
       const title = titleFor(i)
-      const dir = join(libraryRoot, `${title} (1990)`)
+      const name = `${title}${c.titleSuffix || ''} (1990)`
+      const dir = join(libraryRoot, name)
       mkdirSync(dir, { recursive: true })
-      const dest = join(dir, `${title} (1990).${c.ext}`)
+      const dest = join(dir, `${name}.${c.ext}`)
       try {
         linkSync(fx.get(c.id).path, dest)
       } catch {
@@ -278,7 +282,9 @@ async function main() {
     if (rows.length === 0 && runnable.length > 0) {
       throw new HarnessError(`media-core indexed none of the ${runnable.length} library files:\n${stack.mediaCore.logTail(15)}`)
     }
-    const byTitle = new Map(rows.map((r) => [String(r.title || r.name || '').toLowerCase(), r]))
+    // Titles are "Rigfixture <code>…": key each row by its first two words.
+    const key = (t) => String(t || '').toLowerCase().split(/\s+/).slice(0, 2).join(' ').replace(/[^a-z ]/g, '')
+    const byTitle = new Map(rows.map((r) => [key(r.title || r.name), r]))
 
     // ── 4. browser ──────────────────────────────────────────────────────────
     log('[4/5] browser')
@@ -311,9 +317,9 @@ async function main() {
     const playOnce = async (c) => {
       const f = fx.get(c.id)
       const place = placed.get(c.id)
-      const row = byTitle.get(place.title.toLowerCase())
+      const row = byTitle.get(key(place.title))
       if (!row) {
-        return { status: 'fail', reason: `the library scan did not index this file (.${c.ext}); it can never be played`, ttff_ms: null, plan: null, obs: null, planDetail: null, warnings: [], serverLog: stack.mediaCore.logSince(0, 400).filter((l) => l.includes(place.title)).slice(0, 8) }
+        return { status: 'fail', reason: `the library scan did not index this file (${place.path.split('/').pop()}); it can never be played`, ttff_ms: null, plan: null, obs: null, planDetail: null, warnings: [], serverLog: { media_core: stack.mediaCore.logSince(0, 4000).filter((l) => l.includes(place.title)).slice(0, 8) } }
       }
       const cueSeconds = c.subs === 'image' ? [1, 2, 4, 5, 6, 7, 8, 9, 10].filter((s) => s !== 3 && s < (c.request?.start_secs ? 11 : 7)) : []
       // `warm`: have the transcoder cache this file's keyframes first, the

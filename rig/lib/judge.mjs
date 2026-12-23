@@ -107,9 +107,12 @@ export function judge(c, source, obs, plan, ctx) {
     const [lo, hi] = expectedFirstSec(c)
     if (f && f.clock == null) warns.push('clock strip unreadable in the first frame (position check skipped)')
     else if (f) {
-      // the strip counts mod 16; compare on the circle
-      const ok = [0, 16, -16].some((k) => f.clock + k >= Math.floor(lo) && f.clock + k <= Math.ceil(hi))
-      if (!ok) fails.push(`first frame shows source second ${f.clock}, expected ${Math.max(0, lo)}–${hi}${c.request?.start_secs ? ` for start_secs=${c.request.start_secs}` : ''}`)
+      // the strip counts mod 16: accept the residues of the window's seconds
+      const okSet = new Set()
+      for (let t = Math.max(0, Math.floor(lo)); t <= Math.ceil(hi) && okSet.size < 16; t++) okSet.add(t % 16)
+      if (!okSet.has(f.clock)) {
+        fails.push(`first frame shows source second ${f.clock}${hi > 15 ? ' (mod 16)' : ''}, expected ${Math.max(0, lo)}–${hi}${hi > 15 ? ` (mod 16: ${[...okSet].join(', ')})` : ''}${c.request?.start_secs ? ` for start_secs=${c.request.start_secs}` : ''}`)
+      }
     }
     // picture shape
     const want = expectedAspect(srcVideo)
@@ -122,6 +125,9 @@ export function judge(c, source, obs, plan, ctx) {
     if (!hasAudio && v.audio_decoded_bytes > 0) warns.push('audio decoded although the source has none')
     if (v.corrupted_frames > 0) warns.push(`${v.corrupted_frames} corrupted frames reported by the decoder`)
     if (v.waiting_after_first_frame > 0) warns.push(`${v.waiting_after_first_frame} buffering stall(s) after the first frame`)
+    if (c.expectMap && plan?.maps && obs.grant?.delivery === 'hls' && !plan.maps.split(' ').some((m) => m.replace('?', '') === c.expectMap)) {
+      fails.push(`wrong audio track: ffmpeg was told -map ${plan.maps}, expected ${c.expectMap}`)
+    }
     // every source audio track should be on offer when the player asked for
     // alternate renditions (HLS only; a progressive file has no Audio menu)
     if (hasAudio && srcAudio.length > 1 && obs.grant?.delivery === 'hls' && obs.caps?.alt_audio) {
@@ -156,6 +162,11 @@ export function judge(c, source, obs, plan, ctx) {
   if (obs.first_frame && obs.first_frame.chroma < 45 && fails.length === 0) warns.push(`picture is weakly saturated (mean chroma ${obs.first_frame.chroma}; the source pattern is fully saturated colour bars)`)
   if (obs.warmed && !obs.warmed.ok) warns.push(obs.warmed.detail)
   if (plan?.hls_spawns > 1) warns.push(`the transcoder spawned ffmpeg ${plan.hls_spawns} times for this one session (respawn after an ffmpeg exit, or a re-seek)${plan.respawn_seeks ? `: later -ss ${plan.respawn_seeks}` : ''}`)
+  // A commit whose web player never asks for alternate audio has no Audio
+  // menu on the HLS path: there is nothing to switch.
+  if (c.switchAudio != null && obs.honest_caps && !obs.honest_caps.alt_audio && obs.grant?.delivery === 'hls') {
+    return out('blocked', "this commit's web player does not request alternate audio renditions (no alt_audio in the caps it sends), so there is no Audio menu to switch")
+  }
   if (fails.length === 0) return out('pass', null)
 
 

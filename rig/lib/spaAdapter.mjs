@@ -86,9 +86,64 @@ export function liftDeclarations(ts, file, roots) {
   return { js, names: [...decls.keys()].filter((n) => picked.has(decls.get(n))) }
 }
 
+/** Older players build the config inline: `new Hls({ ... })` inside the
+ *  component. Lift that object literal (plus the top-level declarations it
+ *  references) into `buildHlsConfig(vodHls)`. Function-valued options
+ *  (xhrSetup and friends) close over component state and are dropped. An
+ *  identifier that is neither top-level nor `vodHls` makes the page-side
+ *  call throw, which player.js turns into the hls.js-defaults fallback. */
+export function liftInlineHlsConfig(ts, file) {
+  const text = readFileSync(file, 'utf8')
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+  let literal = null
+  const find = (node) => {
+    if (!literal && ts.isNewExpression(node) && /^Hls(Ctor|Class)?$/.test(node.expression.getText(sf)) && node.arguments?.[0] && ts.isObjectLiteralExpression(node.arguments[0])) {
+      literal = node.arguments[0]
+      return
+    }
+    ts.forEachChild(node, find)
+  }
+  find(sf)
+  if (!literal) return { error: `no \`new Hls({…})\` object literal in ${file}` }
+  const decls = new Map()
+  for (const st of sf.statements) {
+    if (ts.isFunctionDeclaration(st) && st.name) decls.set(st.name.text, st)
+    else if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) decls.set(d.name.text, st)
+  }
+  const picked = new Set()
+  const queue = []
+  const visit = (node) => {
+    if (ts.isTypeNode(node)) return
+    if (ts.isIdentifier(node)) {
+      const parent = node.parent
+      if (parent && ((ts.isPropertyAccessExpression(parent) && parent.name === node) || (ts.isPropertyAssignment(parent) && parent.name === node))) return
+      if (decls.has(node.text) && !picked.has(decls.get(node.text))) queue.push(decls.get(node.text))
+      return
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(literal)
+  while (queue.length) {
+    const st = queue.pop()
+    if (picked.has(st)) continue
+    picked.add(st)
+    visit(st)
+  }
+  const src = [
+    ...sf.statements.filter((s) => picked.has(s)).map((s) => s.getText(sf)),
+    `function buildHlsConfig(vodHls: boolean) {\n  const cfg: Record<string, unknown> = ${literal.getText(sf)}\n  for (const k of Object.keys(cfg)) if (typeof cfg[k] === 'function') delete cfg[k]\n  return cfg\n}`,
+  ].join('\n\n')
+  const out = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve, isolatedModules: true }, fileName: 'lifted.ts' })
+  return { js: out.outputText.replace(/^export\s+(default\s+)?/gm, ''), names: ['buildHlsConfig (from the inline new Hls({…}) literal)'] }
+}
+
+// Each entry: the page-side name, the declaration to lift, where to look, and
+// (optionally) a second way to get it.
 const TARGETS = [
-  { key: 'hls', roots: ['buildHlsConfig', 'attachHlsSource'], files: ['src/components/player/IptvPlayer.tsx', 'src/components/player/hlsConfig.ts', 'src/components/IptvPlayer.tsx'] },
-  { key: 'caps', roots: ['probedCaps', 'browserCaps'], files: ['src/lib/api/media.ts', 'src/lib/api/playbackCaps.ts'] },
+  { key: 'hls', name: 'buildHlsConfig', files: ['src/components/player/IptvPlayer.tsx', 'src/components/player/hlsConfig.ts', 'src/components/IptvPlayer.tsx'], alt: liftInlineHlsConfig },
+  { key: 'hls', name: 'attachHlsSource', files: ['src/components/player/IptvPlayer.tsx', 'src/components/player/hlsConfig.ts', 'src/components/IptvPlayer.tsx'] },
+  { key: 'caps', name: 'probedCaps', files: ['src/lib/api/media.ts', 'src/lib/api/playbackCaps.ts'] },
+  { key: 'caps', name: 'browserCaps', files: ['src/lib/api/media.ts', 'src/lib/api/playbackCaps.ts'] },
 ]
 
 /** Build the script injected into the page. Never throws. */
@@ -104,7 +159,8 @@ export function buildSpaAdapter(repoRoot) {
     return { script: 'window.__rigSpa = {};', report }
   }
   report.typescript = ts.version
-  const parts = ['window.__rigSpa = {};']
+  const parts = ['window.__rigSpa = { hls: {}, caps: {} };']
+  const notes = { hls: [], caps: [] }
   for (const t of TARGETS) {
     let done = false
     let lastError = 'source file not found'
@@ -113,7 +169,12 @@ export function buildSpaAdapter(repoRoot) {
       if (!existsSync(file)) continue
       let lifted
       try {
-        lifted = liftDeclarations(ts, file, t.roots)
+        lifted = liftDeclarations(ts, file, [t.name])
+        if (lifted.error && t.alt) {
+          const second = t.alt(ts, file)
+          if (!second.error) lifted = { ...second, how: 'inline literal' }
+          else lifted = { error: `${lifted.error}; ${second.error}` }
+        }
       } catch (e) {
         lifted = { error: String(e) }
       }
@@ -121,12 +182,14 @@ export function buildSpaAdapter(repoRoot) {
         lastError = lifted.error
         continue
       }
-      parts.push(`try { window.__rigSpa.${t.key} = (() => {\n${lifted.js}\nreturn { ${t.roots.join(', ')} };\n})(); } catch (e) { window.__rigSpa.${t.key}_error = String(e); }`)
-      report[t.key] = `spa: ${t.roots.join(' + ')} lifted from ${rel} (${lifted.names.length} declarations)`
+      parts.push(`try { window.__rigSpa.${t.key}.${t.name} = (() => {\n${lifted.js}\nreturn ${t.name};\n})(); } catch (e) { window.__rigSpa.${t.key}_error = String(e); }`)
+      notes[t.key].push(`${t.name} from ${rel}${lifted.how ? ` (${lifted.how}: the object passed to new Hls)` : ''}`)
       done = true
       break
     }
-    if (!done) report[t.key] = `fallback: ${lastError}`
+    if (!done) notes[t.key].push(`${t.name}: fallback (${lastError.replace(repoRoot + '/', '')})`)
   }
+  report.hls = `spa: ${notes.hls.join('; ')}`
+  report.caps = `spa: ${notes.caps.join('; ')}`
   return { script: parts.join('\n'), report }
 }

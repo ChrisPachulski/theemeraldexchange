@@ -69,7 +69,7 @@ or `flaky`.
 | --- | --- |
 | `pass` | every check above held |
 | `fail` | a playback failure a viewer would hit |
-| `blocked` | cannot be judged here, with the reason: the fixture cannot be synthesised (`needs a real … sample`), the server correctly passed through a codec this Chromium cannot decode (`needs branded Chrome`), or the plan needs a working Vulkan GPU |
+| `blocked` | cannot be judged here, with the reason: the fixture cannot be synthesised (`needs a real … sample`), the server correctly passed through a codec this Chromium cannot decode (`needs branded Chrome`), the plan needs a working Vulkan GPU, or the commit's player has no such feature (audio-track switching before the web player asked for alternate renditions) |
 | `harness-error` | the rig could not do its job (no binary, boot failure, sign-in rejected, page crash). Never a statement about playback |
 
 ## The matrix
@@ -81,7 +81,9 @@ PCM, multi-track, late/short/no audio, switching track), `subtitle` (SRT, ASS,
 WebVTT, mov_text, PGS, VobSub, DVB), `timestamps` (negative and huge start
 PTS, PTS jumps, rollover, non-monotonic DTS, no duration, truncated tails,
 corrupt and dropped packets), `container`, `seek` (start mid-file, warm and
-cold), `force-hls`, `wide-caps` and `native-manifest`.
+cold), `long` (a two-hour title: resume at 1 h 30, 10 s before the end),
+`path` (apostrophes, brackets and accents in the file name), `force-hls`,
+`wide-caps` and `native-manifest`.
 
 Three request profiles besides the default:
 
@@ -154,10 +156,17 @@ optional. It lifts `buildHlsConfig` + `attachHlsSource` out of
 `src/components/player/IptvPlayer.tsx` and `probedCaps` + `browserCaps` out of
 `src/lib/api/media.ts` with the TypeScript compiler API — those declarations
 and the same-file declarations they reference, nothing else — and injects
-them into the page. If a file is missing, a declaration was renamed, it now
-depends on an import, or there is no `typescript` module, the page uses plain
-hls.js defaults and the rig's own copy of the capability probe.
-`meta.player.adapter` records which. `RIG_NO_SPA=1` forces the fallback.
+them into the page. On commits where the player still built its config inline,
+the object literal passed to `new Hls({…})` is lifted instead (function-valued
+options dropped). Each piece falls back on its own: if a file is missing, a
+declaration was renamed, it now depends on an import, or there is no
+`typescript` module, the page uses plain hls.js defaults, `loadSource` +
+`attachMedia`, and the rig's own copy of the capability probe.
+`meta.player.adapter` records which was used. `RIG_NO_SPA=1` forces the
+fallback.
+
+Tried on the tree of 2026-09-01 (`b902baaa`): gateway shim, hls.js 1.7.1 from
+that lockfile, inline-literal config, that commit's `probedCaps`.
 
 ## Environment knobs
 
@@ -192,6 +201,8 @@ with logs, scratch and the ffmpeg argv log).
 - **Colour is not asserted.** A weakly saturated picture is a warning only.
 - **Dolby Vision profile 5 fixtures** carry valid signalling and a valid RPU
   over ordinary PQ video, not IPT-PQ-C2. Decodability only.
+- **Movies only.** Episodes, YouTube-library videos and music tracks take the
+  same grant route but are not in the matrix.
 - **Time to first frame is this machine's.** A slow first frame is recorded,
   not failed, unless the player reported a fatal error on the way.
 - **A flaky label can be a state change, not noise**: `--retries` replays the

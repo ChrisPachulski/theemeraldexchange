@@ -16,6 +16,9 @@
 //   request.caps: 'wide' | 'wide-dv' | 'native' — see the sections below
 //   switchAudio: N — once playing, pick audio track N in the player's Audio
 //             menu (hls.audioTrack) and require playback and audio to go on
+//   expectMap: '0:a:1' — the audio stream the transcoder must pick (read from
+//             the ffmpeg command line)
+//   titleSuffix: extra text in the library file name (awkward paths)
 //   blocked:  a fixed reason — the entry is listed but not run
 //   note:     shown in the report
 //
@@ -64,6 +67,10 @@ add('v-hevc-hlg-mkv', 'video', 'mkv', (h) => h.ff([...h.vsrc(), ...h.asrc(), ...
 add('v-hevc-hdr10-eac3-mkv', 'video', 'mkv', (h) => h.ff([...h.vsrc(), ...h.asrc(), ...x265(h, { pix: 'yuv420p10le', params: HDR10, extra: HDR10_TAGS }), '-c:a', 'eac3', '-b:a', '384k', '-ac', '6', ...h.DET, h.out]),
   { note: 'the typical UHD rip: HDR10 video + E-AC-3 5.1' })
 
+add('v-hevc-pq-no-mastering-metadata-mkv', 'video', 'mkv', (h) => h.ff([...h.vsrc(), ...h.asrc(), ...x265(h, { pix: 'yuv420p10le', params: 'colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:repeat-headers=1', extra: HDR10_TAGS }), ...h.aac(2), ...h.DET, h.out]),
+  { note: 'PQ/BT.2020 with NO mastering-display or content-light metadata' })
+add('v-av1-hdr10-mkv', 'video', 'mkv', (h) => h.ff([...h.vsrc(), ...h.asrc(), ...HDR10_TAGS, '-c:v', 'libsvtav1', '-preset', '10', '-g', '48', '-pix_fmt', 'yuv420p10le', '-svtav1-params', 'lp=2:color-primaries=9:transfer-characteristics=16:matrix-coefficients=9', ...h.aac(2), ...h.DET, h.out]), { note: 'AV1 10-bit PQ/BT.2020' })
+add('v-vp9-hdr10-webm', 'video', 'webm', (h) => h.ff([...h.vsrc(), ...h.asrc(), ...HDR10_TAGS, '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '1M', '-g', '48', '-pix_fmt', 'yuv420p10le', '-profile:v', '2', '-c:a', 'libopus', '-b:a', '96k', '-ac', '2', ...h.DET, h.out]), { note: 'VP9 profile 2 PQ/BT.2020' })
 add('v-dolby-vision-p81-mkv', 'video', 'mkv', async (h) => { await dolbyVision(h, 'mkv') }, { note: 'Dolby Vision profile 8.1 (HDR10-compatible base layer)' })
 add('v-dolby-vision-p81-mp4', 'video', 'mp4', async (h) => { await dolbyVision(h, 'mp4') }, { note: 'Dolby Vision profile 8.1 in mp4 (dvh1/hvc1 + dvvC)' })
 add('v-dolby-vision-p5-mkv', 'video', 'mkv', async (h) => { await dolbyVision(h, 'mkv', 5) }, { note: 'Dolby Vision profile 5 (IPT-PQ-C2, no HDR10 fallback layer)' })
@@ -168,7 +175,7 @@ add('a-multi-foreign-default-mkv', 'audio', 'mkv', (h) =>
   h.ff([...h.vsrc(), ...h.asrc({ freq: 660 }), ...h.asrc(), '-map', '0:v', '-map', '1:a', '-map', '2:a', ...h.x264(),
     '-c:a:0', 'ac3', '-ac:a:0', '6', '-c:a:1', 'eac3', '-ac:a:1', '6',
     ...h.DET, '-metadata:s:a:0', 'language=ita', '-metadata:s:a:1', 'language=eng', '-disposition:a:0', 'default', '-disposition:a:1', '0', h.out]),
-  { note: 'first/default track Italian AC-3, second English E-AC-3' })
+  { expectMap: '0:a:1', note: 'first/default track Italian AC-3, second English E-AC-3: the English one must play' })
 add('a-multi-aac-mp4', 'audio', 'mp4', (h) =>
   h.ff([...h.vsrc(), ...h.asrc(), ...h.asrc({ freq: 660 }), '-map', '0:v', '-map', '1:a', '-map', '2:a', ...h.x264(), '-c:a', 'aac', '-ac', '2',
     ...h.DET, '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=spa', ...FAST, h.out]),
@@ -379,6 +386,10 @@ add('seek-vfr-mkv-at-5', 'seek', 'mkv', (h) => VFR(h, 12), { request: { start_se
 add('seek-ts-at-5', 'seek', 'ts', (h) => h.baseAv(h.out, L), { request: { start_secs: 5 }, warm: true, note: 'MPEG-TS whose timestamps start at 1.4 s' })
 add('seek-h264-mkv-at-1', 'seek', 'mkv', (h) => h.baseAv(h.out, L), { request: { start_secs: 1 }, warm: true, firstSec: [0, 2], note: 'resume inside the first segment' })
 
+add('seek-multi-audio-mkv-at-5', 'seek', 'mkv', (h) =>
+  h.ff([...h.vsrc(L), ...h.asrc(L), ...h.asrc({ freq: 660, dur: 12 }), '-map', '0:v', '-map', '1:a', '-map', '2:a', ...h.x264(), '-c:a:0', 'aac', '-ac:a:0', '2', '-c:a:1', 'ac3', '-ac:a:1', '6',
+    ...h.DET, '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fra', h.out]), { request: { start_secs: 5 }, warm: true, note: 'resume of a two-audio-track title' })
+
 // Cold start at an offset: the very first play of a file (no keyframe cache yet).
 add('seekcold-irregular-gop-mkv-at-5', 'seek', 'mkv', (h) => IRREGULAR(h, 12), { request: { start_secs: 5 }, firstSec: [3, 6], note: 'first-ever play, mid-file, scene-cut GOPs' })
 add('seekcold-h264-mkv-at-5', 'seek', 'mkv', (h) => h.baseAv(h.out, L), { request: { start_secs: 5 }, note: 'first-ever play, started mid-file' })
@@ -387,6 +398,25 @@ add('seekcold-large-start-ts-at-5', 'seek', 'ts', (h) =>
 add('seekcold-ac3-51-mkv-at-5', 'seek', 'mkv', (h) => h.ff([...h.vsrc(L), ...h.asrc(L), ...h.x264(), '-c:a', 'ac3', '-b:a', '448k', '-ac', '6', ...h.DET, h.out]), { request: { start_secs: 5 } })
 
 add('v-h264-irregular-gop-mkv', 'video', 'mkv', (h) => IRREGULAR(h, 8), { reach: 7, note: 'keyframes at 0, 0.7, 3.1, 3.6, 6.9 s (scene-cut GOPs)' })
+
+// ── feature length: two hours at 5 fps (offsets, grids and playlists that a
+// 12 s clip never reaches). The clock strip counts mod 16, which still pins
+// the position to the second within the checked window.
+const LONG = { size: '320x180', rate: '5', dur: 7200 }
+const longAv = (h, vcodec, fmt = []) => h.ff([...h.vsrc(LONG), ...h.asrc({ dur: 7200 }), ...vcodec, '-c:a', 'aac', '-b:a', '32k', '-ac', '2', ...h.DET, ...fmt, h.out], { timeoutMs: 900_000 })
+const LONG_X264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '10', '-crf', '32']
+add('long-2h-h264-mkv', 'long', 'mkv', (h) => longAv(h, LONG_X264), { note: 'from the start' })
+add('long-2h-h264-mkv-resume-5400', 'long', 'mkv', (h) => longAv(h, LONG_X264), { request: { start_secs: 5400 }, warm: true, note: 'resume at 1 h 30 (warm)' })
+add('long-2h-h264-mkv-resume-5400-cold', 'long', 'mkv', (h) => longAv(h, LONG_X264), { request: { start_secs: 5400 }, note: 'resume at 1 h 30 (cold)' })
+add('long-2h-h264-mkv-resume-7190', 'long', 'mkv', (h) => longAv(h, LONG_X264), { request: { start_secs: 7190 }, warm: true, note: 'resume 10 s before the end' })
+add('long-2h-h264-mp4-direct-resume-5400', 'long', 'mp4', (h) => longAv(h, LONG_X264, FAST), { request: { start_secs: 5400 }, note: 'progressive file, client seek to 1 h 30' })
+add('long-2h-hevc-mkv-resume-5400', 'long', 'mkv', (h) => longAv(h, ['-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-x265-params', 'log-level=error:keyint=10:min-keyint=10:pools=2']), { request: { start_secs: 5400 }, note: 're-encode session resumed at 1 h 30' })
+add('long-2h-h264-ts-resume-5400', 'long', 'ts', (h) => longAv(h, LONG_X264), { request: { start_secs: 5400 }, warm: true, note: 'MPEG-TS, resume at 1 h 30 (warm)' })
+add('native-long-2h-h264-mkv-resume-5400', 'native-manifest', 'mkv', (h) => longAv(h, LONG_X264), { request: { caps: 'native', start_secs: 5400 }, warm: true, firstSec: [0, 5401], note: 'whole-title playlist (3600 segments) for a resumed session' })
+
+// ── awkward paths ───────────────────────────────────────────────────────────
+add('path-apostrophe-unicode-mkv', 'path', 'mkv', withSubs('srt'), { subs: 'text', titleSuffix: " l'été [x], it's", note: "apostrophes, comma, brackets and é in the file name" })
+add('path-apostrophe-hevc-hdr10-mkv', 'path', 'mkv', (h) => h.ff([...h.vsrc(), ...h.asrc(), ...x265(h, { pix: 'yuv420p10le', params: HDR10, extra: HDR10_TAGS }), ...h.aac(2), ...h.DET, h.out]), { titleSuffix: " l'été [x], it's", note: 'the same file name through a filter-graph (tone-map) session' })
 
 // ── HLS forced for direct-playable files (the stall-escalation path) ────────
 add('hls-h264-mp4-forced', 'force-hls', 'mp4', (h) => h.baseAv(h.out, { fmt: FAST }), { request: { force_hls: true } })
@@ -455,6 +485,8 @@ async function dolbyVision(h, container, profile = 81) {
     if (c) c.src = src
     shared = shared.replace(src, '')
   }
+  // Blank lines are not content: adding a case must not move the shared key.
+  shared = shared.split('\n').map((l) => l.trimEnd()).filter(Boolean).join('\n')
   for (const c of cases) c.shared = shared
 }
 
