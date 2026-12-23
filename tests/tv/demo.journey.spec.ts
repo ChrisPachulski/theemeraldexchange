@@ -209,7 +209,7 @@ test('the demo still pairs when storage throws', async ({ page }) => {
 })
 
 test('the other demo screens have content: a show with episodes, search, users, downloads, music', async ({ page }) => {
-  const { frame, remote } = await open(page)
+  const { frame, remote, watch } = await open(page)
   await expect(frame.getByRole('region', { name: 'Continue watching' })).toBeVisible({ timeout: 15_000 })
   // Resume the episode in progress with one press.
   await expect(frame.getByRole('region', { name: 'Continue watching' }).getByRole('button', { name: /Emberline/ })).toBeFocused()
@@ -228,6 +228,19 @@ test('the other demo screens have content: a show with episodes, search, users, 
     }, route)
     if (probe) await expect(frame.getByRole('main').getByText(probe).first()).toBeAttached()
   }
+  // Album covers (protected artwork on a real server) load from the demo's
+  // own files too, with nothing a strict img-src would refuse.
+  await frame.evaluate(() => {
+    window.location.hash = '#/music'
+  })
+  await remote.goTo(frame.getByRole('list', { name: 'Artists' }).getByRole('button', { name: /The Brine Choir/ }))
+  await remote.ok()
+  const cover = frame.getByRole('list', { name: 'Albums' }).locator('img').first()
+  await expect(cover).toHaveAttribute('src', /\/embed\/tv\/demo\/art\/album1\.svg$/)
+  await expect.poll(() => cover.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true)
+  await frame.evaluate(() => {
+    window.location.hash = '#/search'
+  })
   // Search with the on-screen keyboard.
   const field = frame.getByRole('searchbox').or(frame.getByRole('textbox', { name: /Search everything/ })).first()
   await remote.goTo(field)
@@ -235,4 +248,6 @@ test('the other demo screens have content: a show with episodes, search, users, 
   await remote.type('tide')
   await remote.closeKeyboard()
   await expect(frame.getByRole('main').getByText(/Low Tide Protocol|Tidewatch/).first()).toBeVisible()
+  expect(watch.violations, 'CSP violations').toEqual([])
+  expect(watch.errors, 'page errors').toEqual([])
 })
