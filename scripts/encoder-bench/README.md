@@ -198,7 +198,7 @@ results file and the rest go on.
 | part | what | share of the window |
 |---|---|---|
 | `titles` | picks titles from media-core's `media.db` (below), unless `--titles` | seconds |
-| `predictor` | the marked hook: runs `ENCODER_BENCH_PREENCODE_CMD` before any encode | its own |
+| `predictor` | `grade-preencode.sh` from the image: grades the pre-encode predictor on the watch history, totals only | at most 20 % |
 | `baseline` | today's settings on every tuning title | first 25 % |
 | `sweep` | the other arms, tier by tier across all titles: H.264 rates, then HEVC, then AV1 | to 70 % |
 | `sealed` | the sealed titles, baselines first; per-class numbers only | the rest |
@@ -209,7 +209,9 @@ or `ENCODER_BENCH_RESULTS`): the status of each part, the summary and the
 sealed grade, keyed by salted title keys, with no title or path (the writer
 refuses to produce it if one appears). The work dir and the image are then
 removed, so running again pulls the image again. Exit status is 0 if the
-results file was written.
+results file was written. If it is interrupted it stops its container, writes
+what it has and cleans up the same way. The work dir must be new, empty or
+left by an earlier run, because it is deleted.
 
 `--keep-state` keeps the work dir (titles lists, journal) and the image, so
 the same command on another evening resumes instead of starting over.
@@ -242,13 +244,14 @@ arm's partial work away, waits until the box is quiet and runs the arm again
   unreadable `/health` counts as busy);
 - a Plex transcode: a process named `Plex Transcoder` (seen through
   `--pid host`);
-- any Plex playback, direct play included, only if
-  `ENCODER_BENCH_PLEX_TOKEN` is set in the environment of `evening.sh`: the
-  bench then asks Plex's `/status/sessions` (default
-  `http://127.0.0.1:32400`, `ENCODER_BENCH_PLEX_URL`). The token is passed to
-  the container by name and never appears on a command line or in a log.
+- any Plex playback, direct play included: the bench asks Plex's
+  `/status/sessions` (default `http://127.0.0.1:32400`,
+  `ENCODER_BENCH_PLEX_URL`). The token comes from Plex's `Preferences.xml`
+  (`PLEX_PREFS`), as in `import-plex-watch.sh`, or from
+  `ENCODER_BENCH_PLEX_TOKEN`. It is passed to the container by name and never
+  appears on a command line or in a log.
 
-Without the token, Plex direct play is not detected. It starts no process
+Without a token, Plex direct play is not detected. It starts no process
 and leaves no trace the bench can read; it also costs Plex almost no CPU and
 no iGPU, so what it shares with the bench is disk and network.
 

@@ -14,13 +14,13 @@
 #
 # Parts, each independent (one failing is recorded and the rest go on):
 #   titles     pick tuning + sealed titles from media.db (unless --titles)
-#   predictor  HOOK for scripts/grade-preencode.sh (see below)
+#   predictor  grade the pre-encode predictor on the watch history, totals only
 #   baseline   today's settings on every tuning title
 #   sweep      the rate / codec arms, highest value first
 #   sealed     the sealed titles, graded per class only
 #
-# At the end there is ONE results file (no titles, no paths). The work dir
-# and the image are removed unless --keep-state. Exit 0 if a results file was
+# At the end, or when interrupted, there is ONE results file (no titles, no
+# paths). The work dir and the image are removed unless --keep-state. Exit 0 if a results file was
 # written. No prompts, no tty.
 #
 # See scripts/encoder-bench/README.md.
@@ -60,10 +60,10 @@ Options (all optional):
   --work-dir DIR      default APPDATA/encoder-bench-work
   --encoder FAMILY    vaapi | cpu (default: vaapi when the iGPU render node exists)
   --seed N            title-picking and scene-sampling seed (default 1)
-Environment: ENCODER_BENCH_PLEX_TOKEN (and optionally ENCODER_BENCH_PLEX_URL)
-makes the bench yield to ANY Plex session, direct play included. Without it
-only Plex transcodes (a "Plex Transcoder" process) are seen.
-ENCODER_BENCH_PREENCODE_CMD: the predictor-grading hook command.
+The bench yields to any Plex session, direct play included, by asking the
+local Plex server. The token is read from Plex's Preferences.xml (PLEX_PREFS),
+as import-plex-watch.sh does, or from ENCODER_BENCH_PLEX_TOKEN; the server is
+ENCODER_BENCH_PLEX_URL. Without a token only Plex transcodes are seen.
 USAGE
 }
 
@@ -124,11 +124,16 @@ fi
 [ -n "$MEDIA" ] || die "library path unknown: pass --media DIR (or set MEDIA_LIBRARY_HOST_PATH in $APPDATA/.env)"
 [ -d "$MEDIA" ] || die "library path is not a directory"
 DB_DIR="$APPDATA/media-core-db"
-db_args=()
-[ ! -d "$DB_DIR" ] || db_args=(-v "$DB_DIR:/db:ro")
+db_args=(-v "$WORK/db:/db:ro")
 case "$WORK" in
   ""|/|"$APPDATA"|"$APPDATA/"|"$MEDIA"|"$MEDIA"/*) die "refusing work dir '$WORK' (it is removed at the end)" ;;
 esac
+# It is removed at the end, so it must be ours: new, empty, or marked by an
+# earlier run. Anything else is somebody's data.
+MARK="$WORK/.encoder-bench-work"
+if [ -e "$WORK" ] && [ ! -e "$MARK" ] && [ -n "$(ls -A "$WORK" 2>/dev/null)" ]; then
+  die "'$WORK' exists and was not made by this script; it would be removed at the end"
+fi
 
 device_args=()
 if [ -e "$RENDER_NODE" ]; then
@@ -157,10 +162,17 @@ minutes_until() {  # whole minutes from now to epoch $1, 0 if past
 }
 
 plex_env=()
+prefs="${PLEX_PREFS:-$(dirname "$APPDATA")/Plex-Media-Server/Library/Application Support/Plex Media Server/Preferences.xml}"
+if [ -z "${ENCODER_BENCH_PLEX_TOKEN:-}" ] && [ -r "$prefs" ]; then
+  ENCODER_BENCH_PLEX_TOKEN="$(sed -n 's/.*PlexOnlineToken="\([^"]*\)".*/\1/p' "$prefs" | head -n 1)"
+  export ENCODER_BENCH_PLEX_TOKEN
+fi
 if [ -n "${ENCODER_BENCH_PLEX_TOKEN:-}" ]; then
   # By name only: the token never appears on a command line.
   export ENCODER_BENCH_PLEX_URL="${ENCODER_BENCH_PLEX_URL:-http://127.0.0.1:32400}"
   plex_env=(-e ENCODER_BENCH_PLEX_TOKEN -e ENCODER_BENCH_PLEX_URL)
+else
+  say "no Plex token: Plex direct play will not be noticed, only transcodes"
 fi
 
 # Every container: removed on exit, lowest CPU weight, the service's own caps.
@@ -198,23 +210,73 @@ record() {  # name, exit code
   say "part $1: $status"
 }
 
+wrote=1
+finished=0
+# Write the one results file, then leave nothing else behind. Runs once, at
+# the end or on a signal, so an evening cut short still reports what it has.
+finish() {
+  [ "$finished" = 0 ] || return 0
+  finished=1
+  if [ "$DRY_RUN" = 1 ]; then
+    bench bundle --out-dir /bench/out --file /bench/results.json ${parts[@]+"${parts[@]}"}
+    say "dry-run: results would be written to $RESULTS"
+    return 0
+  fi
+  if bench bundle --out-dir /bench/out --file /bench/results.json ${parts[@]+"${parts[@]}"} \
+      && mv -f "$WORK/results.json" "$RESULTS"; then
+    wrote=0
+    say "results: $RESULTS"
+  else
+    say "no results file was written"
+  fi
+  if [ "$KEEP_STATE" = 1 ]; then
+    rm -rf "${WORK:?}/db" "${WORK:?}/host"
+    say "kept $WORK and the image; the same command resumes another evening"
+    return 0
+  fi
+  rm -rf "${WORK:?}" || say "could not remove $WORK"
+  if docker rmi "$IMAGE" >/dev/null 2>&1 </dev/null; then
+    say "removed the bench image; running again will pull it again"
+  else
+    say "could not remove image $IMAGE (in use or already gone); remove it by hand"
+  fi
+}
+interrupted() {
+  trap '' INT TERM HUP
+  say "interrupted; writing what is done and cleaning up"
+  docker rm -f "encoder-bench-$$" >/dev/null 2>&1 </dev/null
+  parts+=(--part "evening=interrupted")
+  finish
+  exit "$wrote"
+}
+
 run_opts=(--out-dir /bench/out --tmp-dir /bench/tmp --seed "$SEED"
   --yield-on-process "Plex Transcoder"
   --label "NAS, encoder $ENCODER, bench rev $BENCH_REV")
 
 say "image $IMAGE, encoder $ENCODER, window $((window / 60)) min, results -> $RESULTS"
 if [ "$DRY_RUN" = 0 ]; then
-  mkdir -p "$WORK" || die "cannot create $WORK"
+  mkdir -p "$WORK" && : > "$MARK" || die "cannot create $WORK"
+  trap interrupted INT TERM HUP
   chown 10003:10003 "$WORK" 2>/dev/null || chmod 1777 "$WORK"
   [ -z "$TITLES" ] || cp "$TITLES" "$WORK/titles.tsv" || die "cannot read --titles"
   [ -z "$SEALED" ] || cp "$SEALED" "$WORK/sealed.tsv" || die "cannot read --sealed"
   chmod a+r "$WORK"/*.tsv 2>/dev/null
+  # A private copy of the library database: the container runs as another
+  # user and must not hold the live file open. Only the copy is mounted.
+  mkdir -p "$WORK/db"
+  if [ -r "$DB_DIR/media.db" ]; then
+    { command -v sqlite3 >/dev/null 2>&1 \
+        && sqlite3 -readonly "$DB_DIR/media.db" ".backup '$WORK/db/media.db'" </dev/null 2>/dev/null; } \
+      || cp "$DB_DIR/media.db" "$WORK/db/media.db" 2>/dev/null
+    chmod a+r "$WORK/db/media.db" 2>/dev/null
+  fi
 fi
 
 # ── part: titles ────────────────────────────────────────────────────────────
 if [ -n "$TITLES" ] || [ -s "$WORK/titles.tsv" ]; then
   record titles skip
-elif [ ! -r "$DB_DIR/media.db" ] && [ "$DRY_RUN" = 0 ]; then
+elif [ ! -s "$WORK/db/media.db" ] && [ "$DRY_RUN" = 0 ]; then
   say "no --titles and no $DB_DIR/media.db to pick from"
   record titles 1
 else
@@ -224,22 +286,32 @@ else
 fi
 
 # ── part: predictor ─────────────────────────────────────────────────────────
-# ==== HOOK: predictor grading (scripts/grade-preencode.sh) ==================
-# Runs before any encode. Set ENCODER_BENCH_PREENCODE_CMD to the command; it
-# runs with stdin closed, gets the bench's deadline as ENCODER_BENCH_END (epoch
-# seconds) and the results dir as ENCODER_BENCH_WORK, and its exit code is
-# recorded as part "predictor". A failure here never stops the encodes.
-if [ -z "${ENCODER_BENCH_PREENCODE_CMD:-}" ]; then
-  record predictor none
-elif [ "$DRY_RUN" = 1 ]; then
-  echo "dry-run: $ENCODER_BENCH_PREENCODE_CMD"
+# Runs first: it is short, and history never leaves this machine. The two
+# scripts it needs come from this image, so nothing depends on what is
+# deployed. It gets at most a fifth of the window and never stops the encodes.
+grade_secs=$((window / 5))
+if [ "$DRY_RUN" = 1 ]; then
+  say "dry-run: grade-preencode.sh from the image, at most $((grade_secs / 60)) min"
   record predictor skip
 else
-  ENCODER_BENCH_END="$baseline_end" ENCODER_BENCH_WORK="$WORK" \
-    bash -c "$ENCODER_BENCH_PREENCODE_CMD" </dev/null
-  record predictor $?
+  mkdir -p "$WORK/host" "$WORK/out"
+  chown 10003:10003 "$WORK/out" 2>/dev/null || chmod 1777 "$WORK/out"
+  rc=0
+  for f in grade-preencode.sh export-watch-history.sh; do
+    docker run --rm --network none --entrypoint cat "$IMAGE" "/opt/encoder-bench/host/$f" \
+      </dev/null > "$WORK/host/$f" || rc=1
+    chmod 0755 "$WORK/host/$f"
+  done
+  if [ "$rc" = 0 ]; then
+    MEDIA_DB="$DB_DIR/media.db" SERVER_DB="${SERVER_DB:-$APPDATA/data/server.db}" \
+      PLEX_SYNC_DIR="${PLEX_SYNC_DIR:-$APPDATA/plex-sync}" PREENCODE_GRADE_IMAGE="$IMAGE" \
+      timeout -k 30 "$grade_secs" "$WORK/host/grade-preencode.sh" --out "$WORK/out/predictor.json" \
+      </dev/null >/dev/null
+    rc=$?
+  fi
+  [ "$rc" != 124 ] || rc=4   # out of time
+  record predictor "$rc"
 fi
-# ==== END HOOK ==============================================================
 
 # ── parts: baseline, sweep ──────────────────────────────────────────────────
 if [ -s "$WORK/titles.tsv" ] || [ "$DRY_RUN" = 1 ]; then
@@ -274,30 +346,6 @@ else
   record sealed skip
 fi
 
-# ── the one results file ────────────────────────────────────────────────────
-wrote=1
-if [ "$DRY_RUN" = 1 ]; then
-  bench bundle --out-dir /bench/out --file /bench/results.json ${parts[@]+"${parts[@]}"}
-  say "dry-run: results would be written to $RESULTS"
-  exit 0
-fi
-if bench bundle --out-dir /bench/out --file /bench/results.json ${parts[@]+"${parts[@]}"} \
-    && mv -f "$WORK/results.json" "$RESULTS"; then
-  wrote=0
-  say "results: $RESULTS"
-else
-  say "no results file was written"
-fi
-
-# ── leave nothing behind ────────────────────────────────────────────────────
-if [ "$KEEP_STATE" = 1 ]; then
-  say "kept $WORK and the image; the same command resumes another evening"
-else
-  rm -rf "${WORK:?}" || say "could not remove $WORK"
-  if docker rmi "$IMAGE" >/dev/null 2>&1 </dev/null; then
-    say "removed the bench image; running again will pull it again"
-  else
-    say "could not remove image $IMAGE (in use or already gone); remove it by hand"
-  fi
-fi
+finish
+if [ "$DRY_RUN" = 1 ]; then exit 0; fi
 exit "$wrote"

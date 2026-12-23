@@ -122,12 +122,17 @@ def write_titles(path, titles, header):
 
 
 def bundle(out_dir, parts=None):
-    """The one file to take away: part statuses, the summary, sealed grades.
+    """The one file to take away: part statuses, the summary, sealed grades,
+    and the predictor's totals (grade-preencode.sh) when they are there.
 
     Refuses to produce anything that contains a path or file name from the
     private maps.
     """
-    doc = {"parts": parts or {}, "summary": None, "grades": {}}
+    doc = {"parts": parts or {}, "summary": None, "grades": {}, "predictor": None}
+    predictor = os.path.join(out_dir, "predictor.json")
+    if os.path.exists(predictor):
+        with open(predictor, encoding="utf-8") as fh:
+            doc["predictor"] = json.load(fh)
     summary = os.path.join(out_dir, "summary.json")
     if os.path.exists(summary):
         with open(summary, encoding="utf-8") as fh:

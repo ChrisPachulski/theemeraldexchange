@@ -13,7 +13,7 @@
 # root .dockerignore drops scripts/ from a repo-root context).
 #
 #   docker build --build-arg TRANSCODER_IMAGE=<transcoder image> \
-#     -t encoder-bench scripts/encoder-bench
+#     --build-context scripts=scripts -t encoder-bench scripts/encoder-bench
 
 ARG TRANSCODER_IMAGE=theemeraldexchange-transcoder:latest
 
@@ -36,6 +36,9 @@ RUN /opt/encoder-bench/bin/ffmpeg-vmaf -hide_banner -filters | grep -q ' libvmaf
 # (.dockerignore is an allowlist of exactly these).
 COPY bench.py arms.json evening.sh /opt/encoder-bench/
 COPY encbench /opt/encoder-bench/encbench
+# Run on the host by evening.sh: grading the pre-encode predictor. They live
+# in scripts/, a second build context.
+COPY --from=scripts grade-preencode.sh export-watch-history.sh /opt/encoder-bench/host/
 
 # evening.sh finds the image it came from by this label, and runs that digest.
 ARG BENCH_REV=dev

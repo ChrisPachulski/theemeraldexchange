@@ -37,8 +37,11 @@ case "\$1" in
     case " \$* " in
       *" pick-titles "*) printf '/media/x.mkv\thdr\n' > "\$work/titles.tsv"
                          printf '/media/y.mkv\thdr\n' > "\$work/sealed.tsv" ;;
-      *" --arms baseline-* "*) [ -e "$T/baseline-fails" ] && exit 1 ;;
-      *" bundle "*) echo "\$*" | grep -o -- '--part [a-z]*=[a-z0-9-]*' > "\$work/results.json" ;;
+      *" --arms baseline-* "*) [ -e "$T/baseline-fails" ] && exit 1; [ -e "$T/hang" ] && sleep 2 ;;
+      *"/host/grade-preencode.sh "*)
+        printf '#!/bin/bash\n[ -e "%s" ] && exit 7\n[ -x "\$(dirname "\$0")/export-watch-history.sh" ] || exit 8\necho "\$PREENCODE_GRADE_IMAGE \$*" > "%s"\necho "{}" > "\$2"\n' "$T/hook-fails" "$T/hook" ;;
+      *" bundle "*) [ -e "\$work/out/predictor.json" ] && touch "$T/graded"
+        echo "\$*" | grep -o -- '--part [a-z]*=[a-z0-9-]*' > "\$work/results.json" ;;
     esac
     exit 0 ;;
 esac
@@ -49,9 +52,9 @@ export PATH="$T/bin:$PATH"
 
 setup() {
   rm -rf "${T:?}/appdata" "${T:?}/library" "${T:?}/docker.log" "${T:?}/no-image" \
-    "${T:?}/baseline-fails" "${T:?}/out.json" "${T:?}/hook"
+    "${T:?}/baseline-fails" "${T:?}/out.json" "${T:?}/hook" "${T:?}/hook-fails" "${T:?}/graded" "${T:?}/hang"
   mkdir -p "$T/appdata/media-core-db" "$T/library"
-  : > "$T/appdata/media-core-db/media.db"
+  echo db > "$T/appdata/media-core-db/media.db"
   : > "$T/docker.log"
 }
 # The way it is really run: the script arrives on stdin.
@@ -66,15 +69,16 @@ check "exits 0" [ "$rc" = 0 ]
 check "results file is at the requested path" [ -s "$T/out.json" ]
 check "all five parts are recorded" [ "$(grep -c -- '--part' "$T/out.json")" = 5 ]
 check "titles picked from media.db, read-only mount" \
-  grep -q -- "media-core-db:/db:ro .* pick-titles --db /db/media.db" "$T/docker.log"
+  grep -q -- "encoder-bench-work/db:/db:ro .* pick-titles --db /db/media.db" "$T/docker.log"
+check "the live database is never mounted" bash -c "! grep -q media-core-db '$T/docker.log'"
 check "baseline runs before the sweep" \
   bash -c "grep ' run --titles-file' '$T/docker.log' | head -n 1 | grep -q -- '--arms baseline-\*'"
 check "sealed set is only ever graded" \
   bash -c "grep -q ' grade --sealed-titles-file /bench/sealed.tsv' '$T/docker.log' && ! grep -q 'run --titles-file /bench/sealed' '$T/docker.log'"
 check "every container: that digest, --rm, capped, low weight" \
-  bash -c "! grep '^run ' '$T/docker.log' | grep -v -- '--rm .*--cpus 3 --cpu-shares 64 --memory 3g .*$DIGEST_REF'"
+  bash -c "! grep '^run ' '$T/docker.log' | grep -v -- '--entrypoint cat' | grep -v -- '--rm .*--cpus 3 --cpu-shares 64 --memory 3g .*$DIGEST_REF'"
 check "library is mounted read-only" \
-  bash -c "! grep '^run ' '$T/docker.log' | grep -v -- '/library:/media:ro'"
+  bash -c "! grep '^run ' '$T/docker.log' | grep -v -- '--entrypoint cat' | grep -v -- '/library:/media:ro'"
 check "yields to Plex transcodes" grep -q -- "--yield-on-process Plex Transcoder" "$T/docker.log"
 check "never builds, composes, tags or pulls" \
   bash -c "! grep -E '^(build|compose|tag|pull|buildx)' '$T/docker.log'"
@@ -93,18 +97,41 @@ check "baseline recorded as failed" grep -q -- "--part baseline=failed-1" "$T/ou
 check "sweep and sealed still ran" \
   bash -c "grep -q -- '--part sweep=ok' '$T/out.json' && grep -q -- '--part sealed=ok' '$T/out.json'"
 
-echo "== the predictor hook"
+echo "== the predictor grading"
 setup
-ENCODER_BENCH_PREENCODE_CMD="echo hooked > '$T/hook'; exit 7" \
-  evening --max-minutes 60 > "$T/log" 2>&1
-check "hook ran, its failure is recorded, encodes went on" \
-  bash -c "[ -s '$T/hook' ] && grep -q -- '--part predictor=failed-7' '$T/out.json' && grep -q -- '--part baseline=ok' '$T/out.json'"
+evening --max-minutes 60 > "$T/log" 2>&1
+check "ran the image's own scripts, on that digest, and its totals reach the bundle" \
+  bash -c "grep -q '^$DIGEST_REF --out ' '$T/hook' && [ -e '$T/graded' ] && grep -q -- '--part predictor=ok' '$T/out.json'"
+setup; touch "$T/hook-fails"
+evening --max-minutes 60 > "$T/log" 2>&1
+check "its failure is recorded and the encodes go on" \
+  bash -c "grep -q -- '--part predictor=failed-7' '$T/out.json' && grep -q -- '--part baseline=ok' '$T/out.json'"
+
+echo "== interrupted"
+setup; touch "$T/hang"
+bash "$SCRIPT" --appdata "$T/appdata" --media "$T/library" --results "$T/out.json" --max-minutes 60 > "$T/log" 2>&1 &
+pid=$!
+for _ in $(seq 100); do grep -q -- '--arms baseline' "$T/docker.log" && break; sleep 0.1; done
+kill -TERM "$pid"; wait "$pid"; rc=$?
+check "still writes a results file, says so, exits 0" \
+  bash -c "[ $rc = 0 ] && grep -q -- '--part evening=interrupted' '$T/out.json'"
+check "stops its container; work dir and image are gone" \
+  bash -c "grep -q '^rm -f encoder-bench-' '$T/docker.log' && [ ! -e '$T/appdata/encoder-bench-work' ] && grep -q '^rmi' '$T/docker.log'"
 
 echo "== Plex token"
 setup
 ENCODER_BENCH_PLEX_TOKEN=s3cret evening --max-minutes 60 > "$T/log" 2>&1
 check "token is passed by name, never on a command line" \
   bash -c "grep -q -- '-e ENCODER_BENCH_PLEX_TOKEN -e ENCODER_BENCH_PLEX_URL' '$T/docker.log' && ! grep -q s3cret '$T/docker.log' '$T/log'"
+
+setup
+mkdir -p "$T/plex"; echo '<Preferences PlexOnlineToken="s3cret" />' > "$T/plex/p.xml"
+PLEX_PREFS="$T/plex/p.xml" evening --max-minutes 60 > "$T/log" 2>&1
+check "token is found in Plex's own settings, and still never shown" \
+  bash -c "grep -q -- '-e ENCODER_BENCH_PLEX_TOKEN' '$T/docker.log' && ! grep -rq s3cret '$T/docker.log' '$T/log' '$T/out.json'"
+setup
+evening --max-minutes 60 > "$T/log" 2>&1
+check "says so when there is no token" grep -q "no Plex token" "$T/log"
 
 echo "== --keep-state"
 setup
@@ -141,6 +168,10 @@ echo "== refusals"
 setup
 evening --max-minutes 1 --work-dir / > "$T/log" 2>&1; rc=$?
 check "will not use / as the work dir" bash -c "[ $rc = 2 ] && ! grep -q '^run' '$T/docker.log'"
+mkdir -p "$T/precious"; echo keep > "$T/precious/file"
+evening --max-minutes 1 --work-dir "$T/precious" > "$T/log" 2>&1; rc=$?
+check "will not use (and later delete) a folder it did not make" \
+  bash -c "[ $rc = 2 ] && [ -s '$T/precious/file' ] && ! grep -q '^run' '$T/docker.log'"
 evening --max-minutes 900 > "$T/log" 2>&1; rc=$?
 check "a window over 8 h is refused" bash -c "[ $rc = 2 ] && ! grep -q '^run' '$T/docker.log'"
 bash -s -- --appdata "$T/appdata" --results "$T/out.json" < "$SCRIPT" > "$T/log" 2>&1; rc=$?
