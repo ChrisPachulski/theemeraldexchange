@@ -264,7 +264,7 @@ impl Fixture {
                 "POST",
                 "/api/auth/device/link/claim",
                 by,
-                json!({ "code": code }),
+                json!({"code": code, "typed": true}),
             )
             .await;
             let poll = json!({"code": code, "device_id": id});
