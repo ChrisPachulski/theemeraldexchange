@@ -277,7 +277,7 @@ pub(crate) fn master(
 /// Returns `None` for an unusable duration (non-finite / non-positive), mirroring
 /// `synthesize`, so the caller can omit the trick-play rendition entirely.
 pub(crate) fn iframe_playlist(total_duration_secs: f64) -> Option<String> {
-    if !total_duration_secs.is_finite() || total_duration_secs <= 0.0 {
+    if !crate::vod_manifest::usable_duration(total_duration_secs) {
         return None;
     }
     let interval = f64::from(TRICKPLAY_INTERVAL_SECS);
