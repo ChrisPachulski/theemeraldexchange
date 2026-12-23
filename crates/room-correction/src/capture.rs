@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Layout, SAMPLE_RATE,
+    design::{plays_from, third_octave},
     dsp::{Complex64, Transform, db, median, quantile, sample_at, step},
     signal::{SWEEP_HIGH_HZ, SWEEP_LOW_HZ, SWEEP_SAMPLES, Slot, schedule, sweep},
 };
@@ -13,6 +14,14 @@ const RATE: usize = SAMPLE_RATE as usize;
 const SILENCE: f32 = 1e-3;
 /// A speaker below this signal-to-noise ratio was not heard well enough to correct.
 const LOWEST_SNR_DB: f64 = 12.0;
+
+/// A layout whose speakers all stop above this has no deep bass to even out. A single spot can
+/// make a speaker look up to about a third of an octave off either way.
+const NO_DEEP_BASS_HZ: f64 = 50.0;
+/// The sweep starts at 15 Hz, and nothing below this is heard as bass.
+const LOWEST_HZ: f64 = 20.0;
+/// What a band needs over the noise before it counts as played.
+const PLAYED_OVER_NOISE: f64 = 4.0;
 
 const BLOCK: usize = 480;
 /// How far a sweep may arrive from its expected block, for distance and clock drift.
@@ -42,6 +51,9 @@ pub struct SpeakerLevel {
     pub channel: String,
     /// Bass signal-to-noise ratio.
     pub snr_db: f64,
+    /// Lowest frequency the speaker plays, judged from this spot alone. None if noise may hide
+    /// it, or if the recording was refused.
+    pub low_hz: Option<f64>,
 }
 
 /// Impulse responses of every speaker at one spot, on one clock.
@@ -58,6 +70,9 @@ pub struct Capture {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
     pub speakers: Vec<SpeakerLevel>,
+    /// True when no speaker reaches deep bass, so that correction will hardly change the sound.
+    /// Never set on a doubt, nor for a refused recording.
+    pub little_to_gain: bool,
     #[serde(skip)]
     pub responses: Option<Responses>,
 }
@@ -68,6 +83,7 @@ impl Capture {
             accepted: false,
             problem: Some(problem),
             speakers,
+            little_to_gain: false,
             responses: None,
         }
     }
@@ -117,13 +133,14 @@ pub fn analyze_capture(layout: Layout, recording: &[f32]) -> Capture {
     }
 
     let snr: Vec<f64> = lags.iter().map(|lag| extractor.snr_db(lag)).collect();
-    let speakers = layout
+    let mut speakers: Vec<SpeakerLevel> = layout
         .channel_names()
         .iter()
         .zip(&snr)
         .map(|(name, snr)| SpeakerLevel {
             channel: (*name).to_owned(),
             snr_db: (snr * 10.0).round() / 10.0,
+            low_hz: None,
         })
         .collect();
     let faint = snr.iter().filter(|snr| **snr < LOWEST_SNR_DB).count();
@@ -143,10 +160,17 @@ pub fn analyze_capture(layout: Layout, recording: &[f32]) -> Capture {
         .map(|(_, lag)| onset(lag))
         .min()
         .unwrap_or(0);
-    let impulses = lags.iter().map(|lag| cut(lag, onset)).collect();
+    let impulses: Vec<Vec<f32>> = lags.iter().map(|lag| cut(lag, onset)).collect();
+    for (channel, speaker) in speakers.iter_mut().enumerate() {
+        let is_lfe = Some(channel) == layout.lfe();
+        speaker.low_hz = low_hz(&impulses[channel], &lags[channel], is_lfe);
+    }
     Capture {
         accepted: true,
         problem: None,
+        little_to_gain: speakers
+            .iter()
+            .all(|speaker| speaker.low_hz.is_some_and(|hz| hz >= NO_DEEP_BASS_HZ)),
         speakers,
         responses: Some(Responses { impulses }),
     }
@@ -364,13 +388,7 @@ impl Extractor {
     /// speaker are each judged where they play.
     fn snr_db(&self, lag: &[f64]) -> f64 {
         let transform = Transform::new(1 << 16);
-        // In the bass the sweep passes early, which leaves these lags holding noise only.
-        let noises: Vec<Vec<Complex64>> = (0..2)
-            .map(|n| {
-                let from = RATE + n * RESPONSE_SAMPLES;
-                transform.spectrum(&lag[from..from + RESPONSE_SAMPLES])
-            })
-            .collect();
+        let noises = noise_lags().map(|lags| transform.spectrum(&lag[lags]));
         let signal = transform.spectrum(&lag[..RESPONSE_SAMPLES]);
         let bin_hz = RATE as f64 / transform.size() as f64;
         let bands: Vec<f64> = (0..10)
@@ -387,6 +405,27 @@ impl Extractor {
             .collect();
         quantile(&bands, 0.75).min(120.0)
     }
+}
+
+/// In the bass the sweep passes early, which leaves these lags holding noise only.
+fn noise_lags() -> [std::ops::Range<usize>; 2] {
+    [0, 1].map(|n| {
+        let from = RATE + n * RESPONSE_SAMPLES;
+        from..from + RESPONSE_SAMPLES
+    })
+}
+
+/// Lowest frequency a speaker plays, unless noise could be what is heard there.
+fn low_hz(impulse: &[f32], lag: &[f64], is_lfe: bool) -> Option<f64> {
+    let transform = Transform::new(RATE);
+    let power = |spectrum: Vec<Complex64>| -> Vec<f64> {
+        spectrum[..=RATE / 2].iter().map(|x| x.norm_sqr()).collect()
+    };
+    let heard = power(transform.spectrum(impulse));
+    let hz = plays_from(&heard, is_lfe)?.max(LOWEST_HZ);
+    let noise = noise_lags().map(|lags| third_octave(&power(transform.spectrum(&lag[lags])), hz));
+    let sure = third_octave(&heard, hz) >= PLAYED_OVER_NOISE * (noise[0] + noise[1]) / 2.0;
+    sure.then(|| hz.round())
 }
 
 /// First arrival, as a lag that may be negative.

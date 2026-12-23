@@ -54,7 +54,7 @@ own room correction must be off.
 | `GET /room/sessions` | | `{"sessions": [session]}`, newest first, unexpired only |
 | `DELETE /room/sessions/{id}` | | 204 |
 | `GET /room/sessions/{id}/signal.m4a` | | the test programme, with byte ranges; run through the profile when `verify_profile` was given |
-| `POST /room/sessions/{id}/captures?seat=1&spot=1` | `audio/wav`, 48 kHz mono, up to 24 MiB | `{"seat", "spot", "accepted", "problem"?: "clipped"\|"too_quiet"\|"too_short"\|"no_test_sound"\|"missing_speaker", "speakers": [{"channel", "snr_db"}]}` |
+| `POST /room/sessions/{id}/captures?seat=1&spot=1` | `audio/wav`, 48 kHz mono, up to 24 MiB | `{"seat", "spot", "accepted", "problem"?: "clipped"\|"too_quiet"\|"too_short"\|"no_test_sound"\|"missing_speaker", "speakers": [{"channel", "snr_db", "low_hz": number\|null}], "little_to_gain": bool}` |
 | `POST /room/sessions/{id}/solve` | | a profile (or, for a verify session, the profile with `measured_after_db` filled in) |
 | `GET /room/profiles` | | `{"profiles": [profile]}`, newest first |
 | `DELETE /room/profiles/{id}` | | 204 |
@@ -69,6 +69,10 @@ A profile: `{"id", "name", "layout", "created_at", "corrects": bool, "seats": [{
 - Ids are JSON strings. `speakers[].channel` is a name: FL, FR, FC, LFE, SL, SR, BL, BR.
 - Every signed-in member sees all sessions and profiles and can play the test programme. Only the
   maker or an admin adds captures, solves, verifies or deletes.
+- `low_hz` is the lowest frequency a speaker plays, judged from that one recording, or null when noise
+  may hide it or the recording was refused. `little_to_gain` is true when no speaker of the layout, LFE included, plays below
+  50 Hz: the bass measure will then hardly change. It is false on any doubt and for a refused
+  recording.
 - `seat` and `spot` go from 1 to 64. An accepted recording replaces the earlier one for its seat and
   spot; a refused one leaves it.
 - A solve can take longer than a proxy waits. It goes on regardless: ask again for the result. More

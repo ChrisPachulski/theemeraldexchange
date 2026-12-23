@@ -71,3 +71,23 @@ fn a_speaker_is_never_boosted_below_its_true_roll_off() {
         "nothing was corrected, so nothing was tested"
     );
 }
+
+/// The other answer, for speakers without deep bass, is tested where captures are served. These
+/// simulated rooms are airtight, which lifts the lowest bass of any speaker far more than real
+/// ones do.
+#[test]
+fn deep_bass_is_never_written_off_from_one_recording() {
+    let layout = Layout::Stereo;
+    for seed in 1..=8 {
+        let room = Room::random(layout, 1, seed).with_roll_off(28.0);
+        let at = room.spots(0, 1, 0.5, 9)[0];
+        let heard = record(layout, &room.responses(at), &Phone::default());
+        let capture = analyze_capture(layout, &heard);
+        assert_eq!(capture.problem, None);
+        assert!(
+            !capture.little_to_gain,
+            "room {seed}: {:?}",
+            capture.speakers
+        );
+    }
+}

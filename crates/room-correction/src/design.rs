@@ -82,34 +82,52 @@ pub(crate) struct Edge {
     pub boost_hz: f64,
 }
 
+/// Twelfth octaves from 15 Hz to 1 kHz.
+fn edge_grid() -> Vec<f64> {
+    (0..73)
+        .map(|n| 15.0 * 2.0_f64.powf(f64::from(n) / 12.0))
+        .collect()
+}
+
+/// Mean over a third of an octave of a power on 1 Hz bins.
+pub(crate) fn third_octave(power: &[f64], hz: f64) -> f64 {
+    let half = 2.0_f64.powf(1.0 / 6.0);
+    mean(&power[(hz / half) as usize..=(hz * half) as usize])
+}
+
+/// Levels in dB on [`edge_grid`] against the middle of what the speaker plays.
+fn levels(power: &[f64], is_lfe: bool) -> Vec<f64> {
+    let grid = edge_grid();
+    let levels: Vec<f64> = grid.iter().map(|hz| db(third_octave(power, *hz))).collect();
+    let middle = if is_lfe { 30.0..100.0 } else { 60.0..1_000.0 };
+    let middle: Vec<f64> = grid
+        .iter()
+        .zip(&levels)
+        .filter(|(hz, _)| middle.contains(*hz))
+        .map(|(_, level)| *level)
+        .collect();
+    let middle = median(&middle);
+    levels.iter().map(|level| level - middle).collect()
+}
+
+/// Lowest frequency within 10 dB of the speaker's middle level.
+pub(crate) fn plays_from(power: &[f64], is_lfe: bool) -> Option<f64> {
+    let first = levels(power, is_lfe)
+        .iter()
+        .position(|level| *level >= -10.0)?;
+    Some(edge_grid()[first])
+}
+
 /// Judged on the average of all spots, and never below the range that is measured.
 pub(crate) fn low_edges(rooms: &[Room], lfe: Option<usize>) -> Vec<Edge> {
-    let grid: Vec<f64> = (0..73)
-        .map(|n| 15.0 * 2.0_f64.powf(f64::from(n) / 12.0))
-        .collect();
+    let grid = edge_grid();
     (0..rooms.first().map_or(0, Vec::len))
         .map(|speaker| {
+            let is_lfe = lfe == Some(speaker);
             let power = mean_power(rooms, speaker);
-            let half = 2.0_f64.powf(1.0 / 6.0);
-            let levels: Vec<f64> = grid
-                .iter()
-                .map(|hz| db(mean(&power[(hz / half) as usize..=(hz * half) as usize])))
-                .collect();
-            let (middle, inside) = if lfe == Some(speaker) {
-                (30.0..100.0, 50.0)
-            } else {
-                (60.0..1_000.0, 120.0)
-            };
-            let middle: Vec<f64> = grid
-                .iter()
-                .zip(&levels)
-                .filter(|(hz, _)| middle.contains(*hz))
-                .map(|(_, level)| *level)
-                .collect();
-            let middle = median(&middle);
-
-            let plays = levels.iter().position(|level| *level >= middle - 10.0);
-            let strong = |n: usize| levels[n] >= middle - 6.0;
+            let levels = levels(&power, is_lfe);
+            let strong = |n: usize| levels[n] >= -6.0;
+            let inside = if is_lfe { 50.0 } else { 120.0 };
             let start = grid.iter().position(|hz| *hz >= inside).unwrap_or(0);
             let boost = (start..grid.len()).find(|n| strong(*n)).map(|mut n| {
                 while n > 0 && strong(n - 1) {
@@ -118,7 +136,7 @@ pub(crate) fn low_edges(rooms: &[Room], lfe: Option<usize>) -> Vec<Edge> {
                 n
             });
             Edge {
-                plays_hz: plays.map_or(HIGH_HZ, |n| grid[n]).max(LOW_HZ),
+                plays_hz: plays_from(&power, is_lfe).unwrap_or(HIGH_HZ).max(LOW_HZ),
                 boost_hz: boost.map_or(HIGH_HZ, |n| grid[n]).max(LOW_HZ),
             }
         })

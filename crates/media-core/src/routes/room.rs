@@ -1037,6 +1037,65 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
+    /// The test programme as a phone hears it from speakers that roll off below `low_hz`, as a
+    /// 16-bit mono WAV.
+    fn heard_from(layout: Layout, low_hz: f64) -> Vec<u8> {
+        let mut played = vec![0.0; room_correction::period_samples(layout)];
+        for channel in room_correction::period(layout) {
+            for (sum, x) in played.iter_mut().zip(channel) {
+                *sum += f64::from(x);
+            }
+        }
+        // Four first-order high-passes in a row.
+        let keep = (-std::f64::consts::TAU * low_hz / 48_000.0).exp();
+        for _ in 0..4 {
+            let (mut before, mut out) = (0.0, 0.0);
+            for x in &mut played {
+                out = keep * (out + *x - before);
+                before = *x;
+                *x = out;
+            }
+        }
+        let len = (room_correction::record_seconds(layout) * 48_000.0) as usize;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + 2 * len as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend(48_000_u32.to_le_bytes());
+        wav.extend(96_000_u32.to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend((2 * len as u32).to_le_bytes());
+        for x in played.iter().cycle().take(len) {
+            wav.extend(((x * 32_767.0) as i16).to_le_bytes());
+        }
+        wav
+    }
+
+    #[tokio::test]
+    async fn an_accepted_capture_says_how_low_each_speaker_plays() {
+        let state = test_state_enforce(SECRET).await;
+        let m = members(&state).await;
+        let new = r#"{"name":"r","layout":"2.0"}"#;
+        let (_, session) = call(&m.app, "POST", "/room/sessions", &m.maker, new).await;
+        let id = session["id"].as_str().unwrap();
+        for (spot, corner_hz, little_to_gain) in [(1, 60.0, true), (2, 5.0, false)] {
+            let uri = format!("/room/sessions/{id}/captures?seat=1&spot={spot}");
+            let wav = heard_from(Layout::Stereo, corner_hz);
+            let (status, answer) = call(&m.app, "POST", &uri, &m.maker, wav).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(answer["accepted"], true, "{answer}");
+            assert_eq!(answer["little_to_gain"], little_to_gain, "{answer}");
+            for speaker in answer["speakers"].as_array().unwrap() {
+                let low_hz = speaker["low_hz"].as_f64().unwrap();
+                assert_eq!(low_hz >= 50.0, little_to_gain, "{answer}");
+            }
+        }
+        let uri = format!("/room/sessions/{id}/captures?seat=1&spot=1");
+        let silence = b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\0\0\0\0";
+        let (_, answer) = call(&m.app, "POST", &uri, &m.maker, silence.to_vec()).await;
+        assert_eq!(answer["problem"], "too_short");
+        assert_eq!(answer["little_to_gain"], false);
+    }
+
     #[tokio::test]
     async fn a_session_ends_after_a_day_with_its_captures() {
         let state = test_state_enforce(SECRET).await;

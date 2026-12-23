@@ -247,6 +247,8 @@ async fn a_recording_of_the_served_programme_is_measured_and_solved() {
         let answer: Value = serde_json::from_str(&r.body).unwrap();
         assert_eq!(answer["accepted"], true, "{answer}");
         assert_eq!(answer["speakers"][1]["channel"], "FR");
+        assert!(answer["speakers"][1]["low_hz"].as_f64().unwrap() < 40.0);
+        assert_eq!(answer["little_to_gain"], false);
     }
     let solve = format!("/api/media/room/sessions/{id}/solve");
     let r = send(
