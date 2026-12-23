@@ -203,6 +203,117 @@
     },
     {
       "access": "public",
+      "at": "/api/setup/status",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/setup/status",
+      "purpose": "whether the server has an owner yet",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "public",
+      "at": "/api/setup/claim",
+      "body": {
+        "code": "0000-0000",
+        "password": "correct horse battery",
+        "username": "mallory"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 410,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/setup/claim",
+      "purpose": "the first owner claims a new server with the code on its console",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "public",
+      "at": "/api/auth/local/login",
+      "body": {
+        "password": "correct horse battery",
+        "username": "mallory"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 404,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/auth/local/login",
+      "purpose": "signs in with a name and password",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "public",
+      "at": "/api/auth/local/signup",
+      "body": {
+        "inviteCode": "x",
+        "password": "correct horse battery",
+        "username": "mallory"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 404,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/auth/local/signup",
+      "purpose": "redeems an invite into a name and password",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "public",
       "at": "/api/auth/apple/nonce",
       "body": null,
       "capped": null,

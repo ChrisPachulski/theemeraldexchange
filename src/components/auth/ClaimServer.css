@@ -1,0 +1,18 @@
+/* First-run claim screen: one card over the kraken, same glass recipe as the
+   walkthrough's sign-in card (the classes are shared), narrowed to a form. */
+
+.claim {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: var(--s-6) var(--s-4);
+}
+
+.claim__card {
+  max-width: 480px;
+}
+
+.claim__card code {
+  font-family: var(--font-mono);
+  color: var(--text);
+}

@@ -46,6 +46,7 @@ async fn setup(
     let mut cfg = config(&[("SERVER_DB_PATH", &db), ("OMDB_API_KEY", "k")]);
     stubs.wire(&mut cfg.ext, &fake.url);
     let pool = auth::db::open(&db).await.unwrap();
+    mark_claimed(&pool).await;
     let mut st = crate::AppState::new(pool, cfg);
     st.ratings = Arc::new(Ratings::new(sync_wait));
     let cookie = member(&st, ALICE, "alice", "user").await;

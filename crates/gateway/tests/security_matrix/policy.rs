@@ -293,6 +293,43 @@ pub fn rows() -> Vec<Row> {
         row(
             Edge,
             "GET",
+            "/api/setup/status",
+            Public,
+            "whether the server has an owner yet",
+        ),
+        // This server has an owner, so claiming it is over for everyone.
+        row(
+            Edge,
+            "POST",
+            "/api/setup/claim",
+            Public,
+            "the first owner claims a new server with the code on its console",
+        )
+        .ok(410)
+        .body(json!({"code": "0000-0000", "username": "mallory", "password": "correct horse battery"})),
+        // Off (404) where another way to sign in is set up and nobody has a
+        // password, as here.
+        row(
+            Edge,
+            "POST",
+            "/api/auth/local/login",
+            Public,
+            "signs in with a name and password",
+        )
+        .ok(404)
+        .body(json!({"username": "mallory", "password": "correct horse battery"})),
+        row(
+            Edge,
+            "POST",
+            "/api/auth/local/signup",
+            Public,
+            "redeems an invite into a name and password",
+        )
+        .ok(404)
+        .body(json!({"inviteCode": "x", "username": "mallory", "password": "correct horse battery"})),
+        row(
+            Edge,
+            "GET",
             "/api/auth/apple/nonce",
             Public,
             "single-use nonce for the native Apple sign-in",
