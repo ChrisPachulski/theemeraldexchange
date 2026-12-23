@@ -22,20 +22,20 @@ pub fn model_identity() -> String {
     format!("{MODEL}@{MODEL_REVISION}")
 }
 
+/// The first draw's seed: a blake2s digest made at four bytes, not cut to four.
+fn seed(prefix: &str, id: i64) -> u32 {
+    use blake2::{Blake2s, Digest, digest::consts::U4};
+    u32::from_be_bytes(Blake2s::<U4>::digest(format!("{prefix}:{id}")).into())
+}
+
 /// A deterministic {-1,0,1}-ish vector: per id, a numpy default_rng seeded by
 /// blake2s-32(`{prefix}:{id}`) draws `picks` indices and as many signs.
 /// `out[idx] += signs` is numpy fancy indexing: a repeated index is written
 /// once, with its last sign, not accumulated.
 fn perturbation(prefix: &str, ids: &[i64], picks: usize) -> Vec<f32> {
-    use blake2::digest::{Update, VariableOutput};
     let mut out = vec![0f32; EMBED_DIM];
     for id in ids {
-        let mut h = blake2::Blake2sVar::new(4).expect("4 is a valid blake2s length");
-        h.update(format!("{prefix}:{id}").as_bytes());
-        let mut seed = [0u8; 4];
-        h.finalize_variable(&mut seed)
-            .expect("buffer matches the output length");
-        let mut rng = Generator::new(u128::from(u32::from_be_bytes(seed)));
+        let mut rng = Generator::new(u128::from(seed(prefix, *id)));
         let n = picks.min(EMBED_DIM);
         let idx = rng.integers(EMBED_DIM as u64, n);
         let signs = rng.choice_replace(2, n);
