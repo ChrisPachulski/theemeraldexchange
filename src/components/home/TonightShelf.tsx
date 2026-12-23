@@ -1,6 +1,7 @@
 import { Suspense, lazy, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { PosterArtwork } from '../PosterArtwork'
+import { errorStatus } from '../../lib/api/errors'
 import { posterImg } from '../../lib/api/images'
 import { postTonightPlay, type TonightItem } from '../../lib/api/tonight'
 import { useAuth } from '../../lib/auth'
@@ -47,6 +48,9 @@ export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Li
   if (!sub) return null
   if (row.isPending) return <p role="status">Loading Tonight…</p>
   if (row.isError) {
+    // The web app ships before the server does: one without the route yet has
+    // no row, which is not a failure to report.
+    if (errorStatus(row.error) === 404) return null
     return (
       <div role="alert">
         Couldn’t load Tonight.{' '}

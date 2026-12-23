@@ -156,6 +156,15 @@ describe('TonightShelf', () => {
     await waitFor(() => expect(rowMock).toHaveBeenCalled())
   })
 
+  it('shows nothing on a server that does not have the row yet', async () => {
+    rowMock.mockRejectedValue(new ApiError(404, 'Tonight: 404'))
+    const { container } = mount()
+    await waitFor(() => expect(rowMock).toHaveBeenCalled())
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(container.querySelector('.home__shelves')).toBeEmptyDOMElement()
+  })
+
   it('stays quiet without a library and offers a retry when the row fails', async () => {
     rowMock.mockResolvedValue(answer([ME], [], 'none'))
     const first = mount()
