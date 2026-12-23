@@ -86,7 +86,7 @@ const CHEAP: std::ops::Range<usize> = 10..NF;
 
 /// Standardized-feature weights a household starts from; the ridge pulls
 /// the fit toward these.
-const PRIOR: [f64; NF] = [
+pub(super) const PRIOR: [f64; NF] = [
     0.3, 0.5, -0.3, -0.5, 0.2, -0.2, 0.2, -0.2, 0.2, -0.2, 0.5, 0.3, 0.2, 0.3, 0.2, 0.2, 0.1, 0.0,
 ];
 
@@ -100,8 +100,8 @@ const LOGODDS_EVIDENCE: f32 = 20.0;
 const CAST_TOPN: i64 = 10;
 // Bayesian-average pseudo-votes.
 const RATING_PRIOR_VOTES: f64 = 200.0;
-const MAX_TRAIN_PER_CLASS: usize = 1500;
-const MODEL_TTL: Duration = Duration::from_secs(12 * 3600);
+pub(super) const MAX_TRAIN_PER_CLASS: usize = 1500;
+pub(super) const MODEL_TTL: Duration = Duration::from_secs(12 * 3600);
 // Top-scored candidates the slate chooses from.
 const SLATE_INPUT: usize = 150;
 // Plus the top fresh ones, so the floor can be met.
@@ -803,7 +803,7 @@ fn solve<const F: usize>(mut a: [[f64; F]; F], mut b: [f64; F]) -> [f64; F] {
 }
 
 /// Rank AUC (ties ranked by position, as argsort().argsort() did).
-fn auc(s: &[f64], y: &[f64]) -> f64 {
+pub(super) fn auc(s: &[f64], y: &[f64]) -> f64 {
     let mut order: Vec<usize> = (0..s.len()).collect();
     order.sort_by(|a, b| s[*a].total_cmp(&s[*b]));
     let mut rank = vec![0f64; s.len()];
@@ -1205,12 +1205,12 @@ pub(crate) fn py_round(x: f64, nd: usize) -> f64 {
 }
 
 /// What the request path needs back from the blocking stage.
-struct Picked {
-    tmdb_id: i64,
-    z: f64,
+pub(super) struct Picked {
+    pub(super) tmdb_id: i64,
+    pub(super) z: f64,
     emb: Vec<f32>,
-    kids: bool,
-    fresh: bool,
+    pub(super) kids: bool,
+    pub(super) fresh: bool,
     /// The top-2 positives by affinity: (tmdb_id, affinity).
     neighbours: Vec<(i64, f32)>,
 }
@@ -1225,6 +1225,128 @@ enum Stage {
         n_neg: usize,
         model: Arc<Model>,
     },
+}
+
+/// The slate over the best-scored rows (plus the best fresh ones, so the
+/// floor can be met), each pick with its top-2 positives by affinity.
+pub(super) fn pick_slate(
+    cat: &Catalog,
+    refs: &Refs,
+    rows: &[usize],
+    z: &[f64],
+    affinity: &[Vec<f32>],
+    n: usize,
+    sp: &SlateParams,
+) -> Vec<Picked> {
+    let mut by_score: Vec<usize> = (0..rows.len()).collect();
+    by_score.sort_by(|a, b| z[*b].total_cmp(&z[*a]));
+    let mut top: Vec<usize> = by_score.iter().take(SLATE_INPUT).copied().collect();
+    let seen: HashSet<usize> = top.iter().copied().collect();
+    top.extend(
+        by_score
+            .iter()
+            .filter(|i| cat.fresh[rows[**i]])
+            .take(FRESH_INPUT)
+            .filter(|i| !seen.contains(i)),
+    );
+    let cr: Vec<usize> = top.iter().map(|i| rows[*i]).collect();
+    let kids: Vec<bool> = cr.iter().map(|r| is_kids(&cat.genres[*r])).collect();
+    let mut target = vec![0f64; cat.genre.ncols];
+    for &r in &refs.pos {
+        target
+            .iter_mut()
+            .zip(genre_dist(&cat.genre, r))
+            .for_each(|(t, g)| *t += g);
+    }
+    target
+        .iter_mut()
+        .for_each(|t| *t /= refs.pos.len().max(1) as f64);
+    let picks = slate(
+        &top.iter().map(|i| z[*i]).collect::<Vec<_>>(),
+        &cr.iter().map(|r| cat.emb(*r)).collect::<Vec<_>>(),
+        &cr.iter()
+            .map(|r| genre_dist(&cat.genre, *r))
+            .collect::<Vec<_>>(),
+        &target,
+        &cr.iter().map(|r| cat.collection[*r]).collect::<Vec<_>>(),
+        &kids,
+        &cr.iter().map(|r| cat.fresh[*r]).collect::<Vec<_>>(),
+        n,
+        sp,
+    );
+    picks
+        .into_iter()
+        .map(|k| {
+            let i = top[k];
+            let aff = &affinity[i];
+            let mut nb: Vec<usize> = (0..aff.len()).collect();
+            nb.sort_by(|a, b| aff[*b].total_cmp(&aff[*a]));
+            Picked {
+                tmdb_id: cat.ids[rows[i]],
+                z: z[i],
+                emb: cat.emb(rows[i]).to_vec(),
+                kids: kids[k],
+                fresh: cat.fresh[rows[i]],
+                neighbours: nb
+                    .into_iter()
+                    .take(2)
+                    .map(|j| (cat.ids[refs.pos[j]], aff[j]))
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// The picks as response items (a pick whose title row is gone is dropped):
+/// "personalized" when a positive's affinity reaches `tau`, else "discover".
+pub(super) async fn items(
+    pool: &SqlitePool,
+    ctx: &UserContext,
+    tau: f32,
+    picked: Vec<Picked>,
+) -> Result<(Vec<Picked>, Vec<ScoredItem>)> {
+    let ids: HashSet<i64> = picked.iter().map(|c| c.tmdb_id).collect();
+    let titles = load_title_rows(pool, ctx.kind, &ids).await?;
+    let picked: Vec<Picked> = picked
+        .into_iter()
+        .filter(|c| titles.contains_key(&c.tmdb_id))
+        .collect();
+    let nb_ids: HashSet<i64> = picked
+        .iter()
+        .flat_map(|c| c.neighbours.iter().map(|n| n.0))
+        .collect();
+    let pos_titles = load_title_rows(pool, ctx.kind, &nb_ids).await?;
+    let items: Vec<ScoredItem> = picked
+        .iter()
+        .map(|c| {
+            let neighbours: Vec<_> = c
+                .neighbours
+                .iter()
+                .filter(|(t, a)| *a >= tau && pos_titles.contains_key(t))
+                .map(|(t, _)| pos_titles[t].clone())
+                .collect();
+            let cand = Candidate {
+                title: titles[&c.tmdb_id].clone(),
+                embedding: c.emb.clone(),
+            };
+            let personal = !neighbours.is_empty();
+            ScoredItem {
+                tmdb_id: cand.title.tmdb_id,
+                title: cand.title.title.clone(),
+                year: cand.title.year,
+                poster_path: cand.title.poster_path.clone(),
+                overview: cand.title.overview.clone(),
+                score: 1.0 / (1.0 + (-c.z.clamp(-30.0, 30.0)).exp()),
+                provenance: if personal { "personalized" } else { "discover" },
+                reason: if personal {
+                    personalized_reason(&cand, &neighbours)
+                } else {
+                    discover_reason(&cand)
+                },
+            }
+        })
+        .collect();
+    Ok((picked, items))
 }
 
 pub(super) async fn score(
@@ -1263,61 +1385,7 @@ pub(super) async fn score(
         }
         let (x, affinity) = features(&cat, &refs, &rows);
         let z: Vec<f64> = x.iter().map(|x| model.z(x)).collect();
-        let mut by_score: Vec<usize> = (0..rows.len()).collect();
-        by_score.sort_by(|a, b| z[*b].total_cmp(&z[*a]));
-        let mut top: Vec<usize> = by_score.iter().take(SLATE_INPUT).copied().collect();
-        let seen: HashSet<usize> = top.iter().copied().collect();
-        top.extend(
-            by_score
-                .iter()
-                .filter(|i| cat.fresh[rows[**i]])
-                .take(FRESH_INPUT)
-                .filter(|i| !seen.contains(i)),
-        );
-        let cr: Vec<usize> = top.iter().map(|i| rows[*i]).collect();
-        let kids: Vec<bool> = cr.iter().map(|r| is_kids(&cat.genres[*r])).collect();
-        let mut target = vec![0f64; cat.genre.ncols];
-        for &r in &refs.pos {
-            target
-                .iter_mut()
-                .zip(genre_dist(&cat.genre, r))
-                .for_each(|(t, g)| *t += g);
-        }
-        target.iter_mut().for_each(|t| *t /= refs.pos.len() as f64);
-        let picks = slate(
-            &top.iter().map(|i| z[*i]).collect::<Vec<_>>(),
-            &cr.iter().map(|r| cat.emb(*r)).collect::<Vec<_>>(),
-            &cr.iter()
-                .map(|r| genre_dist(&cat.genre, *r))
-                .collect::<Vec<_>>(),
-            &target,
-            &cr.iter().map(|r| cat.collection[*r]).collect::<Vec<_>>(),
-            &kids,
-            &cr.iter().map(|r| cat.fresh[*r]).collect::<Vec<_>>(),
-            n,
-            &sp,
-        );
-        let picked = picks
-            .into_iter()
-            .map(|k| {
-                let i = top[k];
-                let aff = &affinity[i];
-                let mut nb: Vec<usize> = (0..aff.len()).collect();
-                nb.sort_by(|a, b| aff[*b].total_cmp(&aff[*a]));
-                Picked {
-                    tmdb_id: cat.ids[rows[i]],
-                    z: z[i],
-                    emb: cat.emb(rows[i]).to_vec(),
-                    kids: kids[k],
-                    fresh: cat.fresh[rows[i]],
-                    neighbours: nb
-                        .into_iter()
-                        .take(2)
-                        .map(|j| (cat.ids[refs.pos[j]], aff[j]))
-                        .collect(),
-                }
-            })
-            .collect();
+        let picked = pick_slate(&cat, &refs, &rows, &z, &affinity, n, &sp);
         Stage::Picked {
             picked,
             src,
@@ -1347,48 +1415,8 @@ pub(super) async fn score(
         } => (picked, src, n_pos, n_neg, model),
     };
 
-    let ids: HashSet<i64> = picked.iter().map(|c| c.tmdb_id).collect();
-    let titles = load_title_rows(pool, ctx.kind, &ids).await?;
-    let picked: Vec<Picked> = picked
-        .into_iter()
-        .filter(|c| titles.contains_key(&c.tmdb_id))
-        .collect();
-    let nb_ids: HashSet<i64> = picked
-        .iter()
-        .flat_map(|c| c.neighbours.iter().map(|n| n.0))
-        .collect();
-    let pos_titles = load_title_rows(pool, ctx.kind, &nb_ids).await?;
     let tau = p.num("personalized_threshold") as f32;
-    let items: Vec<ScoredItem> = picked
-        .iter()
-        .map(|c| {
-            let neighbours: Vec<_> = c
-                .neighbours
-                .iter()
-                .filter(|(t, a)| *a >= tau && pos_titles.contains_key(t))
-                .map(|(t, _)| pos_titles[t].clone())
-                .collect();
-            let cand = Candidate {
-                title: titles[&c.tmdb_id].clone(),
-                embedding: c.emb.clone(),
-            };
-            let personal = !neighbours.is_empty();
-            ScoredItem {
-                tmdb_id: cand.title.tmdb_id,
-                title: cand.title.title.clone(),
-                year: cand.title.year,
-                poster_path: cand.title.poster_path.clone(),
-                overview: cand.title.overview.clone(),
-                score: 1.0 / (1.0 + (-c.z.clamp(-30.0, 30.0)).exp()),
-                provenance: if personal { "personalized" } else { "discover" },
-                reason: if personal {
-                    personalized_reason(&cand, &neighbours)
-                } else {
-                    discover_reason(&cand)
-                },
-            }
-        })
-        .collect();
+    let (picked, items) = items(pool, ctx, tau, picked).await?;
     let weights: Map<String, Value> = FEATURES
         .iter()
         .zip(model.w)
