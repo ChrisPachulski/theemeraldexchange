@@ -8,8 +8,9 @@
 //! guide id `psip:<stream id>` for the channels with nothing better. A
 //! channel that later gets an XMLTV match or a manual id moves to that.
 //!
-//! The capture holds a tuner as a *preview*: a recording that needs the
-//! tuner takes it, and nothing is captured while every tuner is busy.
+//! The capture is a *background* use of a tuner: a viewer, a recording or a
+//! channel held warm takes it at once. A capture that lost its tuner, or got
+//! none, is tried again after [`AGAIN`].
 //!
 //! Unverified on hardware: whether a real tuner's `/auto/v` stream carries
 //! the PSIP PIDs at all is not known (see `psip`). If it does not, every
@@ -39,6 +40,10 @@ const AFTER_FIRST: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 }
 const GIVE_UP_WITHOUT_PSIP: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 6 });
 const EVERY: Duration = Duration::from_secs(3 * 3600);
 const FIRST: Duration = Duration::from_secs(120);
+/// After a pass that did not get to every channel for want of a tuner.
+const AGAIN: Duration = Duration::from_secs(5 * 60);
+/// Why a capture did not happen or did not finish.
+const BUSY: &str = "tuner_busy";
 
 /// The guide id a channel's PSIP programmes are stored under.
 pub fn epg_id(stream_id: i64) -> String {
@@ -46,7 +51,8 @@ pub fn epg_id(stream_id: i64) -> String {
 }
 
 /// Read PSIP off one tuner channel for up to `max`. `Err` when the tuner
-/// could not be had or dialed; an `Ok` guide may be empty.
+/// could not be had, was needed for something else, or was not dialed; an `Ok`
+/// guide may be empty.
 pub async fn capture(
     streams: &Streams,
     pool: &SqlitePool,
@@ -59,13 +65,13 @@ pub async fn capture(
         .await
         .map_err(|e| format!("{e:?}"))?
         .ok_or("unknown channel")?;
-    // A preview: the first thing a recording pre-empts.
     let holder = format!("psip:{}", ch.device_id);
     let _lease = streams
         .tuners
         .leases
-        .join(&ch.device_id, ch.stream_id, Purpose::Preview, &holder)
-        .map_err(|_| "tuner_busy".to_string())?;
+        .join(&ch.device_id, ch.stream_id, Purpose::Background, &holder)
+        .map_err(|_| BUSY.to_string())?;
+    let gave_way = || streams.tuners.leases.lease_of(&holder).is_none();
     // Every byte in turn, like a recording: tables have no pictures to skip to.
     let hub = streams.tuners.hubs.open(&ch);
     let mut reader = hub.reader(Join::Oldest, true);
@@ -89,8 +95,8 @@ pub async fn capture(
             }
         };
         psip.push(&chunk);
-        // Pre-empted for a recording: let go at once.
-        if streams.tuners.leases.lease_of(&holder).is_none() {
+        // Somebody needs the tuner: let go at once.
+        if gave_way() {
             break;
         }
         if psip.packets == 0 && started.elapsed() >= GIVE_UP_WITHOUT_PSIP.min(max) {
@@ -100,6 +106,10 @@ pub async fn capture(
             complete = true;
             deadline = deadline.min(tokio::time::Instant::now() + AFTER_FIRST);
         }
+    }
+    // What was read so far is only of use when it is a whole guide.
+    if gave_way() && !complete {
+        return Err(BUSY.into());
     }
     Ok(psip.guide())
 }
@@ -185,6 +195,20 @@ pub async fn store(
 /// channel without an XMLTV guide, and store it. Returns `(channels,
 /// programmes)` stored; a busy or silent tuner is skipped, not an error.
 pub async fn refresh(streams: &Streams, pool: &SqlitePool) -> sqlx::Result<(usize, usize)> {
+    let pass = pass(streams, pool, None).await?;
+    Ok((pass.channels, pass.programmes))
+}
+
+#[derive(Default)]
+struct Pass {
+    channels: usize,
+    programmes: usize,
+    /// Channels there was no tuner for.
+    left: Vec<i64>,
+}
+
+/// `only`: what an earlier pass left. None: everything that needs a guide.
+async fn pass(streams: &Streams, pool: &SqlitePool, only: Option<&[i64]>) -> sqlx::Result<Pass> {
     let state = crate::tuner_epg::channels(pool).await?;
     let needs = |id: i64| {
         state.iter().any(|g| {
@@ -207,8 +231,11 @@ pub async fn refresh(streams: &Streams, pool: &SqlitePool) -> sqlx::Result<(usiz
             tune.entry((device.clone(), major)).or_insert(*stream_id);
         }
     }
-    let (mut channels, mut programmes) = (0, 0);
+    let mut out = Pass::default();
     for ((device, _), stream_id) in tune {
+        if only.is_some_and(|o| !o.contains(&stream_id)) {
+            continue;
+        }
         match capture(streams, pool, stream_id, CAPTURE).await {
             Ok(guide) => {
                 let (c, p) = store(pool, &device, &guide, Utc::now()).await?;
@@ -221,24 +248,45 @@ pub async fn refresh(streams: &Streams, pool: &SqlitePool) -> sqlx::Result<(usiz
                     undecodable = guide.undecodable,
                     "broadcast guide read"
                 );
-                channels += c;
-                programmes += p;
+                out.channels += c;
+                out.programmes += p;
             }
+            Err(e) if e == BUSY => out.left.push(stream_id),
             Err(e) => tracing::info!(device, stream_id, error = e, "broadcast guide not read"),
         }
     }
-    Ok((channels, programmes))
+    if !out.left.is_empty() {
+        tracing::info!(
+            channels = out.left.len(),
+            "broadcast guide not read: no tuner to spare; trying again later"
+        );
+    }
+    Ok(out)
 }
 
 /// Read the broadcast guide a while after boot and every few hours.
 pub fn spawn(streams: Arc<Streams>, pool: SqlitePool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         tokio::time::sleep(FIRST).await;
+        let mut left: Option<Vec<i64>> = None;
+        let mut full = tokio::time::Instant::now();
         loop {
-            if let Err(e) = refresh(&streams, &pool).await {
-                tracing::error!(error = %e, "broadcast guide refresh failed");
+            if full.elapsed() >= EVERY {
+                left = None;
             }
-            tokio::time::sleep(EVERY).await;
+            if left.is_none() {
+                full = tokio::time::Instant::now();
+            }
+            left = match pass(&streams, &pool, left.as_deref()).await {
+                Ok(p) => Some(p.left),
+                Err(e) => {
+                    tracing::error!(error = %e, "broadcast guide refresh failed");
+                    Some(Vec::new())
+                }
+            };
+            let nothing_left = left.as_ref().is_some_and(Vec::is_empty);
+            let nap = if nothing_left { EVERY } else { AGAIN };
+            tokio::time::sleep(nap.min(EVERY.saturating_sub(full.elapsed()))).await;
         }
     })
 }
@@ -427,6 +475,100 @@ mod tests {
             capture(&streams, &pool, id("8.1"), Duration::from_secs(2)).await,
             Err("tuner_busy".to_string())
         );
+        tuner.shutdown().await;
+    }
+
+    /// The reader shares a channel with a viewer. The viewer changes channel:
+    /// with every other tuner in use, the reader's is the one they get.
+    #[tokio::test]
+    async fn the_reader_never_costs_anybody_a_tuner() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plain.ts");
+        let av = softtuner::synth::build(&softtuner::synth::Spec::default());
+        std::fs::write(&file, av).unwrap();
+        let ch = |n: &str| softtuner::Channel::new(n, "T", &file);
+        let tuner = softtuner::Tuner::start(softtuner::Config {
+            channels: vec![ch("5.1"), ch("6.1"), ch("7.1"), ch("8.1")],
+            tuner_count: 2,
+            discovery_port: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let host = tuner.http_base().trim_start_matches("http://").to_string();
+        let pool = crate::db::open(dir.path().join("iptv.db").to_str().unwrap())
+            .await
+            .unwrap();
+        let config = Arc::new(test_config(&[
+            ("HDHOMERUN_HOSTS", host.as_str()),
+            ("HDHOMERUN_DISCOVER", "0"),
+        ]));
+        let state = AppState::new(pool.clone(), config);
+        let tuners = &state.streams.tuners;
+        tuners.add_host(&pool, &host, "configured").await.unwrap();
+        let device = tuners.load(&pool).await.unwrap()[0].device_id.clone();
+        let id = |n: &str| crate::tuner::channel_id(1, n).unwrap();
+        let leases = &tuners.leases;
+        let read = |n: &str| {
+            let (streams, pool, id) = (state.streams.clone(), pool.clone(), id(n));
+            tokio::spawn(async move { capture(&streams, &pool, id, Duration::from_secs(20)).await })
+        };
+        let reading = async || {
+            for _ in 0..200 {
+                if leases.lease_of(&format!("psip:{device}")).is_some() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("the reader never got a tuner");
+        };
+
+        let recording = leases
+            .join(&device, id("8.1"), Purpose::Record, "record:1")
+            .unwrap();
+        let viewer = leases
+            .join(&device, id("5.1"), Purpose::Live, "live:1")
+            .unwrap();
+        // It shares the viewer's tuner, and may stay when the viewer goes on.
+        let task = read("5.1");
+        reading().await;
+        let leaving = ["live:1".to_string()];
+        assert!(leases.would_join(&device, id("6.1"), &leaving));
+        drop(viewer);
+        let viewer = leases
+            .join(&device, id("6.1"), Purpose::Live, "live:1")
+            .unwrap();
+        assert_eq!(task.await.unwrap(), Err(BUSY.to_string()), "and says so");
+
+        // Nor does it keep a channel from being held warm, or a scan from starting.
+        drop(viewer);
+        let task = read("7.1");
+        reading().await;
+        let warm = leases
+            .join(&device, id("6.1"), Purpose::Warm, "warm:1")
+            .unwrap();
+        assert_eq!(task.await.unwrap(), Err(BUSY.to_string()));
+        // It takes no tuner back.
+        assert_eq!(read("7.1").await.unwrap(), Err(BUSY.to_string()));
+        assert!(leases.lease_of("warm:1").is_some());
+        drop(warm);
+        let task = read("7.1");
+        reading().await;
+        leases.release_idle(&device);
+        assert_eq!(leases.leases(None).len(), 1, "the recording");
+        assert_eq!(task.await.unwrap(), Err(BUSY.to_string()));
+        // What was left out is read by the next pass.
+        let p = pass(&state.streams, &pool, None).await.unwrap();
+        assert!(p.left.is_empty());
+        let rest = recording;
+        let own = leases
+            .try_lease(&device, id("6.1"), Purpose::Live, "live:2")
+            .unwrap();
+        let p = pass(&state.streams, &pool, Some(&[id("7.1")]))
+            .await
+            .unwrap();
+        assert_eq!(p.left, [id("7.1")]);
+        drop((rest, own));
         tuner.shutdown().await;
     }
 

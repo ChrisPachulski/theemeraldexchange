@@ -857,6 +857,47 @@ impl AudioTrim {
     }
 }
 
+/// The other half of [`AudioTrim`]: of the stream from a picture on, only the
+/// sound that plays before it. A broadcast sends it after the picture, and an
+/// encoder that ends there would end with less sound than picture.
+pub struct SoundTail {
+    until: u64,
+    pid: u16,
+}
+
+impl SoundTail {
+    /// `until`: PTS of that picture.
+    pub fn new(until: u64, audio_pid: u16) -> Self {
+        SoundTail {
+            until,
+            pid: audio_pid,
+        }
+    }
+
+    /// What to keep of `data` (whole packets), and whether that was the last.
+    pub fn take(&self, data: &[u8]) -> (Vec<u8>, bool) {
+        let mut out = Vec::new();
+        for p in data.chunks_exact(PACKET) {
+            if (p[1] as u16 & 0x1F) << 8 | p[2] as u16 != self.pid {
+                continue;
+            }
+            let at = 4 + if p[3] & 0x20 != 0 {
+                1 + p[4] as usize
+            } else {
+                0
+            };
+            let pts = (p[1] & 0x40 != 0 && at < PACKET)
+                .then(|| pes_payload(&p[at..]).0)
+                .flatten();
+            if pts.is_some_and(|t| at_or_after(t, self.until)) {
+                return (out, true);
+            }
+            out.extend_from_slice(p);
+        }
+        (out, false)
+    }
+}
+
 impl Indexer {
     pub fn audio_pid(&self) -> Option<u16> {
         self.audio.map(|(p, _)| p)
@@ -1144,6 +1185,29 @@ pub(crate) mod tests {
         m.ac3(5, true);
         let mut t = AudioTrim::new(Some(0x1_FFFF_FFF0), Some(A));
         assert_eq!(t.apply(&m.out).len(), m.out.len());
+    }
+
+    #[test]
+    fn at_a_seam_every_sound_goes_to_exactly_one_side() {
+        // Sound for 900 to 1500, sent behind a picture that plays at 1250.
+        let mut m = Mux::default();
+        m.picture(true, true, 400);
+        for i in 0..7u64 {
+            m.ac3(900 + i * 100, true);
+        }
+        let (before, done) = SoundTail::new(1250, A).take(&m.out);
+        assert!(done);
+        let mut trim = AudioTrim::new(Some(1250), Some(A));
+        let after = trim.apply(&m.out).into_owned();
+        let sound = |d: &[u8]| {
+            d.chunks(PACKET)
+                .filter(|p| p[2] == A as u8 && p[1] & 0x1F == (A >> 8) as u8)
+                .count()
+        };
+        assert_eq!((sound(&before), sound(&after)), (8, 6));
+        assert_eq!(before.len(), 8 * PACKET, "no picture");
+        // Not there yet: more is wanted.
+        assert!(!SoundTail::new(9_000, A).take(&m.out).1);
     }
 
     #[test]

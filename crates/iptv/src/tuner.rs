@@ -474,7 +474,7 @@ impl Tuners {
         let dev = store::device(db, device_id)
             .await?
             .ok_or(TunerError::UnknownDevice)?;
-        self.leases.release_warm(device_id);
+        self.leases.release_idle(device_id);
         if !self.leases.leases(Some(device_id)).is_empty() {
             return Err(TunerError::InUse);
         }

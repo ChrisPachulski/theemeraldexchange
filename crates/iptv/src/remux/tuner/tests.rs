@@ -54,7 +54,7 @@ fn the_tuner_argv_is_exact() {
         -vf bwdif=mode=send_field:deint=interlaced,scale=-2:min(1080\\,ih):flags=bilinear,format=yuv420p \
         -fps_mode vfr -c:v libx264 -preset superfast -tune zerolatency -a53cc 1 -crf 22 \
         -maxrate 12000k -bufsize 18000k -g 240 -sc_threshold 0 -force_key_frames \
-        expr:gte(t,if(lt(n_forced,1),0,if(lt(n_forced,17),0.15+(n_forced-1)*0.2,if(lt(n_forced,30),3.15+(n_forced-16)*0.3,if(lt(n_forced,40),7.05+(n_forced-29)*0.5,n_forced-26.95))))) \
+        expr:gte(t,if(lt(n_forced,21),n_forced*0.1,if(lt(n_forced,36),2+(n_forced-20)*0.2,if(lt(n_forced,46),5+(n_forced-35)*0.3,if(lt(n_forced,56),8+(n_forced-45)*0.5,n_forced-42))))) \
         -threads 4 -c:a aac -b:a 384k \
         -af aresample=async=1:min_hard_comp=0.020,aformat=channel_layouts=5.1 \
         -avoid_negative_ts make_zero -max_muxing_queue_size 1024 -f hls -hls_time 0.05 \
@@ -150,23 +150,31 @@ fn a_launch_covers_less_sound_but_not_more_nor_another_picture() {
 
 #[test]
 fn the_cpu_budget_picks_the_picture() {
-    let pick = |cores, n, h| Rung::pick(cores, n, h, Rung::Full);
-    assert_eq!(pick(4.0, 1, 1080), Rung::Full);
-    assert_eq!(pick(2.8, 1, 1080), Rung::Reduced);
-    assert_eq!(pick(4.0, 2, 1080), Rung::Reduced);
-    assert_eq!(pick(4.0, 2, 720), Rung::Full, "it is no larger than 720");
+    let pick = |cores, h| Rung::pick(cores, h, Rung::Full);
+    assert_eq!(pick(4.0, 1080), Rung::Full);
+    assert_eq!(pick(2.8, 1080), Rung::Reduced);
+    assert_eq!(pick(2.0, 720), Rung::Full, "it is no larger than 720");
     // The iptv container's default quota.
-    assert_eq!(pick(1.5, 1, 1080), Rung::Least);
-    assert_eq!(pick(1.5, 1, 480), Rung::Full, "SD is cheap");
-    assert_eq!(pick(0.1, 1, 1080), Rung::Least);
-    // The quota, less when the rest of the machine is busy.
-    assert_eq!(budget(6.0, Some(3.0), Some(1.0), 0), 3.0);
-    assert_eq!(budget(6.0, Some(3.0), Some(5.0), 0), 1.5);
-    assert_eq!(budget(6.0, None, Some(5.0), 1), 3.0, "2 of the 5 are ours");
-    assert_eq!(budget(6.0, None, None, 0), 6.0);
-    assert_eq!(budget(4.0, None, Some(40.0), 0), 1.0);
+    assert_eq!(pick(1.5, 1080), Rung::Least);
+    assert_eq!(pick(1.5, 480), Rung::Full, "SD is cheap");
+    assert_eq!(pick(0.1, 1080), Rung::Least);
     // What could not keep up lately is not tried again.
-    assert_eq!(Rung::pick(4.0, 1, 1080, Rung::Reduced), Rung::Reduced);
+    assert_eq!(Rung::pick(4.0, 1080, Rung::Reduced), Rung::Reduced);
+
+    // Measured: what is idle, and what the encoder it replaces was using.
+    assert_eq!(measured_budget(4.0, 1.5, 1.0, 1), 2.5);
+    assert_eq!(measured_budget(4.0, 1.5, 0.0, 1), 1.5);
+    // The other viewer's encoder keeps its core.
+    assert_eq!(measured_budget(6.0, 3.0, 2.0, 2), 4.0);
+    assert_eq!(measured_budget(3.0, 9.0, 2.0, 2), 2.0);
+    assert_eq!(measured_budget(1.5, 5.0, 0.0, 1), 1.5);
+    assert_eq!(measured_budget(4.0, 0.0, 0.0, 1), 0.5);
+    // Nothing measured yet: the quota, less when the machine is busy.
+    assert_eq!(budget(6.0, 3.0, Some(1.0), 1), 3.0);
+    assert_eq!(budget(6.0, 6.0, Some(5.0), 1), 3.0, "2 of the 5 are ours");
+    assert_eq!(budget(6.0, 6.0, None, 1), 6.0);
+    assert_eq!(budget(6.0, 6.0, None, 2), 3.0);
+    assert_eq!(budget(4.0, 4.0, Some(40.0), 1), 1.0);
 
     let mut r = recipe(HD_I, 6);
     r.rung = Rung::Reduced;
@@ -180,6 +188,15 @@ fn the_cpu_budget_picks_the_picture() {
             .unwrap()
             .contains("min(540")
     );
+}
+
+#[test]
+fn the_cpu_meter_reads_what_linux_writes() {
+    let stat = "cpu  100 5 50 7000 30 1 2 3 0 0\ncpu0 1 2 3 4 5 6 7 8 0 0\n";
+    assert_eq!(idle_ticks(stat), Some(7030));
+    assert_eq!(idle_ticks("nonsense"), None);
+    let p = "42 (ff (m) peg) S 1 42 42 0 -1 4194304 500 0 0 0 250 17 0 0 20 0 9 0 1 2 3";
+    assert_eq!(process_ticks(p), Some(267));
 }
 
 #[test]
@@ -241,16 +258,16 @@ fn segments_never_outgrow_what_a_player_has_in_hand() {
     let end = |n: u32| {
         let n = n as f64;
         match n as u32 {
-            0 => 0.0,
-            1..17 => 0.15 + (n - 1.0) * 0.2,
-            17..30 => 3.15 + (n - 16.0) * 0.3,
-            30..40 => 7.05 + (n - 29.0) * 0.5,
-            _ => n - 26.95,
+            0..21 => n * 0.1,
+            21..36 => 2.0 + (n - 20.0) * 0.2,
+            36..46 => 5.0 + (n - 35.0) * 0.3,
+            46..56 => 8.0 + (n - 45.0) * 0.5,
+            _ => n - 42.0,
         }
     };
     const SHOWN_AFTER: f64 = 0.07;
     const SLOWER: f64 = 0.07;
-    for n in 2..60 {
+    for n in 2..80 {
         let len = end(n) - end(n - 1);
         assert!(len > 0.0 && len <= 1.0001, "{n}: {len}");
         let cushion = end(1) + SHOWN_AFTER + SLOWER * end(n - 1);

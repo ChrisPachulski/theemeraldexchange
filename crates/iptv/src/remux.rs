@@ -415,6 +415,7 @@ struct Shared {
     encoder_threads: u64,
     /// Tuner pictures at most this high; 0: the CPU budget decides.
     tuner_height: u64,
+    cpu: tuner::CpuMeter,
     /// Encoders waiting for input.
     spares: Mutex<Vec<tuner::Spare>>,
     /// The stream formats watched last.
@@ -520,6 +521,7 @@ impl Remux {
                 .clamp(1, 4),
             tuner_height: config.iptv_tuner_max_height,
             too_dear: Mutex::default(),
+            cpu: Default::default(),
             spares: Mutex::default(),
             recent: Mutex::default(),
             spare_turn: AtomicU64::new(0),

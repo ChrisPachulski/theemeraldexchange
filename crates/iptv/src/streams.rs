@@ -937,19 +937,18 @@ async fn tuner_busy(s: &AppState, device_ids: &[String], external: bool) -> Resp
             .ok()
             .flatten()
             .and_then(|d| d.name);
-        // A warm hold would have given way: it is never the reason.
-        let warm = |p: Purpose| p == Purpose::Warm;
+        // An idle use would have given way: it is never the reason.
         let in_use = pool.tuners_in_use(id);
         devices.push(json!({
             "deviceId": id,
             "name": name,
             "tunerCount": pool.capacity(id),
-            "inUse": in_use.iter().filter(|(_, p)| !warm(*p)).count(),
+            "inUse": in_use.iter().filter(|(_, p)| !p.is_idle()).count(),
         }));
         for l in pool
             .leases(Some(id))
             .into_iter()
-            .filter(|l| !warm(l.purpose))
+            .filter(|l| !l.purpose.is_idle())
         {
             let title = match l.title {
                 Some(t) => Some(t),

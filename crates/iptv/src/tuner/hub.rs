@@ -67,7 +67,10 @@ const SILENCE: Duration = Duration::from_secs(3);
 const BACKOFF_MAX: Duration = Duration::from_secs(2);
 /// The device answers 805 for a moment after a socket closed on its side.
 const BUSY_SETTLE: Duration = Duration::from_secs(2);
-const BUSY_RETRY: Duration = Duration::from_millis(60);
+/// The first try again, and the longest pause between later ones: usually it
+/// has caught up within milliseconds, and somebody is waiting.
+const BUSY_RETRY: Duration = Duration::from_millis(8);
+const BUSY_RETRY_MAX: Duration = Duration::from_millis(60);
 /// Wait this long for the socket this hub replaces to close.
 const SLOT_WAIT: Duration = Duration::from_millis(500);
 
@@ -391,6 +394,12 @@ impl Hub {
         })
     }
 
+    /// The first random access point at or after `off`.
+    pub fn key_from(&self, off: u64) -> Option<Key> {
+        let st = self.st.lock().unwrap();
+        st.keys.iter().map(|k| k.key).find(|k| k.offset >= off)
+    }
+
     pub fn reader(self: &Arc<Self>, join: Join, record: bool) -> Reader {
         let id = self.ids.fetch_add(1, Ordering::SeqCst);
         Reader {
@@ -403,6 +412,7 @@ impl Hub {
             format: None,
             last: None,
             preamble: false,
+            limit: None,
             pending: VecDeque::new(),
             rx: self.tick.subscribe(),
             lease: None,
@@ -479,6 +489,8 @@ pub struct Reader {
     /// Arrival time of the last byte delivered.
     last: Option<SystemTime>,
     preamble: bool,
+    /// Nothing from here on is delivered.
+    limit: Option<u64>,
     pending: VecDeque<Event>,
     rx: watch::Receiver<u64>,
     lease: Option<Lease>,
@@ -499,6 +511,16 @@ impl Reader {
     /// It has found its place in the stream.
     pub fn started(&self) -> bool {
         self.pos.is_some()
+    }
+
+    /// The offset of the next byte to deliver, once it has started.
+    pub fn position(&self) -> Option<u64> {
+        self.pos
+    }
+
+    /// Deliver nothing from `offset` on, until told to continue elsewhere.
+    pub fn stop_at(&mut self, offset: u64) {
+        self.limit = Some(offset);
     }
 
     /// Tie a tuner lease to this reader's life.
@@ -528,6 +550,7 @@ impl Reader {
     /// the tables a fresh decoder needs in front.
     pub fn seek(&mut self, offset: u64) {
         self.pos = Some(offset);
+        self.limit = None;
         self.preamble = false;
         self.format = None;
         self.pending.clear();
@@ -543,6 +566,7 @@ impl Reader {
     pub fn rejoin(&mut self, join: Join) {
         self.join = join;
         self.pos = None;
+        self.limit = None;
         self.preamble = false;
         self.format = None;
         self.pending.clear();
@@ -617,6 +641,9 @@ impl Reader {
                 to
             }
         };
+        if self.limit.is_some_and(|l| pos >= l) {
+            return None;
+        }
         // An upstream gap right here.
         if let Some(g) = st
             .gaps
@@ -660,6 +687,7 @@ impl Reader {
         {
             end = end.min(k.key.offset);
         }
+        end = end.min(self.limit.unwrap_or(end));
         let bytes = c
             .data
             .bytes
@@ -809,6 +837,7 @@ async fn upstream(reg: &Registry, hub: &Hub) {
     let mut backoff = Duration::ZERO;
     let mut lock_limit = LOCK_TIMEOUT;
     let mut busy_since: Option<Instant> = None;
+    let mut busy_nap = BUSY_RETRY;
     loop {
         reg.pool.wait_slot(dev, ch, SLOT_WAIT).await;
         let dialed = Instant::now();
@@ -830,7 +859,8 @@ async fn upstream(reg: &Registry, hub: &Hub) {
                     && busy_since.get_or_insert(dialed).elapsed() < BUSY_SETTLE
                     && reg.pool.settling(dev);
                 if settling {
-                    tokio::time::sleep(BUSY_RETRY).await;
+                    tokio::time::sleep(busy_nap).await;
+                    busy_nap = (busy_nap * 2).min(BUSY_RETRY_MAX);
                     continue;
                 }
                 hub.refuse(Some(why));
@@ -855,6 +885,7 @@ async fn upstream(reg: &Registry, hub: &Hub) {
             }
         };
         busy_since = None;
+        busy_nap = BUSY_RETRY;
         let mut got = false;
         let why = loop {
             let limit = if got { SILENCE } else { lock_limit };

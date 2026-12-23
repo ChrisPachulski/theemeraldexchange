@@ -16,8 +16,9 @@
 //! - *exclusive* ([`TunerPool::try_lease`]): for a caller that opens its own
 //!   connection. One lease, one tuner.
 //!
-//! A tuner held only by [`Purpose::Warm`] leases is idle capacity: any other
-//! lease that finds the device full takes it, inside the same call. The hub
+//! A tuner held only by [`Purpose::Background`] or [`Purpose::Warm`] leases is
+//! idle capacity: any stronger lease that finds the device full takes it, inside
+//! the same call. The hub
 //! that was warm is told to close at once ([`TunerPool::must_close`]) and the
 //! new hub waits for that socket before it dials ([`TunerPool::wait_slot`]).
 //!
@@ -69,6 +70,10 @@ pub const IDLE_AFTER: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Purpose {
+    /// This service's own reading (the broadcast's guide). It never costs
+    /// anybody a tuner, a warm channel included, and has to go on later when it
+    /// lost its own.
+    Background,
     /// Nobody is watching: kept tuned because somebody may be about to.
     Warm,
     /// A guide preview: a viewer, but the first to give way to a recording.
@@ -77,6 +82,13 @@ pub enum Purpose {
     Live,
     /// A DVR recording.
     Record,
+}
+
+impl Purpose {
+    /// Nobody is waiting for it: it is never a reason to refuse a viewer.
+    pub fn is_idle(self) -> bool {
+        self <= Purpose::Warm
+    }
 }
 
 /// One held tuner.
@@ -266,25 +278,24 @@ impl TunerPool {
         out
     }
 
-    fn is_warm(g: &Group) -> bool {
-        g.iter().all(|h| h.info.purpose == Purpose::Warm)
+    fn strongest(g: &Group) -> Purpose {
+        let all = g.iter().map(|h| h.info.purpose);
+        all.max().unwrap_or(Purpose::Background)
     }
 
-    /// Give the device's oldest warm tuner back. False when none is warm.
-    fn drop_warm(st: &mut State, device: &str) -> bool {
+    /// Give a tuner back that is only used for something idle and weaker than
+    /// `purpose`: the weakest, of those the oldest. False when there is none.
+    fn drop_idle(st: &mut State, device: &str, purpose: Purpose) -> bool {
         let Some(channel) = Self::tuners(st, device)
             .iter()
-            .find(|g| Self::is_warm(g))
+            .filter(|g| Self::strongest(g).is_idle() && Self::strongest(g) < purpose)
+            .min_by_key(|g| Self::strongest(g))
             .map(|g| g[0].info.channel)
         else {
             return false;
         };
-        st.leases.retain(|h| {
-            !(h.shared
-                && h.info.device_id == device
-                && h.info.channel == channel
-                && h.info.purpose == Purpose::Warm)
-        });
+        st.leases
+            .retain(|h| !(h.shared && h.info.device_id == device && h.info.channel == channel));
         Self::close_unheld(st, device);
         true
     }
@@ -397,13 +408,13 @@ impl TunerPool {
         Self::staying(&st, device, leaving) < cap
     }
 
-    /// Tuners that stay taken when `leaving` are gone and warm ones give way.
+    /// Tuners that stay taken when `leaving` are gone and idle uses give way.
     fn staying(st: &State, device: &str, leaving: &[String]) -> usize {
         Self::tuners(st, device)
             .iter()
             .filter(|g| {
                 g.iter()
-                    .any(|h| h.info.purpose != Purpose::Warm && !leaving.contains(&h.info.holder))
+                    .any(|h| !h.info.purpose.is_idle() && !leaving.contains(&h.info.holder))
             })
             .count()
     }
@@ -418,7 +429,7 @@ impl TunerPool {
                 h.shared
                     && h.info.device_id == device
                     && h.info.channel == channel
-                    && h.info.purpose != Purpose::Warm
+                    && !h.info.purpose.is_idle()
                     && !leaving.contains(&h.info.holder)
             }) {
                 return true;
@@ -443,8 +454,8 @@ impl TunerPool {
 
     /// Lease `channel` on `device` for a hub reader. When the channel is
     /// already tuned there this never needs another tuner. Otherwise it needs
-    /// a free one, or a warm one, which is taken. A [`Purpose::Warm`] lease
-    /// takes nothing from anybody.
+    /// a free one, or an idle one, which is taken. A [`Purpose::Warm`] lease
+    /// takes only a [`Purpose::Background`] one, which takes nothing.
     pub fn join(
         &self,
         device: &str,
@@ -481,7 +492,7 @@ impl TunerPool {
         let capacity = st.capacity.get(device).copied().unwrap_or(0);
         let joins = shared && Self::held(&st, device, channel);
         while !joins && Self::tuners(&st, device).len() >= capacity {
-            if purpose == Purpose::Warm || !Self::drop_warm(&mut st, device) {
+            if !Self::drop_idle(&mut st, device, purpose) {
                 return Err(TunerBusy {
                     device_id: device.to_string(),
                     capacity,
@@ -597,10 +608,10 @@ impl TunerPool {
         self.0.changed.notify_waiters();
     }
 
-    /// Give every warm tuner on `device` back (a channel scan needs them).
-    pub fn release_warm(&self, device: &str) {
+    /// Give every idle tuner on `device` back (a channel scan needs them).
+    pub fn release_idle(&self, device: &str) {
         let mut st = self.0.st.lock().unwrap();
-        while Self::drop_warm(&mut st, device) {}
+        while Self::drop_idle(&mut st, device, Purpose::Preview) {}
         drop(st);
         self.0.changed.notify_waiters();
     }
@@ -636,7 +647,7 @@ impl TunerPool {
             let rank = |g: &Group| {
                 let top = g.iter().map(|h| h.info.purpose).max()?;
                 match top {
-                    Purpose::Warm => Some(0),
+                    Purpose::Background | Purpose::Warm => Some(0),
                     Purpose::Preview => Some(1),
                     Purpose::Live => g
                         .iter()
