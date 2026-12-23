@@ -25,5 +25,7 @@ serde_json.workspace = true
 regex.workspace = true
 
 [dev-dependencies]
+# The matcher axum routes with: the route tables' own matcher is checked against it.
+matchit = "0.8"
 base64.workspace = true
 serde_json.workspace = true
