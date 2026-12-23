@@ -1,0 +1,162 @@
+{
+  "gateway": "http://127.0.0.1:3125",
+  "allowedOrigins": [
+    "https://exchange.example.test"
+  ],
+  "generatedAt": "2026-12-22T23:52:42.549Z",
+  "origins": {
+    "tizen/webos (Origin: null)": {
+      "preflight": {
+        "status": 204,
+        "acao": null,
+        "acac": "true",
+        "body": ""
+      },
+      "start": {
+        "status": 403,
+        "acao": null,
+        "acac": "true",
+        "body": "{\"error\":\"forbidden\",\"reason\":\"bad_origin\"}"
+      },
+      "claim": null,
+      "poll": null,
+      "me": null,
+      "paired": false,
+      "withAToken": {
+        "bearerGet": {
+          "status": 200,
+          "acao": null,
+          "acac": "true",
+          "body": "{\"user\":{\"sub\":\"local:01JE2E00000000000000000000\",\"username\":\"TV\",\"role\":\"admin\",\"auth_mode\":\"local\"}}"
+        },
+        "bearerPost": {
+          "status": 404,
+          "acao": null,
+          "acac": "true",
+          "body": "{\"error\":\"unknown_code\"}"
+        }
+      }
+    },
+    "android tv (appassets)": {
+      "preflight": {
+        "status": 204,
+        "acao": null,
+        "acac": "true",
+        "body": ""
+      },
+      "start": {
+        "status": 403,
+        "acao": null,
+        "acac": "true",
+        "body": "{\"error\":\"forbidden\",\"reason\":\"bad_origin\"}"
+      },
+      "claim": null,
+      "poll": null,
+      "me": null,
+      "paired": false,
+      "withAToken": {
+        "bearerGet": {
+          "status": 200,
+          "acao": null,
+          "acac": "true",
+          "body": "{\"user\":{\"sub\":\"local:01JE2E00000000000000000000\",\"username\":\"TV\",\"role\":\"admin\",\"auth_mode\":\"local\"}}"
+        },
+        "bearerPost": {
+          "status": 404,
+          "acao": null,
+          "acac": "true",
+          "body": "{\"error\":\"unknown_code\"}"
+        }
+      }
+    },
+    "hosted site (allow-listed)": {
+      "preflight": {
+        "status": 204,
+        "acao": "https://exchange.example.test",
+        "acac": "true",
+        "body": ""
+      },
+      "start": {
+        "status": 200,
+        "acao": "https://exchange.example.test",
+        "acac": "true",
+        "body": "{\"code\":\"JJDARC64\",\"verify_url\":\"https://exchange.example.test/#/link/JJDARC64\",\"expires_in\":600,\"interval\":2}"
+      },
+      "claim": {
+        "status": 200,
+        "acao": "https://exchange.example.test",
+        "acac": "true",
+        "body": "{\"ok\":true,\"device_name\":\"TV\",\"device_platform\":\"tizen\"}"
+      },
+      "poll": {
+        "status": 200,
+        "acao": "https://exchange.example.test",
+        "acac": "true",
+        "body": "{\"status\":\"authorized\",\"token\":\"<redacted>\",\"server_id\":\"28317d04-e40d-45c9-a5f5-e6fd36896aa8\",\"user\":{\"sub\":\"local:01JE2E00000000000000000000\",\"username\":\"e2e-admin\",\"role\":\"admin\"}}"
+      },
+      "me": {
+        "status": 200,
+        "acao": "https://exchange.example.test",
+        "acac": "true",
+        "body": "{\"user\":{\"sub\":\"local:01JE2E00000000000000000000\",\"username\":\"TV\",\"role\":\"admin\",\"auth_mode\":\"local\"}}"
+      },
+      "paired": true,
+      "withAToken": {
+        "bearerGet": {
+          "status": 200,
+          "acao": "https://exchange.example.test",
+          "acac": "true",
+          "body": "{\"user\":{\"sub\":\"local:01JE2E00000000000000000000\",\"username\":\"TV\",\"role\":\"admin\",\"auth_mode\":\"local\"}}"
+        },
+        "bearerPost": {
+          "status": 404,
+          "acao": "https://exchange.example.test",
+          "acac": "true",
+          "body": "{\"error\":\"unknown_code\"}"
+        }
+      }
+    },
+    "native (no Origin)": {
+      "preflight": null,
+      "start": {
+        "status": 200,
+        "acao": null,
+        "acac": "true",
+        "body": "{\"code\":\"2VJ2PYEZ\",\"verify_url\":\"https://exchange.example.test/#/link/2VJ2PYEZ\",\"expires_in\":600,\"interval\":2}"
+      },
+      "claim": {
+        "status": 200,
+        "acao": "https://exchange.example.test",
+        "acac": "true",
+        "body": "{\"ok\":true,\"device_name\":\"TV\",\"device_platform\":\"tizen\"}"
+      },
+      "poll": {
+        "status": 200,
+        "acao": null,
+        "acac": "true",
+        "body": "{\"status\":\"authorized\",\"token\":\"<redacted>\",\"server_id\":\"28317d04-e40d-45c9-a5f5-e6fd36896aa8\",\"user\":{\"sub\":\"local:01JE2E00000000000000000000\",\"username\":\"e2e-admin\",\"role\":\"admin\"}}"
+      },
+      "me": {
+        "status": 200,
+        "acao": null,
+        "acac": "true",
+        "body": "{\"user\":{\"sub\":\"local:01JE2E00000000000000000000\",\"username\":\"TV\",\"role\":\"admin\",\"auth_mode\":\"local\"}}"
+      },
+      "paired": true,
+      "withAToken": {
+        "bearerGet": {
+          "status": 200,
+          "acao": null,
+          "acac": "true",
+          "body": "{\"user\":{\"sub\":\"local:01JE2E00000000000000000000\",\"username\":\"TV\",\"role\":\"admin\",\"auth_mode\":\"local\"}}"
+        },
+        "bearerPost": {
+          "status": 404,
+          "acao": null,
+          "acac": "true",
+          "body": "{\"error\":\"unknown_code\"}"
+        }
+      }
+    }
+  }
+}

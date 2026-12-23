@@ -1,0 +1,780 @@
+{
+  "label": "baseline",
+  "viewport": {
+    "width": 1920,
+    "height": 1080
+  },
+  "url": "/?tv=1#/<route>",
+  "generatedAt": "2026-12-22T23:04:34.066Z",
+  "routes": {
+    "home": {
+      "landed": "home",
+      "tvMode": false,
+      "controls": 40,
+      "reachable": 0,
+      "reachablePct": 0,
+      "walk": {
+        "statesVisited": 1,
+        "presses": 4,
+        "truncated": false
+      },
+      "unreached": [
+        "button.home-nav__brand:Emerald Exchange home",
+        "a.home-nav__watch:Open Plex in a new tab",
+        "button.user-menu__trigger:AAdmin",
+        "button.trending__card:SeveranceSeveranceS1 · E2 · 1 min left",
+        "button.trending__card:DuneDune1 min left",
+        "button.trending__card:DuneDune1990",
+        "button.trending__card:SolarisSolaris2017",
+        "button.trending__card:ArrivalArrival1991",
+        "button.trending__card:StalkerStalker2018",
+        "button.trending__card:HeatHeat1992",
+        "button.trending__card:SunshineSunshine2019",
+        "button.trending__card:AlienAlien1993",
+        "button.trending__card:Blade RunnerBlade Runner1994",
+        "button.trending__card:CasablancaCasablanca1995",
+        "button.trending__card:ChinatownChinatown1996",
+        "button.trending__card:SeveranceSeverance2000",
+        "button.trending__card:YellowjacketsYellowjackets2027",
+        "button.trending__card:Breaking BadBreaking Bad2001",
+        "button.trending__card:The WireThe Wire2002",
+        "button.trending__card:AndorAndor2003",
+        "button.trending__card:AtlantaAtlanta2004",
+        "button.trending__card:BarryBarry2005",
+        "button.trending__card:ChernobylChernobyl2006",
+        "button.trending__card:DarkDark2007",
+        "button.trending__card:FleabagFleabag2008",
+        "button.home-shelf__more:Channel guide ->",
+        "button.home-live-tile:LIVEUS ABC MorningOn now · 40m left",
+        "button.home-live-tile:LIVEUS CBS MorningOn now · 40m left",
+        "button.home-live-tile:LIVEUS NBC MorningOn now · 40m left",
+        "button.trending__refresh:Refresh suggestions",
+        "button.trending__refresh:Refresh suggestions",
+        "button.home__entry:Search",
+        "button.home__entry:TV Shows",
+        "button.home__entry:Movies",
+        "button.home__entry:YouTube",
+        "button.home__entry:Music",
+        "button.home__entry:Live",
+        "button.home__entry:Downloader",
+        "button.home__entry:Users",
+        "button.replay-btn:Replay intro clip"
+      ],
+      "textNodes": 121,
+      "textUnder24": 119,
+      "textUnder24BySize": {
+        "10": 22,
+        "12": 45,
+        "14": 48,
+        "16": 4
+      },
+      "textUnder24Samples": [
+        "14px span.home-nav__brand-mark:EMERALD \"EMERALD\"",
+        "14px span.home-nav__brand-sub:EXCHANGE \"EXCHANGE\"",
+        "12px span.home-nav__watch-label:Watch \"Watch\"",
+        "12px span.home-nav__watch-arrow:-> \"->\"",
+        "12px span.user-menu__avatar:A \"A\"",
+        "12px span.user-menu__name:Admin \"Admin\"",
+        "14px h3.trending__label:Continue watching \"Continue watching\"",
+        "14px span.poster-fallback-title:Severance \"Severance\"",
+        "12px span.trending__title:Severance \"Severance\"",
+        "10px span.trending__year:S1 · E2 · 1 min left \"S1 · E2 · 1 min left\"",
+        "14px span.poster-fallback-title:Dune \"Dune\"",
+        "12px span.trending__title:Dune \"Dune\""
+      ],
+      "back": {
+        "Escape": {
+          "previousScreen": false,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "Backspace": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "tizen10009": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "webos461": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": false
+        }
+      },
+      "backPasses": false
+    },
+    "search": {
+      "landed": "search",
+      "tvMode": false,
+      "controls": 12,
+      "reachable": 1,
+      "reachablePct": 8.3,
+      "walk": {
+        "statesVisited": 2,
+        "presses": 8,
+        "truncated": false
+      },
+      "unreached": [
+        "button.top-nav__brand:Emerald Exchange home",
+        "button.top-nav__tab:TV Shows",
+        "button.top-nav__tab:Movies",
+        "button.top-nav__tab:YouTube",
+        "button.top-nav__tab:Music",
+        "button.top-nav__tab:Live",
+        "button.top-nav__tab:Downloads",
+        "button.top-nav__tab:Users",
+        "a.top-nav__watch:Open Plex in a new tab",
+        "button.user-menu__trigger:AAdmin",
+        "button.replay-btn:Replay intro clip"
+      ],
+      "textNodes": 16,
+      "textUnder24": 16,
+      "textUnder24BySize": {
+        "12": 13,
+        "14": 2,
+        "16": 1
+      },
+      "textUnder24Samples": [
+        "14px span.top-nav__brand-mark:EMERALD \"EMERALD\"",
+        "14px span.top-nav__brand-sub:EXCHANGE \"EXCHANGE\"",
+        "12px span.top-nav__here:Search \"Search\"",
+        "12px button.top-nav__tab:TV Shows \"TV Shows\"",
+        "12px button.top-nav__tab:Movies \"Movies\"",
+        "12px button.top-nav__tab:YouTube \"YouTube\"",
+        "12px button.top-nav__tab:Music \"Music\"",
+        "12px button.top-nav__tab:Live \"Live\"",
+        "12px button.top-nav__tab:Downloads \"Downloads\"",
+        "12px button.top-nav__tab:Users \"Users\"",
+        "12px span.top-nav__watch-label:Watch \"Watch\"",
+        "12px span.top-nav__watch-arrow:-> \"->\""
+      ],
+      "back": {
+        "Escape": {
+          "previousScreen": false,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "Backspace": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "tizen10009": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "webos461": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": false
+        }
+      },
+      "backPasses": false
+    },
+    "tv": {
+      "landed": "tv",
+      "tvMode": false,
+      "controls": 16,
+      "reachable": 1,
+      "reachablePct": 6.3,
+      "walk": {
+        "statesVisited": 2,
+        "presses": 8,
+        "truncated": false
+      },
+      "unreached": [
+        "button.top-nav__brand:Emerald Exchange home",
+        "button.top-nav__tab:Search",
+        "button.top-nav__tab:Movies",
+        "button.top-nav__tab:YouTube",
+        "button.top-nav__tab:Music",
+        "button.top-nav__tab:Live",
+        "button.top-nav__tab:Downloads",
+        "button.top-nav__tab:Users",
+        "a.top-nav__watch:Open Plex in a new tab",
+        "button.user-menu__trigger:AAdmin",
+        "button.trending__refresh:Refresh suggestions",
+        "button.mode-toggle__option:Discover",
+        "button.mode-toggle__option:Browse",
+        "button.mode-toggle__option:In library28",
+        "button.replay-btn:Replay intro clip"
+      ],
+      "textNodes": 21,
+      "textUnder24": 21,
+      "textUnder24BySize": {
+        "10": 1,
+        "12": 16,
+        "14": 4
+      },
+      "textUnder24Samples": [
+        "14px span.top-nav__brand-mark:EMERALD \"EMERALD\"",
+        "14px span.top-nav__brand-sub:EXCHANGE \"EXCHANGE\"",
+        "12px span.top-nav__here:TV Shows \"TV Shows\"",
+        "12px button.top-nav__tab:Search \"Search\"",
+        "12px button.top-nav__tab:Movies \"Movies\"",
+        "12px button.top-nav__tab:YouTube \"YouTube\"",
+        "12px button.top-nav__tab:Music \"Music\"",
+        "12px button.top-nav__tab:Live \"Live\"",
+        "12px button.top-nav__tab:Downloads \"Downloads\"",
+        "12px button.top-nav__tab:Users \"Users\"",
+        "12px span.top-nav__watch-label:Watch \"Watch\"",
+        "12px span.top-nav__watch-arrow:-> \"->\""
+      ],
+      "back": {
+        "Escape": {
+          "previousScreen": false,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "Backspace": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "tizen10009": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "webos461": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": false
+        }
+      },
+      "backPasses": false
+    },
+    "movies": {
+      "landed": "movies",
+      "tvMode": false,
+      "controls": 16,
+      "reachable": 1,
+      "reachablePct": 6.3,
+      "walk": {
+        "statesVisited": 2,
+        "presses": 8,
+        "truncated": false
+      },
+      "unreached": [
+        "button.top-nav__brand:Emerald Exchange home",
+        "button.top-nav__tab:Search",
+        "button.top-nav__tab:TV Shows",
+        "button.top-nav__tab:YouTube",
+        "button.top-nav__tab:Music",
+        "button.top-nav__tab:Live",
+        "button.top-nav__tab:Downloads",
+        "button.top-nav__tab:Users",
+        "a.top-nav__watch:Open Plex in a new tab",
+        "button.user-menu__trigger:AAdmin",
+        "button.trending__refresh:Refresh suggestions",
+        "button.mode-toggle__option:Discover",
+        "button.mode-toggle__option:Browse",
+        "button.mode-toggle__option:In library30",
+        "button.replay-btn:Replay intro clip"
+      ],
+      "textNodes": 21,
+      "textUnder24": 21,
+      "textUnder24BySize": {
+        "10": 1,
+        "12": 16,
+        "14": 4
+      },
+      "textUnder24Samples": [
+        "14px span.top-nav__brand-mark:EMERALD \"EMERALD\"",
+        "14px span.top-nav__brand-sub:EXCHANGE \"EXCHANGE\"",
+        "12px span.top-nav__here:Movies \"Movies\"",
+        "12px button.top-nav__tab:Search \"Search\"",
+        "12px button.top-nav__tab:TV Shows \"TV Shows\"",
+        "12px button.top-nav__tab:YouTube \"YouTube\"",
+        "12px button.top-nav__tab:Music \"Music\"",
+        "12px button.top-nav__tab:Live \"Live\"",
+        "12px button.top-nav__tab:Downloads \"Downloads\"",
+        "12px button.top-nav__tab:Users \"Users\"",
+        "12px span.top-nav__watch-label:Watch \"Watch\"",
+        "12px span.top-nav__watch-arrow:-> \"->\""
+      ],
+      "back": {
+        "Escape": {
+          "previousScreen": false,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "Backspace": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "tizen10009": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "webos461": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": false
+        }
+      },
+      "backPasses": false
+    },
+    "live": {
+      "landed": "live",
+      "tvMode": false,
+      "controls": 81,
+      "reachable": 0,
+      "reachablePct": 0,
+      "walk": {
+        "statesVisited": 1,
+        "presses": 4,
+        "truncated": false
+      },
+      "unreached": [
+        "button.top-nav__brand:Emerald Exchange home",
+        "button.top-nav__tab:Search",
+        "button.top-nav__tab:TV Shows",
+        "button.top-nav__tab:Movies",
+        "button.top-nav__tab:YouTube",
+        "button.top-nav__tab:Music",
+        "button.top-nav__tab:Downloads",
+        "button.top-nav__tab:Users",
+        "a.top-nav__watch:Open Plex in a new tab",
+        "button.user-menu__trigger:AAdmin",
+        "button.replay-btn:Replay intro clip",
+        "button.epg-detail__jump:Jump to live",
+        "button.epg-guide__chan-play:101US ABC",
+        "button.epg-guide__chan-fav:Unfavorite US ABC",
+        "button.epg-guide__prog:US ABC Morning 0",
+        "button.epg-guide__prog:US ABC Midday 0",
+        "button.epg-guide__prog:US ABC Late 0",
+        "button.epg-guide__chan-play:102US CBS⟲",
+        "button.epg-guide__chan-fav:Unfavorite US CBS",
+        "button.epg-guide__prog:US CBS Morning 1",
+        "button.epg-guide__prog:US CBS Midday 1",
+        "button.epg-guide__prog:US CBS Late 1",
+        "button.epg-guide__chan-play:103US NBC",
+        "button.epg-guide__chan-fav:Unfavorite US NBC",
+        "button.epg-guide__prog:US NBC Morning 2",
+        "button.epg-guide__prog:US NBC Midday 2",
+        "button.epg-guide__prog:US NBC Late 2",
+        "button.epg-guide__chan-play:104US FOX",
+        "button.epg-guide__chan-fav:Favorite US FOX",
+        "button.epg-guide__prog:US FOX Morning 3",
+        "button.epg-guide__prog:US FOX Midday 3",
+        "button.epg-guide__prog:US FOX Late 3",
+        "button.epg-guide__chan-play:105US ESPN",
+        "button.epg-guide__chan-fav:Favorite US ESPN",
+        "button.epg-guide__prog:US ESPN Morning 4",
+        "button.epg-guide__prog:US ESPN Midday 4",
+        "button.epg-guide__prog:US ESPN Late 4",
+        "button.epg-guide__chan-play:106US TNT",
+        "button.epg-guide__chan-fav:Favorite US TNT",
+        "button.epg-guide__prog:US TNT Morning 5"
+      ],
+      "textNodes": 114,
+      "textUnder24": 114,
+      "textUnder24BySize": {
+        "12": 19,
+        "14": 2,
+        "16": 12,
+        "14.4": 1,
+        "12.8": 53,
+        "11.52": 2,
+        "11.84": 13,
+        "13.76": 12
+      },
+      "textUnder24Samples": [
+        "14px span.top-nav__brand-mark:EMERALD \"EMERALD\"",
+        "14px span.top-nav__brand-sub:EXCHANGE \"EXCHANGE\"",
+        "12px span.top-nav__here:Live \"Live\"",
+        "12px button.top-nav__tab:Search \"Search\"",
+        "12px button.top-nav__tab:TV Shows \"TV Shows\"",
+        "12px button.top-nav__tab:Movies \"Movies\"",
+        "12px button.top-nav__tab:YouTube \"YouTube\"",
+        "12px button.top-nav__tab:Music \"Music\"",
+        "12px button.top-nav__tab:Downloads \"Downloads\"",
+        "12px button.top-nav__tab:Users \"Users\"",
+        "12px span.top-nav__watch-label:Watch \"Watch\"",
+        "12px span.top-nav__watch-arrow:-> \"->\""
+      ],
+      "back": {
+        "Escape": {
+          "previousScreen": false,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "Backspace": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "tizen10009": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "webos461": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": false
+        }
+      },
+      "backPasses": false
+    },
+    "downloads": {
+      "landed": "downloads",
+      "tvMode": false,
+      "controls": 31,
+      "reachable": 0,
+      "reachablePct": 0,
+      "walk": {
+        "statesVisited": 1,
+        "presses": 4,
+        "truncated": false
+      },
+      "unreached": [
+        "button.top-nav__brand:Emerald Exchange home",
+        "button.top-nav__tab:Search",
+        "button.top-nav__tab:TV Shows",
+        "button.top-nav__tab:Movies",
+        "button.top-nav__tab:YouTube",
+        "button.top-nav__tab:Music",
+        "button.top-nav__tab:Live",
+        "button.top-nav__tab:Users",
+        "a.top-nav__watch:Open Plex in a new tab",
+        "button.user-menu__trigger:AAdmin",
+        "button.downloads-tab__btn:Pause",
+        "button.downloads-tab__btn:Cancel",
+        "button.queue-row__btn:Pause",
+        "button.queue-row__btn:Cancel",
+        "button.queue-row__btn:Pause",
+        "button.queue-row__btn:Cancel",
+        "summary.grab-activity__summary:Grab activitylast undefined",
+        "summary.usage-dashboard__summary:Recommendation health & AI usage (30d)10",
+        "button.downloads-tab__recent-card:DDuneMovie · 1990",
+        "button.downloads-tab__recent-card:SSolarisMovie · 2017",
+        "button.downloads-tab__recent-card:SSeveranceTV Show · 2000",
+        "button.downloads-tab__recent-card:YYellowjacketsTV Show · 2027",
+        "button.downloads-tab__recent-card:AArrivalMovie · 1991",
+        "button.downloads-tab__recent-card:SStalkerMovie · 2018",
+        "button.downloads-tab__recent-card:BBreaking BadTV Show · 2001",
+        "button.downloads-tab__recent-card:HHeatMovie · 1992",
+        "button.downloads-tab__recent-card:SSunshineMovie · 2019",
+        "button.downloads-tab__recent-card:TThe WireTV Show · 2002",
+        "button.downloads-tab__recent-card:AAlienMovie · 1993",
+        "button.downloads-tab__recent-card:AAndorTV Show · 2003",
+        "button.replay-btn:Replay intro clip"
+      ],
+      "textNodes": 127,
+      "textUnder24": 114,
+      "textUnder24BySize": {
+        "10": 47,
+        "11": 8,
+        "12": 40,
+        "14": 7,
+        "18": 12
+      },
+      "textUnder24Samples": [
+        "14px span.top-nav__brand-mark:EMERALD \"EMERALD\"",
+        "14px span.top-nav__brand-sub:EXCHANGE \"EXCHANGE\"",
+        "12px span.top-nav__here:Downloads \"Downloads\"",
+        "12px button.top-nav__tab:Search \"Search\"",
+        "12px button.top-nav__tab:TV Shows \"TV Shows\"",
+        "12px button.top-nav__tab:Movies \"Movies\"",
+        "12px button.top-nav__tab:YouTube \"YouTube\"",
+        "12px button.top-nav__tab:Music \"Music\"",
+        "12px button.top-nav__tab:Live \"Live\"",
+        "12px button.top-nav__tab:Users \"Users\"",
+        "12px span.top-nav__watch-label:Watch \"Watch\"",
+        "12px span.top-nav__watch-arrow:-> \"->\""
+      ],
+      "back": {
+        "Escape": {
+          "previousScreen": false,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "Backspace": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "tizen10009": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "webos461": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": false
+        }
+      },
+      "backPasses": false
+    },
+    "users": {
+      "landed": "users",
+      "tvMode": false,
+      "controls": 11,
+      "reachable": 0,
+      "reachablePct": 0,
+      "walk": {
+        "statesVisited": 1,
+        "presses": 4,
+        "truncated": false
+      },
+      "unreached": [
+        "button.top-nav__brand:Emerald Exchange home",
+        "button.top-nav__tab:Search",
+        "button.top-nav__tab:TV Shows",
+        "button.top-nav__tab:Movies",
+        "button.top-nav__tab:YouTube",
+        "button.top-nav__tab:Music",
+        "button.top-nav__tab:Live",
+        "button.top-nav__tab:Downloads",
+        "a.top-nav__watch:Open Plex in a new tab",
+        "button.user-menu__trigger:AAdmin",
+        "button.replay-btn:Replay intro clip"
+      ],
+      "textNodes": 52,
+      "textUnder24": 51,
+      "textUnder24BySize": {
+        "10": 7,
+        "12": 29,
+        "14": 4,
+        "16": 5,
+        "18": 5,
+        "11.9": 1
+      },
+      "textUnder24Samples": [
+        "14px span.top-nav__brand-mark:EMERALD \"EMERALD\"",
+        "14px span.top-nav__brand-sub:EXCHANGE \"EXCHANGE\"",
+        "12px span.top-nav__here:Users \"Users\"",
+        "12px button.top-nav__tab:Search \"Search\"",
+        "12px button.top-nav__tab:TV Shows \"TV Shows\"",
+        "12px button.top-nav__tab:Movies \"Movies\"",
+        "12px button.top-nav__tab:YouTube \"YouTube\"",
+        "12px button.top-nav__tab:Music \"Music\"",
+        "12px button.top-nav__tab:Live \"Live\"",
+        "12px button.top-nav__tab:Downloads \"Downloads\"",
+        "12px span.top-nav__watch-label:Watch \"Watch\"",
+        "12px span.top-nav__watch-arrow:-> \"->\""
+      ],
+      "back": {
+        "Escape": {
+          "previousScreen": false,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "Backspace": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "tizen10009": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "webos461": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": false
+        }
+      },
+      "backPasses": false
+    },
+    "youtube": {
+      "landed": "youtube",
+      "tvMode": false,
+      "controls": 21,
+      "reachable": 0,
+      "reachablePct": 0,
+      "walk": {
+        "statesVisited": 1,
+        "presses": 4,
+        "truncated": false
+      },
+      "unreached": [
+        "button.top-nav__brand:Emerald Exchange home",
+        "button.top-nav__tab:Search",
+        "button.top-nav__tab:TV Shows",
+        "button.top-nav__tab:Movies",
+        "button.top-nav__tab:Music",
+        "button.top-nav__tab:Live",
+        "button.top-nav__tab:Downloads",
+        "button.top-nav__tab:Users",
+        "a.top-nav__watch:Open Plex in a new tab",
+        "button.user-menu__trigger:AAdmin",
+        "button.library-shelf__card:Deep Sea LifeOct 1, 2026 · 1:00",
+        "button.library-shelf__card:Tide PoolsOct 1, 2026 · 1:00",
+        "button.library-shelf__card:Kelp ForestsOct 1, 2026 · 1:00",
+        "button.library-shelf__card:Launch DayOct 1, 2026 · 1:00",
+        "button.library-shelf__card:Orbit NotesOct 1, 2026 · 1:00",
+        "button.library-shelf__card:Deep Sea LifeOct 1, 2026 · 1:00",
+        "button.library-shelf__card:Tide PoolsOct 1, 2026 · 1:00",
+        "button.library-shelf__card:Kelp ForestsOct 1, 2026 · 1:00",
+        "button.library-shelf__card:Launch DayOct 1, 2026 · 1:00",
+        "button.library-shelf__card:Orbit NotesOct 1, 2026 · 1:00",
+        "button.replay-btn:Replay intro clip"
+      ],
+      "textNodes": 38,
+      "textUnder24": 38,
+      "textUnder24BySize": {
+        "12": 33,
+        "14": 5
+      },
+      "textUnder24Samples": [
+        "14px span.top-nav__brand-mark:EMERALD \"EMERALD\"",
+        "14px span.top-nav__brand-sub:EXCHANGE \"EXCHANGE\"",
+        "12px span.top-nav__here:YouTube \"YouTube\"",
+        "12px button.top-nav__tab:Search \"Search\"",
+        "12px button.top-nav__tab:TV Shows \"TV Shows\"",
+        "12px button.top-nav__tab:Movies \"Movies\"",
+        "12px button.top-nav__tab:Music \"Music\"",
+        "12px button.top-nav__tab:Live \"Live\"",
+        "12px button.top-nav__tab:Downloads \"Downloads\"",
+        "12px button.top-nav__tab:Users \"Users\"",
+        "12px span.top-nav__watch-label:Watch \"Watch\"",
+        "12px span.top-nav__watch-arrow:-> \"->\""
+      ],
+      "back": {
+        "Escape": {
+          "previousScreen": false,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "Backspace": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "tizen10009": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "webos461": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": false
+        }
+      },
+      "backPasses": false
+    },
+    "music": {
+      "landed": "music",
+      "tvMode": false,
+      "controls": 17,
+      "reachable": 0,
+      "reachablePct": 0,
+      "walk": {
+        "statesVisited": 1,
+        "presses": 4,
+        "truncated": false
+      },
+      "unreached": [
+        "button.top-nav__brand:Emerald Exchange home",
+        "button.top-nav__tab:Search",
+        "button.top-nav__tab:TV Shows",
+        "button.top-nav__tab:Movies",
+        "button.top-nav__tab:YouTube",
+        "button.top-nav__tab:Live",
+        "button.top-nav__tab:Downloads",
+        "button.top-nav__tab:Users",
+        "a.top-nav__watch:Open Plex in a new tab",
+        "button.user-menu__trigger:AAdmin",
+        "button.music-row:Boards of Canada1 album",
+        "button.music-row:Burial1 album",
+        "button.music-row:Autechre1 album",
+        "button.music-row:Aphex Twin1 album",
+        "button.music-row:Four Tet1 album",
+        "button.music-row:Caribou1 album",
+        "button.replay-btn:Replay intro clip"
+      ],
+      "textNodes": 28,
+      "textUnder24": 27,
+      "textUnder24BySize": {
+        "12": 19,
+        "14": 2,
+        "16": 6
+      },
+      "textUnder24Samples": [
+        "14px span.top-nav__brand-mark:EMERALD \"EMERALD\"",
+        "14px span.top-nav__brand-sub:EXCHANGE \"EXCHANGE\"",
+        "12px span.top-nav__here:Music \"Music\"",
+        "12px button.top-nav__tab:Search \"Search\"",
+        "12px button.top-nav__tab:TV Shows \"TV Shows\"",
+        "12px button.top-nav__tab:Movies \"Movies\"",
+        "12px button.top-nav__tab:YouTube \"YouTube\"",
+        "12px button.top-nav__tab:Live \"Live\"",
+        "12px button.top-nav__tab:Downloads \"Downloads\"",
+        "12px button.top-nav__tab:Users \"Users\"",
+        "12px span.top-nav__watch-label:Watch \"Watch\"",
+        "12px span.top-nav__watch-arrow:-> \"->\""
+      ],
+      "back": {
+        "Escape": {
+          "previousScreen": false,
+          "closesOverlay": true
+        },
+        "BrowserBack": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "Backspace": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "tizen10009": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "webos461": {
+          "previousScreen": false,
+          "closesOverlay": false
+        },
+        "history.back": {
+          "previousScreen": true,
+          "closesOverlay": false
+        }
+      },
+      "backPasses": false
+    }
+  }
+}

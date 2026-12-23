@@ -14,6 +14,8 @@ import { AuthProvider, useAuth } from './lib/auth'
 import { isPlexUser } from './lib/hooks/usePlexLinks'
 import { useLimits } from './lib/hooks/useLimits'
 import { useRatingGate, useSectionAccess } from './lib/hooks/usePolicy'
+import { apiBaseConfigured } from './lib/api/base'
+import { isTvMode } from './tv/mode'
 // View Transitions cross-fade + persistent-shell view-transition-names.
 // Imported here (always-mounted root) so the ::view-transition rules and
 // the nav/dock view-transition-names are available no matter which tab is
@@ -57,6 +59,9 @@ const SearchTab = lazy(() =>
 // path) never see it, so keep it out of the initial chunk. Unauthed users
 // hit it during the brief /api/me flight + first network paint for the
 // chunk; the kraken atmosphere is already rendering in the meantime.
+// The signed-out screen of TV mode: pairing by link code (no keyboard).
+const TvPairing = lazy(() => import('./tv/TvPairing'))
+
 const Walkthrough = lazy(() =>
   import('./components/walkthrough/Walkthrough').then((m) => ({ default: m.Walkthrough })),
 )
@@ -172,6 +177,15 @@ function Shell() {
 // instead of flashing the logged-out walkthrough.
 function AuthGate({ initialInviteCode }: { initialInviteCode: string }) {
   const { sessionState, sessionError, retrySession, user } = useAuth()
+  // A packaged TV app that has not been told where its server is cannot
+  // read a session at all: ask for the address first.
+  if (isTvMode() && !apiBaseConfigured()) {
+    return (
+      <Suspense fallback={null}>
+        <TvPairing />
+      </Suspense>
+    )
+  }
   if (sessionState === 'loading') return null
   if (sessionState === 'unavailable' || (sessionState === 'authenticated' && !user)) {
     return (
@@ -193,7 +207,7 @@ function AuthGate({ initialInviteCode }: { initialInviteCode: string }) {
     // is already in HTTP cache. Render nothing during the brief gap.
     return (
       <Suspense fallback={null}>
-        <Walkthrough initialInviteCode={initialInviteCode} />
+        {isTvMode() ? <TvPairing /> : <Walkthrough initialInviteCode={initialInviteCode} />}
       </Suspense>
     )
   }

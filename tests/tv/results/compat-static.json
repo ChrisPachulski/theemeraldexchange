@@ -1,0 +1,199 @@
+{
+  "generatedAt": "2026-12-23T00:39:29.458Z",
+  "verdict": "static check only: unproven on a real Chromium 85/87 engine",
+  "buildTarget": "chrome 85",
+  "syntax": {
+    "edition": "es2020",
+    "files": 32,
+    "pass": true
+  },
+  "html": {
+    "moduleScripts": 0,
+    "absoluteUrls": 0
+  },
+  "colours": {
+    "oklch": 1,
+    "colorMix": 1,
+    "withoutFallback": [
+      ".apple-signin__button { border-color: oklch(22% 5.96046e-8 none) oklch(22% 5.96046e-8 none) oklch(22% 5.96046e-8 none) }",
+      ".feedback-dot:hover { background: color-mix(in oklch, currentColor 50%, transparent) }"
+    ],
+    "withoutFallbackCount": 2
+  },
+  "cssUnsupported": {
+    "chrome 85": {
+      "css-overflow": {
+        "title": "CSS overflow property",
+        "count": 100
+      },
+      "css-lch-lab": {
+        "title": "LCH and Lab color values",
+        "count": 93
+      },
+      "css-focus-visible": {
+        "title": ":focus-visible CSS pseudo-class",
+        "count": 58
+      },
+      "css-scrollbar": {
+        "title": "CSS scrollbar styling",
+        "count": 15
+      },
+      "css-masks": {
+        "title": "CSS Masks",
+        "count": 10
+      },
+      "css-logical-props": {
+        "title": "CSS Logical Properties",
+        "count": 9
+      },
+      "viewport-unit-variants": {
+        "title": "Small, Large, and Dynamic viewport units",
+        "count": 6
+      },
+      "css-sticky": {
+        "title": "CSS position:sticky",
+        "count": 5
+      },
+      "css-matches-pseudo": {
+        "title": ":is() CSS pseudo-class",
+        "count": 4
+      },
+      "css-has": {
+        "title": ":has() CSS relational pseudo-class",
+        "count": 3
+      },
+      "css-marker-pseudo": {
+        "title": "CSS ::marker pseudo-element",
+        "count": 2
+      },
+      "multicolumn": {
+        "title": "CSS3 Multiple column layout",
+        "count": 1
+      },
+      "css-clip-path": {
+        "title": "CSS clip-path property (for HTML)",
+        "count": 1
+      },
+      "css-display-contents": {
+        "title": "CSS display: contents",
+        "count": 1
+      }
+    },
+    "chrome 87": {
+      "css-overflow": {
+        "title": "CSS overflow property",
+        "count": 100
+      },
+      "css-lch-lab": {
+        "title": "LCH and Lab color values",
+        "count": 93
+      },
+      "css-scrollbar": {
+        "title": "CSS scrollbar styling",
+        "count": 15
+      },
+      "css-masks": {
+        "title": "CSS Masks",
+        "count": 10
+      },
+      "css-logical-props": {
+        "title": "CSS Logical Properties",
+        "count": 9
+      },
+      "viewport-unit-variants": {
+        "title": "Small, Large, and Dynamic viewport units",
+        "count": 6
+      },
+      "css-sticky": {
+        "title": "CSS position:sticky",
+        "count": 5
+      },
+      "css-matches-pseudo": {
+        "title": ":is() CSS pseudo-class",
+        "count": 4
+      },
+      "css-has": {
+        "title": ":has() CSS relational pseudo-class",
+        "count": 3
+      },
+      "multicolumn": {
+        "title": "CSS3 Multiple column layout",
+        "count": 1
+      },
+      "css-clip-path": {
+        "title": "CSS clip-path property (for HTML)",
+        "count": 1
+      },
+      "css-display-contents": {
+        "title": "CSS display: contents",
+        "count": 1
+      }
+    }
+  },
+  "apisNewerThan": {
+    "chrome 85": [
+      {
+        "name": "AbortSignal.timeout",
+        "since": 103,
+        "coping": "polyfilled (legacyPolyfills.js)"
+      },
+      {
+        "name": "AbortSignal.any",
+        "since": 116,
+        "coping": "polyfilled (legacyPolyfills.js)"
+      },
+      {
+        "name": "popover (showPopover/hidePopover)",
+        "since": 114,
+        "coping": "polyfilled (@oddbird/popover-polyfill)"
+      },
+      {
+        "name": ":popover-open in a selector string",
+        "since": 114,
+        "coping": "unguarded in MediaControls (Escape handler); TV mode consumes Back first (stopImmediatePropagation)"
+      },
+      {
+        "name": "document.startViewTransition",
+        "since": 111,
+        "coping": "guarded"
+      },
+      {
+        "name": "crypto.randomUUID",
+        "since": 92,
+        "coping": "unknown"
+      }
+    ],
+    "chrome 87": [
+      {
+        "name": "AbortSignal.timeout",
+        "since": 103,
+        "coping": "polyfilled (legacyPolyfills.js)"
+      },
+      {
+        "name": "AbortSignal.any",
+        "since": 116,
+        "coping": "polyfilled (legacyPolyfills.js)"
+      },
+      {
+        "name": "popover (showPopover/hidePopover)",
+        "since": 114,
+        "coping": "polyfilled (@oddbird/popover-polyfill)"
+      },
+      {
+        "name": ":popover-open in a selector string",
+        "since": 114,
+        "coping": "unguarded in MediaControls (Escape handler); TV mode consumes Back first (stopImmediatePropagation)"
+      },
+      {
+        "name": "document.startViewTransition",
+        "since": 111,
+        "coping": "guarded"
+      },
+      {
+        "name": "crypto.randomUUID",
+        "since": 92,
+        "coping": "unknown"
+      }
+    ]
+  }
+}
