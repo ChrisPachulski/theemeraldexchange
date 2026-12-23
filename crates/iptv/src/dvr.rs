@@ -17,12 +17,10 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
 use chrono::{DateTime, Utc};
 use emerald_contracts::stream_token::StreamKind;
 use serde::Serialize;
@@ -686,17 +684,6 @@ fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
 
 // ---- routes -----------------------------------------------------------------------
 
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/dvr/recordings", get(list_route).post(schedule_route))
-        .route(
-            "/api/dvr/recordings/{id}",
-            get(get_route).delete(delete_route),
-        )
-        .route("/api/dvr/recordings/{id}/grant", post(grant_route))
-        .route("/api/dvr/recordings/{id}/play", get(play_route))
-}
-
 /// JS `String(v ?? '')` for the forms clients send.
 fn js_string(v: Option<&Value>) -> String {
     match v {
@@ -707,7 +694,11 @@ fn js_string(v: Option<&Value>) -> String {
 }
 
 /// Schedule a recording (admin; claims a provider connection and disk).
-async fn schedule_route(State(s): State<AppState>, claims: Claims, body: Bytes) -> ApiResult {
+pub(crate) async fn schedule_route(
+    State(s): State<AppState>,
+    claims: Claims,
+    body: Bytes,
+) -> ApiResult {
     require_admin(&s, &claims)?;
     if let Err(r) = s.dvr_limit.check(&crate::api::limit_key(&claims)) {
         return Ok(r);
@@ -745,13 +736,13 @@ async fn schedule_route(State(s): State<AppState>, claims: Claims, body: Bytes) 
         .into_response())
 }
 
-async fn list_route(State(s): State<AppState>) -> ApiResult {
+pub(crate) async fn list_route(State(s): State<AppState>) -> ApiResult {
     Ok(json_ok(
         &json!({ "recordings": list(&s.pool).await.map_err(db)? }),
     ))
 }
 
-async fn get_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
+pub(crate) async fn get_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let recording = get_recording(&s.pool, &id)
         .await
         .map_err(db)?
@@ -762,7 +753,7 @@ async fn get_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResu
 /// Cancel a scheduled/in-flight recording or delete a terminal one, and
 /// reclaim what the row alone does not: an in-flight cancel stops ffmpeg (its
 /// exit removes the partial), a terminal delete removes the finished file.
-async fn delete_route(
+pub(crate) async fn delete_route(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,
@@ -796,7 +787,7 @@ async fn delete_route(
 /// A playback grant for a completed recording: a `recording` token bound to
 /// this id and the caller, with the on-demand TTL (re-presented on every
 /// range GET, so it must outlive the playback).
-async fn grant_route(
+pub(crate) async fn grant_route(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,
@@ -826,7 +817,7 @@ async fn grant_route(
 
 /// Range-serve a completed recording. A `?t=` token must be a recording token
 /// for this id (membership is Hono's check); tokenless needs a principal.
-async fn play_route(
+pub(crate) async fn play_route(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,

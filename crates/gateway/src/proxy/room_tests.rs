@@ -283,7 +283,7 @@ async fn only_a_signed_in_recording_may_be_large() {
     for other in [
         "/api/media/room/sessions",
         "/api/media/room/sessions/1/solve",
-        "/api/media/room/sessions/x/captures",
+        "/api/media/room/sessions/1/captures/2",
         "/api/media/watch",
     ] {
         let r = send(

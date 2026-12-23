@@ -15,6 +15,7 @@
 
 pub mod args;
 pub mod concurrency;
+pub mod dovi;
 pub mod encoders;
 pub mod keyframes;
 pub mod langid;

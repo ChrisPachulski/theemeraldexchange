@@ -529,7 +529,7 @@ pub(super) async fn stream_file(
                         claims: &claims,
                         start_secs: caps_q.start_secs.unwrap_or(0),
                         reason: &reason,
-                        force_transcode: caps_q.force_transcode || corrected,
+                        force_transcode: caps_q.force_transcode,
                         room,
                     };
                     return handoff_to_transcoder(&state, transcoder_url, &handoff).await;
@@ -612,6 +612,7 @@ mod tests {
     use crate::config::Config;
     use crate::routes::testsupport::*;
 
+    use axum::routing::post;
     use std::sync::Arc;
     use tower::ServiceExt;
 
@@ -1331,7 +1332,8 @@ mod tests {
             assert_eq!(v["sessionId"], "s1");
             assert_eq!(v["room_correction"], "applied");
             let sent = seen.lock().await.take().unwrap();
-            assert_eq!(sent["force_transcode"], true);
+            // The client's own flag: it also means "do not copy Dolby Vision".
+            assert_eq!(sent["force_transcode"], false);
             assert_eq!(sent["caps"]["video_codecs"], json!(["h264"]));
             assert_eq!(sent["room"]["layout"], "2.0");
             assert_eq!(sent["room"]["pairs"], json!([[0, 0], [1, 1]]));

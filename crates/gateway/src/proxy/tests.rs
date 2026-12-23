@@ -590,7 +590,7 @@ async fn an_unreachable_upstream_logs_no_url_or_token() {
         .port();
     let url = format!("http://127.0.0.1:{port}/api/iptv/stream/1?t=SECRET-STREAM-TOKEN");
     let r = Proxy::default()
-        .send(
+        .dial(
             "iptv",
             Method::GET,
             &url,

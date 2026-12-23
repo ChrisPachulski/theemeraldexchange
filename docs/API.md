@@ -441,7 +441,15 @@ for TMDB can also be available without media-core.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | POST | `/api/media/playback/:kind/:id` | session + rating cap | Orchestrate a media-core playback grant: direct-play token, or start a transcoder HLS session and return a remux token + manifest/heartbeat/stop URLs. |
-| ALL | `/api/media/*` (catch-all) | stream token (`?t=`) on `/stream/:kind/:id`; session elsewhere | Proxy every other media-core JSON/metadata route and the direct `/stream` byte range; mirrors a `watched` signal to the recommender on a successful `POST /watch`. |
+| any | `/api/media/*` | per route; stream token (`?t=`) or session + rating cap on `/stream/:kind/:id` | Proxy media-core's routes. Mirrors a `watched` signal to the recommender on a successful `POST /watch`. |
+
+The proxies for `/api/media`, `/api/transcode`, `/api/iptv` and `/api/dvr`
+forward only the routes in the services' own tables
+([`routes.rs`](../crates/emerald-contracts/src/routes.rs)), each under the
+policy stated in [`policy.rs`](../crates/gateway/src/proxy/policy.rs); any
+other path or method is a 404. Under `/api/media`, scanning, refreshing and
+matching titles, the duplicate and language reports, downloading or
+transcribing subtitles, and writing markers are admin-only.
 
 Watch state is per member. `GET /watch/next-up` lists the next unwatched
 episode of each show the member is between episodes of. `POST /watch/bulk`
@@ -460,11 +468,11 @@ admin changes one (`can_edit`). Playlists stay private.
 With `USE_MEDIA_CORE=1`, session URLs carry a session-bound stream token.
 Close a video by posting to the returned `stopUrl`. The gateway adds
 the stream token to relative HLS references, including initialization maps.
-Grant creation and warm-up are internal service operations.
+Grant creation, warm-up and language checks are internal service operations.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| ALL | `/api/transcode/*` (catch-all) | stream token (`?t=`, kind media-HLS, on `/session/:sid/*`) or session | Authenticated proxy for the transcoder's HLS surface (manifest + segments), minting the internal-principal bearer on every forwarded request and rewriting manifest URIs to carry the token. |
+| any | `/api/transcode/sessions`, `/api/transcode/session/:sid/*` | stream token (`?t=`, kind media-HLS, on `/session/:sid/*`) or session | Authenticated proxy for the transcoder's HLS surface (manifest + segments), minting the internal-principal bearer on every forwarded request and rewriting manifest URIs to carry the token. |
 
 ## SPA fallback
 
