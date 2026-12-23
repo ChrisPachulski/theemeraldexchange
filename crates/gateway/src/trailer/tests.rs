@@ -112,6 +112,17 @@ async fn a_missing_binary_empty_output_or_bad_json_is_an_error() {
     assert!(t.resolve(&ext, "testid12345").await.is_err());
 }
 
+#[tokio::test]
+async fn an_id_with_a_leading_dash_is_left_to_yt_dlp() {
+    let stubs = Stubs::new();
+    let ext = ext(&stubs, "http://127.0.0.1:9");
+    stubs.resolve("-estid12345", &pair_json("http://g", "v", "a"));
+    let t = Trailers::default();
+    assert!(valid_youtube_id("-estid12345"));
+    assert!(t.resolve(&ext, "-estid12345").await.is_err());
+    assert!(stubs.take("ytresolve").is_empty());
+}
+
 // --- yt-dlp ----------------------------------------------------------------------------
 
 #[tokio::test]
