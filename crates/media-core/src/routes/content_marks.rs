@@ -241,10 +241,12 @@ fn split_list(list: &str) -> Vec<&str> {
     list.split(',').filter(|c| !c.is_empty()).collect()
 }
 
-/// True when two spans share at least half of the shorter one.
-fn half_overlap(a: (i64, i64), b: (i64, i64)) -> bool {
-    let shared = a.1.min(b.1) - a.0.max(b.0);
-    shared > 0 && shared * 2 >= (a.1 - a.0).min(b.1 - b.0)
+/// True when a mark already decided on covers at least half of a new one.
+/// Measured on the new mark alone: rejecting one second must never hide a
+/// minute-long scene later found around it.
+fn already_decided(decided: (i64, i64), new: (i64, i64)) -> bool {
+    let shared = decided.1.min(new.1) - decided.0.max(new.0);
+    shared > 0 && shared * 2 >= new.1 - new.0
 }
 
 /// 400 for a kind this feature does not cover, 404 for a title that is gone.
@@ -379,7 +381,7 @@ pub(super) async fn put_content_marks(
     let mut stored = 0usize;
     for m in &body.marks {
         if decided.iter().any(|(category, start, end)| {
-            *category == m.category && half_overlap((*start, *end), (m.start_ms, m.end_ms))
+            *category == m.category && already_decided((*start, *end), (m.start_ms, m.end_ms))
         }) {
             continue;
         }
@@ -1189,14 +1191,15 @@ mod tests {
     }
 
     #[test]
-    fn half_overlap_is_of_the_shorter_span() {
-        assert!(half_overlap((0, 10), (5, 15)));
-        assert!(!half_overlap((0, 10), (6, 16)));
-        assert!(half_overlap((0, 100), (40, 44)));
-        assert!(half_overlap((40, 44), (0, 100)));
-        assert!(!half_overlap((0, 10), (10, 20)));
-        assert!(!half_overlap((0, 10), (30, 40)));
-        assert!(half_overlap((0, 1), (0, 1)));
+    fn a_decision_covers_half_of_the_new_span_or_does_not_count() {
+        assert!(already_decided((0, 10), (5, 15)));
+        assert!(!already_decided((0, 10), (6, 16)));
+        assert!(already_decided((0, 100), (40, 44)));
+        // A small decision inside a long new scene says nothing about it.
+        assert!(!already_decided((40, 44), (0, 100)));
+        assert!(!already_decided((0, 10), (10, 20)));
+        assert!(!already_decided((0, 10), (30, 40)));
+        assert!(already_decided((0, 1), (0, 1)));
     }
 
     #[tokio::test]

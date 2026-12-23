@@ -501,8 +501,8 @@ categories really looked at; the player says which were not) and up to 20,000
 `marks` in those categories, each with optional `confidence` (0 to 1), `detector` and `note`.
 A mark's `status` is `suggested`, `approved` or `rejected`. Manual marks are
 always `approved`: delete one instead of rejecting it. A re-analysis keeps
-every mark an admin decided on or adjusted, and drops a new one that covers at
-least half of the shorter span with a decided mark of the same category.
+every mark an admin decided on or adjusted, and drops a new one when a decided
+mark of the same category covers at least half of it.
 Setting a mark back to `suggested` undoes the decision and takes back its
 category's sign-off. A member gets a 403 from every admin route here.
 Invalid input is a 400 and stores nothing; an unknown title is a 404. The
