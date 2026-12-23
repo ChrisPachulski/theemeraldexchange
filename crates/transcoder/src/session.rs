@@ -5098,6 +5098,136 @@ mod tests {
         mgr.stop(&id).await;
     }
 
+    // Rig finding 4 (seek-large-start-ts-at-5): the cached keyframes of an
+    // MPEG-TS whose first PTS is 86400 s were compared with the resume offset
+    // as they were, none was at or before 5 s, and ffmpeg got no `-ss` at all.
+    #[tokio::test]
+    async fn warm_copy_resume_of_a_title_with_a_large_first_pts_still_seeks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let input = tmp.path().join("broadcast.ts");
+        std::fs::write(&input, b"x").unwrap();
+        crate::keyframes::seed_with_start_for_test(
+            &mgr.cache_root,
+            &input,
+            (0..6).map(|i| 86400.0 + f64::from(i) * 2.0).collect(),
+            86399.978667,
+        )
+        .await;
+        let id = mgr
+            .start(StartOpts {
+                start_secs: 5,
+                duration_secs: Some(12),
+                ..opts(input.to_str().unwrap())
+            })
+            .await
+            .unwrap();
+        let dir = mgr.manifest_path(&id).await.unwrap();
+        let args = wait_for_args(&dir.parent().unwrap().join("args.txt"), |_| true).await;
+        // The keyframe 4.021 s into the title opens segment 2.
+        assert_eq!(arg_after(&args, "-ss"), Some("4.019"), "{args:?}");
+        assert_eq!(arg_after(&args, "-start_number"), Some("2"), "{args:?}");
+        // What a damage repair would count on from is that keyframe on the
+        // title's timeline, the one `-ss` is on: 4.021 s, not 86404 s.
+        let began = mgr.sessions.lock().await[&id].keyframe_secs;
+        assert_eq!(began.map(|k| (k * 1000.0).round() as i64), Some(4021));
+        // The native manifest is on the same timeline: 12 s from 0, six
+        // segments, resuming in the third.
+        let manifest = mgr.vod_manifest(&id).await.expect("a finite manifest");
+        assert_eq!(manifest.matches("#EXTINF:").count(), 6, "{manifest}");
+        assert!(
+            manifest.contains("#EXT-X-START:TIME-OFFSET=4.021"),
+            "{manifest}"
+        );
+        mgr.stop(&id).await;
+    }
+
+    // The same, against real media: an MPEG-TS stamped from 86400 s.
+    #[cfg(feature = "requires-ffmpeg")]
+    #[tokio::test]
+    async fn real_ffmpeg_warm_copy_resume_of_a_large_first_pts_ts_starts_at_the_offset() {
+        let Some(ffmpeg) = real_ffmpeg() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("broadcast.ts");
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=24:duration=8",
+            ])
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=8"])
+            .args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .args([
+                "-bf",
+                "2",
+                "-g",
+                "48",
+                "-keyint_min",
+                "48",
+                "-sc_threshold",
+                "0",
+            ])
+            .args(["-c:a", "aac", "-output_ts_offset", "86400", "-f", "mpegts"])
+            .arg(&src)
+            .status()
+            .expect("spawn ffmpeg to build the fixture");
+        assert!(made.success(), "ffmpeg failed to build the fixture");
+
+        let mgr = SessionManager::new(
+            Limiter::new(Caps {
+                max_total: 4,
+                max_cpu: 4,
+            }),
+            ffmpeg.clone(),
+            tmp.path().join("sessions"),
+            HwEncoder::Cpu,
+        );
+        let kf = crate::keyframes::ensure(&mgr.cache_root, &ffmpeg, &src)
+            .await
+            .expect("keyframe probe");
+        assert_eq!(kf.len(), 4, "{kf:?}");
+        assert!(
+            kf[0] < 1.0 && (kf[2] - kf[0] - 4.0).abs() < 0.001,
+            "keyframes every 2 s from the start of the title: {kf:?}"
+        );
+        let id = mgr
+            .start(StartOpts {
+                start_secs: 5,
+                duration_secs: Some(8),
+                ..opts(src.to_str().unwrap())
+            })
+            .await
+            .unwrap();
+        let manifest = mgr.manifest_path(&id).await.unwrap();
+        wait_for(|| std::fs::read_to_string(&manifest).is_ok_and(|m| m.contains("#EXT-X-ENDLIST")))
+            .await;
+        let dir = manifest.parent().unwrap();
+        let listed: Vec<String> = std::fs::read_to_string(&manifest)
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("seg_"))
+            .map(str::to_string)
+            .collect();
+        // From 0 this is four segments of 48 frames; from the keyframe at 4 s,
+        // the last two.
+        assert_eq!(listed, ["seg_00002.ts", "seg_00003.ts"]);
+        let frames: Vec<usize> = listed
+            .iter()
+            .map(|seg| packet_times(&ffmpeg, &dir.join(seg), "v:0").len())
+            .collect();
+        assert_eq!(frames, [48, 48]);
+        mgr.stop(&id).await;
+    }
+
     #[tokio::test]
     async fn only_a_copy_resume_past_segment_zero_seeks_to_a_keyframe() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5256,10 +5386,7 @@ mod tests {
     async fn real_ffmpeg_warm_copy_resume_starts_on_its_keyframe_in_mpegts_and_mp4() {
         let Some(ffmpeg) = real_ffmpeg() else { return };
         let tmp = tempfile::tempdir().unwrap();
-        // The transport stream's keyframe times still count from its 1.4 s
-        // start, so its seek point is that far past the keyframe before the
-        // one copied, and copied audio starts there.
-        for (name, muxer, audio_lead) in [("plain.ts", "mpegts", 1.5), ("plain.mp4", "mp4", 0.1)] {
+        for (name, muxer, audio_lead) in [("plain.ts", "mpegts", 0.1), ("plain.mp4", "mp4", 0.1)] {
             let src = tmp.path().join(name);
             make_clip(
                 &ffmpeg,
@@ -5272,6 +5399,8 @@ mod tests {
                 [48, 48],
                 "{name}: two segments of 48 frames from the keyframe at 4 s: {listed:?}"
             );
+            // On the title's timeline both containers number them alike.
+            assert_eq!(listed, ["seg_00002.ts", "seg_00003.ts"], "{name}");
             let start = |t: &[f64]| t.iter().copied().fold(f64::INFINITY, f64::min);
             let lead = start(&video[0]) - start(&first_audio);
             assert!(
