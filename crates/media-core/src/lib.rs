@@ -22,6 +22,7 @@ pub mod filename;
 pub mod lang_gate;
 pub mod models;
 pub mod playback_budget;
+pub mod plex_import;
 pub mod podcasts;
 pub mod probe;
 pub mod rate_limit;

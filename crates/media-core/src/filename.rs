@@ -288,7 +288,7 @@ fn strip_trailing_year(cleaned: &str) -> String {
 /// Keep this distinct from [`clean`]. `clean` prepares human-readable display
 /// titles and release-tag parsing; this function deliberately produces a more
 /// lossy cross-client identity key.
-fn fold_join_key(text: &str) -> String {
+pub(crate) fn fold_join_key(text: &str) -> String {
     let folded: String = text
         .to_lowercase()
         .nfd()
