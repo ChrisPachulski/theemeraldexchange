@@ -32,6 +32,10 @@ export default defineConfig(({ mode }) => {
       chunkSizeWarningLimit: 520,
     },
     server: {
+      // Agent worktrees live under .claude/worktrees. A changed tsconfig or
+      // index.html in one would reload every page this server has open.
+      // Anchored to this root, so a server run inside a worktree still watches.
+      watch: { ignored: [`${process.cwd()}/.claude/**`] },
       proxy: {
         '/api': { target: backendTarget, changeOrigin: false },
       },
