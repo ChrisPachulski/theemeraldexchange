@@ -32,7 +32,7 @@ STORM_WINDOW_S = 10.0
 TS_JUMP_RELAUNCH_US = 3600000000.0
 
 VIDEO_RE = re.compile(r"Stream #\d+:\d+.*: Video: (\w+)")
-SEG_OPEN_RE = re.compile(r"Opening '[^']*seg_\d+\.ts' for writing")
+SEG_OPEN_RE = re.compile(r"Opening '[^']*seg_(\d+)\.ts' for writing")
 JUMP_RE = re.compile(r"timestamp discontinuity \(stream id=\d+\): (-?\d+)")
 HTTP_ERROR_RE = re.compile(r"^\[https? @ [^\]]+\] HTTP error (\d{3})\b")
 MEDIA_COMPLAINT_RE = re.compile(r"^\[(mpegts|h264|hevc|mpeg2video|aac|ac3|eac3|mp2|mp3)(float)? @ ")

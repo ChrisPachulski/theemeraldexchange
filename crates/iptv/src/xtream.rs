@@ -737,6 +737,17 @@ pub(crate) fn test_public(base: &str) {
     TEST_PUBLIC_PORTS.lock().unwrap().push(port);
 }
 
+/// Take a loopback port off the public list. The list outlives the server
+/// that registered a port, and the system hands freed ports out again: a test
+/// calls this for every port it has just been given, so a port a finished
+/// test called public is private again when another test's internal server
+/// gets it.
+#[cfg(test)]
+pub(crate) fn test_private(base: &str) {
+    let port = Url::parse(base).unwrap().port().unwrap();
+    TEST_PUBLIC_PORTS.lock().unwrap().retain(|p| *p != port);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

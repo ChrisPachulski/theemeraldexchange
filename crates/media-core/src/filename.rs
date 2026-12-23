@@ -707,7 +707,8 @@ pub fn is_season_pack_folder(name: &str) -> bool {
 ///   ([`other_numbering`]: a bare "S01E02 - Title", "S1 EP10", "Show.E02",
 ///   "Show - 517"), with the show from the folder, and emit an `Episode`
 ///   (season/episode 0 when no number resolves), or `Unknown` — but NEVER a
-///   `Movie`.
+///   `Movie`. A name in which none of those reads a number at all is read
+///   once more by the path parser ([`reparsed_episode`]).
 /// - `Movies`: emit `Movie{title,year}` and NEVER an `Episode`, even when a
 ///   spurious `SxxExx` is present in the name.
 /// - `Auto`: identical to [`parse_filename`].
@@ -724,6 +725,110 @@ pub fn classify_with(
     path: &Path,
     name: &str,
     season_dirs: SeasonDirs,
+) -> ParsedName {
+    classify_inner(kind, path, name, season_dirs, true)
+}
+
+/// [`classify`] without the path parser's second reading
+/// ([`reparsed_episode`]): what a name parsed to before that reading
+/// existed. The scanner files a name by it wherever the second reading may
+/// not act (a file that already holds a numbered slot, a show an admin
+/// bound), and its passes that place unnumbered files through TMDB take
+/// their candidates from it.
+pub fn classify_without_fallback(kind: RootKind, path: &Path, name: &str) -> ParsedName {
+    classify_without_fallback_with(kind, path, name, &fs_season_dirs)
+}
+
+/// [`classify_without_fallback`] with the season folders listed by
+/// `season_dirs`.
+pub fn classify_without_fallback_with(
+    kind: RootKind,
+    path: &Path,
+    name: &str,
+    season_dirs: SeasonDirs,
+) -> ParsedName {
+    classify_inner(kind, path, name, season_dirs, false)
+}
+
+/// The episode the path parser ([`crate::release_name::parse_path`]) reads
+/// in a file under a Shows root whose name the readings above found no
+/// number in ([`other_numbering`] is `None`): `(show, season, episode)`.
+/// `folder` is [`show_from_parent`]'s answer for the file. `None` leaves the
+/// file unnumbered, as before, for the scanner's placement passes.
+///
+/// Only ever called for such a name, so a number this module read is never
+/// replaced, and a number it read but would not place (an absolute "Show -
+/// 517" in a show with several seasons, a "Show.E05" loose beside season
+/// folders) stays with the scanner's absolute-number pass. Taken only when
+/// the path parser says episode, with an episode number above 0, and:
+///
+/// - the name is not a year-season one ([`year_season_marker`]): the
+///   scanner maps "S2006E25" onto the season its folder's rows have;
+/// - a season and episode split out of one number ("show.517": S05E17) are
+///   backed by the pack folder's season ("Show.S05.720p/"); alone they are
+///   a guess a series-wide 517 would be misfiled by;
+/// - in a "Season N" folder (N > 0), where the scanner places unnumbered
+///   files by their bare numbers against TMDB's season orders: its season
+///   is N, the episode is below 100 (a larger number there is the `NEE`
+///   form or a series-wide number, both that pass's to read), and no other
+///   number stands alone in the name ([`bare_numbers`]), so that pass could
+///   only have picked the same episode;
+/// - in a "Specials" or "Season 0" folder: never (no season to take);
+/// - anywhere else, the season is the path parser's, else the pack folder's
+///   ("Show.S02.1080p/"), else season 1 when the show folder has no season
+///   folders (as an episode-only number is read); with season folders, or a
+///   folder that cannot be listed, the file stays unnumbered.
+///
+/// The show is the folder's when there is one, else the path parser's title.
+fn reparsed_episode(
+    path: &Path,
+    name: &str,
+    folder: Option<&(String, Option<i64>)>,
+    season_dirs: SeasonDirs,
+) -> Option<(String, i64, i64)> {
+    use crate::release_name::{ReleaseKind, parse_path};
+    if year_season_marker(name).is_some() {
+        return None;
+    }
+    let read = parse_path(path.to_str()?);
+    if read.kind != ReleaseKind::Episode {
+        return None;
+    }
+    let episode = read.episode.filter(|e| *e > 0)?;
+    let pack = folder.and_then(|f| f.1);
+    let bare = bare_numbers(name);
+    let split = read
+        .season
+        .is_some_and(|s| bare.iter().any(|n| *n >= 100 && *n == s * 100 + episode));
+    if split && read.season != pack {
+        return None;
+    }
+    let parent = path.parent().and_then(|p| p.file_name()?.to_str());
+    let season = match parent.and_then(crate::show_match::season_dir_number) {
+        Some(season) if season > 0 => {
+            let alone = bare.iter().all(|n| *n == episode);
+            (read.season == Some(season) && episode < 100 && alone).then_some(season)?
+        }
+        Some(_) => return None,
+        None if parent.is_some_and(|p| p.trim().eq_ignore_ascii_case("specials")) => return None,
+        None => match read.season.filter(|s| *s >= 0).or(pack) {
+            Some(season) => season,
+            None => resolve_numbering(path, Numbering::InSeason(episode), season_dirs)?.0,
+        },
+    };
+    let show = match folder {
+        Some((show, _)) => show.clone(),
+        None => read.title.trim().to_string(),
+    };
+    (!show.is_empty()).then_some((show, season, episode))
+}
+
+fn classify_inner(
+    kind: RootKind,
+    path: &Path,
+    name: &str,
+    season_dirs: SeasonDirs,
+    fallback: bool,
 ) -> ParsedName {
     let stem = strip_extension(name);
 
@@ -754,7 +859,9 @@ pub fn classify_with(
             // not a better name), and a number the folder cannot place leaves
             // an Episode with unknown season/episode rather than ever
             // producing a movies row.
-            let numbered = other_numbering(stem)
+            let read = other_numbering(stem);
+            let unread = read.is_none();
+            let numbered = read
                 .and_then(|(n, prefix)| Some((resolve_numbering(path, n, season_dirs)?, prefix)));
             let folder = show_from_parent(path);
             match (numbered, folder) {
@@ -770,12 +877,29 @@ pub fn classify_with(
                         episode,
                     }
                 }
-                (_, Some((show, pack))) => ParsedName::Episode {
-                    show,
-                    season: pack.unwrap_or(0),
-                    episode: 0,
-                },
-                (_, None) => ParsedName::Unknown,
+                (_, folder) => {
+                    // No number was read in the name at all: the path
+                    // parser's reading, where it may act.
+                    if fallback
+                        && unread
+                        && let Some((show, season, episode)) =
+                            reparsed_episode(path, name, folder.as_ref(), season_dirs)
+                    {
+                        return ParsedName::Episode {
+                            show,
+                            season,
+                            episode,
+                        };
+                    }
+                    match folder {
+                        Some((show, pack)) => ParsedName::Episode {
+                            show,
+                            season: pack.unwrap_or(0),
+                            episode: 0,
+                        },
+                        None => ParsedName::Unknown,
+                    }
+                }
             }
         }
     }
@@ -1550,6 +1674,171 @@ mod tests {
         assert_eq!(season_digits_episode(&[100], 1), None);
         assert_eq!(season_digits_episode(&[38], 0), None);
         assert_eq!(season_digits_episode(&[121, 122], 1), None);
+    }
+}
+
+#[cfg(test)]
+mod second_reading {
+    use super::*;
+
+    fn dirs(seasons: &'static [i64]) -> impl Fn(&Path) -> Option<Vec<i64>> {
+        move |_| Some(seasons.to_vec())
+    }
+
+    fn both(path: &str, seasons: &'static [i64]) -> (ParsedName, ParsedName) {
+        let path = Path::new(path);
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let list = dirs(seasons);
+        (
+            classify_without_fallback_with(RootKind::Shows, path, name, &list),
+            classify_with(RootKind::Shows, path, name, &list),
+        )
+    }
+
+    fn episode(show: &str, season: i64, episode: i64) -> ParsedName {
+        ParsedName::Episode {
+            show: show.into(),
+            season,
+            episode,
+        }
+    }
+
+    #[test]
+    fn a_name_no_reading_numbered_takes_the_path_parsers_episode() {
+        // Loose in a show folder with no season folders: season 1, as an
+        // episode-only number is read.
+        let (old, new) = both("/tv/Glass Harbor/Glass Harbor 07 [720p].mkv", &[]);
+        assert_eq!(old, episode("Glass Harbor", 0, 0));
+        assert_eq!(new, episode("Glass Harbor", 1, 7));
+        // Its own season in the name.
+        let (old, new) = both(
+            "/tv/Glass Harbor/Glass Harbor Season 2 Episode 7.mkv",
+            &[1, 2],
+        );
+        assert_eq!(old, episode("Glass Harbor", 0, 0));
+        assert_eq!(new, episode("Glass Harbor", 2, 7));
+        // The folder's season, when the path parser read the same one.
+        let (old, new) = both("/tv/Glass Harbor/Season 2/Glass Harbor 07.mkv", &[1, 2]);
+        assert_eq!(old, episode("Glass Harbor", 0, 0));
+        assert_eq!(new, episode("Glass Harbor", 2, 7));
+        // The pack folder's season, which also backs a split number.
+        let pack = "/tv/Glass.Harbor.S02.1080p.WEB-GRP";
+        let (old, new) = both(&format!("{pack}/Glass Harbor 07.mkv"), &[]);
+        assert_eq!(old, episode("Glass Harbor", 2, 0));
+        assert_eq!(new, episode("Glass Harbor", 2, 7));
+        let (_, new) = both(&format!("{pack}/glass.harbor.207.hdtv.mkv"), &[]);
+        assert_eq!(new, episode("Glass Harbor", 2, 7));
+    }
+
+    #[test]
+    fn the_show_stays_the_folders() {
+        let (_, new) = both("/tv/Glass Harbor/[Grp] Tide Pools 07 [720p].mkv", &[]);
+        assert_eq!(new, episode("Glass Harbor", 1, 7));
+    }
+
+    #[test]
+    fn a_file_the_placement_passes_read_is_left_to_them() {
+        for (path, seasons) in [
+            // Loose beside season folders: no season to take.
+            ("/tv/Glass Harbor/Glass Harbor 07 [720p].mkv", &[1, 2][..]),
+            // A large number in a season folder: series-wide, or `NEE`.
+            ("/tv/Glass Harbor/Season 15/Glass Harbor 517.mkv", &[15]),
+            (
+                "/tv/Glass Harbor/Season 1/glass.harbor.121.dvdrip.mkv",
+                &[1],
+            ),
+            // Two bare numbers: TMDB's episode titles pick between them.
+            ("/tv/Glass Harbor/Season 3/Glass Harbor 3 07.mkv", &[3]),
+            // A split number nothing backs.
+            ("/tv/Glass Harbor/glass.harbor.517.hdtv.x264-grp.mkv", &[]),
+            // Specials have no season to take.
+            ("/tv/Glass Harbor/Specials/Glass Harbor 03.mkv", &[]),
+            ("/tv/Glass Harbor/Season 0/Glass Harbor 03.mkv", &[]),
+            // Nothing the path parser reads as an episode either.
+            ("/tv/Glass Harbor/Season 2/random clip.mkv", &[2]),
+        ] {
+            let (old, new) = both(path, seasons);
+            assert_eq!(new, old, "{path}");
+            assert!(
+                matches!(old, ParsedName::Episode { episode: 0, .. }),
+                "{path}: {old:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_the_older_readings_gave_is_never_replaced() {
+        for (path, seasons, want) in [
+            (
+                "/tv/Glass Harbor/Glass.Harbor.S03E04.720p.mkv",
+                &[][..],
+                (3, 4),
+            ),
+            ("/tv/Glass Harbor/Season 3/S03E04 - Tide.mkv", &[3], (3, 4)),
+            (
+                "/tv/Glass Harbor/Season 3/Glass.Harbor.E05.mkv",
+                &[3],
+                (3, 5),
+            ),
+            ("/tv/Glass Harbor/Glass Harbor - 05.mkv", &[], (1, 5)),
+            ("/tv/Glass Harbor/Glass Harbor S1 EP10.mkv", &[], (1, 10)),
+            // One Piece numbering, misread on purpose by neither.
+            ("/tv/Glass Harbor/Glass Harbor S01E1056.mkv", &[], (1, 105)),
+        ] {
+            let (old, new) = both(path, seasons);
+            assert_eq!(old, episode("Glass Harbor", want.0, want.1), "{path}");
+            assert_eq!(new, old, "{path}");
+        }
+        // A number read but not placed stays unplaced: the absolute-number
+        // pass counts it through TMDB's season orders, the year-season one
+        // takes its folder's season.
+        for (path, seasons) in [
+            (
+                "/tv/Glass Harbor/Season 15/Glass Harbor - 517.mkv",
+                &[14, 15][..],
+            ),
+            ("/tv/Glass Harbor/Glass.Harbor.E05.mkv", &[1, 2]),
+            (
+                "/tv/Glass Harbor/Season 2006/Glass Harbor - S2006E25 - Lanterns.mkv",
+                &[2006],
+            ),
+        ] {
+            let (old, new) = both(path, seasons);
+            assert_eq!(old, episode("Glass Harbor", 0, 0), "{path}");
+            assert_eq!(new, old, "{path}");
+        }
+    }
+
+    #[test]
+    fn films_and_rootless_names_read_as_before() {
+        let none = dirs(&[]);
+        for path in [
+            "/films/Tallow Street (2011)/Tallow.Street.TRUEFRENCH.DVDRip.XviD-GRP.avi",
+            "/films/Glass Harbor/Glass Harbor 07 [720p].mkv",
+            "/films/Glass.Harbor.S03E04.720p.mkv",
+        ] {
+            let path = Path::new(path);
+            let name = path.file_name().unwrap().to_str().unwrap();
+            for kind in [RootKind::Movies, RootKind::Auto] {
+                assert_eq!(
+                    classify_with(kind, path, name, &none),
+                    classify_without_fallback_with(kind, path, name, &none),
+                    "{kind:?} {path:?}"
+                );
+            }
+            assert!(matches!(
+                classify_with(RootKind::Movies, path, name, &none),
+                ParsedName::Movie { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn a_reversed_name_is_still_refused() {
+        let path = Path::new("/tv/Glass Harbor/vkm.p027.70E20S.robraH.ssalG.mkv");
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let old = classify_without_fallback_with(RootKind::Shows, path, name, &dirs(&[]));
+        assert_eq!(classify_with(RootKind::Shows, path, name, &dirs(&[])), old);
     }
 }
 

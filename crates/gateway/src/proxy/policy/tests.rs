@@ -193,6 +193,7 @@ const MEDIA: &[(&str, &str, For)] = &[
     ("POST", "/api/media/match/{kind}/{id}", For::Admins),
     ("GET", "/api/media/duplicates", For::Admins),
     ("GET", "/api/media/language-checks", For::Admins),
+    ("GET", "/api/media/second-reading", For::Admins),
     (
         "GET",
         "/api/media/stream/{kind}/{id}",

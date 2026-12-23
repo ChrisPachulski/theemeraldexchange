@@ -49,6 +49,10 @@ pub struct Config {
     /// THEME_MUSIC_DISABLED=1: this install has no show theme songs, so the
     /// apps hide their Theme music setting (the App Review server).
     pub theme_music_disabled: bool,
+    /// ORIGINAL_DECODERS: formats the Apple apps may decode themselves when they
+    /// play an original file. Off unless named, because some may need a patent
+    /// licence where the app is distributed.
+    pub original_decoders: Vec<&'static str>,
     pub media_core_url: String,
     pub transcoder_url: String,
     /// media.db: read only (media-core owns every write).
@@ -221,6 +225,7 @@ impl Config {
                 get("THEME_MUSIC_DISABLED").as_deref(),
                 Some("1" | "true")
             ),
+            original_decoders: original_decoders(get("ORIGINAL_DECODERS").as_deref()),
             media_core_url: by_env(
                 "MEDIA_CORE_URL",
                 "http://media-core:8002",
@@ -362,6 +367,19 @@ fn safe_origin(value: &str) -> String {
         }
         _ => "invalid_origin".into(),
     }
+}
+
+/// The names the apps know, in their spelling; anything else is ignored.
+fn original_decoders(list: Option<&str>) -> Vec<&'static str> {
+    let asked: Vec<String> = list
+        .unwrap_or_default()
+        .split(',')
+        .map(|n| n.trim().to_ascii_lowercase())
+        .collect();
+    ["dts", "dtsUnpublished", "truehd", "dolbyVision7"]
+        .into_iter()
+        .filter(|known| asked.iter().any(|a| *a == known.to_ascii_lowercase()))
+        .collect()
 }
 
 #[cfg(test)]

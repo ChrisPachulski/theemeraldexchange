@@ -24,10 +24,43 @@ const SECRET: &str = "ssssssssssssssssssssssssssssssssssssssss";
 type Hits = Arc<Mutex<Vec<String>>>;
 
 async fn spawn(app: Router) -> String {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    serve(
+        tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        app,
+    )
+}
+
+/// Serve `app` on a listener the test has just bound. A port the system has
+/// just handed out belongs to nobody else, so whatever an earlier test said
+/// about it is stale: it is private until `public` says otherwise.
+fn serve(l: tokio::net::TcpListener, app: Router) -> String {
     let base = format!("http://{}", l.local_addr().unwrap());
+    crate::xtream::test_private(&base);
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     base
+}
+
+/// The guard that keeps redirects out of internal hosts must not be fooled by
+/// port reuse between tests: a port one test registered as a public host and
+/// then released is private again when the next server gets it. (Seen on
+/// GitHub 2026-12-23: the redirect test below read "secret" from its own
+/// internal server, whose port an earlier test had called public.)
+#[tokio::test]
+async fn a_port_a_finished_test_called_public_is_private_again_when_reused() {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    test_public(&base);
+    let url = reqwest::Url::parse(&format!("{base}/x.ts")).unwrap();
+    assert!(crate::xtream::guard(&url).await.is_ok());
+    drop(l);
+    // The same port again, as an internal server would get it.
+    let internal = serve(
+        tokio::net::TcpListener::bind(addr).await.unwrap(),
+        Router::new().fallback(|| async { "secret" }),
+    );
+    assert_eq!(internal, base);
+    assert!(crate::xtream::guard(&url).await.is_err());
 }
 
 /// A loopback server the tests register as a public host (a CDN).
@@ -1869,6 +1902,57 @@ async fn remux_setup_early(run: &str, early: &str) -> (T, Fake) {
     (setup_with(Router::new(), &p).await, fake)
 }
 
+thread_local! {
+    static LOGS: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct ThreadLogs;
+
+impl std::io::Write for ThreadLogs {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        LOGS.with(|l| l.borrow_mut().extend_from_slice(b));
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Keep what this test's thread logs from here on (a current-thread runtime
+/// runs the remux supervisor on the test's own thread). One global subscriber
+/// writing to a per-thread buffer: a thread-local `set_default` loses events
+/// to tracing's global interest cache when other tests run beside it.
+fn capture_logs() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(|| ThreadLogs)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("no other global tracing subscriber in the iptv tests");
+    });
+    LOGS.with(|l| l.borrow_mut().clear());
+}
+
+/// Wait until the supervisor has read `n` of the stub's "Opening
+/// 'seg_00004.ts' for writing" lines. It logs each one only after arming the
+/// stall watchdog with it, so from here the watchdog runs on the clock the
+/// test is about to advance. Without this the test raced the supervisor's
+/// stderr read: a clock advanced first left the watchdog to arm afterwards,
+/// 12 real seconds from then.
+async fn stall_armed(n: usize) {
+    until("the stall watchdog to arm", || {
+        LOGS.with(|l| {
+            String::from_utf8_lossy(&l.borrow())
+                .matches("seg_00004.ts' for writing")
+                .count()
+                >= n
+        })
+    })
+    .await;
+}
+
 fn manifest_uri(id: &str, sub: &str) -> String {
     format!(
         "/api/iptv/stream/live/{id}/remux/index.m3u8?t={}",
@@ -2048,12 +2132,13 @@ async fn the_manifest_starts_a_remux_and_serves_stable_signed_segment_urls() {
 
 #[tokio::test]
 async fn recovery_an_early_stall_keeps_the_published_window_for_one_same_feed_retry() {
-    let stalled = format!(
-        "echo 'Output #0, hls' >&2\n{SEGS}\
-         echo \"Opening 'seg_00004.ts' for writing\" >&2\n{LIVE}"
-    );
-    let (t, fake) = remux_setup(&stalled).await;
-    fake.again(&stalled);
+    capture_logs();
+    let opening = "echo \"Opening 'seg_00004.ts' for writing\" >&2\n";
+    let (t, fake) = remux_setup(&format!("echo 'Output #0, hls' >&2\n{SEGS}{opening}{LIVE}")).await;
+    // The retry opens one more segment and stalls too. Like ffmpeg with
+    // append_list it leaves the published segments alone: a stub that wrote
+    // them again truncated seg_00000.ts under the read below.
+    fake.again(&format!("echo 'Output #0, hls' >&2\n{opening}{LIVE}"));
     let pl = t.watch("10").await;
     assert_eq!(pl.status, StatusCode::OK);
     let body = pl.text();
@@ -2066,9 +2151,10 @@ async fn recovery_an_early_stall_keeps_the_published_window_for_one_same_feed_re
 
     // A burst filled the player, then the input dried up before 20 s.
     // Keep serving the already advertised segments during the redial.
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(13)).await;
-    tokio::time::resume();
+    stall_armed(1).await;
+    pass(13).await;
+    // The retry is spawned after this instant.
+    let retried_after = Instant::now();
     until("early stall detected", || {
         fake.pids().len() == 2 || t.remux_session("10").is_none()
     })
@@ -2088,9 +2174,16 @@ async fn recovery_an_early_stall_keeps_the_published_window_for_one_same_feed_re
         assert_eq!(args[input + 1], format!("{}/live/u/p/10.ts", t.panel));
     }
     // A second short-lived failure must fall back to the normal cooldown.
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(19)).await;
-    tokio::time::resume();
+    // Its stall is due 12 s after it armed; a retry would need it to have
+    // run 20 s. Advancing a fixed 19 s left under 1 s of real time between
+    // the retry's spawn and here before the clock read 20 s and a third dial
+    // was allowed. Go just past the stall instead.
+    stall_armed(2).await;
+    pass_ms(12_100).await;
+    assert!(
+        retried_after.elapsed() < Duration::from_secs(20),
+        "the retry must still be short-lived for this to prove anything"
+    );
     until("no third dial", || t.remux_session("10").is_none()).await;
     assert_eq!(fake.pids().len(), 2);
 }
@@ -2107,15 +2200,25 @@ fn dialed_feeds(fake: &Fake) -> Vec<String> {
 
 /// Let the watchdogs see `secs` go by.
 async fn pass(secs: u64) {
+    pass_ms(secs * 1000).await;
+}
+
+async fn pass_ms(ms: u64) {
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(secs)).await;
+    tokio::time::advance(Duration::from_millis(ms)).await;
     tokio::time::resume();
+}
+
+/// Let the watchdogs see the clock reach `at`.
+async fn pass_to(at: Instant) {
+    pass_ms(at.saturating_duration_since(Instant::now()).as_millis() as u64).await;
 }
 
 /// 2026-12-17 21:23Z: "US: MGM+ Drive In" stalled, its in-place retry got no
 /// video, and every later dial went back to it for 70 s. Its twin stood by.
 #[tokio::test]
 async fn a_feed_that_stalls_and_does_not_come_back_hands_over_to_its_sibling() {
+    capture_logs();
     let (t, fake) = remux_setup(&format!(
         "{SEGS}case \"$*\" in */10.ts*) echo 'Output #0, hls' >&2\n\
          echo \"Opening 'seg_00004.ts' for writing\" >&2;; esac\n{LIVE}"
@@ -2130,7 +2233,7 @@ async fn a_feed_that_stalls_and_does_not_come_back_hands_over_to_its_sibling() {
     };
     let first = t.watch("10").await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.text());
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    stall_armed(1).await;
     pass(13).await;
     until("the in-place retry", || fake.pids().len() == 2).await;
     pass(19).await;
@@ -2159,7 +2262,13 @@ async fn a_poll_that_joined_a_failing_start_redials_the_sibling() {
     let uri = manifest_uri("10", "plex:42");
     let clock = async {
         until("the first dial", || fake.pids().len() == 1).await;
-        pass(16).await;
+        // The poll gives up MANIFEST_WAIT (15 s) after the dial and the
+        // supervisor ends the start 18 s after it. Land between the two
+        // counted from the dial itself: a fixed 16 s from here added the
+        // real time the stub took to start, and past 2 s of that the start
+        // failed under the first poll, which then dialed the sibling.
+        let dialed = t.state.streams.live.get_active("10", "plex:42").unwrap();
+        pass_to(dialed.started_at + MANIFEST_WAIT + Duration::from_millis(1500)).await;
     };
     let (first, ()) = tokio::join!(t.watch("10"), clock);
     assert_eq!(first.json(), json!({"error": "remux_warming"}));

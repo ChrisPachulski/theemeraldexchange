@@ -7,7 +7,8 @@
 //! and whoever needs it preempts it.
 //!
 //! Each child has one supervisor task that reads its stderr (codec probe,
-//! timestamp storm and single-jump detectors, segment-stall watchdog), signals
+//! timestamp storm and single-jump detectors, segment-stall watchdog), checks
+//! that a copy session's segments still decode once ffmpeg complains, signals
 //! it, and on exit tags dead feeds, relaunches in place or cleans up.
 
 use std::collections::{HashMap, HashSet};
@@ -32,6 +33,7 @@ use crate::egress::{Egress, FFMPEG_PROXIED_PROTOCOLS};
 use crate::fingerprint::{FP_FPS, FP_FRAME_BYTES};
 use crate::streams::{DEAD_FEED_CLEAN_EOF, DeadFeeds, UPSTREAM_USER_AGENT, encode_uri_component};
 
+pub mod boot_sweep;
 mod cadence;
 mod delivery;
 mod history;
@@ -74,10 +76,16 @@ const MAX_FRAME_BYTES: usize = FP_FRAME_BYTES * FP_FPS * 120;
 static VIDEO_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Stream #\d+:\d+.*: Video: (\w+)").unwrap());
 static SEG_OPEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Opening '[^']*seg_\d+\.ts' for writing").unwrap());
+    LazyLock::new(|| Regex::new(r"Opening '[^']*seg_(\d+)\.ts' for writing").unwrap());
 static INPUT_STREAM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*Stream #0:\d+.*?: (Audio|Video): ").unwrap());
 static RATE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r", [1-9]\d* Hz\b").unwrap());
+/// The H.264 parser of a video-copy session refusing what it is given.
+static H264_COMPLAINT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[(NULL|h264) @ ").unwrap());
+/// Closed segments checked after one warning: the one being written when it
+/// came may still start with a good picture, the next cannot.
+const OUTPUT_CHECKS: u8 = 2;
 static JUMP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"timestamp discontinuity \(stream id=\d+\): (-?\d+)").unwrap());
 static HTTP_ERROR_RE: LazyLock<Regex> =
@@ -184,6 +192,9 @@ pub(crate) enum Verdict {
     Patient,
     /// FFmpeg reports corrections too. Only stalled output calls for a redial.
     WatchClock(String),
+    /// A copy session's H.264 parser rejects packet after packet: the
+    /// provider may have changed codec on the open connection.
+    WatchOutput(String),
 }
 
 /// The stderr reader's state for one ffmpeg launch.
@@ -198,6 +209,8 @@ pub(crate) struct Probe {
     video_described: bool,
     storm_count: u32,
     storm_start: Option<Instant>,
+    complaints: u32,
+    complaints_start: Option<Instant>,
     input_opened: bool,
     got_bytes: bool,
     http_status: Option<u16>,
@@ -215,6 +228,8 @@ impl Probe {
             codec_decided: false,
             storm_count: 0,
             storm_start: None,
+            complaints: 0,
+            complaints_start: None,
             input_opened: false,
             got_bytes: false,
             http_status: None,
@@ -239,6 +254,12 @@ impl Probe {
     /// The launch will not be thrown away for a longer probe.
     pub fn settled(&self) -> bool {
         !self.judge_probe
+    }
+
+    /// The input was read as H.264 and is being copied, so every published
+    /// segment is promised to hold H.264 pictures.
+    pub fn copies_h264(&self) -> bool {
+        !self.reencode && self.codec_decided
     }
 
     pub fn line(&mut self, line: &str, now: Instant) -> Verdict {
@@ -284,6 +305,24 @@ impl Probe {
             }
         }
         let arm_stall = SEG_OPEN_RE.is_match(line);
+        // Before the output starts these come from the input probe's decoder
+        // joining mid-GOP. A re-encode's decoder conceals its own errors.
+        if self.saw_output && self.copies_h264() && H264_COMPLAINT_RE.is_match(line) {
+            if self
+                .complaints_start
+                .is_none_or(|s| now.duration_since(s) > self.storm_window)
+            {
+                self.complaints_start = Some(now);
+                self.complaints = 0;
+            }
+            self.complaints += 1;
+            if self.complaints == TS_STORM_LINES {
+                return Verdict::WatchOutput(format!(
+                    "H.264 parser rejecting the copied video (lines={})",
+                    self.complaints
+                ));
+            }
+        }
         if line.contains("timestamp discontinuity") {
             let jump: f64 = JUMP_RE
                 .captures(line)
@@ -842,7 +881,7 @@ impl Remux {
         let film = self.0.picture_checks && self.is_film(stream_id);
         let ms = chrono::Utc::now().timestamp_millis();
         let session_id = format!("remux:{stream_id}:{}:{ms}", safe_id_part(sub));
-        let dir = sh.tmp_dir.join(session_id.replace([':', '/'], "_"));
+        let dir = sh.tmp_dir.join(boot_sweep::session_dir_name(&session_id));
         std::fs::create_dir_all(&dir).map_err(|e| format!("remux dir: {e}"))?;
         let plan = Plan {
             session_id: session_id.clone(),
@@ -1110,7 +1149,7 @@ fn clear_dir(dir: &Path) {
 }
 
 fn remove_dir(dir: &Path) {
-    // Best effort; a stale dir is swept by the next session's exit at worst.
+    // Best effort; what a failure leaves is swept at the next boot.
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1151,12 +1190,16 @@ async fn supervise(
         let mut watch_cadence = sh.picture_checks && !plan.film;
         let mut film_found = false;
         let mut patient_found = false;
+        // Closed segments still to check after a warning on a copy session.
+        let mut output_checks = 0u8;
+        let mut undecodable = false;
         // A block, so the watchers' borrows of `plan` end before a relaunch edits it.
         let status = {
             let watch = picture::watch(&remux, &plan, !initial_launch, &static_picture);
             tokio::pin!(watch);
             let cadence = cadence::watch(&remux, &plan, !initial_launch);
             tokio::pin!(cadence);
+            let mut output_check = None;
             loop {
                 tokio::select! {
                     st = child.wait(), if exited.is_none() => {
@@ -1199,6 +1242,23 @@ async fn supervise(
                         kill(&plan, &mut child, "repeated picture and stalled media clock", true, spawned);
                         killed = true;
                         stall = None;
+                    }
+                    ok = async { output_check.as_mut().expect("guarded").await },
+                        if output_check.is_some() && !killed && term_kill.is_none() =>
+                    {
+                        output_check = None;
+                        if ok == Some(false) {
+                            // Segments keep appearing, so no stall would ever end
+                            // this. Same source, slot and playlist; the next child
+                            // decodes whatever the provider sends now.
+                            output_checks = 0;
+                            undecodable = true;
+                            relaunch = true;
+                            run.outcome = "reencode";
+                            kill(&plan, &mut child, "copied segments no longer hold H.264 pictures; re-encoding", true, spawned);
+                            killed = true;
+                            stall = None;
+                        }
                     }
                     seg = lines.next_segment(), if stderr_open => {
                         let Ok(Some(raw)) = seg else {
@@ -1257,7 +1317,15 @@ async fn supervise(
                                 // Only an actual new segment can extend the deadline.
                                 // Reopening here can replay the very same damaged packet.
                                 stall.get_or_insert_with(|| first_segment_deadline.min(Instant::now() + t.stall));
+                                // A new segment is progress only if it still plays.
+                                if probe.copies_h264() {
+                                    output_checks = OUTPUT_CHECKS;
+                                }
                                 tracing::warn!(session_id = plan.session_id, "{reason}; watching segment progress");
+                            }
+                            Verdict::WatchOutput(reason) => {
+                                output_checks = OUTPUT_CHECKS;
+                                tracing::warn!(session_id = plan.session_id, "{reason}; checking the next segments");
                             }
                             Verdict::Log { arm_stall } => {
                                 if arm_stall {
@@ -1275,6 +1343,13 @@ async fn supervise(
                                         run.first_listed_ms = Some(spawned.elapsed().as_millis() as i64);
                                     }
                                     stall = Some(Instant::now() + t.stall);
+                                    // Opening segment N closed segment N-1.
+                                    if output_checks > 0 && output_check.is_none()
+                                        && let Some(closed) = opened_segment(line).and_then(|n| n.checked_sub(1))
+                                    {
+                                        output_checks -= 1;
+                                        output_check = Some(Box::pin(picture::decodes(&remux, &plan, closed)));
+                                    }
                                 }
                                 tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
                             }
@@ -1333,6 +1408,9 @@ async fn supervise(
         };
         if film_found {
             plan.film = true;
+            plan.reencode = true;
+        }
+        if undecodable {
             plan.reencode = true;
         }
         let lived = spawned.elapsed();
@@ -1453,6 +1531,11 @@ async fn supervise(
             }
         }
     }
+}
+
+/// The sequence number in ffmpeg's "Opening 'seg_00012.ts' for writing".
+fn opened_segment(line: &str) -> Option<u64> {
+    SEG_OPEN_RE.captures(line)?[1].parse().ok()
 }
 
 /// Stop the stalled process. Its replacement, if any, waits for it to exit.

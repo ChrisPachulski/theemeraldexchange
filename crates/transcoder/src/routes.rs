@@ -37,8 +37,9 @@ use serde_json::{Value, json};
 use crate::concurrency::Busy;
 use crate::langid::{LangId, LangIdRequest};
 use crate::plan::{
-    TranscodePlan, may_copy_dolby_vision, needs_audio_start_probe, plan_sidecar_subtitle,
-    plan_transcode, plan_transcode_forced, reencode_late_packet_configured_audio,
+    ShortAudio, StreamEnds, TranscodePlan, may_copy_dolby_vision, needs_audio_start_probe,
+    pad_short_audio, plan_sidecar_subtitle, plan_transcode, plan_transcode_forced,
+    reencode_late_packet_configured_audio, short_primary_audio,
 };
 use crate::session::{SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index};
 
@@ -444,8 +445,8 @@ async fn probe_dolby_vision(ffmpeg_bin: &str, path: &str) -> bool {
         "-show_streams",
         "-print_format",
         "json",
-        path,
     ]);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     let output = match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
@@ -475,8 +476,8 @@ async fn probe_audio_start_secs(ffmpeg_bin: &str, path: &str) -> HashMap<i64, f6
         "stream=index,start_time",
         "-print_format",
         "json",
-        path,
     ]);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
@@ -502,6 +503,152 @@ fn parse_stream_start_secs(stdout: &[u8]) -> HashMap<i64, f64> {
             Some((index, start))
         })
         .collect()
+}
+
+/// End time (seconds from the file start) of the first video stream and of
+/// every audio stream in `path`. A header-only read (~40 ms): MP4 carries a
+/// per-stream `duration`, Matroska a per-stream `DURATION` tag. Bounded by a
+/// timeout; ANY failure returns empty ends, which leaves the plan unchanged.
+async fn probe_stream_ends(ffmpeg_bin: &str, path: &str) -> StreamEnds {
+    let mut cmd = tokio::process::Command::new(ffprobe_bin(ffmpeg_bin));
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=index,codec_type,duration:stream_tags=DURATION",
+        "-print_format",
+        "json",
+    ]);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::null());
+    match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
+        Some(o) if o.status.success() => parse_stream_ends(&o.stdout),
+        _ => StreamEnds::default(),
+    }
+}
+
+/// Seconds from ffprobe's `duration` ("8.000000") or a Matroska `DURATION`
+/// tag ("00:00:03.021000000").
+fn parse_duration_secs(text: &str) -> Option<f64> {
+    let mut secs = 0.0;
+    for part in text.trim().split(':') {
+        secs = secs * 60.0 + part.parse::<f64>().ok().filter(|v| *v >= 0.0)?;
+    }
+    (secs.is_finite() && secs > 0.0).then_some(secs)
+}
+
+/// Parse [`probe_stream_ends`]' ffprobe output. A stream with neither a
+/// `duration` nor a `DURATION` tag is left out.
+fn parse_stream_ends(stdout: &[u8]) -> StreamEnds {
+    let mut ends = StreamEnds::default();
+    let Ok(doc) = serde_json::from_slice::<Value>(stdout) else {
+        return ends;
+    };
+    for s in doc
+        .get("streams")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let end = s
+            .get("duration")
+            .and_then(Value::as_str)
+            .and_then(parse_duration_secs)
+            .or_else(|| {
+                s.get("tags")?
+                    .get("DURATION")?
+                    .as_str()
+                    .and_then(parse_duration_secs)
+            });
+        let (Some(end), Some(index)) = (end, s.get("index").and_then(Value::as_i64)) else {
+            continue;
+        };
+        match s.get("codec_type").and_then(Value::as_str) {
+            Some("video") if ends.video.is_none() => ends.video = Some(end),
+            Some("audio") => {
+                ends.audio.insert(index, end);
+            }
+            _ => {}
+        }
+    }
+    ends
+}
+
+/// How long a stretch [`audio_packet_after`] reads at each of its two spots.
+const SHORT_AUDIO_CONFIRM_WINDOW_SECS: f64 = 10.0;
+/// A packet this far past the claimed end proves the claim wrong (one AAC
+/// frame is ~21 ms, so a correct header leaves nothing here).
+const SHORT_AUDIO_CONFIRM_MARGIN_SECS: f64 = 0.5;
+
+/// Whether audio stream `short.stream_index` has a packet after the end its
+/// header claims: `Some(true)` = the claim is stale, `Some(false)` = two
+/// bounded reads (right after the claimed end, and the last seconds of the
+/// file) found none, `None` = the probe failed. Each read is a seek plus
+/// [`SHORT_AUDIO_CONFIRM_WINDOW_SECS`] of packets, never the whole file.
+async fn audio_packet_after(ffmpeg_bin: &str, path: &str, short: &ShortAudio) -> Option<bool> {
+    let threshold = short.audio_end + SHORT_AUDIO_CONFIRM_MARGIN_SECS;
+    let tail = (short.video_end - SHORT_AUDIO_CONFIRM_WINDOW_SECS).max(threshold);
+    let w = SHORT_AUDIO_CONFIRM_WINDOW_SECS;
+    let mut cmd = tokio::process::Command::new(ffprobe_bin(ffmpeg_bin));
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        &short.stream_index.to_string(),
+        "-read_intervals",
+        &format!("{threshold:.3}%+{w},{tail:.3}%+{w}"),
+        "-show_entries",
+        "packet=pts_time",
+        "-of",
+        "csv=p=0",
+    ]);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::null());
+    match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
+        Some(o) if o.status.success() => Some(any_packet_after(&o.stdout, threshold)),
+        _ => None,
+    }
+}
+
+/// True when ffprobe's `packet=pts_time` csv lists a packet later than
+/// `threshold`. A seek lands on the keyframe BEFORE the interval, so earlier
+/// packets are in the output too and must not count.
+fn any_packet_after(stdout: &[u8], threshold: f64) -> bool {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|l| l.trim().trim_end_matches(',').parse::<f64>().ok())
+        .any(|pts| pts > threshold)
+}
+
+/// Pad the plan's primary audio with trailing silence when it really ends
+/// well before the video (see [`pad_short_audio`]). The header's claim is
+/// acted on only after a packet read found nothing past the claimed end; a
+/// stale tag, a failed probe or any other doubt leaves `plan` untouched.
+/// Returns what was confirmed when the plan changed.
+pub(crate) async fn pad_confirmed_short_audio(
+    ffmpeg_bin: &str,
+    path: &str,
+    plan: &mut TranscodePlan,
+    row: &MediaFileRow,
+    caps: &ClientCaps,
+) -> Option<ShortAudio> {
+    let ends = probe_stream_ends(ffmpeg_bin, path).await;
+    let short = short_primary_audio(plan, row, &ends)?;
+    match audio_packet_after(ffmpeg_bin, path, &short).await {
+        Some(false) => pad_short_audio(plan, row, caps, &short).then_some(short),
+        Some(true) => {
+            tracing::info!(
+                path,
+                stream = short.stream_index,
+                claimed_end = short.audio_end,
+                "audio DURATION in the header is stale (packets exist past it); plan kept"
+            );
+            None
+        }
+        None => None,
+    }
 }
 
 /// `POST /api/transcode/grant` — plan + start. Direct-play files return a plan
@@ -631,6 +778,30 @@ async fn grant(
         }
     }
 
+    // A primary audio track that ends well before the video freezes an MSE
+    // player where the audio stops (see pad_short_audio). A header-only probe
+    // (~40 ms) on every finite transcode grant, and a packet read to confirm
+    // only when the header claims a short track; any doubt keeps the plan.
+    if matches!(plan, TranscodePlan::Transcode { .. })
+        && row.duration_secs.is_some()
+        && let Some(short) = pad_confirmed_short_audio(
+            state.sessions.ffmpeg_bin(),
+            &input_path,
+            &mut plan,
+            &row,
+            &caps,
+        )
+        .await
+    {
+        tracing::info!(
+            media_kind = %media_kind,
+            media_id = %media_id,
+            audio_end = short.audio_end,
+            video_end = short.video_end,
+            "audio ends before the video; re-encoding it with trailing silence"
+        );
+    }
+
     if let TranscodePlan::DirectPlay { reason } = &plan {
         return Json(json!({
             "directPlay": true,
@@ -639,6 +810,13 @@ async fn grant(
         }))
         .into_response();
     }
+
+    // A 4:2:0 encoder cannot take an odd width or height. Only a video
+    // re-encode pays for the size probe (~40 ms next to an encoder start); a
+    // copy never asks, and a failed probe reads as "even", which leaves the
+    // ffmpeg argv exactly as it always was.
+    let source_odd_size = plan.reencodes_video()
+        && crate::session::probe_odd_picture_size(state.sessions.ffmpeg_bin(), &input_path).await;
 
     // Sidecar subtitle: pick a TEXT track to pre-extract to subtitles.vtt (a
     // decoupled one-shot at session start; see plan_sidecar_subtitle). `None`
@@ -656,6 +834,7 @@ async fn grant(
         start_secs,
         source_codec,
         source_profile,
+        source_odd_size,
         source_avg_kbps,
         client_max_kbps,
         duration_secs: row.duration_secs,
@@ -825,10 +1004,12 @@ async fn session_manifest(
         return m3u8_response(body);
     }
 
-    let Some(path) = state.sessions.manifest_path(&id).await else {
+    // The on-disk playlist, with #EXT-X-ENDLIST only once the title has
+    // really finished (a dying ffmpeg writes one too; see media_playlist).
+    let Some(playlist) = state.sessions.media_playlist(&id).await else {
         return session_not_found(); // reaped between the owner check and here
     };
-    match tokio::fs::read(&path).await {
+    match playlist {
         // The manifest is a small, live document (EVENT playlist grows until
         // ENDLIST): never cache it, and never let the tunnel edge hold it.
         Ok(bytes) => (
@@ -1053,6 +1234,9 @@ async fn session_segment(
     // tunnel entirely.
     match tokio::fs::File::open(&path).await {
         Ok(file) => {
+            // From here the client holds these bytes (and may cache them for
+            // good): a damage repair must not put other media under the name.
+            state.sessions.note_segment_served(&id, &segment).await;
             let stream = tokio_util::io::ReaderStream::new(file);
             (
                 StatusCode::OK,
@@ -1230,6 +1414,33 @@ mod tests {
     }
 
     #[test]
+    fn parses_ffprobe_stream_ends() {
+        // Matroska (rig fixture a-audio-shorter-mkv): per-stream DURATION tags.
+        let mkv = br#"{"programs":[],"streams":[{"index":0,"codec_type":"video","tags":{"DURATION":"00:00:08.000000000"}},{"index":1,"codec_type":"audio","tags":{"DURATION":"00:00:03.021000000"}},{"index":2,"codec_type":"subtitle","tags":{"DURATION":"00:00:07.000000000"}}]}"#;
+        let ends = parse_stream_ends(mkv);
+        assert_eq!(ends.video, Some(8.0));
+        assert_eq!(ends.audio.len(), 1);
+        assert!((ends.audio[&1] - 3.021).abs() < 1e-9);
+        // MP4: a numeric duration; a stream with none is left out.
+        let mp4 = br#"{"streams":[{"index":0,"codec_type":"video","duration":"5400.500000"},{"index":1,"codec_type":"audio","duration":"1:30:00.25"},{"index":2,"codec_type":"audio","duration":"N/A"}]}"#;
+        let ends = parse_stream_ends(mp4);
+        assert_eq!(ends.video, Some(5400.5));
+        assert_eq!(ends.audio.len(), 1);
+        assert_eq!(ends.audio[&1], 5400.25);
+        assert_eq!(parse_stream_ends(b"not json"), StreamEnds::default());
+    }
+
+    #[test]
+    fn only_packets_past_the_claimed_end_prove_a_stale_header() {
+        // The seek lands before the interval: 2.987 is the track's real last
+        // packet (rig fixture a-audio-shorter-mkv, claimed end 3.021).
+        assert!(!any_packet_after(b"2.987000\n", 3.521));
+        assert!(!any_packet_after(b"", 3.521));
+        assert!(!any_packet_after(b"N/A\n", 3.521));
+        assert!(any_packet_after(b"2.987000\n3.541000,\n3.563000\n", 3.521));
+    }
+
+    #[test]
     fn unparseable_probe_output_is_empty() {
         assert!(parse_stream_start_secs(b"not json").is_empty());
         assert!(
@@ -1244,6 +1455,14 @@ mod tests {
     /// The route stub, with the sidecar subtitle extraction taking
     /// `sidecar_delay_secs` before it writes `subtitles.vtt` (a large remux
     /// demuxes end to end: 42 s for a 7.4 GB UHD WEB-DL on the NAS).
+    /// The stub stands in for EVERY ffmpeg a session starts: the main child
+    /// and the one-shot passes (trick-play thumbnails, audio renditions,
+    /// subtitles), which `start` spawns BEFORE the main child. Only the main
+    /// invocation (last argument `…/index.m3u8`) writes `seg_00000.ts`, and
+    /// only after its playlist, so a test that waits for that segment knows
+    /// the main playlist is there too. (It used to be written for any
+    /// invocation: the thumbnail pass could satisfy the wait while the main
+    /// child had not started, and the manifest request then answered 503.)
     fn write_stub_with_sidecar_delay(
         dir: &std::path::Path,
         sidecar_delay_secs: u32,
@@ -1260,7 +1479,7 @@ mod tests {
              case \"$last\" in *.jpg.*.partial)\n\
                printf 'JPEG' > \"$last\"; exit 0;; esac\n\
              printf '#EXTM3U\\n' > \"$last\"\n\
-             printf 'seg' > \"$d/seg_00000.ts\"\n\
+             case \"$last\" in */index.m3u8) printf 'seg' > \"$d/seg_00000.ts\";; esac\n\
              sleep 30\n"
         );
         f.write_all(script.as_bytes()).unwrap();
@@ -2912,5 +3131,280 @@ mod tests {
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["active"], 1);
         assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
+    }
+
+    /// Real-media coverage of the short-audio decision (ffprobe + ffmpeg, and
+    /// mkvpropedit to forge a stale header). `cargo test -p transcoder
+    /// --features requires-ffmpeg`; skips when a tool is missing.
+    #[cfg(feature = "requires-ffmpeg")]
+    mod short_audio_real_media {
+        use super::*;
+        use crate::args::{HwEncoder, ffmpeg_args};
+        use crate::plan::AudioOp;
+        use media_core::models::AudioTrack;
+        use std::path::{Path as FsPath, PathBuf};
+        use std::process::Command;
+
+        fn runnable(bin: &str, arg: &str) -> bool {
+            Command::new(bin)
+                .arg(arg)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        }
+
+        /// 6 s of H.264 (a keyframe every second) with `audio_secs` of AAC.
+        fn fixture(dir: &FsPath, name: &str, audio_secs: u32) -> PathBuf {
+            let out = dir.join(name);
+            let status = Command::new("ffmpeg")
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                ])
+                .arg("testsrc=size=320x240:rate=24:duration=6")
+                .args(["-f", "lavfi", "-i"])
+                .arg(format!("sine=frequency=440:duration={audio_secs}"))
+                .args([
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-pix_fmt",
+                    "yuv420p",
+                ])
+                .args(["-g", "24", "-c:a", "aac"])
+                .arg(&out)
+                .status()
+                .expect("spawn ffmpeg to build the fixture");
+            assert!(status.success(), "ffmpeg failed to build the fixture");
+            out
+        }
+
+        /// Overwrite the audio track's DURATION statistics tag, as a remux
+        /// that does not recompute it leaves behind.
+        fn claim_audio_duration(file: &FsPath, duration: &str) {
+            let xml = file.with_extension("tags.xml");
+            std::fs::write(
+                &xml,
+                format!(
+                    "<?xml version=\"1.0\"?>\n<Tags><Tag><Simple><Name>DURATION</Name>\
+                     <String>{duration}</String></Simple></Tag></Tags>\n"
+                ),
+            )
+            .unwrap();
+            let status = Command::new("mkvpropedit")
+                .arg(file)
+                .arg("--tags")
+                .arg(format!("track:a1:{}", xml.display()))
+                .stdout(std::process::Stdio::null())
+                .status()
+                .expect("spawn mkvpropedit");
+            assert!(status.success(), "mkvpropedit failed to write the tag");
+        }
+
+        fn row(path: &FsPath) -> MediaFileRow {
+            let audio = vec![AudioTrack {
+                index: 1,
+                codec: Some("aac".into()),
+                channels: Some(1),
+                language: Some("eng".into()),
+                title: None,
+            }];
+            MediaFileRow {
+                id: 1,
+                path: path.to_string_lossy().into_owned(),
+                size_bytes: 1_000_000,
+                mtime: "0".into(),
+                container: Some("matroska".into()),
+                duration_secs: Some(6),
+                video_codec: Some("h264".into()),
+                video_height: Some(240),
+                video_profile: Some("high".into()),
+                video_codec_tag: None,
+                hdr_format: None,
+                audio_tracks_json: serde_json::to_string(&audio).unwrap(),
+                subtitle_tracks_json: "[]".into(),
+                scanned_at: "0".into(),
+            }
+        }
+
+        fn web_caps() -> ClientCaps {
+            ClientCaps {
+                containers: vec!["mp4".into()],
+                video_codecs: vec!["h264".into()],
+                max_height: Some(1080),
+                ..ClientCaps::default()
+            }
+        }
+
+        /// Run the production argv for `plan` from `start_secs` and return the
+        /// audio packet count of each segment it wrote.
+        fn audio_packets_per_segment(
+            plan: &TranscodePlan,
+            input: &FsPath,
+            dir: &FsPath,
+            start_secs: u64,
+        ) -> Vec<usize> {
+            std::fs::create_dir_all(dir).unwrap();
+            let argv = ffmpeg_args(
+                plan,
+                &input.to_string_lossy(),
+                &dir.to_string_lossy(),
+                start_secs,
+                HwEncoder::Cpu,
+            );
+            let out = Command::new("ffmpeg").args(&argv).output().unwrap();
+            assert!(
+                out.status.success(),
+                "ffmpeg rejected the argv: {argv:?}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let mut segs: Vec<PathBuf> = std::fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|e| Some(e.ok()?.path()))
+                .filter(|p| p.extension().is_some_and(|x| x == "ts"))
+                .collect();
+            segs.sort();
+            assert!(!segs.is_empty(), "no segment was written");
+            segs.iter()
+                .map(|seg| {
+                    let out = Command::new("ffprobe")
+                        .args(["-v", "error", "-select_streams", "a"])
+                        .args(["-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+                        .arg(seg)
+                        .output()
+                        .unwrap();
+                    String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .filter(|l| !l.trim().is_empty())
+                        .count()
+                })
+                .collect()
+        }
+
+        fn tools_missing(test: &str, need_mkvpropedit: bool) -> bool {
+            let ok = runnable("ffmpeg", "-version")
+                && runnable("ffprobe", "-version")
+                && (!need_mkvpropedit || runnable("mkvpropedit", "--version"));
+            if !ok {
+                eprintln!("SKIP {test}: ffmpeg/ffprobe/mkvpropedit not runnable");
+            }
+            !ok
+        }
+
+        /// Rig case `a-audio-shorter-mkv`, through the real probes: the header
+        /// is right, no packet follows, the plan is padded.
+        #[tokio::test]
+        async fn really_short_audio_is_confirmed_and_padded() {
+            if tools_missing("really_short_audio_is_confirmed_and_padded", false) {
+                return;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let file = fixture(tmp.path(), "short.mkv", 2);
+            let (row, caps) = (row(&file), web_caps());
+            let mut plan = plan_transcode(&row, &caps);
+            let short = pad_confirmed_short_audio(
+                "ffmpeg",
+                &file.to_string_lossy(),
+                &mut plan,
+                &row,
+                &caps,
+            )
+            .await
+            .expect("2 s of audio under 6 s of video must be padded");
+            assert_eq!(short.stream_index, 1);
+            // Not exact seconds: where a stream "ends" depends on the muxer
+            // that wrote the file. ffmpeg 5.1 (production) tags this fixture
+            // 6.023 s / 2.023 s, ffmpeg 6.1 6.000 s / 2.0xx s. What matters
+            // is what comes out.
+            let TranscodePlan::Transcode {
+                audio:
+                    AudioOp::EncodeAacPadded {
+                        audio_end_secs,
+                        pad_to_secs,
+                        ..
+                    },
+                ..
+            } = &plan
+            else {
+                panic!("expected a padded AAC re-encode, got {plan:?}");
+            };
+            assert_eq!(*audio_end_secs, 2, "{short:?}");
+            assert_eq!(*pad_to_secs, 6, "{short:?}");
+
+            let out = tmp.path().join("s");
+            let counts = audio_packets_per_segment(&plan, &file, &out, 0);
+            // Sound in every segment (2 s of 48 kHz AAC is ~94 frames)...
+            assert!(counts.iter().all(|n| *n >= 60), "{counts:?}");
+            // ...ending within a second of the picture.
+            let playlist = out.join("index.m3u8");
+            let audio_end = last_packet_secs(&playlist, "a:0");
+            let video_end = last_packet_secs(&playlist, "v:0");
+            assert!(
+                (audio_end - video_end).abs() <= 1.0,
+                "audio ends at {audio_end}, video at {video_end}"
+            );
+        }
+
+        /// Largest packet pts (seconds) of one stream of `file`.
+        fn last_packet_secs(file: &FsPath, stream: &str) -> f64 {
+            let out = Command::new("ffprobe")
+                .args(["-v", "error", "-select_streams", stream])
+                .args(["-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+                .arg(file)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| l.trim().trim_end_matches(',').parse::<f64>().ok())
+                .fold(f64::MIN, f64::max)
+        }
+
+        /// A DURATION tag left stale (2 s claimed, 6 s real). Acting on the
+        /// tag alone would re-encode the track and, on a resume past 2 s, drop
+        /// it. The packet read must overrule the tag: today's plan, with audio.
+        #[tokio::test]
+        async fn stale_short_duration_tag_keeps_the_plan_and_the_audio() {
+            if tools_missing(
+                "stale_short_duration_tag_keeps_the_plan_and_the_audio",
+                true,
+            ) {
+                return;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let file = fixture(tmp.path(), "stale.mkv", 6);
+            claim_audio_duration(&file, "00:00:02.000000000");
+            let path = file.to_string_lossy().into_owned();
+            // The forged header really does claim a short track.
+            let ends = probe_stream_ends("ffmpeg", &path).await;
+            assert_eq!(ends.audio.get(&1).copied(), Some(2.0), "{ends:?}");
+
+            let (row, caps) = (row(&file), web_caps());
+            let today = plan_transcode(&row, &caps);
+            assert!(short_primary_audio(&today, &row, &ends).is_some());
+            let mut plan = today.clone();
+            assert_eq!(
+                pad_confirmed_short_audio("ffmpeg", &path, &mut plan, &row, &caps).await,
+                None
+            );
+            assert_eq!(plan, today, "a stale tag must not change the plan");
+
+            // From the start, and resumed after the claimed end: audio in
+            // every segment either way.
+            for start in [0, 4] {
+                let dir = tmp.path().join(format!("s{start}"));
+                let counts = audio_packets_per_segment(&plan, &file, &dir, start);
+                assert!(
+                    counts.iter().all(|n| *n > 0),
+                    "start {start}: audio packets per segment {counts:?}"
+                );
+            }
+        }
     }
 }

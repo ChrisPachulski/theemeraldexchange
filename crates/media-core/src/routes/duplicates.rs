@@ -1,7 +1,9 @@
 //! Duplicate-episode flags (`dup_gate`): the read side of the gate. Admin
 //! only, because it lists library paths. Read-only: a flag is evidence for a
 //! person, and resolving one (which slot holds the wrong file) happens in
-//! Sonarr, never here.
+//! Sonarr, never here. The episode text gate's flags (`scanner::text_gate`)
+//! are listed beside them: the same kind of evidence, from what is said in a
+//! file rather than how it sounds.
 
 use super::*;
 
@@ -84,7 +86,49 @@ pub(super) async fn list_duplicates(
         }));
     }
 
+    // (show_id, show, file_id, slot, text slot, score, runner-up, terms, source, detected_at)
+    type TextFlagRow = (
+        i64,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        f64,
+        f64,
+        String,
+        String,
+        String,
+    );
+    let rows: Vec<TextFlagRow> = sqlx::query_as(
+        "SELECT f.show_id, s.title, f.file_id, f.slot_season, f.slot_episode, \
+         f.text_season, f.text_episode, f.score, f.runner_up, f.terms, f.source, f.detected_at \
+         FROM episode_text_flags f JOIN shows s ON s.id = f.show_id \
+         WHERE f.rule = ? ORDER BY s.title, f.slot_season, f.slot_episode, f.file_id",
+    )
+    .bind(crate::scanner::text_gate::TEXT_RULE)
+    .fetch_all(&state.db.pool)
+    .await?;
+    let mut text_flags = Vec::with_capacity(rows.len());
+    for (show_id, show, file_id, s, e, ts, te, score, runner_up, terms, source, detected_at) in rows
+    {
+        text_flags.push(json!({
+            "show_id": show_id,
+            "show": show,
+            "slot": { "season": s, "episode": e },
+            "text_matches": { "season": ts, "episode": te },
+            "score": score,
+            "runner_up": runner_up,
+            "terms": serde_json::from_str::<Value>(&terms).unwrap_or(Value::Null),
+            "source": source,
+            "detected_at": detected_at,
+            "file": file_side(&state, show_id, file_id).await?,
+        }));
+    }
+
     Ok(Json(json!({
+        "text_flags": text_flags,
         "rule": crate::dup_gate::FINGERPRINT_RULE,
         "coverage": {
             "episode_files": episode_files,
@@ -143,6 +187,17 @@ mod tests {
         let secret = "dup-secret";
         let state = test_state_enforce(secret).await;
         let (a, b) = seed_flagged_pair(&state).await;
+        // The text gate flagged the S05E02 file too: its text is S12E02's.
+        sqlx::query(
+            "INSERT INTO episode_text_flags (file_id, show_id, rule, slot_season, slot_episode, \
+             text_season, text_episode, score, runner_up, terms, source, detected_at) \
+             SELECT e.file_id, e.show_id, ?, 5, 2, 12, 2, 9.5, 2.25, '[\"biscuit\"]', 'sidecar', 't' \
+             FROM episodes e WHERE e.season = 5",
+        )
+        .bind(crate::scanner::text_gate::TEXT_RULE)
+        .execute(&state.db.pool)
+        .await
+        .unwrap();
         let app = crate::build_router(state);
 
         let user = app
@@ -184,6 +239,15 @@ mod tests {
             })
             .collect();
         assert_eq!(slots, ["S12E02 Biscuit Week", "S05E02 Biscuits"]);
+        let text = body["text_flags"].as_array().unwrap();
+        assert_eq!(text.len(), 1);
+        assert_eq!(text[0]["slot"], json!({ "season": 5, "episode": 2 }));
+        assert_eq!(
+            text[0]["text_matches"],
+            json!({ "season": 12, "episode": 2 })
+        );
+        assert_eq!(text[0]["terms"], json!(["biscuit"]));
+        assert_eq!(text[0]["file"]["path"], "/media/tv/Bake Off/S05E02.mkv");
         assert_eq!(body["coverage"]["episode_files"], 2);
         assert_eq!(body["coverage"]["pending"], 2, "no fingerprints stored yet");
     }
