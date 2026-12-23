@@ -504,6 +504,7 @@ jobs:
           SHA_TAG: ${{ steps.rel.outputs.sha }}
           EEX_RELEASE: ${{ steps.rel.outputs.short }}
           CACHE_BASE: ${{ steps.rel.outputs.base }}
+          LOCAL_TAGS: 'true'
         run: |
           docker buildx bake -f docker-bake.hcl \
             --set backend.output=type=docker --set recommender.output=type=docker \

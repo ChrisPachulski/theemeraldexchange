@@ -7,8 +7,8 @@
 // workflow do not use this file: they build each Dockerfile with its default
 // BIN_SOURCE=builder.
 //
-//   docker buildx bake checked            backend + recommender, loaded locally
-//                                         for the boot checks (PRs: backend only)
+//   LOCAL_TAGS=true docker buildx bake    all five, backend + recommender also
+//                                         tagged :ci for the boot checks
 //   docker buildx bake --push             all five, to BASE-<service>:main and :SHA_TAG
 //
 // Layer cache lives in the registry (CACHE_BASE-<service>:buildcache), not in
@@ -20,10 +20,18 @@ variable "SHA_TAG" { default = "sha-dev" }
 variable "EEX_RELEASE" { default = "dev" }
 variable "CACHE_BASE" { default = "" }
 variable "CACHE_WRITE" { default = "false" }
+// Also tag backend and recommender <name>:ci for the local boot checks. Never
+// together with --push: a push sends EVERY tag, and one without a registry goes
+// to docker.io, is denied, and fails the push of all five.
+variable "LOCAL_TAGS" { default = "false" }
 
 function "tags" {
   params = [svc]
   result = ["${BASE}-${svc}:main", "${BASE}-${svc}:${SHA_TAG}"]
+}
+function "local_tag" {
+  params = [svc]
+  result = LOCAL_TAGS == "true" ? ["theemeraldexchange-${svc}:ci"] : []
 }
 function "cache_from" {
   params = [svc]
@@ -43,7 +51,7 @@ target "backend" {
   inherits   = ["_common"]
   dockerfile = "Dockerfile"
   args       = { EEX_RELEASE = EEX_RELEASE }
-  tags       = concat(["theemeraldexchange-backend:ci"], tags("backend"))
+  tags       = concat(local_tag("backend"), tags("backend"))
   cache-from = cache_from("backend")
   cache-to   = cache_to("backend")
 }
@@ -75,7 +83,7 @@ target "transcoder" {
 target "recommender" {
   inherits   = ["_common"]
   dockerfile = "crates/recommender/Dockerfile"
-  tags       = concat(["theemeraldexchange-recommender:ci"], tags("recommender"))
+  tags       = concat(local_tag("recommender"), tags("recommender"))
   cache-from = cache_from("recommender")
   cache-to   = cache_to("recommender")
 }

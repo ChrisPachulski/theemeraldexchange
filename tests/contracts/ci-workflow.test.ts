@@ -18,6 +18,15 @@ describe('.github/workflows/ci.yml', () => {
     expect(push).toBe("${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}")
   })
 
+  it('pushes only tags that name a registry (the rest would go to docker.io and fail the push)', () => {
+    const bake = readFileSync(resolve(root, 'docker-bake.hcl'), 'utf8')
+    const bare = bake.split('\n').filter((l) => /"[^"$/]*(\$\{svc\})?:ci"/.test(l))
+    expect(bare).toEqual(['  result = LOCAL_TAGS == "true" ? ["theemeraldexchange-${svc}:ci"] : []'])
+    const steps = ci.split(/^ {6}- /m).filter((s) => /^\s+(run: )?docker buildx bake/m.test(s))
+    expect(steps).toHaveLength(2)
+    for (const s of steps) expect(s.includes('LOCAL_TAGS')).toBe(!s.includes('--push'))
+  })
+
   it('Dependabot bumps the Rust builder image of all five Dockerfiles in one PR', () => {
     const dependabot = readFileSync(resolve(root, '.github/dependabot.yml'), 'utf8')
     const docker = dependabot.split('package-ecosystem: ').filter((b) => b.startsWith('"docker"'))
