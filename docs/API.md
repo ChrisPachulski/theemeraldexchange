@@ -30,7 +30,8 @@ follow the explicit routes defined there. The packaged TV apps (Tizen, webOS,
 Android TV) load their page from the device, so they send the origin `null` or
 `https://appassets.androidplatform.net`: from those origins the
 server accepts only the link-code start and poll, or a live device token, never
-with a cookie, and only those replies carry CORS headers. Link approval requires
+with a cookie, and only those replies carry CORS headers. Media served on a
+valid `?t=` stream token is readable too. Link approval requires
 an existing session. The suggestions route also checks the origin on reads because it can
 update recommendation history.
 
