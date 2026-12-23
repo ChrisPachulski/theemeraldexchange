@@ -234,8 +234,11 @@ async fn mux(
         let (wv, wa) = tokio::join!(tokio::fs::write(&v_tmp, v), tokio::fs::write(&a_tmp, a));
         wv.and(wa).map_err(|e| e.to_string())?;
         let mut cmd = Command::new(&ext.ffmpeg_bin);
-        cmd.args(["-nostdin", "-loglevel", "error", "-i"])
+        cmd.args(["-nostdin", "-loglevel", "error"])
+            .args(media_core::local_input::LOCAL_INPUT)
+            .arg("-i")
             .arg(&v_tmp)
+            .args(media_core::local_input::LOCAL_INPUT)
             .arg("-i")
             .arg(&a_tmp)
             .args(["-map", "0:v:0", "-map", "1:a:0", "-c", "copy"])

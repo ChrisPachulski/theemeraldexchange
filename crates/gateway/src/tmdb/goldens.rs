@@ -233,7 +233,12 @@ async fn replays_the_ts_tmdb_and_ratings_goldens() {
                 diffs.push(format!("calls {got_calls:#?} != {want_calls:#?}"));
             }
             for stub in ["ytresolve", "ytdlp", "ffmpeg"] {
-                let (got, want) = (bins(stub), strs(&step[stub]));
+                let (mut got, want) = (bins(stub), strs(&step[stub]));
+                // Added since the goldens were recorded.
+                let local = media_core::local_input::LOCAL_INPUT.join(" ") + " ";
+                for line in &mut got {
+                    *line = line.replace(&local, "");
+                }
                 if got != want {
                     diffs.push(format!("{stub} {got:?} != {want:?}"));
                 }

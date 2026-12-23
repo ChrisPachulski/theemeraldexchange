@@ -160,7 +160,7 @@ async fn probe(ffmpeg_bin: &str, path: &Path) -> Option<Vec<f64>> {
         "-of",
         "csv=p=0",
     ]);
-    cmd.arg(path);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
 

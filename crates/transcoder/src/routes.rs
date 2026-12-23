@@ -444,8 +444,8 @@ async fn probe_dolby_vision(ffmpeg_bin: &str, path: &str) -> bool {
         "-show_streams",
         "-print_format",
         "json",
-        path,
     ]);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     let output = match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
@@ -475,8 +475,8 @@ async fn probe_audio_start_secs(ffmpeg_bin: &str, path: &str) -> HashMap<i64, f6
         "stream=index,start_time",
         "-print_format",
         "json",
-        path,
     ]);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     match crate::keyframes::output_within(&mut cmd, Duration::from_secs(10)).await {
