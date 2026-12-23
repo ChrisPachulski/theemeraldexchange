@@ -112,7 +112,7 @@ pub fn normalize_email(raw: &str) -> Option<String> {
     ok.then_some(e)
 }
 
-pub(super) fn clean_text(s: &str, max: usize) -> String {
+fn clean_text(s: &str, max: usize) -> String {
     s.chars()
         .filter(|c| !c.is_control() || *c == '\n')
         .take(max)
@@ -1495,7 +1495,7 @@ impl TenantDb {
             }
         }
 
-        for s in &doc.subscriptions {
+        for (position, s) in doc.subscriptions.iter().enumerate() {
             let status = one_of(
                 s.status.as_deref().unwrap_or("active"),
                 &["active", "past_due", "canceled"],
@@ -1530,7 +1530,7 @@ impl TenantDb {
                 .await?;
             billing.push(ImportItem {
                 row_id: row_id.clone(),
-                source_id: s.source_id.clone(),
+                position,
                 user_id: user.clone(),
                 plan: plan_row,
                 status,

@@ -14,7 +14,7 @@
 //! These commits are fsynced (the `durable` pool): if the machine loses power
 //! after a charge, the command that made it is still on disk.
 
-use super::tenant::{ImportReport, TenantDb, clean_text};
+use super::tenant::{ImportReport, TenantDb};
 use super::{DbError, DbResult};
 use crate::ids::now;
 use serde::{Deserialize, Serialize};
@@ -987,10 +987,10 @@ impl TenantDb {
                     if w.link(Link::Import, &i.row_id).is_some() {
                         billed.push(&i.row_id);
                     }
-                    rep.attention.push(format!(
-                        "subscription {}: {why}",
-                        clean_text(&i.source_id, 60)
-                    ));
+                    // By position, not by id: an answer never repeats what
+                    // the request said.
+                    rep.attention
+                        .push(format!("subscriptions[{}]: {why}", i.position));
                 }
             }
         }
@@ -1011,7 +1011,8 @@ fn import_stop_key(row_id: &str, engine_sub: u64) -> String {
 /// One subscription row of an import document, with its server ids resolved.
 pub(super) struct ImportItem {
     pub row_id: String,
-    pub source_id: String,
+    /// Where it stands in the document's list.
+    pub position: usize,
     pub user_id: String,
     pub plan: super::Plan,
     pub status: &'static str,

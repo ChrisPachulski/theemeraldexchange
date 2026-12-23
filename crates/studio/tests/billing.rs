@@ -702,8 +702,11 @@ async fn an_import_charges_first_on_the_imported_instant() {
     assert_eq!(r1.subscriptions_created, 3);
     // Two will not renew here, and the report says so.
     assert_eq!(r1.attention.len(), 2, "{:?}", r1.attention);
-    assert!(r1.attention[0].contains("s2") && r1.attention[0].contains("does not renew"));
-    assert!(r1.attention[1].contains("s3") && r1.attention[1].contains("future"));
+    assert!(
+        r1.attention[0].starts_with("subscriptions[1]")
+            && r1.attention[0].contains("does not renew")
+    );
+    assert!(r1.attention[1].starts_with("subscriptions[2]") && r1.attention[1].contains("future"));
     let ann = s.a.db.user_by_email("ann@old.test").await.unwrap().unwrap();
     let me = s.h.session_for(&s.a.id, &ann.id).await;
     let b = s.get(&me, "/api/billing").await;
