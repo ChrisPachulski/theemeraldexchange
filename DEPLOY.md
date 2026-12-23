@@ -569,6 +569,20 @@ ANTHROPIC_OPTIMIZER_KEY=sk-ant-...
 then redeploy with `scripts/deploy-nas.sh`. The backend will now skip
 Claude on every refresh and call the recommender instead.
 
+### Plain-language search
+
+`PLAIN_SEARCH_ENABLED=1` also makes the recommender build its search index
+(about 400 MB) and, once, a search vector for every title
+(`title_search_vectors`). That runs in the background at half pace, pauses
+while someone searches, survives restarts, and takes roughly half a day for
+120k titles; search answers from the recommender's own vectors until it is
+done, then switches by itself (`docker logs exchange-recommender` counts
+along). To do it in one go at a quiet hour instead:
+
+```bash
+docker exec exchange-recommender eex-recommender search-vectors
+```
+
 ### Removing the old host cron (one-time, at the Rust image's first deploy)
 
 The Python image was driven by a host cron (`docker exec exchange-recommender

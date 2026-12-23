@@ -31,9 +31,9 @@ const READY_SHARE: f64 = 0.98;
 const KEYWORDS: i64 = 20;
 /// Titles read per scan step.
 const SCAN: i64 = 2_000;
-/// Titles encoded at a time: about a second, so a search never waits long
-/// and a restart loses nothing worth keeping.
-const BATCH: usize = 32;
+/// Titles encoded at a time: a second or two, so a search never waits long
+/// and a restart loses nothing worth keeping. Larger batches are no faster.
+const BATCH: usize = 8;
 
 /// Which vectors an index is built from.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -68,6 +68,8 @@ COPY --chmod=755 crates/recommender/docker-entrypoint.sh /usr/local/bin/recommen
 ENV RECOMMENDER_DB_PATH=/data/exchange.db
 ENV RECOMMENDER_MODEL_DIR=/srv/minilm
 ENV RECOMMENDER_SEARCH_MODEL_DIR=/srv/gte-small
+# glibc's per-thread heaps hold on to about 100 MB after the search index loads.
+ENV MALLOC_ARENA_MAX=2
 
 # Fixed listen address 0.0.0.0:8000; compose publishes it to the host loopback.
 EXPOSE 8000

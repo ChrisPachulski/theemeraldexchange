@@ -283,6 +283,7 @@ impl Service {
             rss_mb()
         );
         *self.concepts.write().expect("concepts lock") = Arc::new(concepts);
+        release_freed_memory();
         Ok(ix)
     }
 
@@ -362,6 +363,7 @@ impl Service {
         })
         .await?;
         *self.kept_up.lock().expect("kept up") = Some(now);
+        release_freed_memory();
         Ok(written)
     }
 
@@ -540,6 +542,16 @@ impl Service {
             parsed,
             timing: [parse_ms, encode_ms, rank_ms],
         })
+    }
+}
+
+/// Hand memory freed by a load or a long encoding run back to the system:
+/// glibc otherwise keeps it, some 150 MB the container could use.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim takes no pointers and may be called at any time.
+    unsafe {
+        libc::malloc_trim(0);
     }
 }
 
