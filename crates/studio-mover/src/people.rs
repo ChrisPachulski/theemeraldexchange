@@ -152,7 +152,9 @@ pub fn normalise_email(raw: &str) -> Result<String, Code> {
     if let Some(x) = s.strip_prefix('<').and_then(|x| x.strip_suffix('>')) {
         s = clean_cell(x);
     }
-    if s.len() >= 7 && s[..7].eq_ignore_ascii_case("mailto:") {
+    if s.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("mailto:"))
+    {
         s = clean_cell(&s[7..]);
     }
     let e = s.to_lowercase();
@@ -334,6 +336,7 @@ struct SubAcc {
     flags: Vec<&'static str>,
     conflict: bool,
     damaged: bool,
+    date_required: bool,
     file: u16,
     line: u64,
 }
@@ -427,6 +430,26 @@ const DATE_COLS: [Col; 3] = [
     Col::EventCreatedAt,
     Col::CustomerCreatedAt,
     Col::ExpirationDate,
+];
+/// Columns on which every plausible reading of a damaged row must agree
+/// before the row is accepted.
+const AGREE: [Col; 16] = [
+    Col::CustomerId,
+    Col::Email,
+    Col::ProductId,
+    Col::ProductName,
+    Col::Status,
+    Col::Frequency,
+    Col::ExpirationDate,
+    Col::Platform,
+    Col::ProviderCustomerId,
+    Col::Action,
+    Col::ActionType,
+    Col::CouponCode,
+    Col::PromotionCode,
+    Col::MarketingOptIn,
+    Col::CustomerCreatedAt,
+    Col::EventCreatedAt,
 ];
 const CRITICAL: [Col; 10] = [
     Col::CustomerId,
@@ -559,17 +582,25 @@ impl People {
         name: &str,
         score: &dyn Fn(&[String]) -> usize,
         date_idx: &dyn Fn(&[String]) -> Vec<usize>,
-    ) -> io::Result<OrderEvidence> {
+    ) -> io::Result<(OrderEvidence, Vec<usize>)> {
         let mut rd = CsvReader::new(bundle.open(name)?, score)?;
         let mut ev = OrderEvidence::default();
+        let mut pad: std::collections::BTreeMap<usize, u64> = std::collections::BTreeMap::new();
+        let mut n_rows = 0u64;
         let Some(header) = rd.next_record()? else {
-            return Ok(ev);
+            return Ok((ev, Vec::new()));
         };
         let width = header.fields.len();
         rd.set_expected(width);
         let idx = date_idx(&header.fields);
         while let Some(rec) = rd.next_record()? {
+            n_rows += 1;
             if rec.fields.len() != width {
+                if rec.fields.len() > width
+                    && rec.fields[width..].iter().all(|f| clean_cell(f).is_empty())
+                {
+                    *pad.entry(rec.fields.len() - width).or_insert(0) += 1;
+                }
                 continue;
             }
             for &i in &idx {
@@ -578,7 +609,14 @@ impl People {
                 }
             }
         }
-        Ok(ev)
+        // Padding widths that are a habit of the file, not an accident of
+        // one row: at least a fifth of the rows, and at least two.
+        let systematic = pad
+            .into_iter()
+            .filter(|(_, n)| *n >= 2 && *n * 5 >= n_rows)
+            .map(|(k, _)| k)
+            .collect();
+        Ok((ev, systematic))
     }
 
     /// Read a transactions file.
@@ -588,7 +626,7 @@ impl People {
         name: &str,
         rep: &mut MoveReport,
     ) -> io::Result<()> {
-        let ev = Self::evidence(bundle, name, &tx_header_score, &|h| {
+        let (ev, _) = Self::evidence(bundle, name, &tx_header_score, &|h| {
             h.iter()
                 .enumerate()
                 .filter(|(_, n)| matches!(tx_col(n), Some(TxCol::RenewsAt | TxCol::RefundedAt)))
@@ -735,7 +773,7 @@ impl People {
         catalog: &mut Catalog,
         rep: &mut MoveReport,
     ) -> io::Result<()> {
-        let ev = Self::evidence(bundle, name, &customers_header_score, &|h| {
+        let (ev, padding) = Self::evidence(bundle, name, &customers_header_score, &|h| {
             h.iter()
                 .enumerate()
                 .filter(|(_, n)| customers_col(n).is_some_and(|c| DATE_COLS.contains(&c)))
@@ -903,39 +941,66 @@ impl People {
             let mut name_unreadable = false;
             // Field count repairs.
             if rec.fields.len() > width {
-                if rec.fields[width..].iter().all(|f| clean_cell(f).is_empty()) {
-                    rec.fields.truncate(width);
+                // A file that pads its rows with empty fields (decided from
+                // the file as a whole): the padding comes off first.
+                let n = rec.fields.len();
+                let habit = padding.iter().rev().copied().find(|&k| {
+                    n >= width + k && rec.fields[n - k..].iter().all(|f| clean_cell(f).is_empty())
+                });
+                if let Some(k) = habit
+                    && (n - k > width || plausible(&cols, &rec.fields[..width]))
+                {
+                    rec.fields.truncate(n - k);
                     trailing += 1;
-                } else {
-                    let extra = rec.fields.len() - width;
-                    let mut cands: Vec<Vec<String>> = Vec::new();
-                    for i in 0..width {
-                        let mut f: Vec<String> = rec.fields[..i].to_vec();
-                        f.push(rec.fields[i..=i + extra].join(&delim.to_string()));
-                        f.extend_from_slice(&rec.fields[i + extra + 1..]);
-                        if plausible(&cols, &f) {
-                            cands.push(f);
-                        }
+                }
+            }
+            if rec.fields.len() > width {
+                // Every reading of the row that keeps the typed columns
+                // valid: "the extra fields are empty padding" and "one field
+                // held unquoted delimiters" at each possible position.
+                let extra = rec.fields.len() - width;
+                let mut cands: Vec<(bool, Vec<String>)> = Vec::new();
+                if rec.fields[width..].iter().all(|f| clean_cell(f).is_empty()) {
+                    let f: Vec<String> = rec.fields[..width].to_vec();
+                    if plausible(&cols, &f) {
+                        cands.push((true, f));
                     }
-                    let agree = !cands.is_empty()
-                        && CRITICAL.iter().chain([Col::ProductName].iter()).all(|c| {
-                            let first = match cols.get(*c as usize, &cands[0]) {
-                                Cell::Val(v) => Some(v),
-                                _ => None,
-                            };
-                            cands.iter().all(|cand| {
-                                let v = match cols.get(*c as usize, cand) {
-                                    Cell::Val(v) => Some(v),
-                                    _ => None,
-                                };
-                                v == first
-                            })
-                        });
-                    if agree {
-                        if cands.len() > 1 {
-                            name_unreadable = true;
-                        }
-                        rec.fields = cands.swap_remove(0);
+                }
+                for i in 0..width {
+                    let mut f: Vec<String> = rec.fields[..i].to_vec();
+                    f.push(rec.fields[i..=i + extra].join(&delim.to_string()));
+                    f.extend_from_slice(&rec.fields[i + extra + 1..]);
+                    if plausible(&cols, &f) {
+                        cands.push((false, f));
+                    }
+                }
+                // In a file that pads its rows, padding is the reading of a
+                // padded row even when one of its values is odd.
+                if cands.is_empty()
+                    && padding.contains(&extra)
+                    && rec.fields[width..].iter().all(|f| clean_cell(f).is_empty())
+                {
+                    cands.push((true, rec.fields[..width].to_vec()));
+                }
+                let same = |set: &[Col]| {
+                    set.iter().all(|c| {
+                        let get = |f: &[String]| match cols.get(*c as usize, f) {
+                            Cell::Val(v) => Some(v.to_string()),
+                            _ => None,
+                        };
+                        let first = get(&cands[0].1);
+                        cands.iter().all(|cand| get(&cand.1) == first)
+                    })
+                };
+                if !cands.is_empty() && same(&AGREE) {
+                    if !same(&[Col::FirstName, Col::LastName, Col::Name]) {
+                        name_unreadable = true;
+                    }
+                    let (padding, f) = cands.swap_remove(0);
+                    rec.fields = f;
+                    if padding && !name_unreadable {
+                        trailing += 1;
+                    } else {
                         rep.add(
                             Entity::Row,
                             Code::RowFieldsRejoined,
@@ -949,20 +1014,20 @@ impl People {
                                 ""
                             },
                         );
-                    } else {
-                        self.t_members.not_moved += 1;
-                        self.t_ent.not_moved += 1;
-                        rep.add(
-                            Entity::Row,
-                            Code::RowTooManyFields,
-                            None,
-                            Some(name),
-                            Some(rec.line_start),
-                            None,
-                            format!("{} fields, header has {width}", rec.fields.len()),
-                        );
-                        continue;
                     }
+                } else {
+                    self.t_members.not_moved += 1;
+                    self.t_ent.not_moved += 1;
+                    rep.add(
+                        Entity::Row,
+                        Code::RowTooManyFields,
+                        None,
+                        Some(name),
+                        Some(rec.line_start),
+                        None,
+                        format!("{} fields, header has {width}", rec.fields.len()),
+                    );
+                    continue;
                 }
             } else if rec.fields.len() < width {
                 let n = rec.fields.len();
@@ -1147,7 +1212,27 @@ impl People {
                     i
                 }
             };
-            // Customer id bookkeeping.
+            // Customer id bookkeeping. A damaged row contributes nothing but
+            // the fact that this address appears.
+            let cid = if damaged.is_some() {
+                SourceId::Empty
+            } else {
+                cid
+            };
+            if damaged.is_some() {
+                first.clear();
+                last.clear();
+            }
+            let opt_raw = if damaged.is_some() {
+                String::new()
+            } else {
+                opt_raw
+            };
+            let created = if damaged.is_some() {
+                Resolved::Problem(DateProblem::Empty, None)
+            } else {
+                created
+            };
             match &cid {
                 SourceId::Ok(id) => {
                     match self.by_id.get(id) {
@@ -1190,7 +1275,7 @@ impl People {
                     }
                 }
                 other => {
-                    if cols.has(Col::CustomerId as usize) {
+                    if cols.has(Col::CustomerId as usize) && damaged.is_none() {
                         let why = match other {
                             SourceId::Scientific => "scientific_notation",
                             SourceId::Empty => "empty",
@@ -1287,7 +1372,11 @@ impl People {
             let kind = match freq {
                 Freq::Month | Freq::Year => Some(Kind::Subscription),
                 Freq::Custom => {
-                    if !matches!(st, Status::Expired | Status::Refunded | Status::Canceled) {
+                    // Access granted outside billing. Without a status it is
+                    // not known whether it is still granted.
+                    if status.is_some()
+                        && !matches!(st, Status::Expired | Status::Refunded | Status::Canceled)
+                    {
                         st = Status::Comped;
                     }
                     Some(Kind::Subscription)
@@ -1356,12 +1445,36 @@ impl People {
             {
                 st = Status::Comped;
             }
+            // A damaged row that seems to hold nothing may have lost the
+            // columns that said what it holds.
+            let kind = if kind.is_none() && damaged.is_some() {
+                st = Status::Unknown;
+                flags.push("entitlement_kind_unknown");
+                Some(Kind::Subscription)
+            } else {
+                kind
+            };
             let Some(kind) = kind else {
                 self.t_ent.rows_without_entitlement += 1;
                 continue;
             };
             if kind == Kind::Subscription
-                && status.is_none()
+                && !cols.has(Col::Frequency as usize)
+                && !flags.contains(&"frequency_unknown")
+                && !flags.contains(&"entitlement_kind_unknown")
+            {
+                flags.push("frequency_unknown");
+                rep.add(
+                    Entity::Subscription,
+                    Code::FrequencyUnknown,
+                    None,
+                    Some(name),
+                    Some(line),
+                    Some(&email),
+                    "the file has no frequency column",
+                );
+            }
+            if status.is_none()
                 && st == Status::Unknown
                 && !flags.contains(&"entitlement_kind_unknown")
             {
@@ -1383,6 +1496,15 @@ impl People {
                     Code::RowStrayQuote => "row_stray_quote",
                     _ => "row_duplicate_columns_disagree",
                 });
+                rep.add(
+                    Entity::Subscription,
+                    Code::SubDamagedRow,
+                    None,
+                    Some(name),
+                    Some(line),
+                    Some(&email),
+                    code.slug(),
+                );
             }
             // Product.
             let mut product: Option<String> = None;
@@ -1479,16 +1601,29 @@ impl People {
             if let Some(&si) = self.by_sub.get(&key) {
                 self.t_ent.rows_merged += 1;
                 let s = &mut self.subs[si as usize];
-                if damaged.is_some() {
-                    // A damaged row never overrides or taints a readable one;
-                    // it has its own report entry already.
-                } else if s.damaged {
-                    // A readable row replaces what a damaged row left behind.
-                    s.core = core;
-                    s.flags = flags;
-                    s.damaged = false;
-                    s.line = line;
-                    s.file = file_no;
+                if damaged.is_some() || s.damaged {
+                    // One of the rows for this member and product cannot be
+                    // read. It may say something different, so the readable
+                    // row is kept but not trusted on its own.
+                    if s.damaged && damaged.is_none() {
+                        s.core = core;
+                        s.flags = flags;
+                        s.damaged = false;
+                        s.line = line;
+                        s.file = file_no;
+                    }
+                    if !s.conflict {
+                        s.conflict = true;
+                        rep.add(
+                            Entity::Subscription,
+                            Code::ConflictingRows,
+                            Some("other_row_unreadable"),
+                            Some(name),
+                            Some(line),
+                            Some(&email),
+                            "another row for the same member and product is damaged",
+                        );
+                    }
                 } else if s.core == core && s.flags == flags {
                     rep.add(
                         Entity::Row,
@@ -1523,6 +1658,7 @@ impl People {
                 flags,
                 conflict: false,
                 damaged: damaged.is_some(),
+                date_required: !cols.has(Col::ExpirationDate as usize),
                 file: file_no,
                 line,
             });
@@ -1612,7 +1748,11 @@ impl People {
             let mut tx_unusable = false;
             let mut tx_found = false;
             if let Some(pid) = &s.product {
-                let mut keys: Vec<String> = m.ids.iter().map(|i| format!("i:{i}|{pid}")).collect();
+                let mut keys: Vec<String> = if m.id_conflict {
+                    Vec::new()
+                } else {
+                    m.ids.iter().map(|i| format!("i:{i}|{pid}")).collect()
+                };
                 keys.push(format!("e:{email}|{pid}"));
                 for k in keys {
                     if let Some(a) = self.tx.get(&k) {
@@ -1692,16 +1832,17 @@ impl People {
                         }
                     }
                     DateState::Missing => {
-                        let needed = match c.kind {
-                            Kind::Rental => true,
-                            _ => matches!(
-                                c.status,
-                                Status::Active
-                                    | Status::Trialing
-                                    | Status::Canceled
-                                    | Status::PastDue
-                            ),
-                        };
+                        let needed = s.date_required
+                            || match c.kind {
+                                Kind::Rental => true,
+                                _ => matches!(
+                                    c.status,
+                                    Status::Active
+                                        | Status::Trialing
+                                        | Status::Canceled
+                                        | Status::PastDue
+                                ),
+                            };
                         if let (Some(x), true) =
                             (tx_good, c.kind == Kind::Subscription && s.flags.is_empty())
                         {
@@ -1907,14 +2048,35 @@ impl People {
         for (i, m) in self.members.iter().enumerate() {
             let mut needs: Vec<String> = Vec::new();
             let file = self.files[m.file as usize].as_str();
-            if m.clean_rows == 0 {
-                needs.push("only_seen_in_damaged_rows".into());
-            }
-            if m.id_conflict {
-                needs.push("customer_id_conflict".into());
-            }
-            if m.name_unreadable {
-                needs.push("name_unreadable".into());
+            for (cond, why, code) in [
+                (
+                    m.clean_rows == 0,
+                    "only_seen_in_damaged_rows",
+                    Code::MemberOnlyDamagedRows,
+                ),
+                (
+                    m.id_conflict,
+                    "customer_id_conflict",
+                    Code::CustomerIdConflict,
+                ),
+                (
+                    m.name_unreadable,
+                    "name_unreadable",
+                    Code::MemberNameUnreadable,
+                ),
+            ] {
+                if cond {
+                    needs.push(why.into());
+                    rep.add(
+                        Entity::Member,
+                        code,
+                        None,
+                        Some(file),
+                        Some(m.line),
+                        Some(&m.email),
+                        "",
+                    );
+                }
             }
             if !m.any_true && !m.any_false {
                 rep.add(

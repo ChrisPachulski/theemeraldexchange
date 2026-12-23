@@ -623,24 +623,51 @@ impl<R: Read> CsvReader<R> {
                 return Ok(Some(self.finish(p, line.no, &line, extra)));
             }
             // A quoted field is still open: it may span the following lines.
+            // Joining lines is how one stray quote can swallow other rows, so
+            // a join is accepted only when nothing suggests that happened:
+            //  - the quote closes cleanly, within the look-ahead window;
+            //  - no line strictly inside the join is a complete row by itself;
+            //  - this line alone is not already a complete row, unless the
+            //    open field is its last column and the join gives exactly the
+            //    header's width.
+            let before = p.fields.len() - 1;
+            let open_delims = p
+                .fields
+                .last()
+                .map_or(0, |f| f.iter().filter(|b| **b == self.delim).count());
+            let alone = before + 1 + open_delims;
             let mut joined = line.bytes.clone();
             let mut candidate: Option<(usize, Parsed)> = None;
+            let mut inner_complete = false;
             let mut k = 0usize;
             while k < MAX_RECORD_LINES {
                 let Some(nl) = self.peek(k)? else { break };
+                let nl_bytes = nl.bytes.clone();
                 joined.push(b'\n');
-                joined.extend_from_slice(&nl.bytes);
+                joined.extend_from_slice(&nl_bytes);
                 k += 1;
                 let pj = parse_fields(&joined, self.delim, false);
                 if !pj.open {
                     candidate = Some((k, pj));
                     break;
                 }
+                if let Some(e) = self.expected {
+                    let alone_inner = parse_fields(&nl_bytes, self.delim, false);
+                    if !alone_inner.open && alone_inner.fields.len() >= e {
+                        inner_complete = true;
+                    }
+                }
             }
             let literal = parse_fields(&line.bytes, self.delim, true);
-            let fits = |n: usize| self.expected.is_none_or(|e| e == n);
+            let fits = |n: usize| match self.expected {
+                None => true,
+                Some(e) if alone >= e => before + 1 == e && open_delims == 0 && n == e,
+                // Wider than the header is padding; narrower is not a row.
+                Some(e) => n >= e,
+            };
+            let inner_ok = !inner_complete;
             match candidate {
-                Some((used, pj)) if fits(pj.fields.len()) => {
+                Some((used, pj)) if inner_ok && fits(pj.fields.len()) && !pj.stray => {
                     let mut last_line = line;
                     let first_no = last_line.no;
                     for _ in 0..used {
