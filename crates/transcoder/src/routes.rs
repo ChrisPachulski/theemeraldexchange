@@ -1206,6 +1206,12 @@ mod tests {
     /// The route stub, with the sidecar subtitle extraction taking
     /// `sidecar_delay_secs` before it writes `subtitles.vtt` (a large remux
     /// demuxes end to end: 42 s for a 7.4 GB UHD WEB-DL on the NAS).
+    ///
+    /// Only the main pipeline (`…/index.m3u8`) writes `seg_00000.ts`. The
+    /// detached passes (trick-play `thumb_index.m3u8`, `audio_N.m3u8`) run the
+    /// same stub, and the thumbnail pass is spawned BEFORE the main child: when
+    /// it also wrote `seg_00000.ts`, a test that waited for that file went on
+    /// to read a manifest the main child had not written yet (503).
     fn write_stub_with_sidecar_delay(
         dir: &std::path::Path,
         sidecar_delay_secs: u32,
@@ -1221,6 +1227,8 @@ mod tests {
                sleep {sidecar_delay_secs}; printf 'WEBVTT\\n' > \"$last\"; exit 0;; esac\n\
              case \"$last\" in *.jpg.*.partial)\n\
                printf 'JPEG' > \"$last\"; exit 0;; esac\n\
+             case \"$last\" in */index.m3u8) ;; *)\n\
+               printf '#EXTM3U\\n' > \"$last\"; exit 0;; esac\n\
              printf '#EXTM3U\\n' > \"$last\"\n\
              printf 'seg' > \"$d/seg_00000.ts\"\n\
              sleep 30\n"
