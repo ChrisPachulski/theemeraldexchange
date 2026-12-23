@@ -30,14 +30,17 @@ pub mod marker_pass;
 pub mod models;
 pub mod night;
 pub mod playback_budget;
+pub mod plex_import;
 pub mod podcasts;
 pub mod probe;
 pub mod rate_limit;
 pub mod release_name;
+pub mod room;
 pub mod route_table;
 pub mod routes;
 pub mod runtime_evidence;
 pub mod scanner;
+pub mod serve;
 pub mod show_match;
 pub mod ssrf_guard;
 pub mod subtitle_prep;
@@ -134,8 +137,11 @@ pub(crate) async fn get_scan_state(db: &db::Db, key: &str) -> Option<String> {
 pub async fn reset_scan_state(db: &db::Db) {
     if get_scan_state(db, "state").await.as_deref() == Some("running") {
         set_scan_state(db, "state", "idle").await;
+        // Read before the macro: an await inside its arguments would make
+        // this future !Send (the single program spawns the service).
+        let job_id = get_scan_state(db, "job_id").await.unwrap_or_default();
         tracing::info!(
-            job_id = get_scan_state(db, "job_id").await.as_deref().unwrap_or(""),
+            job_id = job_id.as_str(),
             "scan_state: cleared the 'running' an earlier process left"
         );
     }
@@ -365,6 +371,21 @@ pub fn spawn_codec_tag_backfill(state: AppState) -> tokio::task::JoinHandle<()> 
             codec_tags::BackfillPacing::default(),
         )
         .await;
+    })
+}
+
+/// Spawn room-correction housekeeping: drop the test programmes an earlier
+/// build encoded, then delete expired measuring sessions every hour. Detached
+/// in `main`.
+pub fn spawn_room_cleanup(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        routes::clear_room_programmes(&state).await;
+        loop {
+            if let Err(e) = routes::purge_room_sessions(&state).await {
+                tracing::warn!("room session cleanup failed: {e}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
     })
 }
 

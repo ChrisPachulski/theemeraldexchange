@@ -57,6 +57,10 @@ pub struct Config {
     /// play an original file. Off unless named, because some may need a patent
     /// licence where the app is distributed.
     pub original_decoders: Vec<&'static str>,
+    /// ROOM_CORRECTION_ENABLED=1: members may measure a room and play films
+    /// through the result. Off by default: a solve takes minutes of CPU, and
+    /// the correction has not been checked in a real room yet.
+    pub room_correction_enabled: bool,
     pub media_core_url: String,
     pub transcoder_url: String,
     /// media.db: read only (media-core owns every write).
@@ -242,6 +246,10 @@ impl Config {
                 Some("1" | "true")
             ),
             original_decoders: original_decoders(get("ORIGINAL_DECODERS").as_deref()),
+            room_correction_enabled: matches!(
+                get("ROOM_CORRECTION_ENABLED").as_deref(),
+                Some("1" | "true")
+            ),
             media_core_url: by_env(
                 "MEDIA_CORE_URL",
                 "http://media-core:8002",
@@ -301,6 +309,11 @@ impl Config {
     /// /api/dvr is served only with IPTV on.
     pub fn dvr_mounted(&self) -> bool {
         self.dvr_enabled && !self.auth.iptv_disabled
+    }
+
+    /// Room correction lives in media-core.
+    pub fn room_correction(&self) -> bool {
+        self.room_correction_enabled && self.use_media_core
     }
 }
 

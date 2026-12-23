@@ -1469,7 +1469,7 @@ async fn supervise(
                                 }
                             }
                             #[cfg(not(unix))]
-                            let _ = child.start_kill();
+                            let _ = (pid, child.start_kill());
                             term_kill.get_or_insert(Instant::now() + t.kill_grace);
                         }
                         None => rx_open = false,

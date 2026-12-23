@@ -62,7 +62,8 @@ mod tests {
                 include_str!("../../iptv/src/ad_detect/signal.rs"),
                 1,
             ),
-            ("args", include_str!("../../transcoder/src/args.rs"), 3),
+            ("args", include_str!("../../transcoder/src/args.rs"), 4),
+            ("room", include_str!("routes/room.rs"), 2),
             (
                 "subs/ocr",
                 include_str!("../../transcoder/src/subs/ocr.rs"),

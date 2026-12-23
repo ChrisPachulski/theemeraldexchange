@@ -33,7 +33,7 @@ update recommendation history.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/health` | public | Gateway liveness. Checks `server.db` and returns 503 on database failure. Downstream services have separate checks. |
-| GET | `/api/limits` | public (session optional) | Configured limits/feature flags the SPA needs pre-login (min free space, size caps, which integrations are configured). Two fields (`defaultSonarrRootFolderPath`, `defaultRadarrRootFolderPath`) are withheld unless a session is present. `accountDeletionEnabled: true` advertises `DELETE /api/account/self` to the Apple app. `themeMusicEnabled` is false without media-core or with `THEME_MUSIC_DISABLED=1`; the Apple app hides its Theme music setting then. `originalDecoders` lists the formats (`dts`, `dtsUnpublished`, `truehd`, `dolbyVision7`) the Apple app may decode itself when it plays an original file; it is absent unless `ORIGINAL_DECODERS` names some. `dts` alone covers what the published DTS standard gives; `dtsUnpublished` adds the parts it leaves out, which most films need. |
+| GET | `/api/limits` | public (session optional) | Configured limits/feature flags the SPA needs pre-login (min free space, size caps, which integrations are configured). Two fields (`defaultSonarrRootFolderPath`, `defaultRadarrRootFolderPath`) are withheld unless a session is present. `accountDeletionEnabled: true` advertises `DELETE /api/account/self` to the Apple app. `themeMusicEnabled` is false without media-core or with `THEME_MUSIC_DISABLED=1`; the Apple app hides its Theme music setting then. `originalDecoders` lists the formats (`dts`, `dtsUnpublished`, `truehd`, `dolbyVision7`) the Apple app may decode itself when it plays an original file; it is absent unless `ORIGINAL_DECODERS` names some. `roomCorrection: true` is there only with media-core and `ROOM_CORRECTION_ENABLED=1`: `/api/media/room/*` works then (crates/room-correction/README.md). `dts` alone covers what the published DTS standard gives; `dtsUnpublished` adds the parts it leaves out, which most films need. |
 
 ## /api/auth
 
@@ -145,6 +145,14 @@ subject when applicable. A consumed code cannot be reused.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | DELETE | `/api/account/self` | session (cookie/bearer) | Self-service account deletion for the Apple clients (Guideline 5.1.1(v)). Revokes the caller's members row and every invite they issued in one transaction, then cascade-revokes every device token (including the one authorizing the call), IPTV playlist tokens, favorites and watch history, the API key, passkeys, policy, feedback, watchlist, and (when `USE_MEDIA_CORE=1`) media-core watch state. `204` empty on success or replay; `409 {"error":"last_admin"}` when the caller is the only remaining administrator or is listed in `ADMIN_SUBS`. Erasure steps that fail are logged, never surfaced. |
+
+## /api/admin/updates
+
+[`crates/gateway/src/updates.rs`](../crates/gateway/src/updates.rs)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/admin/updates` | admin | `{ version, updates }`: the running release and what the self-updater last reported. `updates` is `null` without the updater, else `{ automatic: "on"\|"off"\|"unavailable", checked_at, last: { version, result: "applied"\|"sent_back", at, reason }, waiting: { version, since, reason }, problem }` (unix seconds; each part may be `null`). Read-only: the server cannot ask the updater for anything. |
 
 ## /api/admin/invites, /api/admin/members
 

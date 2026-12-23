@@ -229,6 +229,22 @@ const MEDIA: &[(&str, &str, For)] = &[
         "/api/media/stream/{kind}/{id}",
         For::RatedTitleOrToken,
     ),
+    ("GET", "/api/media/room/sessions", For::Members),
+    ("POST", "/api/media/room/sessions", For::Members),
+    ("DELETE", "/api/media/room/sessions/{id}", For::Members),
+    (
+        "GET",
+        "/api/media/room/sessions/{id}/signal.m4a",
+        For::Members,
+    ),
+    (
+        "POST",
+        "/api/media/room/sessions/{id}/captures",
+        For::Members,
+    ),
+    ("POST", "/api/media/room/sessions/{id}/solve", For::Members),
+    ("GET", "/api/media/room/profiles", For::Members),
+    ("DELETE", "/api/media/room/profiles/{id}", For::Members),
 ];
 
 const TRANSCODE: &[(&str, &str, For)] = &[
@@ -534,6 +550,7 @@ async fn env() -> Env {
         &[
             ("USE_MEDIA_CORE", "1"),
             ("DVR_ENABLED", "1"),
+            ("ROOM_CORRECTION_ENABLED", "1"),
             ("MEDIA_CORE_URL", &format!("{}/mc", fake.url)),
             ("MEDIA_TRANSCODER_URL", &format!("{}/tc", fake.url)),
             ("IPTV_SERVICE_URL", &format!("{}/iptv", fake.url)),
@@ -611,6 +628,12 @@ async fn a_path_outside_the_tables_is_a_404_that_sends_nothing() {
         ("GET", "/api/media/movies/%252e%252e"),
         ("PATCH", "/api/media/movies"),
         ("GET", "/api/media/scan"),
+        ("GET", "/api/media/room"),
+        ("GET", "/api/media/room/sessions/1"),
+        ("GET", "/api/media/room/sessions/1/captures"),
+        ("POST", "/api/media/room/sessions/1/captures/2"),
+        ("GET", "/api/media/room/sessions/1/signal.wav"),
+        ("GET", "/api/media/room/profiles/1"),
         ("GET", "/api/transcode"),
         ("GET", "/api/transcode/health"),
         ("POST", "/api/transcode/sessions"),

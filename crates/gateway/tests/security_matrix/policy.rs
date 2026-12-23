@@ -597,6 +597,13 @@ pub fn rows() -> Vec<Row> {
         row(
             Edge,
             "GET",
+            "/api/admin/updates",
+            Admin,
+            "the running version and what the self-updater last did",
+        ),
+        row(
+            Edge,
+            "GET",
             "/api/admin/devices",
             Admin,
             "every member's devices",
@@ -1475,6 +1482,23 @@ pub fn rows() -> Vec<Row> {
         m("GET", "/api/media/subtitles/status", Member, "whether a subtitle job is running"),
         m("GET", "/api/media/markers", Member, "a title's intro and credits marks")
             .at("/api/media/markers?media_kind=movie&media_id=1"),
+        // Room correction, behind ROOM_CORRECTION_ENABLED: everyone reads; the
+        // maker or an admin changes one. Session and profile 1 are someone
+        // else's here.
+        m("GET", "/api/media/room/sessions", Member, "the household's room measurements"),
+        m("POST", "/api/media/room/sessions", Member, "starts measuring a room")
+            .body(json!({"name": "r", "layout": "2.0"})),
+        m("DELETE", "/api/media/room/sessions/{id}", Admin, "ends someone else's measurement")
+            .at("/api/media/room/sessions/1"),
+        m("GET", "/api/media/room/sessions/{id}/signal.m4a", Member, "the test sound")
+            .at("/api/media/room/sessions/1/signal.m4a"),
+        m("POST", "/api/media/room/sessions/{id}/captures", Admin, "adds a recording to someone else's measurement")
+            .at("/api/media/room/sessions/1/captures?seat=1&spot=1"),
+        m("POST", "/api/media/room/sessions/{id}/solve", Admin, "computes someone else's correction, minutes of CPU")
+            .at("/api/media/room/sessions/1/solve"),
+        m("GET", "/api/media/room/profiles", Member, "the household's room corrections"),
+        m("DELETE", "/api/media/room/profiles/{id}", Admin, "deletes someone else's correction")
+            .at("/api/media/room/profiles/1"),
         // Library operations: owner-only.
         m("GET", "/api/media/scan/status", Admin, "the last scan report, which names files on the server"),
         m("PUT", "/api/media/markers", Admin, "edits a title's marks").body(
