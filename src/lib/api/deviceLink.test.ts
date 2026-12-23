@@ -17,8 +17,8 @@ describe('device link', () => {
 
   it('gives the reason a claim failed', async () => {
     answer(410, { error: 'expired' })
-    await expect(claimDeviceLink('ABCD2345', true)).rejects.toThrow(/expired/)
+    await expect(claimDeviceLink('ABCD2345', true, false)).rejects.toThrow(/expired/)
     answer(404, { error: 'not_found' })
-    await expect(claimDeviceLink('ABCD2345', true)).rejects.toThrow(/404/)
+    await expect(claimDeviceLink('ABCD2345', true, false)).rejects.toThrow(/404/)
   })
 })

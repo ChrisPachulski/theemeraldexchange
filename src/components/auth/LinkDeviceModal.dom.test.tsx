@@ -31,7 +31,7 @@ describe('LinkDeviceModal', () => {
     fireEvent.click(button('Link device'))
     await waitFor(() => expect(screen.getByText(/Apple TV is signed in as you/)).toBeTruthy())
     expect(claimDeviceLink).toHaveBeenCalledTimes(1)
-    expect(claimDeviceLink).toHaveBeenCalledWith('ABCD2345', false)
+    expect(claimDeviceLink).toHaveBeenCalledWith('ABCD2345', false, false)
   })
 
   it('shows a typed code too before linking it', async () => {
@@ -44,7 +44,7 @@ describe('LinkDeviceModal', () => {
     expect(inspectDeviceLink).toHaveBeenCalledWith('WXYZ2345')
     expect(claimDeviceLink).not.toHaveBeenCalled()
     fireEvent.click(button('Link device'))
-    await waitFor(() => expect(claimDeviceLink).toHaveBeenCalledWith('WXYZ2345', true))
+    await waitFor(() => expect(claimDeviceLink).toHaveBeenCalledWith('WXYZ2345', true, false))
   })
 
   it.each(['no', 'unknown'])('has an opened code typed when the network match is %s', async (same_network) => {
@@ -57,7 +57,21 @@ describe('LinkDeviceModal', () => {
     expect(button('Link device').disabled).toBe(true)
     fireEvent.change(field, { target: { value: 'abcd-2345' } })
     fireEvent.click(button('Link device'))
-    await waitFor(() => expect(claimDeviceLink).toHaveBeenCalledWith('ABCD2345', true))
+    await waitFor(() => expect(claimDeviceLink).toHaveBeenCalledWith('ABCD2345', true, false))
+  })
+
+  it('offers admin controls to an admin only, off until ticked', async () => {
+    const { unmount } = render(<LinkDeviceModal initialCode="ABCD2345" onClose={() => {}} />)
+    await waitFor(() => expect(button('Link device')).toBeTruthy())
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    unmount()
+
+    render(<LinkDeviceModal initialCode="ABCD2345" isAdmin onClose={() => {}} />)
+    const box = (await screen.findByRole('checkbox', { name: /admin controls/ })) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    fireEvent.click(button('Link device'))
+    await waitFor(() => expect(claimDeviceLink).toHaveBeenCalledWith('ABCD2345', false, true))
   })
 
   it('still asks when the server cannot describe the device', async () => {

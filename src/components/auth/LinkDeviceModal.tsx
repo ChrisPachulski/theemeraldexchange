@@ -15,15 +15,18 @@ const ago = (secs: number) => (secs < 60 ? 'less than a minute ago' : `${Math.fl
 
 export function LinkDeviceModal({
   initialCode,
+  isAdmin = false,
   onClose,
 }: {
   initialCode: string
+  isAdmin?: boolean
   onClose: () => void
 }) {
   const [code, setCode] = useState(initialCode)
   const [pending, setPending] = useState<{ device: PendingDevice | null } | null>(null)
   // The code as the member typed it off the device, when one tap is not enough.
   const [typed, setTyped] = useState('')
+  const [allowAdmin, setAllowAdmin] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<string | null>(null)
@@ -48,7 +51,7 @@ export function LinkDeviceModal({
     }
   }
   const inspect = () => run(async () => setPending({ device: await inspectDeviceLink(code) }))
-  const claim = () => run(async () => setDone((await claimDeviceLink(code, !opened || mustType)).device_name))
+  const claim = () => run(async () => setDone((await claimDeviceLink(code, !opened || mustType, isAdmin && allowAdmin)).device_name))
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -107,6 +110,12 @@ export function LinkDeviceModal({
                 spellCheck={false}
                 aria-label="Code on the device"
               />
+            )}
+            {isAdmin && (
+              <label className="link-device__check">
+                <input type="checkbox" checked={allowAdmin} onChange={(e) => setAllowAdmin(e.target.checked)} />
+                Also allow admin controls on this device
+              </label>
             )}
           </>
         ) : (

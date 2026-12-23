@@ -65,6 +65,14 @@
   border-radius: var(--r-md);
 }
 
+.link-device__check {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 44px;
+  color: var(--text);
+}
+
 .link-device__actions {
   display: flex;
   flex-wrap: wrap;

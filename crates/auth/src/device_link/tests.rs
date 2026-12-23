@@ -591,3 +591,85 @@ async fn a_code_from_another_network_must_be_typed() {
         }
     }
 }
+
+/// The approving session's role, whether the box was ticked, and what the
+/// linked device can then do.
+#[tokio::test]
+async fn a_linked_device_is_admin_only_when_an_admin_allows_it() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, PLEX, "admin", "plex").await;
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let link = |credential: (&'static str, String), extra: Value| {
+        let app = &app;
+        async move {
+            let code = started(app).await;
+            let mut body = json!({ "code": code, "typed": true });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let headers = [(credential.0, credential.1.as_str())];
+            let r = post(app, "/claim", &body.to_string(), &headers).await;
+            assert_eq!(r.status, 200, "{}", r.text);
+            let done = post(app, "/poll", &poll_body(&code, "ulid-tv-1"), &[]).await;
+            let done = done.json();
+            let bearer = format!("Bearer {}", done["token"].as_str().unwrap());
+            let auth = [("authorization", bearer.as_str())];
+            let me = call(app, "GET", "/api/me", &auth, None).await;
+            assert_eq!(me.json()["user"]["role"], done["user"]["role"]);
+            let admin = call(app, "GET", "/api/admin/devices", &auth, None).await;
+            (
+                done["user"]["role"].as_str().unwrap().to_string(),
+                admin.status,
+                bearer,
+            )
+        }
+    };
+    let owner = || ("cookie", cookie(&st, PLEX, "owner", Role::Admin));
+    let member = || ("cookie", cookie(&st, APPLE, "p", Role::User));
+    let yes = json!({ "allow_admin": true });
+
+    for extra in [
+        json!({}),
+        json!({ "allow_admin": false }),
+        json!({ "allow_admin": "true" }),
+    ] {
+        let (role, admin, _) = link(owner(), extra.clone()).await;
+        assert_eq!((role.as_str(), admin), ("user", 403), "{extra}");
+    }
+    let (role, admin, allowed) = link(owner(), yes.clone()).await;
+    assert_eq!((role.as_str(), admin), ("admin", 200));
+    let (role, admin, _) = link(member(), yes.clone()).await;
+    assert_eq!((role.as_str(), admin), ("user", 403));
+
+    // A linked device passes on no more than it has.
+    let (_, _, plain) = link(owner(), json!({})).await;
+    let (role, admin, _) = link(("authorization", plain), yes.clone()).await;
+    assert_eq!((role.as_str(), admin), ("user", 403));
+    let (role, admin, _) = link(("authorization", allowed), yes).await;
+    assert_eq!((role.as_str(), admin), ("admin", 200));
+}
+
+/// Devices signed in before the flag existed keep the member's role.
+#[tokio::test]
+async fn a_token_row_without_the_flag_keeps_the_members_role() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, PLEX, "admin", "plex").await;
+    let token = device_token(&st, PLEX, "01HABCDEFGHJKMNPQRSTVWXYZ0", "Old TV").await;
+    // The insert a server without 0014 made: the column takes its default.
+    let mut conn = st.pool.acquire().await.unwrap();
+    for sql in [
+        "CREATE TEMP TABLE old AS SELECT jti, sub, device_id, device_name, username, platform, \
+         server_id, kid, issued_at, expires_at FROM device_tokens",
+        "DELETE FROM device_tokens",
+        "INSERT INTO device_tokens (jti, sub, device_id, device_name, username, platform, \
+         server_id, kid, issued_at, expires_at) SELECT * FROM old",
+    ] {
+        sqlx::query(sql).execute(&mut *conn).await.unwrap();
+    }
+    drop(conn);
+    let auth = format!("Bearer {token}");
+    let headers = [("authorization", auth.as_str())];
+    let me = call(&crate::router(st), "GET", "/api/me", &headers, None).await;
+    assert_eq!(me.json()["user"]["role"], "admin", "{}", me.text);
+}

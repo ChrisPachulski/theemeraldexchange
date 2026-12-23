@@ -30,6 +30,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(11, "0011_device_link_codes"),
     migration!(12, "0012_invite_role"),
     migration!(13, "0013_device_link_network"),
+    migration!(14, "0014_device_admin_allowed"),
 ];
 
 /// Open (creating if needed) and migrate. Same pragmas as the Node opener:

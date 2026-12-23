@@ -46,5 +46,7 @@ export async function inspectDeviceLink(code: string): Promise<PendingDevice | n
 }
 
 /** Bind the signed-in member to a device's pairing code. `typed`: the member typed it,
- *  rather than opening a link that carried it. Throws with a short reason on failure. */
-export const claimDeviceLink = (code: string, typed: boolean) => post<ClaimResult>('claim', { code, typed })
+ *  rather than opening a link that carried it. `allowAdmin`: an admin lets the device use
+ *  admin controls. Throws with a short reason on failure. */
+export const claimDeviceLink = (code: string, typed: boolean, allowAdmin: boolean) =>
+  post<ClaimResult>('claim', { code, typed, allow_admin: allowAdmin })

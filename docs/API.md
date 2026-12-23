@@ -72,8 +72,28 @@ subject when applicable. A consumed code cannot be reused.
 |---|---|---|---|
 | POST | `/api/auth/device/link/start` | public | The server issues a link code and returns its verification URL, lifetime and polling interval. |
 | POST | `/api/auth/device/link/inspect` | session (cookie/bearer) | Body `{code}`. What the code would sign in: `{device_name, device_platform, age_secs, expires_in, same_network}`, the last `yes`, `no` or `unknown`. Changes nothing. The name and platform are the device's own claims, so show them as such before approving. Errors as for claim. |
-| POST | `/api/auth/device/link/claim` | session (cookie/bearer) | Body `{code, typed}`. Approve this device as the signed-in member. Unless `same_network` is `yes`, `typed` must be true, meaning the member typed the code off the device's screen rather than arriving with it in a link or QR; otherwise 403 `confirm_required`. A bearer caller that omits `typed` passes for now, for apps that predate it. |
+| POST | `/api/auth/device/link/claim` | session (cookie/bearer) | Body `{code, typed, allow_admin}`. Approve this device as the signed-in member. `allow_admin: true` from an admin session lets the device use admin routes; otherwise it is a plain member whatever the member's role is. Unless `same_network` is `yes`, `typed` must be true, meaning the member typed the code off the device's screen rather than arriving with it in a link or QR; otherwise 403 `confirm_required`. A bearer caller that omits `typed` passes for now, for apps that predate it. |
 | POST | `/api/auth/device/link/poll` | public | Device polls the code; once claimed, mints a device-token Bearer identical in shape to the Plex device-pair path. |
+
+**What an approval sheet has to do (the web panel does; the iPhone sheet needs it).**
+
+1. When a scanned or opened link brings a code, call `inspect` and show the
+   device's name, its type and how long ago it asked. Say "calls itself": the
+   device chose them. `404` with an error other than `unknown_code` means an
+   older server; show the sheet without the details.
+2. If `same_network` is `yes`, one Approve tap is enough: claim with
+   `typed: false`. If it is `no` or `unknown`, do not show the code. Ask the
+   member to type it from the device's screen, compare it with the scanned one,
+   and claim with `typed: true`. Never send `typed: true` for a code that only
+   came from a link. Always send the field: leaving it out is allowed only until
+   the app is updated.
+3. Handle `403 confirm_required` as step 2's typing case (the phone may have
+   changed network since the inspect call).
+4. For an admin, offer "Also allow admin controls on this device", off by
+   default, and send it as `allow_admin`. An Apple TV linked without it is a
+   plain member. Devices linked before this keep the role they had.
+5. Codes live three minutes. A device polls until `expires_in` runs out, then
+   starts a new code; its new code cancels the old one.
 
 ## /api/auth/device
 

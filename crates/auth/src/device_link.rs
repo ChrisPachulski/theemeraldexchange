@@ -6,7 +6,7 @@
 //!
 //!   POST /api/auth/device/link/start  {device_id, device_name, device_platform}
 //!   POST /api/auth/device/link/inspect {code}            (RequireAuth)
-//!   POST /api/auth/device/link/claim  {code, typed}      (RequireAuth)
+//!   POST /api/auth/device/link/claim  {code, typed, allow_admin}  (RequireAuth)
 //!   POST /api/auth/device/link/poll   {code, device_id}
 
 use axum::body::Body;
@@ -148,12 +148,13 @@ struct Row {
     claimed_role: Option<String>,
     claimed_auth_mode: Option<String>,
     consumed_at: Option<i64>,
+    admin_allowed: bool,
 }
 
 async fn row(st: &AuthState, code: &str) -> Result<Option<Row>> {
     Ok(sqlx::query_as(
         "SELECT device_id, device_name, device_platform, created_at, expires_at, network, claimed_sub, \
-         claimed_username, claimed_role, claimed_auth_mode, consumed_at \
+         claimed_username, claimed_role, claimed_auth_mode, consumed_at, admin_allowed \
          FROM device_link_codes WHERE code = ?",
     )
     .bind(code)
@@ -356,16 +357,20 @@ async fn claim(
     }
     let now = st.now();
     let s = &p.session;
+    // A device without admin is Role::User here, so it cannot hand admin on.
+    let admin_allowed =
+        s.role == Role::Admin && body.get("allow_admin").and_then(Value::as_bool) == Some(true);
     // Guarded on claimed_sub so two racing claims cannot both bind.
     let bound = sqlx::query(
         "UPDATE device_link_codes SET claimed_sub = ?, claimed_username = ?, claimed_role = ?, \
-         claimed_auth_mode = ?, claimed_at = ? WHERE code = ? AND claimed_sub IS NULL",
+         claimed_auth_mode = ?, claimed_at = ?, admin_allowed = ? WHERE code = ? AND claimed_sub IS NULL",
     )
     .bind(&s.sub)
     .bind(&s.username)
     .bind(s.role)
     .bind(s.auth_mode.as_str())
     .bind(now)
+    .bind(admin_allowed)
     .bind(&code)
     .execute(&st.pool)
     .await?
@@ -440,6 +445,7 @@ async fn poll_inner(
         .claimed_role
         .as_deref()
         .and_then(Role::parse)
+        .filter(|_| row.admin_allowed)
         .unwrap_or(Role::User);
     let username = row.claimed_username.as_deref().unwrap_or(sub);
     // A claim always records the mode (TS's `?? 'plex'` default had no row to
@@ -467,6 +473,7 @@ async fn poll_inner(
         &MintInput {
             sub,
             role,
+            admin_allowed: row.admin_allowed,
             auth_mode,
             device_id: &row.device_id,
             device_platform: &row.device_platform,

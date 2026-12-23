@@ -265,11 +265,11 @@ pub async fn reconcile_bearer(
         return Ok(None);
     }
     let renewal = Renewal::at(now);
-    let device_name: Option<String> = sqlx::query_scalar(
+    let device: Option<(String, bool)> = sqlx::query_as(
         "UPDATE device_tokens SET last_seen_at = datetime('now'), \
          last_seen_version = COALESCE(?, last_seen_version), \
          expires_at = CASE WHEN expires_at < ? THEN ? ELSE expires_at END \
-         WHERE jti = ? RETURNING device_name",
+         WHERE jti = ? RETURNING device_name, admin_allowed",
     )
     .bind(app_version)
     .bind(&renewal.due)
@@ -278,11 +278,16 @@ pub async fn reconcile_bearer(
     .fetch_optional(pool)
     .await?;
     // The row vanished between verify and here (a concurrent delete).
-    let (Some(device_name), Some(auth_mode)) = (device_name, AuthMode::parse(&claims.auth_mode))
+    let (Some((device_name, admin_allowed)), Some(auth_mode)) =
+        (device, AuthMode::parse(&claims.auth_mode))
     else {
         return Ok(None);
     };
-    let role = effective_role(pool, admin_subs, &claims.sub).await?;
+    let role = if admin_allowed {
+        effective_role(pool, admin_subs, &claims.sub).await?
+    } else {
+        Role::User
+    };
     Ok(Some(Session {
         sub: claims.sub.clone(),
         username: device_name,
