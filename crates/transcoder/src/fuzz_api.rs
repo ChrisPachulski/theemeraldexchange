@@ -72,6 +72,11 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
                     };
                     let row = row(codec, hdr);
                     for (codecs, encoder) in reencodes() {
+                        // Another codec needs a client that takes it, and is
+                        // the same whatever the source's codec.
+                        if !codecs.is_empty() && !(native && codec == "h264") {
+                            continue;
+                        }
                         let policy = plan::ReencodePolicy { codecs };
                         let plan = plan::plan_transcode_forced_with(&row, &caps, &policy);
                         for (hw_decode, media_kind, resumed) in [
@@ -226,10 +231,11 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
             generate::decode_args(&input, 1, 0, 30_000),
         ));
     }
+    // The boot probe of each re-encode codec: a session's encoder options.
     for (codecs, encoder) in reencodes() {
         for codec in codecs {
             out.push(ffmpeg(
-                "transcoder re-encode probe",
+                "transcoder session",
                 encoders::reencode_smoke_args(encoder, codec),
             ));
         }
