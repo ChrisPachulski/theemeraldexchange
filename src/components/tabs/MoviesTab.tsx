@@ -52,7 +52,7 @@ import {
   releaseDay,
 } from '../../lib/librarySort'
 import { withViewTransition } from '../../lib/viewTransition'
-import { useIntent } from '../../lib/router'
+import { reviewHref, useIntent } from '../../lib/router'
 import { pickDefaultProfileId } from '../../lib/pickDefaultProfileId'
 import { pickDefaultRootFolder } from '../../lib/pickDefaultRootFolder'
 import './TvTab.css'
@@ -254,7 +254,7 @@ export function MoviesTab() {
     // Mirror the click to the recommender as a conversion signal.
     // Outcome attribution in the sidecar ties it back to the most
     // recent rec_log row for the same (sub, kind, tmdb_id) — so for
-    // suggestion-strip clicks the optimizer sees real engagement
+    // suggestion-strip clicks the ranker sees real engagement
     // (not just dot feedback). For pure-trending strips the rec_log
     // lookup misses and the event is silently dropped sidecar-side,
     // which is the correct behavior (we don't want to attribute a
@@ -702,6 +702,7 @@ export function MoviesTab() {
           />
         ) : undefined}
         autoShowAdvanced={viewing !== null && 'id' in viewing && transient?.id === viewing.id}
+        reviewFiltersHref={isAdmin && localMovieId != null ? reviewHref({ kind: 'movie', id: localMovieId }) : undefined}
         extras={viewing ? { kind: 'movie', id: viewing.tmdbId, tmdbId: viewing.tmdbId } : undefined}
         onPickRelated={(item) => void openTmdb(item.id)}
         relatedPendingId={trendingPending}

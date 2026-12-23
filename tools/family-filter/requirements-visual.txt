@@ -1,0 +1,2 @@
+# Only for --detectors visual (CLIP zero-shot baseline).
+onnxruntime>=1.17

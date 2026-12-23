@@ -22,12 +22,22 @@ const CLEAR_SIGNALS: &[&str] = &["like", "dislike", "reject"];
 const PROVENANCE: &[&str] = &["personalized", "discover", "trending"];
 /// The max_length of ShownEventRequest.tmdb_ids and ImpressionEventRequest.items.
 pub const BATCH_MAX: usize = 200;
+/// The interleaving arms: 'a' is the active model_config, 'b' the challenger.
+pub const ARMS: &[&str] = &["a", "b"];
+const IMPRESSION_ID_PATTERN: &str = "^[0-9a-f]{32}$";
+
+/// An impression id exactly as /score mints it: 32 lowercase hex digits.
+pub fn is_impression_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 pub struct Feedback {
     pub sub: String,
     pub kind: &'static str,
     pub tmdb_id: i64,
     pub signal: &'static str,
+    /// The impression the card belonged to; None from a client that sends none.
+    pub impression_id: Option<String>,
 }
 
 pub struct ClearFeedback {
@@ -49,12 +59,22 @@ pub struct Impression {
     pub score: f64,
     pub provenance: &'static str,
     pub model_version: String,
+    pub arm: Option<&'static str>,
 }
 
 pub struct Impressions {
     pub sub: String,
     pub kind: &'static str,
     pub items: Vec<Impression>,
+    pub impression_id: Option<String>,
+}
+
+/// Cards of one impression that became visible on screen.
+pub struct Seen {
+    pub sub: String,
+    pub kind: &'static str,
+    pub impression_id: String,
+    pub tmdb_ids: Vec<i64>,
 }
 
 pub struct Rejection {
@@ -187,6 +207,22 @@ impl V {
                 None
             }
         }
+    }
+
+    /// `str` constrained to the impression id pattern.
+    fn impression_id(&mut self, x: &Value, loc: &[Value]) -> Option<String> {
+        let s = self.string(x, loc)?;
+        if is_impression_id(&s) {
+            return Some(s);
+        }
+        self.push_ctx(
+            "string_pattern_mismatch",
+            loc,
+            format!("String should match pattern '{IMPRESSION_ID_PATTERN}'"),
+            x,
+            json!({ "pattern": IMPRESSION_ID_PATTERN }),
+        );
+        None
     }
 
     fn literal(&mut self, x: &Value, loc: &[Value], opts: &[&'static str]) -> Option<&'static str> {
@@ -404,6 +440,14 @@ struct Obj<'a> {
 }
 
 impl<'a> Obj<'a> {
+    /// `impression_id: str | None = None`, pattern-checked when given.
+    fn opt_impression_id(&self, v: &mut V) -> Option<Option<String>> {
+        match self.opt("impression_id") {
+            None | Some((Value::Null, _)) => Some(None),
+            Some((x, loc)) => v.impression_id(x, &loc).map(Some),
+        }
+    }
+
     /// A required field: `missing` (with the whole object as input) if absent.
     fn req(&self, v: &mut V, key: &str) -> Option<(&'a Value, Vec<Value>)> {
         let loc = at(&self.loc, key);
@@ -436,12 +480,14 @@ pub fn feedback(body: &Body) -> Result<Feedback, Errors> {
     let kind = field!(v, o, "kind", literal, KINDS);
     let tmdb_id = field!(v, o, "tmdb_id", positive_strict_int);
     let signal = field!(v, o, "signal", literal, SIGNALS);
+    let impression_id = o.opt_impression_id(v);
     let out = (|| {
         Some(Feedback {
             sub: sub?,
             kind: kind?,
             tmdb_id: tmdb_id?,
             signal: signal?,
+            impression_id: impression_id?,
         })
     })();
     v.finish(out)
@@ -499,12 +545,17 @@ fn impression(v: &mut V, x: &Value, loc: &[Value]) -> Option<Impression> {
     let score = field!(v, o, "score", lax_float);
     let provenance = field!(v, o, "provenance", literal, PROVENANCE);
     let model_version = field!(v, o, "model_version", string);
+    let arm = match o.opt("arm") {
+        None | Some((Value::Null, _)) => Some(None),
+        Some((x, loc)) => v.literal(x, &loc, ARMS).map(Some),
+    };
     Some(Impression {
         tmdb_id: tmdb_id?,
         rank: rank?,
         score: score?,
         provenance: provenance?,
         model_version: model_version?,
+        arm: arm?,
     })
 }
 
@@ -519,11 +570,36 @@ pub fn impressions(body: &Body) -> Result<Impressions, Errors> {
         None => Some(Vec::new()),
         Some((x, loc)) => v.list(x, &loc, BATCH_MAX, impression),
     };
+    let impression_id = o.opt_impression_id(v);
     let out = (|| {
         Some(Impressions {
             sub: sub?,
             kind: kind?,
             items: items?,
+            impression_id: impression_id?,
+        })
+    })();
+    v.finish(out)
+}
+
+pub fn seen(body: &Body) -> Result<Seen, Errors> {
+    let v = &mut V::default();
+    let Some(o) = v.body(body) else {
+        return Err(std::mem::take(&mut v.errors));
+    };
+    let sub = field!(v, o, "sub", sub);
+    let kind = field!(v, o, "kind", literal, KINDS);
+    let impression_id = field!(v, o, "impression_id", impression_id);
+    let tmdb_ids = match o.opt("tmdb_ids") {
+        None => Some(Vec::new()),
+        Some((x, loc)) => v.list(x, &loc, BATCH_MAX, V::positive_strict_int),
+    };
+    let out = (|| {
+        Some(Seen {
+            sub: sub?,
+            kind: kind?,
+            impression_id: impression_id?,
+            tmdb_ids: tmdb_ids?,
         })
     })();
     v.finish(out)

@@ -14,6 +14,9 @@ pub enum AppError {
     Forbidden(String),
     #[error("bad request: {0}")]
     BadRequest(String),
+    /// Valid, but not in the resource's current state.
+    #[error("conflict: {0}")]
+    Conflict(String),
     #[error("transcoder required")]
     TranscoderRequired,
     /// All direct-play stream slots are in use (§7-2 concurrency cap). Kept
@@ -47,6 +50,7 @@ impl IntoResponse for AppError {
             AppError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, self.to_string()),
             AppError::Forbidden(_) => (StatusCode::FORBIDDEN, self.to_string()),
             AppError::BadRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
+            AppError::Conflict(_) => (StatusCode::CONFLICT, self.to_string()),
             // M3-only deployments have no transcoder: a file that needs one
             // is 503 per §3.5, telling the client to back off (M4 offline).
             AppError::TranscoderRequired => (

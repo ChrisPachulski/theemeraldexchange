@@ -4,6 +4,16 @@ import { apiUrl } from '../api/base'
 import { throwApiError } from '../api/errors'
 import { useAuth } from '../auth'
 import { OPEN_POLICY, effectiveCap, ratingAllowed, type Policy } from '../parentalGate'
+import { anyFilterOn, type FamilyFilters } from '../familyFilters'
+
+const POLICY_KEY = ['policy'] as const
+const POLICY_STALE_MS = 5 * 60 * 1000
+
+async function fetchOwnPolicy(): Promise<Policy> {
+  const r = await fetch(apiUrl('/api/policy'), { credentials: 'include' })
+  if (!r.ok) await throwApiError(r, 'load policy')
+  return (await r.json()) as Policy
+}
 
 // The signed-in member's own policy (GET /api/policy, set by an admin under
 // Invites & members > Restrictions). Default-open while loading or when the
@@ -15,16 +25,30 @@ export function usePolicy(): Policy {
   const { role } = useAuth()
   const isAdmin = role === 'admin'
   const q = useQuery({
-    queryKey: ['policy'],
-    queryFn: async (): Promise<Policy> => {
-      const r = await fetch(apiUrl('/api/policy'), { credentials: 'include' })
-      if (!r.ok) await throwApiError(r, 'load policy')
-      return (await r.json()) as Policy
-    },
+    queryKey: POLICY_KEY,
+    queryFn: fetchOwnPolicy,
     enabled: !isAdmin,
-    staleTime: 5 * 60 * 1000,
+    staleTime: POLICY_STALE_MS,
   })
   return isAdmin ? OPEN_POLICY : (q.data ?? OPEN_POLICY)
+}
+
+/** The signed-in person's family filters, or null when none is on (also
+ *  while loading or when the read fails: the filters are a help, so playback
+ *  never waits on them). Read for admins too: the server never restricts an
+ *  admin, but an admin may still want cuts in their own viewing. Shares the
+ *  policy cache with usePolicy, whose rating cap and sections stay
+ *  admin-exempt whatever this fetch returns. */
+export function useFamilyFilters(): FamilyFilters | null {
+  const { role } = useAuth()
+  const q = useQuery({
+    queryKey: POLICY_KEY,
+    queryFn: fetchOwnPolicy,
+    enabled: role !== null,
+    staleTime: POLICY_STALE_MS,
+  })
+  const filters = q.data?.filters
+  return useMemo(() => (anyFilterOn(filters) ? (filters ?? null) : null), [filters])
 }
 
 /** Sections this member may use. A section is denied only when the policy

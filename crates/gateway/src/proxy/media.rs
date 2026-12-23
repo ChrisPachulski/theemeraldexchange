@@ -146,6 +146,7 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
             kind,
             tmdb_id,
             "watched",
+            None,
             Some(&caller),
         );
     }
@@ -552,6 +553,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
     if grant.get("directPlay").is_some_and(truthy) && !force_hls {
         let rid = media_token::resource_id(kind, id);
         let token = media_token::sign(secret, sub, &rid, media_token::DIRECT, ttl);
+        crate::tonight::playback_started(&st, sub, kind, id);
         // The title's prepared subtitle tracks ride the same token: they are
         // served under the stream's own path, so the gate treats them exactly
         // like the bytes. The grant only says where to ask, so looking them up
@@ -660,6 +662,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         }
     }
 
+    crate::tonight::playback_started(&st, sub, kind, id);
     Json(json!({
         "delivery": "hls",
         "url": with_token(text(&handoff, "masterUrl").unwrap_or(manifest)),

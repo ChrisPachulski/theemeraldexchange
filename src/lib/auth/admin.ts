@@ -123,7 +123,11 @@ export async function listPolicies(): Promise<Record<string, Policy>> {
 }
 
 /** Full replace: the server resets any omitted key to its open default. */
-export async function setPolicy(sub: string, policy: Policy): Promise<Policy> {
+/** `filters: null` clears them; leaving the key out keeps the stored ones. */
+export async function setPolicy(
+  sub: string,
+  policy: Omit<Policy, 'filters'> & { filters?: Policy['filters'] | null },
+): Promise<Policy> {
   return adminJson<Policy>(`/api/users/${encodeURIComponent(sub)}/policy`, 'save restrictions', {
     method: 'PUT',
     body: JSON.stringify(policy),

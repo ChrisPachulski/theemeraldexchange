@@ -1,4 +1,5 @@
 import { createArrClient } from './arrClient'
+import { withImpression } from './recommenderEvents'
 import type {
   ArrCommandResult,
   ArrEditPatch,
@@ -106,7 +107,10 @@ export const radarr = {
   rootFolders: () => get<RootFolder[]>('/rootfolder'),
   movies: () => get<Movie[]>('/movie'),
   lookup: (term: string) => get<MovieSearchResult[]>('/movie/lookup', { term }),
-  addMovie: (body: Record<string, unknown>) => post<Movie, typeof body>('/movie', body),
+  // An add of a title on the current suggestion strip names its impression
+  // (the server strips the field before Radarr sees the body).
+  addMovie: (body: Record<string, unknown>) =>
+    post<Movie, typeof body>('/movie', withImpression('movie', body)),
   removeMovie: (id: number, deleteFiles = false) =>
     del(`/movie/${id}`, { deleteFiles, addImportExclusion: false }),
   queue: () => get<RadarrQueuePage>('/queue', { pageSize: 200 }),

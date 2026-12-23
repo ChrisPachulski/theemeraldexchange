@@ -347,3 +347,76 @@ async fn a_client_hang_up_does_not_stop_the_settlement() {
     };
     assert_eq!(st.arr.radarr_ledger.pending_bytes(&folder), 0.0);
 }
+
+/// The suggestion card's impression id goes to the recommender with the
+/// 'added' signal and never to Radarr (an admin's body is forwarded as is).
+#[tokio::test]
+async fn an_add_from_a_suggestion_card_names_its_impression() {
+    const IMP: &str = "0123456789abcdef0123456789abcdef";
+    let rec = FakeRecommender::start().await;
+    let fake = Fake::start(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let radarr = format!("{}/radarr", fake.url);
+    let file = |f: &str| dir.path().join(f).to_str().unwrap().to_string();
+    let (grabs, policies) = (file("grabs.jsonl"), file("policies.json"));
+    let mut st = state_in(
+        &dir,
+        &[
+            ("RADARR_URL", &radarr),
+            ("RADARR_API_KEY", "k"),
+            ("GRAB_LOG_PATH", &grabs),
+            ("USER_POLICIES_PATH", &policies),
+            ("USE_LOCAL_RECOMMENDER", "1"),
+            ("RECOMMENDER_EVENT_SECRET", "rec-secret"),
+            ("RECOMMENDER_URL", &rec.url),
+        ],
+    )
+    .await;
+    st.arr = Arc::new(super::ArrState::new(&st.config, fast()));
+    let cookie = member(&st, ADMIN, "admin", "admin").await;
+    let app = crate::router(st.clone());
+    let path = "/data/movies-impression";
+    let mut routes = add_routes(path, 500.0 * GB, &[], 200, false);
+    routes.insert(0, created("Picked", 601));
+    fake.set_routes(routes);
+
+    for (impression, expect) in [
+        (json!(IMP), Some(IMP)),
+        // A malformed id never fails the add; it is just not passed on.
+        (json!("garbage"), None),
+    ] {
+        let body = json!({ "rootFolderPath": path, "title": "Picked", "tmdbId": 4242,
+            "qualityProfileId": 7, "monitored": true,
+            "addOptions": { "searchForMovie": false }, "impressionId": impression });
+        let r = send(
+            &app,
+            json_req(
+                "POST",
+                "/api/radarr/api/v3/movie",
+                Some(&cookie),
+                Some(&body),
+            ),
+        )
+        .await;
+        assert_eq!(r.status, 201, "{}", r.body);
+        let posted: Vec<Value> = fake
+            .take()
+            .into_iter()
+            .filter(|c| c.method == "POST" && c.path == "/radarr/api/v3/movie")
+            .map(|c| c.body)
+            .collect();
+        assert_eq!(posted.len(), 1);
+        assert!(posted[0].get("impressionId").is_none(), "{}", posted[0]);
+        assert_eq!(posted[0]["tmdbId"], 4242);
+        let events = rec.settle().await;
+        assert_eq!(events.len(), 1);
+        let mut want = json!({ "sub": ADMIN, "kind": "movie", "tmdb_id": 4242, "signal": "added" });
+        if let Some(id) = expect {
+            want["impression_id"] = id.into();
+        }
+        assert_eq!(
+            (events[0].path.as_str(), &events[0].body),
+            ("/events/feedback", &want)
+        );
+    }
+}

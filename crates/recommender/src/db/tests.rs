@@ -16,16 +16,24 @@ const PROD_LEDGER: [&str; 8] = [
 
 type SchemaRow = (String, String, String, Option<String>);
 
+/// The Python-era schema (migrations 1 to 8), which the goldens pin. Tables
+/// added since (0010's title_prior*, 0011's, 0012's) have their own tests beside their code.
 async fn schema(pool: &SqlitePool) -> Vec<SchemaRow> {
-    sqlx::query_as("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
-        .fetch_all(pool)
-        .await
-        .unwrap()
+    sqlx::query_as(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master
+         WHERE tbl_name NOT LIKE 'title_prior%'
+           AND tbl_name NOT IN ('household_lists', 'tuner_report', 'watch_history')
+         ORDER BY type, name",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 async fn ledger(pool: &SqlitePool) -> Vec<(i64, String, String)> {
     sqlx::query_as(
-        "SELECT version, checksum, COALESCE(applied_at, '') FROM schema_migrations ORDER BY version",
+        "SELECT version, checksum, COALESCE(applied_at, '') FROM schema_migrations
+         WHERE version <= 8 ORDER BY version",
     )
     .fetch_all(pool)
     .await
@@ -40,7 +48,19 @@ async fn fresh() -> (tempfile::TempDir, SqlitePool) {
 
 #[tokio::test]
 async fn fresh_db_matches_prod_ledger_and_python_schema() {
-    let (_dir, pool) = fresh().await;
+    // The golden is the Python-era schema: 0001 to 0008 only.
+    register_sqlite_vec();
+    let dir = tempfile::tempdir().unwrap();
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(dir.path().join("exchange.db"))
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    migrate(&pool, &MIGRATIONS[..PROD_LEDGER.len()], false)
+        .await
+        .unwrap();
     let rows = ledger(&pool).await;
     assert_eq!(
         rows.iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(),
@@ -348,4 +368,122 @@ async fn migration_0008_allows_watched_and_preserves_rows() {
     assert_eq!(likes, 1);
     insert(7, "watched").await.unwrap();
     assert!(insert(8, "nope").await.is_err());
+}
+
+/// Production's step: a database at 0008 with rows in it takes the rest.
+#[tokio::test]
+async fn a_populated_database_at_0008_takes_the_later_migrations() {
+    register_sqlite_vec();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exchange.db");
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    migrate(&pool, &MIGRATIONS[..PROD_LEDGER.len()], false)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO rec_log(id, sub, kind, tmdb_id, rank, score, provenance, model_version, ts)
+           VALUES (7, 'plex:1', 'movie', 1, 0, 0.5, 'personalized', 'v1', '2026-01-01');
+         INSERT INTO rec_outcomes(rec_id, outcome, ts) VALUES (7, 'added', '2026-01-01');
+         INSERT INTO user_feedback VALUES ('plex:1', 'movie', 1, 'watched', '2026-01-01');
+         INSERT INTO model_config(version, recipe, params_json, active, created_at)
+           VALUES ('v1', 'ranker', '{}', 1, '2026-01-01');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let pool = open(&path).await.unwrap();
+    let applied: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM schema_migrations ORDER BY version")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(applied, (1..=12).collect::<Vec<i64>>());
+    let kept: (i64, i64, i64, String, i64) = sqlx::query_as(
+        "SELECT l.id, o.via_impression, (SELECT COUNT(*) FROM user_feedback), m.recipe, m.challenger
+           FROM rec_log l JOIN rec_outcomes o ON o.rec_id = l.id
+           JOIN model_config m ON m.active = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, (7, 0, 1, "ranker".into(), 0));
+}
+
+#[tokio::test]
+async fn migration_0009_adds_impression_columns_and_no_challenger() {
+    let (_dir, pool) = fresh().await;
+    let cols = |table: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "SELECT name FROM pragma_table_info('{table}')"
+            )))
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let rec_log = cols("rec_log").await;
+    for c in ["impression_id", "arm", "seen_at"] {
+        assert!(rec_log.iter().any(|n| n == c), "rec_log.{c}");
+    }
+    assert!(
+        cols("rec_outcomes")
+            .await
+            .iter()
+            .any(|n| n == "via_impression")
+    );
+    assert!(cols("model_config").await.iter().any(|n| n == "challenger"));
+
+    // Rows default to no impression, no arm, unseen; a config is never a
+    // challenger unless someone says so, and only one can be.
+    sqlx::raw_sql(
+        "INSERT INTO rec_log(sub, kind, tmdb_id, rank, score, provenance, model_version, ts)
+           VALUES ('plex:1', 'movie', 1, 0, 0.5, 'personalized', 'v1', '2026-01-01');
+         INSERT INTO model_config(version, recipe, params_json, active, created_at)
+           VALUES ('v1', 'mmr_diverse', '{}', 1, '2026-01-01'),
+                  ('v2', 'fused', '{}', 0, '2026-01-01'),
+                  ('v3', 'ranker', '{}', 0, '2026-01-01');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let row: (Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT impression_id, arm, seen_at FROM rec_log")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row, (None, None, None));
+    let challengers: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM model_config WHERE challenger = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(challengers, 0);
+    sqlx::query("UPDATE model_config SET challenger = 1 WHERE version = 'v2'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query("UPDATE model_config SET challenger = 1 WHERE version = 'v3'")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "one challenger at a time"
+    );
+    assert!(
+        sqlx::query("UPDATE rec_log SET arm = 'c'")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "arm is a or b"
+    );
 }

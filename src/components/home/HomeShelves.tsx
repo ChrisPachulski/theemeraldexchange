@@ -27,6 +27,7 @@ import {
   titleKey,
   watchlistIntent,
 } from './shelves'
+import { TonightShelf } from './TonightShelf'
 
 // The player only loads once something is resumed.
 const MediaPlayer = lazy(() =>
@@ -316,6 +317,7 @@ export function HomeShelves() {
 
   return (
     <div className="home__shelves">
+      {mediaEnabled && <TonightShelf movies={movies.data} shows={shows.data} />}
       {mediaEnabled && <ContinueWatchingShelf movies={movies.data} shows={shows.data} />}
       <PosterShelf label="Watchlist" cards={watchlistCards} />
       {radarrEnabled && <PosterShelf label="Recently added movies" cards={recentCards('movie')} />}

@@ -165,6 +165,8 @@ type Props = {
    *  straight into the release browser. Only forces open on the rising edge;
    *  the user can still hide it afterward. */
   autoShowAdvanced?: boolean
+  /** Admin-only: where this title's family-filter marks are reviewed. */
+  reviewFiltersHref?: string
   /** The title's TMDB identity: turns on the Trailer / Watchlist / Like /
    *  Dislike actions and the Trailers & extras and More like this rows. */
   extras?: DetailExtrasRef
@@ -209,6 +211,7 @@ export function DetailModal({
   unavailableNote,
   advanced,
   autoShowAdvanced,
+  reviewFiltersHref,
   extras,
   onPickRelated,
   relatedPendingId,
@@ -278,7 +281,7 @@ export function DetailModal({
     .filter((s) => s.seasonNumber > 0 || (s.seasonNumber === 0 &&
       (s.episodeFileCount > 0 || s.episodeCount > 0 || s.totalEpisodeCount > 0 || s.episodes?.length)))
     .sort((a, b) => Number(a.seasonNumber === 0) - Number(b.seasonNumber === 0) || a.seasonNumber - b.seasonNumber)
-  const manage = advanced || (inLibrary && onUpgrade) || (inLibrary && canRemove && onRemove)
+  const manage = advanced || reviewFiltersHref || (inLibrary && onUpgrade) || (inLibrary && canRemove && onRemove)
 
   return (
     <dialog
@@ -525,6 +528,11 @@ export function DetailModal({
                   >
                     {upgrading ? 'Searching…' : 'Try for a better version'}
                   </button>
+                )}
+                {reviewFiltersHref && (
+                  <a className="detail__btn detail__btn--secondary" href={reviewFiltersHref}>
+                    Review family filters
+                  </a>
                 )}
                 {inLibrary && canRemove && onRemove && (
                   <button

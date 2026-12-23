@@ -1,5 +1,5 @@
 //! The recurring jobs, in process (they were host cron lines running
-//! `docker exec ... python -m workers.*`): the optimizer at 03:30, TMDB
+//! `docker exec ... python -m workers.*`): the tuner at 03:30, TMDB
 //! changes then featurize at 04:00, and every hour (plus once at boot) the
 //! retention sweep and the ranker warm. Times are the container's local time.
 
@@ -14,12 +14,12 @@ use tokio::task::JoinHandle;
 use crate::config::Config;
 use crate::recipes::Caches;
 
-pub const OPTIMIZE_CRON: &str = "30 3 * * *";
+pub const TUNE_CRON: &str = "30 3 * * *";
 pub const NIGHTLY_CRON: &str = "0 4 * * *";
 pub const HOURLY_CRON: &str = "0 * * * *";
 
 /// Wire the three jobs to their schedules. The hourly job also runs once now.
-pub fn spawn<O, OF, N, NF, H, HF>(optimize: O, nightly: N, hourly: H) -> Vec<JoinHandle<()>>
+pub fn spawn<O, OF, N, NF, H, HF>(tune: O, nightly: N, hourly: H) -> Vec<JoinHandle<()>>
 where
     O: FnMut() -> OF + Send + 'static,
     OF: Future<Output = ()> + Send + 'static,
@@ -28,13 +28,13 @@ where
     H: FnMut() -> HF + Send + 'static,
     HF: Future<Output = ()> + Send + 'static,
 {
-    spawn_on(Local::now, optimize, nightly, hourly)
+    spawn_on(Local::now, tune, nightly, hourly)
 }
 
 /// [`spawn`] reading the wall clock from `now` (see [`every_on`]).
 fn spawn_on<C, O, OF, N, NF, H, HF>(
     now: C,
-    optimize: O,
+    tune: O,
     nightly: N,
     mut hourly: H,
 ) -> Vec<JoinHandle<()>>
@@ -49,7 +49,7 @@ where
 {
     let cron = |e: &str| parse_cron(e).expect("schedule constants parse");
     vec![
-        tokio::spawn(every_on(now.clone(), cron(OPTIMIZE_CRON), optimize)),
+        tokio::spawn(every_on(now.clone(), cron(TUNE_CRON), tune)),
         tokio::spawn(every_on(now.clone(), cron(NIGHTLY_CRON), nightly)),
         tokio::spawn(async move {
             hourly().await;
@@ -60,16 +60,15 @@ where
 
 /// The production jobs over the server's pool, config and recipe caches.
 pub fn start(pool: SqlitePool, config: Arc<Config>, caches: Arc<Caches>) -> Vec<JoinHandle<()>> {
-    let (p1, c1) = (pool.clone(), config.clone());
+    let (p1, c1, k1) = (pool.clone(), config.clone(), caches.clone());
     let (p2, c2) = (pool.clone(), config.clone());
     spawn(
         move || {
-            let (pool, config) = (p1.clone(), c1.clone());
+            let (pool, config, caches) = (p1.clone(), c1.clone(), k1.clone());
             async move {
-                if let Err(e) =
-                    crate::optimizer::run(&pool, &config, crate::optimizer::ANTHROPIC_URL).await
-                {
-                    tracing::error!("optimizer failed: {e}");
+                match crate::tuner::run(&pool, &config, &caches).await {
+                    Ok(line) => tracing::info!("tuner: {line}"),
+                    Err(e) => tracing::error!("tuner failed: {e}"),
                 }
             }
         },
@@ -90,6 +89,11 @@ pub fn start(pool: SqlitePool, config: Arc<Config>, caches: Arc<Caches>) -> Vec<
                     crate::recipes::ranker::warm_if_active(&pool, &config, &caches).await
                 {
                     tracing::error!("ranker cache warm failed: {e}");
+                }
+                if let Err(e) =
+                    crate::recipes::ranker_prior::warm_if_active(&pool, &config, &caches).await
+                {
+                    tracing::error!("ranker_prior cache warm failed: {e}");
                 }
             }
         },
@@ -140,7 +144,7 @@ mod tests {
                 .find_next_occurrence(&from, false)
                 .unwrap()
         };
-        assert_eq!(next(OPTIMIZE_CRON), at("2026-10-18 03:30"));
+        assert_eq!(next(TUNE_CRON), at("2026-10-18 03:30"));
         assert_eq!(next(NIGHTLY_CRON), at("2026-10-18 04:00"));
         assert_eq!(next(HOURLY_CRON), at("2026-10-18 03:00"));
     }
@@ -164,7 +168,7 @@ mod tests {
         let now = Local::now();
         let start = tokio::time::Instant::now();
         let clock = move || now + start.elapsed();
-        let handles = spawn_on(clock, job("optimize"), job("nightly"), job("hourly"));
+        let handles = spawn_on(clock, job("tune"), job("nightly"), job("hourly"));
         tokio::task::yield_now().await;
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         assert_eq!(
@@ -176,7 +180,7 @@ mod tests {
         // Each job fires at its own first occurrence and not before.
         let count = |name: &str| log.lock().unwrap().iter().filter(|n| **n == name).count();
         let mut firsts: Vec<(chrono::DateTime<Local>, &str)> = [
-            (OPTIMIZE_CRON, "optimize"),
+            (TUNE_CRON, "tune"),
             (NIGHTLY_CRON, "nightly"),
             (HOURLY_CRON, "hourly"),
         ]

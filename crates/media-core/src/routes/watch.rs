@@ -147,7 +147,7 @@ pub(super) async fn post_watch(
     Ok(Json(json!({ "ok": true, "watched_at": watched_at })))
 }
 
-/// Drop every watch row for the acting user. Backs the exchange server's
+/// Drop every watch row (and content report) for the acting user. Backs the exchange server's
 /// self-service account deletion; idempotent, and the acting sub is resolved
 /// exactly like the reads, so a member can only ever erase their own rows.
 pub(super) async fn delete_watch(
@@ -158,6 +158,12 @@ pub(super) async fn delete_watch(
     let claims = claims.map(|Extension(c)| c);
     let sub = acting_sub(&claims, q.sub, &state.config.principal_mode)?;
     let result = sqlx::query("DELETE FROM media_watch_state WHERE sub = ?")
+        .bind(&sub)
+        .execute(&state.db.pool)
+        .await?;
+    // The member's family-filter reports are theirs too; `deleted` stays the
+    // watch-row count its callers read.
+    sqlx::query("DELETE FROM content_reports WHERE sub = ?")
         .bind(&sub)
         .execute(&state.db.pool)
         .await?;

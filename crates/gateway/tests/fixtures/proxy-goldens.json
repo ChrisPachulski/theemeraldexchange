@@ -529,6 +529,15 @@
         },
         {
           "method": "GET",
+          "path": "/mc/api/media/content-marks/movie/8",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"analysis\":null,\"items\":[]}"
+        },
+        {
+          "method": "GET",
           "path": "/mc/api/media/youtube/videos",
           "status": 200,
           "headers": {
@@ -854,6 +863,71 @@
           "calls": []
         },
         {
+          "name": "alice GET /api/media/content-marks/movie/7",
+          "as": "alice",
+          "path": "/api/media/content-marks/movie/7",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"rating_blocked\"}",
+          "body_len": 26,
+          "body_sum": 2460,
+          "calls": []
+        },
+        {
+          "name": "alice GET /api/media/content%2Dmarks/movie/7",
+          "as": "alice",
+          "path": "/api/media/content%2Dmarks/movie/7",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"rating_blocked\"}",
+          "body_len": 26,
+          "body_sum": 2460,
+          "calls": []
+        },
+        {
+          "name": "alice GET /api/media/content-marks/movie/8",
+          "as": "alice",
+          "path": "/api/media/content-marks/movie/8",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"analysis\":null,\"items\":[]}",
+          "body_len": 28,
+          "body_sum": 2585,
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/mc/api/media/content-marks/movie/8",
+              "query": "",
+              "principal": {
+                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
+                "role": "user",
+                "auth_mode": "apple"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "alice GET /api/media/content-marks/video/5",
+          "as": "alice",
+          "path": "/api/media/content-marks/video/5",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"rating_blocked\"}",
+          "body_len": 26,
+          "body_sum": 2460,
+          "calls": []
+        },
+        {
           "name": "alice GET /api/media/youtube/videos",
           "as": "alice",
           "path": "/api/media/youtube/videos",
@@ -968,6 +1042,212 @@
           "body_len": 27,
           "body_sum": 2602,
           "calls": []
+        }
+      ],
+      "state": null
+    },
+    {
+      "name": "a member is refused the content-marks review routes",
+      "env": {},
+      "unset": [],
+      "policies": {},
+      "upstream": [],
+      "seed_sql": [],
+      "state_sql": [],
+      "steps": [
+        {
+          "name": "alice GET /api/media/content-marks/review",
+          "as": "alice",
+          "path": "/api/media/content-marks/review",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden\",\"reason\":\"admin_only\"}",
+          "body_len": 43,
+          "body_sum": 3889,
+          "calls": []
+        },
+        {
+          "name": "alice GET /api/media/content-marks/review/movie/7",
+          "as": "alice",
+          "path": "/api/media/content-marks/review/movie/7",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden\",\"reason\":\"admin_only\"}",
+          "body_len": 43,
+          "body_sum": 3889,
+          "calls": []
+        },
+        {
+          "name": "alice PUT /api/media/content-marks/3",
+          "as": "alice",
+          "method": "PUT",
+          "path": "/api/media/content-marks/3",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"status\":\"approved\"}",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden\",\"reason\":\"admin_only\"}",
+          "body_len": 43,
+          "body_sum": 3889,
+          "calls": []
+        },
+        {
+          "name": "alice POST /api/media/content-marks/reviewed",
+          "as": "alice",
+          "method": "POST",
+          "path": "/api/media/content-marks/reviewed",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"media_kind\":\"movie\",\"media_id\":7,\"categories\":[\"violence\"]}",
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"forbidden\",\"reason\":\"admin_only\"}",
+          "body_len": 43,
+          "body_sum": 3889,
+          "calls": []
+        }
+      ],
+      "state": null
+    },
+    {
+      "name": "media forwards an admin's content-marks review",
+      "env": {},
+      "unset": [],
+      "policies": {},
+      "upstream": [
+        {
+          "method": "GET",
+          "path": "/mc/api/media/content-marks/review",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"films\":[]}"
+        },
+        {
+          "method": "PUT",
+          "path": "/mc/api/media/content-marks/3",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"ok\":true}"
+        },
+        {
+          "method": "POST",
+          "path": "/mc/api/media/content-marks/reviewed",
+          "status": 409,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"conflict: suggestions in this category are still waiting for a decision\"}"
+        }
+      ],
+      "seed_sql": [],
+      "state_sql": [],
+      "steps": [
+        {
+          "name": "admin GET /api/media/content-marks/review",
+          "as": "admin",
+          "path": "/api/media/content-marks/review",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"films\":[]}",
+          "body_len": 12,
+          "body_sum": 1097,
+          "calls": [
+            {
+              "method": "GET",
+              "path": "/mc/api/media/content-marks/review",
+              "query": "",
+              "principal": {
+                "sub": "local:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "role": "admin",
+                "auth_mode": "local"
+              },
+              "headers": {},
+              "body": ""
+            }
+          ]
+        },
+        {
+          "name": "admin PUT /api/media/content-marks/3",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/media/content-marks/3",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"status\":\"approved\"}",
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"ok\":true}",
+          "body_len": 11,
+          "body_sum": 1040,
+          "calls": [
+            {
+              "method": "PUT",
+              "path": "/mc/api/media/content-marks/3",
+              "query": "",
+              "principal": {
+                "sub": "local:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "role": "admin",
+                "auth_mode": "local"
+              },
+              "headers": {
+                "content-type": "application/json"
+              },
+              "body": "{\"status\":\"approved\"}"
+            }
+          ]
+        },
+        {
+          "name": "admin POST /api/media/content-marks/reviewed",
+          "as": "admin",
+          "method": "POST",
+          "path": "/api/media/content-marks/reviewed",
+          "headers_in": {
+            "content-type": "application/json"
+          },
+          "body_in": "{\"media_kind\":\"movie\",\"media_id\":7,\"categories\":[\"violence\"]}",
+          "status": 409,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": "{\"error\":\"conflict: suggestions in this category are still waiting for a decision\"}",
+          "body_len": 83,
+          "body_sum": 7841,
+          "calls": [
+            {
+              "method": "POST",
+              "path": "/mc/api/media/content-marks/reviewed",
+              "query": "",
+              "principal": {
+                "sub": "local:01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "role": "admin",
+                "auth_mode": "local"
+              },
+              "headers": {
+                "content-type": "application/json"
+              },
+              "body": "{\"media_kind\":\"movie\",\"media_id\":7,\"categories\":[\"violence\"]}"
+            }
+          ]
         }
       ],
       "state": null

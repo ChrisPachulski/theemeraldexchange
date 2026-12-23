@@ -12,6 +12,7 @@ import { DevicesPanel } from './DevicesPanel'
 import { InvitesPanel } from './InvitesPanel'
 import { LinkDeviceModal } from './LinkDeviceModal'
 import { PreferencesPanel } from './PreferencesPanel'
+import { reviewHref } from '../../lib/router'
 import { PlaybackSettings } from '../media/PlaybackSettings'
 import './UserMenu.css'
 
@@ -188,6 +189,15 @@ export function UserMenu() {
                   ))}
                 </ul>
               </section>
+              {limits?.mediaEnabled !== false && (
+                <section className="user-menu__apps" role="group" aria-label="Family filters">
+                  <p className="user-menu__eyebrow">Family filters</p>
+                  <a className="user-menu__app" href={reviewHref()} onClick={() => setOpen(false)}>
+                    <span className="user-menu__app-name">Review what the filters found</span>
+                    <span className="user-menu__app-arrow" aria-hidden="true">-&gt;</span>
+                  </a>
+                </section>
+              )}
             </>
           )}
 

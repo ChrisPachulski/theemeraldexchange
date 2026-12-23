@@ -21,7 +21,7 @@
 //! so features, weights and slates match the Python recipe.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use chrono::Datelike;
@@ -86,7 +86,7 @@ const CHEAP: std::ops::Range<usize> = 10..NF;
 
 /// Standardized-feature weights a household starts from; the ridge pulls
 /// the fit toward these.
-const PRIOR: [f64; NF] = [
+pub(super) const PRIOR: [f64; NF] = [
     0.3, 0.5, -0.3, -0.5, 0.2, -0.2, 0.2, -0.2, 0.2, -0.2, 0.5, 0.3, 0.2, 0.3, 0.2, 0.2, 0.1, 0.0,
 ];
 
@@ -100,8 +100,8 @@ const LOGODDS_EVIDENCE: f32 = 20.0;
 const CAST_TOPN: i64 = 10;
 // Bayesian-average pseudo-votes.
 const RATING_PRIOR_VOTES: f64 = 200.0;
-const MAX_TRAIN_PER_CLASS: usize = 1500;
-const MODEL_TTL: Duration = Duration::from_secs(12 * 3600);
+pub(super) const MAX_TRAIN_PER_CLASS: usize = 1500;
+pub(super) const MODEL_TTL: Duration = Duration::from_secs(12 * 3600);
 // Top-scored candidates the slate chooses from.
 const SLATE_INPUT: usize = 150;
 // Plus the top fresh ones, so the floor can be met.
@@ -115,6 +115,8 @@ const CALIBRATION_SMOOTHING: f64 = 0.01;
 pub struct Sparse {
     pub rows: Vec<Vec<(usize, f32)>>,
     pub ncols: usize,
+    /// Each column's mean over all rows, worked out on first use.
+    pub share: OnceLock<Vec<f32>>,
 }
 
 impl Sparse {
@@ -138,6 +140,7 @@ impl Sparse {
         Self {
             rows,
             ncols: ncols.max(1),
+            share: OnceLock::new(),
         }
     }
 
@@ -166,6 +169,18 @@ impl Sparse {
         }
         out
     }
+
+    /// Each column's share of the rows: the same for every household, so
+    /// the whole matrix is summed once per catalog.
+    fn share(&self) -> &[f32] {
+        self.share.get_or_init(|| {
+            let nrows = self.rows.len().max(1) as f32;
+            self.col_sums(0..self.rows.len())
+                .iter()
+                .map(|s| s / nrows)
+                .collect()
+        })
+    }
 }
 
 pub struct Catalog {
@@ -193,6 +208,9 @@ pub struct Catalog {
     /// TMDB collection id, 0 = none.
     pub collection: Vec<i64>,
     pub key: Vec<Option<String>>,
+    /// `key` as small integers (equal exactly when the keys are, NO_KEY for
+    /// none), worked out on first use.
+    pub key_id: OnceLock<Vec<u32>>,
     /// IDF-weighted, L2-normalized top-billed cast / key crew / keywords.
     pub cast: Sparse,
     pub crew: Sparse,
@@ -203,7 +221,24 @@ impl Catalog {
     pub fn emb(&self, r: usize) -> &[f32] {
         &self.emb[r * self.dim..(r + 1) * self.dim]
     }
+
+    fn key_id(&self) -> &[u32] {
+        self.key_id.get_or_init(|| {
+            let mut seen: HashMap<&str, u32> = HashMap::new();
+            self.key
+                .iter()
+                .map(|k| {
+                    let next = seen.len() as u32;
+                    k.as_deref()
+                        .map_or(NO_KEY, |k| *seen.entry(k).or_insert(next))
+                })
+                .collect()
+        })
+    }
 }
+
+/// A title whose name has no key.
+const NO_KEY: u32 = u32::MAX;
 
 /// Catalog-aligned rows of IDF-weighted, L2-normalized people or keywords
 /// (float32 throughout, as scipy computed them).
@@ -412,6 +447,7 @@ pub async fn build_catalog(
             available: raw.iter().map(|r| r.available).collect(),
             collection: raw.iter().map(|r| r.collection).collect(),
             key: raw.iter().map(|r| normalize_title_key(&r.title)).collect(),
+            key_id: OnceLock::new(),
             cast: creators(&cast, &row, n),
             crew: creators(&crew, &row, n),
             kw: creators(&kw, &row, n),
@@ -509,12 +545,7 @@ pub struct Refs {
 /// class's rate is the share itself), and the result is shrunk by the
 /// category's evidence. float32, as numpy computed it.
 pub fn logodds(m: &Sparse, pos: &[usize], neg: &[usize]) -> [Vec<f32>; 3] {
-    let nrows = m.rows.len().max(1) as f32;
-    let share: Vec<f32> = m
-        .col_sums(0..m.rows.len())
-        .iter()
-        .map(|s| s / nrows)
-        .collect();
+    let share = m.share();
     let cp = m.col_sums(pos.iter().copied());
     let cn = m.col_sums(neg.iter().copied());
     let (n_p, n_n) = (pos.len() as f64, neg.len() as f64);
@@ -602,21 +633,30 @@ fn sim_stats(sim: &[f32], own: Option<usize>, fill: f32) -> (f32, f32) {
     if sim.is_empty() {
         return (0.0, 0.0);
     }
-    let mut s = sim.to_vec();
-    if let Some(c) = own {
-        s[c] = fill;
-    }
-    let k = TOPK.min(s.len());
-    let mut top: Vec<f32> = Vec::with_capacity(k + 1);
-    for &v in &s {
-        if top.len() < k || v > top[k - 1] {
-            let at = top.partition_point(|t| *t >= v);
-            top.insert(at, v);
-            top.truncate(k);
+    let k = TOPK.min(sim.len());
+    // Descending; `n` of them so far.
+    let mut top = [0f32; TOPK];
+    let mut n = 0;
+    for (c, &v) in sim.iter().enumerate() {
+        let v = if own == Some(c) { fill } else { v };
+        if n < k || v > top[k - 1] {
+            let at = top[..n].partition_point(|t| *t >= v);
+            n = (n + 1).min(k);
+            top.copy_within(at..n - 1, at + 1);
+            top[at] = v;
         }
     }
-    let mean = (top.iter().map(|v| f64::from(*v)).sum::<f64>() / k as f64) as f32;
+    let mean = (top[..k].iter().map(|v| f64::from(*v)).sum::<f64>() / k as f64) as f32;
     (top[0], mean)
+}
+
+/// Row max with the row's own column set to 0.
+fn overlap_max(overlap: &[f32], own: Option<usize>) -> f32 {
+    let at = |c: usize| if own == Some(c) { 0.0 } else { overlap[c] };
+    if overlap.is_empty() {
+        return 0.0;
+    }
+    (1..overlap.len()).fold(at(0), |m, c| if at(c) > m { at(c) } else { m })
 }
 
 /// column -> [(reference index, value)] over the reference rows.
@@ -630,20 +670,15 @@ fn inverted(m: &Sparse, refs: &[usize]) -> HashMap<usize, Vec<(usize, f32)>> {
     inv
 }
 
-/// The overlap (sparse dot, float32) of catalog row `r` with every reference.
-fn overlap(
-    m: &Sparse,
-    r: usize,
-    inv: &HashMap<usize, Vec<(usize, f32)>>,
-    n_refs: usize,
-) -> Vec<f32> {
-    let mut out = vec![0f32; n_refs];
+/// The overlap (sparse dot, float32) of catalog row `r` with every
+/// reference, into `out`.
+fn overlap(m: &Sparse, r: usize, inv: &HashMap<usize, Vec<(usize, f32)>>, out: &mut [f32]) {
+    out.fill(0.0);
     for &(c, v) in &m.rows[r] {
         for &(j, w) in inv.get(&c).map(Vec::as_slice).unwrap_or(&[]) {
             out[j] += v * w;
         }
     }
-    out
 }
 
 /// The feature rows of `rows`, plus each row's affinity to every positive
@@ -654,6 +689,7 @@ pub fn features(cat: &Catalog, refs: &Refs, rows: &[usize]) -> (Vec<[f64; NF]>, 
     let inv_pos: Vec<_> = mats.iter().map(|m| inverted(m, &refs.pos)).collect();
     let inv_neg: Vec<_> = mats.iter().map(|m| inverted(m, &refs.neg)).collect();
     let (np_, nn) = (refs.pos.len(), refs.neg.len());
+    let (mut ov_pos, mut ov_neg) = (vec![0f32; np_], vec![0f32; nn]);
     let mut xs = Vec::with_capacity(rows.len());
     let mut affinity = Vec::with_capacity(rows.len());
     for tile in rows.chunks(TILE) {
@@ -674,10 +710,10 @@ pub fn features(cat: &Catalog, refs: &Refs, rows: &[usize]) -> (Vec<[f64; NF]>, 
             }
             let mut aff = s_pos;
             for (k, m) in mats.iter().enumerate() {
-                let ov_pos = overlap(m, r, &inv_pos[k], np_);
-                let ov_neg = overlap(m, r, &inv_neg[k], nn);
-                x[4 + 2 * k] = f64::from(sim_stats(&ov_pos, own_p, 0.0).0);
-                x[5 + 2 * k] = f64::from(sim_stats(&ov_neg, own_n, 0.0).0);
+                overlap(m, r, &inv_pos[k], &mut ov_pos);
+                overlap(m, r, &inv_neg[k], &mut ov_neg);
+                x[4 + 2 * k] = f64::from(overlap_max(&ov_pos, own_p));
+                x[5 + 2 * k] = f64::from(overlap_max(&ov_neg, own_n));
                 aff.iter_mut().zip(&ov_pos).for_each(|(a, o)| *a += 0.5 * o);
             }
             let variant = if own_p.is_some() {
@@ -805,7 +841,7 @@ fn solve<const F: usize>(mut a: [[f64; F]; F], mut b: [f64; F]) -> [f64; F] {
 }
 
 /// Rank AUC (ties ranked by position, as argsort().argsort() did).
-fn auc(s: &[f64], y: &[f64]) -> f64 {
+pub(super) fn auc(s: &[f64], y: &[f64]) -> f64 {
     let mut order: Vec<usize> = (0..s.len()).collect();
     order.sort_by(|a, b| s[*a].total_cmp(&s[*b]));
     let mut rank = vec![0f64; s.len()];
@@ -896,7 +932,7 @@ impl Caches {
     /// The household's fitted weights, reused across catalog reloads (they
     /// hold no catalog rows); refit on TTL, a ridge change, or judgment-count
     /// drift.
-    fn model(
+    pub(super) fn model(
         &self,
         sub: &str,
         kind: &'static str,
@@ -947,13 +983,19 @@ pub fn interests(cat: &Catalog, rows: &[usize], k: usize) -> (Vec<Vec<f32>>, Vec
         .into_iter()
         .map(|i| cat.emb(rows[i]).to_vec())
         .collect();
-    let mut assign = vec![0usize; rows.len()];
+    let mut assign = vec![usize::MAX; rows.len()];
     for _ in 0..15 {
         let slices: Vec<&[f32]> = cent.iter().map(Vec::as_slice).collect();
         let sims = dots(&slices, rows.iter().map(|&r| cat.emb(r)));
-        for (i, a) in assign.iter_mut().enumerate() {
-            *a = argmax(sims.iter().map(|s| f64::from(s[i])));
+        let next: Vec<usize> = (0..rows.len())
+            .map(|i| argmax(sims.iter().map(|s| f64::from(s[i]))))
+            .collect();
+        if assign.iter().zip(&next).all(|(a, n)| a == n) {
+            // The same clusters give the same centroids, now and in every
+            // iteration left.
+            break;
         }
+        assign = next;
         for (c, centroid) in cent.iter_mut().enumerate() {
             let mut v: Option<Vec<f32>> = None;
             for (_, &r) in assign.iter().zip(rows).filter(|(a, _)| **a == c) {
@@ -972,6 +1014,165 @@ pub fn interests(cat: &Catalog, rows: &[usize], k: usize) -> (Vec<Vec<f32>>, Vec
     let mut sizes = vec![0usize; k];
     assign.iter().for_each(|a| sizes[*a] += 1);
     (cent, sizes)
+}
+
+// --- the household's interests, cached ---------------------------------------
+
+/// Households (per kind) whose interests are kept, least recently used out
+/// first. One entry is about 100 KB (300 positives, 12 interests).
+pub(super) const NEAR_HOUSEHOLDS: usize = 32;
+
+/// The positives' interests and the catalog titles nearest each: everything
+/// in the candidate stage that depends only on the positives and the catalog.
+pub struct Near {
+    /// The catalog the rows index. A Weak: it keeps the address from being
+    /// reused, not the catalog in memory.
+    cat: Weak<Catalog>,
+    pos: Vec<usize>,
+    k_max: usize,
+    depth: usize,
+    interests: Vec<Interest>,
+}
+
+struct Interest {
+    centroid: Vec<f32>,
+    size: usize,
+    /// The `depth` nearest catalog rows, eligible or not, nearest first (ties
+    /// to the earlier row).
+    rows: Vec<u32>,
+}
+
+/// How many nearest titles to keep: any quota a request can ask for (at most
+/// `pool`) still fills after dropping the positives and as many again.
+fn near_depth(refs: &Refs, pool: usize) -> usize {
+    2 * pool + refs.pos.len()
+}
+
+fn near(cat: &Catalog, refs: &Refs, k_max: usize, depth: usize) -> Near {
+    let n = cat.ids.len();
+    let k = k_max.min((refs.pos.len() / 25).max(1));
+    let (cent, sizes) = interests(cat, &refs.pos, k);
+    let slices: Vec<&[f32]> = cent.iter().map(Vec::as_slice).collect();
+    let sims = dots(&slices, (0..n).map(|r| cat.emb(r)));
+    let interests = cent
+        .into_iter()
+        .zip(sizes)
+        .zip(&sims)
+        .map(|((centroid, size), s)| {
+            let by = |a: &u32, b: &u32| {
+                let (x, y) = (s[*a as usize], s[*b as usize]);
+                y.total_cmp(&x).then(a.cmp(b))
+            };
+            let mut rows: Vec<u32> = (0..n as u32).collect();
+            if depth > 0 && depth < n {
+                rows.select_nth_unstable_by(depth - 1, by);
+            }
+            rows.truncate(depth);
+            rows.sort_unstable_by(by);
+            rows.shrink_to_fit();
+            Interest {
+                centroid,
+                size,
+                rows,
+            }
+        })
+        .collect();
+    Near {
+        cat: Weak::new(),
+        pos: refs.pos.clone(),
+        k_max,
+        depth,
+        interests,
+    }
+}
+
+#[cfg(test)]
+impl Near {
+    /// Every row a list keeps, ascending.
+    pub(super) fn listed(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = (self.interests.iter())
+            .flat_map(|i| i.rows.iter().map(|r| *r as usize))
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    pub(super) fn bytes(&self) -> usize {
+        let lists = self.interests.iter();
+        size_of::<Self>()
+            + self.pos.capacity() * size_of::<usize>()
+            + lists
+                .map(|i| size_of::<Interest>() + 4 * (i.rows.capacity() + i.centroid.capacity()))
+                .sum::<usize>()
+    }
+}
+
+#[cfg(test)]
+impl Catalog {
+    /// What the derived columns (`share`, `key_id`) hold.
+    pub(super) fn derived_bytes(&self) -> usize {
+        let shares = [&self.genre, &self.lang, &self.decade];
+        4 * self.key_id().len() + shares.map(|m| 4 * m.share().len()).iter().sum::<usize>()
+    }
+}
+
+/// The households' [`Near`], most recently used last.
+#[derive(Default)]
+pub struct NearCache(Vec<((String, &'static str), Arc<Near>)>);
+
+impl NearCache {
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn touch(&mut self, sub: &str, kind: &str) -> Option<Arc<Near>> {
+        let at = self.0.iter().position(|(k, _)| k.0 == sub && k.1 == kind)?;
+        let e = self.0.remove(at);
+        let near = e.1.clone();
+        self.0.push(e);
+        Some(near)
+    }
+
+    fn put(&mut self, sub: &str, kind: &'static str, near: Arc<Near>) {
+        self.0.retain(|(k, _)| !(k.0 == sub && k.1 == kind));
+        if self.0.len() >= NEAR_HOUSEHOLDS {
+            self.0.remove(0);
+        }
+        self.0.push(((sub.to_string(), kind), near));
+    }
+}
+
+impl Caches {
+    /// The household's interests, rebuilt when its positives, the catalog or
+    /// the params they depend on changed. The key is those inputs themselves,
+    /// so nothing has to remember to invalidate it.
+    pub(super) fn near(
+        &self,
+        sub: &str,
+        kind: &'static str,
+        cat: &Arc<Catalog>,
+        refs: &Refs,
+        k_max: usize,
+        pool: usize,
+    ) -> Arc<Near> {
+        let depth = near_depth(refs, pool);
+        let this = Arc::downgrade(cat);
+        if let Some(e) = self.near.lock().unwrap().touch(sub, kind)
+            && e.cat.ptr_eq(&this)
+            && e.pos == refs.pos
+            && (e.k_max, e.depth) == (k_max, depth)
+        {
+            return e;
+        }
+        let e = Arc::new(Near {
+            cat: this,
+            ..near(cat, refs, k_max, depth)
+        });
+        self.near.lock().unwrap().put(sub, kind, e.clone());
+        e
+    }
 }
 
 /// The first index of the maximum.
@@ -1037,16 +1238,16 @@ pub fn eligible(sig: &Signals, cat: &Catalog, min_votes: i64) -> Vec<bool> {
             }
         }
     }
-    let owned: HashSet<&str> = sig
-        .library
-        .iter()
-        .filter_map(|t| cat.row.get(t).and_then(|r| cat.key[*r].as_deref()))
-        .collect();
-    if !owned.is_empty() {
-        for (o, k) in ok.iter_mut().zip(&cat.key) {
-            if k.as_deref().is_some_and(|k| owned.contains(k)) {
-                *o = false;
-            }
+    let keys = cat.key_id();
+    let mut owned = vec![false; keys.len()];
+    for r in sig.library.iter().filter_map(|t| cat.row.get(t)) {
+        if keys[*r] != NO_KEY {
+            owned[keys[*r] as usize] = true;
+        }
+    }
+    for (o, k) in ok.iter_mut().zip(keys) {
+        if *k != NO_KEY && owned[*k as usize] {
+            *o = false;
         }
     }
     ok
@@ -1061,32 +1262,60 @@ pub fn candidates(
     pool: usize,
     k_max: usize,
 ) -> (Vec<usize>, Map<String, Value>) {
+    let near = near(cat, refs, k_max, near_depth(refs, pool));
+    candidates_near(cat, refs, model, ok, pool, &near)
+}
+
+/// [`candidates`] with the household's interests already at hand.
+pub(super) fn candidates_near(
+    cat: &Catalog,
+    refs: &Refs,
+    model: &Model,
+    ok: &[bool],
+    pool: usize,
+    near: &Near,
+) -> (Vec<usize>, Map<String, Value>) {
     let elig: Vec<usize> = (0..ok.len()).filter(|r| ok[*r]).collect();
     if elig.is_empty() {
         return (elig, Map::new());
     }
-    let mut picked: HashSet<usize> = HashSet::new();
+    let mut picked = vec![false; ok.len()];
     // learned-cheap: the model's cheap half over every eligible title
     let cheap_score: Vec<f64> = elig
         .iter()
         .map(|&r| model.z_cheap(&cheap(cat, refs, r, 0)))
         .collect();
     let n_cheap = elig.len().min(pool / 2);
-    picked.extend(top_k(&cheap_score, n_cheap).into_iter().map(|i| elig[i]));
+    for i in top_k(&cheap_score, n_cheap) {
+        picked[elig[i]] = true;
+    }
     // multi-interest content neighbours, quota ~ sqrt(interest size)
-    let k = k_max.min((refs.pos.len() / 25).max(1));
-    let (cent, sizes) = interests(cat, &refs.pos, k);
-    let roots: Vec<f64> = sizes.iter().map(|s| (*s as f64).sqrt()).collect();
+    let roots: Vec<f64> = near
+        .interests
+        .iter()
+        .map(|i| (i.size as f64).sqrt())
+        .collect();
     let total = roots.iter().sum::<f64>().max(f64::from(EMBED_EPS));
-    let slices: Vec<&[f32]> = cent.iter().map(Vec::as_slice).collect();
-    let sims = dots(&slices, elig.iter().map(|&r| cat.emb(r)));
-    for (c, sims) in sims.iter().enumerate() {
-        let share = roots[c] / total;
+    for (interest, root) in near.interests.iter().zip(&roots) {
+        let share = root / total;
         let q = elig
             .len()
             .min(((share * (pool - n_cheap) as f64).round_ties_even() as usize).max(1));
-        let sims: Vec<f64> = sims.iter().map(|s| f64::from(*s)).collect();
-        picked.extend(top_k(&sims, q).into_iter().map(|i| elig[i]));
+        let mut found = 0;
+        for &r in interest.rows.iter().filter(|r| ok[**r as usize]).take(q) {
+            picked[r as usize] = true;
+            found += 1;
+        }
+        if found < q {
+            // Too few eligible titles in the kept list: rank them all.
+            let sims: Vec<f64> = elig
+                .iter()
+                .map(|&r| f64::from(dot(cat.emb(r), &interest.centroid)))
+                .collect();
+            for i in top_k(&sims, q) {
+                picked[elig[i]] = true;
+            }
+        }
     }
     // fresh: the best recent releases by the cheap model, so the slate's
     // fresh floor has stock
@@ -1094,12 +1323,13 @@ pub fn candidates(
     let n_fresh = fresh.len().min(pool / 8);
     if n_fresh > 0 {
         let fs: Vec<f64> = fresh.iter().map(|i| cheap_score[*i]).collect();
-        picked.extend(top_k(&fs, n_fresh).into_iter().map(|i| elig[fresh[i]]));
+        for i in top_k(&fs, n_fresh) {
+            picked[elig[fresh[i]]] = true;
+        }
     }
-    let mut rows: Vec<usize> = picked.into_iter().collect();
-    rows.sort_unstable();
+    let rows: Vec<usize> = (0..ok.len()).filter(|r| picked[*r]).collect();
     let src = diag(json!({
-        "cheap": n_cheap, "interests": cent.len(), "fresh": n_fresh, "pool": rows.len(),
+        "cheap": n_cheap, "interests": near.interests.len(), "fresh": n_fresh, "pool": rows.len(),
     }));
     (rows, src)
 }
@@ -1210,12 +1440,12 @@ pub(crate) fn py_round(x: f64, nd: usize) -> f64 {
 }
 
 /// What the request path needs back from the blocking stage.
-struct Picked {
-    tmdb_id: i64,
-    z: f64,
+pub(super) struct Picked {
+    pub(super) tmdb_id: i64,
+    pub(super) z: f64,
     emb: Vec<f32>,
-    kids: bool,
-    fresh: bool,
+    pub(super) kids: bool,
+    pub(super) fresh: bool,
     /// The top-2 positives by affinity: (tmdb_id, affinity).
     neighbours: Vec<(i64, f32)>,
 }
@@ -1230,6 +1460,128 @@ enum Stage {
         n_neg: usize,
         model: Arc<Model>,
     },
+}
+
+/// The slate over the best-scored rows (plus the best fresh ones, so the
+/// floor can be met), each pick with its top-2 positives by affinity.
+pub(super) fn pick_slate(
+    cat: &Catalog,
+    refs: &Refs,
+    rows: &[usize],
+    z: &[f64],
+    affinity: &[Vec<f32>],
+    n: usize,
+    sp: &SlateParams,
+) -> Vec<Picked> {
+    let mut by_score: Vec<usize> = (0..rows.len()).collect();
+    by_score.sort_by(|a, b| z[*b].total_cmp(&z[*a]));
+    let mut top: Vec<usize> = by_score.iter().take(SLATE_INPUT).copied().collect();
+    let seen: HashSet<usize> = top.iter().copied().collect();
+    top.extend(
+        by_score
+            .iter()
+            .filter(|i| cat.fresh[rows[**i]])
+            .take(FRESH_INPUT)
+            .filter(|i| !seen.contains(i)),
+    );
+    let cr: Vec<usize> = top.iter().map(|i| rows[*i]).collect();
+    let kids: Vec<bool> = cr.iter().map(|r| is_kids(&cat.genres[*r])).collect();
+    let mut target = vec![0f64; cat.genre.ncols];
+    for &r in &refs.pos {
+        target
+            .iter_mut()
+            .zip(genre_dist(&cat.genre, r))
+            .for_each(|(t, g)| *t += g);
+    }
+    target
+        .iter_mut()
+        .for_each(|t| *t /= refs.pos.len().max(1) as f64);
+    let picks = slate(
+        &top.iter().map(|i| z[*i]).collect::<Vec<_>>(),
+        &cr.iter().map(|r| cat.emb(*r)).collect::<Vec<_>>(),
+        &cr.iter()
+            .map(|r| genre_dist(&cat.genre, *r))
+            .collect::<Vec<_>>(),
+        &target,
+        &cr.iter().map(|r| cat.collection[*r]).collect::<Vec<_>>(),
+        &kids,
+        &cr.iter().map(|r| cat.fresh[*r]).collect::<Vec<_>>(),
+        n,
+        sp,
+    );
+    picks
+        .into_iter()
+        .map(|k| {
+            let i = top[k];
+            let aff = &affinity[i];
+            let mut nb: Vec<usize> = (0..aff.len()).collect();
+            nb.sort_by(|a, b| aff[*b].total_cmp(&aff[*a]));
+            Picked {
+                tmdb_id: cat.ids[rows[i]],
+                z: z[i],
+                emb: cat.emb(rows[i]).to_vec(),
+                kids: kids[k],
+                fresh: cat.fresh[rows[i]],
+                neighbours: nb
+                    .into_iter()
+                    .take(2)
+                    .map(|j| (cat.ids[refs.pos[j]], aff[j]))
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// The picks as response items (a pick whose title row is gone is dropped):
+/// "personalized" when a positive's affinity reaches `tau`, else "discover".
+pub(super) async fn items(
+    pool: &SqlitePool,
+    ctx: &UserContext,
+    tau: f32,
+    picked: Vec<Picked>,
+) -> Result<(Vec<Picked>, Vec<ScoredItem>)> {
+    let ids: HashSet<i64> = picked.iter().map(|c| c.tmdb_id).collect();
+    let titles = load_title_rows(pool, ctx.kind, &ids).await?;
+    let picked: Vec<Picked> = picked
+        .into_iter()
+        .filter(|c| titles.contains_key(&c.tmdb_id))
+        .collect();
+    let nb_ids: HashSet<i64> = picked
+        .iter()
+        .flat_map(|c| c.neighbours.iter().map(|n| n.0))
+        .collect();
+    let pos_titles = load_title_rows(pool, ctx.kind, &nb_ids).await?;
+    let items: Vec<ScoredItem> = picked
+        .iter()
+        .map(|c| {
+            let neighbours: Vec<_> = c
+                .neighbours
+                .iter()
+                .filter(|(t, a)| *a >= tau && pos_titles.contains_key(t))
+                .map(|(t, _)| pos_titles[t].clone())
+                .collect();
+            let cand = Candidate {
+                title: titles[&c.tmdb_id].clone(),
+                embedding: c.emb.clone(),
+            };
+            let personal = !neighbours.is_empty();
+            ScoredItem {
+                tmdb_id: cand.title.tmdb_id,
+                title: cand.title.title.clone(),
+                year: cand.title.year,
+                poster_path: cand.title.poster_path.clone(),
+                overview: cand.title.overview.clone(),
+                score: 1.0 / (1.0 + (-c.z.clamp(-30.0, 30.0)).exp()),
+                provenance: if personal { "personalized" } else { "discover" },
+                reason: if personal {
+                    personalized_reason(&cand, &neighbours)
+                } else {
+                    discover_reason(&cand)
+                },
+            }
+        })
+        .collect();
+    Ok((picked, items))
 }
 
 pub(super) async fn score(
@@ -1262,67 +1614,14 @@ pub(super) async fn score(
             return Stage::NoPositives;
         }
         let ok = eligible(&sig, &cat, min_votes);
-        let (rows, src) = candidates(&cat, &refs, &model, &ok, pool_size, k_max);
+        let near = caches2.near(&sig.sub, sig.kind, &cat, &refs, k_max, pool_size);
+        let (rows, src) = candidates_near(&cat, &refs, &model, &ok, pool_size, &near);
         if rows.is_empty() {
             return Stage::EmptyPool;
         }
         let (x, affinity) = features(&cat, &refs, &rows);
         let z: Vec<f64> = x.iter().map(|x| model.z(x)).collect();
-        let mut by_score: Vec<usize> = (0..rows.len()).collect();
-        by_score.sort_by(|a, b| z[*b].total_cmp(&z[*a]));
-        let mut top: Vec<usize> = by_score.iter().take(SLATE_INPUT).copied().collect();
-        let seen: HashSet<usize> = top.iter().copied().collect();
-        top.extend(
-            by_score
-                .iter()
-                .filter(|i| cat.fresh[rows[**i]])
-                .take(FRESH_INPUT)
-                .filter(|i| !seen.contains(i)),
-        );
-        let cr: Vec<usize> = top.iter().map(|i| rows[*i]).collect();
-        let kids: Vec<bool> = cr.iter().map(|r| is_kids(&cat.genres[*r])).collect();
-        let mut target = vec![0f64; cat.genre.ncols];
-        for &r in &refs.pos {
-            target
-                .iter_mut()
-                .zip(genre_dist(&cat.genre, r))
-                .for_each(|(t, g)| *t += g);
-        }
-        target.iter_mut().for_each(|t| *t /= refs.pos.len() as f64);
-        let picks = slate(
-            &top.iter().map(|i| z[*i]).collect::<Vec<_>>(),
-            &cr.iter().map(|r| cat.emb(*r)).collect::<Vec<_>>(),
-            &cr.iter()
-                .map(|r| genre_dist(&cat.genre, *r))
-                .collect::<Vec<_>>(),
-            &target,
-            &cr.iter().map(|r| cat.collection[*r]).collect::<Vec<_>>(),
-            &kids,
-            &cr.iter().map(|r| cat.fresh[*r]).collect::<Vec<_>>(),
-            n,
-            &sp,
-        );
-        let picked = picks
-            .into_iter()
-            .map(|k| {
-                let i = top[k];
-                let aff = &affinity[i];
-                let mut nb: Vec<usize> = (0..aff.len()).collect();
-                nb.sort_by(|a, b| aff[*b].total_cmp(&aff[*a]));
-                Picked {
-                    tmdb_id: cat.ids[rows[i]],
-                    z: z[i],
-                    emb: cat.emb(rows[i]).to_vec(),
-                    kids: kids[k],
-                    fresh: cat.fresh[rows[i]],
-                    neighbours: nb
-                        .into_iter()
-                        .take(2)
-                        .map(|j| (cat.ids[refs.pos[j]], aff[j]))
-                        .collect(),
-                }
-            })
-            .collect();
+        let picked = pick_slate(&cat, &refs, &rows, &z, &affinity, n, &sp);
         Stage::Picked {
             picked,
             src,
@@ -1352,48 +1651,8 @@ pub(super) async fn score(
         } => (picked, src, n_pos, n_neg, model),
     };
 
-    let ids: HashSet<i64> = picked.iter().map(|c| c.tmdb_id).collect();
-    let titles = load_title_rows(pool, ctx.kind, &ids).await?;
-    let picked: Vec<Picked> = picked
-        .into_iter()
-        .filter(|c| titles.contains_key(&c.tmdb_id))
-        .collect();
-    let nb_ids: HashSet<i64> = picked
-        .iter()
-        .flat_map(|c| c.neighbours.iter().map(|n| n.0))
-        .collect();
-    let pos_titles = load_title_rows(pool, ctx.kind, &nb_ids).await?;
     let tau = p.num("personalized_threshold") as f32;
-    let items: Vec<ScoredItem> = picked
-        .iter()
-        .map(|c| {
-            let neighbours: Vec<_> = c
-                .neighbours
-                .iter()
-                .filter(|(t, a)| *a >= tau && pos_titles.contains_key(t))
-                .map(|(t, _)| pos_titles[t].clone())
-                .collect();
-            let cand = Candidate {
-                title: titles[&c.tmdb_id].clone(),
-                embedding: c.emb.clone(),
-            };
-            let personal = !neighbours.is_empty();
-            ScoredItem {
-                tmdb_id: cand.title.tmdb_id,
-                title: cand.title.title.clone(),
-                year: cand.title.year,
-                poster_path: cand.title.poster_path.clone(),
-                overview: cand.title.overview.clone(),
-                score: 1.0 / (1.0 + (-c.z.clamp(-30.0, 30.0)).exp()),
-                provenance: if personal { "personalized" } else { "discover" },
-                reason: if personal {
-                    personalized_reason(&cand, &neighbours)
-                } else {
-                    discover_reason(&cand)
-                },
-            }
-        })
-        .collect();
+    let (picked, items) = items(pool, ctx, tau, picked).await?;
     let weights: Map<String, Value> = FEATURES
         .iter()
         .zip(model.w)
@@ -1448,5 +1707,7 @@ pub async fn score_ids(
     .map_err(|e| Error::Invalid(format!("ranker panicked: {e}")))
 }
 
+#[cfg(test)]
+pub(super) mod reference;
 #[cfg(test)]
 pub(crate) mod tests;

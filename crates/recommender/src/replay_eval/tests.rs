@@ -37,7 +37,7 @@ fn close(got: &Value, want: &Value, path: &str) {
     }
 }
 
-async fn build_snapshot(dir: &std::path::Path, snap: &Value) {
+pub(crate) async fn build_snapshot(dir: &std::path::Path, snap: &Value) {
     let ranker: Value =
         serde_json::from_str(include_str!("../../tests/fixtures/ranker-goldens.json")).unwrap();
     let pool = crate::db::open(&dir.join("exchange.db")).await.unwrap();
@@ -175,4 +175,20 @@ fn opts_defaults_and_flags() {
     assert_eq!(o.kinds, ["tv"]);
     assert_eq!(o.params["kids_genre_cap"], Param::Float(0.15));
     assert!(Opts::parse(&["--kind".into(), "show".into()], env).is_err());
+}
+
+#[test]
+fn py_float_is_python_repr() {
+    for (f, want) in [
+        (0.3, "0.3"),
+        (0.0, "0.0"),
+        (500.0, "500.0"),
+        (0.24000000000000002, "0.24000000000000002"),
+        (1e-5, "1e-05"),
+        (1.5e16, "1.5e+16"),
+        (0.0001, "0.0001"),
+        (-2.5, "-2.5"),
+    ] {
+        assert_eq!(py_float(f), want);
+    }
 }

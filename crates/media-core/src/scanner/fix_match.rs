@@ -37,8 +37,8 @@ use super::refresh::{
     refresh_movie_with, refresh_show_with, show_snapshot,
 };
 use super::{
-    SHOW_MATCH_RULE, merge_show_into, move_episode, movie_key, now_rfc3339, upsert_movie,
-    upsert_show,
+    SHOW_MATCH_RULE, merge_show_into, move_content_marks, move_episode, movie_key, now_rfc3339,
+    upsert_movie, upsert_show,
 };
 use crate::db::Db;
 use crate::error::AppError;
@@ -88,6 +88,7 @@ async fn fold_movie_into(db: &Db, from: i64, into: i64) -> Result<(), AppError> 
             .await?;
         sqlx::query(left).bind(from).execute(&db.pool).await?;
     }
+    move_content_marks(db, "movie", from, into).await?;
     sqlx::query("DELETE FROM movies WHERE id = ?")
         .bind(from)
         .execute(&db.pool)
@@ -685,6 +686,87 @@ mod tests {
             .fetch_all(&db.pool)
             .await
             .unwrap()
+    }
+
+    /// Folding two rows of one title used to drop an admin's decisions with
+    /// the row that went, and the film then played unfiltered.
+    #[tokio::test]
+    async fn family_filter_marks_follow_a_folded_movie_and_episode() {
+        let db = Db::connect_memory().await.unwrap();
+        let mut movies = Vec::new();
+        for name in ["old", "kept"] {
+            let file = file_row(&db, &format!("/lib/{name}.mkv")).await;
+            let id = sqlx::query(
+                "INSERT INTO movies (title, file_id, added_at) VALUES ('Film', ?, 't')",
+            )
+            .bind(file)
+            .execute(&db.pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+            movies.push(id);
+        }
+        let from_show = locked_show(&db).await;
+        let to_show = sqlx::query("INSERT INTO shows (title, added_at) VALUES ('Other', 't')")
+            .execute(&db.pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+        let file = file_row(&db, "/lib/tv/Other/S01E01.mkv").await;
+        let kept_episode = sqlx::query(
+            "INSERT INTO episodes (show_id, season, episode, file_id) VALUES (?, 1, 1, ?)",
+        )
+        .bind(to_show)
+        .bind(file)
+        .execute(&db.pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        let (old_episode, old_file): (i64, i64) =
+            sqlx::query_as("SELECT id, file_id FROM episodes WHERE show_id = ? AND episode = 1")
+                .bind(from_show)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        for (kind, id) in [("movie", movies[0]), ("episode", old_episode)] {
+            for sql in [
+                "INSERT INTO content_marks (media_kind, media_id, category, level, start_ms, \
+                 end_ms, action, source, status, reviewed_at, created_at) \
+                 VALUES (?, ?, 'violence', 3, 1000, 9000, 'skip', 'detected', 'approved', 't', 't')",
+                "INSERT INTO content_analysis (media_kind, media_id, analyzer_version, \
+                 analyzed_at, duration_ms, checked, reviewed) \
+                 VALUES (?, ?, '2', 't', 60000, 'violence', 'violence')",
+                "INSERT INTO content_reports (media_kind, media_id, sub, kind, position_ms, \
+                 created_at) VALUES (?, ?, 'a', 'missed', 5, 't')",
+            ] {
+                sqlx::query(sql)
+                    .bind(kind)
+                    .bind(id)
+                    .execute(&db.pool)
+                    .await
+                    .unwrap();
+            }
+        }
+        fold_movie_into(&db, movies[0], movies[1]).await.unwrap();
+        move_episode(&db, (old_episode, 1, 1, old_file), to_show)
+            .await
+            .unwrap();
+        for table in ["content_marks", "content_analysis", "content_reports"] {
+            let rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT media_kind, media_id FROM {table} ORDER BY media_kind DESC"
+            )))
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                [
+                    ("movie".to_string(), movies[1]),
+                    ("episode".to_string(), kept_episode)
+                ],
+                "{table}"
+            );
+        }
     }
 
     #[tokio::test]

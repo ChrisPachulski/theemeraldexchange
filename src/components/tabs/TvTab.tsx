@@ -43,7 +43,7 @@ import { mediaApi } from '../../lib/api/media'
 import type { RelatedItem } from '../../lib/api/tmdb'
 import { episodeQueue } from '../media/playbackSession'
 import { withViewTransition } from '../../lib/viewTransition'
-import { splitEpisodeRef, useIntent } from '../../lib/router'
+import { reviewSearchHref, splitEpisodeRef, useIntent } from '../../lib/router'
 import {
   libraryGrid,
   byTitleAsc,
@@ -261,7 +261,7 @@ export function TvTab() {
   const suggested = strip.suggested
   const handleTrendingPick = async (tmdbId: number) => {
     // See MoviesTab.handleTrendingPick — mirror the click to the
-    // recommender so the optimizer sees real engagement, not just dot
+    // recommender so it sees real engagement, not just dot
     // feedback. Pure-trending picks with no matching rec_log row are
     // silently dropped sidecar-side.
     postClickEvent('tv', tmdbId)
@@ -802,6 +802,8 @@ export function TvTab() {
           />
         ) : undefined}
         autoShowAdvanced={viewing !== null && 'id' in viewing && transient?.id === viewing.id}
+        // The review list, narrowed to this show's episodes.
+        reviewFiltersHref={isAdmin && viewing && playTarget ? reviewSearchHref(viewing.title) : undefined}
         extras={viewing ? { kind: 'tv', id: viewing.tvdbId, tmdbId: viewing.tmdbId } : undefined}
         onPickRelated={(item) => void openRelated(item)}
         relatedPendingId={trendingPending}

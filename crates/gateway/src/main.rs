@@ -96,7 +96,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     tracing::info!("backend listening on http://localhost:{port}");
-    let app = gateway::router(AppState::new(pool.clone(), config));
+    let state = AppState::new(pool.clone(), config);
+    // Members' finished titles reach the recommender without anyone asking.
+    let history = gateway::tonight::spawn_reconcile(state.clone());
+    let app = gateway::router(state);
     match tunnel_socket {
         None => {
             axum::serve(listener, app)
@@ -130,6 +133,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tcp?;
             unix?;
         }
+    }
+    if let Some(history) = history {
+        history.abort();
     }
     sweep.abort();
     snapshots.abort();

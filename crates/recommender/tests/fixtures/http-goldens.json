@@ -190,7 +190,7 @@
        "title_vectors": 2,
        "active_model_version": "v-golden",
        "internal_principal_mode": null,
-       "optimizer": null
+       "tuner": null
       }
      }
     },
@@ -209,7 +209,7 @@
        "title_vectors": 2,
        "active_model_version": "v-golden",
        "internal_principal_mode": null,
-       "optimizer": null
+       "tuner": null
       }
      }
     },
@@ -228,7 +228,7 @@
        "title_vectors": 2,
        "active_model_version": "v-golden",
        "internal_principal_mode": null,
-       "optimizer": null
+       "tuner": null
       }
      }
     },
@@ -247,10 +247,9 @@
        "title_vectors": 2,
        "active_model_version": "v-golden",
        "internal_principal_mode": "off",
-       "optimizer": {
-        "mode": "active",
-        "holdout_size": 36,
-        "min_holdout_size": 30
+       "tuner": {
+        "status": "never_ran",
+        "at": null
        }
       }
      }
@@ -270,10 +269,9 @@
        "title_vectors": 2,
        "active_model_version": "v-golden",
        "internal_principal_mode": "off",
-       "optimizer": {
-        "mode": "active",
-        "holdout_size": 36,
-        "min_holdout_size": 30
+       "tuner": {
+        "status": "never_ran",
+        "at": null
        }
       }
      }
@@ -303,10 +301,9 @@
        "title_vectors": 2,
        "active_model_version": "v-golden",
        "internal_principal_mode": "log",
-       "optimizer": {
-        "mode": "active",
-        "holdout_size": 36,
-        "min_holdout_size": 30
+       "tuner": {
+        "status": "never_ran",
+        "at": null
        }
       }
      }
@@ -336,10 +333,9 @@
        "title_vectors": 2,
        "active_model_version": "v-golden",
        "internal_principal_mode": "enforce",
-       "optimizer": {
-        "mode": "active",
-        "holdout_size": 36,
-        "min_holdout_size": 30
+       "tuner": {
+        "status": "never_ran",
+        "at": null
        }
       }
      }
@@ -357,7 +353,7 @@
        "title_vectors": 2,
        "active_model_version": "v-golden",
        "internal_principal_mode": null,
-       "optimizer": null
+       "tuner": null
       }
      }
     }
@@ -386,7 +382,7 @@
        "title_vectors": 2,
        "active_model_version": "v-golden",
        "internal_principal_mode": null,
-       "optimizer": null
+       "tuner": null
       }
      }
     },
@@ -403,7 +399,7 @@
        "title_vectors": 2,
        "active_model_version": "v-golden",
        "internal_principal_mode": null,
-       "optimizer": null
+       "tuner": null
       }
      }
     }
