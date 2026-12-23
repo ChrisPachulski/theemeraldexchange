@@ -152,7 +152,7 @@ async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck,
     const cwd = svc === 'gateway' && spaDir ? spaDir : state
     // The TS server runs in ONE node process (tsx as an in-process loader, not the tsx CLI, which would fork a child the faults could not reach).
     const [cmd, argv] = isNode(svc)
-      ? [process.execPath, ['--import', 'file://' + path.join(repo, 'node_modules', 'tsx', 'dist', 'loader.mjs'), path.join(repo, 'server', 'index.ts')]]
+      ? [process.execPath, [...(era.bootClockMs ? ['--require', path.join(__dirname, 'bootclock.cjs')] : []), '--import', 'file://' + path.join(repo, 'node_modules', 'tsx', 'dist', 'loader.mjs'), path.join(repo, 'server', 'index.ts')]]
       : [bins[svc], []]
     const child = spawn(cmd, argv, { env: { ...envs[svc], SIM_SVC: svc }, cwd, stdio: ['ignore', fd, fd] })
     fs.closeSync(fd)
@@ -285,6 +285,7 @@ function nodeServerEnv({ era, envs, repo, spaDir, front }) {
     ALLOWED_ORIGINS: front ? `${gwUrl},${front.url}` : gwUrl,
     TSX_TSCONFIG_PATH: fs.existsSync(path.join(repo, 'server', 'tsconfig.json')) ? path.join(repo, 'server', 'tsconfig.json') : path.join(repo, 'tsconfig.json'),
     NODE_NO_WARNINGS: '1',
+    ...(era.bootClockMs ? { SIM_BOOT_CLOCK_MS: String(era.bootClockMs) } : {}),
   }
 }
 

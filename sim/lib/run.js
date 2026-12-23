@@ -51,6 +51,7 @@ async function runPlan(plan, { repo, outDir, keep, browser }) {
     }
     stack = await startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck: plan.params.feedCheck, diskFull: plan.params.disk, era })
     if (era.node) note(`stack era: ${era.name}: ${era.describe}`)
+    if (era.bootClockMs) note(`this commit refuses to boot from ${era.bootDeadline} on: its Date.now() is held one day before that until the listener opens, then real time`)
     if (plan.params.disk && stack.diskNote) note('disk-full surface unavailable: ' + stack.diskNote)
     await stack.up()
     const ctx = await makeCtx({ stack, provider, fx, plan, note, violate, T, runDir })
@@ -273,12 +274,18 @@ async function makeCtx({ stack, provider, fx, plan, note, violate, T, runDir }) 
   // ---- vod ------------------------------------------------------------------
   async function vodGrant(v, movie, at) {
     const id = ctx.movies[movie % ctx.movies.length]
-    const r = await req(v, 'POST', `/api/media/playback/movie/${id}`, { json: { force_hls: true, start_secs: at } })
+    // Before force_hls existed a client got HLS by not advertising a container/codec it could play directly.
+    const body = stack.era.node && !stack.era.forceHls ? { start_secs: at, containers: ['sim-none'], video_codecs: ['sim-none'] } : { force_hls: true, start_secs: at }
+    const r = await req(v, 'POST', `/api/media/playback/movie/${id}`, { json: body })
     const j = r.status === 200 ? J(r) : null
     if (j && j.url && j.delivery === 'hls') { const g = { movie, url: j.url, stopUrl: j.stopUrl, heartbeatUrl: j.heartbeatUrl, sessionId: j.sessionId }; return { ok: true, g } }
     return { ok: false, status: r.status, body: (r.text || r.err || '').slice(0, 200) }
   }
-  async function vodStop(v, g) { if (g && g.stopUrl) await req(v, 'POST', g.stopUrl, { timeout: 15 }) }
+  async function vodStop(v, g) {
+    if (g && g.stopUrl) await req(v, 'POST', g.stopUrl, { timeout: 15 })
+    // A commit whose grant carries no stop URL leaves the session to the idle reaper: judge teardown by that bound.
+    else if (g && stack.era.node) v.abandoned = (v.abandoned || []).concat([g])
+  }
   async function vodStart(v, movie, at, bound) {
     const end = Date.now() + bound * 1000
     let last = 'none'

@@ -109,7 +109,13 @@ async function open({ stack, ctx, note }) {
         let target = tile
         if (!(await shown(3000))) {
           target = page.getByLabel(`Watch ${NAMES[ch]} live`).first()
-          if (!(await target.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false))) {
+          let found = await target.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false)
+          if (!found) {
+            // Older SPA: the channel card itself is the play control (no "Watch <name> live" label yet).
+            target = page.locator('.iptv-channel-card__name', { hasText: NAMES[ch] }).first()
+            found = await target.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)
+          }
+          if (!found) {
             const text = await page.evaluate(() => document.body.innerText.slice(0, 400)).catch(() => '')
             throw new HarnessError(`the SPA never showed channel ${NAMES[ch]} (UI drifted, or sign-in failed): ${text.replace(/\s+/g, ' ')}`)
           }

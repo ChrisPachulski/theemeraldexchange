@@ -71,9 +71,14 @@ function detectEra(repo) {
   else if (!/\/playback\/:kind\/:id/.test(routes) || !has(repo, 'server', 'routes', 'transcode.ts')) {
     lacks.vod = 'this commit\'s server cannot hand a title to the transcoder: no POST /api/media/playback/:kind/:id and no /api/transcode proxy (server/routes/transcode.ts)'
   }
-  if (!lacks.browser_live && !/Watch \$\{[^}]+\} live|Watch .* live/.test(read(repo, 'src', 'components', 'tabs', 'EpgGuide.tsx') + read(repo, 'src', 'components', 'tabs', 'LiveTab.tsx'))) {
-    lacks.browser_live = 'this commit\'s SPA has no live channel tile the simulator knows (no "Watch <channel> live" control under src/components/tabs)'
+  if (!lacks.browser_live && !/Watch \$\{[^}]+\} live|iptv-channel-card__name/.test(read(repo, 'src', 'components', 'tabs', 'EpgGuide.tsx') + read(repo, 'src', 'components', 'tabs', 'LiveTab.tsx'))) {
+    lacks.browser_live = 'this commit\'s SPA has no live channel tile the simulator knows (no "Watch <channel> live" control and no channel card in src/components/tabs)'
   }
+
+  // A commit may refuse to boot after a calendar date (a "remove this by" guard on Date.now()); see lib/bootclock.cjs.
+  let bootClockMs = null
+  const guard = /Date\.now\(\)\s*>=?\s*new Date\(\s*'(\d{4}-\d\d-\d\d)[^']*'\s*\)/.exec(read(repo, 'server', 'index.ts'))
+  if (guard && Date.now() >= Date.parse(guard[1])) bootClockMs = Date.parse(guard[1]) - 86400000
 
   const alias = hybrid ? {} : { iptv: 'gateway' }
   const proc = (s) => alias[s] || s
@@ -84,6 +89,7 @@ function detectEra(repo) {
     // Before SERVE_SPA the server did not serve the SPA; the simulator then fronts both (static dist + /api proxy), as vite dev did.
     frontProxy: !/SERVE_SPA/.test(envTs),
     forceHls: /force_hls/.test(routes),
+    bootClockMs, bootDeadline: guard ? guard[1] : null,
     describe: hybrid ? 'Node server (gateway) + iptv + transcoder + media-core (Rust)'
       : `Node server (gateway + live TV${lacks.dvr ? '' : ' + DVR'})` + (rust.transcoder ? ' + transcoder' : '') + (rust.mediacore ? ' + media-core' : '') + (rust.transcoder || rust.mediacore ? ' (Rust)' : ''),
   }
