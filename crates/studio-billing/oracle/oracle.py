@@ -454,8 +454,8 @@ class Account:
             if sub["plan"] != a["plan"]:
                 sub["plan"] = a["plan"]
                 sub["plan_history"].append((at, a["plan"]))
-                sub["locked_at"] = at
-                sub["price"] = self.list_price(self.plan(a["plan"])["prices"], at)
+            sub["locked_at"] = at
+            sub["price"] = self.list_price(self.plan(a["plan"])["prices"], at)
             sub["anchor"], sub["end_months"] = anchor, 0
             sub["end"] = sub["periods"][-1]["end"] = renew
             sub["next"] = (renew, "boundary")

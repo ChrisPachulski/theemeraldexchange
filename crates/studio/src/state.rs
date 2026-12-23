@@ -1,9 +1,10 @@
 //! Shared application state.
 
 use crate::auth::{PasswordHasher, RateLimiter};
+use crate::billing::Billing;
 use crate::config::Config;
-use crate::db::Db;
-use crate::entitlements::{Entitlements, SimpleEntitlements};
+use crate::db::{BillingShared, Db};
+use crate::entitlements::{BilledEntitlements, Entitlements};
 use crate::ids::TenantId;
 use crate::media::store::{LocalStore, MediaStore};
 use std::collections::HashMap;
@@ -15,6 +16,7 @@ pub struct Inner {
     pub db: Db,
     pub store: Arc<dyn MediaStore>,
     pub entitlements: Arc<dyn Entitlements>,
+    pub billing: Arc<Billing>,
     /// Server secret the per-tenant playback signing keys are derived from.
     pub secret: [u8; 32],
     pub limiter: RateLimiter,
@@ -74,7 +76,9 @@ impl AppState {
     /// Open the database and media store under `cfg.data_dir`.
     pub async fn open(cfg: Config) -> Result<AppState, Box<dyn std::error::Error + Send + Sync>> {
         std::fs::create_dir_all(&cfg.data_dir)?;
-        let db = Db::open(&cfg.data_dir.join("studio.db")).await?;
+        let terms = BillingShared::new(cfg.platform_fee.clone(), cfg.dunning.clone());
+        let db = Db::open_with(&cfg.data_dir.join("studio.db"), terms).await?;
+        let billing = Billing::new(cfg.payments, cfg.billing_clock_control, &cfg.data_dir)?;
         let store: Arc<dyn MediaStore> = Arc::new(LocalStore::new(cfg.data_dir.join("media"))?);
         let work_dir = cfg.data_dir.join("work");
         let _ = std::fs::remove_dir_all(&work_dir);
@@ -87,7 +91,8 @@ impl AppState {
             cfg,
             db,
             store,
-            entitlements: Arc::new(SimpleEntitlements),
+            entitlements: Arc::new(BilledEntitlements),
+            billing: Arc::new(billing),
             secret,
             usage: UsageMeter::default(),
             job_wake: tokio::sync::Notify::new(),
@@ -104,9 +109,20 @@ impl AppState {
         }
     }
 
-    /// Background tasks: packaging workers and the usage flusher.
+    /// Background tasks: packaging workers, the usage flusher and the billing
+    /// timer (whose first round, at once, finishes whatever a crash left).
     pub fn spawn_background(&self) {
         crate::media::jobs::spawn_workers(self);
+        let state = self.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Err(e) = state.billing.tick(&state.db).await {
+                    tracing::error!(error = %e, "billing timer failed");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(state.cfg.billing_tick_secs))
+                    .await;
+            }
+        });
         let state = self.clone();
         tokio::spawn(async move {
             loop {

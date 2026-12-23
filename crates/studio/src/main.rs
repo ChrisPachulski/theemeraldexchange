@@ -4,6 +4,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use studio::billing::payments::PaymentsChoice;
 use studio::config::Config;
 use studio::state::AppState;
 
@@ -56,11 +57,19 @@ async fn main() -> Res<()> {
     match args.first().map(String::as_str) {
         Some("serve") => {
             init_logs(true, "info");
-            let cfg = Config::from_env();
+            let cfg = Config::from_env()?;
             if cfg.dev_mode {
                 tracing::warn!(
                     "STUDIO_DEV is on: the tenant header is honoured and cookies are not Secure. Not for production."
                 );
+            }
+            match cfg.payments {
+                PaymentsChoice::None => tracing::warn!(
+                    "no payment provider is configured (STUDIO_PAYMENTS): checkout is unavailable"
+                ),
+                PaymentsChoice::Test => {
+                    tracing::warn!("payments are simulated (test mode): no money moves")
+                }
             }
             let addr: SocketAddr = std::env::var("STUDIO_BIND")
                 .unwrap_or_else(|_| "127.0.0.1:8787".into())

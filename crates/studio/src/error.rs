@@ -14,6 +14,16 @@ pub enum ApiError {
     BadRequest(&'static str),
     Conflict,
     PaymentRequired,
+    /// The provider said no; the reason is one of our own words.
+    PaymentFailed(&'static str),
+    /// It is not known yet whether a payment went through. It is being
+    /// finished in the background and will not be charged twice.
+    PaymentPending,
+    /// No payment provider is configured.
+    PaymentsUnavailable,
+    /// A billing command that does not apply now. The text is one of the
+    /// engine's fixed sentences.
+    Refused(String),
     TooLarge,
     TooMany(u64),
     Unavailable,
@@ -33,7 +43,23 @@ pub fn json_response(status: StatusCode, body: String) -> Response {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let ApiError::Refused(why) = &self {
+            return json_response(
+                StatusCode::CONFLICT,
+                serde_json::json!({ "error": "not_possible", "reason": why }).to_string(),
+            );
+        }
         let (status, code, field) = match self {
+            ApiError::Refused(_) => (StatusCode::CONFLICT, "not_possible", None),
+            ApiError::PaymentFailed(why) => {
+                (StatusCode::PAYMENT_REQUIRED, "payment_failed", Some(why))
+            }
+            ApiError::PaymentPending => (StatusCode::SERVICE_UNAVAILABLE, "payment_pending", None),
+            ApiError::PaymentsUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "payments_unavailable",
+                None,
+            ),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found", None),
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "sign_in_required", None),
             ApiError::Forbidden => (StatusCode::FORBIDDEN, "forbidden", None),
@@ -67,6 +93,11 @@ impl From<crate::db::DbError> for ApiError {
             DbError::NotFound => ApiError::NotFound,
             DbError::Conflict => ApiError::Conflict,
             DbError::Invalid(f) => ApiError::BadRequest(f),
+            DbError::Busy => ApiError::PaymentPending,
+            DbError::Billing(err) => {
+                tracing::error!(error = %err, "billing state error");
+                ApiError::Internal
+            }
             DbError::Sqlx(err) => {
                 tracing::error!(error = %err, "database error");
                 ApiError::Internal

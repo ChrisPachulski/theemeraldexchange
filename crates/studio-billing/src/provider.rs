@@ -59,7 +59,7 @@ impl std::fmt::Display for ProviderError {
 
 /// Create a customer. `reference` is the engine's opaque member reference; it
 /// carries no personal data.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateCustomer {
     pub reference: String,
     /// Stable per member: asking again returns the same customer.
@@ -74,7 +74,7 @@ pub struct PaymentMethodInput {
 }
 
 /// Charge the customer's default payment method, off-session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChargeRequest {
     pub customer: CustomerRef,
     pub amount: Money,
@@ -100,7 +100,7 @@ pub enum ChargeOutcome {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefundRequest {
     pub charge: String,
     pub amount: Money,
@@ -108,7 +108,7 @@ pub struct RefundRequest {
     pub idempotency_key: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PayoutRequest {
     /// The tenant's connected-account reference.
     pub account: String,

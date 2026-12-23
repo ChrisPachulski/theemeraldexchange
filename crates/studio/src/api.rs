@@ -4,10 +4,11 @@
 use crate::auth::{
     self, Member, Operator, Owner, Staff, TenantScope, Viewer, client_addr, limit_auth, password_ok,
 };
+use crate::billing::{BillingFail, What, views};
 use crate::branding;
 use crate::db::{
-    BrandingPatch, Collection, CollectionPatch, ImportDoc, Role, User, Video, VideoPatch,
-    normalize_email,
+    BrandingPatch, Collection, CollectionPatch, ImportDoc, Link, Role, TenantDb, User, Video,
+    VideoPatch, Want, normalize_email, plan_spec,
 };
 use crate::entitlements::Decision;
 use crate::error::{ApiError, ApiResult, json_response};
@@ -102,7 +103,7 @@ impl FromRequestParts<AppState> for Id2 {
     }
 }
 
-fn ok(v: Value) -> Response {
+pub fn ok(v: Value) -> Response {
     json_response(StatusCode::OK, v.to_string())
 }
 
@@ -230,6 +231,7 @@ pub struct CatalogueQuery {
 }
 
 pub async fn catalogue(
+    State(state): State<AppState>,
     v: Viewer,
     q: Result<Query<CatalogueQuery>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<Response> {
@@ -257,7 +259,22 @@ pub async fn catalogue(
         .into_iter()
         .map(|c| public_collection(&c, &all_live))
         .collect();
-    let plans = v.tenant.db.list_plans(true).await?;
+    let currency = v.tenant.db.billing_currency().await?;
+    let plans: Vec<Value> = v
+        .tenant
+        .db
+        .list_plans(true)
+        .await?
+        .iter()
+        .map(|p| {
+            let mut out = json!(p);
+            out["for_sale"] = json!(
+                state.billing.payments().is_some()
+                    && plan_spec(p).is_ok_and(|s| s.currency == currency)
+            );
+            out
+        })
+        .collect();
     Ok(ok(json!({
         "videos": videos.iter().map(public_video).collect::<Vec<_>>(),
         "collections": collections,
@@ -300,6 +317,11 @@ pub async fn get_video(
     out["can_watch"] = json!(decision.allowed());
     out["needs_sign_in"] = json!(decision == Decision::DenySignIn);
     out["resume_at"] = json!(resume);
+    out["offers"] = if video.is_free() {
+        json!([])
+    } else {
+        json!(v.tenant.db.offers_for(&video.id).await?)
+    };
     Ok(ok(out))
 }
 
@@ -445,8 +467,10 @@ pub async fn account(m: Member) -> ApiResult<Response> {
     let at = now();
     let subs = m.tenant.db.subscriptions_for(&m.auth.user.id).await?;
     let plans = m.tenant.db.list_plans(false).await?;
+    // Billed subscriptions are in /api/billing.
     let subs: Vec<Value> = subs
         .iter()
+        .filter(|s| !s.billed)
         .map(|s| {
             json!({
                 "plan": plans.iter().find(|p| p.id == s.plan_id).map(|p| p.name.clone()),
@@ -466,7 +490,7 @@ pub async fn account(m: Member) -> ApiResult<Response> {
     Ok(ok(json!({
         "user": user_json(&m.auth.user),
         "subscriptions": subs,
-        "has_active_subscription": m.tenant.db.has_active_subscription(&m.auth.user.id, at).await?,
+        "has_active_subscription": m.tenant.db.has_granted_subscription(&m.auth.user.id, at).await?,
         "rentals": rentals,
     })))
 }
@@ -868,17 +892,28 @@ pub async fn admin_list_members(s: Staff) -> ApiResult<Response> {
     let at = now();
     let subs = s.tenant.db.list_subscriptions().await?;
     let users = s.tenant.db.list_users().await?;
+    let billing: std::collections::HashMap<String, &'static str> = s
+        .tenant
+        .db
+        .billing_members()
+        .await?
+        .into_iter()
+        .filter_map(|m| Some((m.user_id.clone(), views::state_from(&m)?)))
+        .collect();
     let members: Vec<Value> = users
         .iter()
         .map(|u| {
-            let active = subs.iter().any(|x| {
+            let state = billing.get(&u.id).copied();
+            let granted = subs.iter().any(|x| {
                 x.user_id == u.id
+                    && !x.billed
                     && x.status == "active"
                     && x.next_renewal_at.is_none_or(|t| t > at)
             });
             json!({
                 "id": u.id, "email": u.email, "name": u.name, "role": u.role.as_str(),
-                "active": u.active, "has_password": u.has_password, "subscribed": active,
+                "active": u.active, "has_password": u.has_password, "subscribed": granted || matches!(state, Some("active" | "trial" | "ending")),
+                "granted": granted, "billing": state,
                 "created_at": u.created_at,
             })
         })
@@ -936,12 +971,42 @@ pub struct MemberPatch {
     active: bool,
 }
 
+/// An account that is switched off must not go on being charged. The paid
+/// period is left to run out; an unpaid one ends now, so that no retry
+/// collects it.
+async fn stop_billing(state: &AppState, s: &Staff, user_id: &str) -> ApiResult<()> {
+    let w = views::load(&s.tenant.db, user_id).await?;
+    let sub = w
+        .member(user_id)
+        .and_then(|m| w.engine.latest_subscription(m))
+        .filter(|x| x.is_live());
+    let Some(sub) = sub else { return Ok(()) };
+    let now = sub.open_invoice.is_some();
+    if sub.cancel_at_period_end && !now {
+        return Ok(());
+    }
+    let what = What::Cancel {
+        user: user_id.to_string(),
+        now,
+    };
+    let key = crate::ids::new_id("disable");
+    match state.billing.run(&s.tenant.db, &key, what).await {
+        // It ended by itself in between.
+        Ok(_) | Err(BillingFail::Engine(_)) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub async fn admin_update_member(
+    State(state): State<AppState>,
     s: Staff,
     Id(id): Id,
     J(b): J<MemberPatch>,
 ) -> ApiResult<Response> {
     let target = manageable(&s, &id).await?;
+    if !b.active {
+        stop_billing(&state, &s, &target.id).await?;
+    }
     s.tenant.db.set_user_active(&target.id, b.active).await?;
     Ok(ok(json!({ "ok": true })))
 }
@@ -1014,32 +1079,93 @@ pub struct NewPlan {
     currency: Option<String>,
     #[serde(default)]
     interval: Option<String>,
+    #[serde(default)]
+    trial_days: i64,
 }
 
-pub async fn admin_create_plan(o: Owner, J(b): J<NewPlan>) -> ApiResult<Response> {
-    let p = o
+pub async fn admin_create_plan(s: Staff, J(b): J<NewPlan>) -> ApiResult<Response> {
+    let bills_in = s.tenant.db.billing_currency().await?.code();
+    let currency = b.currency.as_deref().unwrap_or(bills_in);
+    plan_terms(b.price_cents, b.trial_days, currency)?;
+    let p = s
         .tenant
         .db
         .create_plan(
             &b.name,
             b.price_cents,
-            b.currency.as_deref().unwrap_or("USD"),
+            currency,
             b.interval.as_deref().unwrap_or("month"),
         )
         .await?;
+    s.tenant
+        .db
+        .set_plan_terms(&p.id, b.price_cents, b.trial_days)
+        .await?;
+    let p = s.tenant.db.plan(&p.id).await?.ok_or(ApiError::NotFound)?;
     Ok(json_response(StatusCode::CREATED, json!(p).to_string()))
 }
 
 #[derive(Deserialize)]
 pub struct PlanPatch {
-    active: bool,
+    #[serde(default)]
+    active: Option<bool>,
+    #[serde(default)]
+    price_cents: Option<i64>,
+    /// Members already on the plan pay the new price from their next renewal.
+    /// Default: they keep the price they signed up at.
+    #[serde(default)]
+    existing_members: bool,
+    #[serde(default)]
+    trial_days: Option<i64>,
 }
 
-pub async fn admin_update_plan(o: Owner, Id(id): Id, J(b): J<PlanPatch>) -> ApiResult<Response> {
-    if !o.tenant.db.set_plan_active(&id, b.active).await? {
-        return Err(ApiError::NotFound);
+fn plan_terms(price: i64, trial_days: i64, currency: &str) -> ApiResult<()> {
+    let min = studio_billing::Currency::from_code(currency).map_or(1, |c| c.minimum_charge());
+    if price != 0 && !(min..=100_000_000).contains(&price) {
+        return Err(ApiError::BadRequest("price_cents"));
     }
-    Ok(ok(json!({ "ok": true })))
+    if !(0..=365).contains(&trial_days) {
+        return Err(ApiError::BadRequest("trial_days"));
+    }
+    Ok(())
+}
+
+pub async fn admin_update_plan(
+    State(state): State<AppState>,
+    s: Staff,
+    Id(id): Id,
+    J(b): J<PlanPatch>,
+) -> ApiResult<Response> {
+    let db = &s.tenant.db;
+    let mut plan = db.plan(&id).await?.ok_or(ApiError::NotFound)?;
+    if b.price_cents.is_some() || b.trial_days.is_some() {
+        if b.price_cents == Some(0) && plan.price_cents > 0 {
+            // Members may be paying it. Withdraw the plan instead.
+            return Err(ApiError::BadRequest("price_cents"));
+        }
+        plan.price_cents = b.price_cents.unwrap_or(plan.price_cents);
+        plan.trial_days = b.trial_days.unwrap_or(plan.trial_days);
+        plan_terms(plan.price_cents, plan.trial_days, &plan.currency)?;
+        // The engine first: if it refuses, the shown price must not change.
+        // (If only the row fails to change, the next sale puts it right.)
+        if let Ok(spec) = plan_spec(&plan) {
+            state
+                .billing
+                .edit(db, &Want::default(), |w| {
+                    if w.link(Link::Plan, &spec.id).is_some() {
+                        w.price_plan(&spec, b.existing_members)?;
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
+        db.set_plan_terms(&id, plan.price_cents, plan.trial_days)
+            .await?;
+    }
+    if let Some(active) = b.active {
+        db.set_plan_active(&id, active).await?;
+    }
+    Ok(ok(json!(db.plan(&id).await?.ok_or(ApiError::NotFound)?)))
 }
 
 // ------------------------------------------------- admin: look, usage, import
@@ -1077,8 +1203,19 @@ pub async fn admin_usage(State(state): State<AppState>, s: Staff) -> ApiResult<R
 /// Import a mover document into the CALLER's tenant. The tenant comes from
 /// the host and session; a `tenant_id` in the body is not a field and is
 /// ignored.
-pub async fn admin_import(o: Owner, ImportBody(doc): ImportBody) -> ApiResult<Response> {
-    Ok(ok(json!(o.tenant.db.import(&doc).await?)))
+pub async fn admin_import(
+    State(state): State<AppState>,
+    o: Owner,
+    ImportBody(doc): ImportBody,
+) -> ApiResult<Response> {
+    import_into(&state, &o.tenant.db, &doc).await
+}
+
+async fn import_into(state: &AppState, db: &TenantDb, doc: &ImportDoc) -> ApiResult<Response> {
+    // An interrupted billing command has to be finished before billing data
+    // changes; the import itself refuses to run over one.
+    state.billing.recover(db).await?;
+    Ok(ok(json!(db.import(doc).await?)))
 }
 
 // --------------------------------------------------------------- platform
@@ -1186,5 +1323,5 @@ pub async fn platform_import(
         .tenant_by_id(&id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    Ok(ok(json!(state.db.tenant(&t.id).import(&doc).await?)))
+    import_into(&state, &state.db.tenant(&t.id), &doc).await
 }

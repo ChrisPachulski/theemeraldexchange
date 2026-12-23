@@ -1,16 +1,22 @@
 //! One tenant's data. See the module doc in `mod.rs` for the isolation rule.
 
+use super::billing::{BillingShared, ImportItem};
 use super::{DbError, DbResult, is_unique_violation};
 use crate::ids::{TenantId, new_id, now, utc_day};
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteArguments, SqlitePool, SqliteRow};
 use sqlx::{FromRow, Row, Sqlite};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// A database handle that can only see and change ONE tenant's rows.
 #[derive(Clone)]
 pub struct TenantDb {
-    pool: SqlitePool,
+    pub(super) pool: SqlitePool,
+    /// The same database, but every commit is on disk before it returns.
+    /// For billing (see `billing.rs`).
+    pub(super) durable: SqlitePool,
+    pub(super) billing: Arc<BillingShared>,
     tenant: TenantId,
 }
 
@@ -20,7 +26,7 @@ pub struct TenantDb {
 /// reaches the database in any build.
 fn scoped(sql: &'static str) -> &'static str {
     let ok = if sql.trim_start().starts_with("INSERT") {
-        sql.contains("(tenant_id") && sql.contains("VALUES (?1")
+        sql.contains("(tenant_id") && (sql.contains("VALUES (?1") || sql.contains(" SELECT ?1,"))
     } else {
         sql.contains("tenant_id = ?1")
     };
@@ -32,8 +38,18 @@ fn scoped(sql: &'static str) -> &'static str {
 }
 
 impl TenantDb {
-    pub(super) fn new(pool: SqlitePool, tenant: TenantId) -> Self {
-        TenantDb { pool, tenant }
+    pub(super) fn new(
+        pool: SqlitePool,
+        durable: SqlitePool,
+        billing: Arc<BillingShared>,
+        tenant: TenantId,
+    ) -> Self {
+        TenantDb {
+            pool,
+            durable,
+            billing,
+            tenant,
+        }
     }
 
     pub fn tenant_id(&self) -> &TenantId {
@@ -41,18 +57,24 @@ impl TenantDb {
     }
 
     /// A statement with `?1` already bound to this handle's tenant.
-    fn q<'q>(&self, sql: &'static str) -> sqlx::query::Query<'q, Sqlite, SqliteArguments> {
+    pub(super) fn q<'q>(
+        &self,
+        sql: &'static str,
+    ) -> sqlx::query::Query<'q, Sqlite, SqliteArguments> {
         sqlx::query(scoped(sql)).bind(self.tenant.as_str().to_owned())
     }
 
-    fn qa<'q, T>(&self, sql: &'static str) -> sqlx::query::QueryAs<'q, Sqlite, T, SqliteArguments>
+    pub(super) fn qa<'q, T>(
+        &self,
+        sql: &'static str,
+    ) -> sqlx::query::QueryAs<'q, Sqlite, T, SqliteArguments>
     where
         T: for<'r> FromRow<'r, SqliteRow>,
     {
         sqlx::query_as(scoped(sql)).bind(self.tenant.as_str().to_owned())
     }
 
-    fn qs<'q, T>(
+    pub(super) fn qs<'q, T>(
         &self,
         sql: &'static str,
     ) -> sqlx::query::QueryScalar<'q, Sqlite, T, SqliteArguments>
@@ -90,7 +112,7 @@ pub fn normalize_email(raw: &str) -> Option<String> {
     ok.then_some(e)
 }
 
-fn clean_text(s: &str, max: usize) -> String {
+pub(super) fn clean_text(s: &str, max: usize) -> String {
     s.chars()
         .filter(|c| !c.is_control() || *c == '\n')
         .take(max)
@@ -273,6 +295,7 @@ pub struct Plan {
     pub currency: String,
     pub interval: String,
     pub active: bool,
+    pub trial_days: i64,
 }
 
 #[derive(Clone, Debug, Serialize, FromRow)]
@@ -282,6 +305,8 @@ pub struct Subscription {
     pub plan_id: String,
     pub status: String,
     pub next_renewal_at: Option<i64>,
+    /// True: the billing engine runs it, this row only records the import.
+    pub billed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, FromRow)]
@@ -392,6 +417,10 @@ pub struct ImportSubscription {
     /// Unix seconds (UTC) of the next renewal.
     #[serde(default)]
     pub next_renewal_at: Option<i64>,
+    /// The original billing day (1 to 31), when the next renewal falls on an
+    /// earlier day because that month is short.
+    #[serde(default)]
+    pub anchor_day: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
@@ -405,6 +434,9 @@ pub struct ImportReport {
     pub subscriptions_created: u32,
     pub subscriptions_updated: u32,
     pub skipped: Vec<String>,
+    /// Imported, but somebody should look: subscriptions that will not renew
+    /// here, and why.
+    pub attention: Vec<String>,
 }
 
 fn valid_source_id(s: &str) -> bool {
@@ -1034,7 +1066,7 @@ impl TenantDb {
 
     pub async fn plan(&self, id: &str) -> DbResult<Option<Plan>> {
         Ok(self
-            .qa("SELECT id, name, price_cents, currency, interval, active FROM plans WHERE tenant_id = ?1 AND id = ?2")
+            .qa("SELECT id, name, price_cents, currency, interval, active, trial_days FROM plans WHERE tenant_id = ?1 AND id = ?2")
             .bind(id)
             .fetch_optional(&self.pool)
             .await?)
@@ -1042,7 +1074,7 @@ impl TenantDb {
 
     pub async fn list_plans(&self, active_only: bool) -> DbResult<Vec<Plan>> {
         Ok(self
-            .qa("SELECT id, name, price_cents, currency, interval, active FROM plans WHERE tenant_id = ?1 AND (?2 = 0 OR active = 1) ORDER BY price_cents, id")
+            .qa("SELECT id, name, price_cents, currency, interval, active, trial_days FROM plans WHERE tenant_id = ?1 AND (?2 = 0 OR active = 1) ORDER BY price_cents, id")
             .bind(active_only)
             .fetch_all(&self.pool)
             .await?)
@@ -1089,7 +1121,7 @@ impl TenantDb {
             .execute(&self.pool)
             .await?;
         Ok(self
-            .qa("SELECT id, user_id, plan_id, status, next_renewal_at FROM subscriptions WHERE tenant_id = ?1 AND id = ?2")
+            .qa("SELECT id, user_id, plan_id, status, next_renewal_at, billed FROM subscriptions WHERE tenant_id = ?1 AND id = ?2")
             .bind(&id)
             .fetch_optional(&self.pool)
             .await?)
@@ -1097,7 +1129,7 @@ impl TenantDb {
 
     pub async fn subscriptions_for(&self, user_id: &str) -> DbResult<Vec<Subscription>> {
         Ok(self
-            .qa("SELECT id, user_id, plan_id, status, next_renewal_at FROM subscriptions WHERE tenant_id = ?1 AND user_id = ?2 ORDER BY created_at, id")
+            .qa("SELECT id, user_id, plan_id, status, next_renewal_at, billed FROM subscriptions WHERE tenant_id = ?1 AND user_id = ?2 ORDER BY created_at, id")
             .bind(user_id)
             .fetch_all(&self.pool)
             .await?)
@@ -1105,9 +1137,21 @@ impl TenantDb {
 
     pub async fn list_subscriptions(&self) -> DbResult<Vec<Subscription>> {
         Ok(self
-            .qa("SELECT id, user_id, plan_id, status, next_renewal_at FROM subscriptions WHERE tenant_id = ?1 ORDER BY created_at, id LIMIT 10000")
+            .qa("SELECT id, user_id, plan_id, status, next_renewal_at, billed FROM subscriptions WHERE tenant_id = ?1 ORDER BY created_at, id LIMIT 10000")
             .fetch_all(&self.pool)
             .await?)
+    }
+
+    /// Access given by staff (or an import that is not billed here): active,
+    /// and its end (if it has one) is still ahead.
+    pub async fn has_granted_subscription(&self, user_id: &str, at: i64) -> DbResult<bool> {
+        let n: i64 = self
+            .qs("SELECT COUNT(*) FROM subscriptions WHERE tenant_id = ?1 AND user_id = ?2 AND billed = 0 AND status = 'active' AND (next_renewal_at IS NULL OR next_renewal_at > ?3)")
+            .bind(user_id)
+            .bind(at)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(n > 0)
     }
 
     /// Active, and its renewal instant (if it has one) is still ahead.
@@ -1267,9 +1311,16 @@ impl TenantDb {
 
     /// Upserts a mover document into this tenant, keyed on `source_id`.
     /// Running it again with the same document changes nothing. All or nothing.
+    ///
+    /// Active subscriptions on a plan with a price become subscriptions of the
+    /// billing engine whose first charge falls on `next_renewal_at`; importing
+    /// again corrects them until then. Nobody is ever charged by an import.
+    /// `Busy` if a billing command was interrupted and must be finished first.
     pub async fn import(&self, doc: &ImportDoc) -> DbResult<ImportReport> {
+        let _billing = self.billing_lock().await;
         let mut rep = ImportReport::default();
-        let mut tx = self.pool.begin().await?;
+        let mut billing: Vec<ImportItem> = Vec::new();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let t = now();
 
         for v in &doc.videos {
@@ -1471,6 +1522,21 @@ impl TenantDb {
                 .bind(&s.source_id)
                 .fetch_optional(&mut *tx)
                 .await?;
+            let row_id = existing.clone().unwrap_or_else(|| new_id("s"));
+            let plan_row: Plan = self
+                .qa("SELECT id, name, price_cents, currency, interval, active, trial_days FROM plans WHERE tenant_id = ?1 AND id = ?2")
+                .bind(&plan)
+                .fetch_one(&mut *tx)
+                .await?;
+            billing.push(ImportItem {
+                row_id: row_id.clone(),
+                source_id: s.source_id.clone(),
+                user_id: user.clone(),
+                plan: plan_row,
+                status,
+                next_renewal_at: s.next_renewal_at,
+                anchor_day: s.anchor_day,
+            });
             match existing {
                 Some(id) => {
                     self.q("UPDATE subscriptions SET user_id = ?3, plan_id = ?4, status = ?5, next_renewal_at = ?6 WHERE tenant_id = ?1 AND id = ?2")
@@ -1485,7 +1551,7 @@ impl TenantDb {
                 }
                 None => {
                     self.q("INSERT INTO subscriptions (tenant_id, id, source_id, user_id, plan_id, status, next_renewal_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")
-                        .bind(new_id("s"))
+                        .bind(row_id)
                         .bind(&s.source_id)
                         .bind(user)
                         .bind(plan)
@@ -1499,6 +1565,7 @@ impl TenantDb {
             }
         }
 
+        self.billing_import(&mut tx, &billing, &mut rep).await?;
         tx.commit().await?;
         Ok(rep)
     }
@@ -1539,6 +1606,31 @@ impl TenantDb {
                 "SELECT * FROM subscriptions WHERE tenant_id = ?1",
             ),
             ("rentals", "SELECT * FROM rentals WHERE tenant_id = ?1"),
+            ("offers", "SELECT * FROM offers WHERE tenant_id = ?1"),
+            (
+                "billing_accounts",
+                "SELECT * FROM billing_accounts WHERE tenant_id = ?1",
+            ),
+            (
+                "billing_records",
+                "SELECT * FROM billing_records WHERE tenant_id = ?1",
+            ),
+            (
+                "billing_index",
+                "SELECT * FROM billing_index WHERE tenant_id = ?1",
+            ),
+            (
+                "billing_jobs",
+                "SELECT * FROM billing_jobs WHERE tenant_id = ?1",
+            ),
+            (
+                "billing_links",
+                "SELECT * FROM billing_links WHERE tenant_id = ?1",
+            ),
+            (
+                "billing_pending",
+                "SELECT * FROM billing_pending WHERE tenant_id = ?1",
+            ),
             ("jobs", "SELECT * FROM jobs WHERE tenant_id = ?1"),
             (
                 "watch_progress",

@@ -1,6 +1,8 @@
 //! Runtime configuration, read from the environment (`STUDIO_*`).
 
+use crate::billing::payments::PaymentsChoice;
 use std::path::PathBuf;
+use studio_billing::{DunningPolicy, PlatformFee, Rounding};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -30,6 +32,17 @@ pub struct Config {
     /// Argon2id cost. Production default follows OWASP (19 MiB, t=2, p=1).
     pub argon2_m_kib: u32,
     pub argon2_t: u32,
+    /// Who moves the money. `None`: no checkout.
+    pub payments: PaymentsChoice,
+    /// Owners may move their own billing clock forward. Dev and demo only,
+    /// and only with test payments.
+    pub billing_clock_control: bool,
+    /// Seconds between rounds of the billing timer.
+    pub billing_tick_secs: u64,
+    /// What the platform keeps, for tenants that start billing from now on.
+    pub platform_fee: PlatformFee,
+    /// When a failed renewal is tried again, and what happens in the end.
+    pub dunning: DunningPolicy,
 }
 
 impl Default for Config {
@@ -51,6 +64,16 @@ impl Default for Config {
             x264_preset: "veryfast".into(),
             argon2_m_kib: 19_456,
             argon2_t: 2,
+            payments: PaymentsChoice::None,
+            billing_clock_control: false,
+            billing_tick_secs: 30,
+            platform_fee: PlatformFee {
+                monthly_fixed: 0,
+                percent_bps: 0,
+                rounding: Rounding::HalfUp,
+                refund_on_refund: true,
+            },
+            dunning: DunningPolicy::default(),
         }
     }
 }
@@ -66,11 +89,41 @@ fn env_parse<T: std::str::FromStr>(name: &str) -> Option<T> {
     std::env::var(name).ok().and_then(|v| v.trim().parse().ok())
 }
 
+/// `STUDIO_PAYMENTS`. Simulated payments are the default in dev mode and
+/// impossible outside it: a real customer must never see a checkout that only
+/// pretends to charge.
+fn payments_choice(value: Option<&str>, dev_mode: bool) -> Result<PaymentsChoice, String> {
+    match (value.unwrap_or(""), dev_mode) {
+        ("", false) | ("none", _) => Ok(PaymentsChoice::None),
+        ("", true) | ("test", true) => Ok(PaymentsChoice::Test),
+        ("test", false) => Err(
+            "STUDIO_PAYMENTS=test needs STUDIO_DEV: simulated payments are for development only"
+                .into(),
+        ),
+        ("stripe", _) => Err("STUDIO_PAYMENTS=stripe: the Stripe provider is not built yet".into()),
+        _ => Err("STUDIO_PAYMENTS must be none or test".into()),
+    }
+}
+
 impl Config {
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, String> {
         let d = Config::default();
         let dev_mode = env_bool("STUDIO_DEV");
-        Config {
+        let payments = payments_choice(
+            std::env::var("STUDIO_PAYMENTS")
+                .ok()
+                .as_deref()
+                .map(str::trim),
+            dev_mode,
+        )?;
+        let percent_bps = env_parse("STUDIO_PLATFORM_FEE_BPS").unwrap_or(0);
+        let monthly_fixed = env_parse("STUDIO_PLATFORM_FEE_MONTHLY").unwrap_or(0);
+        if !(0..=10_000).contains(&percent_bps) || monthly_fixed < 0 {
+            return Err(
+                "STUDIO_PLATFORM_FEE_BPS or STUDIO_PLATFORM_FEE_MONTHLY is out of range".into(),
+            );
+        }
+        Ok(Config {
             base_domain: std::env::var("STUDIO_BASE_DOMAIN")
                 .ok()
                 .map(|s| s.trim().trim_matches('.').to_ascii_lowercase())
@@ -98,6 +151,39 @@ impl Config {
             x264_preset: std::env::var("STUDIO_X264_PRESET").unwrap_or(d.x264_preset),
             argon2_m_kib: d.argon2_m_kib,
             argon2_t: d.argon2_t,
+            payments,
+            billing_clock_control: dev_mode && payments == PaymentsChoice::Test,
+            billing_tick_secs: env_parse("STUDIO_BILLING_TICK_SECS")
+                .filter(|n| *n > 0)
+                .unwrap_or(d.billing_tick_secs),
+            platform_fee: PlatformFee {
+                monthly_fixed,
+                percent_bps,
+                ..d.platform_fee
+            },
+            dunning: d.dunning,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payments_are_never_simulated_outside_dev() {
+        let (off, test) = (PaymentsChoice::None, PaymentsChoice::Test);
+        assert_eq!(payments_choice(None, false), Ok(off));
+        assert_eq!(payments_choice(Some("none"), true), Ok(off));
+        assert_eq!(payments_choice(None, true), Ok(test));
+        assert_eq!(payments_choice(Some("test"), true), Ok(test));
+        for (v, dev) in [
+            ("test", false),
+            ("stripe", false),
+            ("stripe", true),
+            ("x", true),
+        ] {
+            assert!(payments_choice(Some(v), dev).is_err(), "{v} {dev}");
         }
     }
 }

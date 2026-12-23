@@ -1,10 +1,11 @@
-//! Who may watch what. The real billing engine (`crates/studio-billing`) will
-//! implement [`Entitlements`] next phase; [`SimpleEntitlements`] is the
-//! in-crate rule set used until then.
+//! Who may watch what: free titles, the tenant's own staff, access given by
+//! staff, and, for billed members, whatever the billing engine
+//! (`crates/studio-billing`) says.
 
 use crate::db::{DbResult, TenantDb, User, Video};
 use std::future::Future;
 use std::pin::Pin;
+use studio_billing::AccessBasis;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -12,9 +13,9 @@ pub enum Decision {
     AllowFree,
     /// The tenant's own owner or staff.
     AllowStaff,
-    /// Active subscription whose renewal instant is still ahead.
+    /// A subscription period that is paid for, or given by staff.
     AllowSubscription,
-    /// Rental that has not run out.
+    /// A rental that has not run out, or a purchase.
     AllowRental,
     /// Paid title and nobody is signed in.
     DenySignIn,
@@ -49,11 +50,12 @@ pub trait Entitlements: Send + Sync + 'static {
     ) -> BoxFut<'a, DbResult<Decision>>;
 }
 
-/// Free titles for everyone; staff see everything; members need an active
-/// subscription (renewal instant in the future) or an unexpired rental.
-pub struct SimpleEntitlements;
+/// Free titles for everyone; staff see everything; members need access given
+/// by staff that has not run out, or a subscription, rental or purchase that
+/// the billing engine says is paid for at this instant.
+pub struct BilledEntitlements;
 
-impl Entitlements for SimpleEntitlements {
+impl Entitlements for BilledEntitlements {
     fn can_watch<'a>(
         &'a self,
         tenant: &'a TenantDb,
@@ -71,13 +73,23 @@ impl Entitlements for SimpleEntitlements {
             if user.role.is_staff() {
                 return Ok(Decision::AllowStaff);
             }
-            if tenant.has_active_subscription(&user.id, at).await? {
+            if tenant.has_granted_subscription(&user.id, at).await? {
                 return Ok(Decision::AllowSubscription);
             }
             if tenant.has_rental(&user.id, &video.id, at).await? {
                 return Ok(Decision::AllowRental);
             }
-            Ok(Decision::DenyNotEntitled)
+            // The tenant's billing clock: real time, unless a demo moved it.
+            let ahead = tenant.billing_clock().clock() - crate::ids::now()
+                + tenant.billing_clock_offset().await?;
+            let at = studio_billing::Timestamp(at + ahead);
+            Ok(
+                match crate::billing::may_watch(tenant, &user.id, &video.id, at).await? {
+                    Some(AccessBasis::Subscription) => Decision::AllowSubscription,
+                    Some(AccessBasis::Purchase) => Decision::AllowRental,
+                    None => Decision::DenyNotEntitled,
+                },
+            )
         })
     }
 }

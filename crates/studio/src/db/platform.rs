@@ -219,6 +219,25 @@ impl PlatformDb {
         Ok(r.rows_affected())
     }
 
+    /// Tenants with billing to do at `at`: something due on their own billing
+    /// clock, or a command that was interrupted. Renewals of a suspended
+    /// tenant wait; an interrupted command is finished whatever its state.
+    pub async fn billing_due(&self, at: i64) -> DbResult<Vec<TenantId>> {
+        let rows = sqlx::query(
+            "SELECT a.tenant_id FROM billing_accounts a JOIN tenants t ON t.id = a.tenant_id \
+             WHERE t.status = 'active' AND EXISTS (SELECT 1 FROM billing_jobs j \
+               WHERE j.tenant_id = a.tenant_id AND j.due_at <= ?1 + a.clock_offset) \
+             UNION SELECT tenant_id FROM billing_pending",
+        )
+        .bind(at)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| TenantId::from_db(r.get("tenant_id")))
+            .collect())
+    }
+
     pub async fn pending_jobs(&self) -> DbResult<i64> {
         Ok(
             sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status IN ('queued', 'running')")

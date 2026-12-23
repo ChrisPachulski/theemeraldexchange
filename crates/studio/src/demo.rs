@@ -2,13 +2,16 @@
 //! videos made with ffmpeg's test sources, packaged through the real ingest
 //! path, served on localhost.
 
+use crate::billing::What;
+use crate::billing::payments::PaymentsChoice;
 use crate::config::Config;
-use crate::db::{BrandingPatch, Role, VideoPatch};
+use crate::db::{BrandingPatch, ImportDoc, Role, VideoPatch, plan_spec};
 use crate::ids::now;
 use crate::media::jobs;
 use crate::media::store::MediaKey;
 use crate::state::AppState;
 use std::path::{Path, PathBuf};
+use studio_billing::{Currency, PlatformFee};
 use tokio::process::Command;
 
 struct DemoVideo {
@@ -241,6 +244,12 @@ pub fn demo_config(data_dir: PathBuf) -> Config {
         argon2_m_kib: 8 * 1024,
         argon2_t: 1,
         auth_rate_max: 30,
+        payments: PaymentsChoice::Test,
+        billing_clock_control: true,
+        platform_fee: PlatformFee {
+            percent_bps: 500,
+            ..Config::default().platform_fee
+        },
         ..Config::default()
     }
 }
@@ -310,8 +319,60 @@ pub async fn seed(state: &AppState, port: u16) -> Res<DemoInfo> {
         )
         .await?;
         let plan = db.create_plan(t.plan.0, t.plan.1, "USD", t.plan.2).await?;
-        db.set_subscription(&member.id, &plan.id, "active", Some(now() + 30 * 86_400))
+        // Three billed members, so that moving the billing clock forward shows
+        // a renewal, a failed card that recovers, and a member brought over
+        // from another platform who has not given a card yet.
+        let recovers = db
+            .create_user(
+                &format!("recovers@{}.example", t.slug),
+                "Rita Recovers",
+                Role::Member,
+                Some(&hash),
+            )
             .await?;
+        let spec = plan_spec(&plan)?;
+        for (user, card) in [(&member, "test_ok"), (&recovers, "test_recovers")] {
+            let token = state
+                .billing
+                .payments()
+                .and_then(|p| p.accept(card, studio_billing::Timestamp(now())))
+                .ok_or("test payments are off")?;
+            let user = user.id.clone();
+            for what in [
+                What::SetCard {
+                    user: user.clone(),
+                    token,
+                },
+                What::Subscribe {
+                    user,
+                    plan: spec.clone(),
+                    trial_days: None,
+                    coupon: None,
+                },
+            ] {
+                let key = crate::ids::new_id("demo");
+                state
+                    .billing
+                    .run(&db, &key, what)
+                    .await
+                    .map_err(|e| format!("demo billing: {e:?}"))?;
+            }
+        }
+        let doc: ImportDoc = serde_json::from_value(serde_json::json!({
+            "plans": [{ "source_id": "old-plan", "name": format!("{} (moved)", t.plan.0),
+                        "price_cents": t.plan.1, "currency": "USD", "interval": t.plan.2 }],
+            "members": [{ "source_id": "old-member", "name": "Ivy Imported",
+                          "email": format!("imported@{}.example", t.slug) }],
+            "subscriptions": [{ "source_id": "old-sub", "member_source_id": "old-member",
+                                "plan_source_id": "old-plan", "next_renewal_at": now() + 10 * 86_400 }],
+        }))?;
+        db.import(&doc).await?;
+        if let Some(ivy) = db
+            .user_by_email(&format!("imported@{}.example", t.slug))
+            .await?
+        {
+            db.set_password_hash(&ivy.id, &hash).await?;
+        }
 
         let series = db.create_collection(t.series.0, "", t.series.1).await?;
         let mut series_ids = Vec::new();
@@ -342,6 +403,10 @@ pub async fn seed(state: &AppState, port: u16) -> Res<DemoInfo> {
             .await?;
             if !v.free {
                 series_ids.push(video.id.clone());
+                db.set_offer(&video.id, Some(2 * 86_400), true, Some(399), Currency::Usd)
+                    .await?;
+                db.set_offer(&video.id, None, false, Some(1299), Currency::Usd)
+                    .await?;
             }
         }
         db.set_collection_items(&series.id, &series_ids).await?;
@@ -370,7 +435,15 @@ pub async fn seed(state: &AppState, port: u16) -> Res<DemoInfo> {
             t.slug
         ));
         lines.push(format!(
-            "    member  member@{}.example   (subscribed)",
+            "    member  member@{}.example   (subscribed, test card that works)",
+            t.slug
+        ));
+        lines.push(format!(
+            "    member  recovers@{}.example (subscribed; the card fails at the next renewal, then recovers)",
+            t.slug
+        ));
+        lines.push(format!(
+            "    member  imported@{}.example (moved from another platform, renews in 10 days, no card yet)",
             t.slug
         ));
         lines.push(format!(
@@ -381,6 +454,12 @@ pub async fn seed(state: &AppState, port: u16) -> Res<DemoInfo> {
     }
     let _ = std::fs::remove_dir_all(&scratch);
     lines.push(format!("  Password for every demo account:  {password}"));
+    lines.push(String::new());
+    lines.push("  Payments are in TEST MODE: simulated, no card is ever asked for.".into());
+    lines.push(
+        "  Sign in as an owner, open Admin > Billing and move the billing clock forward".into(),
+    );
+    lines.push("  to watch renewals, a failed card and its recovery.".into());
     lines.push(String::new());
     lines.push(format!(
         "  Platform operator page  http://localhost:{port}/"

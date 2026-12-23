@@ -5,6 +5,7 @@
 //! (`routes::tests` fails if a route is registered anywhere else in the crate.)
 
 use crate::api;
+use crate::billing_api as bill;
 use crate::state::AppState;
 use crate::web;
 use axum::Router;
@@ -104,6 +105,40 @@ fn table() -> RouteSet {
         Member,
         api::change_password,
     );
+
+    r.add(get.clone(), "/api/billing", Member, bill::get_billing);
+    r.add(
+        get.clone(),
+        "/api/billing/invoices",
+        Member,
+        bill::get_invoices,
+    );
+    r.add(
+        put.clone(),
+        "/api/billing/payment-method",
+        Member,
+        bill::set_payment_method,
+    );
+    r.add(
+        post.clone(),
+        "/api/billing/subscription",
+        Member,
+        bill::subscribe,
+    );
+    r.add(
+        patch.clone(),
+        "/api/billing/subscription",
+        Member,
+        bill::change_plan,
+    );
+    r.add(
+        post.clone(),
+        "/api/billing/subscription/cancel",
+        Member,
+        bill::cancel,
+    );
+    r.add(post.clone(), "/api/billing/pay", Member, bill::pay);
+    r.add(post.clone(), "/api/videos/{id}/buy", Member, bill::buy);
 
     r.add(get.clone(), "/media/thumb/{id}", Public, api::thumb);
     r.add(
@@ -231,13 +266,13 @@ fn table() -> RouteSet {
     r.add(
         post.clone(),
         "/api/admin/plans",
-        Owner,
+        Staff,
         api::admin_create_plan,
     );
     r.add(
         patch.clone(),
         "/api/admin/plans/{id}",
-        Owner,
+        Staff,
         api::admin_update_plan,
     );
     r.add(
@@ -257,6 +292,55 @@ fn table() -> RouteSet {
         "/api/admin/branding/logo",
         Owner,
         api::admin_upload_logo,
+    );
+    r.add(
+        get.clone(),
+        "/api/admin/billing",
+        Staff,
+        bill::admin_billing,
+    );
+    r.add(
+        get.clone(),
+        "/api/admin/billing/payouts",
+        Staff,
+        bill::admin_payouts,
+    );
+    r.add(
+        post.clone(),
+        "/api/admin/billing/payouts",
+        Owner,
+        bill::admin_payout,
+    );
+    r.add(
+        post.clone(),
+        "/api/admin/billing/clock",
+        Owner,
+        bill::admin_move_clock,
+    );
+    r.add(
+        get.clone(),
+        "/api/admin/members/{id}/billing",
+        Staff,
+        bill::admin_member_billing,
+    );
+    r.add(
+        post.clone(),
+        "/api/admin/members/{id}/billing/refund",
+        Staff,
+        bill::admin_refund,
+    );
+    r.add(
+        post.clone(),
+        "/api/admin/members/{id}/billing/cancel",
+        Staff,
+        bill::admin_cancel,
+    );
+    r.add(get.clone(), "/api/admin/offers", Staff, bill::admin_offers);
+    r.add(
+        put.clone(),
+        "/api/admin/videos/{id}/pricing",
+        Staff,
+        bill::admin_set_pricing,
     );
     r.add(get.clone(), "/api/admin/usage", Staff, api::admin_usage);
     r.add(post.clone(), "/api/admin/import", Owner, api::admin_import);

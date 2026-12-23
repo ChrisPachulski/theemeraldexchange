@@ -20,13 +20,20 @@
 //! row-level security keyed on a per-transaction `app.tenant_id` setting as a
 //! second fence behind this module.
 
+mod billing;
 mod platform;
 mod tenant;
 mod tenant_id;
 
+pub use billing::{
+    BillingShared, Link, MemberBilling, Offer, OfferSpec, PendingOp, PlanSpec, SELF, Want, Work,
+    engine_video, plan_spec, webhook_refs,
+};
 pub use platform::{ClaimedJob, PlatformDb, TenantRecord, UsageTotals};
 pub use tenant::*;
 pub use tenant_id::TenantId;
+
+use std::sync::Arc;
 
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
@@ -42,6 +49,11 @@ pub enum DbError {
     Invalid(&'static str),
     #[error("not found")]
     NotFound,
+    /// A billing command was interrupted and has to be finished first.
+    #[error("billing is busy")]
+    Busy,
+    #[error("billing state: {0}")]
+    Billing(String),
 }
 
 pub type DbResult<T> = Result<T, DbError>;
@@ -53,20 +65,36 @@ pub(in crate::db) fn is_unique_violation(e: &sqlx::Error) -> bool {
     }
 }
 
-const MIGRATIONS: &[(i64, &str, &str)] = &[(
-    1,
-    "0001_init",
-    include_str!("../../migrations/0001_init.sql"),
-)];
+const MIGRATIONS: &[(i64, &str, &str)] = &[
+    (
+        1,
+        "0001_init",
+        include_str!("../../migrations/0001_init.sql"),
+    ),
+    (
+        2,
+        "0002_billing",
+        include_str!("../../migrations/0002_billing.sql"),
+    ),
+];
 
 #[derive(Clone)]
 pub struct Db {
     pool: SqlitePool,
+    /// The same file with `synchronous = FULL`. In WAL mode the other pool
+    /// can lose its last commits in a power cut, which billing cannot afford:
+    /// it must never forget that it was about to charge somebody.
+    durable: SqlitePool,
+    billing: Arc<BillingShared>,
 }
 
 impl Db {
     /// Open (creating if needed) and migrate. WAL, foreign keys on.
     pub async fn open(path: &std::path::Path) -> DbResult<Db> {
+        Self::open_with(path, BillingShared::default()).await
+    }
+
+    pub async fn open_with(path: &std::path::Path, billing: BillingShared) -> DbResult<Db> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -81,9 +109,17 @@ impl Db {
             .foreign_keys(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(8)
-            .connect_with(opts)
+            .connect_with(opts.clone())
             .await?;
-        let db = Db { pool };
+        let durable = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(opts.synchronous(SqliteSynchronous::Full))
+            .await?;
+        let db = Db {
+            pool,
+            durable,
+            billing: Arc::new(billing),
+        };
         db.migrate().await?;
         Ok(db)
     }
@@ -123,7 +159,22 @@ impl Db {
 
     /// The handle for one tenant's data.
     pub fn tenant(&self, tenant: &TenantId) -> TenantDb {
-        TenantDb::new(self.pool.clone(), tenant.clone())
+        TenantDb::new(
+            self.pool.clone(),
+            self.durable.clone(),
+            self.billing.clone(),
+            tenant.clone(),
+        )
+    }
+
+    pub fn billing(&self) -> &BillingShared {
+        &self.billing
+    }
+
+    /// Close every connection (a restart, in tests).
+    pub async fn close(&self) {
+        self.durable.close().await;
+        self.pool.close().await;
     }
 }
 
@@ -179,6 +230,10 @@ mod tests {
             assert!(
                 !body.contains(needle),
                 "tenant.rs runs `{needle}` outside the tenant-scoped helpers"
+            );
+            assert!(
+                !include_str!("billing.rs").contains(needle),
+                "billing.rs runs `{needle}` outside the tenant-scoped helpers"
             );
         }
     }

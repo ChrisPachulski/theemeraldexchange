@@ -250,6 +250,11 @@ impl BillingState {
         Ok(s)
     }
 
+    /// Whether a tenant has been created. An empty state cannot be stored.
+    pub fn is_open(&self) -> bool {
+        !self.tenants.is_empty()
+    }
+
     fn head(&self) -> Result<String, StoreError> {
         let ([tenant], [ledger]) = (self.tenants.as_slice(), self.ledgers.as_slice()) else {
             return Err(StoreError("only a one-tenant state can be split".into()));
@@ -1556,7 +1561,7 @@ impl Engine {
 
     /// Correct an imported subscription that has not been charged here yet:
     /// another renewal date, billing day or plan, as if it had been imported
-    /// this way in the first place. Nothing is charged, and nothing that is
+    /// this way in the first place, at the plan's price now. Nothing is charged, and nothing that is
     /// due runs first: if the renewal instant has already come, or the
     /// subscription is already billed here, it is refused and left alone.
     /// `opts.coupon` is ignored.
@@ -1590,9 +1595,9 @@ impl Engine {
         if s.plan != plan {
             s.plan = plan;
             s.plan_history.push((at, plan));
-            s.price_locked_at = at;
-            s.current_price = price;
         }
+        s.price_locked_at = at;
+        s.current_price = price;
         s.anchor = anchor;
         s.end_months = 0;
         s.current_end = opts.next_renewal_at;
@@ -2249,6 +2254,13 @@ impl Engine {
             .tenants
             .get(id.idx())
             .ok_or_else(|| not_found("tenant"))
+    }
+    /// The answer already given under an idempotency key, if there is one.
+    pub fn answer(&self, key: &str) -> Option<Res<()>> {
+        self.s
+            .idempotency
+            .get(key)
+            .map(|s| s.result.clone().map(|_| ()))
     }
     pub fn plan(&self, id: PlanId) -> Res<&Plan> {
         self.s.plans.get(id.idx()).ok_or_else(|| not_found("plan"))
