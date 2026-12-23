@@ -169,14 +169,17 @@ fn note_files(ev: &mut ShowEvidence, dir: &Path) {
 
 /// Note one file's season and episode, numbered the way the scanner numbers
 /// it ([`filename::classify`] under a Shows root), so a bare "S01E02 -
-/// Title.mkv" counts as the S01E02 it is filed as.
+/// Title.mkv" counts as the S01E02 it is filed as. The path parser's second
+/// reading is left out ([`filename::classify_without_fallback`]): this
+/// evidence can rule a show's stored match out, and a number only that
+/// reading gives must not move a match that stands.
 fn note_file(ev: &mut ShowEvidence, path: &Path, name: &str) {
     if !crate::scanner::is_video_file(name) {
         return;
     }
     if let ParsedName::Episode {
         season, episode, ..
-    } = filename::classify(filename::RootKind::Shows, path, name)
+    } = filename::classify_without_fallback(filename::RootKind::Shows, path, name)
     {
         ev.note_episode(season, episode);
     }
