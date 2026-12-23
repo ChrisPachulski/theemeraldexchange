@@ -1792,9 +1792,9 @@ mod tests {
 
     #[test]
     fn a_recorded_profile_is_used_under_its_key_and_honours_force_transcode() {
-        // A real client: H.264 only, capped at 720p, asking for buffered delivery.
+        // A real client: H.264 only, 5.1 AAC, asking for buffered delivery.
         let real = CapsProfile {
-            max_height: Some(720),
+            aac_max_channels: 6,
             force_transcode: true,
             ..profile_caps(PROFILE_WEB_H264).unwrap()
         };
