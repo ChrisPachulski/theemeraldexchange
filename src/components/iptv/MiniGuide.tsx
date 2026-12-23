@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { EpgGridDto } from '../../lib/api/iptv'
 import { useIptvEpgGrid } from '../../lib/hooks/useIptvEpg'
+import { channelNumber, isAntenna } from '../../lib/channelNumber'
+import { AntennaMark } from './AntennaMark'
 import { GUIDE_CHANNEL_LIMIT, airingNow, filterGuideRows, guideWindow } from '../../lib/guideRows'
 
 // Channel-surf strip over live playback, the Apple QuickGuide: one card per
@@ -66,7 +68,8 @@ export function MiniGuide({
                   onClick={() => onPick(row)}
                 >
                   <span className="iptv-mini-guide__chan">
-                    <span className="iptv-mini-guide__num">{row.num || ''}</span>
+                    {isAntenna(row) && <AntennaMark />}
+                    <span className="iptv-mini-guide__num">{channelNumber(row)}</span>
                     <span className="iptv-mini-guide__name">{row.name}</span>
                   </span>
                   <span className="iptv-mini-guide__now">{airingNow(row, nowMs)?.title?.trim() || '—'}</span>

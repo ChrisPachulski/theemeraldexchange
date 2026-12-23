@@ -99,6 +99,7 @@ async function setup(
       return route.fulfill(json({ recording: created }, 201))
     }
     if (url.pathname.endsWith('/recordings')) return route.fulfill(json({ recordings }))
+    if (url.pathname.endsWith('/rules')) return route.fulfill(json({ rules: [] }))
     if (method === 'DELETE') {
       const id = url.pathname.split('/').pop()
       const i = recordings.findIndex((r) => r.id === id)
@@ -180,7 +181,7 @@ test('an admin records a future programme once, even on a double click', async (
   await futureBlock(page).click()
   const dialog = page.getByRole('dialog', { name: 'Evening Movie' })
 
-  await dialog.getByRole('button', { name: 'Record Evening Movie' }).dblclick()
+  await dialog.getByRole('button', { name: 'Record this' }).dblclick()
   await expect(dialog.getByRole('status')).toHaveText('Recording scheduled')
   await expect(dialog.getByRole('button', { name: 'Scheduled' })).toBeDisabled()
   expect(schedules).toEqual([
@@ -204,9 +205,9 @@ test('a recorder conflict is explained, not swallowed', async ({ page }) => {
   await page.goto('/#/live')
   await futureBlock(page).click()
   const dialog = page.getByRole('dialog', { name: 'Evening Movie' })
-  await dialog.getByRole('button', { name: 'Record Evening Movie' }).click()
+  await dialog.getByRole('button', { name: 'Record this' }).click()
   await expect(dialog.getByRole('alert')).toHaveText('The recorder reported a scheduling conflict.')
-  await expect(dialog.getByRole('button', { name: 'Record Evening Movie' })).toBeEnabled()
+  await expect(dialog.getByRole('button', { name: 'Record this' })).toBeEnabled()
 })
 
 test('a member sees programme details and recordings but cannot record or delete', async ({ page }) => {
@@ -238,19 +239,22 @@ test('recordings: list, detail, and play a completed one as a finite asset', asy
   await page.getByRole('button', { name: 'Recordings' }).click()
   const panel = page.getByRole('dialog', { name: 'Recordings' })
 
+  // Opens on the schedule when there is one; finished recordings are a tab away.
   const rows = panel.locator('.dvr-row')
-  await expect(rows).toHaveCount(3)
+  await expect(rows).toHaveCount(1)
   await expect(rows.nth(0)).toContainText('Late Show')
   await expect(rows.nth(0)).toContainText('Scheduled')
-  await expect(rows.nth(1).locator('.dvr-row__badge')).toHaveText('Ready')
+  await panel.getByRole('button', { name: 'Recorded' }).click()
+  await expect(rows).toHaveCount(2)
+  await expect(rows.nth(0).locator('.dvr-row__badge')).toHaveText('Ready')
 
-  await rows.nth(2).click()
+  await rows.nth(1).click()
   await expect(panel.locator('dl')).toContainText('Error')
   await expect(panel.locator('dl')).toContainText('ffmpeg exited 1')
   await expect(panel.getByRole('button', { name: 'Play' })).toHaveCount(0)
   await panel.getByRole('button', { name: /All recordings/ }).click()
 
-  await rows.nth(1).click()
+  await rows.nth(0).click()
   for (const label of ['Channel', 'Status', 'Starts', 'Ends']) await expect(panel.locator('dt', { hasText: label })).toBeVisible()
   await panel.getByRole('button', { name: 'Play' }).click()
 
