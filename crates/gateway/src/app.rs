@@ -120,7 +120,10 @@ pub(crate) fn edge(routes: Router, state: &AppState) -> Router {
         .layer(tower::util::option_layer(cors(
             &state.config.auth.allowed_origins,
         )))
-        .layer(middleware::from_fn(packaged_app_cors))
+        .layer(middleware::from_fn_with_state(
+            state.auth.clone(),
+            auth::csrf::packaged_app_access,
+        ))
         .layer(middleware::from_fn(preflight_no_content))
         .layer(middleware::from_fn(frame_headers))
         .layer(middleware::from_fn(request_log))
@@ -325,50 +328,6 @@ fn cors(origins: &[String]) -> Option<CorsLayer> {
             ])
             .expose_headers([header::RETRY_AFTER, X_REQUEST_ID]),
     )
-}
-
-/// CORS for our packaged TV apps, whose pages are never same-origin with the
-/// API. They authenticate by Bearer, so allow-credentials is never sent: a
-/// browser then refuses to send, or let the page read, anything with a cookie,
-/// and a hostile page posing as "null" sees only what a signed-out caller does.
-async fn packaged_app_cors(req: Request, next: Next) -> Response {
-    if !auth::csrf::packaged_app_origin(req.headers()) {
-        return next.run(req).await;
-    }
-    let Some(origin) = req.headers().get(header::ORIGIN).cloned() else {
-        return next.run(req).await;
-    };
-    let preflight = req.method() == Method::OPTIONS
-        && req
-            .headers()
-            .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
-    let mut res = if preflight {
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        next.run(req).await
-    };
-    let h = res.headers_mut();
-    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-    h.remove(header::ACCESS_CONTROL_ALLOW_CREDENTIALS);
-    h.append(header::VARY, HeaderValue::from_static("origin"));
-    if preflight {
-        h.insert(
-            header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET,POST,PUT,PATCH,DELETE,OPTIONS"),
-        );
-        h.insert(
-            header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static(
-                "content-type,x-eex-expected-sub,authorization,x-app-version,range",
-            ),
-        );
-    } else {
-        h.insert(
-            header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static("retry-after,x-request-id"),
-        );
-    }
-    res
 }
 
 /// tower-http answers a preflight 200; Hono said 204 (both are an ok
