@@ -1590,7 +1590,7 @@ pub mod fuzz {
         let site = |name, args: Vec<String>| launch::Site::new(name, Some(Tool::Ffmpeg), &args);
         let mut out = Vec::new();
         for (reencode, film) in [(false, false), (true, false), (true, true)] {
-            let plan = Plan {
+            let mut plan = Plan {
                 session_id: format!("remux:1:{}:1", safe_id_part(v)),
                 stream_id: "1".into(),
                 manifest_path: dir.join("index.m3u8"),
@@ -1598,9 +1598,11 @@ pub mod fuzz {
                 upstream: format!("http://host.example.test/live/{v}/1.ts"),
                 reencode,
                 film,
+                patient: false,
                 proxy: ["-http_proxy".into(), "http://127.0.0.1:1".into()],
             };
-            for resume in [false, true] {
+            for (resume, patient) in [(false, false), (false, true), (true, true)] {
+                plan.patient = patient;
                 out.push(site(
                     "iptv remux",
                     Remux::build_args(&plan, resume, "veryfast", 2, 1080),
@@ -1634,8 +1636,8 @@ pub mod fuzz {
         let user = lines.next().unwrap_or("");
         let pass = lines.next().unwrap_or("");
         let now = Instant::now();
-        for reencode in [false, true] {
-            let mut probe = Probe::new(reencode, Duration::from_secs(10));
+        for (reencode, patient) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut probe = Probe::new(reencode, patient, Duration::from_secs(10));
             for (i, line) in text.split('\n').enumerate() {
                 let line = line.strip_suffix('\r').unwrap_or(line);
                 let _ = probe.line(line, now + Duration::from_millis(i as u64));

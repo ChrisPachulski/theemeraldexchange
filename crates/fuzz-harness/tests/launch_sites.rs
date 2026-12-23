@@ -201,6 +201,13 @@ fn without_test_modules(text: &str) -> String {
 fn scan(dir: &Path, found: &mut BTreeMap<String, usize>, root: &Path) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let path = e.path();
+        // Compiled for tests only, which the gateway's route-table test checks.
+        if e.file_name()
+            .to_string_lossy()
+            .starts_with("livestart_bench")
+        {
+            continue;
+        }
         if path.is_dir() {
             if path.file_name().is_some_and(|n| n != "tests") {
                 scan(&path, found, root);

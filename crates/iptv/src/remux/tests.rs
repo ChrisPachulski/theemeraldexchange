@@ -1721,7 +1721,7 @@ mod real_ffmpeg {
     #[tokio::test]
     async fn a_real_late_audio_track_is_in_the_published_segments() {
         let dir = tempfile::tempdir().unwrap();
-        let out = Command::new("ffmpeg")
+        let out = tokio::process::Command::new("ffmpeg")
             .args("-v error -f lavfi -i testsrc2=size=160x90:rate=30 -itsoffset 5 -f lavfi -i sine=frequency=440 -map 0:v -map 1:a -t 30 -c:v libx264 -preset ultrafast -threads 1 -g 30 -c:a aac -max_interleave_delta 0 -f mpegts pipe:1".split(' '))
             .output()
             .await
@@ -1730,7 +1730,7 @@ mod real_ffmpeg {
         let (remux, s) = play_as(dir.path(), out.stdout, false, true).await;
         published(&remux, &s, 8).await;
         assert!(remux.0.patient.lock().unwrap().contains_key("1"));
-        let seg = Command::new("ffprobe")
+        let seg = tokio::process::Command::new("ffprobe")
             .args("-v error -show_entries stream=codec_type -of csv=p=0".split(' '))
             .arg(s.dir.join("seg_00007.ts"))
             .output()
@@ -1749,7 +1749,7 @@ mod real_ffmpeg {
     #[tokio::test]
     async fn a_real_reencode_starts_from_a_feed_joined_between_keyframes() {
         let dir = tempfile::tempdir().unwrap();
-        let out = Command::new("ffmpeg")
+        let out = tokio::process::Command::new("ffmpeg")
             .args("-v error -f lavfi -i testsrc2=size=160x90:rate=30 -f lavfi -i sine=frequency=440 -t 30 -c:v libx264 -preset ultrafast -threads 1 -g 90 -c:a aac -f mpegts pipe:1".split(' '))
             .output()
             .await

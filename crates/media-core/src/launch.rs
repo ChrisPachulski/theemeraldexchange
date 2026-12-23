@@ -120,6 +120,7 @@ const VALUED: &[&str] = &[
     "global_quality",
     "hls_flags",
     "hls_fmp4_init_filename",
+    "hls_init_time",
     "hls_list_size",
     "hls_playlist_type",
     "hls_segment_filename",
