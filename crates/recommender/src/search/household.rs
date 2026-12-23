@@ -5,7 +5,9 @@
 //! - [`MemberSource::Tables`]: a catalog with its own `members(member,
 //!   rating_cap)` and `watch_state(member, tmdb_id, kind, watched_at)`.
 //! - [`MemberSource::Feedback`]: the product. Watched is `user_feedback`
-//!   rows with signal 'watched' under the member's sub; the cap is the
+//!   rows with signal 'watched' under the member's sub, and the older plays
+//!   in `watch_history` (migration 0012); owned is the library the gateway
+//!   last sent (`household_lists`, migration 0011). The cap is the
 //!   gateway's to know (`stores::effective_cap`), so the gateway sends it
 //!   with the request and a member it sent none for is refused.
 //!
@@ -59,6 +61,10 @@ impl Household {
     pub async fn watched(&self, member: &str) -> Result<Vec<(String, i64)>> {
         let sql = match self.source {
             MemberSource::Tables => "SELECT kind, tmdb_id FROM watch_state WHERE member = ?",
+            MemberSource::Feedback if has_table(&self.pool, "watch_history").await? => {
+                "SELECT kind, tmdb_id FROM user_feedback WHERE sub = ?1 AND signal = 'watched'
+                 UNION SELECT kind, tmdb_id FROM watch_history WHERE sub = ?1"
+            }
             MemberSource::Feedback => {
                 "SELECT kind, tmdb_id FROM user_feedback WHERE sub = ? AND signal = 'watched'"
             }
@@ -83,9 +89,17 @@ impl Household {
 
     /// (kind, tmdb_id) of everything in the library.
     pub async fn owned(&self) -> Result<Vec<(String, i64)>> {
-        Ok(sqlx::query_as("SELECT kind, tmdb_id FROM library_items")
-            .fetch_all(&self.pool)
-            .await?)
+        // Nothing fills library_items on a live server.
+        let sql = if has_table(&self.pool, "household_lists").await? {
+            "SELECT kind, tmdb_id FROM library_items
+             UNION SELECT l.kind, json_extract(j.value, '$.tmdbId')
+               FROM household_lists l, json_each(l.json) j
+              WHERE l.sub = '' AND l.list = 'library'
+                AND json_extract(j.value, '$.tmdbId') > 0"
+        } else {
+            "SELECT kind, tmdb_id FROM library_items"
+        };
+        Ok(sqlx::query_as(sql).fetch_all(&self.pool).await?)
     }
 
     /// The strictest cap among `members`, on the severity scale; None when

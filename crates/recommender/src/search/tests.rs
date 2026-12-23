@@ -488,6 +488,34 @@ async fn watched_and_owned_use_the_household() {
     );
 }
 
+/// A live server knows old plays and the library from the tables the gateway
+/// fills (migrations 0011 and 0012), not from user_feedback and library_items.
+#[tokio::test]
+async fn old_plays_and_the_sent_library_count_on_a_live_server() {
+    let (_dir, pool) = fixture(false).await;
+    sqlx::raw_sql(
+        "DELETE FROM user_feedback; DELETE FROM library_items;
+         CREATE TABLE IF NOT EXISTS watch_history (
+           sub TEXT NOT NULL, kind TEXT NOT NULL, tmdb_id INTEGER NOT NULL, ts TEXT NOT NULL,
+           PRIMARY KEY (sub, kind, tmdb_id));
+         CREATE TABLE IF NOT EXISTS household_lists (
+           sub TEXT NOT NULL, kind TEXT NOT NULL, list TEXT NOT NULL, json TEXT NOT NULL,
+           digest TEXT NOT NULL, ts TEXT NOT NULL, PRIMARY KEY (sub, kind, list));
+         INSERT INTO watch_history VALUES ('sam', 'movie', 7, '2024-01-01');
+         INSERT INTO household_lists VALUES
+           ('', 'movie', 'library', '[{\"tmdbId\":7},{\"tmdbId\":9}]', 'd', '2026-01-01'),
+           ('sam', 'movie', 'feedback', '{\"liked\":[{\"id\":3}]}', 'd', '2026-01-01');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let h = household::Household::detect(pool).await.unwrap();
+    assert_eq!(h.watched("sam").await.unwrap(), [("movie".to_string(), 7)]);
+    assert!(h.watched("alex").await.unwrap().is_empty());
+    let owned = h.owned().await.unwrap();
+    assert_eq!(owned, [("movie".to_string(), 7), ("movie".to_string(), 9)]);
+}
+
 #[tokio::test]
 async fn the_product_shape_uses_feedback_rows_and_sent_caps() {
     let (_dir, svc) = service(false).await;

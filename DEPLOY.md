@@ -608,6 +608,15 @@ along). To do it in one go at a quiet hour instead:
 docker exec exchange-recommender eex-recommender search-vectors
 ```
 
+A member with a rating cap is shown only titles whose US age certificate is
+known. With search on, the nightly job fetches 5,000 of them a night, best
+known titles first (about 24 nights for 120k titles; with search off it fetches
+none). To fetch them all at once, about 8.5 hours of TMDB requests:
+
+```bash
+docker exec exchange-recommender eex-recommender ingest --mode certifications --limit 120000
+```
+
 ### Removing the old host cron (one-time, at the Rust image's first deploy)
 
 The Python image was driven by a host cron (`docker exec exchange-recommender
