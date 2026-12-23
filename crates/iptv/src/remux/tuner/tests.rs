@@ -56,7 +56,7 @@ fn the_tuner_argv_is_exact() {
         -maxrate 12000k -bufsize 18000k -g 240 -sc_threshold 0 -force_key_frames \
         expr:gte(t,if(lt(n_forced,21),n_forced*0.1,if(lt(n_forced,36),2+(n_forced-20)*0.2,if(lt(n_forced,46),5+(n_forced-35)*0.3,if(lt(n_forced,56),8+(n_forced-45)*0.5,n_forced-42))))) \
         -threads 4 -c:a aac -b:a 384k \
-        -af aresample=async=1:min_hard_comp=0.020,aformat=channel_layouts=5.1 \
+        -af aresample=async=1:min_hard_comp=0.020:first_pts=0,aformat=channel_layouts=5.1 \
         -avoid_negative_ts make_zero -max_muxing_queue_size 1024 -f hls -hls_time 0.05 \
         -hls_list_size 60 -hls_flags delete_segments+omit_endlist \
         -hls_segment_filename seg_%05d.ts /x/index.m3u8";

@@ -619,6 +619,64 @@ mod encoder {
         assert_eq!(shape.lines().next(), Some("16:9"));
     }
 
+    /// A small subchannel packs a third of a second of sound into one PES. A
+    /// browser given a first segment without sound fails when some comes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_segment_has_sound_when_the_channel_sends_it_in_long_packets() {
+        let dir = tempfile::tempdir().unwrap();
+        let (usual, src) = (dir.path().join("a.ts"), dir.path().join("b.ts"));
+        clip(&usual, false, "640x480", true, "1", "12");
+        ff(&[
+            "-i",
+            usual.to_str().unwrap(),
+            "-c:v",
+            "copy",
+            "-c:a",
+            "ac3",
+            "-b:a",
+            "64k",
+            "-pes_payload_size",
+            "2930",
+            "-f",
+            "mpegts",
+            src.to_str().unwrap(),
+        ]);
+        let app = air(&src, STEADY).await;
+        // Joined at several places, as the long packets fall differently.
+        for i in 0..4 {
+            let sub = format!("plex:{}", i + 1);
+            let mut g = app.grant("5.1", &sub, "?client=web").await;
+            g.url = g.url.replace("&master=1", "");
+            let started = Instant::now();
+            let text = loop {
+                let (st, text) = app.playlist(&g, &sub, "").await;
+                if st == StatusCode::OK && seconds(&text) > 0.0 {
+                    break text;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "{st} {text}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            };
+            let file = dir.path().join("first.ts");
+            std::fs::write(&file, app.segment(&text, 0, &sub).await).unwrap();
+            let first = |s: &str| -> Option<f64> {
+                let rows = probe(
+                    &file,
+                    &["-select_streams", s, "-show_entries", "packet=pts_time"],
+                );
+                rows.lines()
+                    .filter_map(|l| l.trim_end_matches(',').parse::<f64>().ok())
+                    .reduce(f64::min)
+            };
+            let (v, a) = (first("v:0"), first("a:0"));
+            let apart = v.zip(a).map(|(v, a)| (v - a).abs());
+            assert!(
+                apart.is_some_and(|d| d < 0.05),
+                "join {i}: picture {v:?}, sound {a:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(430)).await;
+        }
+    }
+
     /// Seconds between the newest picture the tuner has sent and the first one
     /// a player shows from this playlist. The clip's brightness is its clock.
     async fn age(app: &App, playlist: &str, dir: &std::path::Path) -> f64 {

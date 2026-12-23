@@ -812,9 +812,85 @@ fn sps_rate(r: &mut Bits) -> Option<(u32, u32)> {
 /// For a reader that starts at a random access point: withholds the audio that
 /// was sent before that picture but plays earlier than it, so the first thing
 /// out of the encoder has both. Passes everything once the audio has caught up.
+///
+/// A PES of a channel with little sound data can hold a third of a second. One
+/// that starts before the picture and ends after it is cut between two AC-3
+/// frames: dropped whole, it would leave a first segment with no sound in it,
+/// which a browser takes for a channel without sound.
 pub struct AudioTrim {
     from: Option<u64>,
     pid: Option<u16>,
+    /// The PES being withheld, until it is known whether some of it is wanted.
+    held: Option<HeldPes>,
+}
+
+struct HeldPes {
+    pts: u64,
+    /// Payload bytes to come, of a PES that says how long it is.
+    left: usize,
+    es: Vec<u8>,
+}
+
+/// One AC-3 frame on the 90 kHz clock, at 48 kHz.
+const AC3_FRAME: u64 = 2_880;
+
+/// Bytes of the 48 kHz AC-3 frame at the start of `es`. None: something else.
+fn ac3_frame_len(es: &[u8]) -> Option<usize> {
+    const KBIT: [usize; 19] = [
+        32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640,
+    ];
+    let h = es.get(..6)?;
+    // Sync word, 48 kHz, and a bitstream version of AC-3 rather than E-AC-3.
+    if h[..2] != [0x0B, 0x77] || h[4] >> 6 != 0 || h[5] >> 3 > 8 {
+        return None;
+    }
+    KBIT.get((h[4] & 0x3F) as usize / 2).map(|k| k * 4)
+}
+
+impl HeldPes {
+    /// The packets of a PES with only the frames that play at `from` or later,
+    /// the last one numbered `last_cc`, so the stream goes on from it unbroken.
+    fn cut(&self, from: u64, pid: u16, last_cc: u8) -> Option<Vec<u8>> {
+        let (mut at, mut pts) = (0, self.pts);
+        while !at_or_after(pts, from) {
+            at += ac3_frame_len(self.es.get(at..)?)?;
+            pts = pts.wrapping_add(AC3_FRAME) & 0x1_FFFF_FFFF;
+        }
+        let es = self.es.get(at..).filter(|es| ac3_frame_len(es).is_some())?;
+        let mut pes = vec![0, 0, 1, 0xBD];
+        pes.extend(((es.len() + 8) as u16).to_be_bytes());
+        pes.extend([0x84, 0x80, 5]);
+        pes.extend([
+            0x21 | (pts >> 29) as u8 & 0x0E,
+            (pts >> 22) as u8,
+            (pts >> 14) as u8 | 1,
+            (pts >> 7) as u8,
+            (pts << 1) as u8 | 1,
+        ]);
+        pes.extend_from_slice(es);
+        const ROOM: usize = PACKET - 4;
+        let n = pes.len().div_ceil(ROOM);
+        let mut out = Vec::with_capacity(n * PACKET);
+        for (i, part) in pes.chunks(ROOM).enumerate() {
+            let cc = last_cc.wrapping_sub((n - 1 - i) as u8) & 0x0F;
+            let fill = ROOM - part.len();
+            out.extend([
+                0x47,
+                (pid >> 8) as u8 & 0x1F | if i == 0 { 0x40 } else { 0 },
+                pid as u8,
+                cc | if fill > 0 { 0x30 } else { 0x10 },
+            ]);
+            if fill > 0 {
+                out.push((fill - 1) as u8);
+                if fill > 1 {
+                    out.push(0);
+                    out.resize(out.len() + fill - 2, 0xFF);
+                }
+            }
+            out.extend_from_slice(part);
+        }
+        Some(out)
+    }
 }
 
 impl AudioTrim {
@@ -823,6 +899,7 @@ impl AudioTrim {
         AudioTrim {
             from: pts.filter(|_| audio_pid.is_some()),
             pid: audio_pid,
+            held: None,
         }
     }
 
@@ -835,25 +912,60 @@ impl AudioTrim {
         for p in data.chunks(PACKET) {
             if p.len() == PACKET
                 && let Some(from) = self.from
-                && Some((p[1] as u16 & 0x1F) << 8 | p[2] as u16) == self.pid
+                && let Some(pid) = self.pid
+                && (p[1] as u16 & 0x1F) << 8 | p[2] as u16 == pid
+                && !self.wanted(p, from, pid, &mut out)
             {
-                let at = 4 + if p[3] & 0x20 != 0 {
-                    1 + p[4] as usize
-                } else {
-                    0
-                };
-                let pts = (p[1] & 0x40 != 0 && at < PACKET)
-                    .then(|| pes_payload(&p[at..]).0)
-                    .flatten();
-                // 33-bit clock: "before" is within half its range.
-                match pts {
-                    Some(t) if at_or_after(t, from) => self.from = None,
-                    _ => continue,
-                }
+                continue;
             }
             out.extend_from_slice(p);
         }
         out.into()
+    }
+
+    /// Does the sound packet `p` go out as it is? One that completes a PES
+    /// worth cutting puts the rest of that PES in `out` instead.
+    fn wanted(&mut self, p: &[u8], from: u64, pid: u16, out: &mut Vec<u8>) -> bool {
+        let at = 4 + if p[3] & 0x20 != 0 {
+            1 + p[4] as usize
+        } else {
+            0
+        };
+        let body = p.get(at..).filter(|_| p[3] & 0x10 != 0).unwrap_or(&[]);
+        if p[1] & 0x40 != 0 {
+            let (pts, es) = pes_payload(body);
+            if pts.is_some_and(|t| at_or_after(t, from)) {
+                (self.from, self.held) = (None, None);
+                return true;
+            }
+            self.held = pts.and_then(|pts| {
+                let len = u16::from_be_bytes([body[4], body[5]]) as usize;
+                Some(HeldPes {
+                    pts,
+                    left: len.checked_sub(3 + body[8] as usize)?,
+                    es: Vec::new(),
+                })
+            });
+            self.hold(es);
+        } else {
+            self.hold(body);
+        }
+        if self.held.as_ref().is_some_and(|h| h.left == 0) {
+            let whole = self.held.take();
+            if let Some(cut) = whole.and_then(|h| h.cut(from, pid, p[3] & 0x0F)) {
+                out.extend(cut);
+                self.from = None;
+            }
+        }
+        false
+    }
+
+    fn hold(&mut self, es: &[u8]) {
+        if let Some(h) = &mut self.held {
+            let n = es.len().min(h.left);
+            h.es.extend_from_slice(&es[..n]);
+            h.left -= n;
+        }
     }
 }
 
@@ -1185,6 +1297,83 @@ pub(crate) mod tests {
         m.ac3(5, true);
         let mut t = AudioTrim::new(Some(0x1_FFFF_FFF0), Some(A));
         assert_eq!(t.apply(&m.out).len(), m.out.len());
+    }
+
+    #[test]
+    fn a_long_pes_is_cut_where_the_first_picture_plays() {
+        // 96 kbit/s: 384 bytes a frame, seven frames (224 ms) to a PES.
+        let frame = |n: u8| {
+            let mut f = vec![0x0B, 0x77, 0, 0, 12, 0x40, 0x40, 0];
+            f.resize(384, n);
+            f
+        };
+        let start = 0x1_FFFF_F000u64; // the clock wraps inside the PES
+        let es: Vec<u8> = (0..7).flat_map(frame).collect();
+        let mut pes = vec![0, 0, 1, 0xBD];
+        pes.extend(((es.len() + 8) as u16).to_be_bytes());
+        pes.extend([0x84, 0x80, 5]);
+        pes.extend([
+            0x21 | (start >> 29) as u8 & 0x0E,
+            (start >> 22) as u8,
+            1 | (start >> 14) as u8 & 0xFE,
+            (start >> 7) as u8,
+            1 | (start << 1) as u8,
+        ]);
+        pes.extend(&es);
+        let mut m = Mux::default();
+        for (i, c) in pes.chunks(184).enumerate() {
+            m.packet(A, i == 0, c);
+            if i == 3 {
+                m.picture(true, true, 100); // in between, and untouched
+            }
+        }
+        let next = (start + 7 * AC3_FRAME) & 0x1_FFFF_FFFF;
+        m.ac3(next, false);
+
+        // The picture plays in the middle of the third frame.
+        let from = (start + 2 * AC3_FRAME + 900) & 0x1_FFFF_FFFF;
+        let mut trim = AudioTrim::new(Some(from), Some(A));
+        // Packets come in pieces of any size.
+        let out: Vec<u8> = m
+            .out
+            .chunks(3 * PACKET)
+            .flat_map(|d| trim.apply(d).into_owned())
+            .collect();
+        assert_eq!(out.len() % PACKET, 0);
+        let sound: Vec<&[u8]> = out
+            .chunks(PACKET)
+            .filter(|p| (p[1] as u16 & 0x1F) << 8 | p[2] as u16 == A)
+            .collect();
+        for w in sound.windows(2) {
+            assert_eq!(w[1][3] & 15, (w[0][3] + 1) & 15, "no packet seems lost");
+        }
+        let body = |p: &[u8]| {
+            let at = 4 + if p[3] & 0x20 != 0 {
+                1 + p[4] as usize
+            } else {
+                0
+            };
+            p[at..].to_vec()
+        };
+        let head = body(sound[0]);
+        let (pts, first) = pes_payload(&head);
+        assert_eq!(pts, Some((start + 3 * AC3_FRAME) & 0x1_FFFF_FFFF));
+        let last = sound.iter().rposition(|p| p[1] & 0x40 != 0).unwrap();
+        let got: Vec<u8> = (first.iter().copied())
+            .chain(sound[1..last].iter().flat_map(|p| body(p)))
+            .collect();
+        assert!(got == (3..7).flat_map(frame).collect::<Vec<u8>>());
+        assert_eq!(pes_payload(&body(sound[last])).0, Some(next));
+        let pictures = |d: &[u8]| d.chunks(PACKET).filter(|p| p[2] == V as u8).count();
+        assert_eq!(pictures(&out), pictures(&m.out));
+
+        // Garbage in place of the frames: withheld whole, as before.
+        let mut bad = m.out.clone();
+        bad[4 + 14] ^= 0xFF;
+        let mut trim = AudioTrim::new(Some(from), Some(A));
+        let out = trim.apply(&bad).into_owned();
+        let left = out.chunks(PACKET).filter(|p| p[2] == A as u8).count();
+        assert_eq!(left, sound.len() - last, "only the next PES");
     }
 
     #[test]

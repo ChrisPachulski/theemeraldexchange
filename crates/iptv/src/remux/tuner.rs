@@ -505,7 +505,10 @@ fn doubles_captions(version: &str) -> bool {
     }
 }
 
-const RESYNC: &str = "aresample=async=1:min_hard_comp=0.020";
+/// `first_pts`: silence from the first picture to the first sound, if there is
+/// any between them. Without sound in the first segment a browser sets itself up
+/// for a channel that has none, and fails or stalls when it comes.
+const RESYNC: &str = "aresample=async=1:min_hard_comp=0.020:first_pts=0";
 /// Keyframe times, each the end of a segment: every 0.1 s to 2 s, 0.2 s to 5 s,
 /// 0.3 s to 8 s, 0.5 s to 13 s, and every second from there.
 ///
