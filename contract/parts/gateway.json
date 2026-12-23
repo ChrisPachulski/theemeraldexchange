@@ -91,6 +91,14 @@
       "service": false
     },
     {
+      "path": "/api/auth/device/link/inspect",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
       "path": "/api/auth/device/link/poll",
       "methods": [
         "POST"

@@ -5,8 +5,11 @@
 //! `device_tokens` row as every other pairing.
 //!
 //!   POST /api/auth/device/link/start  {device_id, device_name, device_platform}
-//!   POST /api/auth/device/link/claim  {code}             (RequireAuth)
+//!   POST /api/auth/device/link/inspect {code}            (RequireAuth)
+//!   POST /api/auth/device/link/claim  {code, typed, allow_admin}  (RequireAuth)
 //!   POST /api/auth/device/link/poll   {code, device_id}
+
+use std::net::{IpAddr, Ipv6Addr};
 
 use axum::body::Body;
 use axum::extract::State;
@@ -21,11 +24,15 @@ use crate::device_tokens::{self, MintInput};
 use crate::outcome::{Outcome, Phase, Provider, Reason, Reporter};
 use crate::ratelimit::Kind;
 use crate::signin::{error, internal, json_body, text};
-use crate::{AuthMode, AuthState, Error, RequireAuth, Result, Role, js_space, js_trim};
+use crate::{
+    AuthMode, AuthState, Error, RequireAuth, Result, Role, client_address, js_space, js_trim,
+};
 
 /// No 0/O/1/I, so the code survives being read off a TV and typed on a phone.
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH: usize = 8;
+/// Long enough for a first-time guest to scan the code and sign in by email
+/// before approving; a device shows a new one after.
 pub const LINK_CODE_TTL_SECS: i64 = 600;
 const POLL_INTERVAL_SECS: i64 = 2;
 const MAX_BODY_BYTES: usize = 2048;
@@ -33,6 +40,7 @@ const MAX_BODY_BYTES: usize = 2048;
 pub(crate) fn routes() -> Router<AuthState> {
     Router::new()
         .route("/api/auth/device/link/start", post(start))
+        .route("/api/auth/device/link/inspect", post(inspect))
         .route("/api/auth/device/link/claim", post(claim))
         .route("/api/auth/device/link/poll", post(poll))
 }
@@ -72,6 +80,39 @@ pub(crate) struct Started {
     verify_url: String,
     expires_in: i64,
     interval: i64,
+}
+
+/// What the member is about to approve. The name and platform are the
+/// device's own claims.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "DeviceLinkPending"))]
+pub(crate) struct Pending {
+    device_name: String,
+    device_platform: String,
+    age_secs: i64,
+    expires_in: i64,
+    same_network: SameNetwork,
+}
+
+/// Whether the member and the device asked from one network. IPv4 against IPv6
+/// is Unknown: one household has both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+enum SameNetwork {
+    Yes,
+    No,
+    Unknown,
+}
+
+fn same_network(device: Option<&str>, member: Option<&str>) -> SameNetwork {
+    let v6 = |n: &str| n.contains(':');
+    match (device, member) {
+        (Some(d), Some(m)) if d == m => SameNetwork::Yes,
+        (Some(d), Some(m)) if v6(d) == v6(m) => SameNetwork::No,
+        _ => SameNetwork::Unknown,
+    }
 }
 
 #[derive(Serialize)]
@@ -115,18 +156,21 @@ struct Row {
     device_id: String,
     device_name: String,
     device_platform: String,
+    created_at: i64,
     expires_at: i64,
+    network: Option<String>,
     claimed_sub: Option<String>,
     claimed_username: Option<String>,
     claimed_role: Option<String>,
     claimed_auth_mode: Option<String>,
     consumed_at: Option<i64>,
+    admin_allowed: bool,
 }
 
 async fn row(st: &AuthState, code: &str) -> Result<Option<Row>> {
     Ok(sqlx::query_as(
-        "SELECT device_id, device_name, device_platform, expires_at, claimed_sub, \
-         claimed_username, claimed_role, claimed_auth_mode, consumed_at \
+        "SELECT device_id, device_name, device_platform, created_at, expires_at, network, claimed_sub, \
+         claimed_username, claimed_role, claimed_auth_mode, consumed_at, admin_allowed \
          FROM device_link_codes WHERE code = ?",
     )
     .bind(code)
@@ -196,11 +240,16 @@ async fn start_inner(
         .bind(now - LINK_CODE_TTL_SECS)
         .execute(&st.pool)
         .await?;
+    // A device shows one code, so its earlier unclaimed one is dead.
+    sqlx::query("DELETE FROM device_link_codes WHERE device_id = ? AND claimed_sub IS NULL")
+        .bind(device_id)
+        .execute(&st.pool)
+        .await?;
     let code = generate_code();
     sqlx::query(
         "INSERT INTO device_link_codes \
-         (code, device_id, device_name, device_platform, created_at, expires_at) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+         (code, device_id, device_name, device_platform, created_at, expires_at, network) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&code)
     .bind(device_id)
@@ -208,6 +257,7 @@ async fn start_inner(
     .bind(device_platform)
     .bind(now)
     .bind(now + LINK_CODE_TTL_SECS)
+    .bind(member_network(st, headers))
     .execute(&st.pool)
     .await?;
     outcome.record(Outcome::Authorized, Reason::DeviceLink);
@@ -220,54 +270,148 @@ async fn start_inner(
     .into_response())
 }
 
+/// The network a trusted client address is on: an IPv4 address, or an IPv6
+/// /64 (the block one household gets). None when the address is untrusted,
+/// absent or not an address.
+fn network(headers: &HeaderMap, trust_proxy_headers: bool) -> Option<String> {
+    let (_, address) = client_address::trusted(headers, trust_proxy_headers)?;
+    Some(match address.parse::<IpAddr>().ok()?.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let [a, b, c, d, ..] = v6.segments();
+            format!("{}/64", Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
+        }
+    })
+}
+
+fn member_network(st: &AuthState, headers: &HeaderMap) -> Option<String> {
+    network(headers, st.config.trust_client_ip_headers)
+}
+
+fn already_claimed() -> Response {
+    error(StatusCode::CONFLICT, json!({ "error": "already_claimed" }))
+}
+
+/// The open code `body` names, or the refusal: 400 no code, 404 unknown,
+/// 410 expired, 409 claimed.
+async fn open_code(
+    st: &AuthState,
+    body: &Value,
+) -> Result<std::result::Result<(String, Row), Response>> {
+    let refuse = |status, code: &str| Ok(Err(error(status, json!({ "error": code }))));
+    let code = normalize_code(body.get("code"));
+    if !code_shape(&code) {
+        return refuse(StatusCode::BAD_REQUEST, "invalid_code");
+    }
+    let Some(row) = row(st, &code).await? else {
+        return refuse(StatusCode::NOT_FOUND, "unknown_code");
+    };
+    if row.expires_at < st.now() {
+        return refuse(StatusCode::GONE, "expired");
+    }
+    if row.claimed_sub.is_some() {
+        return Ok(Err(already_claimed()));
+    }
+    Ok(Ok((code, row)))
+}
+
+/// What a code would sign in, for the member to look at before approving.
+/// Changes nothing. It counts against the polling limit, so a member cannot
+/// use it to search for other people's codes.
+async fn inspect(
+    State(st): State<AuthState>,
+    RequireAuth(_): RequireAuth,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response> {
+    let outcome = Reporter::new(&headers, Provider::Link, Phase::Check);
+    if let Err(r) = st.limiter.check(&headers, Kind::Check, &outcome) {
+        return Ok(r);
+    }
+    let body = match json_body(body, MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(r) => return Ok(r),
+    };
+    let (_, row) = match open_code(&st, &body).await? {
+        Ok(found) => found,
+        Err(r) => return Ok(r),
+    };
+    let now = st.now();
+    Ok(Json(Pending {
+        device_name: row.device_name,
+        device_platform: row.device_platform,
+        age_secs: (now - row.created_at).max(0),
+        expires_in: row.expires_at - now,
+        same_network: same_network(
+            row.network.as_deref(),
+            member_network(&st, &headers).as_deref(),
+        ),
+    })
+    .into_response())
+}
+
 /// Bind the signed-in member (sub, name, live role, provider) to a code.
+///
+/// A link someone sent carries a code from the sender's network, so one tap is
+/// enough only when both are on one network. Otherwise the member must have
+/// `typed` the code off the device's screen.
 async fn claim(
     State(st): State<AuthState>,
     RequireAuth(p): RequireAuth,
+    headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
     let body = match json_body(body, MAX_BODY_BYTES).await {
         Ok(b) => b,
         Err(r) => return Ok(r),
     };
-    let code = normalize_code(body.get("code"));
-    if !code_shape(&code) {
+    let (code, row) = match open_code(&st, &body).await? {
+        Ok(found) => found,
+        Err(r) => return Ok(r),
+    };
+    // An app that predates `typed` leaves it out. It asks in its own sheet, so
+    // it passes until it sends the field; a browser is never excused.
+    let typed = body
+        .get("typed")
+        .and_then(Value::as_bool)
+        .unwrap_or(p.device.is_some() && body.get("typed").is_none());
+    let near = same_network(
+        row.network.as_deref(),
+        member_network(&st, &headers).as_deref(),
+    );
+    if !typed && near != SameNetwork::Yes {
         return Ok(error(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "invalid_code" }),
+            StatusCode::FORBIDDEN,
+            json!({ "error": "confirm_required" }),
         ));
     }
     let now = st.now();
-    let Some(row) = row(&st, &code).await? else {
-        return Ok(error(
-            StatusCode::NOT_FOUND,
-            json!({ "error": "unknown_code" }),
-        ));
-    };
-    if row.expires_at < now {
-        return Ok(error(StatusCode::GONE, json!({ "error": "expired" })));
-    }
-    let already = || error(StatusCode::CONFLICT, json!({ "error": "already_claimed" }));
-    if row.claimed_sub.is_some() {
-        return Ok(already());
-    }
     let s = &p.session;
+    // A device without admin is Role::User here, so it cannot hand admin on.
+    // An app that predates `allow_admin` leaves it out and hands on its own
+    // role, as it always has; a browser has to say so.
+    let admin_allowed = s.role == Role::Admin
+        && body
+            .get("allow_admin")
+            .and_then(Value::as_bool)
+            .unwrap_or(p.device.is_some() && body.get("allow_admin").is_none());
     // Guarded on claimed_sub so two racing claims cannot both bind.
     let bound = sqlx::query(
         "UPDATE device_link_codes SET claimed_sub = ?, claimed_username = ?, claimed_role = ?, \
-         claimed_auth_mode = ?, claimed_at = ? WHERE code = ? AND claimed_sub IS NULL",
+         claimed_auth_mode = ?, claimed_at = ?, admin_allowed = ? WHERE code = ? AND claimed_sub IS NULL",
     )
     .bind(&s.sub)
     .bind(&s.username)
     .bind(s.role)
     .bind(s.auth_mode.as_str())
     .bind(now)
+    .bind(admin_allowed)
     .bind(&code)
     .execute(&st.pool)
     .await?
     .rows_affected();
     if bound == 0 {
-        return Ok(already());
+        return Ok(already_claimed());
     }
     Ok(Json(Claimed {
         ok: true,
@@ -336,6 +480,7 @@ async fn poll_inner(
         .claimed_role
         .as_deref()
         .and_then(Role::parse)
+        .filter(|_| row.admin_allowed)
         .unwrap_or(Role::User);
     let username = row.claimed_username.as_deref().unwrap_or(sub);
     // A claim always records the mode (TS's `?? 'plex'` default had no row to
@@ -363,6 +508,7 @@ async fn poll_inner(
         &MintInput {
             sub,
             role,
+            admin_allowed: row.admin_allowed,
             auth_mode,
             device_id: &row.device_id,
             device_platform: &row.device_platform,

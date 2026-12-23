@@ -45,7 +45,9 @@ Chromecast has nothing to install: it loads its page from the web client. Its st
 
 Use only the remote (on the phone, touch). Write P (pass), F (fail) or a number in the results table.
 
-1. Enter the server address, note the code, approve it on the phone. Home appears by itself.
+1. Enter the server address, note the code, approve it on the phone. Home appears by itself. The phone shows
+   what is asking and may ask for the code from this screen: type it. Tick "Also allow admin controls on this
+   device" only if you want recording and the other admin actions here.
 2. Close the app fully and start it again. It is still signed in.
 3. Walk through Home, Movies, TV, Live, Search and back. The highlight is always visible; posters load.
 4. Play the movie. **Time it from OK to the first moving picture.** Do this three times; write the middle one.

@@ -156,6 +156,7 @@ async fn playback_probe_decodes_and_releases_a_real_session() {
         &auth::device_tokens::MintInput {
             sub: viewer,
             role: auth::Role::User,
+            admin_allowed: true,
             auth_mode: auth::AuthMode::Workos,
             device_id: "probe",
             device_platform: "tvos",

@@ -373,6 +373,7 @@ pub async fn device_token(st: &crate::AuthState, sub: &str, device_id: &str, nam
         &crate::device_tokens::MintInput {
             sub,
             role: crate::Role::User,
+            admin_allowed: true,
             auth_mode: crate::AuthMode::parse(crate::sub_namespace(sub)).unwrap(),
             device_id,
             device_platform: "tvos",

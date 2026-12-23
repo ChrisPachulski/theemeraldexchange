@@ -135,6 +135,9 @@
               "invalid_code"
             ],
             "401": "unauthenticated",
+            "403": [
+              "confirm_required"
+            ],
             "404": [
               "unknown_code"
             ],
@@ -152,8 +155,14 @@
           "path": "/api/auth/device/link/claim",
           "request": {
             "properties": {
+              "allow_admin": {
+                "type": "boolean"
+              },
               "code": {
                 "type": "string"
+              },
+              "typed": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -167,6 +176,51 @@
             }
           },
           "summary": "A signed-in member approves the device showing this code",
+          "typing": "typed"
+        },
+        {
+          "auth": "session",
+          "errors": {
+            "400": [
+              "invalid_body",
+              "invalid_code"
+            ],
+            "401": "unauthenticated",
+            "404": [
+              "unknown_code"
+            ],
+            "409": [
+              "already_claimed"
+            ],
+            "410": [
+              "expired"
+            ],
+            "413": [
+              "body_too_large"
+            ],
+            "429": [
+              "rate_limited"
+            ]
+          },
+          "method": "POST",
+          "path": "/api/auth/device/link/inspect",
+          "request": {
+            "properties": {
+              "code": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code"
+            ],
+            "type": "object"
+          },
+          "responses": {
+            "200": {
+              "$ref": "#/schemas/DeviceLinkPending"
+            }
+          },
+          "summary": "What a link code would sign in, shown before approving; changes nothing",
           "typing": "typed"
         },
         {
@@ -3535,7 +3589,7 @@
       ]
     }
   },
-  "operations_total": 80,
+  "operations_total": 81,
   "schemas": {
     "AuthMode": {
       "description": "The provider an identity signed in with.",
@@ -3738,6 +3792,36 @@
       "required": [
         "status",
         "reason"
+      ],
+      "type": "object"
+    },
+    "DeviceLinkPending": {
+      "description": "What the member is about to approve. The name and platform are the\ndevice's own claims.",
+      "properties": {
+        "age_secs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "device_name": {
+          "type": "string"
+        },
+        "device_platform": {
+          "type": "string"
+        },
+        "expires_in": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "same_network": {
+          "$ref": "#/schemas/SameNetwork"
+        }
+      },
+      "required": [
+        "device_name",
+        "device_platform",
+        "age_secs",
+        "expires_in",
+        "same_network"
       ],
       "type": "object"
     },
@@ -4793,6 +4877,15 @@
       "enum": [
         "admin",
         "user"
+      ],
+      "type": "string"
+    },
+    "SameNetwork": {
+      "description": "Whether the member and the device asked from one network. IPv4 against IPv6\nis Unknown: one household has both.",
+      "enum": [
+        "yes",
+        "no",
+        "unknown"
       ],
       "type": "string"
     },

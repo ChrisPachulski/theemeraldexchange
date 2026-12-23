@@ -3,12 +3,12 @@
     "by_auth": {
       "admin": 56,
       "public": 22,
-      "session": 138,
+      "session": 139,
       "stream-token": 8,
       "stream-token-or-session": 8
     },
     "by_service": {
-      "auth": 30,
+      "auth": 31,
       "gateway": 92,
       "iptv": 38,
       "media-core": 65,
@@ -16,14 +16,14 @@
     },
     "by_typing": {
       "non-json": 26,
-      "typed": 100,
+      "typed": 101,
       "unspecified": 92,
       "untyped": 14
     },
-    "in_tv_client_subset": 80,
+    "in_tv_client_subset": 81,
     "tv_client_subset_by_typing": {
       "non-json": 16,
-      "typed": 58,
+      "typed": 59,
       "unspecified": 2,
       "untyped": 4
     },
@@ -36,18 +36,18 @@
     "unspecified": 16
   },
   "operations": {
-    "client_reachable": 232,
+    "client_reachable": 233,
     "gateway_proxy_routes": 7,
     "internal_only": 28,
-    "registered_method_paths_all_routers": 267
+    "registered_method_paths_all_routers": 268
   },
-  "schemas": 80,
+  "schemas": 82,
   "server_conformance": {
     "by_service": {
       "auth": {
-        "exchanges": 45,
-        "operations_exercised": 24,
-        "passed": 45
+        "exchanges": 47,
+        "operations_exercised": 25,
+        "passed": 47
       },
       "gateway": {
         "exchanges": 32,
@@ -70,8 +70,8 @@
         "passed": 10
       }
     },
-    "client_reachable_operations_exercised": 97,
-    "exchanges": 155,
-    "passed": 155
+    "client_reachable_operations_exercised": 98,
+    "exchanges": 157,
+    "passed": 157
   }
 }

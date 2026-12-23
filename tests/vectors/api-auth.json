@@ -56,13 +56,44 @@
           }
         },
         {
+          "name": "the member looks at what is asking",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/auth/device/link/inspect",
+          "path": "/api/auth/device/link/inspect",
+          "body": {
+            "code": "{{code}}"
+          },
+          "status": 200,
+          "body_contains": {
+            "device_name": "Living Room Roku",
+            "device_platform": "roku"
+          }
+        },
+        {
+          "name": "an untyped approval from an unknown network is refused",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/auth/device/link/claim",
+          "path": "/api/auth/device/link/claim",
+          "body": {
+            "code": "{{code}}",
+            "typed": false
+          },
+          "status": 403,
+          "body_contains": {
+            "error": "confirm_required"
+          }
+        },
+        {
           "name": "the member approves on a phone",
           "as": "member",
           "method": "POST",
           "template": "/api/auth/device/link/claim",
           "path": "/api/auth/device/link/claim",
           "body": {
-            "code": "{{code}}"
+            "code": "{{code}}",
+            "typed": true
           },
           "status": 200,
           "body_contains": {
@@ -78,7 +109,8 @@
           "template": "/api/auth/device/link/claim",
           "path": "/api/auth/device/link/claim",
           "body": {
-            "code": "{{code}}"
+            "code": "{{code}}",
+            "typed": true
           },
           "status": 409,
           "body_contains": {

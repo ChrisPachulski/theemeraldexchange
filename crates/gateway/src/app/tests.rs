@@ -322,6 +322,7 @@ async fn packaged_app_origins_pair_or_carry_a_live_device_token() {
                 device_name: "TV",
                 username: None,
                 server_id: "s",
+                admin_allowed: false,
             },
         )
         .await

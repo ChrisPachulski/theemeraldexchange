@@ -35,6 +35,12 @@ run || fail "the owner's own device was refused: $(cat "$tmp/out")"
 [[ "$(claimed)" == "plex:1/owner/plex" ]] || fail "wrong account: $(claimed)"
 grep -q "Signed in: Apple TV as owner" "$tmp/out" || fail "no success line"
 
+# The owner's own device keeps admin on a server that limits linked ones.
+reset mine ABCD2345
+sql "ALTER TABLE device_link_codes ADD COLUMN admin_allowed INTEGER NOT NULL DEFAULT 0"
+run || fail "refused on a server with admin_allowed: $(cat "$tmp/out")"
+[[ "$(sql "SELECT admin_allowed FROM device_link_codes")" == "1" ]] || fail "the owner's device lost admin"
+
 for device in guest stranger removed; do
   reset "$device" ABCD2345
   if run; then fail "$device was approved without its code"; fi

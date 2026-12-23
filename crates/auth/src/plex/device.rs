@@ -117,6 +117,7 @@ async fn poll_inner(
         &MintInput {
             sub: &sub,
             role,
+            admin_allowed: true,
             auth_mode: AuthMode::Plex,
             device_id,
             device_platform,

@@ -11,6 +11,7 @@ fn input() -> MintInput<'static> {
     MintInput {
         sub: SUB,
         role: Role::User,
+        admin_allowed: true,
         auth_mode: AuthMode::Apple,
         device_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
         device_platform: "tvos",

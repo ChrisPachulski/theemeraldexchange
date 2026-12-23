@@ -351,12 +351,32 @@ fn operations(reg: &mut Reg) -> Vec<Op> {
             .body(device_fields(&[]), DECLARED)
             .ok_derived(reg.r::<crate::device_link::Started>())
             .err(400, &["missing_device_fields", "invalid_body"]),
+        session(op("POST", "/api/auth/device/link/inspect"))
+            .tag("device-link")
+            .sum("What a link code would sign in, shown before approving; changes nothing")
+            .client("auth")
+            .body(obj(&[("code", string())]), DECLARED)
+            .ok_derived(reg.r::<crate::device_link::Pending>())
+            .err(400, &["invalid_code", "invalid_body"])
+            .err(404, &["unknown_code"])
+            .err(409, &["already_claimed"])
+            .err(410, &["expired"])
+            .err(413, &["body_too_large"])
+            .err(429, &["rate_limited"]),
         session(op("POST", "/api/auth/device/link/claim"))
             .tag("device-link")
             .sum("A signed-in member approves the device showing this code")
             .client("auth")
-            .body(obj(&[("code", string())]), DECLARED)
+            .body(
+                obj(&[
+                    ("code", string()),
+                    ("typed?", boolean()),
+                    ("allow_admin?", boolean()),
+                ]),
+                DECLARED,
+            )
             .ok_derived(reg.r::<crate::device_link::Claimed>())
+            .err(403, &["confirm_required"])
             .err(400, &["invalid_code", "invalid_body"])
             .err(404, &["unknown_code"])
             .err(409, &["already_claimed"])

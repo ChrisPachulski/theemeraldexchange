@@ -149,7 +149,7 @@ test('a file:// TV pairs against the real gateway, plays HLS with its token, sur
   const claim = await fetch(`${API}/api/auth/device/link/claim`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: SITE, Cookie: await adminCookie() },
-    body: JSON.stringify({ code: linkCode }),
+    body: JSON.stringify({ code: linkCode, typed: true }),
   })
   expect(claim.status).toBe(200)
 

@@ -309,6 +309,32 @@
   },
   {
     "method": "POST",
+    "path": "/api/auth/device/link/inspect",
+    "anonymous": {
+      "status": 401,
+      "error": "unauthenticated"
+    },
+    "member": {
+      "status": 400,
+      "error": "invalid_code"
+    },
+    "admin": {
+      "status": 400,
+      "error": "invalid_code"
+    },
+    "restricted": {
+      "status": 400,
+      "error": "invalid_code"
+    },
+    "capped": {
+      "status": 400,
+      "error": "invalid_code"
+    },
+    "derived_auth": "session",
+    "derived_gates": []
+  },
+  {
+    "method": "POST",
     "path": "/api/auth/device/link/poll",
     "anonymous": {
       "status": 400,

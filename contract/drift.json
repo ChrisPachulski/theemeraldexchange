@@ -1,7 +1,7 @@
 {
   "generated_by": "node contract/tools/drift.mjs",
-  "documented_rows": 161,
-  "contract_operations": 232,
+  "documented_rows": 162,
+  "contract_operations": 233,
   "served_but_undocumented": 73,
   "documented_but_not_served": [],
   "auth_class_mismatches": 0,

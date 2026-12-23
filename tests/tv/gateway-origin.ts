@@ -74,7 +74,7 @@ async function pair(origin: string | null, deviceId: string) {
     /* refused */
   }
   if (!code) return { start, claim: null, poll: null, me: null, token: '', paired: false }
-  const claim = await call('POST', '/api/auth/device/link/claim', { origin: SITE, cookie: await adminCookie(), body: { code } })
+  const claim = await call('POST', '/api/auth/device/link/claim', { origin: SITE, cookie: await adminCookie(), body: { code, typed: true } })
   const res = await fetch(BASE + '/api/auth/device/link/poll', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(origin ? { Origin: origin } : {}) },
