@@ -4,25 +4,26 @@
 //! AVPlayer; anything else needs the session. Either way the forward carries
 //! an internal principal, which the transcoder's owner binding relies on.
 //!
-//! `/grant` and `/warm` are server-to-server control paths: the transcoder
-//! trusts the principal and validates neither (`/grant` streams any file
-//! path back, `/warm` demuxes one), and media-core calls them directly, so a
-//! browser never reaches them through here (404, compared decoded, before any
-//! principal is minted).
+//! `/grant`, `/warm` and `/langid` are server-to-server control paths: the
+//! transcoder trusts the principal and takes a file path from the body, and
+//! media-core calls them directly, so a browser never reaches them through
+//! here.
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::any;
+use emerald_contracts::routes::TranscodeRoute;
 
+use super::gate::{self, Gated, Who};
 use super::media::FORWARD_RESPONSE;
-use super::{copy, principal, query_without_token, req_id, token_caller};
+use super::path::Target;
+use super::{copy, principal_headers, query_without_token};
 use crate::AppState;
 use crate::arr::shared::{query_first, query_pairs};
 use crate::media_token;
-use crate::principal::Caller;
 use crate::routes::err;
 use media_core::playback_budget::TRANSCODE_TTFB;
 
@@ -37,78 +38,51 @@ const FORWARD_REQUEST: &[&str] = &[
     "user-agent",
 ];
 
-const BLOCKED_CONTROL_PATHS: &[&str] = &["/grant", "/warm"];
-
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/transcode", any(proxy))
         .route("/api/transcode/{*rest}", any(proxy))
 }
 
+impl Gated for TranscodeRoute {
+    async fn token(
+        st: &AppState,
+        target: &Target<Self>,
+        query: &[(String, String)],
+    ) -> Result<Option<Who>, Response> {
+        let Some(token) = query_first(query, "t").filter(|t| !t.is_empty()) else {
+            return Ok(None);
+        };
+        let rid = media_token::session_resource_id(target.capture("id"));
+        match media_token::verify(
+            &st.config.auth.stream_token_secret,
+            token,
+            &[media_token::HLS],
+            Some(&rid),
+        ) {
+            Ok(sub) => gate::holder(st, sub).await.map(Some),
+            Err(r) => {
+                let refusal = err(StatusCode::UNAUTHORIZED, r.as_str());
+                Ok(Some(gate::invalid(refusal)))
+            }
+        }
+    }
+}
+
 async fn proxy(State(st): State<AppState>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let subpath = match parts.uri.path().strip_prefix("/api/transcode") {
-        Some("") | None => "/",
-        Some(rest) => rest,
-    };
-    let pairs = query_pairs(&parts.uri);
-    let token = query_first(&pairs, "t").filter(|t| !t.is_empty());
-    let session_id = subpath
-        .strip_prefix("/session/")
-        .map(|rest| rest.split(['/', '?']).next().unwrap_or_default())
-        .filter(|sid| !sid.is_empty());
-
-    // transcodeAuth: the token branch, else the session.
-    let (sub, role, device_id) = match (token, session_id) {
-        (Some(token), Some(sid)) => {
-            let rid = media_token::session_resource_id(sid);
-            let sub = match media_token::verify(
-                &st.config.auth.stream_token_secret,
-                token,
-                &[media_token::HLS],
-                Some(&rid),
-            ) {
-                Ok(sub) => sub,
-                Err(r) => return err(StatusCode::UNAUTHORIZED, r.as_str()),
-            };
-            if let Err(res) = super::require_member(&st, &sub).await {
-                return res;
-            }
-            (sub, "user", None)
+    let (_, cleared) = match gate::gate::<TranscodeRoute>(&st, &parts).await {
+        Ok(ok) => ok,
+        // Hono's answer to an undecodable path here was its 404.
+        Err(res) if res.status() == StatusCode::BAD_REQUEST => {
+            return err(StatusCode::NOT_FOUND, "not_found");
         }
-        _ => match auth::authenticate(&st.auth, &parts.headers).await {
-            Ok(p) => (
-                p.session.sub,
-                p.session.role.as_str(),
-                p.device.map(|d| d.device_id),
-            ),
-            Err(rejection) => return rejection.into_response(),
-        },
-    };
-
-    match super::decode_uri_component(subpath) {
-        Some(decoded) if !BLOCKED_CONTROL_PATHS.contains(&decoded.as_str()) => {}
-        _ => return err(StatusCode::NOT_FOUND, "not_found"),
-    }
-
-    let url = format!(
-        "{}/api/transcode{subpath}{}",
-        st.config.transcoder_url,
-        query_without_token(&parts.uri)
-    );
-    let caller = Caller {
-        role,
-        device_id: device_id.as_deref(),
-        ..token_caller(&sub)
-    };
-    let mut headers = HeaderMap::new();
-    match principal(&st, &caller, req_id(&parts.headers)).await {
-        Ok(Some(bearer)) => {
-            headers.insert(header::AUTHORIZATION, bearer);
-        }
-        Ok(None) => {}
         Err(res) => return res,
-    }
+    };
+    let mut headers = match principal_headers(&st, &cleared, &parts.headers).await {
+        Ok(h) => h,
+        Err(res) => return res,
+    };
     copy(&parts.headers, &mut headers, FORWARD_REQUEST);
     let forwarded = if matches!(parts.method, Method::GET | Method::HEAD) {
         None
@@ -121,27 +95,21 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
         )
     };
 
-    let res = match st
+    let query = query_without_token(&parts.uri);
+    let sent = st
         .proxy
-        .send(
-            "transcoder",
-            parts.method,
-            &url,
-            headers,
-            forwarded,
-            TRANSCODE_TTFB,
-        )
-        .await
-    {
+        .send(&st, &cleared, &query, headers, forwarded, TRANSCODE_TTFB);
+    let res = match sent.await {
         Ok(res) => res,
         Err(res) => return res,
     };
 
     // hls.js resolves segment URIs against the manifest URL and drops its
     // query, so the manifest is buffered and every URI gets the token back.
-    if let Some(token) = token
+    let pairs = query_pairs(&parts.uri);
+    if let Some(token) = query_first(&pairs, "t").filter(|t| !t.is_empty())
         && res.status().is_success()
-        && subpath.ends_with(".m3u8")
+        && cleared.path().ends_with(".m3u8")
     {
         let status = res.status();
         let mut out = HeaderMap::new();

@@ -471,6 +471,9 @@ jobs:
       - name: Plex theme sync test
         run: scripts/test-sync-plex-themes.sh
 
+      - name: Plex marker sync test
+        run: scripts/test-sync-plex-markers.sh
+
       - name: Foreign dub reject test
         run: scripts/test-reject-foreign-dubs.sh
 

@@ -27,6 +27,7 @@ pub mod podcasts;
 pub mod probe;
 pub mod rate_limit;
 pub mod release_name;
+pub mod route_table;
 pub mod routes;
 pub mod runtime_evidence;
 pub mod scanner;
