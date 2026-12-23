@@ -71,8 +71,8 @@ per-feature release; the current package version is 0.9.0.
   file, then by title and year, lists what it could not match and why, shows the counts and
   asks, backs `media.db` up, and writes each member's history and the collections in one
   transaction each. Only the Plex owner is mapped by itself; other accounts need
-  `--plex-user "PLEX NAME=MEMBER"`. A second run changes nothing (migration 32 remembers what
-  was carried over). The owner's `scripts/import-plex-*.sh` are unchanged.
+  `--plex-user "PLEX NAME=MEMBER"`. A second run changes nothing (what was carried over is
+  remembered). The owner's `scripts/import-plex-*.sh` are unchanged.
 - Releases are one command: `scripts/release.sh vX.Y.Z` (and the `v*` tag
   workflow, which runs the same stages) gates the tree, builds every image
   the self-host bundle references for amd64 and arm64, generates the bundle

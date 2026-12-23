@@ -9,10 +9,11 @@
 
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MediaControls } from './MediaControls'
 import type { MediaEpisode } from '../../lib/api/media'
-import { setPlaybackPrefs, showTrackMemory } from '../../lib/playbackPrefs'
+import { setPlaybackPrefs } from '../../lib/playbackPrefs'
 
 afterEach(cleanup)
 
@@ -134,77 +135,91 @@ describe('MediaControls', () => {
   })
 })
 
-// ── Sidecar subtitle (CC) toggle ─────────────────────────────────────
-//
-// The bar owns the on/off toggle for the native sidecar <track> (forced subs
-// ship on; non-forced load off). Driven entirely through video.textTracks, so
-// it works on the MSE path where IptvPlayer's hls.js-first <select> can't reach
-// a native track. jsdom has no real textTracks pipeline, so the list is a stub
-// with mutable `mode`. NOT covered (the OWED browser proof): whether the .vtt
-// cues actually paint over hls.js/MSE — that needs the cross-origin .vtt to
-// load at the real edge.
-type FakeTrack = { kind: string; mode: string; label?: string; language?: string }
+// ── Subtitle menu ────────────────────────────────────────────────────
+describe('MediaControls subtitle menu', () => {
+  const OPTIONS = [
+    { key: 'emb-2', name: 'English', origin: null },
+    { key: 'emb-3', name: 'English · SDH', origin: null },
+    { key: 'gen-1', name: 'Spanish', origin: 'Auto-generated' },
+  ]
 
-function videoWithTracks(tracks: FakeTrack[]): HTMLVideoElement {
-  const video = makeVideo()
-  const list = Object.assign(
-    { length: tracks.length },
-    Object.fromEntries(tracks.map((t, i) => [i, t])),
-  )
-  Object.defineProperty(video, 'textTracks', { value: list, configurable: true })
-  return video
-}
+  function Bar({ initial = null, pending = false, options = OPTIONS, onPick }: {
+    initial?: string | null
+    pending?: boolean
+    options?: typeof OPTIONS
+    onPick?: (key: string | null) => void
+  }) {
+    const [selectedKey, setSelectedKey] = useState(initial)
+    const [video] = useState(makeVideo)
+    const onSelect = (key: string | null) => {
+      setSelectedKey(key)
+      onPick?.(key)
+    }
+    return (
+      <MediaControls
+        video={video}
+        offsetSecs={0}
+        totalDurationSecs={3600}
+        onSeekBelowOffset={() => undefined}
+        subtitles={{ options, selectedKey, pending, onSelect }}
+      />
+    )
+  }
+  // jsdom has no popover support: the menu is in the DOM but counts as hidden.
+  const popover = () => radios()[0].closest<HTMLElement>('[popover]')!
+  const radios = () => screen.getAllByRole('radio', { hidden: true })
 
-function renderBar(video: HTMLVideoElement) {
-  render(
-    <MediaControls
-      video={video}
-      offsetSecs={0}
-      totalDurationSecs={3600}
-      onSeekBelowOffset={() => undefined}
-    />,
-  )
-}
-
-describe('MediaControls subtitle toggle', () => {
-  it('renders no CC button when the video carries no subtitle track', () => {
-    renderBar(videoWithTracks([{ kind: 'metadata', mode: 'disabled' }]))
-    expect(screen.queryByRole('button', { name: /subtitles/i })).toBeNull()
+  it('shows no button without tracks, and one while tracks are being prepared', () => {
+    const { rerender } = render(<Bar options={[]} />)
+    expect(screen.queryByRole('button', { name: /^Subtitles/ })).toBeNull()
+    rerender(<Bar options={[]} pending />)
+    expect(screen.getByRole('button', { name: 'Subtitles: Off' })).toBeInTheDocument()
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent('Preparing more subtitles…')
   })
 
-  it('shows an OFF CC button for a non-forced (disabled) subtitle track', () => {
-    renderBar(videoWithTracks([{ kind: 'subtitles', mode: 'disabled' }]))
-    expect(screen.getByRole('button', { name: 'Turn on subtitles' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    )
+  it('is a named radio group of Off plus every track, each read with its origin', () => {
+    render(<Bar initial="emb-3" />)
+    expect(screen.getByRole('radiogroup', { name: 'Subtitle track', hidden: true })).toBeInTheDocument()
+    expect(radios().map((r) => r.closest('label')?.textContent)).toEqual([
+      'Off ',
+      'English ',
+      'English · SDH ',
+      'Spanish Auto-generated',
+    ])
+    expect(screen.getByRole('radio', { name: 'Spanish Auto-generated', hidden: true })).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: 'English · SDH', hidden: true })).toBeChecked()
+    // One group, so the arrow keys move within it.
+    expect(new Set(radios().map((r) => r.getAttribute('name'))).size).toBe(1)
   })
 
-  it('shows an ON CC button for a forced (showing) subtitle track', () => {
-    renderBar(videoWithTracks([{ kind: 'subtitles', mode: 'showing' }]))
-    expect(screen.getByRole('button', { name: 'Turn off subtitles' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
+  it('the button opens the menu and names the choice; picking applies it', () => {
+    const onPick = vi.fn()
+    render(<Bar onPick={onPick} />)
+    const button = screen.getByRole('button', { name: 'Subtitles: Off' })
+    expect(button).toHaveAttribute('popovertarget', popover().id)
+    expect(button).not.toHaveClass('media-controls__button--active')
+
+    fireEvent.click(radios()[2])
+    expect(onPick).toHaveBeenLastCalledWith('emb-3')
+    expect(screen.getByRole('button', { name: 'Subtitles: English · SDH' })).toHaveClass(
+      'media-controls__button--active',
     )
+    fireEvent.click(radios()[0])
+    expect(onPick).toHaveBeenLastCalledWith(null)
   })
 
-  it('flips the native track mode and button state on click', () => {
-    const video = videoWithTracks([{ kind: 'subtitles', mode: 'disabled' }])
-    const tracks = (video as unknown as { textTracks: Record<number, FakeTrack> }).textTracks
-    renderBar(video)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Turn on subtitles' }))
-    expect(tracks[0].mode).toBe('showing')
-    const onBtn = screen.getByRole('button', { name: 'Turn off subtitles' })
-    expect(onBtn).toHaveAttribute('aria-pressed', 'true')
-    expect(onBtn).toHaveClass('media-controls__button--active')
-
-    fireEvent.click(onBtn)
-    expect(tracks[0].mode).toBe('disabled')
-    expect(screen.getByRole('button', { name: 'Turn on subtitles' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    )
+  it('a tap on a row, or Enter, closes the menu; arrow-key changes leave it open', () => {
+    render(<Bar />)
+    const hide = vi.fn()
+    popover().hidePopover = hide
+    // What an arrow key does to a radio group.
+    fireEvent.click(radios()[1])
+    expect(hide).not.toHaveBeenCalled()
+    fireEvent.keyDown(radios()[1], { key: 'Enter' })
+    expect(hide).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByText('Spanish', { selector: '.subtitle-menu__name' }))
+    expect(hide).toHaveBeenCalledTimes(2)
+    expect(radios()[3]).toBeChecked()
   })
 })
 
@@ -348,30 +363,6 @@ describe('MediaControls parity controls', () => {
     render(<MediaControls video={video} offsetSecs={0} totalDurationSecs={100} onSeekBelowOffset={() => undefined} />)
     expect(video.playbackRate).toBe(1.5)
     expect(video.defaultPlaybackRate).toBe(1.5)
-  })
-
-  it('"Always" shows the preferred-language track, and a CC toggle-off is remembered for the show', () => {
-    setPlaybackPrefs({ subtitleMode: 'always', subtitleLanguage: 'es' })
-    const video = videoWithTracks([
-      { kind: 'subtitles', mode: 'disabled', language: 'eng' },
-      { kind: 'subtitles', mode: 'disabled', language: 'spa' },
-    ])
-    const tracks = (video as unknown as { textTracks: Record<number, FakeTrack> }).textTracks
-    const episodes = [ep(1, 1)]
-    render(
-      <MediaControls
-        video={video}
-        offsetSecs={0}
-        totalDurationSecs={100}
-        onSeekBelowOffset={() => undefined}
-        episodeNav={{ episodes, currentId: 1, prev: null, next: null, onPick: () => undefined }}
-      />,
-    )
-    expect(tracks[1].mode).toBe('showing')
-    expect(tracks[0].mode).toBe('disabled')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Turn off subtitles' }))
-    expect(showTrackMemory(5)).toEqual({ subtitleOff: true })
   })
 
   it('lists embedded chapters (untitled ones numbered) and seeks through the session split', () => {

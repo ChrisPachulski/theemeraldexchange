@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use crate::{
     AppState, artwork::Store as ArtworkStore, build_router, config::Config, db::Db,
     spawn_codec_tag_backfill, spawn_duplicate_gate, spawn_language_gate, spawn_scheduler,
-    spawn_text_gate, tmdb::TmdbClient,
+    spawn_subtitle_prep, spawn_text_gate, tmdb::TmdbClient,
 };
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -74,6 +74,9 @@ pub async fn serve(
     // Flag files whose default audio track does not speak the language its tag
     // claims (a dub tagged eng); the transcoder listens, flags only.
     let _language_gate = spawn_language_gate(state.clone());
+    // Prepare every title's subtitle tracks inside the nightly window; idle
+    // until MEDIA_SUBTITLE_WINDOW names one.
+    let _subtitle_prep = spawn_subtitle_prep(state.clone());
     // Read existing subtitle text against TMDB's episode overviews: place
     // unnumbered files, flag wrong ones. Opt-in (MEDIA_TEXT_GATE=on).
     let _text_gate = spawn_text_gate(state.clone());

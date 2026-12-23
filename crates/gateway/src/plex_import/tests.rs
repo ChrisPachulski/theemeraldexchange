@@ -276,7 +276,7 @@ async fn it_says_what_is_missing_and_makes_no_database() {
 
     // A server of another version is not written to.
     let h = house().await;
-    sqlx::query("DELETE FROM schema_migrations WHERE version = 32")
+    sqlx::query("DELETE FROM schema_migrations WHERE version = (SELECT MAX(version) FROM schema_migrations)")
         .execute(&h.media)
         .await
         .unwrap();

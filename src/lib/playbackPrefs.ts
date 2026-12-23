@@ -158,7 +158,14 @@ export function usePlaybackPrefs(): PlaybackPrefs {
 /** What the viewer last chose for a show, by language (track indexes differ per
  *  episode). `subtitleOff` records an explicit Off so later episodes never
  *  re-enable subtitles the viewer turned off for this show. */
-export type ShowTrackMemory = { subtitleLanguage?: string; subtitleOff?: boolean }
+export type ShowTrackMemory = {
+  /** 'und' for a pick whose language the file doesn't name. */
+  subtitleLanguage?: string
+  subtitleOff?: boolean
+  /** Which of the language's tracks it was; absent = the plain full track. */
+  subtitleForced?: boolean
+  subtitleSdh?: boolean
+}
 
 export function showTrackMemory(showId: number): ShowTrackMemory | null {
   const m = parseJson(readRaw(MEMORY_KEY))[String(showId)]
@@ -166,9 +173,20 @@ export function showTrackMemory(showId: number): ShowTrackMemory | null {
 }
 
 /** Remember a subtitle pick for a show: a language, or null for an explicit Off. */
-export function rememberShowSubtitle(showId: number, language: string | null): void {
+export function rememberShowSubtitle(
+  showId: number,
+  language: string | null,
+  variant: { forced?: boolean; sdh?: boolean } = {},
+): void {
   const all = parseJson(readRaw(MEMORY_KEY))
-  all[String(showId)] = language ? { subtitleLanguage: language } : { subtitleOff: true }
+  const memory: ShowTrackMemory = language
+    ? {
+        subtitleLanguage: language,
+        ...(variant.forced ? { subtitleForced: true } : {}),
+        ...(variant.sdh ? { subtitleSdh: true } : {}),
+      }
+    : { subtitleOff: true }
+  all[String(showId)] = memory
   writeRaw(MEMORY_KEY, JSON.stringify(all))
 }
 
@@ -208,34 +226,101 @@ export function preferredTrackIndex(tracks: ReadonlyArray<TrackInfo>, language: 
   return tracks.findIndex((t) => t.label?.toLowerCase().includes(name) ?? false)
 }
 
-/** Which subtitle track a fresh item opens with (Apple's TrackStartup):
- *  per-show memory > the viewer's mode/language > leave the default alone.
- *  Returns a track index to show, -1 to turn every track off, or null to leave
- *  the engine's default (a forced track keeps showing). An unknown playing
- *  audio language never counts as foreign — no auto-enable on guesses. */
+/** What the subtitle choice looks at (a `PlaybackSubtitleTrack` fits). */
+export type SubtitleTrackInfo = {
+  language?: string | null
+  title?: string | null
+  forced?: boolean
+  sdh?: boolean
+  source?: 'embedded' | 'external' | 'ocr' | 'generated'
+}
+
+/** People's subtitles before text read from images before speech recognition. */
+const SOURCE_RANK = { embedded: 0, external: 0, ocr: 1, generated: 2 } as const
+
+/** Of the tracks `accept` lets through, the index closest to the wanted kind:
+ *  forced or full, then the most trustworthy source, then SDH or not, then the
+ *  file's order. -1 when none is accepted. */
+function bestSubtitleIndex(
+  tracks: ReadonlyArray<SubtitleTrackInfo>,
+  accept: (t: SubtitleTrackInfo) => boolean,
+  want: { forced?: boolean; sdh?: boolean } = {},
+): number {
+  const cost = (t: SubtitleTrackInfo) =>
+    (Boolean(t.forced) === Boolean(want.forced) ? 0 : 100) +
+    SOURCE_RANK[t.source ?? 'embedded'] * 10 +
+    (Boolean(t.sdh) === Boolean(want.sdh) ? 0 : 1)
+  let best = -1
+  tracks.forEach((t, i) => {
+    if (accept(t) && (best < 0 || cost(t) < cost(tracks[best]))) best = i
+  })
+  return best
+}
+
+/** The best subtitle track in `language`: by tag, else by a title naming it. */
+export function preferredSubtitleIndex(
+  tracks: ReadonlyArray<SubtitleTrackInfo>,
+  language: string,
+  want: { forced?: boolean; sdh?: boolean } = {},
+): number {
+  if (!language) return -1
+  const byTag = bestSubtitleIndex(tracks, (t) => languageMatches(t.language || 'und', language), want)
+  if (byTag >= 0) return byTag
+  const name = languageName(language).toLowerCase()
+  return bestSubtitleIndex(tracks, (t) => t.title?.toLowerCase().includes(name) ?? false, want)
+}
+
+/** Which subtitle track a fresh item opens with (Apple's TrackStartup), as an
+ *  index or -1 for none: per-show memory > the viewer's mode/language > a
+ *  forced track that goes with the audio. An unknown playing audio language
+ *  never counts as foreign — no auto-enable on guesses. */
 export function startupSubtitleIndex(args: {
-  tracks: ReadonlyArray<TrackInfo>
+  tracks: ReadonlyArray<SubtitleTrackInfo>
   memory: ShowTrackMemory | null
   prefs: Pick<PlaybackPrefs, 'subtitleMode' | 'subtitleLanguage' | 'audioLanguage'>
   playingAudioLanguage: string | null
-}): number | null {
+}): number {
   const { tracks, memory, prefs, playingAudioLanguage } = args
-  const pick = (language: string) => {
-    const i = preferredTrackIndex(tracks, language)
-    return i >= 0 ? i : null
-  }
   if (memory?.subtitleOff) return -1
-  if (memory?.subtitleLanguage) return pick(memory.subtitleLanguage)
-  if (prefs.subtitleMode === 'always') return pick(prefs.subtitleLanguage)
-  if (
-    prefs.subtitleMode === 'foreignOnly' &&
-    playingAudioLanguage &&
-    prefs.audioLanguage &&
-    !languageMatches(playingAudioLanguage, prefs.audioLanguage)
+  let wanted = -1
+  if (memory?.subtitleLanguage) {
+    wanted = preferredSubtitleIndex(tracks, memory.subtitleLanguage, {
+      forced: memory.subtitleForced,
+      sdh: memory.subtitleSdh,
+    })
+  } else if (
+    prefs.subtitleMode === 'always' ||
+    (prefs.subtitleMode === 'foreignOnly' &&
+      playingAudioLanguage &&
+      prefs.audioLanguage &&
+      !languageMatches(playingAudioLanguage, prefs.audioLanguage))
   ) {
-    return pick(prefs.subtitleLanguage)
+    wanted = preferredSubtitleIndex(tracks, prefs.subtitleLanguage)
   }
-  return null
+  return wanted >= 0 ? wanted : forcedSubtitleIndex(tracks, playingAudioLanguage, prefs.audioLanguage)
+}
+
+/** The forced track to show when no full subtitles are: the one in the playing
+ *  audio's language, else in the viewer's audio language (what plays when the
+ *  engine doesn't say), else one that names no language. */
+function forcedSubtitleIndex(
+  tracks: ReadonlyArray<SubtitleTrackInfo>,
+  playing: string | null,
+  preferred: string,
+): number {
+  for (const language of [playing, preferred]) {
+    if (!language) continue
+    const i = bestSubtitleIndex(tracks, (t) => t.forced === true && languageMatches(t.language, language), {
+      forced: true,
+    })
+    if (i >= 0) return i
+  }
+  const audioUnknown = !playing && !preferred
+  return bestSubtitleIndex(
+    tracks,
+    (t) => t.forced === true && (audioUnknown || !t.language || canonicalLanguage(t.language) === 'und'),
+    { forced: true },
+  )
 }
 
 // ── Subtitle appearance ──────────────────────────────────────────────

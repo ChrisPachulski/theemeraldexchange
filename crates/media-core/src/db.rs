@@ -194,8 +194,13 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     ),
     (
         32,
-        "0032_plex_import_seen",
-        include_str!("../migrations/0032_plex_import_seen.sql"),
+        "0032_subtitle_prep",
+        include_str!("../migrations/0032_subtitle_prep.sql"),
+    ),
+    (
+        33,
+        "0033_plex_import_seen",
+        include_str!("../migrations/0033_plex_import_seen.sql"),
     ),
 ];
 
