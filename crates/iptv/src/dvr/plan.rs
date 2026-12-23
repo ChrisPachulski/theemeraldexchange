@@ -102,6 +102,9 @@ impl Outcome {
 }
 
 pub const NO_TUNER: &str = "no_tuner";
+/// Lost because the tuner device its channel is on is no longer set up
+/// (named by the caller, which knows the devices; see `dvr::name_removed`).
+pub const TUNER_REMOVED: &str = "tuner_removed";
 
 /// A tuner held over [start, stop) by the item at rank `owner`.
 struct Hold {

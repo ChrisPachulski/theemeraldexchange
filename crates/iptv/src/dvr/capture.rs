@@ -94,6 +94,10 @@ const HANDOVER_PREROLL_MS: i64 = 2_000;
 /// A rule builder previews as its fields change: one a second, sustained.
 const PREVIEWS_PER_MINUTE: u32 = 60;
 
+/// Why a recording scheduled on a tuner that was since removed fails.
+pub const TUNER_REMOVED: &str =
+    "tuner removed: the tuner this recording was scheduled on is no longer set up";
+
 /// The tracker session a recording holds while it dials the provider.
 pub(crate) fn record_session_id(id: &str) -> String {
     format!("record:{id}")
@@ -405,6 +409,28 @@ impl FfmpegRecorder {
         }
     }
 
+    /// A recording begun before parts wrote `<DVR_DIR>/<id>.ts`. That file
+    /// becomes the recording's first part, wherever the recording is next
+    /// touched: resumed into a new part, or settled because its window closed
+    /// before any new part started (the first boot after the upgrade). Left
+    /// where it was it would be a "failed: no data captured" recording with
+    /// its whole programme on disk.
+    fn adopt_legacy(&self, id: &str) {
+        let plain_id = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric());
+        let legacy = self.0.dir.join(format!("{id}.ts"));
+        if !plain_id || !legacy.is_file() {
+            return;
+        }
+        let dir = self.file_path_for(id);
+        if !journal::list_parts(&dir).is_empty() || std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        if std::fs::rename(&legacy, dir.join(journal::part_name(1))).is_ok() {
+            journal::sync_dir(&dir);
+            journal::sync_dir(&self.0.dir);
+        }
+    }
+
     /// Spawn ffmpeg on the next part number. The part is a new file every
     /// time; ffmpeg is told never to overwrite as a second guard.
     fn spawn_part(
@@ -416,12 +442,7 @@ impl FfmpegRecorder {
         let sh = &self.0;
         let dir = self.file_path_for(&rec.id);
         std::fs::create_dir_all(&dir).map_err(|e| format!("dvr dir: {e}"))?;
-        // A recording begun before parts wrote `<DVR_DIR>/<id>.ts`. Resumed
-        // now, that file becomes its first part instead of being left behind.
-        let legacy = sh.dir.join(format!("{}.ts", rec.id));
-        if legacy.is_file() && journal::list_parts(&dir).is_empty() {
-            let _ = std::fs::rename(&legacy, dir.join(journal::part_name(1)));
-        }
+        self.adopt_legacy(&rec.id);
         let part = journal::next_part(&dir);
         let path = dir.join(journal::part_name(part));
         let secs = (until_ms - self.now_ms()) as f64 / 1000.0;
@@ -827,6 +848,13 @@ impl FfmpegRecorder {
     ) -> sqlx::Result<bool> {
         let sh = &self.0;
         let Some(row) = get_recording(&sh.pool, id).await? else {
+            // Deleted while it was being captured (a cancel and a delete in
+            // quick succession): nothing refers to its parts any more.
+            let gone = Recording {
+                id: id.to_string(),
+                ..Recording::default()
+            };
+            super::remove_files(&sh.dir, &gone).await;
             return Ok(false);
         };
         // A DELETE flipped it to cancelled and stopped us: the parts are
@@ -844,6 +872,7 @@ impl FfmpegRecorder {
         let Some(window) = row.hard() else {
             return Ok(false);
         };
+        self.adopt_legacy(id);
         let (events, parts) = (journal::read(&dir), journal::list_parts(&dir));
         let cov = journal::coverage(&events, &parts, window, now.timestamp_millis());
         let partial = cov.gap_secs > PARTIAL_TOLERANCE_SECS;
@@ -898,7 +927,7 @@ impl FfmpegRecorder {
         let sql = if closed {
             "UPDATE dvr_recordings
                 SET captured_secs = ?, gap_secs = ?, bytes = ?, coverage_json = ?, updated_at = ?,
-                    partial = ?, status = ?, error = ?
+                    partial = ?, status = ?, error = ?, file_path = COALESCE(?, file_path)
               WHERE id = ? AND status IN ('recording','scheduled')"
         } else {
             "UPDATE dvr_recordings
@@ -912,7 +941,10 @@ impl FfmpegRecorder {
             .bind(json)
             .bind(iso(now));
         if closed {
-            q = q.bind(partial).bind(status).bind(error);
+            // What is on disk is the directory of parts, whatever the row
+            // said before (the single file of a recording begun before parts).
+            let path = (cov.bytes > 0).then(|| dir.to_string_lossy().into_owned());
+            q = q.bind(partial).bind(status).bind(error).bind(path);
         }
         q.bind(id).execute(&sh.pool).await?;
         Ok(!closed)
@@ -933,12 +965,40 @@ impl FfmpegRecorder {
     /// watch or another recording (deferred; the next tick asks again).
     async fn tune(&self, rec: &Recording) -> Result<Option<Feed>, String> {
         let sh = &self.0;
-        let up = sh
+        // A lookup that fails now (the database busy, a device whose address
+        // is not known at the moment, a channel being re-imported) may work
+        // on the next tick: deferred while the window is open, never the end
+        // of the recording.
+        let looked_up = sh
             .streams
             .upstream_for(&sh.pool, &sh.config, &rec.channel_stream_id.to_string())
-            .await
-            .map_err(|e| format!("tuner channel: {e}"))?;
-        let ch = up.tuner.ok_or("tuner channel: not a tuner channel")?;
+            .await;
+        let ch = match looked_up.map(|up| up.tuner) {
+            Ok(Some(ch)) => ch,
+            Ok(None) => return Err("tuner channel: not a tuner channel".into()),
+            Err(e) => {
+                // The one lookup failure that waiting does not mend: the
+                // device this was scheduled on is no longer set up. A slot is
+                // never given to another device, so no row for it is final.
+                let slot = (rec.channel_stream_id - tuner::TUNER_ID_BASE) / tuner::DEVICE_SPAN;
+                let device: Result<Option<i64>, _> =
+                    sqlx::query_scalar("SELECT slot FROM tuner_devices WHERE slot = ?")
+                        .bind(slot)
+                        .fetch_optional(&sh.pool)
+                        .await;
+                if matches!(device, Ok(None)) {
+                    return Err(TUNER_REMOVED.into());
+                }
+                if sh.deferred.lock().unwrap().insert(rec.id.clone()) {
+                    tracing::warn!(
+                        recording_id = rec.id,
+                        error = %e,
+                        "tuner channel not resolvable now; deferring recording"
+                    );
+                }
+                return Ok(None);
+            }
+        };
         let leases = &sh.streams.tuners.leases;
         let holder = record_session_id(&rec.id);
         let lease = || leases.join(&ch.device_id, ch.stream_id, Purpose::Record, &holder);
@@ -1034,6 +1094,7 @@ impl FfmpegRecorder {
         }
         sh.deferred.lock().unwrap().remove(&rec.id);
         let dir = self.file_path_for(&rec.id);
+        self.adopt_legacy(&rec.id);
         // A part the journal never closed: the last process died under it.
         // Close it at the file's last write so the gap after it is explained.
         let events = journal::read(&dir);

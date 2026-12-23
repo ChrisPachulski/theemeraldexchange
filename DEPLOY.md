@@ -395,6 +395,85 @@ that trigger automatically. The updated IPTV service runs
 transaction, using an NHL logo only if the current feed supplies one in the
 same directory. Existing channel numbers and playback routes stay intact.
 
+### Rolling back the antenna and recording release
+
+This is for going back to an iptv image from before antenna tuners, part-based
+recordings and series rules (schema 17 to 20). The old binary starts on the
+newer database as it is: it ignores ledger versions and columns it does not
+know. What it gets wrong, unless the steps below are done first:
+
+- A recording made by the new binary is a folder (`recordings/<id>/part-NNNN.ts`
+  plus a journal). The old binary serves `file_path` as one file and deletes
+  `recordings/<id>.ts`, so such a recording does not play and its files are
+  never removed.
+- A recording scheduled on an antenna channel is dialled at the provider with
+  an id the provider does not have. It fails, and uses a provider connection
+  while it tries.
+- Antenna channels are rows in `channels`; the old binary lists them as provider
+  channels, and playing one fails.
+
+Do it while nothing is recording (`GET /api/dvr/recordings` shows no
+`recording` row). A recording in progress would be restarted by the old binary
+into a new `<id>.ts`, apart from what it already captured.
+
+1. Stop iptv, and keep it stopped until step 5:
+   `docker stop exchange-iptv`.
+2. Back up, on the NAS, in `/mnt/user/appdata/exchange-backend/iptv`: copy
+   `iptv.db`, `iptv.db-wal` and `iptv.db-shm` (the last two if present) and
+   the `recordings` directory somewhere outside that directory. Everything
+   below changes them in place.
+3. Make each recording one file again. From that directory, with a `sqlite3`
+   client on the stopped database (parts are numbered with four digits, so the
+   shell lists them in order; ids are letters and digits only):
+
+   ```sh
+   for d in recordings/*/; do
+     id=$(basename "$d")
+     ls "$d"part-*.ts >/dev/null 2>&1 || continue
+     cat "$d"part-*.ts > "recordings/$id.ts" || exit 1
+     sqlite3 iptv.db "UPDATE dvr_recordings SET file_path = '/data/recordings/$id.ts' WHERE id = '$id' AND status = 'completed';" || exit 1
+     rm -r "$d"
+   done
+   ```
+
+   It needs free space for the largest recording once over. A recording with
+   gaps plays as one file with a jump at each gap.
+4. Take the antenna out of the database:
+
+   ```sql
+   UPDATE dvr_recordings
+      SET status = 'cancelled', error = 'rolled back: antenna recording'
+    WHERE status IN ('scheduled','recording')
+      AND channel_stream_id >= 9000000000000;
+   DELETE FROM channels WHERE source = 'tuner';
+   DELETE FROM categories WHERE kind = 'live' AND category_id = 9000000000000;
+   DELETE FROM epg_programs WHERE channel_id LIKE 'psip:%';
+   ```
+
+5. Deploy the old commit (iptv, backend and SPA from the same commit) and
+   check `/api/version`.
+
+What stays, and is harmless to the old binary: the tables `tuner_devices`,
+`tuner_lineup`, `tuner_epg`, `dvr_rules` and `dvr_rule_history`, the added
+columns, and ledger rows above its own. Leave them: deploying the new release
+again then needs no migration, re-lists the antenna channels from
+`tuner_lineup` at its next lineup refresh, and plays the one-file recordings.
+
+What cannot be undone, except from the backup:
+
+- The per-part journal of each recording (where its gaps are, and why) is
+  deleted in step 3; a rolled-back recording has no gap list afterwards.
+- Antenna recordings cancelled in step 4 are not rescheduled by a later
+  roll-forward unless a series rule covers them.
+- Under the old binary, series rules do nothing: no new episodes are scheduled
+  and nothing follows the guide. Episodes a rule had already scheduled on
+  provider channels are still recorded, without padding, extension or
+  conflict handling, and a recording interrupted mid-way starts its file
+  again from nothing (the fault the new capture fixes).
+- Two back-to-back recordings on one channel share the part that spans their
+  boundary; after step 3 each file holds that whole part, so the first runs a
+  little into the second programme and the second starts a little early.
+
 ### Diagnosing a live TV interruption
 
 Run `scripts/live-timeline.sh 2h` from the checkout. The output combines UTC

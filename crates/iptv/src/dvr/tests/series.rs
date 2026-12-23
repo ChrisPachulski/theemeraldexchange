@@ -89,7 +89,12 @@ async fn resync(pool: &SqlitePool, rows: &[GuideRow]) {
 }
 
 async fn rule(pool: &SqlitePool, body: Value) -> Rule {
-    let mut base = json!({ "title": "The Show", "channel_stream_id": 7 });
+    // Padding and extension sent, as a client that wants them on a provider
+    // channel sends them (nothing is added there by default).
+    let mut base = json!({
+        "title": "The Show", "channel_stream_id": 7,
+        "pad_start_secs": 60, "pad_stop_secs": 180, "extend_mode": "auto",
+    });
     for (k, v) in body.as_object().unwrap() {
         base[k] = v.clone();
     }
@@ -248,7 +253,33 @@ fn rules_parse_validate_and_update() {
             r.extend_secs,
             r.extend_mode.as_str()
         ),
+        (0, 0, 3600, "never"),
+        "a provider channel: no padding or extension that was not sent"
+    );
+    let antenna = parse_rule(
+        &json!({ "title": "The Show", "channel_stream_id": crate::tuner::TUNER_ID_BASE + 5_001 }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            antenna.pad_start_secs,
+            antenna.pad_stop_secs,
+            antenna.extend_secs,
+            antenna.extend_mode.as_str()
+        ),
         (60, 180, 3600, "auto")
+    );
+    // An edit that does not mention them leaves a rule's own values alone.
+    let sent = parse_rule(
+        &json!({ "title": "x", "channel_stream_id": 7, "pad_stop_secs": 300, "extend_mode": "auto" }),
+        None,
+    )
+    .unwrap();
+    let edited = parse_rule(&json!({ "priority": 2 }), Some(&sent)).unwrap();
+    assert_eq!(
+        (edited.pad_start_secs, edited.pad_stop_secs, edited.extend_mode.as_str()),
+        (0, 300, "auto")
     );
     assert!(r.enabled && !r.new_only && !r.any_channel && r.keep_last.is_none());
     for (body, code) in [
@@ -1129,6 +1160,161 @@ async fn keep_last_n_prunes_the_oldest_finished_and_never_one_in_progress_or_pro
     assert!(get_recording(&pool, &ids[0]).await.unwrap().is_some());
 }
 
+// ---- review fixes ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn expansions_running_at_once_schedule_each_episode_once() {
+    // The scheduler and every request that changes the schedule expand; two
+    // at once must not both find an episode unscheduled.
+    let (pool, _d, rec) = world().await;
+    air(
+        &pool,
+        &[se("20:00", 1, 1), se("21:00", 1, 2), se("22:00", 1, 3)],
+    )
+    .await;
+    rule(&pool, json!({})).await;
+    let mut runs = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let (pool, rec) = (pool.clone(), rec.clone());
+        runs.spawn(async move { expand(&pool, &rec, t(NOW)).await.unwrap().created });
+    }
+    let mut created = 0;
+    while let Some(n) = runs.join_next().await {
+        created += n.unwrap();
+    }
+    assert_eq!(created, 3);
+    assert_eq!(starts(&slots(&pool).await), ["20:00", "21:00", "22:00"]);
+}
+
+#[tokio::test]
+async fn another_episode_in_the_same_slot_is_what_the_recording_becomes() {
+    let (pool, _d, rec) = world().await;
+    rule(&pool, json!({})).await;
+    resync(&pool, &[se("20:00", 1, 1)]).await;
+    expand(&pool, &rec, t(NOW)).await.unwrap();
+    let one = at_start(&pool, "20:00").await;
+    assert_eq!((one.season, one.episode), (Some(1), Some(1)));
+    // The guide changes its mind: episode 2 goes out in that slot.
+    resync(&pool, &[se("20:00", 1, 2)]).await;
+    expand(&pool, &rec, t(NOW)).await.unwrap();
+    let now = status(&pool, &one.id).await;
+    assert_eq!((now.season, now.episode), (Some(1), Some(2)));
+    assert_eq!(
+        now.program_key.as_deref(),
+        Some(Episode::of(&se("20:00", 1, 2)).key().as_str())
+    );
+    assert_eq!(slots(&pool).await.len(), 1);
+    assert!(!expand(&pool, &rec, t(NOW)).await.unwrap().changed());
+    // Episode 1 was never recorded: its next showing is taken.
+    resync(&pool, &[se("20:00", 1, 2), se("23:00", 1, 1)]).await;
+    assert_eq!(expand(&pool, &rec, t(NOW)).await.unwrap().created, 1);
+    assert_eq!(starts(&slots(&pool).await), ["20:00", "23:00"]);
+    assert_eq!(at_start(&pool, "23:00").await.episode, Some(1));
+}
+
+#[tokio::test]
+async fn a_fragment_is_not_the_episode_recorded_and_pushes_no_good_one_out() {
+    let (pool, _d, mut rec) = world().await;
+    let files = tempfile::tempdir().unwrap();
+    rec.dir = Some(files.path().to_path_buf());
+    let r = rule(&pool, json!({ "keep_last": 1 })).await;
+    let mut ids = Vec::new();
+    for day in 1..=2 {
+        let start = format!("2026-06-{:02}T20:00:00.000Z", 10 + day);
+        let row = NewRecording {
+            title: "The Show".into(),
+            rule_id: Some(r.id.clone()),
+            programme: Some(GuideRow {
+                start_utc: start.clone(),
+                ..se("20:00", 1, day)
+            }),
+            ..input(
+                7.0,
+                &start,
+                &format!("2026-06-{:02}T20:30:00.000Z", 10 + day),
+            )
+        };
+        let row = schedule(&pool, &row, t(NOW)).await.unwrap();
+        let dir = files.path().join(&row.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("part-0001.ts"), b"x").unwrap();
+        set(&pool, &row.id, "status = 'completed'").await;
+        ids.push(row.id);
+    }
+    // Episode 2, the newer: ten seconds of its half hour.
+    set(&pool, &ids[1], "partial = 1, gap_secs = 1790").await;
+    let report = expand(&pool, &rec, t(NOW)).await.unwrap();
+    assert_eq!(report.pruned, 0, "the one good episode is the one kept");
+    assert!(get_recording(&pool, &ids[0]).await.unwrap().is_some());
+    assert!(files.path().join(&ids[0]).join("part-0001.ts").exists());
+    // The fragment is not "episode 2 recorded": its repeat is taken, and
+    // episode 1's is not.
+    air(&pool, &[se("20:00", 1, 2), se("21:00", 1, 1)]).await;
+    assert_eq!(expand(&pool, &rec, t(NOW)).await.unwrap().created, 1);
+    assert_eq!(at_start(&pool, "20:00").await.episode, Some(2));
+}
+
+#[tokio::test]
+async fn a_recording_moved_to_the_other_tuner_device_stays_the_same_recording() {
+    let (pool, _d, mut rec) = world().await;
+    let (base, span) = (crate::tuner::TUNER_ID_BASE, crate::tuner::DEVICE_SPAN);
+    // Channel 5.1 on two devices, 6.1 on the first; one tuner each.
+    let (five_a, six_a, five_b) = (base + 5_001, base + 6_001, base + span + 5_001);
+    channel(&pool, five_a, "Five", SHOW).await;
+    channel(&pool, six_a, "Six", "other.us").await;
+    channel(&pool, five_b, "Five", SHOW).await;
+    rec.caps = HashMap::from([(source_group(five_a), 1), (source_group(five_b), 1)]);
+    rec.twins = HashMap::from([
+        (five_a, vec![(five_b, "Five".to_string())]),
+        (five_b, vec![(five_a, "Five".to_string())]),
+    ]);
+    air(&pool, &[se("20:00", 1, 1)]).await;
+    // The first device's tuner goes to a film that outranks the episode.
+    let film = NewRecording {
+        title: "Film".into(),
+        priority: 9,
+        ..input(six_a as f64, &at("19:30"), &at("21:00"))
+    };
+    schedule(&pool, &film, t(NOW)).await.unwrap();
+    rule(&pool, json!({ "channel_stream_id": five_a })).await;
+    let report = expand(&pool, &rec, t(NOW)).await.unwrap();
+    assert_eq!((report.created, report.moved), (1, 1));
+    let ep = at_start(&pool, "20:00").await;
+    assert_eq!(ep.channel_stream_id, five_b);
+    // What the user then set on it.
+    set(
+        &pool,
+        &ep.id,
+        "priority = 4, pad_stop_secs = 600, protected = 1",
+    )
+    .await;
+    // Every later pass leaves it be: same row, same device, same settings.
+    for _ in 0..2 {
+        assert!(!expand(&pool, &rec, t(NOW)).await.unwrap().changed());
+    }
+    let after = get_recording(&pool, &ep.id)
+        .await
+        .unwrap()
+        .expect("the recording keeps its id");
+    assert_eq!(after.channel_stream_id, five_b);
+    assert_eq!(
+        (after.priority, after.pad_stop_secs, after.protected),
+        (4, 600, true)
+    );
+    assert_eq!(list(&pool).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_conflicts_route_is_limited_per_caller() {
+    let a = series_app(&[]).await;
+    let mut asked = 0;
+    while a.get("/api/dvr/conflicts").await.status != StatusCode::TOO_MANY_REQUESTS {
+        asked += 1;
+        assert!(asked <= 200, "never refused");
+    }
+    assert!(asked >= 1);
+}
+
 // ---- routes --------------------------------------------------------------------------------
 
 /// Guide times for the route tests, which run on the real clock.
@@ -1380,7 +1566,7 @@ async fn conflicts_show_on_the_recording_and_the_conflicts_route_days_ahead() {
         json!({
             "channel_stream_id": channel, "channel_name": "c", "title": title,
             "start_utc": hours_from_now(from), "stop_utc": hours_from_now(to),
-            "priority": priority,
+            "priority": priority, "pad_start_secs": 60, "pad_stop_secs": 180,
         })
         .to_string()
     };
@@ -1455,7 +1641,8 @@ async fn conflicts_show_on_the_recording_and_the_conflicts_route_days_ahead() {
 #[tokio::test]
 async fn a_recordings_padding_is_edited_and_the_dto_carries_its_coverage() {
     let a = series_app(&[]).await;
-    // A one-off on a sports programme from the guide: extended by default.
+    // A one-off on a sports programme from the guide, on a provider channel:
+    // no padding and no extension unless the client sends them.
     let start = hours_from_now(3);
     let mut game = show(&start, 1, 1);
     game.title = Some("The Game".into());
@@ -1474,8 +1661,10 @@ async fn a_recordings_padding_is_edited_and_the_dto_carries_its_coverage() {
             made["pad_stop_secs"].as_i64(),
             made["extend_secs"].as_i64()
         ),
-        (Some(60), Some(180), Some(3600))
+        (Some(0), Some(0), Some(0))
     );
+    assert_eq!(made["record_start_utc"], made["start_utc"]);
+    assert_eq!(made["record_stop_utc"], made["stop_utc"]);
     assert_eq!(
         (made["partial"].clone(), made["protected"].clone()),
         (json!(false), json!(false))

@@ -105,6 +105,70 @@ async fn a_part_the_journal_never_heard_of_is_never_overwritten() {
 }
 
 #[tokio::test]
+async fn a_recording_from_before_parts_whose_window_closed_is_complete_not_failed() {
+    // In flight across the upgrade and over before any new part was started:
+    // the old file is the whole recording.
+    let r = rig(WRITER, AFTER_WINDOW, &[]).await;
+    let row = sched(&r.pool, 7, S11, S13).await;
+    let legacy = PathBuf::from(r.stub.rec_dir()).join(format!("{}.ts", row.id));
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    std::fs::write(&legacy, b"all of the programme\n").unwrap();
+    mark_status(&r.pool, &row.id, "recording", legacy.to_str(), None, t(NOW))
+        .await
+        .unwrap();
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    let got = status(&r.pool, &row.id).await;
+    assert_eq!((got.status.as_str(), got.error.clone()), ("completed", None));
+    let dir = r.rec.file_path_for(&row.id);
+    assert_eq!(got.file_path.as_deref(), dir.to_str());
+    assert_eq!(got.bytes, Some(21));
+    assert!(!legacy.exists());
+    assert_eq!(&play_all(&r, &row.id).await[..], b"all of the programme\n");
+    // Nothing was dialled for it.
+    assert!(r.stub.try_pid().is_none());
+}
+
+#[tokio::test]
+async fn a_tuner_channel_not_found_now_is_asked_for_again_and_a_removed_tuner_says_so() {
+    let r = rig(UNTIL_TERM, NOW, &[]).await;
+    // The device in slot 0 is set up; its lineup does not list the channel at
+    // the moment. Nothing is set up in slot 1 (the tuner was removed).
+    sqlx::query(
+        "INSERT INTO tuner_devices (device_id, slot, base_url, lineup_url, last_seen)
+         VALUES ('TESTDEV0', 0, 'http://127.0.0.1:9', 'http://127.0.0.1:9/lineup.json', ?)",
+    )
+    .bind(NOW)
+    .execute(&r.pool)
+    .await
+    .unwrap();
+    let base = crate::tuner::TUNER_ID_BASE;
+    let unlisted = sched(&r.pool, base + 5_001, S11, S13).await;
+    let removed = sched(&r.pool, base + crate::tuner::DEVICE_SPAN + 5_001, S11, S13).await;
+    tick(&r.pool, &r.rec, t(NOW)).await.unwrap();
+    // Not failed by a lookup that may work at the next tick.
+    let got = status(&r.pool, &unlisted.id).await;
+    assert_eq!((got.status.as_str(), got.error), ("scheduled", None));
+    assert!(r.stub.try_pid().is_none());
+    // The removed tuner's recording waits as a conflict that names the cause,
+    // and its row says the same once the programme has passed.
+    let items = pending(&r.pool).await.unwrap();
+    let mut decided = plan::assign(&plan_items(&items, &HashMap::new()), &|g: &str| {
+        r.rec.capacity(g)
+    });
+    name_removed(&items, &mut decided, |g| r.rec.capacity(g));
+    assert!(matches!(
+        decided.get(&removed.id),
+        Some(Outcome::Lose { lost_to: None, reason }) if *reason == plan::TUNER_REMOVED
+    ));
+    tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
+    let got = status(&r.pool, &removed.id).await;
+    assert_eq!(
+        (got.status.as_str(), got.error.as_deref()),
+        ("missed", Some(TUNER_REMOVED_ERROR))
+    );
+}
+
+#[tokio::test]
 async fn a_recording_begun_before_parts_keeps_its_file_as_the_first_part() {
     // In flight across the upgrade: `<DVR_DIR>/<id>.ts`, the old layout.
     let hands = Hands::at(NOW);
