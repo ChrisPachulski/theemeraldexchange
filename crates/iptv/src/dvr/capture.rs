@@ -16,7 +16,7 @@
 //! would hold a dead socket. What bounds the loss instead: the scheduler's
 //! first tick at boot resumes every open window into a new part.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -31,6 +31,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::journal::{self, Event, Journal};
+use super::tsfix;
 use super::{
     PARTIAL_TOLERANCE_SECS, Recorder, Recording, build_hub_record_args, build_record_args,
     get_recording, live_url,
@@ -150,6 +151,8 @@ struct Live {
     had_data: bool,
     /// (wall ms, file size) at each look that saw growth.
     samples: Vec<(i64, u64)>,
+    /// Bytes of the part that another recording counts on (a handover).
+    floor: u64,
 }
 
 impl Live {
@@ -166,6 +169,7 @@ impl Live {
             last_wall: now_ms,
             had_data: false,
             samples: Vec::new(),
+            floor: 0,
         }
     }
 }
@@ -196,7 +200,27 @@ struct Shared {
     /// Tests only: stop and redial instead of handing a capture over, to
     /// measure what the handover saves.
     no_handover: AtomicBool,
+    /// Recording id -> the channel held tuned ahead of its start.
+    leads: Mutex<HashMap<String, Lead>>,
 }
+
+/// A channel kept tuned for a recording that starts soon. The lease is a
+/// [`Purpose::Warm`] one: the pool gives its tuner to any viewer or recording
+/// that needs it.
+struct Lead {
+    _lease: Lease,
+    _hub: Arc<Hub>,
+}
+
+fn lead_holder(id: &str) -> String {
+    format!("record-lead:{id}")
+}
+
+/// A first part starts at a key picture up to this long before the
+/// recording's start, when the channel was tuned by then.
+const KEY_BEFORE_START: Duration = Duration::from_secs(2);
+/// How late a start can be and still reach back to its scheduled time.
+const LATE_START_MS: i64 = 4_000;
 
 /// Runs one supervised capture per recording. Cheap to clone; clones share
 /// the captures.
@@ -220,6 +244,9 @@ struct HubFeed {
     hub: Arc<Hub>,
     /// Why the feed ended the part it was on, for the journal.
     ended: Arc<Mutex<Option<String>>>,
+    /// Where the part ffmpeg died under really ends: the next part goes on
+    /// from there (see [`HubReader::go_back`]).
+    resume: Arc<Mutex<Option<tsfix::Cut>>>,
     /// The tuner, shared with whoever watches the channel. Dropped when the
     /// supervisor ends.
     lease: Lease,
@@ -229,6 +256,68 @@ struct HubReader {
     reader: Reader,
     /// Read from the hub and not (completely) taken by ffmpeg.
     unsent: Option<axum::body::Bytes>,
+    /// One clock for the whole recording, whatever the broadcast's does.
+    timeline: tsfix::Timeline,
+    /// After ffmpeg died: what of the input the part before already holds.
+    skip: Option<tsfix::Skip>,
+    /// (when, stream offset) of what was last handed to ffmpeg, oldest first.
+    sent: VecDeque<(Instant, u64)>,
+}
+
+/// Bytes handed to an ffmpeg that then died may not be in its file: they sat
+/// in the pipe or in ffmpeg. The next part is fed again from a key picture
+/// at least this long before the last byte handed over; what the file does
+/// hold is left out of it by its timestamps.
+const GO_BACK: Duration = Duration::from_secs(3);
+/// How much of what was handed over is remembered.
+const SENT_KEPT: Duration = Duration::from_secs(8);
+
+impl HubReader {
+    fn new(reader: Reader) -> HubReader {
+        HubReader {
+            reader,
+            unsent: None,
+            timeline: tsfix::Timeline::default(),
+            skip: None,
+            sent: VecDeque::new(),
+        }
+    }
+
+    /// Continue a recording whose ffmpeg died with the part's real end at
+    /// `cut`: from the hub's ring, far enough back that nothing ffmpeg took
+    /// with it is missing, and without what is on disk.
+    fn go_back(&mut self, cut: tsfix::Cut) {
+        self.skip = Some(tsfix::Skip::new(cut));
+        let (Some(&(newest, _)), Some(pos)) = (self.sent.back(), self.reader.position()) else {
+            return;
+        };
+        let aged = |age: Duration| {
+            self.sent
+                .iter()
+                .rev()
+                .find(|(at, _)| newest.duration_since(*at) >= age)
+                .or(self.sent.front())
+                .map(|(_, off)| *off)
+        };
+        let (Some(from), Some(to)) = (aged(GO_BACK * 2), aged(GO_BACK)) else {
+            return;
+        };
+        // The newest key picture at or before `to`.
+        let hub = self.reader.hub().clone();
+        let Some(mut key) = hub.key_from(from) else {
+            return;
+        };
+        while let Some(next) = hub.key_from(key.offset + 1)
+            && next.offset <= to
+        {
+            key = next;
+        }
+        if key.offset >= pos {
+            return;
+        }
+        self.reader.seek(key.offset);
+        self.unsent = None;
+    }
 }
 
 /// A channel whose pictures never announce themselves is recorded from
@@ -241,14 +330,22 @@ const NO_START_AFTER: Duration = Duration::from_secs(5);
 async fn pipe(
     feed: Arc<tokio::sync::Mutex<HubReader>>,
     ended: Arc<Mutex<Option<String>>>,
+    resume: Arc<Mutex<Option<tsfix::Cut>>>,
     mut stdin: tokio::process::ChildStdin,
 ) {
     let mut feed = feed.lock().await;
+    let feed = &mut *feed;
+    feed.skip = None;
+    let cut = resume.lock().unwrap().take();
+    if let Some(cut) = cut {
+        feed.go_back(cut);
+    }
     let mut wrote = false;
     loop {
         let bytes = match feed.unsent.clone() {
             Some(b) => b,
             None => {
+                let before = feed.reader.position();
                 let next = if feed.reader.started() {
                     feed.reader.next().await
                 } else {
@@ -264,7 +361,32 @@ async fn pipe(
                     }
                 };
                 match next {
-                    Some(HubEvent::Data(d)) => d.bytes,
+                    Some(HubEvent::Data(d)) => {
+                        // Stream (not the tables put in front of it) moves
+                        // the reader on by its own length.
+                        let len = d.bytes.len() as u64;
+                        let off = before.filter(|b| feed.reader.position() == Some(b + len));
+                        if let Some(off) = off {
+                            let now = Instant::now();
+                            feed.sent.push_back((now, off));
+                            while feed
+                                .sent
+                                .front()
+                                .is_some_and(|(at, _)| now.duration_since(*at) > SENT_KEPT)
+                            {
+                                feed.sent.pop_front();
+                            }
+                        }
+                        let bytes = feed.timeline.apply(off, d.at, d.bytes);
+                        let bytes = match &mut feed.skip {
+                            Some(skip) => skip.filter(bytes),
+                            None => bytes,
+                        };
+                        if bytes.is_empty() {
+                            continue;
+                        }
+                        bytes
+                    }
                     Some(HubEvent::Format(_)) => continue,
                     Some(HubEvent::Gap(g)) => {
                         if !wrote {
@@ -304,6 +426,8 @@ struct PartEnd {
     exit: String,
     had_data: bool,
     lived: Duration,
+    /// A tuner part that ffmpeg died under: where it really ends.
+    cut: Option<tsfix::Cut>,
 }
 
 impl FfmpegRecorder {
@@ -340,6 +464,7 @@ impl FfmpegRecorder {
                 Duration::from_secs(60),
             ),
             no_handover: AtomicBool::new(false),
+            leads: Mutex::default(),
         }))
     }
 
@@ -468,7 +593,12 @@ impl FfmpegRecorder {
             })?;
         if let (Feed::Hub(h), Some(stdin)) = (feed, child.stdin.take()) {
             *h.ended.lock().unwrap() = None;
-            tokio::spawn(pipe(h.reader.clone(), h.ended.clone(), stdin));
+            tokio::spawn(pipe(
+                h.reader.clone(),
+                h.ended.clone(),
+                h.resume.clone(),
+                stdin,
+            ));
         }
         self.log(
             &rec.id,
@@ -541,6 +671,7 @@ impl FfmpegRecorder {
             let signal = signal.map(signal_name).unwrap_or_default();
             format!("ffmpeg exited code={code} signal={signal}")
         };
+        let mut died = false;
         let (reason, exit) = loop {
             tokio::select! {
                 _ = ctl.term.cancelled() => {
@@ -553,6 +684,7 @@ impl FfmpegRecorder {
                         Feed::Hub(h) => h.ended.lock().unwrap().take(),
                         Feed::Url(_) => None,
                     };
+                    died = ended.is_none();
                     break (ended.unwrap_or_else(|| exit.clone()), exit);
                 }
                 _ = ctl.pass.notified() => {
@@ -577,6 +709,7 @@ impl FfmpegRecorder {
                         if let Some(why) = refusal {
                             break (format!("tuner refused: {why:?}"), format!("tuner refused: {why:?}"));
                         }
+                        died = true;
                         let reason = format!("stall: no data for {}s", quiet.as_secs());
                         break (reason, exit);
                     }
@@ -596,6 +729,20 @@ impl FfmpegRecorder {
         };
         // What ffmpeg flushed on its way out.
         self.look(id, live, true);
+        // ffmpeg went without being asked to and without its input ending:
+        // it took what it had not written with it, and may have stopped in
+        // the middle of a frame. The part is cut back to its last whole
+        // frame, and the next one goes on from exactly there.
+        let mut cut = None;
+        if let Feed::Hub(_) = feed
+            && died
+            && live.had_data
+        {
+            cut = tsfix::tail(&live.path, live.floor);
+            if cut.is_some() {
+                live.size = std::fs::metadata(&live.path).map_or(live.size, |m| m.len());
+            }
+        }
         let at = self.now_ms();
         self.log(
             id,
@@ -613,6 +760,7 @@ impl FfmpegRecorder {
             exit,
             had_data: live.had_data,
             lived: live.spawned.elapsed(),
+            cut,
         })
     }
 
@@ -697,6 +845,7 @@ impl FfmpegRecorder {
         self.log(&to.id, Event::Data { part, at: since });
         live.part = part;
         live.path = linked;
+        live.floor = limit;
         Some(dir.to_string_lossy().into_owned())
     }
 
@@ -762,6 +911,9 @@ impl FfmpegRecorder {
                     last_exit = end.exit;
                     if ctl.term.is_cancelled() {
                         break 'window;
+                    }
+                    if let (Feed::Hub(h), Some(cut)) = (&feed, end.cut) {
+                        *h.resume.lock().unwrap() = Some(cut);
                     }
                     tracing::warn!(
                         recording_id = rec.id,
@@ -1027,13 +1179,30 @@ impl FfmpegRecorder {
         };
         lease.set_title(Some(rec.title.clone()));
         let hub = sh.streams.tuners.hubs.open(&ch);
+        // The recorder's own lease holds the channel from here on.
+        sh.leads.lock().unwrap().remove(&rec.id);
+        // A recording's first part opens on the key picture at (just before)
+        // its start: the channel was tuned ahead of time, so the hub's ring
+        // holds it. A later part (the service came back) must not repeat
+        // what the parts before it hold: from the newest key picture on.
+        let first = journal::list_parts(&self.file_path_for(&rec.id))
+            .iter()
+            .all(|p| p.bytes == 0);
+        let join = match rec.hard() {
+            Some((start, _)) if first => {
+                let begin = start - rec.pad_start_secs.max(0) * 1000;
+                let late = (self.now_ms() - begin).clamp(0, LATE_START_MS) as u64;
+                Join::Within(Duration::from_millis(late) + KEY_BEFORE_START)
+            }
+            _ => Join::Latest,
+        };
         Ok(Some(Feed::Hub(HubFeed {
             // Every byte from the newest picture on: what is before it could
             // not be shown.
-            reader: Arc::new(tokio::sync::Mutex::new(HubReader {
-                reader: hub.reader(Join::Latest, true),
-                unsent: None,
-            })),
+            reader: Arc::new(tokio::sync::Mutex::new(HubReader::new(
+                hub.reader(join, true),
+            ))),
+            resume: Arc::default(),
             hub,
             ended: Arc::default(),
             lease,
@@ -1239,6 +1408,43 @@ impl Recorder for FfmpegRecorder {
                     .collect();
             }
             Err(e) => tracing::warn!("tuner registry read failed: {e}"),
+        }
+    }
+
+    async fn prepare(&self, soon: &[Recording]) {
+        let sh = &self.0;
+        let pool = &sh.streams.tuners.leases;
+        // Held for a recording that started, was cancelled or moved away, or
+        // a hold the pool gave to somebody who needed the tuner.
+        sh.leads.lock().unwrap().retain(|id, _| {
+            soon.iter().any(|r| &r.id == id) && pool.lease_of(&lead_holder(id)).is_some()
+        });
+        for rec in soon {
+            if sh.leads.lock().unwrap().contains_key(&rec.id) {
+                continue;
+            }
+            let looked_up = sh
+                .streams
+                .upstream_for(&sh.pool, &sh.config, &rec.channel_stream_id.to_string())
+                .await;
+            let Some(ch) = looked_up.ok().and_then(|up| up.tuner) else {
+                continue;
+            };
+            // Only a tuner nobody holds: a busy device is left as it is, and
+            // the recording starts as it would have.
+            let holder = lead_holder(&rec.id);
+            let Ok(lease) = pool.join(&ch.device_id, ch.stream_id, Purpose::Warm, &holder) else {
+                continue;
+            };
+            lease.set_title(Some(rec.title.clone()));
+            let hub = sh.streams.tuners.hubs.open(&ch);
+            sh.leads.lock().unwrap().insert(
+                rec.id.clone(),
+                Lead {
+                    _lease: lease,
+                    _hub: hub,
+                },
+            );
         }
     }
 

@@ -346,6 +346,8 @@ struct FakeRecorder {
     /// Cancel the row while its capture is being started, as a request that
     /// lands in the middle of a tick does.
     cancel_in_start: Option<SqlitePool>,
+    /// The ids of each `prepare` call.
+    prepared: Arc<Mutex<Vec<Vec<String>>>>,
     dir: Option<PathBuf>,
 }
 
@@ -391,6 +393,13 @@ impl Recorder for FakeRecorder {
             }
             out
         }
+    }
+    fn prepare(&self, soon: &[Recording]) -> impl Future<Output = ()> + Send {
+        self.prepared
+            .lock()
+            .unwrap()
+            .push(soon.iter().map(|r| r.id.clone()).collect());
+        async {}
     }
     fn elsewhere(&self, stream_id: i64) -> impl Future<Output = Vec<(i64, String)>> + Send {
         let twins = self.twins.get(&stream_id).cloned().unwrap_or_default();
@@ -616,6 +625,48 @@ async fn padding_nobody_sent_is_for_tuner_channels_only() {
         pads(schedule(&pool, &game, t(NOW)).await.unwrap()),
         (60, 180, 3600)
     );
+}
+
+#[tokio::test]
+async fn a_tuner_channel_is_asked_for_ahead_of_its_recording_and_started_at_its_time() {
+    let (pool, _d) = pool().await;
+    let unpadded = |channel: i64, start: &str| NewRecording {
+        pad_start_secs: Some(0),
+        pad_stop_secs: Some(0),
+        ..input(channel as f64, start, S13)
+    };
+    let antenna = crate::tuner::TUNER_ID_BASE + 5_001;
+    let (in_10s, in_60s) = ("2026-06-17T12:00:10.000Z", "2026-06-17T12:01:00.000Z");
+    let soon = schedule(&pool, &unpadded(antenna, in_10s), t(NOW))
+        .await
+        .unwrap();
+    let later = schedule(&pool, &unpadded(antenna + 1, in_60s), t(NOW))
+        .await
+        .unwrap();
+    // A provider channel is dialled at its start, not before.
+    schedule(&pool, &unpadded(7, in_10s), t(NOW)).await.unwrap();
+    let rec = FakeRecorder::default();
+    let info = tick(&pool, &rec, t(NOW)).await.unwrap();
+    assert_eq!(*rec.prepared.lock().unwrap(), [vec![soon.id.clone()]]);
+    assert!(rec.started().is_empty());
+    // Back at the first one's start, exactly.
+    assert_eq!(info.next_due, Some(t(in_10s)));
+    // Then for the other one's lead, not only for its start.
+    let info = tick(&pool, &rec, t(in_10s)).await.unwrap();
+    assert_eq!(rec.started().len(), 2);
+    assert_eq!(rec.prepared.lock().unwrap()[1], Vec::<String>::new());
+    assert_eq!(
+        info.next_due,
+        Some(t(in_60s) - chrono::TimeDelta::milliseconds(TUNE_LEAD_MS))
+    );
+    let info = tick(&pool, &rec, t("2026-06-17T12:00:45.000Z"))
+        .await
+        .unwrap();
+    assert_eq!(
+        rec.prepared.lock().unwrap()[2],
+        std::slice::from_ref(&later.id)
+    );
+    assert_eq!(info.next_due, Some(t(in_60s)));
 }
 
 #[tokio::test]

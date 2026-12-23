@@ -216,6 +216,40 @@ async fn video_pts(dir: &std::path::Path, bytes: &[u8]) -> Vec<i64> {
     pts
 }
 
+/// The decode timestamps (90 kHz) of one stream (`v:0`, `a:0`) of a
+/// recording's played-back bytes, in the order they are in the file.
+async fn dts_in_file_order(dir: &std::path::Path, bytes: &[u8], stream: &str) -> Vec<i64> {
+    let file = dir.join("played-order.ts");
+    std::fs::write(&file, bytes).unwrap();
+    let out = tokio::process::Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", stream])
+        .args("-show_entries packet=dts -of csv=p=0".split(' '))
+        .arg(&file)
+        .output()
+        .await
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().trim_end_matches(',').parse().ok())
+        .collect()
+}
+
+/// (frames of picture or sound played twice or out of order, the largest
+/// step forward in seconds) in the file as a player reads it.
+async fn time_in_file(air: &Air, svc: &Service, id: &str) -> (usize, f64) {
+    let (_, body) = svc.play(id, None).await;
+    let dts = dts_in_file_order(air.db.path(), &body, "v:0").await;
+    assert!(dts.len() > 30, "{} pictures", dts.len());
+    let sound = dts_in_file_order(air.db.path(), &body, "a:0").await;
+    assert!(sound.len() > 30, "{} frames of sound", sound.len());
+    let steps = |v: &[i64]| v.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>();
+    let (video, audio) = (steps(&dts), steps(&sound));
+    (
+        video.iter().chain(&audio).filter(|d| **d <= 0).count(),
+        video.iter().chain(&audio).copied().max().unwrap_or(0) as f64 / 90_000.0,
+    )
+}
+
 /// Measure a finished recording against the tuner's log.
 async fn measure(air: &Air, svc: &Service, name: &str, row: &Recording, guide: &str) -> Measured {
     let (status, body) = svc.play(&row.id, None).await;
@@ -337,8 +371,104 @@ async fn antenna_killed_ffmpeg() {
     kill(pid, libc::SIGKILL);
     let row = svc.completed(&rec.id).await;
     let m = measure(&air, &svc, "killed ffmpeg", &row, "5.1").await;
-    assert_eq!(m.gaps.len(), 1, "{:?}", m.gaps);
-    assert!(m.longest_gap() < 3.0);
+    let (repeated, step) = time_in_file(&air, &svc, &rec.id).await;
+    println!(
+        "MEASURED antenna killed ffmpeg: gaps={:?} repeated_or_backward={repeated} largest_step={step:.3}s",
+        m.gaps
+    );
+    // The next part goes on from the hub's ring at the first frame that is
+    // not on disk: nothing is missing, and nothing is there twice.
+    assert!(journal::list_parts(&air.dir(&rec.id)).len() >= 2);
+    assert!(m.gaps.is_empty(), "{:?}", m.gaps);
+    assert_eq!(repeated, 0);
+    assert!(step < 0.1, "{step}");
+}
+
+/// The station's clock leaps an hour ahead and then half an hour back. The
+/// file's own time runs on as if it had not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_clock_jumps_do_not_reach_the_file() {
+    let jump = |at: f64, seconds: f64| {
+        fault(FaultKind::ClockJump, at, |f| {
+            f.clock = softtuner::Clock::Stream;
+            f.seconds = Some(seconds);
+        })
+    };
+    let air = air(2, &["5.1"], vec![jump(6.0, 3700.0), jump(12.0, -1800.0)]).await;
+    let svc = air.boot().await;
+    let rec = air.record(&svc, "5.1", 0, 18, 0).await;
+    let row = svc.completed(&rec.id).await;
+    let m = measure(&air, &svc, "clock jumps", &row, "5.1").await;
+    let (repeated, step) = time_in_file(&air, &svc, &rec.id).await;
+    println!(
+        "MEASURED antenna clock jumps: gaps={:?} repeated_or_backward={repeated} largest_step={step:.3}s",
+        m.gaps
+    );
+    assert_eq!(repeated, 0);
+    assert!(step < 0.1, "{step}");
+    assert!(m.gaps.is_empty(), "{:?}", m.gaps);
+    // Nothing was dropped to get there.
+    assert_eq!(journal::list_parts(&air.dir(&rec.id)).len(), 1);
+    assert!(
+        m.carried_not_on_disk() < 1.5,
+        "{:.2}",
+        m.carried_not_on_disk()
+    );
+}
+
+/// Scheduled ahead with no padding: the tuner is asked for early, so the
+/// recording opens on a key picture at its start instead of waiting for the
+/// tuner to lock and the next key picture to come by.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antenna_a_recording_scheduled_ahead_has_its_first_picture_at_its_start() {
+    let air = air(2, &["5.1"], vec![]).await;
+    let svc = air.boot().await;
+    let window = 10.0;
+    let rec = air.record(&svc, "5.1", 19, 29, 0).await;
+    // Held ahead of the start on a lease any viewer could take.
+    let pool = svc.state.streams.tuners.leases.clone();
+    let holder = format!("record-lead:{}", rec.id);
+    let start = Instant::now();
+    while pool.lease_of(&holder).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(12), "never asked for");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        pool.lease_of(&holder).unwrap().purpose,
+        crate::tuner::Purpose::Warm
+    );
+    assert_eq!(svc.row(&rec.id).await.status, "scheduled");
+    let row = svc.completed(&rec.id).await;
+    assert!(pool.lease_of(&holder).is_none(), "given back at the start");
+    let (_, body) = svc.play(&rec.id, None).await;
+    let pts = video_pts(air.db.path(), &body).await;
+    // The window's worth of pictures, counted back from the last one.
+    let last = *pts.last().unwrap();
+    let in_window = pts
+        .iter()
+        .filter(|p| (last - **p) as f64 <= window * 90_000.0)
+        .count() as f64
+        / FPS;
+    // When its first byte was written, against its start.
+    let (hard_start, _) = row.hard().unwrap();
+    let first_data = journal::read(&air.dir(&rec.id))
+        .iter()
+        .find_map(|e| match e {
+            journal::Event::Data { at, .. } => Some(*at),
+            _ => None,
+        })
+        .unwrap();
+    println!(
+        "MEASURED antenna start: window={window:.2}s on_disk={:.2}s in_window={in_window:.2}s          missing={:.2}s first_write_after_start={:.2}s",
+        pts.len() as f64 / FPS,
+        window - in_window,
+        (first_data - hard_start) as f64 / 1000.0,
+    );
+    let (repeated, step) = time_in_file(&air, &svc, &rec.id).await;
+    assert_eq!((repeated, step < 0.1), (0, true), "{step}");
+    assert!(window - in_window < 0.15, "{:.2}", window - in_window);
+    // No more than the key picture before the start came with it.
+    assert!(pts.len() as f64 / FPS < window + 3.0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

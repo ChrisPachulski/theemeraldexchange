@@ -25,6 +25,7 @@ pub mod journal;
 pub mod plan;
 pub mod playback;
 pub mod rules;
+pub mod tsfix;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path as FsPath, PathBuf};
@@ -60,6 +61,12 @@ pub const TICK_EVERY: Duration = Duration::from_secs(20);
 /// How often it runs while anything is recording: every second a capture is
 /// down is air time lost, so an open window is looked at this often.
 pub const ACTIVE_TICK: Duration = Duration::from_secs(1);
+
+/// How long before a tuner recording's start its channel is asked for, so
+/// that the tuner has tuned and locked and a key picture is in hand when the
+/// recording starts. The early hold is one any viewer or other recording can
+/// take (see [`Recorder::prepare`]); it is no part of the recording's window.
+pub const TUNE_LEAD_MS: i64 = 15_000;
 /// The rule expander also runs this often, guide change or not.
 const EXPAND_EVERY: Duration = Duration::from_secs(15 * 60);
 
@@ -373,6 +380,8 @@ pub struct Plan {
     pub to_stop: Vec<Recording>,
     /// `scheduled` rows whose programme passed unstarted.
     pub to_miss: Vec<Recording>,
+    /// `scheduled` tuner rows that start within [`TUNE_LEAD_MS`].
+    pub to_prepare: Vec<Recording>,
     /// `recording` rows that lost their tuner to a higher priority: capture
     /// stops, the row stays resumable.
     pub to_suspend: Vec<Recording>,
@@ -403,7 +412,22 @@ pub fn transitions(
                 plan.to_start.push(r);
             }
             ("scheduled", Some(p)) => {
-                plan.next_due = Some(plan.next_due.map_or(p.start, |d: i64| d.min(p.start)));
+                // A tuner channel is asked for ahead of time; the tick that
+                // starts the recording is still the one at its start.
+                let lead = if crate::tuner::is_tuner_id(r.channel_stream_id) {
+                    TUNE_LEAD_MS
+                } else {
+                    0
+                };
+                let due = if p.start - lead <= now {
+                    p.start
+                } else {
+                    p.start - lead
+                };
+                plan.next_due = Some(plan.next_due.map_or(due, |d: i64| d.min(due)));
+                if lead > 0 && due == p.start {
+                    plan.to_prepare.push(r);
+                }
             }
             ("recording", Some(p)) if p.stop <= now => plan.to_stop.push(r),
             ("recording", Some(p)) => {
@@ -654,6 +678,13 @@ pub trait Recorder: Send + Sync {
     fn refresh(&self) -> impl Future<Output = ()> + Send {
         async {}
     }
+    /// `soon` are the tuner recordings about to start, all of them: have
+    /// their channels tuned if a tuner is free for it, and let go of any
+    /// channel held for a recording that is not in the list. Never at the
+    /// cost of a viewer or of another recording.
+    fn prepare(&self, _soon: &[Recording]) -> impl Future<Output = ()> + Send {
+        async {}
+    }
     /// The same channel on other source groups (the same guide number on
     /// another tuner device): `(stream id, channel name)`. The planner may
     /// record there instead.
@@ -711,6 +742,7 @@ pub async fn tick<R: Recorder>(
     }
     let pending_ids: HashSet<String> = rows.iter().map(|r| r.id.clone()).collect();
     let plan = transitions(now, rows, &decided);
+    recorder.prepare(&plan.to_prepare).await;
     let running = recorder.running();
     // A capture whose row is no longer one to record (cancelled or deleted
     // by a request that did not reach the recorder, or while it was being
@@ -968,6 +1000,10 @@ pub fn build_hub_record_args(file: &str, duration_secs: f64) -> Vec<String> {
     .map(String::from)
     .into();
     a.extend(copy_args("pipe:0", file, duration_secs));
+    // A part that continues the one before it starts between key pictures;
+    // those first frames are the recording's, not junk to drop.
+    let at = a.iter().position(|x| x == "-muxdelay").expect("copy args");
+    a.insert(at, "-copyinkf".into());
     a
 }
 
