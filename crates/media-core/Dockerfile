@@ -38,7 +38,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/build/target,sharing=locked \
     if [ -z "${CARGO_BUILD_JOBS:-}" ]; then unset CARGO_BUILD_JOBS; fi \
  && cargo build --release -p media-core \
- && cp /build/target/release/media-core /usr/local/bin/media-core-bin
+ && cp /build/target/release/media-core /usr/local/bin/media-core-bin \
+ && cp /build/target/release/marker-eval /usr/local/bin/marker-eval-bin
 
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS runtime
@@ -59,6 +60,9 @@ RUN apt-get update \
  && chown -R mediacore:mediacore /data /srv
 
 COPY --from=builder /usr/local/bin/media-core-bin /usr/local/bin/media-core
+# Scores skip-marker detection against the mounted library and a reference
+# export (`docker compose exec media-core marker-eval --help`); not a service.
+COPY --from=builder /usr/local/bin/marker-eval-bin /usr/local/bin/marker-eval
 
 # Bind 0.0.0.0 inside the container so the backend can reach it over the
 # docker network; compose publishes the port to the host's loopback only.
