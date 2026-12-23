@@ -725,18 +725,24 @@ async fn schedule_switches_the_viewer_once_per_session() {
     let io = Arc::new(h.io);
     let sched = Arc::new(Scheduler::default());
     let calls = Arc::new(Mutex::new(Vec::new()));
+    // Wait for the check itself, not for a wall-clock bound on it: the
+    // comparison is CPU work that a busy machine stretches past any bound.
+    let mut checks = 0;
     for _ in 0..2 {
         let c = calls.clone();
-        sched.schedule_live(
+        let check = sched.schedule_live(
             io.clone(),
             h.pool.clone(),
             h.r.clone(),
             Arc::new(|| true),
             move |to| c.lock().unwrap().push(to),
         );
-        crate::remux::tests::until("switch", || !calls.lock().unwrap().is_empty()).await;
+        if let Some(check) = check {
+            checks += 1;
+            check.await.unwrap();
+        }
     }
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(checks, 1, "the second poll of the session starts nothing");
     assert_eq!(*calls.lock().unwrap(), [5864]);
 }
 
@@ -747,22 +753,22 @@ async fn schedule_does_not_switch_a_viewer_who_already_left() {
     let active = Arc::new(AtomicBool::new(true));
     let calls = Arc::new(AtomicUsize::new(0));
     let (a, c) = (active.clone(), calls.clone());
-    sched.schedule_live(
-        Arc::new(h.io),
-        h.pool.clone(),
-        h.r.clone(),
-        Arc::new(move || a.load(Ordering::SeqCst)),
-        move |_| {
-            c.fetch_add(1, Ordering::SeqCst);
-        },
-    );
+    let check = sched
+        .schedule_live(
+            Arc::new(h.io),
+            h.pool.clone(),
+            h.r.clone(),
+            Arc::new(move || a.load(Ordering::SeqCst)),
+            move |_| {
+                c.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .unwrap();
     active.store(false, Ordering::SeqCst);
-    // The scheduler clears running after the final callback opportunity.
-    // A fixed delay can inspect the counter before the check has finished.
-    crate::remux::tests::until("feed check to finish after the viewer left", || {
-        !sched.running.load(Ordering::SeqCst)
-    })
-    .await;
+    // The check ends after the final callback opportunity. A fixed delay or
+    // a wall-clock bound can inspect the counter before it has finished.
+    check.await.unwrap();
+    assert!(!sched.running.load(Ordering::SeqCst));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 

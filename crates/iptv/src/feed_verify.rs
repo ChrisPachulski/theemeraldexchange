@@ -692,7 +692,8 @@ impl Scheduler {
     /// Start a check for this live session unless one already ran for it.
     /// While another check runs this returns without marking the session, so
     /// the next manifest poll tries again. `on_wrong_feed` gets the stream to
-    /// switch the viewer to.
+    /// switch the viewer to. Returns the check it started, if any: it ends
+    /// after the last moment `on_wrong_feed` could be called.
     pub fn schedule_live<I: FeedIo + 'static>(
         self: &Arc<Self>,
         io: Arc<I>,
@@ -700,11 +701,11 @@ impl Scheduler {
         r: LiveSessionRef,
         is_active: Arc<dyn Fn() -> bool + Send + Sync>,
         on_wrong_feed: impl FnOnce(i64) + Send + 'static,
-    ) {
+    ) -> Option<tokio::task::JoinHandle<()>> {
         {
             let mut started = self.started.lock().unwrap();
             if started.contains(&r.session_id) || self.running.swap(true, Ordering::SeqCst) {
-                return;
+                return None;
             }
             started.push_back(r.session_id.clone());
             if started.len() > STARTED_MEMORY {
@@ -712,7 +713,7 @@ impl Scheduler {
             }
         }
         let me = self.clone();
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let _running = Running(&me.running);
             match check_live_session(&*io, &pool, &r, &*is_active).await {
                 Ok(c) => {
@@ -738,7 +739,7 @@ impl Scheduler {
                     tracing::warn!(session_id = r.session_id, error = %e, "feed check failed")
                 }
             }
-        });
+        }))
     }
 
     /// Run `task` as the one check in flight, or None when one already runs.
