@@ -26,6 +26,8 @@ fn brk(start_secs: f64, end_secs: f64, confidence: f64) -> Break {
             aspect_differs: 0.0,
             start_kind: CutKind::BlackSilence,
             end_kind: CutKind::BlackSilence,
+            pieces: 4,
+            signs: vec!["spot lengths"],
             score: 4.0,
             refused: None,
         },
@@ -49,6 +51,7 @@ fn found(breaks: Vec<Break>) -> Result<Analysis, String> {
         new_prints: Vec::new(),
         matched_prints: Vec::new(),
         feature_bytes: 0,
+        timeline: None,
     })
 }
 

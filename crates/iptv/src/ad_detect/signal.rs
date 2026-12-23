@@ -26,10 +26,15 @@ const TH: usize = 18;
 pub const CW: usize = 80;
 pub const CH: usize = 45;
 pub const CORNER_BITS: usize = CW * CH;
-/// u64 words holding one second's edge bits for all four corners.
+/// u64 words holding one second's edge bits for one corner: a bit plane
+/// per edge direction (`logo::DIRS`).
 pub const EDGE_WORDS: usize = (4 * CORNER_BITS).div_ceil(64);
+/// The corner the logo is in is looked for at this many seconds, and again
+/// at twice and three times that. Once it is known only that corner is
+/// kept; if it is still unknown after the third look, none is (no logo).
+const CORNER_PICK_SECS: usize = 600;
 /// Gradient (|dx| + |dy| of the second's mean picture) that counts as an edge.
-const EDGE_GRADIENT: i32 = 20;
+const EDGE_GRADIENT: i32 = 12;
 
 /// Same audio the duplicate gate in media-core fingerprints.
 pub const SAMPLE_RATE: usize = 5512;
@@ -45,6 +50,8 @@ pub fn word_secs(i: usize) -> f64 {
     ((i + 1) * HK_HOP + HK_FRAME / 2) as f64 / SAMPLE_RATE as f64
 }
 const HK_BANDS: usize = 33;
+/// Bands of the coarse spectrum kept per hop (four fingerprint bands each).
+pub const SPECTRUM_BANDS: usize = 8;
 const HK_LO_HZ: f64 = 300.0;
 const HK_HI_HZ: f64 = 2000.0;
 /// A frame quieter than this (RMS of full scale) hashes noise: not matched.
@@ -67,15 +74,23 @@ pub struct Features {
     /// Per second: black bar size (rows at the top, columns at the left) of a
     /// lit frame, or None when every frame of the second was dark.
     pub bars: Vec<Option<(u8, u8)>>,
-    /// Per second: EDGE_WORDS words of corner edge bits, and whether the
-    /// second had a picture to take edges from.
+    /// Per second: the corner edge bits (EDGE_WORDS words for each corner
+    /// kept), and whether the second had a picture to take edges from.
     pub edges: Vec<u64>,
     pub edge_info: Vec<bool>,
+    /// The one corner whose edges are kept, once the logo's is known; None
+    /// while all four are kept.
+    pub edge_corner: Option<usize>,
+    /// The logo was looked for three times and not found: no edges kept.
+    pub edges_dropped: bool,
     /// Per BLOCK of audio: level in dBFS, clamped to -100..=0.
     pub level_db: Vec<i8>,
     /// Per HK_HOP of audio: the fingerprint word and whether it is usable.
     pub words: Vec<u32>,
     pub word_ok: Vec<bool>,
+    /// Per HK_HOP of audio: the sound's spectrum, as dB in SPECTRUM_BANDS
+    /// bands from 300 to 2000 Hz (what the sound is like, apart from the words).
+    pub spectrum: Vec<[u8; SPECTRUM_BANDS]>,
 }
 
 impl Features {
@@ -99,7 +114,7 @@ impl Features {
             + self.edges.len() * 8
             + self.edge_info.len()
             + self.level_db.len()
-            + self.words.len() * 5
+            + self.words.len() * (5 + SPECTRUM_BANDS)
     }
 }
 
@@ -175,11 +190,14 @@ impl VideoAnalyzer {
         self.out.luma_std.push(std.round().min(255.0) as u8);
         self.out.diff.push(diff.round().min(255.0) as u8);
 
-        // Bars and corners only from a frame with a picture in it.
-        if mean >= 40.0 && std >= 12.0 {
-            if self.second_bars.is_none() {
-                self.second_bars = Some(bars(frame));
-            }
+        // Bars only from a frame with a lit picture in it.
+        if mean >= 40.0 && std >= 12.0 && self.second_bars.is_none() {
+            self.second_bars = Some(bars(frame));
+        }
+        // Corners from every frame that is not black: a logo shows on a dark
+        // scene too, and a dark advertisement shows that it is not there.
+        let black = mean <= BLACK_MEAN as f64 && std <= BLACK_STD as f64;
+        if !black {
             for c in 0..4 {
                 let (x0, y0) = corner_origin(c);
                 let dst = &mut self.corner_sum[c * CORNER_BITS..(c + 1) * CORNER_BITS];
@@ -199,23 +217,37 @@ impl VideoAnalyzer {
     }
 
     fn close_second(&mut self) {
-        let start = self.out.edges.len();
-        self.out.edges.resize(start + EDGE_WORDS, 0);
         // A second that is mostly dark frames says nothing about the logo.
         let info = self.corner_frames as usize * 2 > self.frames_in_second;
-        if info {
-            let k = self.corner_frames as i32;
-            let bits = &mut self.out.edges[start..];
-            for c in 0..4 {
-                let a = &self.corner_sum[c * CORNER_BITS..(c + 1) * CORNER_BITS];
-                for y in 1..CH - 1 {
-                    for x in 1..CW - 1 {
-                        let i = y * CW + x;
-                        let gx = a[i + 1] as i32 - a[i - 1] as i32;
-                        let gy = a[i + CW] as i32 - a[i - CW] as i32;
-                        if gx.abs() + gy.abs() >= EDGE_GRADIENT * k {
-                            let bit = c * CORNER_BITS + i;
-                            bits[bit / 64] |= 1 << (bit % 64);
+        if !self.out.edges_dropped {
+            let corners = match self.out.edge_corner {
+                Some(c) => c..c + 1,
+                None => 0..4,
+            };
+            let start = self.out.edges.len();
+            self.out.edges.resize(start + corners.len() * EDGE_WORDS, 0);
+            if info {
+                let k = self.corner_frames as i32;
+                for (slot, c) in corners.enumerate() {
+                    let bits = &mut self.out.edges[start + slot * EDGE_WORDS..];
+                    let a = &self.corner_sum[c * CORNER_BITS..(c + 1) * CORNER_BITS];
+                    for y in 1..CH - 1 {
+                        for x in 1..CW - 1 {
+                            let i = y * CW + x;
+                            let gx = a[i + 1] as i32 - a[i - 1] as i32;
+                            let gy = a[i + CW] as i32 - a[i - CW] as i32;
+                            if gx.abs() + gy.abs() >= EDGE_GRADIENT * k {
+                                // The plane of the way it brightens: right,
+                                // left, down, up.
+                                let dir = match (gx.abs() >= gy.abs(), gx > 0, gy > 0) {
+                                    (true, true, _) => 0,
+                                    (true, false, _) => 1,
+                                    (false, _, true) => 2,
+                                    (false, _, false) => 3,
+                                };
+                                let bit = dir * CORNER_BITS + i;
+                                bits[bit / 64] |= 1 << (bit % 64);
+                            }
                         }
                     }
                 }
@@ -226,6 +258,38 @@ impl VideoAnalyzer {
         self.corner_sum.fill(0);
         self.corner_frames = 0;
         self.frames_in_second = 0;
+        let seconds = self.out.edge_info.len();
+        if self.out.edge_corner.is_none()
+            && !self.out.edges_dropped
+            && seconds.is_multiple_of(CORNER_PICK_SECS)
+        {
+            self.pick_corner(seconds / CORNER_PICK_SECS >= 3);
+        }
+    }
+
+    /// Four corners of edge maps are four times the memory: find the logo's
+    /// corner in what has been seen and keep only that one from here on.
+    fn pick_corner(&mut self, last_look: bool) {
+        let maps = super::logo::EdgeMaps {
+            words: &self.out.edges,
+            corner: None,
+        };
+        match super::logo::learn(&maps, &self.out.edge_info) {
+            Some(logo) => {
+                let c = logo.corner;
+                let mut kept = Vec::with_capacity(self.out.edges.len() / 4);
+                for second in self.out.edges.chunks_exact(4 * EDGE_WORDS) {
+                    kept.extend_from_slice(&second[c * EDGE_WORDS..(c + 1) * EDGE_WORDS]);
+                }
+                self.out.edges = kept;
+                self.out.edge_corner = Some(c);
+            }
+            None if last_look => {
+                self.out.edges = Vec::new();
+                self.out.edges_dropped = true;
+            }
+            None => {}
+        }
     }
 
     pub fn finish(mut self) -> Features {
@@ -316,6 +380,7 @@ pub struct AudioAnalyzer {
     level_db: Vec<i8>,
     words: Vec<u32>,
     word_ok: Vec<bool>,
+    spectrum: Vec<[u8; SPECTRUM_BANDS]>,
     block_sq: f64,
     block_n: usize,
     /// The samples of the frame being filled, oldest first.
@@ -339,6 +404,7 @@ impl Default for AudioAnalyzer {
             level_db: Vec::new(),
             words: Vec::new(),
             word_ok: Vec::new(),
+            spectrum: Vec::new(),
             block_sq: 0.0,
             block_n: 0,
             window: Vec::with_capacity(HK_FRAME),
@@ -407,6 +473,17 @@ impl AudioAnalyzer {
             self.words.push(word);
             self.word_ok
                 .push((energy / HK_FRAME as f64).sqrt() >= HK_SILENCE_RMS);
+            let mut coarse = [0u8; SPECTRUM_BANDS];
+            for (k, c) in coarse.iter_mut().enumerate() {
+                let hi = if k + 1 == SPECTRUM_BANDS {
+                    HK_BANDS
+                } else {
+                    4 * k + 4
+                };
+                let power: f64 = bands[4 * k..hi].iter().sum();
+                *c = (10.0 * (power + 1.0).log10()).clamp(0.0, 255.0) as u8;
+            }
+            self.spectrum.push(coarse);
         }
         self.previous = Some(bands);
     }
@@ -416,6 +493,7 @@ impl AudioAnalyzer {
         out.level_db = self.level_db;
         out.words = self.words;
         out.word_ok = self.word_ok;
+        out.spectrum = self.spectrum;
     }
 }
 
@@ -744,7 +822,7 @@ mod tests {
         // Two seconds: the first has no bars, the second is all lit too.
         assert_eq!(f.bars, vec![Some((0, 0)), Some((0, 0))]);
         assert_eq!(f.edge_info, vec![true, true]);
-        assert_eq!(f.edges.len(), 2 * EDGE_WORDS);
+        assert_eq!(f.edges.len(), 2 * 4 * EDGE_WORDS);
     }
 
     #[test]
@@ -772,9 +850,52 @@ mod tests {
             (f.video_secs(), f.bars.len(), f.edge_info.len()),
             (60.0, 60, 60)
         );
-        let per_sec = f.heap_bytes() as f64 / 60.0;
-        let three_hours_mb = per_sec * 3.0 * 3600.0 / 1048576.0;
-        assert!((15.0..24.0).contains(&three_hours_mb), "{three_hours_mb}");
+        // All four corners are kept until the logo's is known...
+        assert_eq!(f.edges.len(), 60 * 4 * EDGE_WORDS);
+        let mb = |bytes: f64| bytes / 1048576.0;
+        let one_corner = (EDGE_WORDS * 8) as f64;
+        let rest = (f.heap_bytes() - f.edges.len() * 8) as f64 / 60.0;
+        // ...which is looked for three times, the last at half an hour: at
+        // worst 30 minutes of four corners, 13 MB, and then none at all.
+        let worst_before_pick = mb(3.0 * CORNER_PICK_SECS as f64 * (rest + 4.0 * one_corner));
+        assert!(worst_before_pick < 14.0, "{worst_before_pick}");
+        // With the corner known, one corner a second: 3 h is about 20 MB.
+        let three_hours = mb(3.0 * 3600.0 * (rest + one_corner));
+        assert!((15.0..24.0).contains(&three_hours), "{three_hours}");
+    }
+
+    #[test]
+    fn once_the_logos_corner_is_known_only_that_corner_is_kept() {
+        // Ten minutes of changing picture with a white box top-right.
+        let mut r = crate::ad_detect::logo::tests::rng(5);
+        let mut video = VideoAnalyzer::default();
+        let mut frame = vec![0u8; FRAME_BYTES];
+        for i in 0..CORNER_PICK_SECS * FPS + FPS {
+            if i % 7 == 0 {
+                // A new picture: soft blobs, different every time.
+                let (a, b, c) = (r() * 0.2, r() * 0.2, 60.0 + r() * 80.0);
+                for (p, v) in frame.iter_mut().enumerate() {
+                    let (x, y) = ((p % W) as f64, (p / W) as f64);
+                    *v = (c + 40.0 * (x * a).sin() * (y * b).cos()) as u8;
+                }
+                for y in 12..24 {
+                    frame[y * W + 270..y * W + 300].fill(235);
+                }
+            }
+            video.push(&frame);
+        }
+        let f = video.finish();
+        assert_eq!(f.edge_corner, Some(1));
+        assert!(!f.edges_dropped);
+        assert_eq!(f.edge_info.len(), CORNER_PICK_SECS + 1);
+        assert_eq!(f.edges.len(), (CORNER_PICK_SECS + 1) * EDGE_WORDS);
+        let maps = crate::ad_detect::logo::EdgeMaps {
+            words: &f.edges,
+            corner: f.edge_corner,
+        };
+        let logo = crate::ad_detect::logo::learn(&maps, &f.edge_info).unwrap();
+        assert_eq!(logo.corner, 1);
+        assert!(logo.presence.iter().all(|&v| v > 0.8));
     }
 
     fn tone(hz: f64, secs: f64, amp: f64) -> Vec<i16> {
@@ -802,6 +923,8 @@ mod tests {
         pieces.finish(&mut b);
         assert_eq!(a.level_db, b.level_db);
         assert_eq!(a.words, b.words);
+        assert_eq!(a.spectrum, b.spectrum);
+        assert_eq!(a.spectrum.len(), a.words.len());
         assert_eq!(a.level_db.len(), pcm.len() / BLOCK);
         assert_eq!(a.words.len(), (pcm.len() - HK_FRAME) / HK_HOP);
         // A 0.5 sine is -9 dBFS RMS; digital silence is the floor.

@@ -30,6 +30,9 @@
 //!   --json FILE              Also write the JSON report to FILE.
 //!   --json-only              Print only the JSON report.
 //!   --verbose                Print every candidate break and its evidence.
+//!   --trace DIR              Write DIR/<recording>.trace.csv: per second the
+//!                            logo presence, the level, the hard cuts and the
+//!                            segment boundaries the breaks were built from.
 //! ```
 //!
 //! Per file and overall it prints: the share of labelled ad seconds found,
@@ -71,6 +74,7 @@ struct Args {
     json: Option<PathBuf>,
     json_only: bool,
     verbose: bool,
+    trace: Option<PathBuf>,
 }
 
 fn usage() -> ! {
@@ -78,7 +82,7 @@ fn usage() -> ! {
         "usage: ad-eval [--labels FILE] [--comskip-dir [NAME=]DIR]... [--channels-holdout FILE]\n\
          \x20              [--min-confidence X] [--spot-tolerance SECS] [--no-library]\n\
          \x20              [--ffmpeg PATH] [--timeout-secs N] [--json FILE] [--json-only]\n\
-         \x20              [--verbose] <RECORDING>...\n\
+         \x20              [--verbose] [--trace DIR] <RECORDING>...\n\
          See the top of crates/iptv/src/bin/ad_eval.rs."
     );
     std::process::exit(2)
@@ -97,6 +101,7 @@ fn parse_args() -> Args {
         json: None,
         json_only: false,
         verbose: false,
+        trace: None,
     };
     let mut it = std::env::args().skip(1);
     let number =
@@ -122,6 +127,7 @@ fn parse_args() -> Args {
             "--json" => a.json = Some(value().into()),
             "--json-only" => a.json_only = true,
             "--verbose" => a.verbose = true,
+            "--trace" => a.trace = Some(value().into()),
             "-h" | "--help" => usage(),
             flag if flag.starts_with("--") => usage(),
             _ => a.files.push(arg.into()),
@@ -152,6 +158,35 @@ fn comskip_spans(dir: &Path, file: &Path) -> Result<Vec<Span>, String> {
         return eval::parse_comskip_txt(&read(&txt));
     }
     Err(format!("no {} or .txt", edl.display()))
+}
+
+/// Per second: logo presence, level, hard cuts, and the boundaries in it.
+fn trace_csv(t: &iptv::ad_detect::breaks::Timeline) -> String {
+    use iptv::ad_detect::breaks::boundaries;
+    let bounds = boundaries(t);
+    let mut out = String::from("sec,logo,level_db,hard_cuts,audio_change,boundaries\n");
+    for sec in 0..t.duration.ceil() as usize {
+        let inside = |x: f64| x >= sec as f64 && x < sec as f64 + 1.0;
+        let logo = t.logo.as_ref().and_then(|l| l.get(sec));
+        let marks: Vec<String> = bounds
+            .iter()
+            .filter(|b| inside(b.secs))
+            .map(|b| format!("{:?}@{:.2}[{:.2}..{:.2}]", b.kind, b.secs, b.lo, b.hi))
+            .collect();
+        out.push_str(&format!(
+            "{sec},{},{},{},{:.2},{}\n",
+            logo.map_or_else(String::new, |v| format!("{v:.2}")),
+            t.second_db
+                .get(sec)
+                .map_or_else(String::new, |v| format!("{v:.1}")),
+            t.hard_cuts.iter().filter(|c| inside(c.secs)).count(),
+            t.audio_scores
+                .get(2 * sec..(2 * sec + 2).min(t.audio_scores.len()))
+                .map_or(0.0, |v| v.iter().copied().fold(0.0, f32::max)),
+            marks.join(" "),
+        ));
+    }
+    out
 }
 
 fn fmt(v: Option<f64>, digits: usize) -> String {
@@ -215,6 +250,13 @@ fn main() {
                 continue;
             }
         };
+        if let (Some(dir), Some(t)) = (&args.trace, &a.timeline) {
+            let _ = std::fs::create_dir_all(dir);
+            let path = dir.join(format!("{name}.trace.csv"));
+            if let Err(e) = std::fs::write(&path, trace_csv(t)) {
+                eprintln!("ad-eval: {}: {e}", path.display());
+            }
+        }
         let hours = a.duration_secs / 3600.0;
         let (cpu, wall) = (a.stats.cpu_secs / hours, a.stats.wall_secs / hours);
         cpu_total += a.stats.cpu_secs;
