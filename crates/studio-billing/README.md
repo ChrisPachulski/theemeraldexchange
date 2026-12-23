@@ -254,7 +254,8 @@ A transaction whose debits and credits differ is refused by `Ledger::post`.
   event id and by the id of the refund or dispute. An event about something
   not yet known (a dispute closing before the engine heard it open) is parked
   and applied when its prerequisite arrives (`parked_webhooks()` shows what is
-  waiting). Each fact is booked at the instant the provider says it happened,
+  waiting; an event about a charge the engine never made stays there). A
+  malformed event (non-positive amount) is rejected. Each fact is booked at the instant the provider says it happened,
   so the books do not depend on arrival order.
 
 ### Entitlement
@@ -325,7 +326,7 @@ Deliberately different from Stripe:
 - Only Stripe's classic proration mode is implemented (credit based on the
   current price), not `billing_mode=flexible`.
 
-Not built: tax, multiple subscriptions per member at once (one live
+Not built: pruning of stored idempotency results (they are kept for good), tax, multiple subscriptions per member at once (one live
 subscription per member), multiple items or quantities per subscription,
 coupons on rentals, redemption limits and expiry on coupons, 3-D Secure
 recovery flows, payout reconciliation webhooks, webhook signature

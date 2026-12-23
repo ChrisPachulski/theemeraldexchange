@@ -332,6 +332,7 @@ pub fn run(sc: &Scenario, opts: RunOptions) -> RunOutput {
                 IngestResult::Applied => stats.webhooks_delivered += 1,
                 IngestResult::Duplicate => stats.webhooks_duplicate += 1,
                 IngestResult::Parked => stats.webhooks_parked += 1,
+                IngestResult::Rejected => panic!("simulator sent a malformed event"),
             },
             Step::Payout { tenant, n } => {
                 let id = ids[tenant].tenant;
@@ -566,6 +567,7 @@ pub fn run(sc: &Scenario, opts: RunOptions) -> RunOutput {
             IngestResult::Applied => stats.webhooks_delivered += 1,
             IngestResult::Duplicate => stats.webhooks_duplicate += 1,
             IngestResult::Parked => stats.webhooks_parked += 1,
+            IngestResult::Rejected => panic!("simulator sent a malformed event"),
         }
     }
 

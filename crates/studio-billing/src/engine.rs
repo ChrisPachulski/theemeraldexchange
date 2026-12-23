@@ -109,6 +109,9 @@ pub enum IngestResult {
     Duplicate,
     /// Refers to something not known yet; kept and applied when it arrives.
     Parked,
+    /// Malformed (a negative or zero amount, a fee returned that exceeds the
+    /// fee): ignored, nothing booked.
+    Rejected,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -644,7 +647,7 @@ impl Engine {
             description: format!("invoice {}", id.0),
         };
         let outcome = match p.charge(&req) {
-            Ok(ChargeOutcome::Succeeded { charge, fee }) => Ok((charge, fee)),
+            Ok(ChargeOutcome::Succeeded { charge, fee }) => Ok((charge, fee.max(0))),
             Ok(ChargeOutcome::Declined { code }) => Err(code),
             // A provider outage is treated as a failed attempt: dunning (or
             // the caller) retries later with a fresh attempt key.
@@ -1448,7 +1451,7 @@ impl Engine {
                 description: format!("product {}", product.0),
             };
             let (charge_ref, fee) = match p.charge(&req).map_err(BillingError::Provider)? {
-                ChargeOutcome::Succeeded { charge, fee } => (charge, fee),
+                ChargeOutcome::Succeeded { charge, fee } => (charge, fee.max(0)),
                 ChargeOutcome::Declined { code } => {
                     return Err(BillingError::PaymentFailed {
                         code,
@@ -1647,6 +1650,9 @@ impl Engine {
                 amount,
                 at,
             } => {
+                if *amount <= 0 {
+                    return Some(IngestResult::Rejected);
+                }
                 if self.s.refund_refs.contains(refund) {
                     return Some(IngestResult::Duplicate);
                 }
@@ -1661,6 +1667,9 @@ impl Engine {
                 fee,
                 at,
             } => {
+                if *amount <= 0 || *fee < 0 {
+                    return Some(IngestResult::Rejected);
+                }
                 if self.s.disputes.contains_key(dispute) {
                     return Some(IngestResult::Duplicate);
                 }
@@ -1698,6 +1707,9 @@ impl Engine {
                 at,
             } => {
                 let d = self.s.disputes.get_mut(dispute)?;
+                if !(0..=d.fee).contains(fee_returned) {
+                    return Some(IngestResult::Rejected);
+                }
                 if d.status != DisputeStatus::Open {
                     return Some(IngestResult::Duplicate);
                 }

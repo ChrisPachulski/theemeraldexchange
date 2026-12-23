@@ -165,6 +165,18 @@ fn dispute_lost_out_of_order_and_duplicated() {
             at: ts(2025, 1, 20, 0, 0, 0),
         },
     };
+    // A malformed event books nothing and does not bring the engine down.
+    let bad = WebhookEvent {
+        id: "evt_bad".into(),
+        kind: WebhookKind::RefundCreated {
+            refund: "re_bad".into(),
+            charge: w.e.charges()[0].provider_ref.clone(),
+            amount: -5,
+            at: ts(2025, 1, 2, 0, 0, 0),
+        },
+    };
+    assert_eq!(w.e.ingest_webhook(bad), IngestResult::Rejected);
+    assert_eq!(w.balance(Account::Refunds), 0);
     assert_eq!(w.e.ingest_webhook(closed.clone()), IngestResult::Parked);
     assert_eq!(w.e.ingest_webhook(closed.clone()), IngestResult::Duplicate);
     assert_eq!(w.balance(Account::Clearing), cash);
