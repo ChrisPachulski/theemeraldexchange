@@ -148,8 +148,8 @@ services:
       # Disk cap for resized posters/covers and fetched TMDB originals, kept
       # in the media-core-db volume under /data/images.
       MEDIA_IMAGE_CACHE_MB: "${MEDIA_IMAGE_CACHE_MB:-2048}"
-      # Index the library's text subtitles into /data/moments.db (about 40 MB
-      # per 1,000 files) for "find a moment". Off unless 1.
+      # Index the library's text subtitles into /data/moments.db (about 30 MB
+      # per 1,000 episodes) for "find a moment". Off unless 1.
       MOMENTS_ENABLED: "${MOMENTS_ENABLED:-}"
       RUST_LOG: "media_core=info"
 

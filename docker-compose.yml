@@ -378,7 +378,7 @@ services:
       # default; off parks it. Flags only, never moves a file.
       MEDIA_LANGUAGE_GATE: "${MEDIA_LANGUAGE_GATE:-on}"
       # Index subtitles for "find a moment" (src/moments) into /data/moments.db,
-      # about 1.3 GB for 32,000 files. Off unless 1. Embedded tracks are copied
+      # about 1 GB for 32,000 episodes. Off unless 1. Embedded tracks are copied
       # out by the transcoder, one file at a time and only while it is idle.
       MOMENTS_ENABLED: "${MOMENTS_ENABLED:-}"
       RUST_LOG: "${MEDIA_CORE_LOG:-media_core=info}"
