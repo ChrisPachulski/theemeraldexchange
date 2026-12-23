@@ -310,6 +310,11 @@ pub fn ffmpeg_stderr(data: &[u8]) {
     crate::remux::fuzz::stderr(data);
 }
 
+/// A live feed on its way to ffmpeg: HTTP framing and transport stream packets.
+pub fn live_feed(data: &[u8]) {
+    crate::egress::tap::fuzz(data);
+}
+
 /// The freeze watcher's sample: thumbnails, framecrc text, playlist window.
 pub fn picture_sample(data: &[u8]) {
     crate::remux::fuzz::picture(data);
