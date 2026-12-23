@@ -4,7 +4,7 @@
 //! measure, over filters that are short at a low sample rate, so what it improves is what is
 //! judged. Phase is left free: only the power that reaches a seat counts.
 
-use std::f64::consts::PI;
+use std::{f64::consts::PI, ops::Range};
 
 use crate::{
     Layout,
@@ -93,6 +93,14 @@ pub(crate) fn low_edges(rooms: &[Room], lfe: Option<usize>) -> Vec<f64> {
         .collect()
 }
 
+/// The grid points from the lowest edge up: what at least one speaker can play. Judged on more,
+/// a design would tilt everything towards bass that is not there.
+pub(crate) fn playable(edges: &[f64], smoother: &Smoother) -> Range<usize> {
+    let lowest = edges.iter().copied().fold(HIGH_HZ / 2.0, f64::min);
+    let first = smoother.hz.iter().position(|hz| *hz >= lowest);
+    first.unwrap_or(0)..smoother.hz.len()
+}
+
 /// Average over spots of one speaker's power, on every bin the rooms have.
 fn mean_power(rooms: &[Room], speaker: usize) -> Vec<f64> {
     let mut power = vec![0.0; rooms.first().map_or(0, |room| room[speaker].len())];
@@ -135,7 +143,7 @@ pub(crate) fn with_neighbours(rooms: &[Room], seats: &[u32]) -> Vec<Room> {
 struct Aim {
     low_db: f64,
     high_db: f64,
-    points: usize,
+    points: Range<usize>,
     weight: f64,
 }
 
@@ -189,26 +197,27 @@ impl<'a> Design<'a> {
             })
             .collect();
 
-        let bass = |power: &[f64], points: usize| -> f64 {
-            mean(&smoother.over_target_db(power)[..points]) - db(scale)
+        let bass = |power: &[f64], points: &Range<usize>| -> f64 {
+            mean(&smoother.over_target_db(power)[points.clone()]) - db(scale)
         };
         let mid = |power: &[f64]| db(mean(&power[305..BINS])) - db(scale);
-        let aim = |levels: &[f64], points: usize, weight: f64| Aim {
+        let aim = |levels: &[f64], points: &Range<usize>, weight: f64| Aim {
             low_db: levels.iter().copied().fold(f64::INFINITY, f64::min) - LEVEL_ROOM_DB,
             high_db: levels.iter().copied().fold(f64::NEG_INFINITY, f64::max) + LEVEL_ROOM_DB,
-            points,
+            points: points.clone(),
             weight,
         };
-        let everything = smoother.hz.len();
+        let everything = playable(edges, smoother);
         let inputs = powers
             .iter()
             .enumerate()
             .map(|(input, power)| {
                 if Some(input) == layout.lfe() {
-                    let points = smoother.hz.iter().filter(|hz| **hz <= 110.0).count();
-                    aim(&[bass(power, points)], points, 0.5)
+                    let end = smoother.hz.iter().filter(|hz| **hz <= 110.0).count();
+                    let points = everything.start.min(end / 2)..end;
+                    aim(&[bass(power, &points)], &points, 0.5)
                 } else {
-                    aim(&[bass(power, everything), mid(power)], everything, 0.5)
+                    aim(&[bass(power, &everything), mid(power)], &everything, 0.5)
                 }
             })
             .collect();
@@ -220,7 +229,7 @@ impl<'a> Design<'a> {
             .iter()
             .filter(|hz| **hz <= BASS_LEVEL_HZ)
             .count();
-        let levels = [bass(&sum, everything), mid(&sum)];
+        let levels = [bass(&sum, &everything), mid(&sum)];
 
         let per_bin = |value: &dyn Fn(usize, usize) -> f64| -> Vec<Vec<f64>> {
             (0..BINS)
@@ -245,8 +254,8 @@ impl<'a> Design<'a> {
                 }
             }),
             inputs,
-            total: aim(&levels, everything, 1.0),
-            average: aim(&levels, everything, 2.0),
+            total: aim(&levels, &everything, 1.0),
+            average: aim(&levels, &everything, 2.0),
             measured: rooms.len(),
             bass_db: raise_db
                 + mean(
@@ -272,7 +281,7 @@ impl<'a> Design<'a> {
         taps
     }
 
-    fn outputs(&self, input: usize, bin: usize) -> std::ops::Range<usize> {
+    fn outputs(&self, input: usize, bin: usize) -> Range<usize> {
         if self.strength.shared && (bin as f64) < SHARED_HZ.1 {
             0..self.speakers
         } else {
@@ -452,16 +461,19 @@ impl<'a> Design<'a> {
     /// Mean squared distance from the target, and its slope over `power` added to `push`.
     fn unevenness(&self, power: &[f64], aim: &Aim, share: f64, push: &mut [f64]) -> f64 {
         let smooth = self.smoother.smooth(power);
-        let mut off: Vec<f64> = smooth[..aim.points]
+        let mut off: Vec<f64> = smooth[aim.points.clone()]
             .iter()
-            .zip(&self.smoother.target_db)
+            .zip(&self.smoother.target_db[aim.points.clone()])
             .map(|(power, target)| db(*power) - target)
             .collect();
         let level = mean(&off).clamp(aim.low_db, aim.high_db);
         off.iter_mut().for_each(|x| *x -= level);
-        let weight = aim.weight * share / aim.points as f64;
-        for ((off, smooth), (first, weights)) in off.iter().zip(&smooth).zip(&self.smoother.weights)
-        {
+        let weight = aim.weight * share / aim.points.len() as f64;
+        let grid = smooth
+            .iter()
+            .zip(&self.smoother.weights)
+            .skip(aim.points.start);
+        for (off, (smooth, (first, weights))) in off.iter().zip(grid) {
             let slope = weight * 2.0 * off * 10.0 / std::f64::consts::LN_10 / smooth.max(1e-30);
             for (push, weight) in push[*first..].iter_mut().zip(weights) {
                 *push += slope * weight;

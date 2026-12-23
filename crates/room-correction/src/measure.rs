@@ -76,6 +76,11 @@ impl Smoother {
     pub fn unevenness(&self, power: &[f64]) -> f64 {
         deviation(&self.over_target_db(power))
     }
+
+    /// Unevenness over some of the grid points.
+    pub fn unevenness_in(&self, power: &[f64], points: &std::ops::Range<usize>) -> f64 {
+        deviation(&self.over_target_db(power)[points.clone()])
+    }
 }
 
 /// Mean bass level over mean midrange level in dB, `power` being on 1 Hz bins beyond [`MID_HZ`].

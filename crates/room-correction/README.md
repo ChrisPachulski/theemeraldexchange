@@ -31,8 +31,9 @@ channel may use more than one speaker, below 150 Hz only. Rules that hold for ev
   2 kHz. The measure below cannot see a level, so evenness must not be bought with less bass.
 - Overall level is lowered by the headroom a bass-heavy programme needs, at most 4 dB. Rarer peaks
   can still go past full scale, so a limiter must follow the filters; playback has one.
-- The answer must beat the untouched sound at spots left out of the design. Otherwise the
-  profile is "no correction".
+- The answer must beat the untouched sound at spots left out of the design, both on the measure
+  below and within the part of 30 to 300 Hz the speakers can play. Otherwise the profile is
+  "no correction".
 
 Correction decodes the track, so Atmos height channels are lost while it is on. A receiver's
 own room correction must be off.
