@@ -5682,6 +5682,282 @@
       "token": null
     },
     {
+      "access": "rated",
+      "at": "/api/media/content-marks/{title}",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/content-marks/{kind}/{id}",
+      "purpose": "where a title's filtered scenes are",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "member",
+      "at": "/api/media/content-reports",
+      "body": {
+        "kind": "missed",
+        "media_id": 1,
+        "media_kind": "movie",
+        "position_ms": 5
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/content-reports",
+      "purpose": "reports a wrong or missed cut",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/media/content-marks",
+      "body": {
+        "analyzer_version": "x",
+        "checked": [],
+        "duration_ms": 1000,
+        "marks": [],
+        "media_id": 1,
+        "media_kind": "movie"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "PUT",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/content-marks",
+      "purpose": "stores what the analyzer found in a title",
+      "rid": null,
+      "section": null,
+      "send": "PUT",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/media/content-marks/manual",
+      "body": {
+        "action": "skip",
+        "category": "sex",
+        "end_ms": 9,
+        "level": 1,
+        "media_id": 1,
+        "media_kind": "movie",
+        "start_ms": 1
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/content-marks/manual",
+      "purpose": "adds a filter mark for everyone",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/media/content-marks/review",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/content-marks/review",
+      "purpose": "the titles waiting for a filter review",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/media/content-marks/review/movie/1",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/content-marks/review/{kind}/{id}",
+      "purpose": "every filter mark of a title",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/media/content-marks/1",
+      "body": {
+        "status": "approved"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "PUT",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/content-marks/{id}",
+      "purpose": "decides on a filter mark",
+      "rid": null,
+      "section": null,
+      "send": "PUT",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/media/content-marks/reviewed",
+      "body": {
+        "categories": [
+          "sex"
+        ],
+        "media_id": 1,
+        "media_kind": "movie"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/content-marks/reviewed",
+      "purpose": "signs a title's filter review off",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/media/content-marks/1",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "DELETE",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/content-marks/{id}",
+      "purpose": "deletes a filter mark",
+      "rid": null,
+      "section": null,
+      "send": "DELETE",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/media/content-reports",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/content-reports",
+      "purpose": "who reported which cut",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
       "access": "admin",
       "at": "/api/media/subtitles/movie/1/download",
       "body": {

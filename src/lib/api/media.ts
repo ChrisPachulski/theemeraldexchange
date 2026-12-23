@@ -10,6 +10,8 @@ import { mediaImage } from './images'
 import { withTimeout, type RequestOpts } from './timeout'
 import { notifySessionExpiredResponse } from '../sessionExpiry'
 import { getPlaybackPrefs } from '../playbackPrefs'
+import type { ContentMarks, FilterCategory } from '../familyFilters'
+import type { FilmReview, MarkPatch, NewMark, ReviewFilms, ReviewKind, ReviewMark } from '../contentReview'
 
 const BASE = '/api/media'
 
@@ -35,14 +37,17 @@ async function get<T>(
 }
 
 async function post<T, B>(path: string, body: B, opts?: RequestOpts): Promise<T> {
+  return send('POST', path, body, opts)
+}
+
+async function send<T, B>(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: B, opts?: RequestOpts): Promise<T> {
   const { signal, timeout } = withTimeout(opts)
   let res: Response
   try {
     res = await fetch(apiUrl(`${BASE}${path}`), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method,
+      ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       credentials: 'include',
-      body: JSON.stringify(body),
       signal,
     })
   } catch (err) {
@@ -340,6 +345,34 @@ type RawMarkerRow = {
   end_secs: number
   start_ms?: number | null
   end_ms?: number | null
+}
+
+/** A viewer's report on the family filters at one point of a title:
+ *  `missed` = something should have been cut here, `wrong_cut` = this cut
+ *  should not have happened. */
+export type ContentReport = {
+  kind: PlayableKind
+  id: number
+  report: 'missed' | 'wrong_cut'
+  positionMs: number
+  category?: FilterCategory
+}
+
+type ContentReportBody = {
+  media_kind: PlayableKind
+  media_id: number
+  kind: 'missed' | 'wrong_cut'
+  position_ms: number
+  category?: FilterCategory
+}
+
+/** A stored report as an admin reads it (GET /content-reports). */
+export type ContentReportRow = {
+  id: number
+  kind: 'missed' | 'wrong_cut'
+  position_ms: number
+  category: FilterCategory | null
+  created_at: string
 }
 
 /** A chapter embedded in the title's file (media-core reads it with ffprobe). */
@@ -949,6 +982,84 @@ export const mediaApi = {
         startSecs: m.start_ms != null ? m.start_ms / 1000 : m.start_secs,
         endSecs: m.end_ms != null ? m.end_ms / 1000 : m.end_secs,
       })),
+    ),
+
+  /** Family-filter marks for one title, ordered by start. `analysis: null`
+   *  means the film has not been checked. Marks stay in the wire shape
+   *  (snake_case ms): they feed buildCutPlan, shared with the other clients. */
+  contentMarks: (kind: PlayableKind, id: number, req?: RequestOpts): Promise<ContentMarks> =>
+    get<Partial<ContentMarks>>(`/content-marks/${kind}/${id}`, undefined, req).then((r) => ({
+      analysis: r.analysis ?? null,
+      items: r.items ?? [],
+    })),
+
+  /** "Missed one" / "Should not have cut" at the current position. */
+  reportContent: (report: ContentReport, req?: RequestOpts) =>
+    post<{ ok: boolean }, ContentReportBody>(
+      '/content-reports',
+      {
+        media_kind: report.kind,
+        media_id: report.id,
+        kind: report.report,
+        position_ms: Math.max(0, Math.round(report.positionMs)),
+        ...(report.category ? { category: report.category } : {}),
+      },
+      req,
+    ),
+
+  /** Admin: every analyzed title, the ones still needing review first. */
+  reviewFilms: (req?: RequestOpts): Promise<ReviewFilms> =>
+    get<Partial<ReviewFilms>>('/content-marks/review', undefined, req).then((r) => ({
+      auto: r.auto ?? [],
+      films: r.films ?? [],
+    })),
+
+  /** Admin: every mark of one title with its status. */
+  reviewFilm: (kind: ReviewKind, id: number, req?: RequestOpts): Promise<FilmReview> =>
+    get<Partial<FilmReview>>(`/content-marks/review/${kind}/${id}`, undefined, req).then((r) => ({
+      title: r.title ?? null,
+      auto: r.auto ?? [],
+      analysis: r.analysis ?? null,
+      items: r.items ?? [],
+    })),
+
+  /** Admin: approve, reject or adjust one mark. */
+  updateMark: (id: number, patch: MarkPatch, req?: RequestOpts) =>
+    send<{ ok: boolean; mark: ReviewMark }, MarkPatch>('PUT', `/content-marks/${id}`, patch, req),
+
+  /** Admin: remove one mark for good. */
+  deleteMark: (id: number, req?: RequestOpts) =>
+    send<{ ok: boolean }, undefined>('DELETE', `/content-marks/${id}`, undefined, req),
+
+  /** Admin: "done with these categories". Rejects with 409 while one of their
+   *  suggestions is waiting. */
+  signOffCategories: (kind: ReviewKind, id: number, categories: FilterCategory[], req?: RequestOpts) =>
+    post<{ ok: boolean; reviewed: string[] }, { media_kind: ReviewKind; media_id: number; categories: FilterCategory[] }>(
+      '/content-marks/reviewed',
+      { media_kind: kind, media_id: id, categories },
+      req,
+    ),
+
+  /** Admin: place a mark by hand. It applies to everyone whose filters cover it. */
+  addMark: (kind: ReviewKind, id: number, mark: NewMark, req?: RequestOpts) =>
+    post<{ ok: boolean; id: number }, Record<string, string | number>>(
+      '/content-marks/manual',
+      {
+        media_kind: kind,
+        media_id: id,
+        category: mark.category,
+        level: mark.level,
+        start_ms: Math.max(0, Math.round(mark.startMs)),
+        end_ms: Math.round(mark.endMs),
+        action: mark.category === 'language' ? 'mute' : 'skip',
+      },
+      req,
+    ),
+
+  /** Admin: viewers' reports about one title, newest first. */
+  contentReports: (kind: ReviewKind, id: number, req?: RequestOpts): Promise<ContentReportRow[]> =>
+    get<{ items?: ContentReportRow[] }>('/content-reports', { media_kind: kind, media_id: id }, req).then(
+      (r) => r.items ?? [],
     ),
 
   /** The file's embedded chapters (empty when it carries none). */

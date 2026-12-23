@@ -36,6 +36,7 @@ mod audiobooks;
 mod catalog;
 mod chapters;
 mod collections;
+mod content_marks;
 mod duplicates;
 mod fix_match;
 mod health;
@@ -70,6 +71,11 @@ use self::chapters::get_chapters;
 use self::collections::{
     add_collection_item, create_collection, delete_collection, delete_collection_item,
     get_collection, list_collections, rename_collection,
+};
+use self::content_marks::{
+    delete_content_mark, get_content_marks, get_content_reports, get_review_films,
+    get_title_review, post_content_report, post_manual_mark, post_reviewed, put_content_mark,
+    put_content_marks,
 };
 use self::duplicates::list_duplicates;
 use self::fix_match::{fix_match, match_candidates};
@@ -203,6 +209,19 @@ fn handler(id: MediaRoute, m: MethodFilter) -> MethodRouter<AppState> {
         MediaRoute::PutMarker => on(m, put_marker),
         MediaRoute::DeleteMarker => on(m, delete_marker),
         MediaRoute::MarkerCoverage => on(m, marker_coverage),
+        MediaRoute::GetContentMarks => on(m, get_content_marks),
+        // A dense film's marks run past the default body limit.
+        MediaRoute::PutContentMarks => on(m, put_content_marks).layer(
+            axum::extract::DefaultBodyLimit::max(content_marks::MAX_MARKS_BODY_BYTES),
+        ),
+        MediaRoute::PostManualMark => on(m, post_manual_mark),
+        MediaRoute::ListReviewFilms => on(m, get_review_films),
+        MediaRoute::GetTitleReview => on(m, get_title_review),
+        MediaRoute::PutContentMark => on(m, put_content_mark),
+        MediaRoute::PostReviewed => on(m, post_reviewed),
+        MediaRoute::DeleteContentMark => on(m, delete_content_mark),
+        MediaRoute::ListContentReports => on(m, get_content_reports),
+        MediaRoute::PostContentReport => on(m, post_content_report),
         MediaRoute::GetChapters => on(m, get_chapters),
         MediaRoute::TriggerScan => on(m, trigger_scan),
         MediaRoute::ScanStatus => on(m, scan_status),

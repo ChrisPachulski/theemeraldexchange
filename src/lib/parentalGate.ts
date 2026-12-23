@@ -3,12 +3,17 @@
 // applies to browse (EmeraldKit ParentalGate). The client only HIDES titles
 // and sections; the server stays the authority.
 
+import type { FamilyFilters } from './familyFilters'
+
 /** A member's policy as GET /api/policy and the admin routes return it.
  *  Null `allowedSections` means every section is allowed. */
 export type Policy = {
   maxContentRating: string | null
   allowedSections: { live: boolean; downloads: boolean; arr: boolean } | null
   kid: boolean
+  /** Family filters (skip/mute by category). Absent = every category off.
+   *  Unlike the cap, these also apply to an admin's own viewing. */
+  filters?: FamilyFilters
 }
 
 export const OPEN_POLICY: Policy = { maxContentRating: null, allowedSections: null, kid: false }

@@ -538,6 +538,7 @@ async fn policies_are_default_open_and_round_trip() {
             arr: false,
         }),
         kid: true,
+        filters: None,
     };
     s.set(ALICE_SUB, p.clone()).await.unwrap();
     s.set("google:2", Policy::default()).await.unwrap();
@@ -575,6 +576,64 @@ async fn malformed_policies_coerce_default_open() {
     assert!(!p.kid);
     assert_eq!(s.policy("a:2").await.unwrap(), Policy::default());
     assert_eq!(s.get().await.unwrap().len(), 2, "an empty key is dropped");
+}
+
+#[tokio::test]
+async fn filters_round_trip_and_coerce_leniently() {
+    let dir = tempfile::tempdir().unwrap();
+    let skip = |min_level| {
+        Some(Filter {
+            action: FilterAction::Skip,
+            min_level,
+        })
+    };
+    let p = Policy {
+        filters: Some(Filters {
+            violence: skip(2),
+            language: Some(Filter {
+                action: FilterAction::Mute,
+                min_level: 2,
+            }),
+            ..Filters::default()
+        }),
+        ..Policy::default()
+    };
+    let s = policies(dir.path());
+    s.set(ALICE_SUB, p.clone()).await.unwrap();
+    assert_eq!(policies(dir.path()).policy(ALICE_SUB).await.unwrap(), p);
+    assert_eq!(
+        serde_json::to_string(&p).unwrap(),
+        r#"{"maxContentRating":null,"allowedSections":null,"kid":false,"filters":{"violence":{"action":"skip","minLevel":2},"language":{"action":"mute","minLevel":2}}}"#
+    );
+    // A policy without filters is the document it was before they existed.
+    assert_eq!(
+        serde_json::to_string(&Policy::default()).unwrap(),
+        r#"{"maxContentRating":null,"allowedSections":null,"kid":false}"#
+    );
+
+    // Hand-edited: a bad action is no filter (mute is language-only), a bad
+    // level acts on everything, an unknown category is ignored.
+    let n = |v: Value| normalize_policy(&json!({ "filters": v })).filters;
+    assert_eq!(
+        n(json!({
+            "violence": { "action": "mute", "minLevel": 2 },
+            "sex": { "action": "skip", "minLevel": 9 },
+            "language": { "action": "off" },
+            "flashing": "skip",
+            "gore": { "action": "skip", "minLevel": 1 }
+        })),
+        Some(Filters {
+            sex: skip(1),
+            language: Some(Filter {
+                action: FilterAction::Off,
+                min_level: 1
+            }),
+            ..Filters::default()
+        })
+    );
+    assert_eq!(n(json!({})), None);
+    assert_eq!(n(json!("skip")), None);
+    assert_eq!(n(json!({ "violence": { "minLevel": 2 } })), None);
 }
 
 fn session(sub: &str, role: auth::Role) -> auth::session::Session {

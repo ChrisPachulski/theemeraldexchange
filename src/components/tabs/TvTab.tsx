@@ -42,7 +42,7 @@ import { mediaApi } from '../../lib/api/media'
 import type { RelatedItem } from '../../lib/api/tmdb'
 import { episodeQueue } from '../media/playbackSession'
 import { withViewTransition } from '../../lib/viewTransition'
-import { splitEpisodeRef, useIntent } from '../../lib/router'
+import { reviewSearchHref, splitEpisodeRef, useIntent } from '../../lib/router'
 import {
   libraryGrid,
   byTitleAsc,
@@ -788,6 +788,8 @@ export function TvTab() {
           />
         ) : undefined}
         autoShowAdvanced={viewing !== null && 'id' in viewing && transient?.id === viewing.id}
+        // The review list, narrowed to this show's episodes.
+        reviewFiltersHref={isAdmin && viewing && playTarget ? reviewSearchHref(viewing.title) : undefined}
         extras={viewing ? { kind: 'tv', id: viewing.tvdbId, tmdbId: viewing.tmdbId } : undefined}
         onPickRelated={(item) => void openRelated(item)}
         relatedPendingId={trendingPending}

@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::recommender::{self, Caller};
 use crate::stores::{
-    self, CONTENT_RATINGS, Kind, MAX_SAFE, Policy, Sections, Signal, StoreError, WatchEntry,
+    self, CONTENT_RATINGS, Filter, FilterAction, Filters, Kind, MAX_SAFE, Policy, Sections, Signal,
+    StoreError, WatchEntry,
 };
 
 /// A policy document, a watchlist entry, a pasted key: well under 1 KB.
@@ -525,7 +526,14 @@ async fn set_policy(
     let policy = parse_policy(&body).map_err(|code| err(StatusCode::BAD_REQUEST, code))?;
     let policies = &st.stores.policies;
     let stored = async {
-        policies.set(&sub, policy).await?;
+        // A client written before filters existed sends back a whole document
+        // without them: that must not switch a child's filters off. Clearing
+        // them is explicit, `null` or `{}`.
+        if body.get("filters").is_none() {
+            policies.set_keeping_filters(&sub, policy).await?;
+        } else {
+            policies.set(&sub, policy).await?;
+        }
         policies.policy(&sub).await
     }
     .await
@@ -537,11 +545,16 @@ async fn set_policy(
 /// never persist a policy the gates would misread. PUT replaces the whole
 /// document, so an omitted key takes its open default (the Swift client
 /// omits maxContentRating when unrestricted, which must clear a cap).
+/// `filters` is the exception: `set_policy` keeps the stored ones when the
+/// key is omitted.
 pub fn parse_policy(raw: &Value) -> Result<Policy, &'static str> {
     let o = raw.as_object().ok_or("invalid_body")?;
-    if o.keys()
-        .any(|k| !matches!(k.as_str(), "maxContentRating" | "allowedSections" | "kid"))
-    {
+    if o.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "maxContentRating" | "allowedSections" | "kid" | "filters"
+        )
+    }) {
         return Err("unknown_key");
     }
     let rating = match o.get("maxContentRating") {
@@ -575,11 +588,48 @@ pub fn parse_policy(raw: &Value) -> Result<Policy, &'static str> {
         }
         Some(_) => return Err("invalid_allowedSections"),
     };
+    let filters = match o.get("filters") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(f)) => {
+            if f.keys()
+                .any(|k| !stores::FILTER_CATEGORIES.contains(&k.as_str()))
+            {
+                return Err("unknown_filter_key");
+            }
+            Filters::collect(|c| f.get(c).map(|v| parse_filter(c, v)).transpose())?
+        }
+        Some(_) => return Err("invalid_filters"),
+    };
     Ok(Policy {
         max_content_rating: rating,
         allowed_sections: sections,
         kid,
+        filters,
     })
+}
+
+/// One category of `filters`: `{ action, minLevel }`. `mute` is only an
+/// action for `language`; an omitted `minLevel` is 1 (every mark).
+fn parse_filter(category: &str, raw: &Value) -> Result<Filter, &'static str> {
+    let o = raw.as_object().ok_or("invalid_filters")?;
+    if o.keys()
+        .any(|k| !matches!(k.as_str(), "action" | "minLevel"))
+    {
+        return Err("unknown_filter_key");
+    }
+    let action = o
+        .get("action")
+        .and_then(Value::as_str)
+        .and_then(|a| FilterAction::parse(category, a))
+        .ok_or("invalid_filter_action")?;
+    let min_level = match o.get("minLevel") {
+        None => 1,
+        Some(v) => match v.as_u64() {
+            Some(l @ 1..=3) => l as u8,
+            _ => return Err("invalid_filter_minLevel"),
+        },
+    };
+    Ok(Filter { action, min_level })
 }
 
 // --- /api/settings/anthropic-key --------------------------------------------------
