@@ -58,6 +58,10 @@ const DEAD_FEED_STRIKES_TO_TAG: u32 = 2;
 const PROBE_OK_TTL: Duration = Duration::from_secs(60);
 /// How long a raw live request waits for draining provider sockets.
 const DRAIN_WAIT: Duration = Duration::from_secs(6);
+/// When one viewer of a shared channel leaves, the others must be heard from
+/// within this for its connection to stay: a player polls every few seconds,
+/// and one that asked for the channel afresh left its old place behind.
+const SHARED_QUIET: Duration = Duration::from_secs(20);
 /// How long a viewer's dial waits for preempted feed-check captures to exit.
 const AUX_YIELD: Duration = Duration::from_secs(3);
 const REDACTED: &str = "another household member";
@@ -149,6 +153,12 @@ impl Streams {
             .remove(&format!("{sub}|{stream_id}"))
         {
             l.stop.cancel();
+        }
+    }
+
+    fn stop_remux(&self, stream_id: &str, sub: &str) {
+        if let Some(e) = self.live.get_active(stream_id, sub) {
+            self.live.forget(stream_id, sub, &e.session_id);
         }
     }
 
@@ -750,10 +760,23 @@ pub(crate) async fn release_session(
         Kind::Live => s.streams.stop_raw_live(&target.sub, &target.resource_id),
         // The remux child holds a provider connection: stop it now, not at
         // the idle reap.
+        // Other viewers of this member may still be watching it.
         Kind::Remux => {
-            let live = &s.streams.live;
-            if let Some(e) = live.get_active(&target.resource_id, &target.sub) {
-                live.forget(&target.resource_id, &target.sub, &e.session_id);
+            let (rid, sub) = (target.resource_id, target.sub);
+            if s.streams.tracker.find(&sub, Kind::Remux, &rid).is_none() {
+                s.streams.stop_remux(&rid, &sub);
+            } else {
+                let streams = s.streams.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(SHARED_QUIET).await;
+                    let quiet = SHARED_QUIET.as_millis() as u64;
+                    if streams
+                        .tracker
+                        .release_quiet(&sub, Kind::Remux, &rid, quiet)
+                    {
+                        streams.stop_remux(&rid, &sub);
+                    }
+                });
             }
         }
         _ => {}
@@ -762,6 +785,11 @@ pub(crate) async fn release_session(
 }
 
 // ---- grants ------------------------------------------------------------------------
+
+/// `&v=`: the place in the tracker a playlist URL polls for.
+fn viewer_query(session_id: &str) -> String {
+    format!("&v={}", encode_uri_component(session_id))
+}
 
 pub(crate) async fn live_grant(
     State(s): State<AppState>,
@@ -815,8 +843,10 @@ pub(crate) async fn live_grant(
     let secret = &s.config.stream_token_secret;
     let (url, delivery) = if remux {
         let t = playlist::sign(secret, StreamKind::Remux, &id, &sub, ttl, None);
+        // Which of the member's players this is, so each keeps its own place.
+        let viewer = session_id.as_deref().map(viewer_query).unwrap_or_default();
         (
-            format!("/api/iptv/stream/live/{id}/remux/index.m3u8?t={t}"),
+            format!("/api/iptv/stream/live/{id}/remux/index.m3u8?t={t}{viewer}"),
             "hls",
         )
     } else {
@@ -1497,12 +1527,18 @@ pub(crate) async fn remux_manifest(
     };
     let tracker = &s.streams.tracker;
     // Every poll keeps the grant's slot alive; a released slot never reopens.
-    if !tracker.heartbeat_by_resource(&sub, Kind::Remux, &id) {
-        return json_error(StatusCode::GONE, "session_gone");
-    }
-    let Some(reservation) = tracker.find(&sub, Kind::Remux, &id) else {
+    // A playlist URL from before viewers were told apart names none.
+    let reservation = match param(&q, "v") {
+        Some(v) => tracker
+            .list()
+            .into_iter()
+            .find(|x| x.session_id == v && x.sub == sub && x.resource_id == id),
+        None => tracker.find(&sub, Kind::Remux, &id),
+    };
+    let Some(reservation) = reservation.filter(|x| x.kind == Kind::Remux) else {
         return json_error(StatusCode::GONE, "session_gone");
     };
+    tracker.heartbeat(&reservation.session_id);
     let owns = || tracker.has(&reservation.session_id);
     let creds = match creds(&s) {
         Ok(c) => c,
@@ -1754,6 +1790,14 @@ pub fn fuzz_decoders(data: &[u8]) {
         enc.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.!~*'()%".contains(&b))
     );
+    // A viewer's place survives its URL, and adds no parameter of its own.
+    let uri = format!("/x?t=1{}", viewer_query(&text));
+    // Longer than a request line may be.
+    if let Ok(uri) = uri.parse::<axum::http::Uri>() {
+        let Query(q) = Query::<Vec<(String, String)>>::try_from_uri(&uri).unwrap();
+        assert_eq!(q.len(), 2);
+        assert_eq!(param(&q, "v"), Some(&*text));
+    }
     let _ = is_digits(&text);
     let _ = mime(&text, data.len().is_multiple_of(2));
     let mut headers = HeaderMap::new();

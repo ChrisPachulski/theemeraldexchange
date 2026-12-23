@@ -2435,6 +2435,120 @@ async fn deleting_a_remux_slot_stops_its_ffmpeg_and_its_token_cannot_reopen_it()
     assert_eq!(fake.pids().len(), 1);
 }
 
+/// Sim finding F7: a second tab, or a phone next to the TV.
+#[tokio::test]
+async fn two_devices_of_one_member_share_a_channel_and_close_apart() {
+    let (t, fake) = remux_setup(&format!("{SEGS}{LIVE}")).await;
+    let grant = async |id: &str| {
+        let g = t
+            .post(&format!("/api/iptv/stream/live/{id}/grant?client=avplayer"))
+            .await;
+        assert_eq!(g.status, StatusCode::OK, "{}", g.text());
+        let field = |k: &str| g.json()[k].as_str().unwrap().to_string();
+        (field("url"), field("sessionId"))
+    };
+    let close = async |id: &str| {
+        let uri = format!("/api/iptv/sessions/{id}");
+        t.call("DELETE", &uri, ("plex:42", "admin"), &[])
+            .await
+            .status
+    };
+    let (tv, tv_id) = grant("10").await;
+    assert_eq!(t.get(&tv).await.status, StatusCode::OK);
+    let (phone, phone_id) = grant("10").await;
+    for url in [&tv, &phone, &tv] {
+        assert_eq!(t.get(url).await.status, StatusCode::OK, "{url}");
+    }
+    assert_eq!(close(&phone_id).await, StatusCode::OK);
+    assert_eq!(t.get(&phone).await.status, StatusCode::GONE);
+    assert_eq!(t.get(&tv).await.status, StatusCode::OK);
+    assert_eq!(fake.pids().len(), 1, "one connection throughout");
+
+    // A player that asked again without closing leaves its old place behind.
+    // Nobody watches from there, so it does not hold the connection.
+    let (again, again_id) = grant("10").await;
+    assert_eq!(close(&again_id).await, StatusCode::OK);
+    assert!(t.remux_session("10").is_some());
+    pass(19).await;
+    assert_eq!(t.get(&tv).await.status, StatusCode::OK);
+    let (_, again_id) = grant("10").await;
+    assert_eq!(close(&again_id).await, StatusCode::OK);
+    drop(again);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    pass(21).await;
+    until("the unwatched session to end", || {
+        t.remux_session("10").is_none()
+    })
+    .await;
+
+    // The newest choice still moves the member's one connection.
+    let (tv, tv_id2) = grant("10").await;
+    assert_eq!(t.get(&tv).await.status, StatusCode::OK);
+    let (phone, _) = grant("10").await;
+    assert_eq!(t.get(&phone).await.status, StatusCode::OK);
+    let (other, _) = grant("20").await;
+    assert!(t.remux_session("10").is_none());
+    assert_eq!(t.get(&tv).await.status, StatusCode::GONE);
+    assert_eq!(t.get(&phone).await.status, StatusCode::GONE);
+    assert_eq!(t.get(&other).await.status, StatusCode::OK);
+    assert_eq!(close(&tv_id).await, StatusCode::NOT_FOUND);
+    assert_eq!(close(&tv_id2).await, StatusCode::NOT_FOUND);
+    assert_eq!(fake.pids().len(), 3);
+}
+
+#[tokio::test]
+async fn a_playlist_urls_viewer_opens_nobody_elses_place() {
+    let (t, fake) = remux_setup(&format!("{SEGS}{LIVE}")).await;
+    t.seed("theirs", "plex:43", Kind::Remux, "10", None, None);
+    t.seed("raw", "plex:42", Kind::Live, "10", None, None);
+    t.seed("elsewhere", "plex:42", Kind::Remux, "20", None, None);
+    t.seed("mine", "plex:42", Kind::Remux, "10", None, None);
+    let uri = manifest_uri("10", "plex:42");
+    let long = "a".repeat(5000);
+    for v in [
+        "theirs",
+        "raw",
+        "elsewhere",
+        "",
+        "%00",
+        "mine%00",
+        "%2e%2e%2fmine",
+        "mine&v=x%0d%0a",
+        &long,
+    ] {
+        let r = t.get(&format!("{uri}&v={v}")).await;
+        // The first `v` counts, whatever follows it.
+        let want = if v.starts_with("mine&") {
+            StatusCode::OK
+        } else {
+            StatusCode::GONE
+        };
+        assert_eq!(r.status, want, "{v:.40}");
+        assert!(!r.text().contains("theirs"));
+    }
+    // Nor does the place stand in for the token.
+    let r = t
+        .get("/api/iptv/stream/live/10/remux/index.m3u8?v=mine")
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(fake.pids().len(), 1);
+}
+
+#[tokio::test]
+async fn a_second_device_does_not_break_the_firsts_wait_for_its_picture() {
+    let (t, fake) = remux_setup(&format!("sleep 1\n{SEGS}{LIVE}")).await;
+    let second = async {
+        until("the first dial", || fake.pids().len() == 1).await;
+        t.watch("10").await
+    };
+    let (first, second) = tokio::join!(t.watch("10"), second);
+    assert_eq!(
+        (first.status, second.status),
+        (StatusCode::OK, StatusCode::OK)
+    );
+    assert_eq!(fake.pids().len(), 1);
+}
+
 #[tokio::test]
 async fn deleting_the_grant_while_the_manifest_warms_cannot_respawn_its_child() {
     let (t, fake) = remux_setup(LIVE).await;

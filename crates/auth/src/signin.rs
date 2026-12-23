@@ -529,6 +529,7 @@ pub(crate) async fn maybe_mint_device_token(
         &MintInput {
             sub: id.sub,
             role: id.role,
+            admin_allowed: true,
             auth_mode: id.auth_mode,
             device_id,
             device_platform,

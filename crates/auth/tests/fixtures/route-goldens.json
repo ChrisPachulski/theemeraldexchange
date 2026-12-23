@@ -1173,7 +1173,7 @@
         "Cookie": "eex.session=eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..Of7x2wfm6mLYURVU.Cs-6pyHIuTam9Q_cEB1h-UIbN6lfGcDBFbe7uN8XvG_OaCEFNUNTSgpcPXsxABUr2ZEzoXtIxeTEhPVd69IoynL3VXrPjkZaV-mM3wMrYX39uASzj2qS1eqfpibLOecrGEs4XFaSgok9JYAbq6wG8g9OnRWlIHoHq0LfB7XgD2EomGTvBlNfRO02BUrIAyL7jw._l_TWGd6ReN_2ufMiuIALg",
         "Content-Type": "application/json"
       },
-      "body": "{\"code\":\" pend-2345 \"}",
+      "body": "{\"code\":\" pend-2345 \",\"typed\":true}",
       "volatile": [],
       "status": 200,
       "text": "{\"ok\":true,\"device_name\":\"Link TV\",\"device_platform\":\"tvos\"}",
