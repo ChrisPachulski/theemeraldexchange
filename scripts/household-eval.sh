@@ -12,12 +12,21 @@
 #
 #   SEAL_AFTER     required: the first day of the final period, which this run
 #                  neither scores nor reads (it scores the working/ copy)
-#   SNAPSHOT_DIR   $APPDATA/exchange-backend/recsys-snap; about twice the size
-#                  of exchange.db. Delete it whenever you like.
+#   SNAPSHOT_DIR   $APPDATA/exchange-backend/recsys-snap; the copy goes into a
+#                  new directory of its own beside it (that name plus a random
+#                  suffix) and is deleted when the run ends, well or badly
+#   KEEP_SNAPSHOT  1 keeps that copy and prints where it is
+#   EXCHANGE_DB    the recommender's database, as in the export script
 #   EEX_OWNER_SUB  whose judgments to replay; the member with the most of them
 #                  when unset
 #   RESULTS        ./household-eval-results.txt
 #   EEX_BIN        ./eex-recommender
+#
+# The binary is built off the NAS, on any x86_64 Linux with musl-tools:
+#   rustup target add x86_64-unknown-linux-musl
+#   CC_x86_64_unknown_linux_musl=musl-gcc \
+#   CFLAGS_x86_64_unknown_linux_musl="-Du_int8_t=uint8_t -Du_int16_t=uint16_t -Du_int64_t=uint64_t" \
+#     cargo build --release -p recommender --bin eex-recommender --target x86_64-unknown-linux-musl
 #
 # The export's own settings (paths, API keys) pass through; see that script.
 set -euo pipefail
@@ -26,19 +35,52 @@ die() { echo "household-eval: $*" >&2; exit 1; }
 
 : "${SEAL_AFTER:?set SEAL_AFTER=YYYY-MM-DD, the first day of the held-back final period}"
 export SEAL_AFTER
-snap="${SNAPSHOT_DIR:-${APPDATA:-/mnt/user/appdata}/exchange-backend/recsys-snap}"
-mkdir -p "$(dirname -- "$snap")"
 bin="${EEX_BIN:-$here/eex-recommender}"
 results="${RESULTS:-$here/household-eval-results.txt}"
 [[ -x "$bin" ]] || die "no executable $bin (set EEX_BIN)"
+
+# --- what it will cost -----------------------------------------------------
+appdata="${APPDATA:-/mnt/user/appdata}"
+exchange="${EXCHANGE_DB:-$appdata/exchange-backend/recommender-db/exchange.db}"
+[[ -r "$exchange" ]] || die "no recommender database at $exchange (set EXCHANGE_DB)"
+base="${SNAPSHOT_DIR:-$appdata/exchange-backend/recsys-snap}"
+parent="$(dirname -- "$base")"
+mkdir -p "$parent"
+db_kb="$(du -k "$exchange" | cut -f 1)"
+# Two copies (the full one and the one without the sealed period), and some
+# room for the lists and the plays.
+need_kb=$((db_kb * 2 + 51200))
+free_kb="$(df -Pk "$parent" | awk 'NR == 2 { print $4 }')"
+echo "disk: about $((need_kb / 1024)) MB in $parent while it runs, $((free_kb / 1024)) MB free" >&2
+((free_kb >= need_kb * 2)) ||
+  die "too little free space: this wants twice what it needs ($((need_kb * 2 / 1024)) MB) free. Nothing was written"
+# Measured on a cloud machine with a made-up catalog: 10 s for a 110 MB
+# database and four cutoffs. The allowance is for a slower, busier NAS, more
+# history and the lowest priority.
+echo "time: probably under $((db_kb / 51200 + 2)) minutes; longer if the box is busy, as everything else goes first" >&2
+
+# A directory only this run made, so deleting it can touch nothing else.
+snap="$(mktemp -d "$base.XXXXXX")"
+log="$(mktemp)"
+cleanup() {
+  rm -f -- "${log:?}"
+  if [[ "${KEEP_SNAPSHOT:-}" == 1 ]]; then
+    echo "snapshot kept in $snap (it holds every member's history; delete it when done)" >&2
+  else
+    rm -rf -- "${snap:?}"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 # Lowest priority, one worker: Plex always goes first.
 low=(nice -n 19)
 if command -v ionice > /dev/null; then low+=(ionice -c 3); fi
 export RAYON_NUM_THREADS=1 TOKIO_WORKER_THREADS=1
 
-"${low[@]}" "$here/export-recommender-snapshot.sh" "$snap" > "$snap.log" 2>&1 ||
-  { cat "$snap.log" >&2; die "the export failed; nothing was scored"; }
+"${low[@]}" "$here/export-recommender-snapshot.sh" "$snap" > "$log" 2>&1 ||
+  { cat "$log" >&2; die "the export failed; nothing was scored"; }
 # The working copy only: the sealed period is not in it.
 working="$snap/working"
 
@@ -50,13 +92,12 @@ if [[ -z "${EEX_OWNER_SUB:-}" ]]; then
 fi
 export EEX_OWNER_SUB
 
-rm -f "$results"
+rm -f -- "$results"
 echo "scoring at low priority; this can take a while" >&2
 # The detailed JSON is dropped; the totals table goes to the results file.
 "${low[@]}" "$bin" rolling-eval --snap "$working" --recipe ranker --versus fused \
-  --summary "$results" "$@" > /dev/null 2> "$snap.log" ||
-  { cat "$snap.log" >&2; die "scoring failed"; }
-rm -f "$snap.log"
+  --summary "$results" "$@" > /dev/null 2> "$log" ||
+  { cat "$log" >&2; die "scoring failed"; }
 echo "Paste the lines below (also in $results). They hold no titles or member ids."
 echo
 cat "$results"
