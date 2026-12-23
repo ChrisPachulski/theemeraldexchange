@@ -2192,6 +2192,87 @@ EOF"#;
         }
     }
 
+    /// Real ffmpeg and ffprobe, stub whisper: the probe and decode arguments
+    /// are accepted, the default audio stream is found by absolute index, and
+    /// an audio stream that starts late is padded so times stay on the
+    /// container's clock.
+    #[cfg(feature = "requires-ffmpeg")]
+    #[tokio::test]
+    async fn real_ffmpeg_decodes_the_default_stream_on_the_container_clock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("clip.mkv");
+        // Video, a silent first audio stream, and a default second audio
+        // stream holding a tone that begins 2 s in.
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=d=6:s=160x120:r=10",
+            ])
+            .args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=6"])
+            .args([
+                "-itsoffset",
+                "2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=440:r=48000:d=4",
+            ])
+            .args([
+                "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "mpeg4", "-c:a", "aac",
+            ])
+            .args(["-disposition:a:0", "0", "-disposition:a:1", "default"])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let whisper = stub(tmp.path(), "whisper-cli", WHISPER_OK);
+        let model = tmp.path().join("model.bin");
+        std::fs::write(&model, b"m").unwrap();
+        let tools = GenTools {
+            ffmpeg_bin: "ffmpeg".into(),
+            whisper_bin: whisper,
+            model_path: model,
+            threads: 2,
+        };
+        let resume = tmp.path().join("resume");
+        let out = generate(&tools, &input, None, Some("en"), &resume, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(out.audio_index, 2);
+        assert!(
+            (5.5..=6.5).contains(&out.audio_seconds),
+            "{}",
+            out.audio_seconds
+        );
+        let chunk: Chunk = read_json(&resume.join("chunk-00000.json")).unwrap();
+        assert!(chunk.last);
+        // Silent until the tone starts at 2 s, loud after.
+        let at = |ms: u64| chunk.env[(ms / FRAME_MS) as usize];
+        assert!(at(1000) <= -80, "{}", at(1000));
+        assert!(at(1800) <= -80, "{}", at(1800));
+        assert!(at(2300) >= -30, "{}", at(2300));
+        assert!(at(5000) >= -30, "{}", at(5000));
+        // Asking for the silent stream by its absolute index works too.
+        let silent = generate(
+            &tools,
+            &input,
+            Some(1),
+            Some("en"),
+            &tmp.path().join("r2"),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(silent.audio_index, 1);
+        // Its one stub line sits on dead silence and is dropped.
+        assert!(silent.cues.is_empty());
+    }
+
     #[tokio::test]
     async fn an_unknown_language_tag_is_refused_before_any_work() {
         let tmp = tempfile::tempdir().unwrap();
