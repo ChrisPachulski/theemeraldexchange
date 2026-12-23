@@ -9,7 +9,9 @@
 //! ```
 //!
 //! It holds no user rows, no user ids and no timestamps, and the same input
-//! and flags always produce the same bytes.
+//! and flags always produce the same bytes. The header names the dataset
+//! (`--dataset`, else the input directory's name), so a renamed directory is
+//! a different file with the same numbers in it.
 
 use std::path::Path;
 

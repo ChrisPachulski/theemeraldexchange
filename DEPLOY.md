@@ -750,7 +750,9 @@ them, bake them into an image or publish them unless you decide to.
    training), factorizes the training users with implicit-feedback ALS on at
    most 4 threads (`--threads`), and writes the prior plus
    `ml-32m.prior.split.json` (the hash rule, seed and per-slice user counts;
-   no user data). Same input and flags, same bytes. `--alpha`, `--reg`,
+   no user data). Same input and flags, same
+   bytes, whatever the thread count; the dataset name is part of the file, and
+   it is the folder's own name (`ml-32m` here) unless `--dataset NAME` sets it. `--alpha`, `--reg`,
    `--iters`, `--min-count` are there to tune; the defaults come from the
    literature, not from a search on this data.
 
