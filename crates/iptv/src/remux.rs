@@ -30,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::concurrency::{REMUX_IDLE_MS, Tracker};
 use crate::config::Config;
+use crate::egress::tap::{HANDOVER_URL, Tap};
 use crate::egress::{Egress, FFMPEG_PROXIED_PROTOCOLS};
 use crate::fingerprint::{FP_FPS, FP_FRAME_BYTES};
 use crate::streams::{DEAD_FEED_CLEAN_EOF, DeadFeeds, UPSTREAM_USER_AGENT, encode_uri_component};
@@ -80,6 +81,11 @@ static SEG_OPEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Opening '[^']*seg_(\d+)\.ts' for writing").unwrap());
 static INPUT_STREAM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*Stream #0:\d+.*?: (Audio|Video): ").unwrap());
+/// An input sound track's index and PID, and the inputs FFmpeg chose to use.
+static AUDIO_PID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*Stream #0:(\d+)\[0x([0-9a-f]+)\].*?: Audio: ").unwrap());
+static MAPPED_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*Stream #0:(\d+) -> #").unwrap());
 static RATE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r", [1-9]\d* Hz\b").unwrap());
 /// The H.264 parser of a video-copy session refusing what it is given.
 static H264_COMPLAINT_RE: LazyLock<Regex> =
@@ -215,6 +221,10 @@ pub(crate) struct Probe {
     input_opened: bool,
     got_bytes: bool,
     http_status: Option<u16>,
+    /// Input sound tracks by index, and what the stream mapping made of them.
+    audio_pids: Vec<(String, u16)>,
+    mapping: bool,
+    mapped_audio: Option<u16>,
 }
 
 impl Probe {
@@ -234,6 +244,9 @@ impl Probe {
             input_opened: false,
             got_bytes: false,
             http_status: None,
+            audio_pids: Vec::new(),
+            mapping: false,
+            mapped_audio: None,
         }
     }
 
@@ -252,6 +265,12 @@ impl Probe {
         }
     }
 
+    /// The PID of the sound this launch plays (None: it plays none), once a
+    /// segment opens after the stream mapping was printed.
+    pub fn plays(&self, arm_stall: bool) -> Option<Option<u16>> {
+        (arm_stall && self.mapping).then_some(self.mapped_audio)
+    }
+
     /// The launch will not be thrown away for a longer probe.
     pub fn settled(&self) -> bool {
         !self.judge_probe
@@ -268,6 +287,17 @@ impl Probe {
         self.got_bytes |= MEDIA_COMPLAINT_RE.is_match(line);
         if let Some(c) = HTTP_ERROR_RE.captures(line) {
             self.http_status = c[1].parse().ok();
+        }
+        self.mapping |= line.starts_with("Stream mapping:");
+        if let Some(c) = AUDIO_PID_RE.captures(line) {
+            if let Ok(pid) = u16::from_str_radix(&c[2], 16) {
+                self.audio_pids.push((c[1].into(), pid));
+            }
+        } else if self.mapping
+            && let Some(c) = MAPPED_RE.captures(line)
+            && let Some((_, pid)) = self.audio_pids.iter().find(|(i, _)| *i == c[1])
+        {
+            self.mapped_audio = Some(*pid);
         }
         if self.judge_probe {
             if let Some(c) = INPUT_STREAM_RE.captures(line) {
@@ -474,7 +504,11 @@ struct Plan {
     /// Probe for ten seconds: this feed declares a track late, or has not
     /// earned an early start.
     patient: bool,
+    /// Carry on with the provider connection the last ffmpeg had.
+    handover: bool,
     proxy: [String; 2],
+    /// None when it could not listen: the session has the shared way out.
+    tap: Option<Tap>,
 }
 
 fn remembered(map: &Mutex<HashMap<String, Instant>>, stream_id: &str) -> bool {
@@ -879,6 +913,7 @@ impl Remux {
         let Some(proxy) = sh.egress.proxy_args() else {
             return Ok(None);
         };
+        let tap = sh.egress.tap().ok();
         let film = self.0.picture_checks && self.is_film(stream_id);
         let ms = chrono::Utc::now().timestamp_millis();
         let session_id = format!("remux:{stream_id}:{}:{ms}", safe_id_part(sub));
@@ -893,7 +928,9 @@ impl Remux {
             reencode: reencode || film,
             film,
             patient: self.full_start(stream_id).is_some() || remembered(&sh.patient, stream_id),
-            proxy,
+            handover: false,
+            proxy: tap.as_ref().map_or(proxy, Tap::proxy_args),
+            tap,
         };
         let started = Started {
             session_id: session_id.clone(),
@@ -969,7 +1006,11 @@ impl Remux {
                 "-probesize",
                 "10M",
                 "-analyzeduration",
-                if p.patient { PROBE_PATIENT } else { PROBE_FAST },
+                if p.patient && !p.handover {
+                    PROBE_PATIENT
+                } else {
+                    PROBE_FAST
+                },
                 // Per-read timeout: a half-open socket exits instead of wedging.
                 "-rw_timeout",
                 "15000000",
@@ -979,7 +1020,11 @@ impl Remux {
             ]
             .map(s),
         );
-        a.push(p.upstream.clone());
+        a.push(if p.handover {
+            s(HANDOVER_URL)
+        } else {
+            p.upstream.clone()
+        });
         if p.reencode {
             a.extend(
                 [
@@ -1177,11 +1222,16 @@ async fn supervise(
     let mut rx_open = true;
     let mut initial_launch = true;
     let mut watch_picture = sh.picture_checks;
+    // When the provider connection in use was asked for.
+    let mut dialed = Instant::now();
     loop {
         let spawned = Instant::now();
+        if !plan.handover {
+            dialed = spawned;
+        }
         let pid = child.id();
         let mut lines = BufReader::new(child.stderr.take().expect("stderr piped")).split(b'\n');
-        let mut probe = Probe::new(plan.reencode, plan.patient, t.storm_window);
+        let mut probe = Probe::new(plan.reencode, plan.patient || plan.handover, t.storm_window);
         let first_segment_deadline = spawned + FIRST_SEGMENT_LIMIT;
         let mut stall: Option<Instant> = None;
         let mut last_segment: Option<Instant> = None;
@@ -1338,6 +1388,9 @@ async fn supervise(
                                 tracing::warn!(session_id = plan.session_id, "{reason}; checking the next segments");
                             }
                             Verdict::Log { arm_stall } => {
+                                if let (Some(audio), Some(tap)) = (probe.plays(arm_stall), &plan.tap) {
+                                    tap.plays(audio);
+                                }
                                 if arm_stall {
                                     run.first_segment_ms.get_or_insert_with(|| spawned.elapsed().as_millis() as i64);
                                     run.segments += 1;
@@ -1380,7 +1433,7 @@ async fn supervise(
                         // reading through one same-feed retry. An inherited playlist
                         // must never qualify the next short-lived child for a retry.
                         relaunch = stall.is_some() && probe.saw_output
-                            && (spawned.elapsed() >= t.relaunch_floor
+                            && (dialed.elapsed() >= t.relaunch_floor
                                 || (initial_launch && if plan.patient {
                                     crate::remux_map::manifest_ready(
                                         &plan.manifest_path, crate::streams::START_SEGMENTS,
@@ -1426,6 +1479,13 @@ async fn supervise(
             // would clear the playlist this viewer is playing from.
             plan.patient = true;
         }
+        // The tap ended this ffmpeg's input to start another on the same
+        // connection: no failure of the feed, whatever ffmpeg made of it.
+        plan.handover = plan.tap.as_ref().is_some_and(Tap::parked);
+        if plan.handover {
+            relaunch = true;
+            run.outcome = "probe";
+        }
         let lived = spawned.elapsed();
         let (code, signal) = match &status {
             Ok(st) => (st.code(), exit_signal(st)),
@@ -1450,7 +1510,12 @@ async fn supervise(
             } else if run.outcome.is_empty() {
                 run.outcome = if code == Some(0) { "eof" } else { "error" };
             }
-            if code == Some(0) && signal.is_none() && !torn_down && lived < t.dead_lifetime {
+            if code == Some(0)
+                && signal.is_none()
+                && !torn_down
+                && !plan.handover
+                && dialed.elapsed() < t.dead_lifetime
+            {
                 sh.dead.strike(&plan.stream_id);
                 tracing::warn!(
                     session_id = plan.session_id,
@@ -1485,6 +1550,13 @@ async fn supervise(
                     // The short probe's launch can have listed a segment that
                     // lacks a track. No player was given it; none may be.
                     clear_dir(&plan.dir);
+                }
+                if plan.handover {
+                    tracing::warn!(
+                        session_id = plan.session_id,
+                        stream_id = plan.stream_id,
+                        "the feed's sound outgrew this ffmpeg; starting another on the same connection"
+                    );
                 }
                 // Same dir and manifest: append_list continues the playlist.
                 match remux.spawn(&plan, !patient_found || !initial_launch) {
@@ -1599,10 +1671,18 @@ pub mod fuzz {
                 reencode,
                 film,
                 patient: false,
+                handover: false,
                 proxy: ["-http_proxy".into(), "http://127.0.0.1:1".into()],
+                tap: None,
             };
-            for (resume, patient) in [(false, false), (false, true), (true, true)] {
+            for (resume, patient, handover) in [
+                (false, false, false),
+                (false, true, false),
+                (true, true, false),
+                (true, true, true),
+            ] {
                 plan.patient = patient;
+                plan.handover = handover;
                 out.push(site(
                     "iptv remux",
                     Remux::build_args(&plan, resume, "veryfast", 2, 1080),
