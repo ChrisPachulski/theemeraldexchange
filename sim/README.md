@@ -264,7 +264,7 @@ optional viewer that is refused by a cap is dropped with a note; that is not a v
 records in `metrics.json` (`machine`): the 1-minute load, how late the simulator's own 200 ms timer fired, and how long
 each viewer's `ffprobe`+`ffmpeg` took per probed segment (~0.2 s on a healthy box). Starvation a viewer caused itself (tools
 slower than 500 ms) is subtracted from its stalls and reported as `harnessLagMs`. When the timer was late on
-more than 10 % of ticks (or once by 2 s), a viewer's tools averaged over 800 ms, or the viewers lost more than 4 s that
+more than 10 % of ticks (or once by 2 s), a viewer's tools averaged over 1.5 s, or the viewers lost more than 6 s that
 way, the run is marked `starved`; if it then has timing violations its verdict is `harness-error` ("machine overloaded:
 timing verdicts void: ...") and it should be repeated. Passes and non-timing violations of such a run stand.
 

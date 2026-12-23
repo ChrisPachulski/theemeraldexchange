@@ -152,7 +152,13 @@ function attach(env, v, { mode, label, expectAudio = true }) {
     polls: 0, dims: null, sinceDecode: 0, probeN: 0, probeMsTotal: 0, probeMsMax: 0, probeExcess: 0, harnessLagMs: 0, runStart: null, edge: null, edgeMedia: 0, edgeWall: 0, epoch: 0, kicks: 0, strictKicks: 0, strictAppend: 0, strictMs: 0, stallStrictMs: 0, longestStrict: 0, longest: 0, stallMs: 0, noGrantReason: null, lastNewSegAt: null,
   }
   let tmpN = 0
-  const flag = (inv, detail) => { if (!S.flags[inv]) { S.flags[inv] = detail; env.violate(inv, `${label}: ${detail}`) } }
+  let evidenceBuf = null; let evidenceN = 0
+  const flag = (inv, detail) => {
+    if (S.flags[inv]) return
+    S.flags[inv] = detail; env.violate(inv, `${label}: ${detail}`)
+    // keep the bytes the verdict is about: <run>/evidence/<viewer>-<invariant>.bin (the segment being judged when the flag was raised)
+    if (evidenceBuf && evidenceN < 6 && env.evidenceDir) { try { fs.mkdirSync(env.evidenceDir, { recursive: true }); fs.writeFileSync(path.join(env.evidenceDir, `v${v.i}-${inv}.bin`), evidenceBuf); evidenceN++ } catch {} }
+  }
   /** strict = nothing excuses a glitch right now. */
   const strictNow = () => {
     if (S.firstFrameAt === null) return false
@@ -296,6 +302,7 @@ function attach(env, v, { mode, label, expectAudio = true }) {
       if (ep !== S.epoch) return
       S.nextIdx = seg.seq + 1
       S.segs++
+      evidenceBuf = buf
       const strict = strictNow()
       const now = Date.now()
       if (!info.ok || !info.v) {
@@ -341,6 +348,7 @@ function attach(env, v, { mode, label, expectAudio = true }) {
       }
       // recovery bookkeeping: segments received after the clear are what a recovery is made of
       if (S.pendingClear !== null && now >= S.pendingClear.at) { S.pendingClear.fresh++; if (S.pendingClear.firstMs === null) S.pendingClear.firstMs = now - S.pendingClear.at }
+      evidenceBuf = null
       tickPlayer()
     }
     if (strictNow() && S.lastNewSegAt && Date.now() - S.lastNewSegAt > VB.STUCK * 1000 && mode === 'live') flag('manifest-advances', `no new segment for ${((Date.now() - S.lastNewSegAt) / 1000).toFixed(1)} s on a playing channel with no fault active (media sequence ${S.lastSeq})`)

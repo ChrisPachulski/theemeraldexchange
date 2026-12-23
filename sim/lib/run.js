@@ -146,7 +146,7 @@ async function runPlan(plan, { repo, outDir, keep, browser }) {
     const vs = (result.metrics.viewers || []).filter((v) => v.probeMsAvg !== undefined && v.probeMsAvg !== null)
     mach.probeMsAvgMax = vs.length ? Math.max(...vs.map((v) => v.probeMsAvg)) : null
     mach.viewerLagMs = vs.reduce((a, v) => a + (v.harnessLagMs || 0), 0)
-    mach.starved = mach.timerLagMaxMs > 2000 || (mach.ticks > 20 && mach.lateTicks / mach.ticks > 0.1) || (mach.probeMsAvgMax !== null && mach.probeMsAvgMax > 800) || mach.viewerLagMs > 4000
+    mach.starved = mach.timerLagMaxMs > 2000 || (mach.ticks > 20 && mach.lateTicks / mach.ticks > 0.1) || (mach.probeMsAvgMax !== null && mach.probeMsAvgMax > 1500) || mach.viewerLagMs > 6000
   }
   if (mach && mach.starved && result.verdict !== 'harness-error') {
     const timing = [...new Set(violations.filter((v) => TIMING.test(v.invariant)).map((v) => v.invariant))]

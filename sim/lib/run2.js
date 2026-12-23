@@ -42,7 +42,7 @@ async function body({ plan, ctx, stack, provider, T, note, verdict, violations, 
     return { active: [...active.values()].some((a) => touches(a.f, ch)), lastClear }
   }
   const env = {
-    req: ctx.req, gw: stack.gw, tmp: ctx.tmp, note, violate: soft, faultView,
+    req: ctx.req, gw: stack.gw, tmp: ctx.tmp, note, violate: soft, faultView, evidenceDir: require('path').join(require('path').dirname(ctx.tmp), 'evidence'),
     grant: async (v) => {
       if (v.wantMovie !== undefined) {
         if (v.vod) { await ctx.vodStop(v, v.vod); v.vod = null }
@@ -139,7 +139,11 @@ async function body({ plan, ctx, stack, provider, T, note, verdict, violations, 
         if (!ok) soft(`health:${f.svc}`, `${f.svc} did not come back healthy within 30 s after kill -9 + restart`)
       })()
       rec.undo = async () => { await rec.pending }
-    } else if (f.type === 'sigstop') { stack.sigstop(f.svc); rec.undo = async () => stack.sigcont(f.svc) } else if (f.type === 'ff_kill') {
+    } else if (f.type === 'sigstop') {
+      // frozen for f.secs (3-8 s) whatever the hold: a process that is stopped for longer than a request bound cannot answer anyone, and that is the fault's doing
+      stack.sigstop(f.svc); const t = setTimeout(() => stack.sigcont(f.svc), (f.secs || 5) * 1000)
+      rec.undo = async () => { clearTimeout(t); stack.sigcont(f.svc) }
+    } else if (f.type === 'ff_kill') {
       const ps = stack.ffmpegs(); for (const p of ps) { try { process.kill(p.pid, 'SIGKILL') } catch {} } note(`kill -9 ${ps.length} ffmpeg`)
       rec.undo = async () => {}
     } else if (/^ff_/.test(f.type)) {

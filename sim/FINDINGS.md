@@ -216,6 +216,9 @@ Each was found on a violation, read in the logs, fixed, and the affected seeds w
    Changes: segment timestamps are read in-process (MPEG-TS PES headers) and the real `ffprobe` + `ffmpeg` decode runs
    on the first segment after each grant and every 4th after it, instead of two process starts per segment per viewer;
    time a viewer still loses in its own tools is subtracted from its stalls (`harnessLagMs`); and a run in which the
-   simulator's timer or a viewer's tools were starved (tools averaging over 0.8 s; they took 2-4.7 s then) ends as
+   simulator's timer or a viewer's tools were starved (tools averaging over 1.5 s; they took 2-4.7 s then) ends as
    `harness-error` ("machine overloaded: timing verdicts void") when it has timing violations. `nice -n -10` did not
    help (the load is in other sessions' share of the CPU), so the counted batch was run after the busy loops ended.
+8. `request-never-hangs` on a request sent to a process the simulator itself had frozen (seeds 176, 177: `SIGSTOP` of the
+   transcoder / the gateway held for the whole fault, 20-30 s in a long-hold seed, with a 15 s stop request inside it).
+   `SIGSTOP` now lasts the fault's own 3-8 s as in generator 1, whatever the hold.
