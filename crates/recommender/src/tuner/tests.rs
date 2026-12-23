@@ -523,8 +523,8 @@ fn candidates_are_a_short_fixed_list_of_single_moves() {
     assert_eq!(names("ranker", &maxed, false), ["looser", "firmer"]);
 }
 
-// Nothing in the job can reach another machine: it names no client, socket,
-// URL or subprocess.
+// Nothing in the job can reach another machine: it names no client, URL or
+// subprocess. Raw sockets are banned everywhere by fetch's no_bypass test.
 #[test]
 fn the_tuner_makes_no_network_call() {
     for (name, src) in [
@@ -538,7 +538,7 @@ fn the_tuner_makes_no_network_call() {
             "reqwest",
             "hyper",
             "TcpStream",
-            "UdpSocket",
+            "emerald_fetch",
             "http://",
             "https://",
             "Command::new",
