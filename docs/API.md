@@ -4,6 +4,11 @@ The [gateway router](../crates/gateway/src/app.rs) and [authentication router](.
 define the public API. Tables use `:id` for a path parameter. Service routes,
 feature flags and member policy determine which operations are available.
 
+The complete, machine-checked list, including every route behind the
+`/api/media/*` and `/api/transcode/*` rows, is generated from the routers into
+[`contract/openapi.json`](../contract/openapi.json); see
+[`contract/README.md`](../contract/README.md).
+
 ## Reading the access column
 
 - **Public** routes can be used before sign-in. A route can still validate
@@ -16,7 +21,6 @@ feature flags and member policy determine which operations are available.
   **Rating cap** restricts which titles the member can play.
 - **Stream token** authorizes a particular resource or session for playback.
   Keep the entire URL private.
-- **Shared secret** identifies a service integration.
 
 ## Browser and native requests
 
@@ -88,7 +92,7 @@ subject when applicable. A consumed code cannot be reused.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/me` | public route; self-checks the session, 401 if absent/revoked | Current reconciled user (sub, username, role, auth_mode), or 401. |
+| GET | `/api/me` | session | Current reconciled user (sub, username, role, auth_mode), or 401. |
 
 ## /api/version
 
@@ -214,6 +218,8 @@ A session is required except on the trailer stream, which accepts a token bound 
 | GET | `/api/tmdb/trending/:type` | session | TMDB week-window trending feed for `movie`/`tv`. |
 | GET | `/api/tmdb/videos` | session | Trailers/extras (YouTube keys) for a title. |
 | GET | `/api/tmdb/related` | session | "More like this" (TMDB recommendations, falling back to similar). |
+| GET | `/api/tmdb/art` | session | English (or wordless) title logo and season posters for a `type`/`tmdbId`, plus the show's TMDB score when it has votes. |
+| GET | `/api/tmdb/reviews` | session | TMDB's newest reviews for a `type`/`tmdbId`, with bounded text and an optional `truncated` flag. |
 | GET | `/api/tmdb/trailer` | session | Resolve a YouTube video id to a directly-playable URL (native Rust resolver, then yt-dlp fallback). |
 | GET | `/api/tmdb/trailer/:key/stream.mp4` | stream token (`?t=`) or session | Serve a locally-muxed adaptive trailer, range-seekable. |
 
@@ -267,9 +273,6 @@ and on-demand surfaces are absent when IPTV is disabled.
 | POST | `/api/iptv/stream/series/:episodeId/grant` | session + section(live) + rating cap | Mint a series-episode stream token. |
 | GET | `/api/iptv/stream/series/:episodeId/:ext` | stream token (`?t=`, kind `series`) | Series-episode byte proxy or HLS playlist rewrite. |
 | GET | `/api/iptv/stream/segment` | stream token (`?u=`, kind `segment`) | Generic HLS sub-resource proxy (variant playlists / media segments) with SSRF containment on the resolved upstream URL. |
-| GET | `/api/iptv/export/recommender` | shared secret (`x-iptv-export-secret` header) | Dump the VOD/series catalog for the recommender sidecar's offline ingest. |
-| POST | `/api/iptv/admin/sync` | admin | Kick off a background Xtream catalog sync job. |
-| GET | `/api/iptv/admin/sync/:id` | admin | Poll a sync job's status. |
 
 ## /api/dvr
 
