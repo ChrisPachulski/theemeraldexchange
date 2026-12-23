@@ -991,9 +991,8 @@ fn capped() -> R {
 }
 
 fn capture_args(url: &str) -> Vec<String> {
-    ["-i", url, "-f", "rawvideo", "pipe:1"]
-        .map(String::from)
-        .to_vec()
+    let proxy = ["-http_proxy", "http://127.0.0.1:1"].map(String::from);
+    crate::fingerprint::live_capture_args(url, 1, "ua", &proxy)
 }
 
 #[tokio::test]
