@@ -43,7 +43,7 @@ MODEL = "whisper-small.en"
 PROMPT = "Uncensored, word for word: What the fuck? Holy shit! You son of a bitch. God damn it, you bastard."
 # Every edge first moves out by *_PAD (typical model error), then on to the
 # quietest moment before *_REACH.
-START_PAD, START_REACH = 60, 260
+START_PAD, START_REACH = 60, 150
 END_PAD, END_REACH = 110, 320
 SLACK_MS = 1500          # audio looked at either side of a subtitle cue
 SEARCH_MS = 8000         # how far out of step a subtitle may be and still be put right
