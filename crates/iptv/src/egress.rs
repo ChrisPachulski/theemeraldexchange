@@ -6,13 +6,18 @@
 //! public and resolves public, and dialed at the address that was checked.
 //! Plain http arrives as absolute-URI requests,
 //! https as CONNECT tunnels. When either socket closes the other does too, so
-//! no provider socket outlives the ffmpeg that opened it.
+//! no provider socket outlives the ffmpeg that opened it, except one a live
+//! session's [`tap`] keeps for the ffmpeg that takes over.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use emerald_fetch::{Url, tcp};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+pub mod tap;
+use tap::Tap;
 
 /// Protocols an ffmpeg network input needs when it dials through the proxy.
 pub const FFMPEG_PROXIED_PROTOCOLS: &str = "http,https,tcp,tls,crypto,httpproxy";
@@ -22,6 +27,7 @@ const MAX_HEAD: usize = 16 * 1024;
 #[derive(Clone)]
 pub struct Egress {
     addr: Option<SocketAddr>,
+    trusted: Option<String>,
 }
 
 impl Egress {
@@ -29,32 +35,48 @@ impl Egress {
     /// XTREAM_HOST. A failed bind is logged and leaves the proxy absent.
     pub fn start(trusted: &str) -> Egress {
         let trusted = Url::parse(trusted).ok().map(|u| authority(&u));
-        let bound = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.set_nonblocking(true).map(|_| l))
-            .and_then(TcpListener::from_std);
-        match bound {
-            Ok(listener) => {
-                let addr = listener.local_addr().ok();
-                tokio::spawn(async move {
-                    while let Ok((sock, _)) = listener.accept().await {
-                        tokio::spawn(handle(sock, trusted.clone()));
-                    }
-                });
-                Egress { addr }
-            }
+        let addr = match listen(trusted.clone(), None) {
+            Ok((addr, _)) => Some(addr),
             Err(e) => {
                 tracing::error!("ffmpeg egress proxy failed to listen: {e}");
-                Egress { addr: None }
+                None
             }
-        }
+        };
+        Egress { addr, trusted }
+    }
+
+    /// A way out for one live session, which can outlast its ffmpeg.
+    pub fn tap(&self) -> std::io::Result<Tap> {
+        let shared = Arc::new(tap::Shared::new());
+        let (addr, accept) = listen(self.trusted.clone(), Some(shared.clone()))?;
+        Ok(Tap::new(addr, shared, accept))
     }
 
     /// `-http_proxy` args routing an ffmpeg input through the proxy, or None
     /// when it is not listening (callers treat that like a busy upstream).
     pub fn proxy_args(&self) -> Option<[String; 2]> {
-        self.addr
-            .map(|a| ["-http_proxy".to_string(), format!("http://{a}")])
+        self.addr.map(proxy_args)
     }
+}
+
+fn proxy_args(addr: SocketAddr) -> [String; 2] {
+    ["-http_proxy".to_string(), format!("http://{addr}")]
+}
+
+fn listen(
+    trusted: Option<String>,
+    tap: Option<Arc<tap::Shared>>,
+) -> std::io::Result<(SocketAddr, tokio::task::AbortHandle)> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let addr = listener.local_addr()?;
+    let listener = TcpListener::from_std(listener)?;
+    let accept = tokio::spawn(async move {
+        while let Ok((sock, _)) = listener.accept().await {
+            tokio::spawn(handle(sock, trusted.clone(), tap.clone()));
+        }
+    });
+    Ok((addr, accept.abort_handle()))
 }
 
 /// `URL.host`: hostname plus a non-default port.
@@ -66,7 +88,7 @@ fn authority(u: &Url) -> String {
     }
 }
 
-async fn handle(mut client: TcpStream, trusted: Option<String>) {
+async fn handle(mut client: TcpStream, trusted: Option<String>, tap: Option<Arc<tap::Shared>>) {
     let Some((head, rest)) = read_head(&mut client).await else {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         return;
@@ -84,6 +106,12 @@ async fn handle(mut client: TcpStream, trusted: Option<String>) {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         return;
     };
+    if let Some(tap) = &tap
+        && !connect
+        && url.host_str() == Some(tap::HANDOVER_HOST)
+    {
+        return tap.take_over(client).await;
+    }
     let host = url.host_str().unwrap_or("");
     let port = url.port_or_known_default().unwrap_or(80);
     let dialed = if !connect && url.scheme() != "http" {
@@ -137,7 +165,14 @@ async fn handle(mut client: TcpStream, trusted: Option<String>) {
     if ok.is_err() || upstream.write_all(&rest).await.is_err() {
         return;
     }
-    // Either direction ending drops both sockets.
+    match tap {
+        Some(tap) if !connect => tap.carry(client, upstream).await,
+        _ => pipe(client, upstream).await,
+    }
+}
+
+/// Either direction ending drops both sockets.
+async fn pipe(mut client: TcpStream, mut upstream: TcpStream) {
     let (mut cr, mut cw) = client.split();
     let (mut ur, mut uw) = upstream.split();
     tokio::select! {

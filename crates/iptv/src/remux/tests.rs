@@ -142,8 +142,12 @@ impl Fake {
 }
 
 /// Polls `cond` every 20 ms; panics after 5 s.
-pub(crate) async fn until(what: &str, mut cond: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+pub(crate) async fn until(what: &str, cond: impl FnMut() -> bool) {
+    until_within(Duration::from_secs(5), what, cond).await;
+}
+
+async fn until_within(limit: Duration, what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = Instant::now() + limit;
     while !cond() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -273,7 +277,8 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
     );
     assert!(s.manifest_path.ends_with("index.m3u8"));
     r.launched(1).await;
-    let proxy = r.remux.0.egress.proxy_args().unwrap()[1].clone();
+    let proxy = flag(&r.fake.argvs()[0], "-http_proxy").to_string();
+    assert!(proxy.starts_with("http://127.0.0.1:"), "{proxy}");
     let expected: Vec<String> = [
         "-hide_banner",
         "-loglevel",
@@ -343,6 +348,7 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
     let s = r.start("12", "plex:test").unwrap();
     r.launched(2).await;
     let mut early = expected.clone();
+    early[8] = flag(&r.fake.argvs()[1], "-http_proxy").to_string();
     early[16] = "1M".into();
     let n = early.len();
     early[n - 4] = "delete_segments+omit_endlist".into();
@@ -366,7 +372,7 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
     let s = off.start("12", "plex:test").unwrap();
     off.launched(1).await;
     let mut today = expected;
-    today[8] = off.remux.0.egress.proxy_args().unwrap()[1].clone();
+    today[8] = flag(&off.fake.argvs()[0], "-http_proxy").to_string();
     let n = today.len();
     today[n - 1] = s.manifest_path.display().to_string();
     assert_eq!(off.fake.argvs()[0], today);
@@ -943,6 +949,62 @@ async fn a_silent_clip_that_ends_by_itself_is_not_probed_again() {
         "its last lines were read"
     );
     assert_eq!(r.fake.pids().len(), 1);
+}
+
+/// The lines as FFmpeg 5.1.9 prints them (libavformat/dump.c, and
+/// transcode_init in fftools/ffmpeg.c).
+const LOG_5_1: &[&str] = &[
+    "Input #0, mpegts, from 'http://x/1.ts':",
+    "  Stream #0:0[0x100]: Video: h264 (High) ([27][0][0][0] / 0x001B), yuv420p, 1280x720, 30 fps",
+    "  Stream #0:1[0x101](eng): Audio: aac (LC) ([15][0][0][0] / 0x000F), 48000 Hz, stereo, fltp",
+    "Stream mapping:",
+    "  Stream #0:0 -> #0:0 (copy)",
+    "  Stream #0:1 -> #0:1 (aac (native) -> aac (native))",
+    "Output #0, hls, to 'index.m3u8':",
+    "  Stream #0:0: Video: h264 (High) ([27][0][0][0] / 0x001B), yuv420p, 1280x720",
+    "  Stream #0:1(eng): Audio: aac (LC), 48000 Hz, stereo, fltp, 160 kb/s",
+    "[hls @ 0x5581] Opening 'seg_00000.ts' for writing",
+];
+
+#[test]
+fn the_probe_knows_the_sound_ffmpeg_plays_or_says_it_does_not_know() {
+    let plays = |lines: &[String]| {
+        let mut p = Probe::new(false, true, Duration::from_secs(10));
+        lines.iter().fold(None, |known, line| {
+            let v = p.line(line.trim(), Instant::now());
+            let opened = v == Verdict::Log { arm_stall: true };
+            known.or(p.plays(opened))
+        })
+    };
+    let log = |change: &dyn Fn(&str) -> String| -> Vec<String> {
+        LOG_5_1.iter().map(|l| change(l)).collect()
+    };
+    assert_eq!(plays(&log(&|l| l.into())), Some(Some(0x101)));
+    // Sound that could not be described is announced and then not mapped.
+    let mut silent = log(&|l| l.into());
+    silent.remove(5);
+    assert_eq!(plays(&silent), Some(None));
+    // A copy alone opens its output before the mapping is printed.
+    let early = silent.pop().unwrap();
+    silent.insert(3, early.clone());
+    assert_eq!(plays(&silent), None);
+    silent.push(early);
+    assert_eq!(plays(&silent), Some(None));
+    // Any line in another shape: not known, rather than no sound.
+    for (from, to) in [
+        ("Stream mapping:", "Mapping of streams:"),
+        (" -> ", " => "),
+        ("[0x101]", ""),
+        ("[0x101]", "[pid 257]"),
+        ("[0x100]", ""),
+        ("Stream #", "stream "),
+    ] {
+        assert_eq!(
+            plays(&log(&|l| l.replace(from, to))),
+            None,
+            "{from:?} {to:?}"
+        );
+    }
 }
 
 #[test]
@@ -1778,15 +1840,28 @@ mod real_ffmpeg {
         reencode: bool,
         early: bool,
     ) -> (Remux, Started) {
-        // Pace the file over ~3 s, then hold the connection open. An EOF
-        // would tear down the session and remove its segments mid-inspection.
+        let (remux, s, _) = play_over(dir, bodies, reencode, early, 3000).await;
+        (remux, s)
+    }
+
+    /// As `play_each`, over `ms`; also the count of connections.
+    async fn play_over(
+        dir: &Path,
+        bodies: Vec<Vec<u8>>,
+        reencode: bool,
+        early: bool,
+        ms: u64,
+    ) -> (Remux, Started, Arc<std::sync::atomic::AtomicUsize>) {
+        // Pace the file, then hold the connection open. An EOF would tear
+        // down the session and remove its segments mid-inspection.
         let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = dials.clone();
         let app = axum::Router::new().fallback(move || {
-            let n = dials.fetch_add(1, Ordering::SeqCst);
+            let n = count.fetch_add(1, Ordering::SeqCst);
             let bytes = bodies[n.min(bodies.len() - 1)].clone();
             async move {
                 let chunks: Vec<Vec<u8>> = bytes.chunks(64 * 1024).map(<[u8]>::to_vec).collect();
-                let pace = Duration::from_millis(3000 / chunks.len().max(1) as u64);
+                let pace = Duration::from_millis(ms / chunks.len().max(1) as u64);
                 // A busy runner can wake a timer late. Anchor every chunk
                 // to the start so scheduling delays do not accumulate and
                 // turn a 3 s fixture into a 5 s playback test timeout.
@@ -1831,7 +1906,146 @@ mod real_ffmpeg {
             )
             .unwrap()
             .unwrap();
-        (remux, s)
+        (remux, s, dials)
+    }
+
+    /// `secs` of a clip that goes white and beeps for the first second of every
+    /// four, so a decoder can tell what belongs together. The clocks start at
+    /// `from`. No sound at all when `audio` is empty.
+    async fn flash(from: u32, secs: u32, audio: &str) -> Vec<u8> {
+        let gate = format!("lt(mod(t+{from},4),1)");
+        let mut c = tokio::process::Command::new("ffmpeg");
+        c.args(["-v", "error", "-f", "lavfi", "-i"]).arg(format!(
+            "color=black:s=160x90:r=30,drawbox=c=white:t=fill:enable='{gate}'"
+        ));
+        if !audio.is_empty() {
+            c.args(["-f", "lavfi", "-i"])
+                .arg(format!("aevalsrc='sin(2764*t)*{gate}':s=48000"))
+                .args(audio.split(' '));
+        }
+        let offset = (from + 1).to_string();
+        let out = c
+            .args(["-t", &secs.to_string(), "-c:v", "libx264", "-preset"])
+            .args(["ultrafast", "-threads", "1", "-g", "60", "-sc_threshold"])
+            .args(["0", "-output_ts_offset", &offset, "-muxdelay", "0"])
+            // Padded, so that pacing by bytes is pacing by time.
+            .args(["-muxrate", "600k", "-f", "mpegts", "pipe:1"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    /// Drop the sound packets sent in part of the feed (fractions of it).
+    fn without_sound(feed: &[u8], from: f64, to: f64) -> Vec<u8> {
+        let share = |i: usize| (i * 188) as f64 / feed.len() as f64;
+        feed.chunks_exact(188)
+            .enumerate()
+            .filter(|(i, p)| [p[1] & 31, p[2]] != [1, 1] || !(from..to).contains(&share(*i)))
+            .flat_map(|(_, p)| p.to_vec())
+            .collect()
+    }
+
+    /// When the picture turns white and when the beep starts, in the last
+    /// `n` listed segments.
+    async fn flashes(dir: &Path, n: usize) -> (Vec<f64>, Vec<f64>) {
+        let text = std::fs::read_to_string(dir.join("index.m3u8")).unwrap();
+        let names: Vec<&str> = text.lines().filter(|l| l.ends_with(".ts")).collect();
+        let last = names[names.len().saturating_sub(n)..].join("|");
+        let out = tokio::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-nostdin", "-i"])
+            .arg(format!("concat:{last}"))
+            .args(["-vf", "blackdetect=d=0.5", "-af"])
+            .args(["silencedetect=n=-30dB:d=0.5", "-f", "null", "-"])
+            .current_dir(dir)
+            .output()
+            .await
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr).into_owned();
+        let find = |tag: &str| {
+            log.split(tag)
+                .skip(1)
+                .filter_map(|r| r.split_whitespace().next()?.parse().ok())
+                .collect()
+        };
+        (find("black_end:"), find("silence_end: "))
+    }
+
+    /// Play `secs` of a feed at three times its speed. The end of it must sound
+    /// with its picture, on the one connection. Returns the playlist and the
+    /// seams in it.
+    async fn sounds_right(name: &str, feed: Vec<u8>, secs: f64) -> (String, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let ms = (secs * 1000.0 / 3.0) as u64;
+        let (remux, s, dials) = play_over(dir.path(), vec![feed], false, false, ms).await;
+        // All but what the muxer keeps for the segment being written.
+        let limit = Duration::from_millis(ms) + Duration::from_secs(60);
+        let give_up = Instant::now() + limit - Duration::from_secs(10);
+        let listed = || crate::remux_map::listed_seconds(&s.manifest_path);
+        until_within(limit, name, || {
+            assert!(remux.is_active(&s.session_id), "{name}: session ended");
+            listed() >= secs - 7.0 || Instant::now() > give_up
+        })
+        .await;
+        let (white, beep) = flashes(&s.dir, 6).await;
+        let together = |b: &f64| white.iter().any(|w| (w - b).abs() < 0.2);
+        assert!(
+            beep.len() >= 2 && beep.iter().all(together),
+            "{name}: picture {white:?}, sound {beep:?}"
+        );
+        assert!(listed() >= secs - 7.0, "{name}: {} s shown", listed());
+        assert_eq!(dials.load(Ordering::SeqCst), 1, "{name}: redialed");
+        let text = std::fs::read_to_string(&s.manifest_path).unwrap();
+        remux.stop(&s.session_id, "test");
+        // The one before the first segment never reaches a player.
+        let played = text.split_once(".ts").unwrap().1;
+        let seams = played.matches("#EXT-X-DISCONTINUITY\n").count();
+        (text, seams)
+    }
+
+    const AAC: &str = "-c:a aac";
+
+    /// Sim finding F8, and its relatives: every kind of feed that FFmpeg's
+    /// first look at the tracks gets wrong. All 60 s long.
+    #[tokio::test]
+    async fn sound_that_comes_late_or_changes_is_played() {
+        let clip = flash(0, 60, AAC).await;
+        let missing = without_sound(&clip, 0.0, 20.0 / 60.0);
+        let late = [flash(0, 20, "").await, flash(20, 40, AAC).await].concat();
+        let start = flash(0, 20, AAC).await;
+        let (ac3, mp2) = ("-c:a ac3", "-c:a mp2");
+        let to_ac3 = [start.clone(), flash(20, 40, ac3).await].concat();
+        let from_mp2 = [flash(0, 20, mp2).await, flash(20, 40, AAC).await].concat();
+        let moved = "-c:a aac -streamid 1:300";
+        let moved = [start, flash(20, 40, moved).await].concat();
+        for (name, feed) in [
+            ("missing at the start", missing),
+            ("announced late", late),
+            ("AAC to AC-3", to_ac3),
+            ("MP2 to AAC", from_mp2),
+            ("another PID", moved),
+        ] {
+            let (text, seams) = sounds_right(name, feed, 60.0).await;
+            assert_eq!(seams, 1, "{name}: {text}");
+        }
+    }
+
+    /// Sim finding F10. The clip is 60 s; the sound is gone from 20 s on.
+    #[tokio::test]
+    async fn sound_that_drops_out_comes_back_with_its_picture() {
+        let clip = flash(0, 60, AAC).await;
+        let (_, seams) = sounds_right("healthy", clip.clone(), 60.0).await;
+        assert_eq!(seams, 0, "a healthy feed keeps its one ffmpeg");
+        for gone in [6.0, 26.0] {
+            let feed = without_sound(&clip, 20.0 / 60.0, (20.0 + gone) / 60.0);
+            let (text, seams) = sounds_right(&format!("{gone} s"), feed, 60.0).await;
+            assert_eq!(seams, 1, "{text}");
+        }
     }
 
     /// Eight seconds of reordered H.264 video with keyframes every two seconds.

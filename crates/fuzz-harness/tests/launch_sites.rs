@@ -81,7 +81,10 @@ fn sites(v: &str) -> Vec<Site> {
 /// The sites whose input is a URL: a value that is not one must be refused by
 /// the launch check, which is the outcome in production too.
 fn takes_url(name: &str) -> bool {
-    matches!(name, "iptv remux" | "iptv dvr" | "iptv feed check (live)")
+    matches!(
+        name,
+        "iptv remux" | "iptv dvr" | "iptv dvr (resume)" | "iptv feed check (live)"
+    )
 }
 
 /// The shapes a site can take: each list of arguments with every value-bearing
