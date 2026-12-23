@@ -425,6 +425,29 @@ async fn same_request_same_row_and_taste_is_cached() {
     assert_eq!(d.caches.tonight.fits.load(Ordering::Relaxed), fits);
 }
 
+/// A taste holds catalog row numbers. Told apart by address alone, a rebuilt
+/// catalog that landed where an old one was freed passed for it, and the row
+/// numbers pointed at other titles or past the end.
+#[tokio::test]
+async fn a_rebuilt_catalog_is_never_taken_for_the_old_one() {
+    let d = db(120, 0).await;
+    for id in (3..=60).step_by(3) {
+        feedback(&d.pool, ALEX, "movie", id, "like").await;
+    }
+    let cands = || (61..=120).map(movie).collect::<Vec<_>>();
+    run(&d, request(&[ALEX], cands(), 10)).await;
+    let cat = d.caches.catalog(&d.pool, "movie", false).await.unwrap();
+    assert_eq!(
+        Arc::weak_count(&cat),
+        1,
+        "the taste must keep the catalog's address from being reused"
+    );
+    drop(cat);
+    d.caches.catalogs.lock().unwrap().clear();
+    let r = run(&d, request(&[ALEX], cands(), 10)).await;
+    assert_eq!(r.diag["taste_cache"], "cold");
+}
+
 #[test]
 fn requests_are_bounded() {
     let ok = request(&[ALEX], vec![movie(1)], 5);

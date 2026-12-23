@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -226,8 +226,9 @@ struct Scored {
 /// score of every candidate row seen so far.
 pub struct Taste {
     generation: Generation,
-    /// Identity of the catalog the rows index.
-    catalog: usize,
+    /// The catalog the rows index. A Weak: it keeps the address from being
+    /// reused by a later catalog, not the catalog in memory.
+    catalog: Weak<Catalog>,
     refs: Refs,
     model: Arc<Model>,
     vetoed: HashSet<i64>,
@@ -235,6 +236,11 @@ pub struct Taste {
 }
 
 impl Taste {
+    /// Whether this was built from these rows over this very catalog.
+    fn is_for(&self, cat: &Arc<Catalog>, generation: &Generation) -> bool {
+        self.catalog.ptr_eq(&Arc::downgrade(cat)) && self.generation == *generation
+    }
+
     /// Whether the member has any judgment the catalog knows.
     fn active(&self) -> bool {
         !self.refs.pos.is_empty() || !self.refs.neg.is_empty()
@@ -334,7 +340,7 @@ impl TasteCache {
         self.builds.fetch_add(1, Ordering::Relaxed);
         let taste = Arc::new(Taste {
             generation,
-            catalog: Arc::as_ptr(cat) as usize,
+            catalog: Arc::downgrade(cat),
             refs,
             model,
             vetoed: neg.clone(),
@@ -801,12 +807,11 @@ pub async fn rank(pool: &SqlitePool, caches: &Arc<Caches>, req: Request) -> Resu
     };
     let mut stale: Vec<(String, Kind)> = Vec::new();
     for (k, cat) in &cats {
-        let cat_id = Arc::as_ptr(cat) as usize;
         for m in &req.members {
             let fresh = caches
                 .tonight
                 .get(m, *k)
-                .is_some_and(|t| t.catalog == cat_id && t.generation == generation_of(m, *k));
+                .is_some_and(|t| t.is_for(cat, &generation_of(m, *k)));
             if !fresh {
                 stale.push((m.clone(), *k));
             }
@@ -873,11 +878,7 @@ async fn rank_from(
         let empty = (HashSet::new(), HashSet::new());
         for (m, k, g) in stale {
             let _one = tastes.building.lock().unwrap();
-            let cat_id = Arc::as_ptr(&cats[&k]) as usize;
-            if tastes
-                .get(&m, k)
-                .is_some_and(|t| t.catalog == cat_id && t.generation == g)
-            {
+            if tastes.get(&m, k).is_some_and(|t| t.is_for(&cats[&k], &g)) {
                 continue; // a concurrent request built it
             }
             let (pos, neg) = sets
