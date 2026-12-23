@@ -195,8 +195,9 @@ Generator 1 (above) binds a few faults to step indexes of a 1-2 minute script an
 afterwards. Generator 2 (`lib/scenario2.js`, `lib/run2.js`, `lib/viewer.js`) changes three things.
 
 **Viewers stay attached and are measured the whole time.** An HTTP viewer polls the playlist it was granted, downloads
-every new segment, runs `ffprobe` (packet timestamps of both streams, codec, size) and a first-frame `ffmpeg` decode on
-the bytes it received, and moves a playhead against the wall clock. The browser viewer is the real SPA player, sampled
+every new segment, reads the PTS/DTS of every PES header of both streams from the bytes it received (MPEG-TS, parsed
+in-process; fMP4 goes through `ffprobe`), runs the real `ffprobe` and a first-frame `ffmpeg` decode on the first segment
+after each grant and on every 4th after it (codec, size, decodability), and moves a playhead against the wall clock. The browser viewer is the real SPA player, sampled
 twice a second: `currentTime`, `buffered`, `readyState`, `videoWidth/Height`, dropped/total frames, decoded audio bytes.
 A viewer never leaves its channel; it asks for the same channel again only when the playlist answers 401/403/404/410
 or fails three times in a row, as a player does, and every such re-grant is counted.
@@ -214,7 +215,7 @@ lenient; service and ffmpeg faults make everybody lenient. All bounds are in `VB
 | `timestamps-continuous` | strict, consecutive segments | next segment starts within 0.5 s of where the previous ended unless the playlist declares `EXT-X-DISCONTINUITY`; DTS never goes backwards inside a segment |
 | `av-sync` | strict | audio start within 1.0 s of video start in every segment (healthy: 19 ms) |
 | `audio-video-present` / `player-audio-video-present` | strict | both streams in every segment (the source has both); in the browser a picture and growing decoded-audio bytes |
-| `segments-decodable` | strict | every segment a playlist lists and serves demuxes with video packets (`ffprobe`); the first segment after each grant and every third after it is also decoded to a frame with `ffmpeg` |
+| `segments-decodable` | strict | every segment a playlist lists and serves demuxes to video PES packets with timestamps; the first segment after each grant and every 4th after it is also decoded to a frame with the real `ffmpeg` |
 | `segment-params-match` | strict | codec/size as the master playlist promised, and unchanged between consecutive segments without a discontinuity |
 | `manifest-advances` | strict, live | media sequence never goes backwards on one URL; a new segment at least every 14 s |
 | `manifest-segments-exist` | strict | a segment listed by 3 consecutive playlists downloads |
@@ -261,8 +262,8 @@ optional viewer that is refused by a cap is dropped with a note; that is not a v
 
 **An overloaded machine voids timing verdicts instead of producing findings.** Every bound above is wall-clock. Each run
 records in `metrics.json` (`machine`): the 1-minute load, how late the simulator's own 200 ms timer fired, and how long
-each viewer's `ffprobe`+`ffmpeg` took per segment (~0.2 s on a healthy box). Starvation a viewer caused itself (tools
-slower than 400 ms per segment) is subtracted from its stalls and reported as `harnessLagMs`. When the timer was late on
+each viewer's `ffprobe`+`ffmpeg` took per probed segment (~0.2 s on a healthy box). Starvation a viewer caused itself (tools
+slower than 500 ms) is subtracted from its stalls and reported as `harnessLagMs`. When the timer was late on
 more than 10 % of ticks (or once by 2 s), a viewer's tools averaged over 800 ms, or the viewers lost more than 4 s that
 way, the run is marked `starved`; if it then has timing violations its verdict is `harness-error` ("machine overloaded:
 timing verdicts void: ...") and it should be repeated. Passes and non-timing violations of such a run stand.

@@ -213,7 +213,9 @@ Each was found on a violation, read in the logs, fixed, and the affected seeds w
 7. Wall-clock verdicts on an overloaded machine. From 05:36 another job on the same 4 cores ran 16 busy loops
    (`timeout 2400 sh -c 'while :; do :; done'`; 1-minute load 40-63). A never-faulted bystander then "rebuffered" for a
    third of a run and "started" in 20 s (seed 3, seed 5) because the viewer's own `ffprobe`/`ffmpeg` could not keep up.
-   Three changes: time a viewer loses in its own tools is subtracted from its stalls (`harnessLagMs`); only the first
-   segment after a grant and every third are decoded, the rest are demuxed; and a run whose simulator timer or viewer
-   tools were starved ends as `harness-error` ("machine overloaded: timing verdicts void") when it has timing violations.
-   The counted batch was run with `nice -n -10` so that the simulator's ~2 cores were not what the busy loops took.
+   Changes: segment timestamps are read in-process (MPEG-TS PES headers) and the real `ffprobe` + `ffmpeg` decode runs
+   on the first segment after each grant and every 4th after it, instead of two process starts per segment per viewer;
+   time a viewer still loses in its own tools is subtracted from its stalls (`harnessLagMs`); and a run in which the
+   simulator's timer or a viewer's tools were starved (tools averaging over 0.8 s; they took 2-4.7 s then) ends as
+   `harness-error` ("machine overloaded: timing verdicts void") when it has timing violations. `nice -n -10` did not
+   help (the load is in other sessions' share of the CPU), so the counted batch was run after the busy loops ended.
