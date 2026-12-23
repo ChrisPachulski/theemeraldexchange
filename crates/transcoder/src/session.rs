@@ -727,13 +727,44 @@ fn crash_resume_secs(spawn_secs: u64, prev_number: u64, next_number: u64) -> u64
     spawn_secs + next_number.saturating_sub(prev_number) * u64::from(crate::args::HLS_SEGMENT_SECS)
 }
 
-/// One session's stderr state (see `SessionManager::stderr_watch`).
+/// What ONE ffmpeg child printed on stderr, as far as source damage goes.
+/// Each spawn gets its own, so nothing an earlier child (or a reader that
+/// outlived its child) printed can count for a later one.
 #[derive(Default)]
+struct StderrTail {
+    /// Non-empty lines read so far.
+    lines: std::sync::atomic::AtomicU64,
+    /// Number (1-based) of the last line that named source damage; 0 = none.
+    last_damage: std::sync::atomic::AtomicU64,
+}
+
+/// A damage line counts only among a child's LAST lines. ffmpeg prints the
+/// error that ends the run at the very end (two or three lines); the same
+/// words in a warning long before an unrelated death (a kill, a full disk)
+/// must not turn a healthy copy into a re-encode.
+const DAMAGE_TAIL_LINES: u64 = 8;
+
+impl StderrTail {
+    fn note(&self, line: &str) {
+        let n = self.lines.fetch_add(1, Ordering::SeqCst) + 1;
+        if crate::args::is_damage_stderr_line(line) {
+            self.last_damage.store(n, Ordering::SeqCst);
+        }
+    }
+
+    /// True when the child's closing lines named source damage. Meaningful
+    /// once the stderr has been read to its end.
+    fn died_of_damage(&self) -> bool {
+        let last = self.last_damage.load(Ordering::SeqCst);
+        last > 0 && self.lines.load(Ordering::SeqCst) - last < DAMAGE_TAIL_LINES
+    }
+}
+
+/// The stderr of a session's CURRENT child (see `SessionManager::stderr_watch`).
 struct StderrWatch {
-    /// The reader of the current child's stderr; finishes at its EOF.
-    reader: Option<tokio::task::JoinHandle<()>>,
-    /// A damage line was printed (by this or an earlier child).
-    damage: bool,
+    /// The reader task; finishes at the child's stderr EOF.
+    reader: tokio::task::JoinHandle<()>,
+    tail: Arc<StderrTail>,
 }
 
 /// How long the supervisor waits for a dead child's stderr to be read to the
@@ -1249,7 +1280,8 @@ impl SessionManager {
 
         if let Some(stderr) = child.stderr.take() {
             let id = session_id.to_string();
-            let watch = self.stderr_watch.clone();
+            let tail = Arc::new(StderrTail::default());
+            let child_tail = tail.clone();
             let reader = tokio::spawn(async move {
                 use tokio::io::{AsyncBufReadExt, BufReader};
                 let mut lines = BufReader::new(stderr).lines();
@@ -1258,24 +1290,17 @@ impl SessionManager {
                     if !trimmed.is_empty() {
                         tracing::warn!(session = %id, "ffmpeg: {trimmed}");
                     }
-                    // Remembered for the supervisor: a child that dies after
-                    // this died of the source, not of its arguments.
-                    if crate::args::is_damage_stderr_line(trimmed) {
-                        watch
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .entry(id.clone())
-                            .or_default()
-                            .damage = true;
+                    if !trimmed.is_empty() {
+                        child_tail.note(trimmed);
                     }
                 }
             });
+            // Replaces the previous child's entry: the verdict the supervisor
+            // reads belongs to this child alone.
             self.stderr_watch
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .entry(session_id.to_string())
-                .or_default()
-                .reader = Some(reader);
+                .insert(session_id.to_string(), StderrWatch { reader, tail });
         }
         Ok(child)
     }
@@ -1855,17 +1880,22 @@ impl SessionManager {
             .push(task.abort_handle());
     }
 
-    /// Wait (bounded) until the stderr of `id`'s child that just exited has
-    /// been read to its end, so "did it print a damage line" is final.
-    async fn drain_stderr(&self, id: &str) {
-        let reader = self
+    /// Whether the child of `id` that just exited closed its stderr with a
+    /// source-damage line. Waits (bounded) for that child's stderr to be read
+    /// to its end first, so the answer is final; if it cannot be read to the
+    /// end in time the answer is `false`. The child's entry is consumed.
+    async fn child_died_of_damage(&self, id: &str) -> bool {
+        let watch = self
             .stderr_watch
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get_mut(id)
-            .and_then(|w| w.reader.take());
-        if let Some(reader) = reader {
-            let _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, reader).await;
+            .remove(id);
+        let Some(StderrWatch { reader, tail }) = watch else {
+            return false;
+        };
+        match tokio::time::timeout(STDERR_DRAIN_TIMEOUT, reader).await {
+            Ok(_) => tail.died_of_damage(),
+            Err(_) => false,
         }
     }
 
@@ -2598,17 +2628,23 @@ impl SessionManager {
     /// to MPEG-TS segments mid-way); everything else keeps the plain crash
     /// respawn.
     ///
-    /// Called when the exit is seen (after the child's stderr has been read
-    /// to its end), BEFORE the restart backoff, so a client polling the
-    /// playlist meanwhile does not read `#EXT-X-ENDLIST` and take the film
-    /// for finished; and again from the respawn, as a no-op safety net.
-    async fn begin_damage_repair(&self, id: &str, exit_code: Option<i32>) -> bool {
-        let damage_line = self
-            .stderr_watch
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .is_some_and(|w| w.damage);
+    /// `damage_line` is [`Self::child_died_of_damage`] for the child that
+    /// exited: its own stderr, read to the end, closing with a damage line.
+    ///
+    /// Called once, when the exit is seen, BEFORE the restart backoff, so a
+    /// client polling the playlist meanwhile does not read `#EXT-X-ENDLIST`
+    /// and take the film for finished.
+    async fn begin_damage_repair(
+        &self,
+        id: &str,
+        exit_code: Option<i32>,
+        damage_line: bool,
+    ) -> bool {
+        // A child killed by a signal (no exit status) did not die of what it
+        // read, whatever it printed earlier.
+        if exit_code.is_none() {
+            return false;
+        }
         let (dir, input, current_first, start_secs, max_served) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else {
@@ -2753,10 +2789,6 @@ impl SessionManager {
     /// dir recreated behind it (a leak on the bounded /scratch tmpfs) and never
     /// leaves an unsupervised encoder.
     async fn respawn(&self, id: &str, mode: RespawnMode) -> Respawn {
-        if matches!(mode, RespawnMode::Crash) {
-            // No-op unless damage was only noticed after the exit was handled.
-            self.begin_damage_repair(id, None).await;
-        }
         let (
             input,
             plan,
@@ -2943,8 +2975,8 @@ impl SessionManager {
                                     let code = status.as_ref().ok().and_then(|st| st.code());
                                     tracing::warn!(session = %id, ?code, "ffmpeg exited unexpectedly");
                                     // Before the backoff: see begin_damage_repair.
-                                    this.drain_stderr(&id).await;
-                                    this.begin_damage_repair(&id, code).await;
+                                    let damage_line = this.child_died_of_damage(&id).await;
+                                    this.begin_damage_repair(&id, code, damage_line).await;
                                     last_run = spawned_at.elapsed();
                                     ChildSlot::Crashed
                                 }
@@ -4078,12 +4110,14 @@ mod tests {
         // ffmpeg 6.1: the muxer's line, exit 183 (AVERROR_INVALIDDATA).
         write_damage_stub_as(
             dir,
-            "[mpegts @ 0x1] Error applying bitstream filters to an output packet for stream #0: Invalid data found when processing input",
+            "echo '[mpegts @ 0x1] Error applying bitstream filters to an output packet for stream #0: Invalid data found when processing input' >&2",
             183,
         )
     }
 
-    fn write_damage_stub_as(dir: &std::path::Path, stderr_line: &str, exit: i32) -> PathBuf {
+    /// `on_death` is shell run by the first child just before it exits with
+    /// `exit` (what it prints on stderr).
+    fn write_damage_stub_as(dir: &std::path::Path, on_death: &str, exit: i32) -> PathBuf {
         let path = dir.join("ffmpeg_damage_stub.sh");
         let script = "#!/bin/sh\n\
             for a in \"$@\"; do last=\"$a\"; done\n\
@@ -4100,9 +4134,9 @@ mod tests {
             printf '#EXTM3U\\n#EXT-X-PLAYLIST-TYPE:EVENT\\n#EXTINF:2.000000,\\nseg_00000.ts\\n#EXTINF:2.000000,\\nseg_00001.ts\\n#EXTINF:2.000000,\\nseg_00002.ts\\n#EXTINF:1.107000,\\nseg_00003.ts\\n#EXT-X-ENDLIST\\n' > \"$last\"\n\
             if [ -f \"$d/../hold\" ]; then while [ -f \"$d/../hold\" ]; do sleep 0.02; done; fi\n\
             touch \"$d/ran_once\"\n\
-            echo 'STDERR_LINE' >&2\n\
+            ON_DEATH\n\
             exit EXIT_CODE\n"
-            .replace("STDERR_LINE", stderr_line)
+            .replace("ON_DEATH", on_death)
             .replace("EXIT_CODE", &exit.to_string());
         let mut f = std::fs::File::create(&path).unwrap();
         f.write_all(script.as_bytes()).unwrap();
@@ -4201,7 +4235,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let stub = write_damage_stub_as(
             tmp.path(),
-            "av_interleaved_write_frame(): Invalid data found when processing input",
+            "echo 'av_interleaved_write_frame(): Invalid data found when processing input' >&2",
             1,
         );
         let mgr = manager_with_stub(&tmp, stub);
@@ -4278,25 +4312,77 @@ mod tests {
         mgr.stop(&id).await;
     }
 
-    #[tokio::test]
-    async fn a_crash_that_is_not_damage_keeps_the_plain_copy() {
-        // The ordinary crash stub exits 1 with nothing on stderr: the respawn
-        // must carry the healthy argv: still a pure stream copy.
+    /// Start a copy session on a stub whose first child dies as `on_death`
+    /// / `exit` say, wait for the respawned child, and return its argv plus
+    /// whether the session was switched to the repair.
+    async fn respawn_after(on_death: &str, exit: i32) -> (String, bool) {
         let tmp = tempfile::tempdir().unwrap();
-        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "crash"));
+        let mgr = manager_with_stub(&tmp, write_damage_stub_as(tmp.path(), on_death, exit));
         let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
         let dir = session_dir(&mgr, &id).await;
-        wait_for(|| dir.join("args.txt").exists()).await;
-        // Past the first 100 ms backoff: at least one crash respawn has run.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        if let Some(s) = mgr.sessions.lock().await.get(&id) {
-            assert!(!s.tolerant);
-            assert!(!s._permit.is_cpu(), "an ordinary crash stays a copy slot");
-            assert_eq!(audio_op_of(&s.plan), AudioOp::Copy);
-        }
-        let args = std::fs::read_to_string(dir.join("args.txt")).unwrap_or_default();
-        assert!(args.contains("-c:v\ncopy\n-c:a\ncopy\n"), "{args}");
+        // The second child stays up, so the session is there to look at: no
+        // sleep, and no race with the restart cap tearing it down.
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i"))
+            .await
+            .join("\n");
+        let guard = mgr.sessions.lock().await;
+        let s = guard.get(&id).expect("session is still running");
+        let repaired = s.tolerant;
+        assert_eq!(repaired, s._permit.is_cpu());
+        assert_eq!(repaired, audio_op_of(&s.plan) != AudioOp::Copy);
+        drop(guard);
         mgr.stop(&id).await;
+        (args, repaired)
+    }
+
+    #[tokio::test]
+    async fn a_crash_that_is_not_damage_keeps_the_plain_copy() {
+        // An ordinary death (exit 1, an unrelated last word): the respawn
+        // carries the healthy argv, still a pure stream copy on a copy slot.
+        for on_death in ["true", "echo 'Conversion failed!' >&2"] {
+            let (args, repaired) = respawn_after(on_death, 1).await;
+            assert!(!repaired, "{on_death}");
+            assert!(args.contains("-c:v\ncopy\n-c:a\ncopy\n"), "{args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_damage_warning_does_not_make_a_later_crash_damage() {
+        // The damage words early in a child's output, then plenty of other
+        // lines, then an unrelated death: not damage. Only the lines a child
+        // closes with count.
+        let on_death = "echo '[matroska @ 0x1] Invalid data found when processing input' >&2\n\
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo \"frame= $i fps=0\" >&2; done\n\
+            echo 'No space left on device' >&2";
+        let (args, repaired) = respawn_after(on_death, 1).await;
+        assert!(!repaired);
+        assert!(args.contains("-c:v\ncopy\n-c:a\ncopy\n"), "{args}");
+        // The same words as the child's last lines are damage.
+        let on_death = "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo \"frame= $i fps=0\" >&2; done\n\
+            echo 'av_interleaved_write_frame(): Invalid data found when processing input' >&2\n\
+            echo 'Conversion failed!' >&2";
+        let (args, repaired) = respawn_after(on_death, 1).await;
+        assert!(repaired);
+        assert!(!args.contains("-c:v\ncopy"), "{args}");
+    }
+
+    #[test]
+    fn stderr_tail_counts_only_closing_damage_lines() {
+        let fatal = "av_interleaved_write_frame(): Invalid data found when processing input";
+        let tail = StderrTail::default();
+        assert!(!tail.died_of_damage(), "nothing printed");
+        tail.note("[hls @ 0x1] Non-monotonic DTS in output stream 0:0");
+        assert!(!tail.died_of_damage());
+        tail.note(fatal);
+        tail.note("Conversion failed!");
+        assert!(tail.died_of_damage(), "the run's closing lines");
+        // The same line followed by a screenful of others is history.
+        for _ in 0..DAMAGE_TAIL_LINES {
+            tail.note("frame= 1 fps=0");
+        }
+        assert!(!tail.died_of_damage());
+        // A fresh child starts clean whatever the last one said.
+        assert!(!StderrTail::default().died_of_damage());
     }
 
     fn audio_op_of(plan: &TranscodePlan) -> AudioOp {
