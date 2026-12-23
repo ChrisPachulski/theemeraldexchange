@@ -2,8 +2,8 @@
 //! in-crate mock device.
 
 use super::*;
-use crate::tuner::mock::{MockTuner, entry};
 use crate::tuner::pool::Purpose;
+use crate::tuner::testsupport::{MockTuner, entry};
 use crate::tuner::ts::PACKET;
 use crate::tuner::ts::tests::Mux;
 

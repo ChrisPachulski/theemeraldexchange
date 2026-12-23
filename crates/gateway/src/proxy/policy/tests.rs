@@ -716,9 +716,9 @@ const TEST_ONLY: [(&str, &str, &str); 2] = [
         "mod livestart_bench;",
     ),
     (
-        "/iptv/src/tuner/mock.rs",
+        "/iptv/src/tuner/testsupport.rs",
         "tuner.rs",
-        "pub(crate) mod mock;",
+        "pub(crate) mod testsupport;",
     ),
 ];
 

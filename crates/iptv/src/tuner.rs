@@ -65,9 +65,9 @@ pub mod warm;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
-pub(crate) mod mock;
-#[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) mod testsupport;
 
 use std::collections::HashSet;
 use std::sync::Arc;

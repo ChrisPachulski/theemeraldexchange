@@ -27,6 +27,8 @@ export const GUIDE_CATEGORY_KEY = 'guide.categoryNames'
 /** The live category a network tuner's (antenna) channels are listed under. */
 const ANTENNA_CATEGORY = 'ANTENNA'
 
+export const isAntennaCategory = (name: string): boolean => name.trim().toUpperCase() === ANTENNA_CATEGORY
+
 const ADULT_TOKENS = new Set(['XXX', 'ADULT', 'ADULTS', 'PORN', '18+', 'ONLYFANS'])
 
 /**
@@ -50,7 +52,7 @@ export function isAdultCategory(name: string): boolean {
 export function isDefaultGuideCategory(name: string): boolean {
   if (isAdultCategory(name)) return false
   const upper = name.toUpperCase()
-  if (upper.trim() === ANTENNA_CATEGORY) return true
+  if (isAntennaCategory(name)) return true
   if (upper.includes('SPORT')) return true
   // First alphabetic run, e.g. "US| News" → "US", "USA| Sports" → "USA".
   const firstToken = upper.match(/[A-Z]+/)?.[0] ?? ''

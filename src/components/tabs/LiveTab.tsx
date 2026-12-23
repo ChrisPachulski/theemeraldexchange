@@ -26,6 +26,7 @@ import {
   effectiveGuideCategoryIds,
   formatGuideCategoryNames,
   isAdultCategory,
+  isAntennaCategory,
   readGuideCategoryNames,
   readGuidePreview,
   writeGuideCategoryNames,
@@ -231,10 +232,11 @@ export default function LiveTab() {
     return rows
   }, [nowEpg.data])
 
-  // The engine is loaded before the first tune needs it.
+  // An antenna channel tunes in a fraction of a second: have the engine ready.
+  const hasAntenna = !!cats.data?.some((c) => isAntennaCategory(c.name))
   useEffect(() => {
-    void import('hls.js').catch(() => undefined)
-  }, [])
+    if (hasAntenna) void import('hls.js').catch(() => undefined)
+  }, [hasAntenna])
 
   const playChannel = (stream: { stream_id: number; name: string }) => guardTune(async () => {
     setPlayError(null)

@@ -1215,12 +1215,14 @@ export default function IptvPlayer({
         })
         hlsRef.current = hls
 
+        // A live antenna channel, or a recording of one.
+        const antenna = grant.source === 'tuner' || grant.url.includes('/api/dvr/')
         const updateHlsTracks = () => {
           if (cancelled) return
           setAudioTracks(hls.audioTracks.map((track, id) => ({ id, label: labelForTrack(track, id) })))
           setSubtitleTracks([
             ...hls.subtitleTracks.map((track, id) => ({ id, label: labelForTrack(track, id) })),
-            ...captionOptionsFromVideo(video),
+            ...(antenna ? captionOptionsFromVideo(video) : []),
           ])
           setSelectedAudio(hls.audioTrack)
           const showing = Array.from(video.textTracks ?? []).findIndex(

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use tower::ServiceExt;
 
-use super::mock::{MockTuner, entry, protected};
+use super::testsupport::{MockTuner, entry, protected};
 use super::*;
 use crate::api::{AppState, router};
 use crate::catalog::tests::{channel, exec, pool};
@@ -253,7 +253,7 @@ async fn a_broadcast_reply_is_dialed_only_at_the_host_it_came_from() {
         [dev.base()]
     );
     // A reply naming some other host is ignored.
-    let liar = super::mock::udp_responder("http://192.0.2.9", 2).await;
+    let liar = super::testsupport::udp_responder("http://192.0.2.9", 2).await;
     assert!(
         device::udp_discover(liar, Duration::from_millis(200))
             .await

@@ -30,7 +30,6 @@ const EXTERNAL_TIMEOUT: Duration = Duration::from_secs(8 * 60);
 const STALE: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 const HORIZON: chrono::TimeDelta = chrono::TimeDelta::days(7);
 const WEST_DELAY: chrono::TimeDelta = chrono::TimeDelta::hours(3);
-// Bytes handed to the parser per push, about what a Node stream chunk was.
 /// Bumped whenever guide rows change, so the DVR's rule expander knows to
 /// look again without the sync having to call into it.
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -45,6 +44,7 @@ pub fn bump_generation() {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+// Bytes handed to the parser per push, about what a Node stream chunk was.
 const PUSH_BYTES: usize = 64 * 1024;
 const STAGE_BATCH: usize = 1_000;
 

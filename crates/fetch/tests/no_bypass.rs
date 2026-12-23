@@ -10,7 +10,7 @@ const TEST_FILES: &[&str] = &[
     "gateway/src/playback_probe_test.rs",
     "gateway/src/proxy/goldens.rs",
     "gateway/tests/security_matrix/sidecars_process.rs",
-    "iptv/src/tuner/mock.rs",
+    "iptv/src/tuner/testsupport.rs",
     "iptv/src/tuner/tests.rs",
     // The software tuner is a development tool that is never deployed: it
     // answers discovery, and its tests talk to it.
