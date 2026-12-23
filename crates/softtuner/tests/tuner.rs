@@ -660,6 +660,15 @@ async fn network_pull_resets_streams_and_swallows_new_connections() {
         assert!((1.5..2.3).contains(&back), "{mode:?}: back at {back}");
         assert_eq!(open(stream, "GET", "/auto/v5.1").await.unwrap().status, 200);
 
+        // Service is back the moment the window closes; the "end" event is
+        // written by its own task just after, so wait for it before reading.
+        eventually("the pull's end is on record", async || {
+            rig.handle.ground_truth().events().iter().any(|e| {
+                matches!(e, Event::Fault { fault, phase, .. }
+                    if fault == "network_pull" && phase == "end")
+            })
+        })
+        .await;
         let events = rig.handle.ground_truth().events();
         assert!(
             events
