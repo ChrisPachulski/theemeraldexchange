@@ -15,6 +15,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -22,6 +23,7 @@ import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistTracker
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import exchange.emerald.core.ApiRequest
+import exchange.emerald.core.CHANNEL_OFF_AIR
 import exchange.emerald.core.PlaybackController
 import exchange.emerald.core.PlayerPort
 import exchange.emerald.core.Track
@@ -30,6 +32,12 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
+
+/** The engine reports a refused playlist as an HTTP status; the reason is in the body. */
+@OptIn(UnstableApi::class)
+private fun PlaybackException.isOffAir(): Boolean = generateSequence<Throwable>(this) { it.cause }
+    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+    .any { it.responseCode == 503 && CHANNEL_OFF_AIR in it.responseBody.decodeToString() }
 
 /** The engine plus what the screen needs from it. */
 interface VideoPort : PlayerPort {
@@ -86,7 +94,7 @@ class ExoPort(private val context: Context, http: OkHttpClient) : VideoPort {
                     exo.seekToDefaultPosition()
                     exo.prepare()
                 } else {
-                    controller?.onError()
+                    controller?.onError(offAir = error.isOffAir())
                 }
             }
             override fun onTracksChanged(tracks: Tracks) { controller?.onTracks(options(tracks, C.TRACK_TYPE_AUDIO), options(tracks, C.TRACK_TYPE_TEXT)) }

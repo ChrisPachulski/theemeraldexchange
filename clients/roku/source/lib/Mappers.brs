@@ -349,6 +349,7 @@ function EE_ErrorMessage(status as integer, json as dynamic) as string
     if code = "rating_blocked" then return "Your profile's rating limit blocks this title."
     if code = "iptv_concurrency_limit" then return "All live streams are in use. Stop one and try again."
     if code = "source_unavailable" then return "Live TV is unavailable right now."
+    if code = "channel_offline_upstream" then return "Channel offline. Try another channel."
     if code = "transcoder_unavailable" then return "The server is busy preparing other streams. Try again in a moment."
     if code = "channel_overlap" then return "The recorder reported a scheduling conflict."
     if code = "already_ended" then return "This programme has already ended."
@@ -357,6 +358,21 @@ function EE_ErrorMessage(status as integer, json as dynamic) as string
     if status = 404 then return "That isn't on the server any more."
     if status = 429 then return "Too many requests. Wait a moment and try again."
     return "The server couldn't do that (" + status.ToStr() + "). Try again."
+end function
+
+' What to do when a channel's video fails. The Video node keeps no response
+' body, so the player asks for the playlist itself and this reads the answer:
+'   "fail"  show message and leave
+'   "wait"  the server is still opening the channel: ask again shortly
+'   "play"  the playlist is there: start the video again
+' tries counts the times this failure was already looked into.
+function EE_LiveVerdict(status as integer, json as dynamic, tries as integer) as object
+    code = EE_ErrorCode(json, "")
+    refused = code = "channel_offline_upstream" or (status >= 400 and status < 500)
+    if refused then return { go: "fail", message: EE_ErrorMessage(status, json) }
+    if tries >= 5 then return { go: "fail", message: "The channel stopped sending video." }
+    if status >= 200 and status < 300 then return { go: "play", message: "" }
+    return { go: "wait", message: "" }
 end function
 
 ' 401 with the bearer rejected: the device token is revoked or expired.

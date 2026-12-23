@@ -331,9 +331,14 @@ class PlaybackController(
     /** Try again where we were: at once for a title, with a growing pause for a
      *  channel. A title that never started, or failed twice, is asked for in the
      *  plain H.264/AAC profile in case a decoder claimed too much. Then give up
-     *  and say so. */
-    fun onError() {
+     *  and say so. [offAir]: the server said the channel is off the air, which
+     *  trying again now will not change. */
+    fun onError(offAir: Boolean = false) {
         val live = _state.value.isLive
+        if (live && offAir) {
+            endSession()
+            return failed(memberMessage(ApiException(503, CHANNEL_OFF_AIR, "live")))
+        }
         val play = port.wantsPlay
         safe = safe || !ready || failures > 0
         endSession()

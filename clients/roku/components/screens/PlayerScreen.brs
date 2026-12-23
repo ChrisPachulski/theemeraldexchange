@@ -21,6 +21,7 @@ sub init()
     m.beat = m.top.findNode("beat")
     m.ui = m.top.findNode("ui")
     m.subWait = m.top.findNode("subWait")
+    m.liveWait = m.top.findNode("liveWait")
     m.fill = m.top.findNode("fill")
     m.knob = m.top.findNode("knob")
 
@@ -32,6 +33,7 @@ sub init()
     m.beat.observeField("fire", "onBeat")
     m.ui.observeField("fire", "onUiTick")
     m.subWait.observeField("fire", "startVideo")
+    m.liveWait.observeField("fire", "lookIntoChannel")
     m.menuList.observeField("itemSelected", "onMenuSelect")
 
     m.kind = ""
@@ -55,6 +57,8 @@ sub init()
     m.menuItems = []
     m.closed = false
     m.liveSession = ""
+    m.liveTries = 0
+    m.liveSteady = 0
     m.captionsOn = false
     m.wantSubtitle = invalid
     m.firstFrame = false
@@ -282,10 +286,39 @@ sub onVideoState()
     renderOverlay()
 end sub
 
+' ---- a channel that fails --------------------------------------------------
+
+' The channel gave no video, or stopped. Ask for its playlist: the answer says
+' whether it is off the air, still opening, or there to be played again.
+sub lookIntoChannel()
+    if m.closed or m.grant = invalid then return
+    m.spinner.text = "Looking for the channel ..."
+    EE_Send(EE_ReqNodeFetch("node.live.manifest", "task", "stream", m.grant.url), "onChannelAnswer", m.grantSeq.ToStr())
+end sub
+
+sub onChannelAnswer(event as object)
+    resp = event.getData()
+    if m.closed or m.grant = invalid or resp.tag <> m.grantSeq.ToStr() then return
+    verdict = EE_LiveVerdict(resp.status, resp.json, m.liveTries)
+    m.liveTries = m.liveTries + 1
+    if verdict.go = "fail"
+        fail(verdict.message)
+    else if verdict.go = "wait"
+        m.liveWait.control = "start"
+    else
+        m.started = false
+        startVideo()
+    end if
+end sub
+
 sub onVideoError()
+    if m.kind = "live"
+        lookIntoChannel()
+        return
+    end if
     ' Alternate-audio masters are the newest thing asked of the player. If a
     ' title fails before its first frame with them on, try once without.
-    if m.kind <> "live" and not m.firstFrame and m.altAudio and not m.retriedPlain
+    if not m.firstFrame and m.altAudio and not m.retriedPlain
         m.retriedPlain = true
         m.altAudio = false
         restartAt(m.pendingStart)
@@ -296,7 +329,7 @@ end sub
 
 sub onFinished()
     if m.kind = "live"
-        fail("The channel stopped sending video.")
+        lookIntoChannel()
         return
     end if
     progress = titleProgress()
@@ -441,6 +474,11 @@ sub renderOverlay()
 end sub
 
 sub onUiTick()
+    if m.kind = "live"
+        ' A minute of playing well forgives earlier trouble.
+        if m.video.state = "playing" then m.liveSteady = m.liveSteady + 1 else m.liveSteady = 0
+        if m.liveSteady >= 60 then m.liveTries = 0
+    end if
     if m.scrubbing
         ' Two quiet seconds after the last press commits the scrub.
         m.scrubIdle = m.scrubIdle + 1
@@ -591,6 +629,7 @@ end function
 sub releaseSession()
     m.beat.control = "stop"
     m.subWait.control = "stop"
+    m.liveWait.control = "stop"
     m.video.control = "stop"
     if m.grant <> invalid
         if m.kind = "live"

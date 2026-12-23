@@ -2,6 +2,7 @@ package exchange.emerald.phone
 
 import android.os.Looper
 import exchange.emerald.core.Api
+import exchange.emerald.core.Channel
 import exchange.emerald.core.PlayState
 import exchange.emerald.core.Playable
 import exchange.emerald.core.PlaybackController
@@ -88,6 +89,24 @@ class ExoPortTest {
         until("ended") { c.state.value.phase == PlayState.Phase.ENDED }
         until("saved as watched") { fake.bodies("/api/media/watch").any { it.contains("\"completed\":true") } }
         until("stopped") { fake.paths("POST").any { it.endsWith("/stop") } }
+    }
+
+    @Test fun `a channel that is off the air is told from a server that is not ready`() {
+        val manifest = "GET /api/iptv/stream/live/101/remux/index.m3u8"
+        repeat(40) { fake.script(manifest, 503, """{"error":"channel_offline_upstream"}""") }
+        c.open(Playable.Live(Channel(101, "One"), emptyList()))
+        until("said so") { c.state.value.phase == PlayState.Phase.FAILED }
+        assertEquals("Channel offline. Try another channel.", c.state.value.message)
+        assertEquals("one tune was enough", 1, fake.paths("POST").count { it.endsWith("/live/101/grant") })
+    }
+
+    @Test fun `a channel still opening is tuned again, not called off the air`() {
+        val manifest = "GET /api/iptv/stream/live/101/remux/index.m3u8"
+        repeat(60) { fake.script(manifest, 503, """{"error":"remux_warming"}""") }
+        c.open(Playable.Live(Channel(101, "One"), emptyList()))
+        until("gave up") { c.state.value.phase == PlayState.Phase.FAILED }
+        assertEquals("The channel stopped sending video.", c.state.value.message)
+        assertEquals(4, fake.paths("POST").count { it.endsWith("/live/101/grant") })
     }
 
     @Test fun `media that will not load is tried again, then said`() {

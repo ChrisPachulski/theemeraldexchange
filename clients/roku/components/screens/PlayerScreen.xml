@@ -43,5 +43,6 @@
     <Timer id="beat" repeat="true" duration="10" />
     <Timer id="ui" repeat="true" duration="1" />
     <Timer id="subWait" repeat="false" duration="3" />
+    <Timer id="liveWait" repeat="false" duration="3" />
   </children>
 </component>

@@ -1,5 +1,9 @@
 package exchange.emerald.core
 
+/** The server's answer for a channel with nothing on it: a 503 like any other to
+ *  the media engine, so only its body tells. */
+const val CHANNEL_OFF_AIR = "channel_offline_upstream"
+
 /** A line a member can act on. Never the raw code, a URL or a stack trace. */
 fun memberMessage(e: Throwable): String {
     val api = e as? ApiException ?: return "Something went wrong. Try again."
@@ -7,6 +11,7 @@ fun memberMessage(e: Throwable): String {
         "rating_blocked" -> "Your profile's rating limit blocks this title."
         "iptv_concurrency_limit" -> "All live streams are in use. Stop one and try again."
         "source_unavailable" -> "Live TV is unavailable right now."
+        CHANNEL_OFF_AIR -> "Channel offline. Try another channel."
         "transcoder_unavailable" -> "The server is busy preparing other streams. Try again in a moment."
         "channel_overlap" -> "The recorder reported a scheduling conflict."
         "already_ended" -> "This programme has already ended."

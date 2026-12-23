@@ -323,7 +323,7 @@ class ShelvesTest {
 class ErrorsTest {
     @Test fun `a member never sees a code or a URL`() {
         val all = listOf(0, 400, 401, 403, 404, 409, 429, 500, 502, 503).map { memberMessage(ApiException(it, "some_code", "GET /api/x")) } +
-            listOf("rating_blocked", "iptv_concurrency_limit", "source_unavailable", "transcoder_unavailable").map { memberMessage(ApiException(403, it, "x")) } +
+            listOf("rating_blocked", "iptv_concurrency_limit", "source_unavailable", "transcoder_unavailable", "channel_offline_upstream").map { memberMessage(ApiException(403, it, "x")) } +
             memberMessage(IllegalStateException("boom"))
         all.forEach { assertFalse(it, it.contains("some_code") || it.contains("/api") || it.contains("boom") || it.contains("_")) }
         assertEquals("All live streams are in use. Stop one and try again.", memberMessage(ApiException(429, "iptv_concurrency_limit", "x")))
