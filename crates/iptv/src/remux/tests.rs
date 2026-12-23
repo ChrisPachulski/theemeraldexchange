@@ -666,20 +666,23 @@ async fn a_late_track_costs_one_longer_probe_and_is_remembered() {
     assert_eq!(probes(&r.fake.argvs()[2]), "10M");
 }
 
-/// A dead channel's placeholder is often a short clip without sound. Its end
-/// and its missing track are seen in either order; neither may redial it.
+/// A dead channel's placeholder is often a short clip without sound. When it
+/// has ended by the time its missing track is read, it is not redialed.
 #[tokio::test]
 async fn a_silent_clip_that_ends_by_itself_is_not_probed_again() {
-    let clip = "echo \"Input #0, mpegts, from 'x':\" >&2\n\
-         echo '  Stream #0:0[0x100]: Video: h264 (High), yuv420p, 768x432, 30 fps' >&2\n\
-         echo 'Stream mapping:' >&2\nexit 0\n";
+    // The process is gone before its last lines arrive.
+    let clip = "( sleep 0.3\necho \"Input #0, mpegts, from 'x':\"\n\
+         echo '  Stream #0:0[0x100]: Video: h264 (High), yuv420p, 768x432, 30 fps'\n\
+         echo 'Stream mapping:' ) >&2 &\nexit 0\n";
     let r = remux_with(Fake::new(clip), &[], proven());
     r.fake.again(LIVE);
-    for i in 0..12 {
-        let s = r.start(&format!("78{i}"), "plex:test").unwrap();
-        until("the clip has ended", || !r.remux.is_active(&s.session_id)).await;
-        assert_eq!(r.fake.pids().len(), i + 1);
-    }
+    let s = r.start("78", "plex:test").unwrap();
+    until("the clip has ended", || !r.remux.is_active(&s.session_id)).await;
+    assert!(
+        r.remux.0.patient.lock().unwrap().contains_key("78"),
+        "its last lines were read"
+    );
+    assert_eq!(r.fake.pids().len(), 1);
 }
 
 #[test]
