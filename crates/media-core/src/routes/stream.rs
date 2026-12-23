@@ -530,6 +530,7 @@ mod tests {
     use crate::config::Config;
     use crate::routes::testsupport::*;
 
+    use axum::routing::post;
     use std::sync::Arc;
     use tower::ServiceExt;
 

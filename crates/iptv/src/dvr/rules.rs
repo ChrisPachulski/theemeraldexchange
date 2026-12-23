@@ -22,12 +22,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -1259,18 +1257,6 @@ pub async fn preview<R: Recorder>(
 
 // ---- routes ----------------------------------------------------------------------------
 
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/dvr/rules", get(list_route).post(create_route))
-        .route("/api/dvr/rules/preview", post(preview_route))
-        .route("/api/dvr/rules/from-programme", post(from_programme_route))
-        .route(
-            "/api/dvr/rules/{id}",
-            get(get_route).patch(patch_route).delete(delete_route),
-        )
-        .route("/api/dvr/rules/{id}/upcoming", get(upcoming_route))
-}
-
 fn not_found() -> crate::api::ApiError {
     error(StatusCode::NOT_FOUND, "not_found")
 }
@@ -1373,7 +1359,7 @@ async fn upcoming(s: &AppState, rule_id: &str) -> sqlx::Result<Vec<Value>> {
         .collect())
 }
 
-async fn list_route(State(s): State<AppState>) -> ApiResult {
+pub(crate) async fn list_route(State(s): State<AppState>) -> ApiResult {
     let mut rules = Vec::new();
     for r in list_rules(&s.pool).await.map_err(db)? {
         rules.push(rule_dto(&s.pool, &r).await.map_err(db)?);
@@ -1381,7 +1367,7 @@ async fn list_route(State(s): State<AppState>) -> ApiResult {
     Ok(json_ok(&json!({ "rules": rules })))
 }
 
-async fn get_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
+pub(crate) async fn get_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let rule = get_rule(&s.pool, &id)
         .await
         .map_err(db)?
@@ -1391,7 +1377,11 @@ async fn get_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResu
 }
 
 /// Create a series rule (admin) and schedule what the guide shows of it.
-async fn create_route(State(s): State<AppState>, claims: Claims, body: Bytes) -> ApiResult {
+pub(crate) async fn create_route(
+    State(s): State<AppState>,
+    claims: Claims,
+    body: Bytes,
+) -> ApiResult {
     if let Some(r) = denied(&s, &claims) {
         return Ok(r);
     }
@@ -1402,7 +1392,11 @@ async fn create_route(State(s): State<AppState>, claims: Claims, body: Bytes) ->
 /// "Record series" from a guide entry: the programme that starts at
 /// `start_utc` on `channel_stream_id` names the series (its feed series id
 /// when it has one) and the rule's channel. Other fields as in a rule.
-async fn from_programme_route(State(s): State<AppState>, claims: Claims, body: Bytes) -> ApiResult {
+pub(crate) async fn from_programme_route(
+    State(s): State<AppState>,
+    claims: Claims,
+    body: Bytes,
+) -> ApiResult {
     if let Some(r) = denied(&s, &claims) {
         return Ok(r);
     }
@@ -1435,7 +1429,11 @@ async fn from_programme_route(State(s): State<AppState>, claims: Claims, body: B
 /// with the body's changes on top, and the answer also lists what the rule
 /// already has scheduled (`scheduled: true`, with the recording's id).
 /// Admin; rate limited on its own, apart from changes.
-async fn preview_route(State(s): State<AppState>, claims: Claims, body: Bytes) -> ApiResult {
+pub(crate) async fn preview_route(
+    State(s): State<AppState>,
+    claims: Claims,
+    body: Bytes,
+) -> ApiResult {
     require_admin(&s, &claims)?;
     let dvr = recorder(&s)?;
     if let Err(r) = dvr.preview_limit().check(&crate::api::limit_key(&claims)) {
@@ -1552,7 +1550,7 @@ pub(crate) async fn other_airings(
         .collect())
 }
 
-async fn patch_route(
+pub(crate) async fn patch_route(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,
@@ -1585,7 +1583,7 @@ async fn patch_route(
     Ok(json_ok(&json!({ "rule": rule })))
 }
 
-async fn delete_route(
+pub(crate) async fn delete_route(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,
@@ -1602,7 +1600,7 @@ async fn delete_route(
 }
 
 /// What the rule has scheduled (and is recording), soonest first.
-async fn upcoming_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
+pub(crate) async fn upcoming_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     get_rule(&s.pool, &id)
         .await
         .map_err(db)?

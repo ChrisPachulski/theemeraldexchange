@@ -9,6 +9,7 @@ use crate::api::{AppState, router};
 use crate::catalog::tests::pool;
 use crate::concurrency::{Acquire, Kind};
 use crate::config::test_config;
+use axum::Router;
 use axum::body::Body;
 use axum::http::Method;
 use emerald_contracts::internal_principal::{self, InternalClaims};

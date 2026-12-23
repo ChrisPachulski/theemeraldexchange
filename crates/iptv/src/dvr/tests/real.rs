@@ -123,7 +123,7 @@ impl Broadcast {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
-            .route("/live/{u}/{p}/{file}", get(live))
+            .route("/live/{u}/{p}/{file}", axum::routing::get(live))
             .with_state((tx, fault.clone()));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Broadcast {
