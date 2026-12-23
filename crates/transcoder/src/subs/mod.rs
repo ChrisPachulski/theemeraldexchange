@@ -12,6 +12,9 @@
 //! segment open.
 
 pub mod embedded;
+pub mod external;
+pub mod generate;
+pub mod lang;
 pub mod ocr;
 pub mod offer;
 pub mod pgs;

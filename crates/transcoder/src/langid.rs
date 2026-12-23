@@ -178,6 +178,7 @@ impl LangId {
         if !out.status.success() {
             return Err(format!("decode_failed: {}", first_line(&out.stderr)));
         }
+        let _speech = crate::subs::generate::WHISPER_SLOT.lock().await;
         let mut detect = niced(whisper);
         detect.arg("-m").arg(model);
         detect.args(["-l", "auto", "-dl", "-t"]);

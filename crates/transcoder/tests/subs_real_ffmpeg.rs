@@ -38,6 +38,7 @@ fn tools() -> transcoder::subs::prepare::Tools {
             tesseract_bin: Some("tesseract".into()),
             threads: 2,
         }),
+        speech: None,
     }
 }
 
