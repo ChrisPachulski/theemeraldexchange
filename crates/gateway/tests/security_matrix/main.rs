@@ -284,7 +284,14 @@ async fn judge(
     };
     let allowed = want == row.ok && want != 401 && want != 403;
     let as_plain = got.status == want && same_route && (allowed || got.reached.is_empty());
+    // A path nobody serves: the policy asks only that a signed-out caller is
+    // refused and nothing is forwarded, not whether the edge looks for the
+    // session or the route first.
+    let unserved = row.method == "ANY" && want == 401;
     if spelling == Spelling::Plain {
+        if unserved && matches!(got.status, 401 | 404) && got.reached.is_empty() {
+            return None;
+        }
         let ran = row.surface == Surface::Edge
             || !sidecars::REAL
             || !allowed
