@@ -1,0 +1,118 @@
+//! Shared application state.
+
+use crate::auth::{PasswordHasher, RateLimiter};
+use crate::config::Config;
+use crate::db::Db;
+use crate::entitlements::{Entitlements, SimpleEntitlements};
+use crate::ids::TenantId;
+use crate::media::store::{LocalStore, MediaStore};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+pub struct Inner {
+    pub cfg: Config,
+    pub db: Db,
+    pub store: Arc<dyn MediaStore>,
+    pub entitlements: Arc<dyn Entitlements>,
+    /// Server secret the per-tenant playback signing keys are derived from.
+    pub secret: [u8; 32],
+    pub limiter: RateLimiter,
+    pub hasher: PasswordHasher,
+    pub usage: UsageMeter,
+    pub job_wake: tokio::sync::Notify,
+    pub work_dir: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct AppState(Arc<Inner>);
+
+impl std::ops::Deref for AppState {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+/// Bandwidth is counted in memory per response and written out in batches, so
+/// serving a segment does not cost a database write.
+#[derive(Default)]
+pub struct UsageMeter {
+    pending: Mutex<HashMap<TenantId, i64>>,
+}
+
+impl UsageMeter {
+    pub fn add_bandwidth(&self, tenant: &TenantId, bytes: u64) {
+        let mut m = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        *m.entry(tenant.clone()).or_insert(0) += bytes as i64;
+    }
+
+    fn take(&self) -> Vec<(TenantId, i64)> {
+        let mut m = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        m.drain().collect()
+    }
+}
+
+fn load_or_create_secret(data_dir: &std::path::Path) -> std::io::Result<[u8; 32]> {
+    let path = data_dir.join("secret.key");
+    if let Ok(bytes) = std::fs::read(&path)
+        && let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice())
+    {
+        return Ok(arr);
+    }
+    let secret: [u8; 32] = rand::random();
+    std::fs::write(&path, secret)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(secret)
+}
+
+impl AppState {
+    /// Open the database and media store under `cfg.data_dir`.
+    pub async fn open(cfg: Config) -> Result<AppState, Box<dyn std::error::Error + Send + Sync>> {
+        std::fs::create_dir_all(&cfg.data_dir)?;
+        let db = Db::open(&cfg.data_dir.join("studio.db")).await?;
+        let store: Arc<dyn MediaStore> = Arc::new(LocalStore::new(cfg.data_dir.join("media"))?);
+        let work_dir = cfg.data_dir.join("work");
+        let _ = std::fs::remove_dir_all(&work_dir);
+        std::fs::create_dir_all(&work_dir)?;
+        let secret = load_or_create_secret(&cfg.data_dir)?;
+        db.platform().requeue_interrupted_jobs().await?;
+        Ok(AppState(Arc::new(Inner {
+            limiter: RateLimiter::new(cfg.auth_rate_max, cfg.auth_rate_window_secs),
+            hasher: PasswordHasher::new(cfg.argon2_m_kib, cfg.argon2_t),
+            cfg,
+            db,
+            store,
+            entitlements: Arc::new(SimpleEntitlements),
+            secret,
+            usage: UsageMeter::default(),
+            job_wake: tokio::sync::Notify::new(),
+            work_dir,
+        })))
+    }
+
+    /// Write the in-memory bandwidth counters to the database.
+    pub async fn flush_usage(&self) {
+        for (tenant, bytes) in self.usage.take() {
+            if let Err(e) = self.db.tenant(&tenant).add_usage(bytes, 0, 0).await {
+                tracing::error!(error = %e, "usage flush failed");
+            }
+        }
+    }
+
+    /// Background tasks: packaging workers and the usage flusher.
+    pub fn spawn_background(&self) {
+        crate::media::jobs::spawn_workers(self);
+        let state = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                state.flush_usage().await;
+            }
+        });
+    }
+}
