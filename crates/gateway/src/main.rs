@@ -10,9 +10,23 @@ use tracing_subscriber::util::SubscriberInitExt;
 const SHUTDOWN_BACKSTOP: Duration = Duration::from_secs(15);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // eex-gateway reset-password [NAME]
+    // eex-gateway import-plex [PATH] [flags] | reset-password [NAME]
     let mut argv = std::env::args().skip(1);
-    if argv.next().as_deref() == Some("reset-password") {
+    let command = argv.next();
+    if command.as_deref() == Some("import-plex") {
+        use gateway::plex_import::{Options, Paths, run_cli};
+        let done = Options::parse(argv).and_then(|opts| {
+            tokio::runtime::Runtime::new()
+                .map_err(|e| e.to_string())?
+                .block_on(run_cli(&Paths::from_env(), &opts))
+        });
+        if let Err(msg) = done {
+            eprintln!("import-plex: {msg}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if command.as_deref() == Some("reset-password") {
         let db = std::env::var("SERVER_DB_PATH").unwrap_or_else(|_| "./data/server.db".into());
         let name = argv.next();
         let text = tokio::runtime::Runtime::new()?
