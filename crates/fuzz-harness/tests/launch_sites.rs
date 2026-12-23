@@ -153,7 +153,7 @@ fn hostile_values_stay_inert_operands_at_every_launch_site() {
             list.push(s);
         }
     }
-    assert_eq!(benign.len(), 38, "{:?}", benign.keys());
+    assert_eq!(benign.len(), 40, "{:?}", benign.keys());
     let mut refused = 0;
     for v in HOSTILE {
         check(v, &benign, &mut refused);
@@ -179,12 +179,16 @@ fn hostile_values_stay_inert_operands_at_every_launch_site() {
 /// ffprobe start only through `media_core::launch`; the rest are whisper,
 /// yt-dlp and eex-ytresolve, whose arguments the test above covers. The ad
 /// detector's launch is checked like any other; it only adds a pipe and nice.
+/// The self-updater is a separate program that runs docker and the operator's
+/// own health command.
 const APPROVED: &[(&str, usize)] = &[
     ("gateway/src/trailer.rs", 2),
     ("iptv/src/ad_detect/signal.rs", 1),
     ("media-core/src/launch.rs", 2),
     ("media-core/src/routes/subtitles.rs", 1),
     ("transcoder/src/langid.rs", 1),
+    ("updater/src/driver/mod.rs", 1),
+    ("updater/src/health.rs", 1),
 ];
 
 /// `text` without its `#[cfg(test)] mod name { ... }` blocks, which may start

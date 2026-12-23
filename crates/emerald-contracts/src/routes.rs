@@ -212,6 +212,14 @@ route_table! {
         StreamFile = Get "/api/media/stream/{kind}/{id}",
         StreamSubtitles = Get "/api/media/stream/{kind}/{id}/subtitles",
         StreamSubtitleTrack = Get "/api/media/stream/{kind}/{id}/subs/{file}",
+        ListRoomSessions = Get "/api/media/room/sessions",
+        CreateRoomSession = Post "/api/media/room/sessions",
+        DeleteRoomSession = Delete "/api/media/room/sessions/{id}",
+        RoomSignal = Get "/api/media/room/sessions/{id}/signal.m4a",
+        AddRoomCapture = Post "/api/media/room/sessions/{id}/captures",
+        SolveRoomSession = Post "/api/media/room/sessions/{id}/solve",
+        ListRoomProfiles = Get "/api/media/room/profiles",
+        DeleteRoomProfile = Delete "/api/media/room/profiles/{id}",
     }
 }
 

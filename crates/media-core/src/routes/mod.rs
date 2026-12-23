@@ -49,6 +49,7 @@ mod photos;
 mod playlists;
 mod podcasts;
 mod refresh;
+mod room;
 mod scan;
 mod second_reading;
 mod stores;
@@ -62,6 +63,10 @@ mod youtube;
 
 pub use markers::{MarkerQuery, MarkerUpsert};
 pub use podcasts::PodcastAddBody;
+pub use room::CAPTURE_BODY_LIMIT;
+pub(crate) use room::{
+    clear_programmes as clear_room_programmes, programme_args, purge_expired as purge_room_sessions,
+};
 pub use stores::{ListItemBody, ListItemQuery, NameBody, ReorderBody};
 pub use subtitles::{SubtitleFileQuery, SubtitleLangBody};
 pub use watch::{WatchQuery, WatchUpsert};
@@ -96,6 +101,10 @@ use self::podcasts::{
     add_podcast, delete_podcast, list_podcast_episodes, list_podcasts, refresh_podcast_route,
 };
 use self::refresh::refresh_title;
+use self::room::{
+    create_room_session, delete_room_profile, delete_room_session, list_room_profiles,
+    list_room_sessions, post_room_capture, room_signal, solve_room_session,
+};
 use self::scan::{scan_status, trigger_scan};
 use self::second_reading::list_second_reading;
 use self::stream::{play_grant, stream_file, stream_subtitle_track, stream_subtitles};
@@ -122,21 +131,39 @@ pub fn router(state: AppState) -> Router {
     // there would truncate a legitimate multi-hour playback. Its abuse vector
     // (too many long-lived streams) is instead bounded by the per-instance
     // `stream_semaphore` that `stream_file` acquires.
-    let timed = |r: &&'static Route<MediaRoute>| !matches!(r.id, MediaRoute::StreamFile);
+    let stream = |r: &&'static Route<MediaRoute>| matches!(r.id, MediaRoute::StreamFile);
+    let slow_room = |r: &&'static Route<MediaRoute>| {
+        matches!(
+            r.id,
+            MediaRoute::RoomSignal | MediaRoute::AddRoomCapture | MediaRoute::SolveRoomSession
+        )
+    };
     let public =
         |r: &&'static Route<MediaRoute>| matches!(r.id, MediaRoute::Health | MediaRoute::Version);
     let timed_api = mount(
-        MEDIA_ROUTES.iter().filter(|r| !public(r) && timed(r)),
+        MEDIA_ROUTES
+            .iter()
+            .filter(|r| !public(r) && !stream(r) && !slow_room(r)),
         handler,
     )
     .layer(tower_http::timeout::TimeoutLayer::with_status_code(
         StatusCode::REQUEST_TIMEOUT,
         API_REQUEST_TIMEOUT,
     ));
-    let stream_api = mount(MEDIA_ROUTES.iter().filter(|r| !timed(r)), handler);
+    let stream_api = mount(MEDIA_ROUTES.iter().filter(stream), handler);
+
+    // Room correction's slow calls: a recording uploaded over Wi-Fi, five
+    // minutes of sound to encode, a solve. The timeout only bounds a stuck one.
+    let room_api = mount(MEDIA_ROUTES.iter().filter(slow_room), handler).layer(
+        tower_http::timeout::TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            crate::playback_budget::ROOM_REQUEST_TIMEOUT,
+        ),
+    );
 
     let api = timed_api
         .merge(stream_api)
+        .merge(room_api)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             principal_layer,
@@ -234,6 +261,15 @@ fn handler(id: MediaRoute, m: MethodFilter) -> MethodRouter<AppState> {
         MediaRoute::StreamFile => on(m, stream_file),
         MediaRoute::StreamSubtitles => on(m, stream_subtitles),
         MediaRoute::StreamSubtitleTrack => on(m, stream_subtitle_track),
+        MediaRoute::ListRoomSessions => on(m, list_room_sessions),
+        MediaRoute::CreateRoomSession => on(m, create_room_session),
+        MediaRoute::DeleteRoomSession => on(m, delete_room_session),
+        MediaRoute::RoomSignal => on(m, room_signal),
+        // Reads its own body, up to CAPTURE_BODY_LIMIT, when its turn comes.
+        MediaRoute::AddRoomCapture => on(m, post_room_capture),
+        MediaRoute::SolveRoomSession => on(m, solve_room_session),
+        MediaRoute::ListRoomProfiles => on(m, list_room_profiles),
+        MediaRoute::DeleteRoomProfile => on(m, delete_room_profile),
     }
 }
 

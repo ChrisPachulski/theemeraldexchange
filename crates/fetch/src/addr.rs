@@ -88,6 +88,16 @@ pub fn is_internal_hostname(host: &str) -> bool {
             .any(|s| h.ends_with(s))
 }
 
+/// This machine's address on the home network, to print for a person.
+/// Connecting a UDP socket sends nothing; it only makes the OS pick the
+/// outbound interface (192.0.2.1 is a documentation address).
+pub fn lan_address() -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

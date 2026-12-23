@@ -11,6 +11,10 @@ members = [
   "crates/recommender",
   "crates/pin-staleness",
   "crates/fuzz-harness",
+  "crates/updater",
+  "crates/release-smoke",
+  "crates/emerald",
+  "crates/room-correction",
 ]
 # Needs nightly and libFuzzer; run through scripts/fuzz.sh.
 exclude = ["fuzz"]
@@ -44,6 +48,11 @@ serde_json = "1"
 regex = "1.10"
 unicode-normalization = "0.1.25"
 proptest = "1.12"
+
+# The room measurements are far too slow to test without optimisation.
+[profile.dev.package]
+room-correction = { opt-level = 3 }
+rustfft = { opt-level = 3 }
 
 [profile.release]
 opt-level = 3

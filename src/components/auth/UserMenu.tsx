@@ -13,6 +13,7 @@ import { InvitesPanel } from './InvitesPanel'
 import { LinkDeviceModal } from './LinkDeviceModal'
 import { PreferencesPanel } from './PreferencesPanel'
 import { reviewHref } from '../../lib/router'
+import { UpdatesPanel } from './UpdatesPanel'
 import { PlaybackSettings } from '../media/PlaybackSettings'
 import './UserMenu.css'
 
@@ -26,7 +27,7 @@ import './UserMenu.css'
 //              only — no IP — so the public bundle leaks nothing about
 //              the home network.
 //   4. Cards:  collapsible settings — admin-only Discord webhook config and
-//              invites, then everyone's AI key, devices, preferences, playback
+//              invites, the server version, then everyone's AI key, devices, preferences, playback
 //   5. Actions: link a device, sign out, and Delete account when the server
 //              offers self-deletion
 
@@ -207,6 +208,7 @@ export function UserMenu() {
               <>
                 <DiscordNotifications onClose={() => setOpen(false)} />
                 <InvitesPanel />
+                <UpdatesPanel />
               </>
             )}
             <ApiKeySettings />

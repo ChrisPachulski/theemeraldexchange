@@ -49,6 +49,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::tmdb::router())
         .merge(crate::suggestions::router(&state))
         .merge(crate::usage::router())
+        .merge(crate::updates::router())
         .merge(crate::account::router())
         .merge(crate::plex::router())
         .merge(crate::telemetry::router())
@@ -110,6 +111,10 @@ pub(crate) fn edge(routes: Router, state: &AppState) -> Router {
         .layer(middleware::from_fn_with_state(
             state.clone(),
             unclaimed_lockdown,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::activity::track,
         ))
         .layer(middleware::from_fn(catch_panic))
         .layer(middleware::from_fn(body_limit))
@@ -393,14 +398,15 @@ async fn preflight_no_content(req: Request, next: Next) -> Response {
 }
 
 /// Buffer a control body on the sidecar prefixes, refusing past 1 MiB (by
-/// Content-Length up front, or as a chunked body arrives).
+/// Content-Length up front, or as a chunked body arrives). A room recording is
+/// larger; its proxy limits and streams it, after checking who sends it.
 async fn body_limit(req: Request, next: Next) -> Response {
     let path = req.uri().path();
     let limited = LIMITED_PREFIXES.iter().any(|p| {
         path.strip_prefix(p)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     });
-    if !limited {
+    if !limited || crate::proxy::media::is_room_capture(req.method(), path) {
         return next.run(req).await;
     }
     let (parts, body) = req.into_parts();
@@ -505,6 +511,9 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         /// Left out when none is switched on.
         #[serde(skip_serializing_if = "<[_]>::is_empty")]
         original_decoders: &'a [&'static str],
+        /// Left out unless switched on.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        room_correction: bool,
     }
     let c = &st.config;
     let signed_in = auth::session::read_cookie(&headers)
@@ -537,6 +546,7 @@ async fn limits(State(st): State<AppState>, headers: HeaderMap) -> Response {
         dvr_enabled: c.dvr_mounted(),
         theme_music_enabled: c.use_media_core && !c.theme_music_disabled,
         original_decoders: &c.original_decoders,
+        room_correction: c.room_correction(),
     })
     .into_response()
 }

@@ -175,13 +175,7 @@ pub async fn reset_password(
     let Some((sub, username)) = row else {
         return Ok(None);
     };
-    // 80 bits, in the claim code's alphabet and grouping.
-    let password = crate::claim::random_code::<16>()
-        .as_bytes()
-        .chunks(4)
-        .map(|c| String::from_utf8_lossy(c).into_owned())
-        .collect::<Vec<_>>()
-        .join("-");
+    let password = random_password();
     let hash = hash_password(password.clone()).await?;
     sqlx::query("UPDATE local_accounts SET password_hash = ? WHERE sub = ?")
         .bind(hash)
@@ -189,6 +183,72 @@ pub async fn reset_password(
         .execute(pool)
         .await?;
     Ok(Some((username, password)))
+}
+
+/// 80 bits, in the claim code's alphabet and grouping.
+fn random_password() -> String {
+    crate::claim::random_code::<16>()
+        .as_bytes()
+        .chunks(4)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// A sign-in name made from a free-form display name: "Zoe Lee" is `zoe-lee`.
+fn sign_in_name(display: &str) -> String {
+    let name: String = display
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_whitespace() { '-' } else { c })
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(USERNAME_MAX - 3) // room for a number
+        .collect();
+    normalize_username(name.trim_matches('-')).unwrap_or_else(|| "member".into())
+}
+
+/// Version 0.9 signed `local:` members in with passkeys, which are gone: they
+/// are still members, but nothing lets them in once their browser session ends.
+/// Give each a password on the same sub, so their history stays theirs, and
+/// return `(display name, sign-in name, password)`. Members who have a password,
+/// use a provider or were removed are left alone, so a second run finds nobody.
+/// Reached only by a command on the server, like [`reset_password`].
+pub async fn passwords_for_passkey_members(
+    pool: &sqlx::SqlitePool,
+) -> Result<Vec<(String, String, String)>> {
+    let members: Vec<(String, String)> = sqlx::query_as(
+        "SELECT sub, COALESCE(display_name, '') FROM members m \
+         WHERE sub LIKE 'local:%' AND revoked_at IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM local_accounts a WHERE a.sub = m.sub) \
+         ORDER BY joined_at, sub",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut given = Vec::new();
+    for (sub, display) in members {
+        let base = sign_in_name(&display);
+        let password = random_password();
+        let hash = hash_password(password.clone()).await?;
+        // Display names repeat; a sign-in name does not.
+        let mut name = base.clone();
+        let mut n = 1;
+        loop {
+            let mut tx = pool.begin().await?;
+            match insert_account(&mut tx, &sub, &name, &hash).await {
+                Ok(()) => {
+                    tx.commit().await?;
+                    break;
+                }
+                Err(e) if is_unique_violation(&e) && n < 100 => {
+                    n += 1;
+                    name = format!("{base}{n}");
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        given.push((display, name, password));
+    }
+    Ok(given)
 }
 
 /// Local sign-in is offered when an account exists, or when no external

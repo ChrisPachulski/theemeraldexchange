@@ -464,6 +464,16 @@ async fn limits_flags_follow_the_config() {
     );
     // Theme music follows the media proxy unless the install turns it off.
     assert_eq!(b["themeMusicEnabled"], json!(true));
+    // Room correction is an opt-in, and lives in media-core.
+    assert_eq!(b.get("roomCorrection"), None);
+    let b = limits_body(&[("ROOM_CORRECTION_ENABLED", "1")], false).await;
+    assert_eq!(b.get("roomCorrection"), None);
+    let b = limits_body(
+        &[("USE_MEDIA_CORE", "1"), ("ROOM_CORRECTION_ENABLED", "1")],
+        false,
+    )
+    .await;
+    assert_eq!(b["roomCorrection"], json!(true));
     let b = limits_body(
         &[("USE_MEDIA_CORE", "1"), ("THEME_MUSIC_DISABLED", "1")],
         false,

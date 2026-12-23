@@ -39,8 +39,9 @@ pub use signin::json_body;
 
 use std::sync::Arc;
 
-use axum::extract::State;
-use axum::http::{HeaderMap, header};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -125,7 +126,44 @@ pub fn router(state: AuthState) -> Router {
         .merge(device_link::routes())
         .merge(devices::routes())
         .merge(admin::routes())
+        .layer(axum::middleware::from_fn(secure_behind_https_proxy))
         .with_state(state)
+}
+
+/// The sign-ins mark their cookie Secure when the request itself says https.
+/// Behind a proxy that ends TLS (Tailscale Serve) it never does; the proxy says
+/// so in X-Forwarded-Proto. Anyone may send that header, but all it does is
+/// keep the sender's own cookie off plain http.
+async fn secure_behind_https_proxy(req: Request, next: Next) -> Response {
+    let https = req
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"));
+    let mut res = next.run(req).await;
+    if https && res.headers().contains_key(header::SET_COOKIE) {
+        let cookies: Vec<HeaderValue> = res
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| match v.to_str() {
+                Ok(c)
+                    if !c
+                        .split(';')
+                        .any(|a| a.trim().eq_ignore_ascii_case("secure")) =>
+                {
+                    HeaderValue::from_str(&format!("{c}; Secure")).unwrap_or_else(|_| v.clone())
+                }
+                _ => v.clone(),
+            })
+            .collect();
+        res.headers_mut().remove(header::SET_COOKIE);
+        for c in cookies {
+            res.headers_mut().append(header::SET_COOKIE, c);
+        }
+    }
+    res
 }
 
 /// GET /api/me: the reconciled caller. Over a Bearer the username is the

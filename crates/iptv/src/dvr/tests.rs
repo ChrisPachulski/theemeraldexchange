@@ -35,6 +35,36 @@ fn valid() -> NewRecording {
     input(42.0, "2026-06-17T13:00:00.000Z", "2026-06-17T13:30:00.000Z")
 }
 
+#[tokio::test]
+async fn recording_soon_sees_a_running_one_and_one_about_to_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("iptv.db");
+    let path = path.to_str().unwrap();
+    assert!(!recording_soon(path).await.unwrap(), "no database, no DVR");
+    let pool = crate::db::open(path).await.unwrap();
+    assert!(!recording_soon(path).await.unwrap());
+    let now = Utc::now();
+    let at = |m: i64| iso(now + chrono::TimeDelta::minutes(m));
+    let add = async |channel: f64, from: i64, to: i64| {
+        schedule(&pool, &input(channel, &at(from), &at(to)), now)
+            .await
+            .unwrap()
+    };
+    add(1.0, 60, 90).await;
+    assert!(!recording_soon(path).await.unwrap(), "an hour away");
+    let soon = add(2.0, 10, 40).await;
+    assert!(recording_soon(path).await.unwrap(), "starts in 10 minutes");
+    mark_status(&pool, &soon.id, "cancelled", None, None, now)
+        .await
+        .unwrap();
+    assert!(!recording_soon(path).await.unwrap());
+    let live = add(3.0, -10, 40).await;
+    mark_status(&pool, &live.id, "recording", None, None, now)
+        .await
+        .unwrap();
+    assert!(recording_soon(path).await.unwrap(), "recording now");
+}
+
 // ---- validate -----------------------------------------------------------------------
 
 #[test]
@@ -1812,6 +1842,25 @@ async fn delete_of_an_in_flight_recording_stops_ffmpeg_and_removes_the_partial()
     wait_for(|| !rec.running().contains(&row.id)).await;
     assert!(!file.exists());
     assert!(!a.state.streams.tracker.has(&record_session_id(&row.id)));
+}
+
+/// v0.9.0 stored `data/recordings/<id>.ts`, relative to a folder that is gone.
+#[tokio::test]
+async fn a_recording_from_before_a_move_is_found_by_its_name() {
+    let a = app().await;
+    let (id, made) = a.completed(1000).await;
+    let name = made.file_name().unwrap().to_str().unwrap();
+    let file = std::path::Path::new(&a.state.config.dvr_dir).join(name);
+    std::fs::create_dir_all(&a.state.config.dvr_dir).unwrap();
+    std::fs::rename(&made, &file).unwrap();
+    let old = format!("data/recordings/{name}");
+    mark_status(&a.pool, &id, "completed", Some(&old), None, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(a.play(&id, None).await.status, StatusCode::OK);
+    a.admin(Method::DELETE, &format!("/api/dvr/recordings/{id}"), "")
+        .await;
+    assert!(!file.exists());
 }
 
 #[tokio::test]
