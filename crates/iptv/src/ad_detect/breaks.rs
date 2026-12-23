@@ -6,12 +6,13 @@
 //! 2. Segments. The cut points (and the cuts where the channel logo goes or
 //!    comes back) split the recording into segments.
 //! 3. Which segments look like advertising: a segment whose length is a spot
-//!    length (10, 15, 20, 30 ... seconds) between two cut points, or one the
-//!    logo is absent from.
-//! 4. Breaks. Runs of such segments are scored on all the evidence together
-//!    (spot structure, logo, repeats, cut rate, loudness, aspect, length) and
-//!    only a run above the confidence threshold becomes a marker. Its edges
-//!    are the cut points that bound it.
+//!    length (10, 15, 20, 30 ... seconds) between two cut points, or a short
+//!    one the logo is absent from.
+//! 4. Breaks. Runs of such segments, trimmed to start and end with a spot,
+//!    are scored on all the evidence together (spot structure, logo,
+//!    repeats, cut rate, loudness, aspect, length) and only a run above the
+//!    confidence threshold becomes a marker. Its edges are the cut points
+//!    that bound it.
 //!
 //! Marking programme as an ad is far worse than missing an ad, so every rule
 //! leans to silence: spot structure alone needs three spots in a row, a
@@ -544,7 +545,10 @@ pub fn assemble(t: &Timeline, p: &Params) -> Detection {
         .iter()
         .map(|s| {
             let spot = s.spot && !logo_seen(s);
-            let no_logo = s.logo_off.is_some_and(|v| v >= 0.85) && s.secs() <= 420.0;
+            // Not a spot length, but the logo is gone and it is no longer
+            // than a spot: an odd-length promo, two spots with no cut point
+            // between them.
+            let no_logo = s.logo_off.is_some_and(|v| v >= 0.85) && s.secs() <= MAX_SPOT_SECS;
             spot || no_logo
         })
         .collect();
@@ -596,16 +600,19 @@ pub fn assemble(t: &Timeline, p: &Params) -> Detection {
     };
     for (first, end) in runs(ad.iter().copied()) {
         let (mut a, mut b) = (first, end - 1);
-        // The logo often comes back a few seconds into the programme (and
-        // may go a few seconds early): a short piece at either end that only
-        // the missing logo speaks for, inside of which sits a strong cut
-        // point, is programme.
-        let lag = |s: &Segment| !s.spot && s.secs() < 20.0;
-        while a < b && lag(&segs[a]) && segs[a].right.strong() && !segs[a].left.strong() {
+        // A break starts and ends with a spot. A piece at either end that
+        // only the missing logo speaks for is left out: the logo often comes
+        // back some seconds into the programme, and a show may resume with
+        // its titles before the logo does.
+        while a < b && !segs[a].spot {
             a += 1;
         }
-        while b > a && lag(&segs[b]) && segs[b].left.strong() && !segs[b].right.strong() {
+        while b > a && !segs[b].spot {
             b -= 1;
+        }
+        if !segs[a].spot {
+            // No spot at all: kept whole, for the record of what was refused.
+            (a, b) = (first, end - 1);
         }
         let run = &segs[a..=b];
         let (start, stop) = (run[0].start, run[run.len() - 1].end);
@@ -689,8 +696,9 @@ pub fn assemble(t: &Timeline, p: &Params) -> Detection {
             // The logo is gone and little else: a film's titles, a replay
             // package, a studio piece. A break is spots, in the plural.
             Some("fewer than two spots")
-        } else if logo_off.is_some_and(|v| v >= 0.5) {
-            // The logo is gone around the spots: the score decides.
+        } else if logo_off.is_some_and(|v| v >= 0.5) && spot_share >= 0.6 {
+            // The logo is gone and most of the stretch is spots: the score
+            // decides.
             None
         } else if library_repeat >= 0.5 && structure(2) {
             // Known ad audio, and at least two spots of structure.
@@ -1118,6 +1126,26 @@ mod tests {
         // And the same hour with no logo learned at all.
         let d = assemble(&timeline(3600.0, cuts), &Params::default());
         assert!(d.breaks.is_empty(), "{:?}", d.breaks);
+    }
+
+    #[test]
+    fn programme_without_the_logo_next_to_a_break_is_not_swept_into_it() {
+        // Titles for 37 s after the break, between two fades, before the
+        // logo returns; and before the break a five-minute studio piece the
+        // logo is also off for. Only the spots are marked. (Titles of
+        // exactly a spot length would be taken for a spot: nothing here can
+        // tell those apart.)
+        let mut cuts = vec![bs(100.0)];
+        cuts.extend(spots(400.0, &[30.0, 30.0, 15.0, 15.0], bs));
+        cuts.push(bs(527.0));
+        let mut t = timeline(900.0, cuts);
+        t.logo = logo(900, &[(100, 527)]);
+        assert_eq!(found(&t), vec![(400.0, 490.0)]);
+        // A recording that starts inside a break: marked from the first cut
+        // point, not from a guess at zero.
+        let mut t = timeline(900.0, spots(12.3, &[30.0, 15.0, 30.0], bs));
+        t.logo = logo(900, &[(0, 88)]);
+        assert_eq!(found(&t), vec![(12.3, 87.3)]);
     }
 
     #[test]
