@@ -5,7 +5,7 @@
     "height": 1080
   },
   "url": "/?tv=1#/<route>",
-  "generatedAt": "2026-12-23T05:55:14.688Z",
+  "generatedAt": "2026-12-23T08:29:01.529Z",
   "routes": {
     "home": {
       "landed": "home",
@@ -243,10 +243,8 @@
       "views": {
         "switch: Guide": {
           "controls": 79,
-          "reachable": 78,
-          "unreached": [
-            "button.epg-guide__chan-play:108US PBS"
-          ]
+          "reachable": 79,
+          "unreached": []
         },
         "switch: Channels": {
           "controls": 52,
@@ -259,7 +257,7 @@
           "unreached": []
         }
       },
-      "viewsAllReachable": false,
+      "viewsAllReachable": true,
       "textNodes": 121,
       "textUnder24": 0,
       "textUnder24BySize": {},
