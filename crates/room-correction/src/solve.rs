@@ -30,13 +30,15 @@ const SETTINGS: [Settings; 2] = [
         spare_db: SPARE_DB,
     },
 ];
-const SPARE_DB: [f64; PARTS.len()] = [4.0, 2.0, 2.0, 2.0];
+const SPARE_DB: [f64; PARTS.len()] = [4.0, 3.0, 3.5, 4.0];
 const TRIAL_STEPS: usize = 80;
 const FINAL_STEPS: usize = 300;
 /// The README allows 1 dB; seats nearby need some of it.
 const BASS_LEVEL_ROOM_DB: f64 = 0.3;
 /// How far any measured spot may be over the limits on early and late energy.
 const PART_ROOM_DB: f64 = 0.0;
+/// How far inside those limits the worst left-out spot has to be, or the design aims lower.
+const LEFT_OUT_SPARE_DB: f64 = 1.0;
 const ROUNDS: usize = 4;
 /// Unevenness must fall at least this much at left-out spots. Those designs work from one spot or
 /// one seat less, so they do worse than the final one.
@@ -169,11 +171,21 @@ struct Trial {
     /// Mean after over before in the playable part when a whole seat is left out, if there are
     /// seats to spare.
     new_seat: Option<f64>,
-    /// How far early and late energy is over its limits, on average over the spots.
+    /// How far early and late energy is over its limits, on average over the spots and where it is
+    /// worst.
     over_parts: [f64; PARTS.len()],
+    worst_parts: [f64; PARTS.len()],
 }
 
 impl Trial {
+    fn tighter(&self) -> Settings {
+        let mut settings = self.settings;
+        for (spare, worst) in settings.spare_db.iter_mut().zip(self.worst_parts) {
+            *spare += (worst + LEFT_OUT_SPARE_DB).max(0.0);
+        }
+        settings
+    }
+
     /// Spots near a measured seat and seats that were not measured count alike.
     fn score(&self, before: &Judged) -> f64 {
         let ratio = mean_ratio(&self.after.playable, &before.playable);
@@ -369,14 +381,14 @@ impl Bench {
             .collect();
         let powers: Vec<Vec<f64>> = sounds.iter().map(|sound| power(sound)).collect();
         let after = judge(&self.smoother, &self.playable, &powers);
+        let at = |part: usize| over.iter().map(move |over| over[part]);
         Trial {
             settings,
             powers,
             after,
             new_seat: self.leave_seats_out(settings),
-            over_parts: std::array::from_fn(|part| {
-                mean(&over.iter().map(|over| over[part]).collect::<Vec<_>>())
-            }),
+            over_parts: std::array::from_fn(|part| mean(&at(part).collect::<Vec<_>>())),
+            worst_parts: std::array::from_fn(|part| at(part).fold(f64::NEG_INFINITY, f64::max)),
         }
     }
 
@@ -474,7 +486,19 @@ pub fn solve(layout: Layout, measurements: &[Measurement]) -> Result<Solution, S
 
     let mut trials: Vec<Trial> = SETTINGS
         .into_iter()
-        .map(|settings| bench.trial(settings))
+        .map(|settings| {
+            let trial = bench.trial(settings);
+            // What rings at a left-out spot will ring at seats nearby: aim lower by as much, and
+            // check again if this design would be refused for it.
+            let refused = trial.over_parts.iter().any(|over| *over > 0.0);
+            let mut trial = if refused {
+                bench.trial(trial.tighter())
+            } else {
+                trial
+            };
+            trial.settings = trial.tighter();
+            trial
+        })
         .collect();
     trials.sort_by(|a, b| a.score(&bench.before).total_cmp(&b.score(&bench.before)));
 
@@ -559,6 +583,7 @@ mod tests {
             after: judged(2.0),
             new_seat: Some(0.5),
             over_parts: [-1.0; PARTS.len()],
+            worst_parts: [-1.0; PARTS.len()],
         };
         assert!(trial.helps(&judged(6.0), &[1, 2, 3]));
         for part in 0..PARTS.len() {
