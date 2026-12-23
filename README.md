@@ -87,6 +87,45 @@ claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `
 </details>
 
 
+### Coming from Plex: bring your watch history and collections
+
+One command, run on the machine that has both servers, while both are running. PATH is your
+**Plex Media Server** folder (or the file `com.plexapp.plugins.library.db`, or a copy of it):
+
+| You run Emerald as | Type |
+|---|---|
+| One container | `docker compose run --rm -v "PATH:/plex:ro" emerald emerald --import-plex /plex` |
+| Five containers | `docker compose run --rm --user 10002 -v "PATH:/plex:ro" backend eex-gateway import-plex /plex` |
+| One program | `emerald --import-plex "PATH"` |
+
+Run the first two in the folder the installer made. Usual places for PATH:
+
+| Plex runs on | PATH |
+|---|---|
+| Linux | `/var/lib/plexmediaserver/Library/Application Support/Plex Media Server` |
+| macOS | `~/Library/Application Support/Plex Media Server` |
+| Windows | `%LOCALAPPDATA%\Plex Media Server` |
+| Synology | `/volume1/PlexMediaServer/AppData/Plex Media Server` |
+| Docker, Unraid | the folder mounted as Plex's `/config` |
+
+It lists who gets whose history and what would change, then asks before it changes anything
+(`--dry-run` never asks, `--yes` does not wait). The Plex owner's history goes to this server's
+owner. Nobody else's is imported until you say whose it is, with their Plex name and their name
+here: `--plex-user "Kim=kim"` (once per person; they need an account here first).
+
+- **What comes over:** watched titles and when, where you stopped in a title played in the last
+  16 weeks (`--plex-old-positions` brings older ones), and movie and TV collections in Plex's
+  order. Play counts, ratings, playlists and smart collections do not.
+- **How titles are matched:** by TMDB, TheTVDB or IMDb id, else by the same file, else by exact
+  title and year. Anything unclear is listed with the reason, never guessed; the full list is in
+  `plex-import-report.txt` in the data folder.
+- **What is safe:** Plex's files are only read. Whatever is newer here stays. The library is
+  backed up first (the command prints where). Run it again whenever you like, for example once
+  the first scan has finished: it adds only what is new, and a title you have marked unwatched
+  or taken out of a collection here stays that way.
+- **To undo it:** stop the server, copy the printed backup over `media.db`, delete `media.db-wal`
+  and `media.db-shm` beside it, and start again. That also undoes everything since the import.
+
 Everything else is opt-in, one row each:
 
 | Capability | Turn it on with |
