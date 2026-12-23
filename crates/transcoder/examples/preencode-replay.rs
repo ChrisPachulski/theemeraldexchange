@@ -10,7 +10,7 @@
 //!   synth   write a synthetic household's export (bug-finding only)
 //!   demo    tune, replay and grade both synthetic households
 //!
-//! See docs/operations/preencode-predictor.md.
+//! See scripts/preencode-predictor.md.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;

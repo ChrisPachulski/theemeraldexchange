@@ -6,7 +6,7 @@
 #
 # Read-only: every database is opened read-only and nothing is written but
 # stdout (and the --paths file). One JSON object a line; the fields are
-# documented in docs/operations/preencode-predictor.md.
+# documented in scripts/preencode-predictor.md.
 #
 # The export holds no member name, no title and no path. Members are m1, m2, ...
 # in order of their sub; files and shows are their numeric ids in media.db. The
