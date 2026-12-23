@@ -102,12 +102,6 @@ pub struct ReviewQuery {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct MarksQuery {
-    pub media_kind: String,
-    pub media_id: i64,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct ReportInput {
     pub media_kind: String,
     pub media_id: i64,
@@ -304,16 +298,16 @@ async fn load_analysis(state: &AppState, kind: &str, id: i64) -> AppResult<Optio
 /// category whose finds still wait for an admin.
 pub(super) async fn get_content_marks(
     State(state): State<AppState>,
-    Query(q): Query<MarksQuery>,
+    Path((kind, id)): Path<(String, i64)>,
 ) -> AppResult<Json<Value>> {
-    let analysis = load_analysis(&state, &q.media_kind, q.media_id).await?;
+    let analysis = load_analysis(&state, &kind, id).await?;
     let rows = sqlx::query_as::<_, MarkRow>(
         "SELECT id, category, level, start_ms, end_ms, action, source, confidence \
          FROM content_marks WHERE media_kind = ? AND media_id = ? AND status = 'approved' \
          ORDER BY start_ms, end_ms, id",
     )
-    .bind(&q.media_kind)
-    .bind(q.media_id)
+    .bind(&kind)
+    .bind(id)
     .fetch_all(&state.db.pool)
     .await?;
 
@@ -1210,7 +1204,7 @@ mod tests {
         let state = test_state().await;
         let movie_id = seed_movie(&state, "/lib/review.mp4").await;
         let app = crate::build_router(state);
-        let get = format!("/content-marks?media_kind=movie&media_id={movie_id}");
+        let get = format!("/content-marks/movie/{movie_id}");
         let doc = put_doc(
             movie_id,
             &[
@@ -1365,7 +1359,7 @@ mod tests {
             json!([])
         );
         // The approved scene keeps applying although its sign-off is gone.
-        let get = format!("/content-marks?media_kind=movie&media_id={movie_id}");
+        let get = format!("/content-marks/movie/{movie_id}");
         let (_, seen) = call(&app, "GET", &get, Value::Null).await;
         assert_eq!(seen["items"].as_array().unwrap().len(), 2);
         assert_eq!(seen["analysis"]["checked"], json!(["language"]));
@@ -1505,7 +1499,7 @@ mod tests {
         let state = test_state().await;
         let movie_id = seed_movie(&state, "/lib/marks.mp4").await;
         let app = crate::build_router(state);
-        let uri = format!("/api/media/content-marks?media_kind=movie&media_id={movie_id}");
+        let uri = format!("/api/media/content-marks/movie/{movie_id}");
         let get =
             || async { body_json(app.clone().oneshot(req("GET", &uri)).await.unwrap()).await };
         let send = |method: &'static str, path: &'static str, body: Value| {
@@ -1729,7 +1723,7 @@ mod tests {
             };
             app.clone().oneshot(b.body(body).unwrap())
         };
-        let marks_uri = format!("/content-marks?media_kind=movie&media_id={movie_id}");
+        let marks_uri = format!("/content-marks/movie/{movie_id}");
 
         // Every admin route refuses a member with a 403 (a 401 would reach the
         // browser as the gateway's 502 for a broken principal).

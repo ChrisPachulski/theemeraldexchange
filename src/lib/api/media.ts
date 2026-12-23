@@ -891,7 +891,7 @@ export const mediaApi = {
    *  means the film has not been checked. Marks stay in the wire shape
    *  (snake_case ms): they feed buildCutPlan, shared with the other clients. */
   contentMarks: (kind: PlayableKind, id: number, req?: RequestOpts): Promise<ContentMarks> =>
-    get<Partial<ContentMarks>>('/content-marks', { media_kind: kind, media_id: id }, req).then((r) => ({
+    get<Partial<ContentMarks>>(`/content-marks/${kind}/${id}`, undefined, req).then((r) => ({
       analysis: r.analysis ?? null,
       items: r.items ?? [],
     })),

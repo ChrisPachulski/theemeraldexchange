@@ -106,7 +106,7 @@ describe('media-core mock', () => {
   })
 
   it('serves content marks for the checked movie and "not checked" for the rest', async () => {
-    const checked = await app.request('/api/media/content-marks?media_kind=movie&media_id=1')
+    const checked = await app.request('/api/media/content-marks/movie/1')
     expect(checked.status).toBe(200)
     const body = (await checked.json()) as {
       analysis: { duration_ms: number } | null
@@ -117,7 +117,7 @@ describe('media-core mock', () => {
     // Ordered by start, as media-core answers.
     expect(body.items[0].start_ms).toBeLessThan(body.items[1].start_ms)
 
-    const unchecked = await app.request('/api/media/content-marks?media_kind=movie&media_id=2')
+    const unchecked = await app.request('/api/media/content-marks/movie/2')
     expect(await unchecked.json()).toEqual({ analysis: null, items: [] })
   })
 
@@ -130,7 +130,7 @@ describe('media-core mock', () => {
       })
     type Marks = { analysis: { checked: string[] }; items: { id: number }[] }
     const player = async () =>
-      (await (await app.request('/api/media/content-marks?media_kind=movie&media_id=1')).json()) as Marks
+      (await (await app.request('/api/media/content-marks/movie/1')).json()) as Marks
     const signOff = () => send('POST', '/reviewed', { media_kind: 'movie', media_id: 1, categories: ['violence'] })
 
     expect((await player()).analysis.checked).toEqual(['language'])

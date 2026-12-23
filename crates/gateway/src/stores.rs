@@ -857,6 +857,17 @@ impl JsonStore<PoliciesFile> {
         .await
     }
 
+    /// [`Self::set`], but the stored `filters` stay whatever `policy` says.
+    pub async fn set_keeping_filters(&self, sub: &str, policy: Policy) -> Result<(), StoreError> {
+        self.update(|file| {
+            let mut file = file.clone();
+            let filters = file.get(sub).and_then(|p| p.filters);
+            file.insert(sub.to_string(), Policy { filters, ..policy });
+            Some(file)
+        })
+        .await
+    }
+
     /// Drop one member's policy (account deletion).
     pub async fn remove(&self, sub: &str) -> Result<(), StoreError> {
         self.update(|file| {

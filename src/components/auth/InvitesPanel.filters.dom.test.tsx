@@ -187,7 +187,7 @@ describe('InvitesPanel family filters', () => {
     })
   })
 
-  it('leaves `filters` out of the document when every category is off', async () => {
+  it('clears the stored filters explicitly when every category is off', async () => {
     mocks.listPolicies.mockResolvedValue({
       'local:kid': {
         maxContentRating: 'R',
@@ -203,7 +203,12 @@ describe('InvitesPanel family filters', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(mocks.setPolicy).toHaveBeenCalledTimes(1))
-    expect(mocks.setPolicy).toHaveBeenCalledWith('local:kid', { maxContentRating: 'R', allowedSections: null, kid: false })
+    expect(mocks.setPolicy).toHaveBeenCalledWith('local:kid', {
+      maxContentRating: 'R',
+      allowedSections: null,
+      kid: false,
+      filters: null,
+    })
   })
 
   it('gives an owner the family filters alone, and saves nothing else about them', async () => {

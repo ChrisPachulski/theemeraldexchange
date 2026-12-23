@@ -531,13 +531,13 @@ function RestrictionsForm({
   const save = useMutation({
     mutationFn: () => {
       const stored = storedFilters(filters)
-      // The whole document, as ever. `filters` is left out when every
-      // category is off, which is also how the server stores "none".
+      // The whole document, as ever. Every category off is an explicit null:
+      // the server keeps the stored filters when the key is missing.
       return setPolicy(sub, {
         maxContentRating: cap,
         allowedSections: live && downloads && arr ? null : { live, downloads, arr },
         kid,
-        ...(stored ? { filters: stored } : {}),
+        filters: stored ?? null,
       })
     },
     onSuccess: () => {

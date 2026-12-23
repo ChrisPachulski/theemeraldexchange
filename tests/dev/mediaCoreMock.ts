@@ -142,15 +142,15 @@ async function contentMarkRoutes(req: Request, url: URL): Promise<Response | nul
   const path = url.pathname.replace(/^\/api\/media\/content-marks/, '')
   if (path === url.pathname) return null
   const method = req.method
-  const kind = url.searchParams.get('media_kind')
-  const id = Number(url.searchParams.get('media_id'))
   const isTitle = (k: unknown) => k === 'movie' || k === 'episode'
   const isAnalyzed = (k: unknown, i: number) => k === 'movie' && i === CHECKED_MOVIE_ID
   const marksOf = (k: unknown, i: number) =>
     contentMarks.filter((m) => m.media_kind === k && m.media_id === i).sort((a, b) => a.start_ms - b.start_ms)
   const body = method === 'PUT' || method === 'POST' ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {}
 
-  if (method === 'GET' && path === '') {
+  const own = /^\/(?!review\/)([^/]+)\/([^/]+)$/.exec(path)
+  if (method === 'GET' && own) {
+    const [kind, id] = [own[1], Number(own[2])]
     if (!isTitle(kind) || !Number.isFinite(id)) return json({ error: 'invalid_media' }, 400)
     const checked = MARK_CATEGORIES.filter((c) => AUTO_CATEGORIES.includes(c) || reviewedCategories.includes(c))
     return json({

@@ -135,7 +135,7 @@
         },
         {
           "method": "GET",
-          "path": "/mc/api/media/art/7",
+          "path": "/mc/api/media/photos/7/file",
           "status": 200,
           "headers": {},
           "body": "raw-bytes"
@@ -151,7 +151,7 @@
         },
         {
           "method": "GET",
-          "path": "/mc/api/media/whoami",
+          "path": "/mc/api/media/audiobooks",
           "status": 401,
           "headers": {
             "content-type": "application/json"
@@ -238,9 +238,9 @@
           ]
         },
         {
-          "name": "alice GET /api/media/art/7",
+          "name": "alice GET /api/media/photos/7/file",
           "as": "alice",
-          "path": "/api/media/art/7",
+          "path": "/api/media/photos/7/file",
           "status": 200,
           "headers": {
             "content-type": "application/octet-stream"
@@ -251,7 +251,7 @@
           "calls": [
             {
               "method": "GET",
-              "path": "/mc/api/media/art/7",
+              "path": "/mc/api/media/photos/7/file",
               "query": "",
               "principal": {
                 "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
@@ -297,9 +297,9 @@
           ]
         },
         {
-          "name": "alice GET /api/media/whoami",
+          "name": "alice GET /api/media/audiobooks",
           "as": "alice",
-          "path": "/api/media/whoami",
+          "path": "/api/media/audiobooks",
           "status": 502,
           "headers": {
             "content-type": "application/json"
@@ -310,7 +310,7 @@
           "calls": [
             {
               "method": "GET",
-              "path": "/mc/api/media/whoami",
+              "path": "/mc/api/media/audiobooks",
               "query": "",
               "principal": {
                 "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
@@ -529,7 +529,7 @@
         },
         {
           "method": "GET",
-          "path": "/mc/api/media/content-marks",
+          "path": "/mc/api/media/content-marks/movie/8",
           "status": 200,
           "headers": {
             "content-type": "application/json"
@@ -863,9 +863,9 @@
           "calls": []
         },
         {
-          "name": "alice GET /api/media/content-marks?media_kind=movie&media_id=7",
+          "name": "alice GET /api/media/content-marks/movie/7",
           "as": "alice",
-          "path": "/api/media/content-marks?media_kind=movie&media_id=7",
+          "path": "/api/media/content-marks/movie/7",
           "status": 403,
           "headers": {
             "content-type": "application/json"
@@ -876,9 +876,9 @@
           "calls": []
         },
         {
-          "name": "alice GET /api/media/content%2Dmarks?media_kind=movie&media_id=7",
+          "name": "alice GET /api/media/content%2Dmarks/movie/7",
           "as": "alice",
-          "path": "/api/media/content%2Dmarks?media_kind=movie&media_id=7",
+          "path": "/api/media/content%2Dmarks/movie/7",
           "status": 403,
           "headers": {
             "content-type": "application/json"
@@ -889,9 +889,9 @@
           "calls": []
         },
         {
-          "name": "alice GET /api/media/content-marks?media_kind=movie&media_id=8",
+          "name": "alice GET /api/media/content-marks/movie/8",
           "as": "alice",
-          "path": "/api/media/content-marks?media_kind=movie&media_id=8",
+          "path": "/api/media/content-marks/movie/8",
           "status": 200,
           "headers": {
             "content-type": "application/json"
@@ -902,8 +902,8 @@
           "calls": [
             {
               "method": "GET",
-              "path": "/mc/api/media/content-marks",
-              "query": "media_kind=movie&media_id=8",
+              "path": "/mc/api/media/content-marks/movie/8",
+              "query": "",
               "principal": {
                 "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
                 "role": "user",
@@ -915,9 +915,9 @@
           ]
         },
         {
-          "name": "alice GET /api/media/content-marks?media_kind=video&media_id=5",
+          "name": "alice GET /api/media/content-marks/video/5",
           "as": "alice",
-          "path": "/api/media/content-marks?media_kind=video&media_id=5",
+          "path": "/api/media/content-marks/video/5",
           "status": 403,
           "headers": {
             "content-type": "application/json"
@@ -1047,48 +1047,11 @@
       "state": null
     },
     {
-      "name": "media-core refuses a member on the content-marks review routes",
+      "name": "a member is refused the content-marks review routes",
       "env": {},
       "unset": [],
       "policies": {},
-      "upstream": [
-        {
-          "method": "GET",
-          "path": "/mc/api/media/content-marks/review",
-          "status": 403,
-          "headers": {
-            "content-type": "application/json"
-          },
-          "body": "{\"error\":\"forbidden: admin role required\"}"
-        },
-        {
-          "method": "GET",
-          "path": "/mc/api/media/content-marks/review/movie/7",
-          "status": 403,
-          "headers": {
-            "content-type": "application/json"
-          },
-          "body": "{\"error\":\"forbidden: admin role required\"}"
-        },
-        {
-          "method": "PUT",
-          "path": "/mc/api/media/content-marks/3",
-          "status": 403,
-          "headers": {
-            "content-type": "application/json"
-          },
-          "body": "{\"error\":\"forbidden: admin role required\"}"
-        },
-        {
-          "method": "POST",
-          "path": "/mc/api/media/content-marks/reviewed",
-          "status": 403,
-          "headers": {
-            "content-type": "application/json"
-          },
-          "body": "{\"error\":\"forbidden: admin role required\"}"
-        }
-      ],
+      "upstream": [],
       "seed_sql": [],
       "state_sql": [],
       "steps": [
@@ -1100,23 +1063,10 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"error\":\"forbidden: admin role required\"}",
-          "body_len": 42,
-          "body_sum": 3911,
-          "calls": [
-            {
-              "method": "GET",
-              "path": "/mc/api/media/content-marks/review",
-              "query": "",
-              "principal": {
-                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
-                "role": "user",
-                "auth_mode": "apple"
-              },
-              "headers": {},
-              "body": ""
-            }
-          ]
+          "body": "{\"error\":\"forbidden\",\"reason\":\"admin_only\"}",
+          "body_len": 43,
+          "body_sum": 3889,
+          "calls": []
         },
         {
           "name": "alice GET /api/media/content-marks/review/movie/7",
@@ -1126,23 +1076,10 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"error\":\"forbidden: admin role required\"}",
-          "body_len": 42,
-          "body_sum": 3911,
-          "calls": [
-            {
-              "method": "GET",
-              "path": "/mc/api/media/content-marks/review/movie/7",
-              "query": "",
-              "principal": {
-                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
-                "role": "user",
-                "auth_mode": "apple"
-              },
-              "headers": {},
-              "body": ""
-            }
-          ]
+          "body": "{\"error\":\"forbidden\",\"reason\":\"admin_only\"}",
+          "body_len": 43,
+          "body_sum": 3889,
+          "calls": []
         },
         {
           "name": "alice PUT /api/media/content-marks/3",
@@ -1157,25 +1094,10 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"error\":\"forbidden: admin role required\"}",
-          "body_len": 42,
-          "body_sum": 3911,
-          "calls": [
-            {
-              "method": "PUT",
-              "path": "/mc/api/media/content-marks/3",
-              "query": "",
-              "principal": {
-                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
-                "role": "user",
-                "auth_mode": "apple"
-              },
-              "headers": {
-                "content-type": "application/json"
-              },
-              "body": "{\"status\":\"approved\"}"
-            }
-          ]
+          "body": "{\"error\":\"forbidden\",\"reason\":\"admin_only\"}",
+          "body_len": 43,
+          "body_sum": 3889,
+          "calls": []
         },
         {
           "name": "alice POST /api/media/content-marks/reviewed",
@@ -1190,25 +1112,10 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"error\":\"forbidden: admin role required\"}",
-          "body_len": 42,
-          "body_sum": 3911,
-          "calls": [
-            {
-              "method": "POST",
-              "path": "/mc/api/media/content-marks/reviewed",
-              "query": "",
-              "principal": {
-                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
-                "role": "user",
-                "auth_mode": "apple"
-              },
-              "headers": {
-                "content-type": "application/json"
-              },
-              "body": "{\"media_kind\":\"movie\",\"media_id\":7,\"categories\":[\"violence\"]}"
-            }
-          ]
+          "body": "{\"error\":\"forbidden\",\"reason\":\"admin_only\"}",
+          "body_len": 43,
+          "body_sum": 3889,
+          "calls": []
         }
       ],
       "state": null
@@ -2511,25 +2418,12 @@
           "path": "/api/media/playback/movie/7",
           "status": 404,
           "headers": {
-            "content-type": "application/json"
+            "content-type": "text/plain; charset=UTF-8"
           },
-          "body": "{\"error\":\"no fixture\"}",
-          "body_len": 22,
-          "body_sum": 2024,
-          "calls": [
-            {
-              "method": "GET",
-              "path": "/mc/api/media/playback/movie/7",
-              "query": "",
-              "principal": {
-                "sub": "local:01ARZ3NDEKTSV4RRFFQ69G5FAV",
-                "role": "admin",
-                "auth_mode": "local"
-              },
-              "headers": {},
-              "body": ""
-            }
-          ]
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
         }
       ],
       "state": null
@@ -3256,13 +3150,6 @@
           "body": "ts"
         },
         {
-          "method": "GET",
-          "path": "/tc/api/transcode/grants",
-          "status": 200,
-          "headers": {},
-          "body": "ok"
-        },
-        {
           "method": "POST",
           "path": "/tc/api/transcode/grant",
           "status": 200,
@@ -3392,27 +3279,14 @@
           "name": "alice GET /api/transcode/grants",
           "as": "alice",
           "path": "/api/transcode/grants",
-          "status": 200,
+          "status": 404,
           "headers": {
-            "content-type": "application/octet-stream"
+            "content-type": "text/plain; charset=UTF-8"
           },
-          "body": null,
-          "body_len": 2,
-          "body_sum": 218,
-          "calls": [
-            {
-              "method": "GET",
-              "path": "/tc/api/transcode/grants",
-              "query": "",
-              "principal": {
-                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
-                "role": "user",
-                "auth_mode": "apple"
-              },
-              "headers": {},
-              "body": ""
-            }
-          ]
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
         },
         {
           "name": "alice POST /api/transcode/grant",
@@ -3916,13 +3790,13 @@
           "name": "bob GET /api/iptv/stream/vod/5/grant",
           "as": "bob",
           "path": "/api/iptv/stream/vod/5/grant",
-          "status": 401,
+          "status": 404,
           "headers": {
-            "content-type": "application/json"
+            "content-type": "text/plain; charset=UTF-8"
           },
-          "body": "{\"error\":\"invalid_token\",\"detail\":\"invalid_signature\"}",
-          "body_len": 54,
-          "body_sum": 5060,
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
           "calls": []
         },
         {
@@ -3984,7 +3858,7 @@
           "body": "[]"
         },
         {
-          "method": "GET",
+          "method": "DELETE",
           "path": "/iptv/api/iptv/sessions/s1",
           "status": 200,
           "headers": {
@@ -4057,9 +3931,10 @@
           ]
         },
         {
-          "name": "alice GET /api/iptv/sessions/s1",
+          "name": "alice DELETE /api/iptv/sessions/s1",
           "as": "alice",
           "path": "/api/iptv/sessions/s1",
+          "method": "DELETE",
           "status": 200,
           "headers": {
             "content-type": "application/json"
@@ -4069,7 +3944,7 @@
           "body_sum": 248,
           "calls": [
             {
-              "method": "GET",
+              "method": "DELETE",
               "path": "/iptv/api/iptv/sessions/s1",
               "query": "",
               "principal": {
@@ -4119,13 +3994,13 @@
           "name": "alice GET /api/iptv/sessions/s1/extra",
           "as": "alice",
           "path": "/api/iptv/sessions/s1/extra",
-          "status": 403,
+          "status": 404,
           "headers": {
-            "content-type": "application/json"
+            "content-type": "text/plain; charset=UTF-8"
           },
-          "body": "{\"error\":\"section_blocked\"}",
-          "body_len": 27,
-          "body_sum": 2572,
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
           "calls": []
         },
         {
@@ -4477,29 +4352,12 @@
           "body_in": "{}",
           "status": 404,
           "headers": {
-            "content-type": "application/json"
+            "content-type": "text/plain; charset=UTF-8"
           },
-          "body": "{\"error\":\"no fixture\"}",
-          "body_len": 22,
-          "body_sum": 2024,
-          "calls": [
-            {
-              "method": "POST",
-              "path": "/iptv/api/iptv/playlist.m3u",
-              "query": "",
-              "principal": {
-                "sub": "local:01ARZ3NDEKTSV4RRFFQ69G5FAV",
-                "role": "admin",
-                "auth_mode": "local"
-              },
-              "headers": {
-                "content-type": "text/plain;charset=UTF-8",
-                "x-forwarded-proto": "http",
-                "x-forwarded-host": "localhost"
-              },
-              "body": "{}"
-            }
-          ]
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
         }
       ],
       "state": null
@@ -4576,7 +4434,7 @@
       "upstream": [
         {
           "method": "GET",
-          "path": "/iptv/api/iptv/stream/vod/5.mp4",
+          "path": "/iptv/api/iptv/stream/vod/5/mp4",
           "status": 200,
           "headers": {
             "content-type": "video/mp4"
@@ -4591,7 +4449,7 @@
       "steps": [
         {
           "name": "vod bytes",
-          "path": "/api/iptv/stream/vod/5.mp4?t={token}",
+          "path": "/api/iptv/stream/vod/5/mp4?t={token}",
           "token": {
             "kind": "vod",
             "rid": "5",
@@ -4607,7 +4465,7 @@
           "calls": [
             {
               "method": "GET",
-              "path": "/iptv/api/iptv/stream/vod/5.mp4",
+              "path": "/iptv/api/iptv/stream/vod/5/mp4",
               "query": "t=<token>",
               "principal": {
                 "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",

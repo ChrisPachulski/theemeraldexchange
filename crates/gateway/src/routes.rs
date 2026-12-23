@@ -511,7 +511,14 @@ async fn set_policy(
     let policy = parse_policy(&body).map_err(|code| err(StatusCode::BAD_REQUEST, code))?;
     let policies = &st.stores.policies;
     let stored = async {
-        policies.set(&sub, policy).await?;
+        // A client written before filters existed sends back a whole document
+        // without them: that must not switch a child's filters off. Clearing
+        // them is explicit, `null` or `{}`.
+        if body.get("filters").is_none() {
+            policies.set_keeping_filters(&sub, policy).await?;
+        } else {
+            policies.set(&sub, policy).await?;
+        }
         policies.policy(&sub).await
     }
     .await
@@ -523,6 +530,8 @@ async fn set_policy(
 /// never persist a policy the gates would misread. PUT replaces the whole
 /// document, so an omitted key takes its open default (the Swift client
 /// omits maxContentRating when unrestricted, which must clear a cap).
+/// `filters` is the exception: `set_policy` keeps the stored ones when the
+/// key is omitted.
 pub fn parse_policy(raw: &Value) -> Result<Policy, &'static str> {
     let o = raw.as_object().ok_or("invalid_body")?;
     if o.keys().any(|k| {
