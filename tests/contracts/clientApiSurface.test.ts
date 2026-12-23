@@ -77,7 +77,8 @@ function staticCalls(): Call[] {
     ]
     for (const m of sites) {
       let path = m[1] ?? m[2] ?? consts.get(m[3] ?? '')
-      if (!path || !path.startsWith('/api/')) continue
+      // A bare '/api/' is a prefix to compare against, not a call.
+      if (!path || !path.startsWith('/api/') || path === '/api/') continue
       path = path.replace(/\$\{[^}]*\}/g, '1').split('?')[0]
       const tail = src.slice(m.index ?? 0, (m.index ?? 0) + 400)
       const stop = tail.search(/\n\s*\n|\bawait fetch\b.*\n[\s\S]*\bfetch\(/)
