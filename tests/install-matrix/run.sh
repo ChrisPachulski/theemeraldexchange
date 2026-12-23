@@ -122,9 +122,9 @@ run_case() {
       *) flags+=(--user "$as") ;;
     esac
     if [[ "$tty" == 1 ]]; then
-      python3 "$here/typist.py" "$input" docker run -t "${flags[@]}" ${uargs[@]+"${uargs[@]}"} "$land" "$@"
+      timeout 240 python3 "$here/typist.py" "$input" docker run -t "${flags[@]}" ${uargs[@]+"${uargs[@]}"} "$land" "$@"
     else
-      docker run "${flags[@]}" ${uargs[@]+"${uargs[@]}"} "$land" "$@" < "$work/install.sh"
+      timeout 240 docker run "${flags[@]}" ${uargs[@]+"${uargs[@]}"} "$land" "$@" < "$work/install.sh"
     fi
   }
   install() { # one run of the install command; its output goes to $1
@@ -136,7 +136,7 @@ run_case() {
     port="$(sed -n 's|.*http://localhost:\([0-9]*\).*|\1|p' "$1" | head -n1)"
     code="${2:-$(tr -d '\r' < "$1" | sed -n 's/^    \([A-Z0-9-]*\)$/\1/p' | head -n1)}"
     base="http://$(docker inspect -f "{{(index .NetworkSettings.Networks \"$p\").IPAddress}}" "$m"):$port"
-    t1="$(python3 "$here/client.py" "$base" "$code" "$work/res/$name.jar" 60 2>> "$log")"
+    t1="$(python3 "$here/client.py" "$base" "$code" "$work/res/$name.jar" 60 $([[ $empty == 0 ]] || echo --look-again) 2>> "$log")"
   }
   verdict() { printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$1" "$2" "$3" "$what" > "$work/res/$name"; echo "  $name: $1 $2 $3" >&2; }
 

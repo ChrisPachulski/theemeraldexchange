@@ -18,6 +18,7 @@ case_synology71() {
   what="Synology DSM 7.0/7.1: Docker 20.10.3, no compose plugin, BusyBox"
   engine=20.10.3; compose=none; land=busybox:1.36; media=/volume1/video; dir=/volume1/docker/emerald
 }
+case_docker1903() { what="Docker 19.03, no compose plugin"; engine=19.03; compose=none; }
 case_synologyclosed() {
   what="Synology, shared folder closed to all but its owner (1026:100)"
   engine=24.0.2; compose=v2.20.1; land=busybox:1.36; media=/volume1/video; dir=/volume1/docker/emerald
@@ -62,7 +63,7 @@ case_prompt() {
 
 # ── who runs it ──
 case_dockergroup() { what="not root, in the docker group"; as=group; }
-case_sudo() { what="not root, docker only with sudo"; land=cimg/base:current; as=3434:3434; }
+case_sudo() { what="not root, docker only with sudo"; land=cimg/base:current; as=1001:1002; }
 case_nopermission() {
   what="not root, no sudo, no docker group"; as=1000:1000; want="may not use Docker as this user"
 }
@@ -107,7 +108,7 @@ elsewhere() {
   [[ $rc != 0 ]] && grep -q 'already has an Emerald server' "$log.2" && dir="${dir%-2}" && play "$log" -
 }
 
-all_cases=(ubuntu debian12 synology72 synology72old synology71 synologyclosed qnap unraid truenas raspberrypi
+all_cases=(ubuntu debian12 synology72 synology72old synology71 docker1903 synologyclosed qnap unraid truenas raspberrypi
   macos macosbash wsl alpine bash nofetch umask077 umask000 prompt dockergroup sudo nopermission nodaemon
   spaces colon rootonly someclosed missing empty portbusy portasked secondrun secondfolder offline
   offlineagain diskfull folderfull)

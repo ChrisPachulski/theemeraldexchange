@@ -13,7 +13,7 @@ def read(fd):
     global seen
     data = os.read(fd, 4096)
     seen += data
-    if lines and b"shows (e.g. /srv/media): " in seen:
+    if lines and b"/srv/media): " in seen:
         seen = b""
         os.write(fd, lines.pop(0).encode() + b"\n")
     return data

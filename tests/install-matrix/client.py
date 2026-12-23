@@ -1,7 +1,7 @@
 """The household's browser, as a script: claim the new server with the code the
 installer printed, then ask for a film until its first bytes arrive.
 
-    client.py <base url> <code | -> <cookie file> <seconds> [film title]
+    client.py <base url> <code | -> <cookie file> <seconds> [--look-again]
 
 With "-" for the code the cookie file of an earlier run is used (a second run of
 the installer must leave people signed in). Prints the time (epoch seconds) at
@@ -14,7 +14,6 @@ import time
 import urllib.request
 
 base, code, jar, limit = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
-title = sys.argv[5] if len(sys.argv) > 5 else None
 # This talks to a container on this machine: never through a proxy.
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 deadline = time.time() + limit
@@ -26,6 +25,7 @@ def call(path, data=None, headers=()):
 
 
 def main():
+    scan = "--look-again" in sys.argv
     if code == "-":
         cookie = open(jar).read()
     else:
@@ -41,9 +41,11 @@ def main():
     auth = {"Cookie": cookie}
     while True:
         films = json.load(call("/api/media/movies", headers=auth))["items"]
-        films = [f for f in films if title in (None, f["title"])]
         if films:
             break
+        if scan:  # the app's "Look again", for a folder that was empty
+            call("/api/media/scan", b"", {**auth, "Origin": base})
+            scan = False
         if time.time() > deadline:
             sys.exit("no film in the library")
         time.sleep(0.05)
