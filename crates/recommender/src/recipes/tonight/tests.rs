@@ -532,3 +532,52 @@ async fn timed_one_thousand_candidates() {
         assert!(p50 < 100.0, "warm p50 {p50:.1} ms breaks the 100 ms budget");
     }
 }
+
+#[tokio::test]
+async fn a_title_being_watched_barely_counts_against_its_viewers_taste() {
+    let d = db(80, 40).await;
+    // Alex watches cluster-2 shows, and is midway through one of cluster 5.
+    // The taste model leaves a title's own history out, so on its own it
+    // calls that show "not your kind".
+    for id in [2, 10, 18, 26, 34] {
+        feedback(&d.pool, ALEX, "tv", id, "watched").await;
+    }
+    feedback(&d.pool, ALEX, "tv", 5, "watched").await;
+    let taste = |r: &Ranked, id: i64| {
+        let i = r.items.iter().find(|i| i.tmdb_id == id).unwrap();
+        i.parts.taste
+    };
+    let room = |played: Option<i64>| {
+        let shows = (1..=40)
+            .filter(|id| id % 8 != 2)
+            .map(|id| {
+                let mut c = cand(Kind::Tv, id);
+                if id == 5 && played.is_some() {
+                    state(
+                        &mut c,
+                        ALEX,
+                        MemberState {
+                            started: true,
+                            season: Some(1),
+                            episode: Some(4),
+                            last_played: played,
+                            ..Default::default()
+                        },
+                    );
+                }
+                c
+            })
+            .chain([10, 18].map(|id| cand(Kind::Tv, id)))
+            .collect();
+        request(&[ALEX], shows, 40)
+    };
+    let before = run(&d, room(None)).await;
+    assert!(taste(&before, 5) < 0.0, "the case this test is about");
+    let after = run(&d, room(Some(NOW - DAY))).await;
+    assert!(taste(&after, 5) > 0.1 * taste(&before, 5));
+    // Abandoned two years ago: the low score stands.
+    let stale = run(&d, room(Some(NOW - 730 * DAY))).await;
+    assert!((taste(&stale, 5) - taste(&before, 5)).abs() < 1e-6);
+    // Only the started show is lifted.
+    assert_eq!(taste(&before, 13), taste(&after, 13));
+}

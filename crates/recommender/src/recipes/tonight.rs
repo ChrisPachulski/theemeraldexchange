@@ -10,7 +10,8 @@
 //! 2. Each member's taste is the ranker's 18 features over that member's own
 //!    positives (like/clicked/added/watched) and negatives (dislike/reject),
 //!    scored by a per-member model, standardized over the candidates and
-//!    squashed to -1..1. A member without signals is neutral (0).
+//!    squashed to -1..1. A member without signals is neutral (0). A low
+//!    score is forgiven for a title that member is currently watching.
 //! 3. The room's taste leans on its least happy member:
 //!    `MISERY * min + (1 - MISERY) * mean`.
 //! 4. Plus catalog quality, how recently the title was added, whether what is
@@ -551,15 +552,34 @@ fn rank_blocking(
         }
         let tier = u8::from(n_finished > 0);
 
+        let in_progress = |s: &MemberState| {
+            s.progress
+                .is_some_and(|p| p > STARTED_AT && p < FINISHED_AT)
+                || (c.kind == Kind::Tv && s.started)
+        };
+        // How current a play is: 1 now, fading to 0.
+        let currency = |t: Option<i64>| {
+            t.map_or(0.5, |t| {
+                let days = (now - t).max(0) as f64 / 86_400.0;
+                (-days / RESUME_DAYS).exp()
+            })
+        };
+
         // --- taste
         let row = input.and_then(|i| i.cat.row.get(&c.tmdb_id).copied());
         if row.is_none() {
             counts.no_catalog += 1;
         }
         let (mut min, mut sum, mut near) = (f64::INFINITY, 0.0, [usize::MAX; 2]);
-        for m in 0..states.len() {
+        for (m, s) in states.iter().enumerate() {
             let hit = row.and_then(|r| affinity.get(&c.kind).and_then(|a| a[m].get(&r)));
-            let a = hit.map_or(0.0, |h| h.0);
+            let mut a = hit.map_or(0.0, |h| h.0);
+            // The model leaves a title's own history out, so it can call a
+            // show its viewer is midway through "not their kind". Watching it
+            // says otherwise, for as long as they still are.
+            if a < 0.0 && in_progress(s) {
+                a *= 1.0 - currency(s.last_played);
+            }
             if near[0] == usize::MAX
                 && let Some(h) = hit
             {
@@ -586,20 +606,8 @@ fn rank_blocking(
 
         // --- resume / next episode
         let live: Vec<&&MemberState> = states.iter().filter(|s| !finished(s)).collect();
-        let in_progress = |s: &MemberState| {
-            s.progress
-                .is_some_and(|p| p > STARTED_AT && p < FINISHED_AT)
-                || (c.kind == Kind::Tv && s.started)
-        };
         let resuming: Vec<&&&MemberState> = live.iter().filter(|s| in_progress(s)).collect();
-        let recency = resuming
-            .iter()
-            .filter_map(|s| s.last_played)
-            .max()
-            .map_or(0.5, |t| {
-                let days = (now - t).max(0) as f64 / 86_400.0;
-                (-days / RESUME_DAYS).exp()
-            });
+        let recency = currency(resuming.iter().filter_map(|s| s.last_played).max());
         let mut resume = resuming.len() as f64 / room * recency;
         // The room's next episode is its furthest-behind member's.
         let next = live
