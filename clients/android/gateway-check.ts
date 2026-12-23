@@ -78,7 +78,7 @@ try {
     .encrypt(new Uint8Array(hkdfSync('sha256', SECRET, '', 'eex/session/v1', 32)))
 
   // Async, so this process stays able to notice the gateway dying.
-  const [gradle, ...args] = (process.env.EMERALD_GRADLE ?? join(here, 'gradlew')).split(' ')
+  const [gradle, ...args] = (process.env.EMERALD_GRADLE ?? join(here, 'gradlew')).split(/\s+/).filter(Boolean)
   code = await new Promise<number>((done) =>
     spawn(gradle, [...args, '-q', ':core:test', '--tests', '*GatewayTest*'], {
       cwd: here, stdio: 'inherit',
