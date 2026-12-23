@@ -1244,6 +1244,14 @@ mod tests {
     /// The route stub, with the sidecar subtitle extraction taking
     /// `sidecar_delay_secs` before it writes `subtitles.vtt` (a large remux
     /// demuxes end to end: 42 s for a 7.4 GB UHD WEB-DL on the NAS).
+    /// The stub stands in for EVERY ffmpeg a session starts: the main child
+    /// and the one-shot passes (trick-play thumbnails, audio renditions,
+    /// subtitles), which `start` spawns BEFORE the main child. Only the main
+    /// invocation (last argument `…/index.m3u8`) writes `seg_00000.ts`, and
+    /// only after its playlist, so a test that waits for that segment knows
+    /// the main playlist is there too. (It used to be written for any
+    /// invocation: the thumbnail pass could satisfy the wait while the main
+    /// child had not started, and the manifest request then answered 503.)
     fn write_stub_with_sidecar_delay(
         dir: &std::path::Path,
         sidecar_delay_secs: u32,
@@ -1260,7 +1268,7 @@ mod tests {
              case \"$last\" in *.jpg.*.partial)\n\
                printf 'JPEG' > \"$last\"; exit 0;; esac\n\
              printf '#EXTM3U\\n' > \"$last\"\n\
-             printf 'seg' > \"$d/seg_00000.ts\"\n\
+             case \"$last\" in */index.m3u8) printf 'seg' > \"$d/seg_00000.ts\";; esac\n\
              sleep 30\n"
         );
         f.write_all(script.as_bytes()).unwrap();
