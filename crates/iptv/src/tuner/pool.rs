@@ -256,9 +256,8 @@ impl TunerPool {
     fn tuners<'a>(st: &'a State, device: &str) -> Vec<Group<'a>> {
         let mut out: Vec<Group> = Vec::new();
         for h in st.leases.iter().filter(|h| h.info.device_id == device) {
-            let same = |g: &&mut Group| {
-                h.shared && g[0].shared && g[0].info.channel == h.info.channel
-            };
+            let same =
+                |g: &&mut Group| h.shared && g[0].shared && g[0].info.channel == h.info.channel;
             match out.iter_mut().find(same) {
                 Some(g) => g.push(h),
                 None => out.push(vec![h]),
@@ -403,9 +402,8 @@ impl TunerPool {
         Self::tuners(st, device)
             .iter()
             .filter(|g| {
-                g.iter().any(|h| {
-                    h.info.purpose != Purpose::Warm && !leaving.contains(&h.info.holder)
-                })
+                g.iter()
+                    .any(|h| h.info.purpose != Purpose::Warm && !leaving.contains(&h.info.holder))
             })
             .count()
     }

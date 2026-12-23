@@ -1283,8 +1283,12 @@ async fn tuner_live_ts(
         }
     };
     let beat = {
-        let (lease, streams, sub, id) =
-            (lease.clone(), streams.clone(), sub.to_string(), id.to_string());
+        let (lease, streams, sub, id) = (
+            lease.clone(),
+            streams.clone(),
+            sub.to_string(),
+            id.to_string(),
+        );
         move || {
             if !lease.is_current() || !streams.tracker.has(&session_id) {
                 return false;
@@ -1420,8 +1424,7 @@ async fn tuner_manifest(
             .filter(|l| remux_map::is_seg_file(l.trim()))
             .count();
         let waited = started.elapsed();
-        let new = msn
-            .is_none_or(|m| live.newest_sequence(&text, id, sub, &entry.session_id) >= m)
+        let new = msn.is_none_or(|m| live.newest_sequence(&text, id, sub, &entry.session_id) >= m)
             || waited >= BLOCK_LIMIT;
         if n >= wanted && new {
             break (text, entry.session_id);

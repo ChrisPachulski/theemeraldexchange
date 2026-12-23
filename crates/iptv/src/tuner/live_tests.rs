@@ -1,7 +1,7 @@
 //! Tuner channels end to end over real sockets: the real router, hub and pool
 //! against `softtuner`. With `--features requires-ffmpeg`, the real encoder too.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -53,6 +53,10 @@ impl App {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         let app = router(state.clone());
+        // As main.rs does.
+        let l = axum::serve::ListenerExt::tap_io(l, |s| {
+            let _ = s.set_nodelay(true);
+        });
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         App {
             state,
@@ -163,10 +167,15 @@ async fn timings() {
             for _ in 0..rounds {
                 let mut hold = None;
                 if warm {
-                    let c = app.tuners().candidates(&app.state.pool, app.id(number)).await;
+                    let c = app
+                        .tuners()
+                        .candidates(&app.state.pool, app.id(number))
+                        .await;
                     let c = c.unwrap().remove(0);
                     let pool = &app.tuners().leases;
-                    hold = pool.join(&c.device_id, c.stream_id, Purpose::Warm, "w").ok();
+                    hold = pool
+                        .join(&c.device_id, c.stream_id, Purpose::Warm, "w")
+                        .ok();
                     app.tuners().hubs.open(&c);
                     tokio::time::sleep(Duration::from_millis(5000)).await;
                 }
@@ -204,7 +213,13 @@ async fn timings() {
             println!(
                 "{} {number}: grant {:.0} | first playlist p50 {:.0} max {:.0} | segment in hand p50 {:.0} max {:.0} | 3 s listed p50 {:.0} max {:.0}",
                 if warm { "warm" } else { "cold" },
-                pick(0, 0.5), pick(1, 0.5), pick(1, 1.0), pick(2, 0.5), pick(2, 1.0), pick(3, 0.5), pick(3, 1.0),
+                pick(0, 0.5),
+                pick(1, 0.5),
+                pick(1, 1.0),
+                pick(2, 0.5),
+                pick(2, 1.0),
+                pick(3, 0.5),
+                pick(3, 1.0),
             );
         }
     }
@@ -214,9 +229,12 @@ async fn timings() {
 fn seconds(playlist: &str) -> f64 {
     playlist
         .lines()
-        .filter_map(|l| l.strip_prefix("#EXTINF:")?.split(',').next()?.parse::<f64>().ok())
+        .filter_map(|l| {
+            l.strip_prefix("#EXTINF:")?
+                .split(',')
+                .next()?
+                .parse::<f64>()
+                .ok()
+        })
         .sum()
 }
-
-#[allow(dead_code)]
-fn unused(_: &Path) {}

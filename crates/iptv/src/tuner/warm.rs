@@ -3,8 +3,10 @@
 //! A warm channel costs a tuner nobody is using, about 20 Mbit/s of LAN
 //! traffic and its ring in memory; nothing is decoded. What is wanted, best
 //! first: channels a client says it may open (the pointer rests on one: a
-//! grant with `intent=warm`), the channel each viewer came from, then the next
-//! channel up and the next one down from what is being watched.
+//! grant with `intent=warm`), the channel each viewer came from (after the next
+//! one in the same direction, for someone stepping through the channels), then
+//! the neighbours of what is being watched, near ones first, then what was
+//! watched earlier.
 //!
 //! Warm holds never compete. They are [`Purpose::Warm`] leases, which the pool
 //! gives to any viewer or recording that needs a tuner, within the same call.
@@ -30,6 +32,9 @@ const PREVIOUS_TTL: Duration = Duration::from_secs(10 * 60);
 const RECORDING_SOON: &str = "+5 minutes";
 const BACK_OFF: Duration = Duration::from_secs(60);
 const MAX_INTENTS: usize = 4;
+const MAX_PREVIOUS: usize = 4;
+/// Neighbours up to this far away.
+const REACH: i64 = 3;
 /// How often holds are checked against what is wanted.
 pub const EVERY: Duration = Duration::from_secs(3);
 
@@ -53,8 +58,8 @@ struct State {
     intents: Vec<Seen>,
     /// Viewer -> what they watch now.
     watching: HashMap<String, i64>,
-    /// Viewer -> what they watched before that.
-    previous: HashMap<String, Seen>,
+    /// Viewer -> what they watched before that, latest first.
+    previous: HashMap<String, Vec<Seen>>,
     held: HashMap<(String, i64), Lease>,
     avoid: HashMap<String, Instant>,
 }
@@ -81,13 +86,16 @@ impl Warmer {
         if let Some(old) = old
             && old != channel
         {
-            st.previous.insert(
-                viewer.to_string(),
+            let before = st.previous.entry(viewer.to_string()).or_default();
+            before.retain(|p| p.channel != old && p.channel != channel);
+            before.insert(
+                0,
                 Seen {
                     channel: old,
                     at: Instant::now(),
                 },
             );
+            before.truncate(MAX_PREVIOUS);
         }
         // It is not "maybe next" any more.
         st.intents.retain(|i| i.channel != channel);
@@ -126,32 +134,48 @@ impl Warmer {
         let mut st = self.st.lock().unwrap();
         let now = Instant::now();
         st.intents.retain(|i| now - i.at < INTENT_TTL);
-        st.previous.retain(|_, p| now - p.at < PREVIOUS_TTL);
+        st.previous.retain(|_, before| {
+            before.retain(|p| now - p.at < PREVIOUS_TTL);
+            !before.is_empty()
+        });
         let mut out: Vec<i64> = st.intents.iter().map(|i| i.channel).collect();
         let mut add = |c: i64| {
             if !out.contains(&c) && !watched.contains(&c) {
                 out.push(c);
             }
         };
-        // Newest first; only for someone who still watches.
-        let mut prev: Vec<(&String, &Seen)> = st
+        let step = |c: i64, by: i64| -> Option<i64> {
+            let list = lineup.values().find(|l| l.contains(&c))?;
+            let at = list.iter().position(|x| *x == c)? as i64;
+            Some(list[(at + by).rem_euclid(list.len() as i64) as usize])
+        };
+        // Latest change first; only of someone who still watches.
+        let mut before: Vec<(i64, &Vec<Seen>)> = st
             .previous
             .iter()
-            .filter(|(v, _)| st.watching.get(*v).is_some_and(|c| watched.contains(c)))
+            .filter_map(|(v, before)| {
+                let c = st.watching.get(v)?;
+                watched.contains(c).then_some((*c, before))
+            })
             .collect();
-        prev.sort_by_key(|(_, p)| std::cmp::Reverse(p.at));
-        for (_, p) in prev {
-            add(p.channel);
-        }
-        for step in [1, -1] {
-            for c in watched {
-                let Some(list) = lineup.values().find(|l| l.contains(c)) else {
-                    continue;
-                };
-                let n = list.len() as i64;
-                let at = list.iter().position(|x| x == c).unwrap_or(0) as i64;
-                add(list[(at + step).rem_euclid(n) as usize]);
+        before.sort_by_key(|(_, b)| std::cmp::Reverse(b[0].at));
+        for (current, before) in &before {
+            for by in [1, -1] {
+                if step(before[0].channel, by) == Some(*current)
+                    && let Some(next) = step(*current, by)
+                {
+                    add(next);
+                }
             }
+            add(before[0].channel);
+        }
+        for by in (1..=REACH).flat_map(|n| [n, -n]) {
+            for c in watched {
+                step(*c, by).into_iter().for_each(&mut add);
+            }
+        }
+        for p in before.iter().flat_map(|(_, b)| b.iter().skip(1)) {
+            add(p.channel);
         }
         out
     }
@@ -238,7 +262,8 @@ impl Tuners {
                     .held
                     .keys()
                     .filter(|(d, c)| {
-                        d == device && (!take.contains(c) || self.leases.purpose_of(d, *c).is_none())
+                        d == device
+                            && (!take.contains(c) || self.leases.purpose_of(d, *c).is_none())
                     })
                     .cloned()
                     .collect();
@@ -276,19 +301,23 @@ mod tests {
         let lineup = HashMap::from([("A".to_string(), vec![1, 2, 3, 4, 5, 6])]);
         assert!(w.wanted(&[], &lineup).is_empty(), "nobody is there");
         w.watching("plex:1", 5);
-        assert_eq!(w.wanted(&[5], &lineup), [6, 4]);
-        w.watching("plex:1", 1);
-        // 1's neighbours wrap around.
-        assert_eq!(w.wanted(&[1], &lineup), [5, 2, 6]);
-        w.intent(3);
-        w.intent(4);
-        assert_eq!(w.wanted(&[1], &lineup), [4, 3, 5, 2, 6]);
+        assert_eq!(w.wanted(&[5], &lineup), [6, 4, 1, 3, 2]);
+        // A jump: back is the best guess. 1's neighbours wrap around.
+        w.watching("plex:1", 2);
+        assert_eq!(w.wanted(&[2], &lineup), [5, 3, 1, 4, 6]);
+        // A step up: the next step up comes before back.
+        w.watching("plex:1", 3);
+        assert_eq!(w.wanted(&[3], &lineup), [4, 2, 5, 1, 6]);
+        w.intent(6);
+        w.intent(1);
+        assert_eq!(w.wanted(&[3], &lineup), [1, 6, 4, 2, 5]);
         tokio::time::advance(INTENT_TTL).await;
-        assert_eq!(w.wanted(&[1], &lineup), [5, 2, 6]);
+        assert_eq!(w.wanted(&[3], &lineup), [4, 2, 5, 1, 6]);
         tokio::time::advance(PREVIOUS_TTL).await;
-        assert_eq!(w.wanted(&[1], &lineup), [2, 6]);
+        w.watching("plex:1", 1);
+        assert_eq!(w.wanted(&[1], &lineup)[0], 3);
         w.intent(1);
         w.watching("plex:1", 1);
-        assert_eq!(w.wanted(&[1], &lineup), [2, 6], "it is being watched");
+        assert!(!w.wanted(&[1], &lineup).contains(&1), "it is being watched");
     }
 }

@@ -66,6 +66,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("iptv listening on http://{addr}");
     let streams = state.streams.clone();
     let recorder = state.dvr.clone();
+    // Without this a segment's last bytes wait up to 40 ms for a delayed ACK.
+    let listener = axum::serve::ListenerExt::tap_io(listener, |s| {
+        let _ = s.set_nodelay(true);
+    });
     axum::serve(listener, api::router(state))
         .with_graceful_shutdown(shutdown_signal())
         .await?;

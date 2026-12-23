@@ -401,6 +401,79 @@ fn private_audio(mut d: &[u8]) -> Option<AudioCodec> {
     None
 }
 
+fn clock(t: &[u8]) -> u64 {
+    (t[0] as u64 >> 1 & 7) << 30
+        | (t[1] as u64) << 22
+        | (t[2] as u64 >> 1) << 15
+        | (t[3] as u64) << 7
+        | t[4] as u64 >> 1
+}
+
+/// When a PES is due at the decoder: its DTS, else its PTS.
+fn pes_due(b: &[u8]) -> Option<u64> {
+    if b.len() < 14 || b[..3] != [0, 0, 1] || b[7] & 0x80 == 0 {
+        return None;
+    }
+    if b[7] & 0x40 != 0 && b.len() >= 19 {
+        return Some(clock(&b[14..19]));
+    }
+    Some(clock(&b[9..14]))
+}
+
+/// `a` is at or after `b` on the 33-bit clock.
+fn at_or_after(a: u64, b: u64) -> bool {
+    a.wrapping_sub(b) & 0x1_FFFF_FFFF < 1 << 32
+}
+
+/// Put the sound of a stretch of stream next to the pictures it plays with.
+///
+/// A broadcast sends a picture up to half a second and more before the sound
+/// that goes with it (the receiver's video buffer). An encoder given the
+/// stretch as it is would first work through all those pictures before it has
+/// any sound to publish them with. Order within each PID is kept.
+pub fn pair_sound(data: &[u8], audio_pid: u16, video_pid: u16) -> Vec<u8> {
+    const LEAD: u64 = 9_000; // 0.1 s
+    let pid = |p: &[u8]| (p[1] as u16 & 0x1F) << 8 | p[2] as u16;
+    let start = |p: &[u8]| {
+        let at = 4 + if p[3] & 0x20 != 0 {
+            1 + p[4] as usize
+        } else {
+            0
+        };
+        (p[1] & 0x40 != 0 && at < PACKET)
+            .then(|| pes_due(&p[at..]))
+            .flatten()
+    };
+    let sound: Vec<&[u8]> = data
+        .chunks_exact(PACKET)
+        .filter(|p| pid(p) == audio_pid)
+        .collect();
+    let mut next = 0;
+    let mut out = Vec::with_capacity(data.len());
+    for p in data.chunks_exact(PACKET) {
+        let id = pid(p);
+        if id == audio_pid {
+            continue;
+        }
+        if id == video_pid
+            && let Some(due) = start(p)
+        {
+            while let Some(a) = sound.get(next) {
+                if start(a).is_some_and(|t| !at_or_after(due.wrapping_add(LEAD), t)) {
+                    break;
+                }
+                out.extend_from_slice(a);
+                next += 1;
+            }
+        }
+        out.extend_from_slice(p);
+    }
+    for a in &sound[next..] {
+        out.extend_from_slice(a);
+    }
+    out
+}
+
 /// The PTS and elementary stream bytes of a packet that starts a PES.
 fn pes_payload(b: &[u8]) -> (Option<u64>, &[u8]) {
     if b.len() < 9 || b[..3] != [0, 0, 1] {
@@ -410,13 +483,7 @@ fn pes_payload(b: &[u8]) -> (Option<u64>, &[u8]) {
     if b[7] & 0x80 == 0 || b.len() < 14 {
         return (None, es);
     }
-    let t = &b[9..14];
-    let pts = (t[0] as u64 >> 1 & 7) << 30
-        | (t[1] as u64) << 22
-        | (t[2] as u64 >> 1) << 15
-        | (t[3] as u64) << 7
-        | t[4] as u64 >> 1;
-    (Some(pts), es)
+    (Some(clock(&b[9..14])), es)
 }
 
 fn ac3_channels(es: &[u8]) -> Option<u8> {
@@ -470,10 +537,7 @@ fn mpeg2(b: &[u8]) -> Verdict {
                     codec: VideoCodec::Mpeg2,
                     width: (h[0] as u32) << 4 | h[1] as u32 >> 4,
                     height: (h[1] as u32 & 0x0F) << 8 | h[2] as u32,
-                    fps: RATES
-                        .get(h[3] as usize & 0x0F)
-                        .copied()
-                        .unwrap_or((0, 1)),
+                    fps: RATES.get(h[3] as usize & 0x0F).copied().unwrap_or((0, 1)),
                     // Until an extension says otherwise this is MPEG-1.
                     interlaced: false,
                     idr: false,
@@ -773,13 +837,17 @@ impl AudioTrim {
                 && let Some(from) = self.from
                 && Some((p[1] as u16 & 0x1F) << 8 | p[2] as u16) == self.pid
             {
-                let at = 4 + if p[3] & 0x20 != 0 { 1 + p[4] as usize } else { 0 };
+                let at = 4 + if p[3] & 0x20 != 0 {
+                    1 + p[4] as usize
+                } else {
+                    0
+                };
                 let pts = (p[1] & 0x40 != 0 && at < PACKET)
                     .then(|| pes_payload(&p[at..]).0)
                     .flatten();
                 // 33-bit clock: "before" is within half its range.
                 match pts {
-                    Some(t) if t.wrapping_sub(from) & 0x1_FFFF_FFFF < 1 << 32 => self.from = None,
+                    Some(t) if at_or_after(t, from) => self.from = None,
                     _ => continue,
                 }
             }
@@ -792,6 +860,9 @@ impl AudioTrim {
 impl Indexer {
     pub fn audio_pid(&self) -> Option<u16> {
         self.audio.map(|(p, _)| p)
+    }
+    pub fn video_pid(&self) -> Option<u16> {
+        self.video.map(|(p, _)| p)
     }
 }
 
@@ -872,7 +943,9 @@ pub(crate) mod tests {
             let mut es = Vec::new();
             if intra {
                 // 1920x1080, 29.97.
-                es.extend([0, 0, 1, 0xB3, 0x78, 0x04, 0x38, 0x34, 0xFF, 0xFF, 0xE0, 0x18]);
+                es.extend([
+                    0, 0, 1, 0xB3, 0x78, 0x04, 0x38, 0x34, 0xFF, 0xFF, 0xE0, 0x18,
+                ]);
                 let ext = if interlaced { 0x82 } else { 0x8A };
                 es.extend([0, 0, 1, 0xB5, 0x14, ext, 0, 1, 0, 0]);
             }
@@ -1061,6 +1134,35 @@ pub(crate) mod tests {
         m.ac3(5, true);
         let mut t = AudioTrim::new(Some(0x1_FFFF_FFF0), Some(A));
         assert_eq!(t.apply(&m.out).len(), m.out.len());
+    }
+
+    #[test]
+    fn sound_is_moved_next_to_its_picture_and_nothing_is_lost() {
+        let mut m = Mux::default();
+        m.tables(0x81);
+        // Six pictures, then the sound that belongs to them.
+        for f in 0..6 {
+            m.picture(f == 0, true, 400);
+        }
+        for f in 0..6 {
+            m.ac3(900_000 + f * 3003, true);
+        }
+        let out = pair_sound(&m.out, A, V);
+        assert_eq!(out.len(), m.out.len());
+        let of = |d: &[u8], want: u16| -> Vec<Vec<u8>> {
+            d.chunks(PACKET)
+                .filter(|p| (p[1] as u16 & 0x1F) << 8 | p[2] as u16 == want)
+                .map(|p| p.to_vec())
+                .collect()
+        };
+        assert_eq!(of(&out, V), of(&m.out, V));
+        assert_eq!(of(&out, A), of(&m.out, A));
+        // The tables stay in front, and the first picture has sound before it.
+        assert_eq!(out[..2 * PACKET], m.out[..2 * PACKET]);
+        assert_eq!(out[2 * PACKET + 2], A as u8);
+        let mut ix = Indexer::default();
+        ix.push(&out);
+        assert_eq!(ix.counters.cc_errors, 0);
     }
 
     proptest::proptest! {

@@ -177,7 +177,7 @@ struct State {
     tail: u64,
     head: u64,
     preamble: Bytes,
-    audio_pid: Option<u16>,
+    pids: (Option<u16>, Option<u16>),
     indexer: Indexer,
     /// Set while the next bytes follow a lost connection.
     lost_since: Option<SystemTime>,
@@ -232,7 +232,7 @@ impl Hub {
                 tail: 0,
                 head: 0,
                 preamble: Bytes::new(),
-                audio_pid: None,
+                pids: (None, None),
                 indexer: Indexer::default(),
                 lost_since: None,
                 last_byte: None,
@@ -296,14 +296,12 @@ impl Hub {
             if st.preamble != p {
                 st.preamble = p.into();
             }
-            st.audio_pid = st.indexer.audio_pid();
+            st.pids = (st.indexer.audio_pid(), st.indexer.video_pid());
         }
         for key in keys {
             st.info = Some(key.info);
             // Its age is that of its first packet, which may be a chunk ago.
-            let at = st
-                .chunk_at(key.offset)
-                .map_or(at, |i| st.ring[i].data.at);
+            let at = st.chunk_at(key.offset).map_or(at, |i| st.ring[i].data.at);
             st.keys.push_back(Mark { key, at });
         }
         st.trim(&self.limits, at);
@@ -355,9 +353,9 @@ impl Hub {
         self.st.lock().unwrap().last_byte.as_ref().map(|d| d.at)
     }
 
-    /// PID of the programme's sound, once its tables were seen.
-    pub fn audio_pid(&self) -> Option<u16> {
-        self.st.lock().unwrap().audio_pid
+    /// PIDs of the programme's sound and picture, once its tables were seen.
+    pub fn pids(&self) -> (Option<u16>, Option<u16>) {
+        self.st.lock().unwrap().pids
     }
 
     pub fn status(&self) -> HubStatus {
@@ -454,11 +452,7 @@ impl State {
         match join {
             Join::Oldest => (self.head > self.tail).then_some(self.tail),
             Join::Latest => keys().next_back().map(|k| k.key.offset),
-            Join::From(o) => self
-                .keys
-                .iter()
-                .map(|k| k.key.offset)
-                .find(|k| *k >= o),
+            Join::From(o) => self.keys.iter().map(|k| k.key.offset).find(|k| *k >= o),
             Join::Behind(d) => keys()
                 .rev()
                 .find(|k| now.duration_since(k.at) >= d)
@@ -551,6 +545,11 @@ impl Reader {
                 return None;
             }
         }
+    }
+
+    /// The next event if there is one already.
+    pub fn ready(&mut self) -> Option<Event> {
+        self.step()
     }
 
     fn step(&mut self) -> Option<Event> {

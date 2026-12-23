@@ -16,7 +16,7 @@
 //!   that plays it ([`Audio::Ac3`]).
 //! - Captions: CEA-608/708 travels from the MPEG-2 user data into the H.264 SEI
 //!   (libx264 `a53cc`), and with a copied picture on its own.
-//! - Segments: 0.25 s, 0.25 s, then half-second ones, then one a second.
+//! - Segments: 0.2 s, 0.3 s, then half-second ones, then one a second.
 //!
 //! A change of picture format, or a sound layout with more channels than are
 //! being made, ends the input; ffmpeg finishes its last segment, and the next
@@ -34,7 +34,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 use super::{Remux, SEG_OPEN_RE, Session, Sig, Started, history, safe_id_part, video_clock_filter};
 use crate::tuner::hub::{Event, Hub, Join, Reader};
-use crate::tuner::ts::{AudioCodec, AudioTrim, Key, StreamInfo, VideoCodec, VideoInfo};
+use crate::tuner::ts::{AudioCodec, AudioTrim, Key, StreamInfo, VideoCodec, VideoInfo, pair_sound};
 
 /// How far back a warm channel is joined: the player's cushion.
 const BACKLOG: Duration = Duration::from_secs(4);
@@ -42,11 +42,17 @@ const BACKLOG: Duration = Duration::from_secs(4);
 const AUDIO_WAIT: Duration = Duration::from_millis(400);
 /// Data goes in and no segment comes out for this long: replace ffmpeg.
 const STALL: Duration = Duration::from_secs(8);
-/// An encoder is judged after this long, and then has to be nearly live.
+/// An encoder is judged this long after its start, when it has to be working
+/// through the backlog clearly faster than it plays, or, with none to speak
+/// of, not be falling behind...
+const FIRST_LOOK: Duration = Duration::from_millis(2500);
+const FIRST_GAIN: Duration = Duration::from_millis(800);
+const FIRST_SLACK: Duration = Duration::from_millis(1200);
+/// ...and from then on, when it has to be nearly live.
 const JUDGE_AFTER: Duration = Duration::from_secs(8);
 const TOO_FAR_BEHIND: Duration = Duration::from_secs(3);
 /// A rung that was too much is not tried again for this long.
-const SLOW_MEMORY: Duration = Duration::from_secs(30 * 60);
+const SLOW_MEMORY: Duration = Duration::from_secs(10 * 60);
 /// Launches in a row that died young before the session is given up.
 const MAX_YOUNG_DEATHS: u32 = 3;
 
@@ -136,6 +142,7 @@ pub(super) struct Recipe {
     pub rung: Rung,
     pub threads: u64,
     pub max_height: u64,
+    pub cold: bool,
 }
 
 impl Recipe {
@@ -178,7 +185,11 @@ impl Recipe {
         let fps = n as f64 / d as f64;
         if v.is_none_or(|v| v.interlaced) && fps < 31.0 {
             // Film coded at 23.976 with repeat flags is 29.97 on air.
-            if fps < 24.5 { (60000, 1001) } else { (n * 2, d) }
+            if fps < 24.5 {
+                (60000, 1001)
+            } else {
+                (n * 2, d)
+            }
         } else {
             (n, d)
         }
@@ -252,11 +263,16 @@ impl Recipe {
                 577..=720 => 8000,
                 _ => 12000,
             };
-            a.extend([format!("{kbit}k"), s("-bufsize"), format!("{}k", kbit * 3 / 2)]);
+            a.extend([
+                format!("{kbit}k"),
+                s("-bufsize"),
+                format!("{}k", kbit * 3 / 2),
+            ]);
             // Every keyframe starts a segment: no others than the schedule's.
             a.extend(["-g".into(), format!("{}", (fps * 4.0).round())]);
-            a.extend(["-sc_threshold", "0", "-force_key_frames", KEYFRAMES, "-threads"].map(s));
-            a.push(self.threads.to_string());
+            a.extend(["-sc_threshold", "0", "-force_key_frames"].map(s));
+            a.push(s(if self.cold { KEYFRAMES_COLD } else { KEYFRAMES }));
+            a.extend([s("-threads"), self.threads.to_string()]);
         }
         if self.passes_ac3() {
             a.extend(["-c:a", "copy"].map(s));
@@ -277,7 +293,7 @@ impl Recipe {
                 "-f",
                 "hls",
                 "-hls_time",
-                "0.2",
+                "0.15",
                 "-hls_list_size",
                 "60",
                 "-hls_flags",
@@ -296,8 +312,14 @@ impl Recipe {
 }
 
 const RESYNC: &str = "aresample=async=1:min_hard_comp=0.020";
-/// Keyframe times: 0, .25, .5, then every half second to 8 s, then every second.
-const KEYFRAMES: &str = "expr:gte(t,if(lt(n_forced,3),n_forced*0.25,if(lt(n_forced,18),(n_forced-1)*0.5,n_forced-9)))";
+/// The same for a channel tuned just now, whose media comes in real time: the
+/// player has only a segment in hand, so they grow slowly (.25 s to 4 s, half
+/// seconds to 12 s) while it builds a cushion.
+const KEYFRAMES_COLD: &str = "expr:gte(t,if(lt(n_forced,16),n_forced*0.25,if(lt(n_forced,32),(n_forced-8)*0.5,n_forced-20)))";
+/// Less than this in the ring at the start is a cold start.
+const COLD: Duration = Duration::from_millis(1500);
+/// Keyframe times: 0, .2, .5, then every half second to 8 s, then every second.
+const KEYFRAMES: &str = "expr:gte(t,if(lt(n_forced,2),n_forced*0.2,if(lt(n_forced,3),0.5,if(lt(n_forced,18),(n_forced-1)*0.5,n_forced-9))))";
 
 /// One tuner session's launches.
 struct Plan {
@@ -327,22 +349,66 @@ async fn feed(
     reader: &mut Reader,
     recipe: &Recipe,
     lag_ms: &AtomicU64,
+    first_lag_ms: &AtomicU64,
     stop: &tokio::sync::Notify,
     session_id: &str,
 ) -> FeedEnd {
     let mut trim: Option<AudioTrim> = None;
+    // What is in the ring already goes in with the sound beside its pictures,
+    // so the first segments do not wait for pictures that come later.
+    let mut backlog: Option<Vec<u8>> = Some(Vec::new());
+    let mut held = None;
+    let mut behind = 0;
+    let began = Instant::now();
     loop {
-        let ev = tokio::select! {
-            ev = reader.next() => ev,
-            () = stop.notified() => return FeedEnd::Cheaper,
+        let ev = match held.take() {
+            Some(ev) => Some(ev),
+            None => match reader.ready() {
+                Some(ev) => Some(ev),
+                None => {
+                    if let Some(b) = backlog.take() {
+                        let b = match reader.hub().pids() {
+                            (Some(a), Some(v)) => pair_sound(&b, a, v),
+                            _ => b,
+                        };
+                        let slices = b.chunks(64 * 1024);
+                        let n = slices.len() as u64;
+                        for (i, part) in slices.enumerate() {
+                            tokio::select! {
+                                r = stdin.write_all(part) => if r.is_err() { return FeedEnd::Broken },
+                                () = stop.notified() => return FeedEnd::Cheaper,
+                            }
+                            // Time passed since, minus what was worked off.
+                            let now = began.elapsed().as_millis() as u64 + behind;
+                            let left = behind * (n - 1 - i as u64) / n;
+                            lag_ms.store(now.saturating_sub(behind - left), Ordering::Relaxed);
+                        }
+                    }
+                    tokio::select! {
+                        ev = reader.next() => ev,
+                        () = stop.notified() => return FeedEnd::Cheaper,
+                    }
+                }
+            },
         };
+        // Anything but plain data ends the backlog, and comes after it.
+        let plain = matches!(&ev, Some(Event::Data(_)))
+            || matches!(&ev, Some(Event::Format(k)) if recipe.covers(&k.info));
+        if !plain && backlog.is_some() {
+            held = ev;
+            let b = backlog.take().unwrap_or_default();
+            if stdin.write_all(&b).await.is_err() {
+                return FeedEnd::Broken;
+            }
+            continue;
+        }
         match ev {
             None => return FeedEnd::Closed,
             Some(Event::Format(key)) => {
                 if !recipe.covers(&key.info) {
                     return FeedEnd::Format(key);
                 }
-                trim.get_or_insert_with(|| AudioTrim::new(key.pts, reader.hub().audio_pid()));
+                trim.get_or_insert_with(|| AudioTrim::new(key.pts, reader.hub().pids().0));
             }
             Some(Event::Gap(g)) => tracing::warn!(
                 session_id,
@@ -356,13 +422,23 @@ async fn feed(
                     Some(t) => t.apply(&d.bytes),
                     None => (&d.bytes[..]).into(),
                 };
+                lag_ms.store(d.at.elapsed().as_millis() as u64, Ordering::Relaxed);
+                if let Some(b) = &mut backlog {
+                    // The oldest byte not written yet is this far behind.
+                    if b.is_empty() {
+                        behind = lag_ms.load(Ordering::Relaxed);
+                        first_lag_ms.store(behind, Ordering::Relaxed);
+                    }
+                    lag_ms.store(behind, Ordering::Relaxed);
+                    b.extend_from_slice(&bytes);
+                    continue;
+                }
                 // A write blocks for as long as ffmpeg is busy or frozen; the
                 // hub does not wait for it.
                 tokio::select! {
                     r = stdin.write_all(&bytes) => if r.is_err() { return FeedEnd::Broken },
                     () = stop.notified() => return FeedEnd::Cheaper,
                 }
-                lag_ms.store(d.at.elapsed().as_millis() as u64, Ordering::Relaxed);
             }
         }
     }
@@ -441,7 +517,11 @@ impl Remux {
         tokio::spawn(async move {
             sleep(me.0.linger).await;
             let mut inner = me.0.inner.lock().unwrap();
-            if inner.sessions.get(&id).is_some_and(|s| s.paused == Some(stamp)) {
+            if inner
+                .sessions
+                .get(&id)
+                .is_some_and(|s| s.paused == Some(stamp))
+            {
                 me.stop_locked(&mut inner, &id, "linger-over");
             }
         });
@@ -482,7 +562,7 @@ impl Remux {
             .count()
     }
 
-    fn recipe(&self, info: StreamInfo, audio: Audio) -> Recipe {
+    fn recipe(&self, info: StreamInfo, audio: Audio, cold: bool) -> Recipe {
         let sh = &self.0;
         let cores = cpu_budget();
         let at_most = match *sh.too_dear.lock().unwrap() {
@@ -493,6 +573,7 @@ impl Remux {
         Recipe {
             info,
             audio,
+            cold,
             rung: match sh.tuner_height {
                 0 => Rung::pick(cores, self.encoders(), height, at_most),
                 _ => at_most,
@@ -568,7 +649,11 @@ async fn supervise(
             }
         };
         let Some(info) = info else { break };
-        let recipe = remux.recipe(info, plan.audio);
+        let recipe = remux.recipe(
+            info,
+            plan.audio,
+            hub.status().buffered_ms < COLD.as_millis() as u64,
+        );
         let spawned = Instant::now();
         let child = Command::new(&sh.ffmpeg)
             .args(recipe.args(&plan.manifest_path.to_string_lossy(), resume))
@@ -596,10 +681,10 @@ async fn supervise(
         if frozen {
             signal(&child, SIGSTOP);
         }
-        let mut lines =
-            BufReader::new(child.stderr.take().expect("stderr piped")).split(b'\n');
+        let mut lines = BufReader::new(child.stderr.take().expect("stderr piped")).split(b'\n');
         let stdin = child.stdin.take().expect("stdin piped");
         let lag = AtomicU64::new(0);
+        let first_lag = AtomicU64::new(0);
         let stop = tokio::sync::Notify::new();
         let mut run = history::Run {
             resumed: resume,
@@ -608,11 +693,20 @@ async fn supervise(
         };
         let mut progress = Instant::now();
         let mut judged = Instant::now() + JUDGE_AFTER;
+        let mut first_look = Some(Instant::now() + FIRST_LOOK);
         let mut stopping: Option<Instant> = None;
         let mut end: Option<FeedEnd> = None;
         let mut stderr_open = true;
         let status = {
-            let feeding = feed(stdin, &mut reader, &recipe, &lag, &stop, &plan.session_id);
+            let feeding = feed(
+                stdin,
+                &mut reader,
+                &recipe,
+                &lag,
+                &first_lag,
+                &stop,
+                &plan.session_id,
+            );
             tokio::pin!(feeding);
             let mut check = tokio::time::interval(Duration::from_millis(500));
             loop {
@@ -662,10 +756,18 @@ async fn supervise(
                             run.outcome = "stall";
                             tracing::warn!(session_id = plan.session_id, "no new segment; replacing ffmpeg");
                             let _ = child.start_kill();
-                        } else if Instant::now() >= judged {
-                            judged = Instant::now() + Duration::from_secs(4);
+                        } else if Instant::now() >= first_look.unwrap_or(judged) {
                             let behind = Duration::from_millis(lag.load(Ordering::Relaxed));
-                            if behind > TOO_FAR_BEHIND
+                            let limit = match first_look.take() {
+                                Some(_) => Duration::from_millis(first_lag.load(Ordering::Relaxed))
+                                    .saturating_sub(FIRST_GAIN)
+                                    .max(FIRST_SLACK),
+                                None => {
+                                    judged = Instant::now() + Duration::from_secs(4);
+                                    TOO_FAR_BEHIND
+                                }
+                            };
+                            if behind > limit
                                 && !recipe.copies_video()
                                 && let Some(next) = recipe.rung.cheaper()
                             {
@@ -694,6 +796,7 @@ async fn supervise(
                             frozen = false;
                             progress = Instant::now();
                             judged = Instant::now() + JUDGE_AFTER;
+                            first_look = None;
                             signal(&child, SIGCONT);
                         }
                         Some(Sig::Term) | None => {
