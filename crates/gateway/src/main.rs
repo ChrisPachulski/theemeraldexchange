@@ -34,6 +34,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         print!("{text}");
         return Ok(());
     }
+    // eex-gateway busy [IDLE_SECS]: is anyone watching? (the self-updater)
+    if command.as_deref() == Some("busy") {
+        let db = std::env::var("SERVER_DB_PATH").unwrap_or_else(|_| "./data/server.db".into());
+        let idle = match argv.next() {
+            Some(s) => Duration::from_secs(s.parse()?),
+            None => gateway::activity::DEFAULT_IDLE,
+        };
+        let playing = gateway::activity::playing(&db, idle);
+        println!("{}", if playing { "busy playback" } else { "idle" });
+        return Ok(());
+    }
     // Zero-config first run: secrets absent from the environment come from
     // <data dir>/secrets.env (generated once). Before any thread exists.
     let data_dir = std::env::var("SERVER_DB_PATH").unwrap_or_else(|_| "./data/server.db".into());

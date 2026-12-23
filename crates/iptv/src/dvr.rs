@@ -181,6 +181,34 @@ pub async fn schedule(
 }
 
 /// Newest scheduled first.
+/// Recordings starting this soon already count: a restart must not cost the
+/// first minutes of a programme.
+const SOON: chrono::TimeDelta = chrono::TimeDelta::minutes(20);
+
+/// Whether a recording is running or starts within [`SOON`], read from the
+/// database file by a process that is not the service. No file: no DVR.
+pub async fn recording_soon(db_path: &str) -> sqlx::Result<bool> {
+    use sqlx::ConnectOptions;
+    if !std::path::Path::new(db_path).exists() {
+        return Ok(false);
+    }
+    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true)
+        .busy_timeout(Duration::from_secs(5))
+        .connect()
+        .await?;
+    let rows: Vec<Recording> =
+        sqlx::query_as("SELECT * FROM dvr_recordings WHERE status IN ('scheduled','recording')")
+            .fetch_all(&mut conn)
+            .await?;
+    let _ = sqlx::Connection::close(conn).await;
+    let now = Utc::now();
+    Ok(rows
+        .iter()
+        .any(|r| now_ms(now + SOON) >= ms(&r.start_utc) && now_ms(now) < ms(&r.stop_utc)))
+}
+
 pub async fn list(pool: &SqlitePool) -> sqlx::Result<Vec<Recording>> {
     sqlx::query_as("SELECT * FROM dvr_recordings ORDER BY start_utc DESC")
         .fetch_all(pool)

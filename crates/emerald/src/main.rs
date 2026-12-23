@@ -50,6 +50,9 @@ OPTIONS:
     --healthcheck      Ask the server already running on --port/PORT whether
                        it is healthy; exit 0 if so (a container HEALTHCHECK
                        that needs no curl in the image).
+    --busy [SECS]      Print idle, or busy when something was played in the
+                       last SECS (default 600) or a recording is running or
+                       about to start. The self-updater asks this.
     --reset-password [NAME]
                        Give the owner (or the named account) a new password
                        and print it. Works while the server is running.
@@ -72,6 +75,8 @@ enum Parsed {
     Print(String),
     /// `--healthcheck`: probe the running server on this port.
     Healthcheck(Option<u16>),
+    /// `--busy [SECS]` about this data folder.
+    Busy(Option<PathBuf>, Duration),
     /// `--reset-password [NAME]` against this data folder.
     ResetPassword(Option<PathBuf>, Option<String>),
     /// `--import-plex [PATH]` into this data folder.
@@ -87,6 +92,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
         verbose: false,
     };
     let mut healthcheck = false;
+    let mut busy: Option<Duration> = None;
     let mut reset: Option<Option<String>> = None;
     let mut import = false;
     let mut plex = gateway::plex_import::Options::default();
@@ -136,6 +142,16 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
             }
             "--verbose" => args.verbose = true,
             "--healthcheck" => healthcheck = true,
+            "--busy" => {
+                let secs = inline.or_else(|| argv.next_if(|a| !a.starts_with('-')));
+                busy = Some(match secs {
+                    Some(raw) => raw
+                        .parse()
+                        .map(Duration::from_secs)
+                        .map_err(|_| format!("--busy: {raw:?} is not a number of seconds"))?,
+                    None => gateway::activity::DEFAULT_IDLE,
+                });
+            }
             "--reset-password" => {
                 reset = Some(inline.or_else(|| argv.next_if(|a| !a.starts_with('-'))));
             }
@@ -158,6 +174,9 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
     }
     if healthcheck {
         return Ok(Parsed::Healthcheck(args.port));
+    }
+    if let Some(idle) = busy {
+        return Ok(Parsed::Busy(args.data, idle));
     }
     if let Some(name) = reset {
         return Ok(Parsed::ResetPassword(args.data, name));
@@ -225,6 +244,18 @@ fn main() -> ExitCode {
                 }
             };
         }
+        Ok(Parsed::Busy(data, idle)) => {
+            return match busy(data.as_deref(), idle) {
+                Ok(what) => {
+                    println!("{what}");
+                    ExitCode::SUCCESS
+                }
+                Err(msg) => {
+                    eprintln!("emerald: {msg}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Ok(Parsed::ResetPassword(data, name)) => {
             return match reset_password(data.as_deref(), name.as_deref()) {
                 Ok(text) => {
@@ -258,6 +289,19 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn busy(data: Option<&Path>, idle: Duration) -> Result<&'static str, String> {
+    let data = env_setup::data_dir(data)?;
+    if gateway::activity::playing(&data.join("server.db").to_string_lossy(), idle) {
+        return Ok("busy playback");
+    }
+    let iptv_db = data.join("iptv.db");
+    let recording = tokio::runtime::Runtime::new()
+        .map_err(|e| e.to_string())?
+        .block_on(iptv::dvr::recording_soon(&iptv_db.to_string_lossy()))
+        .map_err(|e| e.to_string())?;
+    Ok(if recording { "busy recording" } else { "idle" })
 }
 
 fn reset_password(data: Option<&Path>, name: Option<&str>) -> Result<String, String> {
@@ -648,6 +692,13 @@ mod tests {
         assert_eq!(a.port, Some(4000));
         assert_eq!(a.bind, IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_eq!(a.data, Some(PathBuf::from("/d")));
+    }
+
+    #[test]
+    fn busy_takes_an_optional_number_of_seconds() {
+        assert!(matches!(parse(&["--busy"]), Ok(Parsed::Busy(None, d)) if d.as_secs() == 600));
+        assert!(matches!(parse(&["--busy", "5"]), Ok(Parsed::Busy(None, d)) if d.as_secs() == 5));
+        assert!(parse(&["--busy=soon"]).is_err());
     }
 
     #[test]

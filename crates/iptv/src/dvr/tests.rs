@@ -35,6 +35,36 @@ fn valid() -> NewRecording {
     input(42.0, "2026-06-17T13:00:00.000Z", "2026-06-17T13:30:00.000Z")
 }
 
+#[tokio::test]
+async fn recording_soon_sees_a_running_one_and_one_about_to_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("iptv.db");
+    let path = path.to_str().unwrap();
+    assert!(!recording_soon(path).await.unwrap(), "no database, no DVR");
+    let pool = crate::db::open(path).await.unwrap();
+    assert!(!recording_soon(path).await.unwrap());
+    let now = Utc::now();
+    let at = |m: i64| iso(now + chrono::TimeDelta::minutes(m));
+    let mut add = async |channel: f64, from: i64, to: i64| {
+        schedule(&pool, &input(channel, &at(from), &at(to)), now)
+            .await
+            .unwrap()
+    };
+    add(1.0, 60, 90).await;
+    assert!(!recording_soon(path).await.unwrap(), "an hour away");
+    let soon = add(2.0, 10, 40).await;
+    assert!(recording_soon(path).await.unwrap(), "starts in 10 minutes");
+    mark_status(&pool, &soon.id, "cancelled", None, None, now)
+        .await
+        .unwrap();
+    assert!(!recording_soon(path).await.unwrap());
+    let live = add(3.0, -10, 40).await;
+    mark_status(&pool, &live.id, "recording", None, None, now)
+        .await
+        .unwrap();
+    assert!(recording_soon(path).await.unwrap(), "recording now");
+}
+
 // ---- validate -----------------------------------------------------------------------
 
 #[test]
