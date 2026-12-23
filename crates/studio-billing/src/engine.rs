@@ -2262,6 +2262,17 @@ impl Engine {
             .get(key)
             .map(|s| s.result.clone().map(|_| ()))
     }
+    /// Remember a refusal the caller decided on itself, so that repeating the
+    /// request later gets the same answer. Does nothing if the key has one.
+    pub fn remember_refusal(&mut self, key: &str, why: &BillingError) {
+        self.s
+            .idempotency
+            .entry(key.to_string())
+            .or_insert_with(|| Stored {
+                fingerprint: 0,
+                result: Err(why.clone()),
+            });
+    }
     pub fn plan(&self, id: PlanId) -> Res<&Plan> {
         self.s.plans.get(id.idx()).ok_or_else(|| not_found("plan"))
     }

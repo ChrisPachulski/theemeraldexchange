@@ -449,12 +449,21 @@ async fn price_changes_and_trials() {
     s.at(T0 + 61 * DAY).await;
     assert_eq!(s.moved(), (3, 3800 + 2600));
 
+    // First for new members only, then the very same price for everyone.
+    patch(json!({"price_cents": 2700, "trial_days": 7})).await;
+    s.at(T0 + 61 * DAY + 60).await;
+    patch(json!({"price_cents": 2700, "existing_members": true})).await;
+    s.at(T0 + 91 * DAY).await;
+    assert_eq!(s.moved(), (4, 6400 + 2700));
+    s.post(me, "/api/billing/subscription/cancel", json!({"now": true}))
+        .await;
+
     // A new member gets the trial: access now, first charge a week later.
     let other = &s.h.session_for(&s.a.id, &s.a.member_id).await;
     s.card(other, "test_ok").await;
     let r = s.subscribe(other, &s.big).await;
     assert_eq!(r.json()["subscription"]["state"], "trial");
-    assert_eq!(s.moved().0, 3);
+    assert_eq!(s.moved().0, 4);
     s.post(
         other,
         "/api/billing/subscription/cancel",
@@ -462,10 +471,10 @@ async fn price_changes_and_trials() {
     )
     .await;
     // Not a second trial.
-    s.at(T0 + 62 * DAY).await;
+    s.at(T0 + 92 * DAY).await;
     let r = s.subscribe(other, &s.big).await;
     assert_eq!(r.json()["subscription"]["state"], "active", "{}", r.text());
-    assert_eq!(s.moved(), (4, 6400 + 2600));
+    assert_eq!(s.moved(), (5, 6400 + 2 * 2700));
     // A withdrawn plan is not sold, and stops nobody.
     patch(json!({"active": false})).await;
     let r = s.subscribe(other, &s.big).await;
@@ -491,6 +500,24 @@ async fn a_repeated_request_is_answered_once() {
         assert_eq!(c.status, StatusCode::OK);
     }
     assert_eq!(s.moved(), (2, 1800));
+}
+
+/// A refused request stays refused when it arrives again, even if by then it
+/// could be carried out.
+#[tokio::test]
+async fn a_refused_request_does_not_come_true_later() {
+    let s = Shop::new().await;
+    let me = &s.guest;
+    s.card(me, "test_ok").await;
+    let late = json!({"now": true, "request_id": "old"});
+    let uri = "/api/billing/subscription/cancel";
+    let r = s.post(me, uri, late.clone()).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "nothing to cancel");
+    s.subscribe(me, &s.a.plan).await;
+    let r = s.post(me, uri, late).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let b = s.get(me, "/api/billing").await;
+    assert_eq!(b["subscription"]["state"], "active");
 }
 
 #[tokio::test]

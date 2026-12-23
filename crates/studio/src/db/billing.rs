@@ -308,8 +308,9 @@ impl Work {
         let id = self.ensure_plan(p)?;
         let last = self.engine.plan(id)?.prices.last().copied();
         if let Some(last) = last
-            && last.amount != p.price
+            && (last.amount != p.price || (existing && !last.applies_to_existing))
         {
+            // The same price again, now for everybody, is a change too.
             // Versions must be a second apart.
             let from = self.at.max(last.effective_at.plus_secs(1));
             self.engine

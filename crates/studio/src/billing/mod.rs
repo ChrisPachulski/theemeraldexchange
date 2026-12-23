@@ -640,6 +640,21 @@ fn apply(w: &mut Work, p: &mut dyn PaymentProvider, op: &Op) -> Result<Done, Bil
     // Anything of this member's that is due comes first: a card that is about
     // to be replaced, or an invoice about to be paid, depends on it.
     w.engine.advance_to(p, at);
+    let done = member_command(w, p, op);
+    if let Err(why) = &done {
+        // Also when it was refused here rather than by the engine: the same
+        // request weeks later must not suddenly be carried out.
+        w.engine.remember_refusal(key, why);
+    }
+    done
+}
+
+fn member_command(
+    w: &mut Work,
+    p: &mut dyn PaymentProvider,
+    op: &Op,
+) -> Result<Done, BillingError> {
+    let (at, key) = (w.at, op.key.as_str());
     match &op.what {
         What::Advance { .. } | What::Webhook { .. } => {}
         What::SetCard { user, token } => {
