@@ -1408,6 +1408,7 @@ pub fn rows() -> Vec<Row> {
             .at("/api/media/match/movie/1").body(json!({"tmdb_id": 1})),
         m("GET", "/api/media/duplicates", Admin, "duplicate files, for cleanup"),
         m("GET", "/api/media/language-checks", Admin, "files the language gate flagged"),
+        m("GET", "/api/media/second-reading", Admin, "matches the scanner would change, with library paths"),
     ]);
 
     // ---- transcoder ----------------------------------------------------------------------

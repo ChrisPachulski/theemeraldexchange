@@ -75,7 +75,8 @@ mod tests {
                 2,
             ),
             ("langid", include_str!("../../transcoder/src/langid.rs"), 2),
-            ("trailer", include_str!("../../gateway/src/trailer.rs"), 2),
+            // One loop over both inputs.
+            ("trailer", include_str!("../../gateway/src/trailer.rs"), 1),
             (
                 "picture",
                 include_str!("../../iptv/src/remux/picture.rs"),

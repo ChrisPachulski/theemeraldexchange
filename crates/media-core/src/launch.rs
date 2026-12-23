@@ -109,6 +109,7 @@ const VALUED: &[&str] = &[
     "dts_delta_threshold",
     "f",
     "fflags",
+    "filter",
     "filter_hw_device",
     "filter_threads",
     "force_key_frames",

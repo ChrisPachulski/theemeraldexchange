@@ -5454,6 +5454,31 @@
       "token": null
     },
     {
+      "access": "admin",
+      "at": "/api/media/second-reading",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/second-reading",
+      "purpose": "matches the scanner would change, with library paths",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
       "access": "internal",
       "at": "/health",
       "body": null,
