@@ -3402,7 +3402,7 @@ mod tests {
         assert!(j.contains("format=nv12,hwupload"), "{j}");
     }
 
-    const PLANS_AND_ARGS: u64 = 0;
+    const PLANS_AND_ARGS: u64 = 0x09ce_f4b6_efdd_0311;
 
     /// Every plan and argv of a matrix of files, clients, encoders and
     /// offsets, hashed. A feature a client has to ask for must not move this.
