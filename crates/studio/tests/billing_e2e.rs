@@ -20,7 +20,7 @@ use axum::http::Method;
 use common::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use studio::billing::{Fault, Point, What, may_watch};
@@ -116,7 +116,9 @@ struct Server {
     /// How the last fault ended the process: a crash needs a restart.
     crashed: Arc<AtomicU64>,
     lost: Arc<AtomicU64>,
-    last_point: Arc<Mutex<Option<Point>>>,
+    /// The command being sent got as far as being taken on (as opposed to
+    /// failing while an earlier one was being finished).
+    taken_on: Arc<AtomicBool>,
     chaos: Chaos,
     rng: Arc<Mutex<Rng>>,
     stats: Stats,
@@ -131,20 +133,21 @@ impl Server {
     fn arm(&self, on: bool) {
         let hook: Option<studio::billing::FaultHook> = on.then(|| {
             let (rng, chaos) = (self.rng.clone(), self.chaos);
-            let (crashed, lost, last) = (
+            let (crashed, lost, taken_on) = (
                 self.crashed.clone(),
                 self.lost.clone(),
-                self.last_point.clone(),
+                self.taken_on.clone(),
             );
             let f: studio::billing::FaultHook = Arc::new(move |p, _| {
+                if p == Point::Recorded {
+                    taken_on.store(true, SeqCst);
+                }
                 let n = rng.lock().unwrap().next_u64() % 1_000_000;
                 if n < chaos.crash {
                     crashed.fetch_add(1, SeqCst);
-                    *last.lock().unwrap() = Some(p);
                     Fault::Crash
                 } else if p == Point::AfterCall && n < chaos.crash + chaos.lost_answer {
                     lost.fetch_add(1, SeqCst);
-                    *last.lock().unwrap() = Some(p);
                     Fault::LostAnswer
                 } else {
                     Fault::None
@@ -234,17 +237,17 @@ impl Server {
 
     /// Send as a stubborn or a fickle client would: after no answer, either
     /// ask again, or walk away if the server had already taken the command on.
-    async fn deliver(&mut self, studio: usize, req: &Sent, id: &str) -> Option<Value> {
+    async fn deliver(&mut self, studio: usize, req: &Sent) -> Option<Value> {
         loop {
             let crashes = self.crashed.load(SeqCst);
-            *self.last_point.lock().unwrap() = None;
+            self.taken_on.store(false, SeqCst);
             match self.send(studio, req).await {
                 Ok(v) => return Some(v),
                 Err(()) => {
-                    let db = self.studios[&studio].db.clone();
-                    let recorded = db.billing_pending().await.unwrap();
-                    let accepted = recorded.is_some_and(|p| p.op.contains(id))
-                        || *self.last_point.lock().unwrap() == Some(Point::AfterSave);
+                    // Whoever walks away now relies on the server to finish.
+                    // (Judged by how far it got, not by its journal: the
+                    // journal is what is being tested.)
+                    let accepted = self.taken_on.load(SeqCst);
                     if self.crashed.load(SeqCst) != crashes {
                         self.restart().await;
                     }
@@ -333,7 +336,7 @@ async fn set_up(sc: &Scenario, mine: &[usize], chaos: Chaos, seed: u64) -> Serve
         people: BTreeMap::new(),
         crashed: Default::default(),
         lost: Default::default(),
-        last_point: Default::default(),
+        taken_on: Default::default(),
         chaos,
         rng: Arc::new(Mutex::new(Rng(seed))),
         stats: Stats::default(),
@@ -778,7 +781,7 @@ async fn play(sc: Arc<Scenario>, mine: Vec<usize>, chaos: Chaos, seed: u64) -> O
                     uri: format!("/api/admin/plans/{}", st.plans[plan]),
                     body: json!({"price_cents": price.amount, "existing_members": price.applies_to_existing}),
                 };
-                while s.deliver(studio, &req, "\u{0}").await.is_none() {}
+                while s.deliver(studio, &req).await.is_none() {}
             }
             Event::OfferPrice {
                 studio,
@@ -799,15 +802,14 @@ async fn play(sc: Arc<Scenario>, mine: Vec<usize>, chaos: Chaos, seed: u64) -> O
                     uri: format!("/api/admin/videos/{}/pricing", st.videos[p.video as usize]),
                     body,
                 };
-                let v = s.deliver(studio, &req, "\u{0}").await.unwrap();
+                let v = s.deliver(studio, &req).await.unwrap();
                 assert_eq!(v["offers"][0]["price_cents"], amount, "{v}");
             }
             Event::Op { account, op } => {
                 let ti = sc.accounts[account].tenant;
                 let o = &sc.accounts[account].ops[op];
                 if let Some(req) = request(&mut s, &sc, account, op).await {
-                    let id = format!("a{account}-o{op}");
-                    s.deliver(ti, &req, &id).await;
+                    s.deliver(ti, &req).await;
                     // Importing an old document again is not a repeated
                     // request: it says what it says, and is applied.
                     let replay =
@@ -821,7 +823,7 @@ async fn play(sc: Arc<Scenario>, mine: Vec<usize>, chaos: Chaos, seed: u64) -> O
             }
             Event::Again(studio, req) => {
                 s.stats.replays += 1;
-                s.deliver(studio, &req, "\u{0}").await;
+                s.deliver(studio, &req).await;
             }
             Event::Webhook(studio, event) => {
                 s.stats.webhooks += 1;
@@ -829,7 +831,7 @@ async fn play(sc: Arc<Scenario>, mine: Vec<usize>, chaos: Chaos, seed: u64) -> O
                     key: format!("hook-{}-{at}", event.id),
                     what: What::Webhook { event },
                 };
-                while s.deliver(studio, &req, "\u{0}").await.is_none() {}
+                while s.deliver(studio, &req).await.is_none() {}
             }
             Event::Payout(studio) => {
                 s.catch_up(studio).await;
@@ -845,7 +847,7 @@ async fn play(sc: Arc<Scenario>, mine: Vec<usize>, chaos: Chaos, seed: u64) -> O
                         uri: "/api/admin/billing/payouts".into(),
                         body: json!({ "request_id": id }),
                     };
-                    s.deliver(studio, &req, &id).await;
+                    s.deliver(studio, &req).await;
                     let paid = (Timestamp(at), balance);
                     s.studios.get_mut(&studio).unwrap().payouts.push(paid);
                 }
@@ -893,7 +895,7 @@ async fn play(sc: Arc<Scenario>, mine: Vec<usize>, chaos: Chaos, seed: u64) -> O
                 key: format!("last-{}", event.id),
                 what: What::Webhook { event },
             };
-            while s.deliver(ti, &req, "\u{0}").await.is_none() {}
+            while s.deliver(ti, &req).await.is_none() {}
         }
     }
     s.arm(false);
