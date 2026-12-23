@@ -54,5 +54,8 @@ lofty = "0.25.4"
 libc = "0.2"
 
 [dev-dependencies]
+# The API contract (contract/openapi.json): route walk, schemas, conformance.
+api-contract = { path = "../api-contract" }
+schemars = "1"
 tempfile = "3"
 proptest.workspace = true

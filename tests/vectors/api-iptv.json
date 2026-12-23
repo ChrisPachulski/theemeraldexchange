@@ -1,0 +1,416 @@
+{
+  "description": "API contract conformance vectors for the iptv service: live channels, EPG, favorites, sessions, DVR. Clients reach these through the gateway at the same /api/iptv and /api/dvr paths (the gateway authenticates the session and applies the live-section and rating gates). Here `member`/`admin` are the gateway's internal principal for a member/admin; `anonymous` sends none. Replayed in-process by `cargo test -p iptv real_responses_conform`.",
+  "service": "iptv",
+  "fixture": {
+    "categories": [
+      {
+        "kind": "live",
+        "category_id": 10,
+        "name": "News"
+      }
+    ],
+    "channels": [
+      {
+        "stream_id": 42,
+        "num": 1,
+        "name": "BBC One",
+        "epg_channel_id": "bbc1.uk",
+        "category_id": 10
+      },
+      {
+        "stream_id": 43,
+        "num": 2,
+        "name": "BBC Two",
+        "epg_channel_id": "bbc2.uk",
+        "category_id": 10
+      }
+    ],
+    "programmes": "bbc1.uk: 'Contract News' (now), 'Contract Weather' (next); bbc2.uk: 'Contract Quiz' (now)"
+  },
+  "flows": [
+    {
+      "name": "live TV: channels and guide",
+      "steps": [
+        {
+          "name": "the service refuses a request without the gateway's principal",
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/iptv/live",
+          "path": "/api/iptv/live",
+          "status": 401
+        },
+        {
+          "name": "categories",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/categories",
+          "path": "/api/iptv/categories?kind=live",
+          "status": 200
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/categories",
+          "path": "/api/iptv/categories?kind=radio",
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_kind"
+          }
+        },
+        {
+          "name": "channel list",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/live",
+          "path": "/api/iptv/live",
+          "status": 200,
+          "body_contains": {
+            "total": 2,
+            "items": [
+              {
+                "stream_id": 42,
+                "name": "BBC One",
+                "epg_channel_id": "bbc1.uk"
+              },
+              {
+                "stream_id": 43,
+                "name": "BBC Two"
+              }
+            ]
+          }
+        },
+        {
+          "name": "channel search",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/live",
+          "path": "/api/iptv/live?q=two&limit=5",
+          "status": 200,
+          "body_contains": {
+            "total": 1
+          }
+        },
+        {
+          "name": "now and next",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/epg/now",
+          "path": "/api/iptv/epg/now?channelIds=42,43",
+          "status": 200
+        },
+        {
+          "name": "one channel's day",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/epg/channel/{id}",
+          "path": "/api/iptv/epg/channel/42",
+          "status": 200
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/epg/channel/{id}",
+          "path": "/api/iptv/epg/channel/zero",
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_id"
+          }
+        },
+        {
+          "name": "guide grid",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/epg/grid",
+          "path": "/api/iptv/epg/grid",
+          "status": 200
+        },
+        {
+          "name": "programme search",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/epg/search",
+          "path": "/api/iptv/epg/search?q=contract",
+          "status": 200
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/vod",
+          "path": "/api/iptv/vod",
+          "status": 200,
+          "body_contains": {
+            "total": 0,
+            "items": []
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/vod/{id}",
+          "path": "/api/iptv/vod/9",
+          "status": 404,
+          "body_contains": {
+            "error": "not_found"
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/series",
+          "path": "/api/iptv/series",
+          "status": 200,
+          "body_contains": {
+            "total": 0
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/series/{id}",
+          "path": "/api/iptv/series/9",
+          "status": 404
+        }
+      ]
+    },
+    {
+      "name": "live TV: favorites and history",
+      "steps": [
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/iptv/favorites",
+          "path": "/api/iptv/favorites",
+          "body": {
+            "kind": "live",
+            "itemId": "42"
+          },
+          "status": 201
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/iptv/favorites",
+          "path": "/api/iptv/favorites",
+          "body": {
+            "kind": "radio",
+            "itemId": "42"
+          },
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_kind"
+          }
+        },
+        {
+          "name": "favorites",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/favorites",
+          "path": "/api/iptv/favorites",
+          "status": 200
+        },
+        {
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/iptv/favorites/{kind}/{item_id}",
+          "path": "/api/iptv/favorites/live/42",
+          "status": 204
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/iptv/history",
+          "path": "/api/iptv/history",
+          "body": {
+            "kind": "vod",
+            "itemId": "7",
+            "positionSecs": 120,
+            "durationSecs": 3600
+          },
+          "status": 201
+        },
+        {
+          "name": "history",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/history",
+          "path": "/api/iptv/history",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "live TV: sessions and tokens",
+      "steps": [
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/sessions",
+          "path": "/api/iptv/sessions",
+          "status": 200,
+          "body_contains": {
+            "self": "plex:7",
+            "ours": []
+          }
+        },
+        {
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/iptv/sessions/{id}",
+          "path": "/api/iptv/sessions/nope",
+          "status": 404
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/iptv/playlist/tokens",
+          "path": "/api/iptv/playlist/tokens",
+          "status": 200,
+          "body_contains": {
+            "tokens": []
+          }
+        },
+        {
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/iptv/playlist/tokens/{jti}",
+          "path": "/api/iptv/playlist/tokens/nope",
+          "status": 404
+        },
+        {
+          "name": "stream bytes need a stream token",
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/iptv/stream/live/{file}",
+          "path": "/api/iptv/stream/live/42.ts?t=not-a-token",
+          "status": 401
+        },
+        {
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/iptv/playlist.m3u",
+          "path": "/api/iptv/playlist.m3u?t=not-a-token",
+          "status": 401
+        }
+      ]
+    },
+    {
+      "name": "DVR: schedule, list, cancel",
+      "steps": [
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/dvr/recordings",
+          "path": "/api/dvr/recordings",
+          "status": 200,
+          "body_contains": {
+            "recordings": []
+          }
+        },
+        {
+          "name": "a member cannot schedule",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/dvr/recordings",
+          "path": "/api/dvr/recordings",
+          "body": {
+            "channel_stream_id": 42,
+            "channel_name": "BBC One",
+            "title": "News",
+            "start_utc": "2099-01-01T10:00:00.000Z",
+            "stop_utc": "2099-01-01T11:00:00.000Z"
+          },
+          "status": 403
+        },
+        {
+          "name": "an admin schedules a recording",
+          "as": "admin",
+          "method": "POST",
+          "template": "/api/dvr/recordings",
+          "path": "/api/dvr/recordings",
+          "body": {
+            "channel_stream_id": 42,
+            "channel_name": "BBC One",
+            "title": "News",
+            "start_utc": "2099-01-01T10:00:00.000Z",
+            "stop_utc": "2099-01-01T11:00:00.000Z"
+          },
+          "status": 201,
+          "body_contains": {
+            "recording": {
+              "channel_stream_id": 42,
+              "title": "News",
+              "status": "scheduled"
+            }
+          },
+          "capture": {
+            "rec": "/recording/id"
+          }
+        },
+        {
+          "name": "an incomplete request is refused",
+          "as": "admin",
+          "method": "POST",
+          "template": "/api/dvr/recordings",
+          "path": "/api/dvr/recordings",
+          "body": {
+            "channel_stream_id": 42,
+            "title": "News"
+          },
+          "status": 400
+        },
+        {
+          "name": "the recording is listed",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/dvr/recordings",
+          "path": "/api/dvr/recordings",
+          "status": 200
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/dvr/recordings/{id}",
+          "path": "/api/dvr/recordings/{{rec}}",
+          "status": 200,
+          "body_contains": {
+            "recording": {
+              "status": "scheduled"
+            }
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/dvr/recordings/{id}",
+          "path": "/api/dvr/recordings/nope",
+          "status": 404,
+          "body_contains": {
+            "error": "not_found"
+          }
+        },
+        {
+          "name": "a recording that has not completed cannot be played",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/dvr/recordings/{id}/grant",
+          "path": "/api/dvr/recordings/{{rec}}/grant",
+          "status": 404
+        },
+        {
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/dvr/recordings/{id}",
+          "path": "/api/dvr/recordings/{{rec}}",
+          "status": 403
+        },
+        {
+          "as": "admin",
+          "method": "DELETE",
+          "template": "/api/dvr/recordings/{id}",
+          "path": "/api/dvr/recordings/{{rec}}",
+          "status": 200
+        }
+      ]
+    }
+  ]
+}

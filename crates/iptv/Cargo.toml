@@ -52,6 +52,9 @@ regex.workspace = true
 requires-ffmpeg = []
 
 [dev-dependencies]
+# The API contract (contract/openapi.json): route walk, schemas, conformance.
+api-contract = { path = "../api-contract" }
+schemars = "1"
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

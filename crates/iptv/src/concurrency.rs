@@ -15,6 +15,8 @@ use tokio::time::Instant;
 pub const REMUX_IDLE_MS: u64 = 90_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "IptvStreamKind"))]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Live,
@@ -32,6 +34,8 @@ impl Kind {
 
 /// The session view the sessions widget and the 429 payload carry.
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "IptvStreamSession"))]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     pub session_id: String,

@@ -24,8 +24,8 @@ use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 
-mod device;
-mod signin;
+pub(crate) mod device;
+pub(crate) mod signin;
 pub(crate) use signin::routes;
 
 pub const PLEX_TV: &str = "https://plex.tv";

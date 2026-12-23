@@ -23,6 +23,8 @@ mod signin;
 pub mod workos;
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod route_goldens;
 #[cfg(test)]
 mod testutil;
@@ -174,6 +176,7 @@ impl IntoResponse for Error {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 #[sqlx(rename_all = "lowercase")]
 pub enum Role {
@@ -200,6 +203,7 @@ impl Role {
 
 /// The provider an identity signed in with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum AuthMode {
     Plex,

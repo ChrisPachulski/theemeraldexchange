@@ -1,0 +1,1059 @@
+{
+  "service": "transcoder",
+  "routes": [
+    {
+      "path": "/api/transcode/grant",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/transcode/langid",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/transcode/session/{id}/heartbeat",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/transcode/session/{id}/index.m3u8",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/transcode/session/{id}/seek",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/transcode/session/{id}/stop",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/transcode/session/{id}/{segment}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/transcode/sessions",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/transcode/warm",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/health",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/version",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    }
+  ],
+  "operations": [
+    {
+      "method": "POST",
+      "path": "/api/transcode/grant",
+      "tag": "internal",
+      "summary": "Plan and start a transcode session for a file (media-core only; the gateway refuses this path)",
+      "auth": "internal",
+      "request": {
+        "content_type": "application/json",
+        "source": "untyped",
+        "description": "GrantRequest: media-core's file row, the client caps, media kind/id, start_secs"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/TranscoderGrant"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "415": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "422": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum Json rejection"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "cpuCap": {},
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/transcode/langid",
+      "tag": "internal",
+      "summary": "Identify the spoken language of a file's audio (media-core's language gate)",
+      "auth": "internal",
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "properties": {
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        "source": "declared"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "the language-id result"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "422": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/transcode/session/{id}/heartbeat",
+      "tag": "transcode-session",
+      "summary": "Keep the session alive while playing; 404 means it was reaped and playback must be re-granted",
+      "auth": "internal",
+      "gates": [
+        "session-owner-or-admin"
+      ],
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "playback"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/transcode/session/{id}/index.m3u8",
+      "tag": "transcode-session",
+      "summary": "The session's HLS playlist (a finite VOD playlist for native Apple players)",
+      "auth": "internal",
+      "gates": [
+        "session-owner-or-admin"
+      ],
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/vnd.apple.mpegurl",
+          "source": "binary",
+          "description": "The playlist"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "playback"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/transcode/session/{id}/seek",
+      "tag": "transcode-session",
+      "summary": "Restart the encoder at a new position",
+      "auth": "internal",
+      "gates": [
+        "session-owner-or-admin"
+      ],
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "to",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "to": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ok",
+              "to"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum Query rejection: `to` missing or not an integer"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "playback"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/transcode/session/{id}/stop",
+      "tag": "transcode-session",
+      "summary": "End the session and free its encoder slot",
+      "auth": "internal",
+      "gates": [
+        "session-owner-or-admin"
+      ],
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "playback"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/transcode/session/{id}/{segment}",
+      "tag": "transcode-session",
+      "summary": "One HLS asset of the session: a media segment, init segment, audio rendition playlist or the sidecar subtitles.vtt",
+      "auth": "internal",
+      "gates": [
+        "session-owner-or-admin"
+      ],
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "segment",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "*/*",
+          "source": "binary",
+          "description": "The asset"
+        },
+        "206": {
+          "content_type": "*/*",
+          "source": "binary",
+          "description": "A byte range"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "playback"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/transcode/sessions",
+      "tag": "transcode-session",
+      "summary": "Active transcode sessions: the caller's own (admin: all)",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "active": {
+                "type": "integer"
+              },
+              "active_cpu": {
+                "type": "integer"
+              },
+              "sessions": {
+                "items": {},
+                "type": "array"
+              }
+            },
+            "required": [
+              "sessions",
+              "active",
+              "active_cpu"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/transcode/warm",
+      "tag": "internal",
+      "summary": "Pre-compute a file's keyframe index (media-core only; the gateway refuses this path)",
+      "auth": "internal",
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "properties": {
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        "source": "declared"
+      },
+      "responses": {
+        "202": {
+          "content_type": "",
+          "source": "empty",
+          "description": "Warm started"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "422": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/health",
+      "tag": "internal",
+      "summary": "Liveness and encoder slot usage (private listener)",
+      "auth": "internal-open",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "active": {
+                "type": "integer"
+              },
+              "active_cpu": {
+                "type": "integer"
+              },
+              "max_cpu": {
+                "type": "integer"
+              },
+              "max_total": {
+                "type": "integer"
+              },
+              "ok": {
+                "const": true
+              },
+              "service": {
+                "const": "transcoder"
+              }
+            },
+            "required": [
+              "ok",
+              "service",
+              "active",
+              "active_cpu",
+              "max_total",
+              "max_cpu"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/version",
+      "tag": "internal",
+      "summary": "Build version (private listener)",
+      "auth": "internal-open",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "service": {
+                "const": "transcoder"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "service",
+              "version"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    }
+  ],
+  "schemas": {
+    "TranscoderGrant": {
+      "anyOf": [
+        {
+          "properties": {
+            "directPlay": {
+              "const": true
+            },
+            "reason": {
+              "type": "string"
+            },
+            "transcode": {
+              "const": false
+            }
+          },
+          "required": [
+            "directPlay",
+            "transcode",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "directPlay": {
+              "const": false
+            },
+            "heartbeatUrl": {
+              "type": "string"
+            },
+            "manifestUrl": {
+              "type": "string"
+            },
+            "masterUrl": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "plan": {},
+            "sessionId": {
+              "type": "string"
+            },
+            "subtitle": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "forced": {
+                      "type": "boolean"
+                    },
+                    "language": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "language",
+                    "forced"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "transcode": {
+              "const": true
+            }
+          },
+          "required": [
+            "directPlay",
+            "transcode",
+            "sessionId",
+            "plan",
+            "manifestUrl",
+            "masterUrl",
+            "heartbeatUrl",
+            "subtitle"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  }
+}

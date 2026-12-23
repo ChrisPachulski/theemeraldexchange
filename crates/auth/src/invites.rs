@@ -41,6 +41,8 @@ impl Default for IssueOptions {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "InviteIssued"))]
 pub struct Issued {
     /// Shown to the admin once; never persisted or logged.
     pub code: String,
@@ -65,6 +67,8 @@ pub enum Redeem {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "InviteStatus"))]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Active,
@@ -75,6 +79,8 @@ pub enum Status {
 
 /// One row of the admin list: never the code or the full hash.
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "InviteSummary"))]
 pub struct Summary {
     pub code_hash_prefix: String,
     pub issued_by: String,

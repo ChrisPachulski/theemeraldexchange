@@ -30,6 +30,8 @@ mod audiobooks;
 mod catalog;
 mod chapters;
 mod collections;
+#[cfg(test)]
+mod contract;
 mod duplicates;
 mod fix_match;
 mod health;

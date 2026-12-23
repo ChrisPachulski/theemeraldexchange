@@ -1,0 +1,448 @@
+{
+  "description": "API contract conformance vectors for the gateway's own routes: bootstrap, policy, watchlist, feedback, settings, playback start. `as` is anonymous, member (a signed-in non-admin; the runner also sends X-EEX-Expected-Sub with the member's sub) or admin. Flows with `requires` need the named upstream stand-in. Replayed in-process by `cargo test -p gateway real_responses_conform` and against a booted gateway by `node contract/tools/conformance.mjs server`.",
+  "service": "gateway",
+  "fixture": {
+    "members": [
+      {
+        "role": "user"
+      },
+      {
+        "role": "admin"
+      }
+    ],
+    "media-core-stub": {
+      "POST /api/media/play/movie/7/grant": "200 directPlay, duration 3600",
+      "POST /api/media/play/movie/404/grant": "404"
+    }
+  },
+  "flows": [
+    {
+      "name": "bootstrap: what a client reads before and right after sign-in",
+      "steps": [
+        {
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/health",
+          "path": "/api/health",
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "name": "server id and whether device pairing is accepted",
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/version",
+          "path": "/api/version",
+          "status": 200,
+          "body_contains": {
+            "accepting_device_pairs": true
+          }
+        },
+        {
+          "name": "feature flags",
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/limits",
+          "path": "/api/limits",
+          "status": 200,
+          "body_contains": {
+            "accountDeletionEnabled": true
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/telemetry/config",
+          "path": "/api/telemetry/config",
+          "status": 503,
+          "body_contains": {
+            "error": "telemetry_not_configured"
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/policy",
+          "path": "/api/policy",
+          "status": 401,
+          "body_contains": {
+            "error": "unauthenticated"
+          }
+        },
+        {
+          "name": "the member's own policy",
+          "as": "member",
+          "method": "GET",
+          "template": "/api/policy",
+          "path": "/api/policy",
+          "status": 200,
+          "body_contains": {
+            "kid": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "watchlist",
+      "steps": [
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/watchlist",
+          "path": "/api/watchlist",
+          "status": 200,
+          "body_contains": {
+            "items": []
+          }
+        },
+        {
+          "as": "member",
+          "method": "PUT",
+          "template": "/api/watchlist/{kind}/{id}",
+          "path": "/api/watchlist/movie/603",
+          "body": {
+            "title": "The Matrix",
+            "poster_path": "/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg"
+          },
+          "status": 200,
+          "body_contains": {
+            "items": [
+              {
+                "kind": "movie",
+                "id": 603,
+                "title": "The Matrix"
+              }
+            ]
+          }
+        },
+        {
+          "as": "member",
+          "method": "PUT",
+          "template": "/api/watchlist/{kind}/{id}",
+          "path": "/api/watchlist/song/603",
+          "body": {
+            "title": "x"
+          },
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_kind"
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/watchlist",
+          "path": "/api/watchlist",
+          "status": 200
+        },
+        {
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/watchlist/{kind}/{id}",
+          "path": "/api/watchlist/movie/603",
+          "status": 200,
+          "body_contains": {
+            "items": []
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/watchlist",
+          "path": "/api/watchlist",
+          "status": 401
+        }
+      ]
+    },
+    {
+      "name": "feedback",
+      "steps": [
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/feedback",
+          "path": "/api/feedback",
+          "status": 200,
+          "body_contains": {
+            "movie": {
+              "liked": [],
+              "disliked": []
+            },
+            "tv": {
+              "liked": [],
+              "disliked": []
+            }
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/feedback",
+          "path": "/api/feedback",
+          "body": {
+            "type": "movie",
+            "signal": "like",
+            "tmdbId": 603,
+            "title": "The Matrix"
+          },
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/feedback",
+          "path": "/api/feedback",
+          "body": {
+            "type": "movie",
+            "signal": "meh",
+            "tmdbId": 603
+          },
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_signal"
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/feedback",
+          "path": "/api/feedback",
+          "status": 200,
+          "body_contains": {
+            "movie": {
+              "liked": [
+                {
+                  "id": 603,
+                  "title": "The Matrix"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/feedback/{kind}/{tmdb_id}/{signal}",
+          "path": "/api/feedback/movie/603/like",
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "member policy (admin)",
+      "steps": [
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/users/policies",
+          "path": "/api/users/policies",
+          "status": 403
+        },
+        {
+          "as": "admin",
+          "method": "PUT",
+          "template": "/api/users/{sub}/policy",
+          "path": "/api/users/google:1234567890/policy",
+          "body": {
+            "maxContentRating": "PG-13",
+            "allowedSections": {
+              "live": true,
+              "downloads": false,
+              "arr": false
+            }
+          },
+          "status": 200,
+          "body_contains": {
+            "maxContentRating": "PG-13",
+            "kid": false
+          }
+        },
+        {
+          "as": "admin",
+          "method": "PUT",
+          "template": "/api/users/{sub}/policy",
+          "path": "/api/users/google:1234567890/policy",
+          "body": {
+            "nope": 1
+          },
+          "status": 400,
+          "body_contains": {
+            "error": "unknown_key"
+          }
+        },
+        {
+          "as": "admin",
+          "method": "GET",
+          "template": "/api/users/policies",
+          "path": "/api/users/policies",
+          "status": 200
+        }
+      ]
+    },
+    {
+      "name": "settings: BYO key",
+      "steps": [
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/settings/anthropic-key",
+          "path": "/api/settings/anthropic-key",
+          "status": 200,
+          "body_contains": {
+            "set": false
+          }
+        },
+        {
+          "as": "member",
+          "method": "PUT",
+          "template": "/api/settings/anthropic-key",
+          "path": "/api/settings/anthropic-key",
+          "body": {
+            "key": "nope"
+          },
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_key"
+          }
+        },
+        {
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/settings/anthropic-key",
+          "path": "/api/settings/anthropic-key",
+          "status": 200,
+          "body_contains": {
+            "set": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "home shelf and ratings without their upstreams",
+      "steps": [
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/suggestions/{kind}",
+          "path": "/api/suggestions/song",
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_type"
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/ratings",
+          "path": "/api/ratings?ids=",
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_ids"
+          }
+        }
+      ]
+    },
+    {
+      "name": "playback start (direct play)",
+      "requires": [
+        "media-core-stub"
+      ],
+      "steps": [
+        {
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/media/playback/{kind}/{id}",
+          "path": "/api/media/playback/movie/7",
+          "body": {},
+          "status": 401
+        },
+        {
+          "name": "a direct-play grant: a tokenised stream URL",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/media/playback/{kind}/{id}",
+          "path": "/api/media/playback/movie/7",
+          "body": {
+            "containers": [
+              "mp4"
+            ],
+            "video_codecs": [
+              "h264"
+            ],
+            "audio_codecs": [
+              "aac"
+            ],
+            "max_height": 1080
+          },
+          "status": 200,
+          "body_contains": {
+            "delivery": "progressive",
+            "durationSecs": 3600
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/media/playback/{kind}/{id}",
+          "path": "/api/media/playback/movie/404",
+          "body": {},
+          "status": 404,
+          "body_contains": {
+            "error": "not_found"
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/media/playback/{kind}/{id}",
+          "path": "/api/media/playback/game/7",
+          "body": {},
+          "status": 400,
+          "body_contains": {
+            "error": "unknown media kind"
+          }
+        }
+      ]
+    },
+    {
+      "name": "click-through signal",
+      "steps": [
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/recommender/event",
+          "path": "/api/recommender/event",
+          "body": {
+            "kind": "movie",
+            "tmdbId": 603,
+            "signal": "clicked"
+          },
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/recommender/event",
+          "path": "/api/recommender/event",
+          "body": {
+            "kind": "song",
+            "tmdbId": 603,
+            "signal": "clicked"
+          },
+          "status": 400
+        }
+      ]
+    }
+  ]
+}

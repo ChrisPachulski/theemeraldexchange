@@ -1,0 +1,17 @@
+{
+  "generated_by": "npx tsx contract/tools/conformance.ts server",
+  "gateway": "target/debug/eex-gateway over HTTP, stub upstreams (tests/e2e/helpers/stubUpstreams.ts)",
+  "exchanges": 362,
+  "passed": 362,
+  "pass_rate": 1,
+  "schema_checked": 328,
+  "by_verdict": {
+    "pass": 362
+  },
+  "operations_seen": 230,
+  "failures": [],
+  "step_failures": [],
+  "skipped_flows": [
+    "tests/vectors/api-gateway.json: playback start (direct play) (needs media-core-stub)"
+  ]
+}

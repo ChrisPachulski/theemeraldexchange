@@ -50,6 +50,9 @@ sentry = { version = "0.49", default-features = false, features = ["backtrace", 
 sentry-tracing = "0.49"
 
 [dev-dependencies]
+# The API contract (contract/openapi.json): route walk, schemas, conformance.
+api-contract = { path = "../api-contract" }
+schemars = "1"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 proptest.workspace = true

@@ -1,0 +1,959 @@
+[
+  {
+    "path": "/api/account/self",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/devices",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/devices/{jti}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/devices/{jti}/name",
+    "methods": [
+      "PATCH"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/invites",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/invites/{prefix}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/members",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/admin/members/{sub}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/apple",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/apple/nonce",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/device/link/claim",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/device/link/poll",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/device/link/start",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/device/poll",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/google",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/logout",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/methods",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/plex/check",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/plex/config",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/callback",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/email/start",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/email/verify",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/native",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/native/start",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/auth/workos/start",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/devices/self",
+    "methods": [
+      "DELETE",
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/devices/self/{jti}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/devices/self/{jti}/name",
+    "methods": [
+      "PATCH"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/dvr/recordings",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/dvr/recordings/{id}",
+    "methods": [
+      "DELETE",
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/dvr/recordings/{id}/grant",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/dvr/recordings/{id}/play",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/feedback",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/feedback/{kind}/{tmdb_id}/{signal}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/grabs/by-item",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/grabs/recent",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/health",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/iptv",
+    "methods": [],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/playlist.m3u",
+    "methods": [
+      "GET"
+    ],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/stream/{*rest}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/api/iptv/{*rest}",
+    "methods": [],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/api/limits",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/me",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media",
+    "methods": [],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/api/media/images/tmdb/{name}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/media/playback/{kind}/{id}",
+    "methods": [
+      "POST"
+    ],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/api/media/{*rest}",
+    "methods": [],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/api/notifications/discord",
+    "methods": [
+      "DELETE",
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/notifications/discord/test",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/plex/library-links",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/plex/remote-access",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/plex/server-id",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/policy",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/command",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/history/movie",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/movie",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/movie/lookup",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/movie/{id}",
+    "methods": [
+      "DELETE",
+      "PUT"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/movie/{id}/upgrade",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/qualityprofile",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/queue",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/queue/clear-stuck",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/release",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/rename",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/rootfolder",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/radarr/api/v3/system/status",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/ratings",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/recommender/event",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/recommender/metrics",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sab/api",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sab/api/queue/{nzo}",
+    "methods": [
+      "DELETE"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sab/api/queue/{nzo}/pause",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sab/api/queue/{nzo}/resume",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/settings/anthropic-key",
+    "methods": [
+      "DELETE",
+      "GET",
+      "PUT"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/command",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/episode",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/episode/monitor",
+    "methods": [
+      "PUT"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/history/series",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/qualityprofile",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/queue",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/queue/clear-stuck",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/release",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/rename",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/rootfolder",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/series",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/series/lookup",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/series/{id}",
+    "methods": [
+      "DELETE",
+      "PUT"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/series/{id}/seasons/{n}/monitor",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/sonarr/api/v3/system/status",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/suggestions/{kind}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/syncplay/groups",
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/syncplay/groups/{id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/syncplay/groups/{id}/command",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/syncplay/groups/{id}/join",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/syncplay/groups/{id}/leave",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/telemetry/config",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/telemetry/tunnel",
+    "methods": [
+      "POST"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/tmdb/art",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/tmdb/credits",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/tmdb/person/{person_id}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/tmdb/person/{person_id}/credits",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/tmdb/related",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/tmdb/reviews",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/tmdb/stills",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/tmdb/trailer",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/tmdb/trailer/{key}/stream.mp4",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/tmdb/trending/{kind}",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/tmdb/videos",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/transcode",
+    "methods": [],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/api/transcode/{*rest}",
+    "methods": [],
+    "fallback": true,
+    "service": false
+  },
+  {
+    "path": "/api/usage/admin",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/usage/log",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/usage/me",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/users",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/users/policies",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/users/{sub}/policy",
+    "methods": [
+      "PUT"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/version",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/watchlist",
+    "methods": [
+      "GET"
+    ],
+    "fallback": false,
+    "service": false
+  },
+  {
+    "path": "/api/watchlist/{kind}/{id}",
+    "methods": [
+      "DELETE",
+      "PUT"
+    ],
+    "fallback": false,
+    "service": false
+  }
+]

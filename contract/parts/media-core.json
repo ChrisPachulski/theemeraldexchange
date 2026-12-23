@@ -1,0 +1,7932 @@
+{
+  "service": "media-core",
+  "routes": [
+    {
+      "path": "/api/media/audiobooks",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/audiobooks/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/chapters/{kind}/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/collections",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/collections/{id}",
+      "methods": [
+        "DELETE",
+        "GET",
+        "PUT"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/collections/{id}/items",
+      "methods": [
+        "DELETE",
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/duplicates",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/episodes",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/episodes/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/images/{kind}/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/language-checks",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/markers",
+      "methods": [
+        "DELETE",
+        "GET",
+        "PUT"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/match/{kind}/{id}",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/match/{kind}/{id}/candidates",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/movies",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/movies/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/music/albums",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/music/artists",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/music/tracks",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/photos",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/photos/{id}/file",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/play/{kind}/{id}/grant",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/playlists",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/playlists/{id}",
+      "methods": [
+        "DELETE",
+        "GET",
+        "PUT"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/playlists/{id}/items",
+      "methods": [
+        "DELETE",
+        "POST",
+        "PUT"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/podcasts",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/podcasts/{id}",
+      "methods": [
+        "DELETE"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/podcasts/{id}/episodes",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/podcasts/{id}/refresh",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/refresh/{kind}/{id}",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/scan",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/scan/status",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/shows",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/shows/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/shows/{id}/episodes",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/stream/{kind}/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/subtitles/status",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/subtitles/{kind}/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/subtitles/{kind}/{id}/download",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/subtitles/{kind}/{id}/file",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/subtitles/{kind}/{id}/transcribe",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/theme/show/{id}",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/watch",
+      "methods": [
+        "DELETE",
+        "GET",
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/watch/bulk",
+      "methods": [
+        "POST"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/watch/next-up",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/watch/{kind}/{id}",
+      "methods": [
+        "DELETE"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/youtube/channel-art",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/youtube/channels",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/youtube/videos",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/api/media/youtube/videos/{id}/thumb",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/health",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    },
+    {
+      "path": "/version",
+      "methods": [
+        "GET"
+      ],
+      "fallback": false,
+      "service": false
+    }
+  ],
+  "operations": [
+    {
+      "method": "GET",
+      "path": "/api/media/audiobooks",
+      "tag": "audiobooks",
+      "summary": "Audiobooks, paged",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/audiobooks/{id}",
+      "tag": "audiobooks",
+      "summary": "One audiobook with its chapters",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/chapters/{kind}/{id}",
+      "tag": "playback",
+      "summary": "The file's embedded chapters",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "enum": [
+              "movie",
+              "episode",
+              "video"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/Chapter"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "items"
+            ],
+            "type": "object"
+          },
+          "source": "derived-rows"
+        },
+        "400": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum path rejection: the id is not an integer"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "playback"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/collections",
+      "tag": "collections",
+      "summary": "The household's collections",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/collections",
+      "tag": "collections",
+      "summary": "Create a collection",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/media/collections/{id}",
+      "tag": "collections",
+      "summary": "Delete a collection (maker or admin)",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/collections/{id}",
+      "tag": "collections",
+      "summary": "One collection with its items",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/media/collections/{id}",
+      "tag": "collections",
+      "summary": "Rename a collection (maker or admin)",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/media/collections/{id}/items",
+      "tag": "collections",
+      "summary": "Remove a title",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/collections/{id}/items",
+      "tag": "collections",
+      "summary": "Add a title",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/duplicates",
+      "tag": "admin",
+      "summary": "Duplicate files (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/episodes",
+      "tag": "library",
+      "summary": "Episodes across every show; `q` searches title and overview",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "q",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/EpisodeRow"
+                },
+                "type": "array"
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "items",
+              "total"
+            ],
+            "type": "object"
+          },
+          "source": "derived-rows"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "search"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/episodes/{id}",
+      "tag": "library",
+      "summary": "One episode",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/EpisodeRow"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum path rejection: the id is not an integer"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "library"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/images/{kind}/{id}",
+      "tag": "artwork",
+      "summary": "Artwork: a TMDB poster/backdrop by file name, or album/audiobook/photo art by id",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "w",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "image/*",
+          "source": "binary",
+          "description": "The image, resized to `w` when given"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "library"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/language-checks",
+      "tag": "admin",
+      "summary": "Audio-language gate results (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/media/markers",
+      "tag": "playback",
+      "summary": "Delete a title's markers (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "params": [
+        {
+          "name": "media_kind",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "media_id",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "marker_type",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "deleted": {
+                "type": "integer"
+              },
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok",
+              "deleted"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/markers",
+      "tag": "playback",
+      "summary": "Skip-intro / skip-credits windows of a title",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "media_kind",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "media_id",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "marker_type",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/Marker"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "items"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "playback"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/media/markers",
+      "tag": "playback",
+      "summary": "Set a marker (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "$ref": "#/components/schemas/MarkerUpsert"
+        },
+        "source": "derived"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "updated_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "updated_at"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "415": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum Json rejection: missing application/json"
+        },
+        "422": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum Json rejection: the body does not deserialize"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/match/{kind}/{id}",
+      "tag": "admin",
+      "summary": "Fix a title's TMDB match (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/match/{kind}/{id}/candidates",
+      "tag": "admin",
+      "summary": "TMDB match candidates for a title (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/movies",
+      "tag": "library",
+      "summary": "Movies, title order; `q` is a full-text prefix search",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "q",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/MovieRow"
+                },
+                "type": "array"
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "items",
+              "total"
+            ],
+            "type": "object"
+          },
+          "source": "derived-rows"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "library",
+        "search"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/movies/{id}",
+      "tag": "library",
+      "summary": "One movie",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/MovieRow"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum path rejection: the id is not an integer"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "library"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/music/albums",
+      "tag": "music",
+      "summary": "Albums (optionally one artist's)",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/music/artists",
+      "tag": "music",
+      "summary": "Music artists",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/music/tracks",
+      "tag": "music",
+      "summary": "Tracks (optionally one album's)",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/photos",
+      "tag": "photos",
+      "summary": "Photos, paged",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/photos/{id}/file",
+      "tag": "photos",
+      "summary": "A photo's original file",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "image/*",
+          "source": "binary",
+          "description": "The photo"
+        },
+        "400": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum path rejection: the id is not an integer"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/play/{kind}/{id}/grant",
+      "tag": "playback",
+      "summary": "media-core's playback decision for a client capability set (the gateway's POST /api/media/playback wraps it and mints the tokens)",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "$ref": "#/components/schemas/ClientCaps"
+        },
+        "source": "derived"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/PlayDecision"
+          },
+          "source": "declared"
+        },
+        "201": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "When a transcode is required and a transcoder is configured: the transcoder's grant, relayed"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "415": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/playlists",
+      "tag": "playlists",
+      "summary": "The member's playlists",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/playlists",
+      "tag": "playlists",
+      "summary": "Create a playlist",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/media/playlists/{id}",
+      "tag": "playlists",
+      "summary": "Delete a playlist",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/playlists/{id}",
+      "tag": "playlists",
+      "summary": "One playlist with its items",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/media/playlists/{id}",
+      "tag": "playlists",
+      "summary": "Rename a playlist",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/media/playlists/{id}/items",
+      "tag": "playlists",
+      "summary": "Remove an item",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/playlists/{id}/items",
+      "tag": "playlists",
+      "summary": "Append an item",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/media/playlists/{id}/items",
+      "tag": "playlists",
+      "summary": "Reorder the items",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/podcasts",
+      "tag": "podcasts",
+      "summary": "Subscribed podcasts",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/podcasts",
+      "tag": "podcasts",
+      "summary": "Subscribe to a feed",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/media/podcasts/{id}",
+      "tag": "podcasts",
+      "summary": "Unsubscribe",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/podcasts/{id}/episodes",
+      "tag": "podcasts",
+      "summary": "A podcast's episodes",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/podcasts/{id}/refresh",
+      "tag": "podcasts",
+      "summary": "Refetch a feed",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/refresh/{kind}/{id}",
+      "tag": "admin",
+      "summary": "Refetch one title's metadata (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/scan",
+      "tag": "admin",
+      "summary": "Start a library scan (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/scan/status",
+      "tag": "admin",
+      "summary": "Whether a scan is running",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/shows",
+      "tag": "library",
+      "summary": "Shows, title order; `q` is a full-text prefix search",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "q",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "offset",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/ShowRow"
+                },
+                "type": "array"
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "items",
+              "total"
+            ],
+            "type": "object"
+          },
+          "source": "derived-rows"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "library",
+        "search"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/shows/{id}",
+      "tag": "library",
+      "summary": "One show",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "$ref": "#/components/schemas/ShowRow"
+          },
+          "source": "derived"
+        },
+        "400": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum path rejection: the id is not an integer"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "library"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/shows/{id}/episodes",
+      "tag": "library",
+      "summary": "A show's episodes with per-file facts (duration, resolution, audio and subtitle tracks)",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/EpisodeDetail"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "items"
+            ],
+            "type": "object"
+          },
+          "source": "derived-rows"
+        },
+        "400": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum path rejection: the id is not an integer"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "library",
+        "tracks"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/stream/{kind}/{id}",
+      "tag": "playback",
+      "summary": "Direct-play bytes of a title, range-seekable",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "containers",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "video_codecs",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "max_height",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "max_bitrate",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "hdr",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "audio_codecs",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "aac_max_channels",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "video/*",
+          "source": "binary",
+          "description": "The whole file"
+        },
+        "206": {
+          "content_type": "video/*",
+          "source": "binary",
+          "description": "A byte range"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "415": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "416": {
+          "content_type": "",
+          "source": "binary",
+          "description": "Unsatisfiable range"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "playback"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/subtitles/status",
+      "tag": "subtitles",
+      "summary": "The running transcription job, if any",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "job": {}
+            },
+            "required": [
+              "job"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/subtitles/{kind}/{id}",
+      "tag": "subtitles",
+      "summary": "Sidecar subtitles available for a title (embedded tracks are listed on the episode/playback file facts)",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "enum": [
+              "movie",
+              "episode"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "can_download": {
+                "type": "boolean"
+              },
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/SubtitleSidecar"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "items",
+              "can_download"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "tracks"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/subtitles/{kind}/{id}/download",
+      "tag": "subtitles",
+      "summary": "Fetch a subtitle from OpenSubtitles (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "enum": [
+              "movie",
+              "episode"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "$ref": "#/components/schemas/SubtitleLangBody"
+        },
+        "source": "derived"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "language": {
+                "type": "string"
+              },
+              "ok": {
+                "const": true
+              },
+              "source": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "language",
+              "source",
+              "url"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "502": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/subtitles/{kind}/{id}/file",
+      "tag": "subtitles",
+      "summary": "One sidecar subtitle as WebVTT",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "enum": [
+              "movie",
+              "episode"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "language",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "source",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "text/vtt",
+          "source": "binary",
+          "description": "The subtitle file"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "tracks"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/subtitles/{kind}/{id}/transcribe",
+      "tag": "subtitles",
+      "summary": "Start a Whisper transcription (admin)",
+      "auth": "internal",
+      "gates": [
+        "admin"
+      ],
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "enum": [
+              "movie",
+              "episode"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "$ref": "#/components/schemas/SubtitleLangBody"
+        },
+        "source": "derived"
+      },
+      "responses": {
+        "202": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "state": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "state",
+              "url"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "409": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/theme/show/{id}",
+      "tag": "artwork",
+      "summary": "A show's theme music",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "audio/mpeg",
+          "source": "binary",
+          "description": "The theme"
+        },
+        "400": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum path rejection: the id is not an integer"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/media/watch",
+      "tag": "watch",
+      "summary": "Erase the member's whole watch history",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "deleted": {
+                "type": "integer"
+              },
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok",
+              "deleted"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/watch",
+      "tag": "watch",
+      "summary": "The member's watch-progress rows, newest first, with display metadata (continue watching)",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/WatchEntry"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "items"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "progress",
+        "home"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/watch",
+      "tag": "watch",
+      "summary": "Upsert the member's position in one title",
+      "auth": "internal",
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "$ref": "#/components/schemas/WatchUpsert"
+        },
+        "source": "derived"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "watched_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "watched_at"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "415": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum Json rejection: missing application/json"
+        },
+        "422": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum Json rejection: the body does not deserialize"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "progress"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/media/watch/bulk",
+      "tag": "watch",
+      "summary": "Mark a show or one season watched/unwatched",
+      "auth": "internal",
+      "request": {
+        "content_type": "application/json",
+        "schema": {
+          "$ref": "#/components/schemas/WatchBulk"
+        },
+        "source": "derived"
+      },
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "updated": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ok",
+              "updated"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "415": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum Json rejection: missing application/json"
+        },
+        "422": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum Json rejection: the body does not deserialize"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/watch/next-up",
+      "tag": "watch",
+      "summary": "The next unwatched episode of each show the member is between episodes of",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/WatchEntry"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "items"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      },
+      "client": [
+        "home"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/media/watch/{kind}/{id}",
+      "tag": "watch",
+      "summary": "Forget the member's progress in one title",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "kind",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "enum": [
+              "movie",
+              "episode"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "400": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum path rejection: the id is not an integer"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/youtube/channel-art",
+      "tag": "youtube",
+      "summary": "A YouTube channel's avatar",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "channel",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "image/*",
+          "source": "binary",
+          "description": "The avatar"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/youtube/channels",
+      "tag": "youtube",
+      "summary": "YouTube channel names, most recent upload first",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/youtube/videos",
+      "tag": "youtube",
+      "summary": "YouTube videos, newest first",
+      "auth": "internal",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "handler-built JSON, not typed in the contract yet"
+        },
+        "400": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "403": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "503": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/media/youtube/videos/{id}/thumb",
+      "tag": "youtube",
+      "summary": "A YouTube video's thumbnail",
+      "auth": "internal",
+      "params": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "responses": {
+        "200": {
+          "content_type": "image/*",
+          "source": "binary",
+          "description": "The thumbnail"
+        },
+        "400": {
+          "content_type": "text/plain",
+          "source": "binary",
+          "description": "axum path rejection: the id is not an integer"
+        },
+        "401": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "404": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        },
+        "500": {
+          "content_type": "application/json",
+          "schema": {
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          "source": "declared"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/health",
+      "tag": "internal",
+      "summary": "Liveness and schema version (private listener)",
+      "auth": "internal-open",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "status document"
+        },
+        "503": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "status document"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/version",
+      "tag": "internal",
+      "summary": "Build and schema version (private listener)",
+      "auth": "internal-open",
+      "responses": {
+        "200": {
+          "content_type": "application/json",
+          "source": "unspecified",
+          "description": "version document"
+        }
+      }
+    }
+  ],
+  "schemas": {
+    "AudioTrack": {
+      "properties": {
+        "channels": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "codec": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "language": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "type": "object"
+    },
+    "Chapter": {
+      "description": "One container chapter, seconds-granular (audiobook navigation needs no\nfiner resolution, and whole seconds keep [`FileProbe`] `Eq`).",
+      "properties": {
+        "end_secs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "start_secs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "start_secs",
+        "end_secs"
+      ],
+      "type": "object"
+    },
+    "ClientCaps": {
+      "properties": {
+        "aac_max_channels": {
+          "default": 2,
+          "description": "Maximum AAC channel count the client's MEDIA-SOURCE path can append.\nChrome/Firefox MSE reject a >2-channel AAC SourceBuffer append even\nthough the codec string reports as supported, so the conservative\ndefault is 2. Native <video> direct-play is NOT gated on this — every\nbrowser decodes (downmixes) 5.1 AAC progressively; it only drives the\ntranscoder's copy-vs-downmix choice.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "alt_audio": {
+          "default": false,
+          "description": "True for an hls.js (MSE) client that can switch HLS alternate-audio\nrenditions (`EXT-X-MEDIA TYPE=AUDIO` with a `URI`). The transcoder then\nsegments each extra audio track into its own rendition beside the\nsession and serves a master playlist for it; in-band multi-audio (the\n`native_hls` path) is useless to hls.js, which only demuxes one audio\nPID. Defaults false so every existing client is unaffected.",
+          "type": "boolean"
+        },
+        "audio_codecs": {
+          "default": [
+            "aac"
+          ],
+          "description": "Audio codecs the client can decode. Defaults to the browser-safe AAC\nbaseline so a client that predates this field keeps the old behavior.\nA Safari/Edge client may add `eac3`/`ac3` (system decoders) and have\nthose tracks direct-play/copy instead of being re-encoded.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "containers": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "dolby_vision": {
+          "default": false,
+          "description": "True when the client's decode+display pipeline handles Dolby Vision\nAS-IS (applies the RPU itself — e.g. AVPlayer on a DV-capable Apple\ndevice). Gates both DV direct-play and the transcoder's DV copy\npassthrough; to every other client DV is routed to the libplacebo\nRPU re-encode. Defaults false: a plain `hdr:true` client must NOT\nreceive raw DV (Profile 5 shows grossly wrong colors without the RPU).",
+          "type": "boolean"
+        },
+        "hdr": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hls_fmp4_hevc": {
+          "default": false,
+          "description": "True when the client's HLS player can play HEVC carried in fMP4\nsegments (hls.js ≥1.5 with hardware decode, or native HLS on Safari).\nGates the transcoder's HEVC copy-remux path: hls.js's TS transmuxer is\nH.264-only, so HEVC must NEVER be copied into MPEG-TS segments.",
+          "type": "boolean"
+        },
+        "max_bitrate": {
+          "default": null,
+          "description": "Maximum average bitrate (bits/second) the client wants to receive.\nEvaluated against the file's size/duration-derived average in\n[`decide`]; a file over the cap is routed to the transcoder.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_height": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "native_hls": {
+          "default": false,
+          "description": "True for a NATIVE HLS player (AVPlayer on the Apple apps) that exposes\nmultiple in-band audio tracks as switchable renditions. Only such clients\nget ALL audio tracks muxed in (for language switching, English defaulted);\nhls.js/MSE clients (the web SPA) can't select in-band alt-audio, so they\nkeep the single English-preferred track. Defaults false so any client that\npredates this field — and the whole browser path — is unaffected.",
+          "type": "boolean"
+        },
+        "video_codecs": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "EpisodeAudio": {
+      "description": "One audio track of an episode as the show detail projects it.",
+      "properties": {
+        "channels": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "codec": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "EpisodeDetail": {
+      "description": "Only the show detail needs per-file facts. Project them from the existing\nscan in one join. Never expose filesystem paths, track titles or raw JSON.",
+      "properties": {
+        "air_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "episode": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "file_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "file_info": {
+          "$ref": "#/components/schemas/EpisodeFileInfo"
+        },
+        "id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "season": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "show_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "show_id",
+        "season",
+        "episode",
+        "file_id",
+        "file_info"
+      ],
+      "type": "object"
+    },
+    "EpisodeFileInfo": {
+      "properties": {
+        "audio": {
+          "items": {
+            "$ref": "#/components/schemas/EpisodeAudio"
+          },
+          "type": "array"
+        },
+        "duration_secs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hdr_format": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subtitles": {
+          "items": {
+            "$ref": "#/components/schemas/EpisodeSubtitle"
+          },
+          "type": "array"
+        },
+        "video_codec": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "video_height": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "audio",
+        "subtitles"
+      ],
+      "type": "object"
+    },
+    "EpisodeRow": {
+      "properties": {
+        "air_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "episode": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "file_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "season": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "show_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "show_id",
+        "season",
+        "episode",
+        "file_id"
+      ],
+      "type": "object"
+    },
+    "EpisodeSubtitle": {
+      "description": "One subtitle track of an episode as the show detail projects it.",
+      "properties": {
+        "codec": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "forced": {
+          "type": "boolean"
+        },
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "forced"
+      ],
+      "type": "object"
+    },
+    "Marker": {
+      "properties": {
+        "end_secs": {
+          "type": "integer"
+        },
+        "marker_type": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "start_secs": {
+          "type": "integer"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "marker_type",
+        "start_secs",
+        "end_secs",
+        "source",
+        "updated_at"
+      ],
+      "type": "object"
+    },
+    "MarkerUpsert": {
+      "properties": {
+        "end_secs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "marker_type": {
+          "type": "string"
+        },
+        "media_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "media_kind": {
+          "type": "string"
+        },
+        "source": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start_secs": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "media_kind",
+        "media_id",
+        "marker_type",
+        "start_secs",
+        "end_secs"
+      ],
+      "type": "object"
+    },
+    "MovieRow": {
+      "properties": {
+        "added_at": {
+          "type": "string"
+        },
+        "content_rating": {
+          "default": null,
+          "description": "US certification (e.g. \"PG-13\"), NULL when TMDB carried none or the row\nis not yet enriched. The Apple parental gate filters on this.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "imdb_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overview": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "poster_blurhash": {
+          "default": null,
+          "description": "Blurhash of the poster, NULL until the artwork backfill describes it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "poster_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "tmdb_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "year": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "added_at",
+        "file_id"
+      ],
+      "type": "object"
+    },
+    "PlayDecision": {
+      "properties": {
+        "directPlay": {
+          "type": "boolean"
+        },
+        "file": {
+          "properties": {
+            "audio_tracks": {
+              "items": {
+                "$ref": "#/components/schemas/AudioTrack"
+              },
+              "type": "array"
+            },
+            "container": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "duration_secs": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "hdr_format": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "subtitle_tracks": {
+              "items": {
+                "$ref": "#/components/schemas/SubtitleTrack"
+              },
+              "type": "array"
+            },
+            "video_codec": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "video_codec_tag": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "video_height": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "container",
+            "duration_secs",
+            "video_codec",
+            "video_codec_tag",
+            "video_height",
+            "hdr_format",
+            "audio_tracks",
+            "subtitle_tracks"
+          ],
+          "type": "object"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "streamUrl": {
+          "type": "string"
+        },
+        "transcoderRequired": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "directPlay",
+        "transcoderRequired",
+        "reason",
+        "file",
+        "streamUrl"
+      ],
+      "type": "object"
+    },
+    "ShowRow": {
+      "properties": {
+        "added_at": {
+          "type": "string"
+        },
+        "content_rating": {
+          "default": null,
+          "description": "US content rating (e.g. \"TV-MA\"), NULL when TMDB carried none or the row\nis not yet enriched. The Apple parental gate filters on this.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "imdb_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overview": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "poster_blurhash": {
+          "default": null,
+          "description": "Blurhash of the poster, NULL until the artwork backfill describes it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "poster_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "tmdb_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tvdb_id": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "year": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "added_at"
+      ],
+      "type": "object"
+    },
+    "SubtitleLangBody": {
+      "properties": {
+        "language": {
+          "description": "BCP-47-ish language code; defaults to English.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SubtitleSidecar": {
+      "properties": {
+        "language": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "source",
+        "url"
+      ],
+      "type": "object"
+    },
+    "SubtitleTrack": {
+      "properties": {
+        "codec": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "forced": {
+          "default": false,
+          "type": "boolean"
+        },
+        "index": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "language": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "type": "object"
+    },
+    "WatchBulk": {
+      "properties": {
+        "completed": {
+          "type": "boolean"
+        },
+        "season": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "show_id": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "show_id",
+        "completed"
+      ],
+      "type": "object"
+    },
+    "WatchEntry": {
+      "properties": {
+        "completed": {
+          "type": "integer"
+        },
+        "duration_secs": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "episode": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "media_id": {
+          "type": "integer"
+        },
+        "media_kind": {
+          "type": "string"
+        },
+        "movie_tmdb_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "position_secs": {
+          "type": "integer"
+        },
+        "poster_blurhash": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "poster_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "season": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show_tmdb_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sub": {
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "watched_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sub",
+        "media_kind",
+        "media_id",
+        "position_secs",
+        "duration_secs",
+        "watched_at",
+        "completed"
+      ],
+      "type": "object"
+    },
+    "WatchUpsert": {
+      "properties": {
+        "completed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "duration_secs": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "media_id": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "media_kind": {
+          "type": "string"
+        },
+        "position_secs": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "media_kind",
+        "media_id",
+        "position_secs"
+      ],
+      "type": "object"
+    }
+  }
+}

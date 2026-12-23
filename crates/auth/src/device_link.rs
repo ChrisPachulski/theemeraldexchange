@@ -65,7 +65,9 @@ fn code_shape(code: &str) -> bool {
 }
 
 #[derive(Serialize)]
-struct Started {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "DeviceLinkStarted"))]
+pub(crate) struct Started {
     code: String,
     verify_url: String,
     expires_in: i64,
@@ -73,20 +75,26 @@ struct Started {
 }
 
 #[derive(Serialize)]
-struct Claimed {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "DeviceLinkClaimed"))]
+pub(crate) struct Claimed {
     ok: bool,
     device_name: String,
     device_platform: String,
 }
 
 #[derive(Serialize)]
-struct Denied {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "DeviceLinkDenied"))]
+pub(crate) struct Denied {
     status: &'static str,
     reason: &'static str,
 }
 
 #[derive(Serialize)]
-struct Authorized<'a> {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "DeviceLinkAuthorized"))]
+pub(crate) struct Authorized<'a> {
     status: &'static str,
     token: String,
     server_id: String,
@@ -94,7 +102,9 @@ struct Authorized<'a> {
 }
 
 #[derive(Serialize)]
-struct LinkedUser<'a> {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "DeviceTokenUser"))]
+pub(crate) struct LinkedUser<'a> {
     sub: &'a str,
     username: &'a str,
     role: Role,

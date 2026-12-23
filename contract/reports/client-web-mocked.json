@@ -1,0 +1,483 @@
+{
+  "generated_by": "npx tsx contract/tools/conformance.ts client contract/reports/recordings/web-mocked.jsonl web-mocked",
+  "client": "web-mocked",
+  "recorded": 2497,
+  "no_backend_answered": 404,
+  "exchanges": 2093,
+  "passed": 1556,
+  "pass_rate": 0.7434,
+  "schema_checked": 1391,
+  "by_verdict": {
+    "no_such_route": 13,
+    "pass": 1556,
+    "response_not_json": 18,
+    "response_schema": 497,
+    "undeclared_status": 9
+  },
+  "operations_seen": 88,
+  "failures": [
+    {
+      "count": 114,
+      "exchange": "GET /api/telemetry/config -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/telemetry/config",
+      "detail": "$ must have required property 'dsn'; $ must have required property 'environment'; $ must have required property 'release'",
+      "source": "the sign-in block signs in by emailed code on the page, invite included"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/me -> 401",
+      "verdict": "response_schema",
+      "operation": "GET /api/me",
+      "detail": "$ must have required property 'error'",
+      "source": "the sign-in block signs in by emailed code on the page, invite included"
+    },
+    {
+      "count": 112,
+      "exchange": "GET /api/me -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/me",
+      "detail": "/user must have required property 'auth_mode'",
+      "source": "the menu names the sign-in provider"
+    },
+    {
+      "count": 112,
+      "exchange": "GET /api/limits -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/limits",
+      "detail": "$ must have required property 'minFreeGb'; $ must have required property 'maxTvGbPerEpisode'; $ must have required property 'useLocalRecommender'",
+      "source": "the menu names the sign-in provider"
+    },
+    {
+      "count": 1,
+      "exchange": "DELETE /api/devices/self/jti-1 -> 200",
+      "verdict": "response_schema",
+      "operation": "DELETE /api/devices/self/{jti}",
+      "detail": "$ must have required property 'revoked'",
+      "source": "revoking a device and signing out everywhere both ask first"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/admin/invites -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/admin/invites",
+      "detail": "/invites/0 must have required property 'role'; /invites/1 must have required property 'role'",
+      "source": "admins see invite history on request and confirm before revoking a member"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/auth/methods -> 200",
+      "verdict": "response_not_json",
+      "operation": "GET /api/auth/methods",
+      "detail": "application/json",
+      "source": "Preferences: Reduce motion survives a reload and crash reports can be switched off"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/me -> 200",
+      "verdict": "response_not_json",
+      "operation": "GET /api/me",
+      "detail": "application/json",
+      "source": "Preferences: Reduce motion survives a reload and crash reports can be switched off"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/limits -> 200",
+      "verdict": "response_not_json",
+      "operation": "GET /api/limits",
+      "detail": "application/json",
+      "source": "user lands authenticated when /api/me returns a session"
+    },
+    {
+      "count": 1,
+      "exchange": "POST /api/v2/pins -> 201",
+      "verdict": "no_such_route",
+      "source": "Plex backpressure retries before committing the confirmed browser session"
+    },
+    {
+      "count": 1,
+      "exchange": "POST /api/auth/plex/check -> 200",
+      "verdict": "response_schema",
+      "operation": "POST /api/auth/plex/check",
+      "detail": "/status must be equal to constant; $ must have required property 'discoveredServers'; $ must match a schema in anyOf",
+      "source": "Plex backpressure retries before committing the confirmed browser session"
+    },
+    {
+      "count": 2,
+      "exchange": "POST /api/feedback -> 200",
+      "verdict": "response_schema",
+      "operation": "POST /api/feedback",
+      "detail": "$ must have required property 'ok'",
+      "source": "Like and Dislike rate the title; pressing the active one clears it"
+    },
+    {
+      "count": 1,
+      "exchange": "DELETE /api/feedback/movie/603/dislike -> 200",
+      "verdict": "response_not_json",
+      "operation": "DELETE /api/feedback/{kind}/{tmdb_id}/{signal}",
+      "detail": "application/json",
+      "source": "Like and Dislike rate the title; pressing the active one clears it"
+    },
+    {
+      "count": 26,
+      "exchange": "POST /api/media/watch -> 200",
+      "verdict": "response_schema",
+      "operation": "POST /api/media/watch",
+      "detail": "$ must have required property 'watched_at'",
+      "source": "end card after a movie: Replay starts it over, a local pick plays in place"
+    },
+    {
+      "count": 7,
+      "exchange": "GET /api/media/watch -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/watch",
+      "detail": "/items/0 must have required property 'sub'",
+      "source": "end card after a show's last episode: Done closes the player"
+    },
+    {
+      "count": 19,
+      "exchange": "GET /api/media/shows/5/episodes -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/shows/{id}/episodes",
+      "detail": "/items/0 must have required property 'file_info'; /items/1 must have required property 'file_info'; /items/2 must have required property 'file_info'",
+      "source": "end card after a show's last episode: Done closes the player"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/media/watch -> 200",
+      "verdict": "response_not_json",
+      "operation": "GET /api/media/watch",
+      "detail": "application/json",
+      "source": "end card after a show's last episode: Done closes the player"
+    },
+    {
+      "count": 5,
+      "exchange": "GET /api/iptv/stream/live/101/remux/seg_00000.mpegts -> 200",
+      "verdict": "no_such_route",
+      "source": "live preview is off by default, then previews after a rest and yields to the player"
+    },
+    {
+      "count": 3,
+      "exchange": "GET /api/iptv/stream/live/101/remux/seg_00001.mpegts -> 200",
+      "verdict": "no_such_route",
+      "source": "live preview is off by default, then previews after a rest and yields to the player"
+    },
+    {
+      "count": 3,
+      "exchange": "GET /api/iptv/stream/live/101/remux/seg_00002.mpegts -> 200",
+      "verdict": "no_such_route",
+      "source": "live preview is off by default, then previews after a rest and yields to the player"
+    },
+    {
+      "count": 4,
+      "exchange": "DELETE /api/iptv/sessions/preview%3A101 -> 204",
+      "verdict": "undeclared_status",
+      "operation": "DELETE /api/iptv/sessions/{id}",
+      "detail": "status 204; declared 200, 401, 403, 404, 409, 500, 502, 504",
+      "source": "live preview is off by default, then previews after a rest and yields to the player"
+    },
+    {
+      "count": 1,
+      "exchange": "POST /api/iptv/history -> 200",
+      "verdict": "undeclared_status",
+      "operation": "POST /api/iptv/history",
+      "detail": "status 200; declared 201, 400, 401, 403, 500, 502, 504",
+      "source": "live preview is off by default, then previews after a rest and yields to the player"
+    },
+    {
+      "count": 11,
+      "exchange": "GET /api/media/movies -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/movies",
+      "detail": "$ must have required property 'total'",
+      "source": "library sorts by Recently added and by Rating"
+    },
+    {
+      "count": 4,
+      "exchange": "GET /api/media/watch -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/watch",
+      "detail": "/items/0 must have required property 'sub'; /items/1 must have required property 'sub'",
+      "source": "library posters show watch state and Missing, and a resumable movie reads Resume"
+    },
+    {
+      "count": 12,
+      "exchange": "GET /api/media/shows -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/shows",
+      "detail": "$ must have required property 'total'",
+      "source": "library posters show watch state and Missing, and a resumable movie reads Resume"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/radarr/api/v3/qualityprofile -> 500",
+      "verdict": "response_schema",
+      "operation": "GET /api/radarr/api/v3/qualityprofile",
+      "detail": "$ must have required property 'error'",
+      "source": "radarr add dialog: failed add options show Retry instead of dead selects"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/radarr/api/v3/rootfolder -> 500",
+      "verdict": "response_schema",
+      "operation": "GET /api/radarr/api/v3/rootfolder",
+      "detail": "$ must have required property 'error'",
+      "source": "radarr add dialog: failed add options show Retry instead of dead selects"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/sonarr/api/v3/qualityprofile -> 500",
+      "verdict": "response_schema",
+      "operation": "GET /api/sonarr/api/v3/qualityprofile",
+      "detail": "$ must have required property 'error'",
+      "source": "sonarr add dialog: failed add options show Retry instead of dead selects"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/sonarr/api/v3/rootfolder -> 500",
+      "verdict": "response_schema",
+      "operation": "GET /api/sonarr/api/v3/rootfolder",
+      "detail": "$ must have required property 'error'",
+      "source": "sonarr add dialog: failed add options show Retry instead of dead selects"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/media/shows/5/episodes -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/shows/{id}/episodes",
+      "detail": "/items/0 must have required property 'file_info'; /items/2 must have required property 'file_info'; /items/3 must have required property 'file_info'",
+      "source": "episode detail shows the actual file and never grants playback while browsing missing media"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/media/images/tmdb/absent.jpg -> 404",
+      "verdict": "undeclared_status",
+      "operation": "GET /api/media/images/tmdb/{name}",
+      "detail": "status 404; declared 302, 400",
+      "source": "a broken poster keeps the card and detail identifiable and playable"
+    },
+    {
+      "count": 3,
+      "exchange": "GET /api/iptv/epg/search -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/iptv/epg/search",
+      "detail": "/hits/0 must have required property 'channel'",
+      "source": "one query reaches the library, episodes, channels, programmes and titles to add"
+    },
+    {
+      "count": 4,
+      "exchange": "GET /api/iptv/sessions -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/iptv/sessions",
+      "detail": "$ must have required property 'self'; $ must have required property 'upstream'; $ must have required property 'ours'",
+      "source": "one query reaches the library, episodes, channels, programmes and titles to add"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/media/watch -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/watch",
+      "detail": "/items/0 must have required property 'sub'; /items/1 must have required property 'sub'; /items/2 must have required property 'sub'",
+      "source": "Continue watching lists in-progress titles and resumes one in place"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/media/watch -> 500",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/watch",
+      "detail": "$ must have required property 'error'",
+      "source": "a failed watch request can be retried without claiming an empty history"
+    },
+    {
+      "count": 2,
+      "exchange": "POST /api/recommender/event -> 200",
+      "verdict": "response_schema",
+      "operation": "POST /api/recommender/event",
+      "detail": "$ must have required property 'ok'",
+      "source": "a movie pick resolves through Radarr lookup and opens its detail"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/iptv/epg/now -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/iptv/epg/now",
+      "detail": "/0 must have required property 'name'",
+      "source": "On now shows a favourite channel airing and tunes it in Live"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/iptv/sessions -> 200",
+      "verdict": "response_not_json",
+      "operation": "GET /api/iptv/sessions",
+      "detail": "application/json",
+      "source": "On now shows a favourite channel airing and tunes it in Live"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/iptv/categories -> 200",
+      "verdict": "response_not_json",
+      "operation": "GET /api/iptv/categories",
+      "detail": "application/json",
+      "source": "On now shows a favourite channel airing and tunes it in Live"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/iptv/live -> 200",
+      "verdict": "response_not_json",
+      "operation": "GET /api/iptv/live",
+      "detail": "application/json",
+      "source": "On now shows a favourite channel airing and tunes it in Live"
+    },
+    {
+      "count": 1,
+      "exchange": "POST /api/iptv/stream/live/300001/grant -> 200",
+      "verdict": "response_not_json",
+      "operation": "POST /api/iptv/stream/live/{id}/grant",
+      "detail": "application/json",
+      "source": "On now shows a favourite channel airing and tunes it in Live"
+    },
+    {
+      "count": 1,
+      "exchange": "POST /api/iptv/favorites -> 200",
+      "verdict": "undeclared_status",
+      "operation": "POST /api/iptv/favorites",
+      "detail": "status 200; declared 201, 400, 401, 403, 500, 502, 504",
+      "source": "guide: adult categories hidden, favorites pinned and starred, logo and catch-up chip"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/iptv/favorites -> 500",
+      "verdict": "response_schema",
+      "operation": "GET /api/iptv/favorites",
+      "detail": "$ must have required property 'error'",
+      "source": "off-page favorite has its name and independent keyboard actions after a failed read"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/iptv/favorites -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/iptv/favorites",
+      "detail": "/0 must have required property 'sub'; /0 must have required property 'added_ts'",
+      "source": "off-page favorite has its name and independent keyboard actions after a failed read"
+    },
+    {
+      "count": 1,
+      "exchange": "DELETE /api/iptv/favorites/live/955 -> 500",
+      "verdict": "response_schema",
+      "operation": "DELETE /api/iptv/favorites/{kind}/{item_id}",
+      "detail": "$ must have required property 'error'",
+      "source": "off-page favorite has its name and independent keyboard actions after a failed read"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/iptv/stream/live/101/remux/index.m3u8 -> 410",
+      "verdict": "undeclared_status",
+      "operation": "GET /api/iptv/stream/live/{id}/remux/index.m3u8",
+      "detail": "status 410; declared 200, 206, 400, 401, 404, 500, 502, 503, 504",
+      "source": "a swept live session reconnects with a fresh grant behind a Reconnecting cover"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/media/markers -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/markers",
+      "detail": "$ must have required property 'items'",
+      "source": "library movies show in the Live search and play in the media player"
+    },
+    {
+      "count": 31,
+      "exchange": "GET /api/media/chapters/movie/7 -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/chapters/{kind}/{id}",
+      "detail": "$ must have required property 'items'",
+      "source": "library movies show in the Live search and play in the media player"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/iptv/epg/search -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/iptv/epg/search",
+      "detail": "/hits/0 must have required property 'channel'; /hits/1 must have required property 'channel'",
+      "source": "a programme search finds the channel airing it and tunes that channel"
+    },
+    {
+      "count": 5,
+      "exchange": "GET /api/media/shows/5/episodes -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/shows/{id}/episodes",
+      "detail": "/items/0 must have required property 'file_info'",
+      "source": "the settings popover lists the file's chapters and a pick seeks there"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/media/markers -> 200",
+      "verdict": "response_schema",
+      "operation": "GET /api/media/markers",
+      "detail": "/items/0 must have required property 'source'; /items/0 must have required property 'updated_at'",
+      "source": "Skip Intro seeks past the intro marker"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/media/subs/101.vtt -> 200",
+      "verdict": "no_such_route",
+      "source": "account Playback settings: \"Always\" subtitles and appearance apply in the player"
+    },
+    {
+      "count": 1,
+      "exchange": "POST /api/media/playback/episode/101 -> 200",
+      "verdict": "response_schema",
+      "operation": "POST /api/media/playback/{kind}/{id}",
+      "detail": "/delivery must be equal to constant; $ must have required property 'heartbeatUrl'; $ must have required property 'stopUrl'",
+      "source": "a progressive file the browser cannot decode re-grants with forced HLS"
+    },
+    {
+      "count": 2,
+      "exchange": "POST /api/media/playback/episode/101 -> 200",
+      "verdict": "response_schema",
+      "operation": "POST /api/media/playback/{kind}/{id}",
+      "detail": "/delivery must be equal to constant; $ must have required property 'subtitle'; $ must have required property 'trickplayUrl'",
+      "source": "a multi-audio transcode opens on the preferred language and lists every track"
+    },
+    {
+      "count": 1,
+      "exchange": "POST /api/transcode/session/s1/stop -> 200",
+      "verdict": "response_not_json",
+      "operation": "POST /api/transcode/session/{id}/stop",
+      "detail": "video/mp2t",
+      "source": "a multi-audio transcode opens on the preferred language and lists every track"
+    },
+    {
+      "count": 1,
+      "exchange": "GET /api/media/youtube/videos/9/thumb -> 404",
+      "verdict": "response_not_json",
+      "operation": "GET /api/media/youtube/videos/{id}/thumb",
+      "detail": "x-unknown",
+      "source": "YouTube tab shows Latest + channel rows and plays a video as kind video"
+    },
+    {
+      "count": 5,
+      "exchange": "GET /api/media/stream/video/9 -> 404",
+      "verdict": "response_not_json",
+      "operation": "GET /api/media/stream/{kind}/{id}",
+      "detail": "x-unknown",
+      "source": "YouTube tab shows Latest + channel rows and plays a video as kind video"
+    },
+    {
+      "count": 2,
+      "exchange": "GET /api/media/images/album/7 -> 404",
+      "verdict": "response_not_json",
+      "operation": "GET /api/media/images/{kind}/{id}",
+      "detail": "x-unknown",
+      "source": "Music tab drills Artists -> Albums -> Tracks, retries a failed level, and plays a track"
+    },
+    {
+      "count": 1,
+      "exchange": "POST /api/media/watch -> 200",
+      "verdict": "response_schema",
+      "operation": "POST /api/media/watch",
+      "detail": "$ must have required property 'ok'; $ must have required property 'watched_at'",
+      "source": "Music tab drills Artists -> Albums -> Tracks, retries a failed level, and plays a track"
+    }
+  ],
+  "client_side_violations": 13
+}

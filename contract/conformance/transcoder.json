@@ -1,0 +1,18 @@
+{
+  "service": "transcoder",
+  "exchanges": 10,
+  "passed": 10,
+  "operations_exercised": [
+    "GET /api/transcode/session/{id}/index.m3u8",
+    "GET /api/transcode/session/{id}/{segment}",
+    "GET /api/transcode/sessions",
+    "GET /health",
+    "GET /version",
+    "POST /api/transcode/langid",
+    "POST /api/transcode/session/{id}/heartbeat",
+    "POST /api/transcode/session/{id}/seek",
+    "POST /api/transcode/session/{id}/stop",
+    "POST /api/transcode/warm"
+  ],
+  "failures": []
+}

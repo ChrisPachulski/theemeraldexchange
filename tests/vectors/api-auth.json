@@ -1,0 +1,594 @@
+{
+  "description": "API contract conformance vectors for the auth routes (served by the gateway at the same paths): device link/pair, session, devices, admin. Each step is one request and what the server must answer; contract/openapi.json holds the schemas the bodies are checked against. `as` is who sends it: anonymous, member (a signed-in non-admin), admin, or bearer:<device token captured earlier>. Replayed in-process by `cargo test -p auth real_responses_conform` and against a booted gateway by `node contract/tools/conformance.mjs server`.",
+  "service": "auth",
+  "fixture": {
+    "members": [
+      {
+        "sub": "local:01JE2E000000000000000MEMBR",
+        "display_name": "Contract Member",
+        "role": "user"
+      },
+      {
+        "sub": "local:01JE2E000000000000000ADMNN",
+        "display_name": "Contract Admin",
+        "role": "admin"
+      }
+    ],
+    "providers_configured": []
+  },
+  "flows": [
+    {
+      "name": "device link: a TV pairs through a signed-in member",
+      "steps": [
+        {
+          "name": "the TV asks for a code",
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/device/link/start",
+          "path": "/api/auth/device/link/start",
+          "body": {
+            "device_id": "roku-4660X-0001",
+            "device_name": "Living Room Roku",
+            "device_platform": "roku"
+          },
+          "status": 200,
+          "body_contains": {
+            "expires_in": 600,
+            "interval": 2
+          },
+          "capture": {
+            "code": "/code"
+          }
+        },
+        {
+          "name": "poll before anyone claimed",
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/device/link/poll",
+          "path": "/api/auth/device/link/poll",
+          "body": {
+            "code": "{{code}}",
+            "device_id": "roku-4660X-0001"
+          },
+          "status": 200,
+          "body_contains": {
+            "status": "pending"
+          }
+        },
+        {
+          "name": "the member approves on a phone",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/auth/device/link/claim",
+          "path": "/api/auth/device/link/claim",
+          "body": {
+            "code": "{{code}}"
+          },
+          "status": 200,
+          "body_contains": {
+            "ok": true,
+            "device_name": "Living Room Roku",
+            "device_platform": "roku"
+          }
+        },
+        {
+          "name": "a second claim is refused",
+          "as": "member",
+          "method": "POST",
+          "template": "/api/auth/device/link/claim",
+          "path": "/api/auth/device/link/claim",
+          "body": {
+            "code": "{{code}}"
+          },
+          "status": 409,
+          "body_contains": {
+            "error": "already_claimed"
+          }
+        },
+        {
+          "name": "another device cannot poll the code",
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/device/link/poll",
+          "path": "/api/auth/device/link/poll",
+          "body": {
+            "code": "{{code}}",
+            "device_id": "some-other-device"
+          },
+          "status": 200,
+          "body_contains": {
+            "status": "denied",
+            "reason": "unknown_code"
+          }
+        },
+        {
+          "name": "the TV receives its Bearer",
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/device/link/poll",
+          "path": "/api/auth/device/link/poll",
+          "body": {
+            "code": "{{code}}",
+            "device_id": "roku-4660X-0001"
+          },
+          "status": 200,
+          "body_contains": {
+            "status": "authorized",
+            "user": {
+              "sub": "local:01JE2E000000000000000MEMBR",
+              "role": "user"
+            }
+          },
+          "capture": {
+            "token": "/token"
+          }
+        },
+        {
+          "name": "a consumed code cannot be polled again",
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/device/link/poll",
+          "path": "/api/auth/device/link/poll",
+          "body": {
+            "code": "{{code}}",
+            "device_id": "roku-4660X-0001"
+          },
+          "status": 200,
+          "body_contains": {
+            "status": "denied",
+            "reason": "unknown_code"
+          }
+        },
+        {
+          "name": "the Bearer authenticates",
+          "as": "bearer:{{token}}",
+          "method": "GET",
+          "template": "/api/me",
+          "path": "/api/me",
+          "status": 200,
+          "body_contains": {
+            "user": {
+              "sub": "local:01JE2E000000000000000MEMBR",
+              "role": "user",
+              "auth_mode": "local"
+            }
+          }
+        },
+        {
+          "name": "the device lists itself",
+          "as": "bearer:{{token}}",
+          "method": "GET",
+          "template": "/api/devices/self",
+          "path": "/api/devices/self",
+          "status": 200,
+          "capture": {
+            "jti": "/devices/0/jti"
+          }
+        },
+        {
+          "as": "member",
+          "method": "PATCH",
+          "template": "/api/devices/self/{jti}/name",
+          "path": "/api/devices/self/{{jti}}/name",
+          "body": {
+            "device_name": "Den Roku"
+          },
+          "status": 200,
+          "body_contains": {
+            "ok": true,
+            "device_name": "Den Roku"
+          }
+        },
+        {
+          "as": "member",
+          "method": "PATCH",
+          "template": "/api/devices/self/{jti}/name",
+          "path": "/api/devices/self/{{jti}}/name",
+          "body": {
+            "device_name": 7
+          },
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_body"
+          }
+        },
+        {
+          "name": "an admin sees every device",
+          "as": "admin",
+          "method": "GET",
+          "template": "/api/admin/devices",
+          "path": "/api/admin/devices",
+          "status": 200
+        },
+        {
+          "name": "the member signs the TV out",
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/devices/self/{jti}",
+          "path": "/api/devices/self/{{jti}}",
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "name": "the revoked Bearer is refused",
+          "as": "bearer:{{token}}",
+          "method": "GET",
+          "template": "/api/me",
+          "path": "/api/me",
+          "status": 401,
+          "body_contains": {
+            "error": "unauthenticated"
+          }
+        },
+        {
+          "as": "member",
+          "method": "DELETE",
+          "template": "/api/devices/self",
+          "path": "/api/devices/self",
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "device link: refusals",
+      "steps": [
+        {
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/device/link/start",
+          "path": "/api/auth/device/link/start",
+          "body": {
+            "device_id": "x"
+          },
+          "status": 400,
+          "body_contains": {
+            "error": "missing_device_fields"
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/device/link/claim",
+          "path": "/api/auth/device/link/claim",
+          "body": {
+            "code": "ABCDEFGH"
+          },
+          "status": 401,
+          "body_contains": {
+            "error": "unauthenticated"
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/auth/device/link/claim",
+          "path": "/api/auth/device/link/claim",
+          "body": {
+            "code": "nope"
+          },
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_code"
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/auth/device/link/claim",
+          "path": "/api/auth/device/link/claim",
+          "body": {
+            "code": "ABCD-EFGH"
+          },
+          "status": 404,
+          "body_contains": {
+            "error": "unknown_code"
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/device/link/poll",
+          "path": "/api/auth/device/link/poll",
+          "body": {
+            "code": "ABCDEFGH"
+          },
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_request"
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/device/link/poll",
+          "path": "/api/auth/device/link/poll",
+          "body": {
+            "code": "ABCDEFGH",
+            "device_id": "roku-4660X-0001"
+          },
+          "status": 200,
+          "body_contains": {
+            "status": "denied",
+            "reason": "unknown_code"
+          }
+        }
+      ]
+    },
+    {
+      "name": "session and sign-in discovery",
+      "steps": [
+        {
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/me",
+          "path": "/api/me",
+          "status": 401,
+          "body_contains": {
+            "error": "unauthenticated"
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/me",
+          "path": "/api/me",
+          "status": 200,
+          "body_contains": {
+            "user": {
+              "sub": "local:01JE2E000000000000000MEMBR",
+              "username": "Contract Member",
+              "role": "user",
+              "auth_mode": "local"
+            }
+          }
+        },
+        {
+          "as": "admin",
+          "method": "GET",
+          "template": "/api/me",
+          "path": "/api/me",
+          "status": 200,
+          "body_contains": {
+            "user": {
+              "role": "admin"
+            }
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/auth/methods",
+          "path": "/api/auth/methods",
+          "status": 200,
+          "body_contains": {
+            "plex": false,
+            "apple": false,
+            "google": false,
+            "workos": false
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/auth/apple/nonce",
+          "path": "/api/auth/apple/nonce",
+          "status": 503,
+          "body_contains": {
+            "error": "apple_not_configured"
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/apple",
+          "path": "/api/auth/apple",
+          "body": {
+            "identity_token": "x"
+          },
+          "status": 503,
+          "body_contains": {
+            "error": "apple_not_configured"
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/google",
+          "path": "/api/auth/google",
+          "body": {
+            "identity_token": "x"
+          },
+          "status": 503,
+          "body_contains": {
+            "error": "google_not_configured"
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/auth/plex/config",
+          "path": "/api/auth/plex/config",
+          "status": 503,
+          "body_contains": {
+            "error": "plex_not_configured"
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/auth/workos/start",
+          "path": "/api/auth/workos/start",
+          "status": 503,
+          "body_contains": {
+            "error": "workos_not_configured"
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/workos/email/start",
+          "path": "/api/auth/workos/email/start",
+          "body": {
+            "email": "a@example.com"
+          },
+          "status": 503,
+          "body_contains": {
+            "error": "workos_not_configured"
+          }
+        },
+        {
+          "as": "anonymous",
+          "method": "POST",
+          "template": "/api/auth/workos/native/start",
+          "path": "/api/auth/workos/native/start",
+          "body": {
+            "code_challenge": "x"
+          },
+          "status": 503,
+          "body_contains": {
+            "error": "workos_not_configured"
+          }
+        },
+        {
+          "as": "member",
+          "method": "POST",
+          "template": "/api/auth/logout",
+          "path": "/api/auth/logout",
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "admin: invites, members, devices",
+      "steps": [
+        {
+          "as": "anonymous",
+          "method": "GET",
+          "template": "/api/admin/invites",
+          "path": "/api/admin/invites",
+          "status": 401
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/admin/invites",
+          "path": "/api/admin/invites",
+          "status": 403,
+          "body_contains": {
+            "error": "forbidden",
+            "reason": "admin_only"
+          }
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/admin/members",
+          "path": "/api/admin/members",
+          "status": 403
+        },
+        {
+          "as": "member",
+          "method": "GET",
+          "template": "/api/admin/devices",
+          "path": "/api/admin/devices",
+          "status": 403
+        },
+        {
+          "as": "admin",
+          "method": "POST",
+          "template": "/api/admin/invites",
+          "path": "/api/admin/invites",
+          "body": {
+            "label": "contract vector",
+            "maxUses": 2,
+            "expiresInDays": 1
+          },
+          "status": 201,
+          "body_contains": {
+            "label": "contract vector",
+            "max_uses": 2,
+            "role": "user"
+          },
+          "capture": {
+            "prefix": "/code_hash_prefix"
+          }
+        },
+        {
+          "as": "admin",
+          "method": "POST",
+          "template": "/api/admin/invites",
+          "path": "/api/admin/invites",
+          "body": {
+            "maxUses": 0
+          },
+          "status": 400,
+          "body_contains": {
+            "error": "invalid_body"
+          }
+        },
+        {
+          "as": "admin",
+          "method": "GET",
+          "template": "/api/admin/invites",
+          "path": "/api/admin/invites",
+          "status": 200
+        },
+        {
+          "as": "admin",
+          "method": "DELETE",
+          "template": "/api/admin/invites/{prefix}",
+          "path": "/api/admin/invites/{{prefix}}",
+          "status": 200,
+          "body_contains": {
+            "ok": true
+          }
+        },
+        {
+          "as": "admin",
+          "method": "DELETE",
+          "template": "/api/admin/invites/{prefix}",
+          "path": "/api/admin/invites/0000000000",
+          "status": 404,
+          "body_contains": {
+            "error": "not_found"
+          }
+        },
+        {
+          "as": "admin",
+          "method": "GET",
+          "template": "/api/admin/members",
+          "path": "/api/admin/members",
+          "status": 200
+        },
+        {
+          "as": "admin",
+          "method": "DELETE",
+          "template": "/api/admin/members/{sub}",
+          "path": "/api/admin/members/local:01JE2E000000000000000NOBDY",
+          "status": 404,
+          "body_contains": {
+            "error": "not_found"
+          }
+        },
+        {
+          "as": "admin",
+          "method": "DELETE",
+          "template": "/api/admin/devices/{jti}",
+          "path": "/api/admin/devices/nope",
+          "status": 404,
+          "body_contains": {
+            "error": "not_found"
+          }
+        }
+      ]
+    }
+  ]
+}

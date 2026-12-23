@@ -1,0 +1,479 @@
+{
+  "generated_by": "node contract/tools/baseline.mjs",
+  "note": "Snapshot taken before any contract existed. Route tables come from walking the real axum routers (api_contract::walk), not from grep.",
+  "registered": {
+    "grep_route_call_sites": 281,
+    "by_router": {
+      "gateway": {
+        "paths": 119,
+        "method_paths": 139
+      },
+      "auth": {
+        "paths": 28,
+        "method_paths": 30
+      },
+      "media-core": {
+        "paths": 52,
+        "method_paths": 66
+      },
+      "iptv": {
+        "paths": 38,
+        "method_paths": 42
+      },
+      "transcoder": {
+        "paths": 11,
+        "method_paths": 11
+      },
+      "recommender": {
+        "paths": 9,
+        "method_paths": 18
+      }
+    },
+    "gateway_router_method_paths": 139,
+    "gateway_explicit_method_paths": 129,
+    "gateway_wildcard_or_fallback_registrations": [
+      "ANY /api/iptv",
+      "ANY /api/iptv/playlist.m3u",
+      "GET /api/iptv/stream/{*rest}",
+      "ANY /api/iptv/stream/{*rest}",
+      "ANY /api/iptv/{*rest}",
+      "ANY /api/media",
+      "ANY /api/media/playback/{kind}/{id}",
+      "ANY /api/media/{*rest}",
+      "ANY /api/transcode",
+      "ANY /api/transcode/{*rest}"
+    ],
+    "reachable_through_gateway_proxies": 102,
+    "served_to_clients_total": 231,
+    "sidecar_internal_only": 28,
+    "all_routers_method_paths_deduplicated": 276
+  },
+  "documented": {
+    "rows": 164,
+    "concrete_rows": 161,
+    "catch_all_rows": [
+      "ANY /api/media/*",
+      "ANY /api/transcode/*",
+      "GET *"
+    ]
+  },
+  "drift": {
+    "served_but_undocumented": 74,
+    "served_but_undocumented_only_under_a_documented_catch_all": 72,
+    "served_but_undocumented_list": [
+      {
+        "op": "GET /api/media/images/tmdb/{name}",
+        "via": "gateway",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/tmdb/art",
+        "via": "gateway",
+        "under_documented_catch_all": false
+      },
+      {
+        "op": "GET /api/tmdb/reviews",
+        "via": "gateway",
+        "under_documented_catch_all": false
+      },
+      {
+        "op": "GET /api/media/audiobooks",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/audiobooks/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/chapters/{kind}/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/collections",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/collections",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "DELETE /api/media/collections/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/collections/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "PUT /api/media/collections/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "DELETE /api/media/collections/{id}/items",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/collections/{id}/items",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/duplicates",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/episodes",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/episodes/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/images/{kind}/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/language-checks",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "DELETE /api/media/markers",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/markers",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "PUT /api/media/markers",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/match/{kind}/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/match/{kind}/{id}/candidates",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/movies",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/movies/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/music/albums",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/music/artists",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/music/tracks",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/photos",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/photos/{id}/file",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/play/{kind}/{id}/grant",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/playlists",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/playlists",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "DELETE /api/media/playlists/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/playlists/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "PUT /api/media/playlists/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "DELETE /api/media/playlists/{id}/items",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/playlists/{id}/items",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "PUT /api/media/playlists/{id}/items",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/podcasts",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/podcasts",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "DELETE /api/media/podcasts/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/podcasts/{id}/episodes",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/podcasts/{id}/refresh",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/refresh/{kind}/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/scan",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/scan/status",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/shows",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/shows/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/shows/{id}/episodes",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/stream/{kind}/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/subtitles/status",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/subtitles/{kind}/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/subtitles/{kind}/{id}/download",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/subtitles/{kind}/{id}/file",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/subtitles/{kind}/{id}/transcribe",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/theme/show/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "DELETE /api/media/watch",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/watch",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/watch",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/media/watch/bulk",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/watch/next-up",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "DELETE /api/media/watch/{kind}/{id}",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/youtube/channel-art",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/youtube/channels",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/youtube/videos",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/media/youtube/videos/{id}/thumb",
+        "via": "gateway proxy -> media-core",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/transcode/langid",
+        "via": "gateway proxy -> transcoder",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/transcode/session/{id}/heartbeat",
+        "via": "gateway proxy -> transcoder",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/transcode/session/{id}/index.m3u8",
+        "via": "gateway proxy -> transcoder",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/transcode/session/{id}/seek",
+        "via": "gateway proxy -> transcoder",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "POST /api/transcode/session/{id}/stop",
+        "via": "gateway proxy -> transcoder",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/transcode/session/{id}/{segment}",
+        "via": "gateway proxy -> transcoder",
+        "under_documented_catch_all": true
+      },
+      {
+        "op": "GET /api/transcode/sessions",
+        "via": "gateway proxy -> transcoder",
+        "under_documented_catch_all": true
+      }
+    ],
+    "documented_but_not_served": 3,
+    "documented_but_not_served_list": [
+      "GET /api/iptv/export/recommender (/api/iptv)",
+      "POST /api/iptv/admin/sync (/api/iptv)",
+      "GET /api/iptv/admin/sync/:id (/api/iptv)"
+    ],
+    "auth_class_mismatches": "see contract/drift.json (needs the probe-derived auth classes of Step 2)"
+  },
+  "internal_only": [
+    "media-core: GET /health",
+    "media-core: GET /version",
+    "transcoder: POST /api/transcode/grant",
+    "transcoder: POST /api/transcode/warm",
+    "transcoder: GET /health",
+    "transcoder: GET /version",
+    "iptv: GET /healthz",
+    "iptv: POST /internal/availability",
+    "iptv: DELETE /internal/members/{sub}",
+    "iptv: POST /internal/members/{sub}/revoke-playlist-tokens",
+    "recommender: POST /events/feedback",
+    "recommender: ANY /events/feedback",
+    "recommender: POST /events/feedback/clear",
+    "recommender: ANY /events/feedback/clear",
+    "recommender: POST /events/impressions",
+    "recommender: ANY /events/impressions",
+    "recommender: POST /events/rejection",
+    "recommender: ANY /events/rejection",
+    "recommender: POST /events/rejection/clear",
+    "recommender: ANY /events/rejection/clear",
+    "recommender: POST /events/shown",
+    "recommender: ANY /events/shown",
+    "recommender: GET /health",
+    "recommender: ANY /health",
+    "recommender: GET /metrics/funnel",
+    "recommender: ANY /metrics/funnel",
+    "recommender: POST /score",
+    "recommender: ANY /score"
+  ],
+  "web_client": {
+    "calls": 133,
+    "matched": 133,
+    "no_such_route": [],
+    "wrong_method": []
+  }
+}

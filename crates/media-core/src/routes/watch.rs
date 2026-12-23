@@ -9,6 +9,7 @@ pub struct WatchQuery {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct WatchUpsert {
     pub media_kind: String,
     pub media_id: i64,
@@ -264,6 +265,7 @@ pub(super) async fn get_next_up(
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct WatchBulk {
     pub show_id: i64,
     #[serde(default)]

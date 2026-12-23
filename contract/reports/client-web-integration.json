@@ -1,0 +1,32 @@
+{
+  "generated_by": "npx tsx contract/tools/conformance.ts client contract/reports/recordings/web-integration.jsonl web-integration",
+  "client": "web-integration",
+  "recorded": 86,
+  "no_backend_answered": 0,
+  "exchanges": 86,
+  "passed": 73,
+  "pass_rate": 0.8488,
+  "schema_checked": 51,
+  "by_verdict": {
+    "pass": 73,
+    "undeclared_status": 13
+  },
+  "operations_seen": 29,
+  "failures": [
+    {
+      "count": 8,
+      "exchange": "GET /api/media/watch -> 404",
+      "verdict": "undeclared_status",
+      "operation": "GET /api/media/watch",
+      "detail": "status 404; declared 200, 400, 401, 500, 502, 504"
+    },
+    {
+      "count": 5,
+      "exchange": "GET /api/media/movies -> 404",
+      "verdict": "undeclared_status",
+      "operation": "GET /api/media/movies",
+      "detail": "status 404; declared 200, 401, 500, 502, 504"
+    }
+  ],
+  "client_side_violations": 0
+}

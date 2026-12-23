@@ -27,6 +27,8 @@ pub mod upstream;
 pub mod usage;
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod edge_goldens;
 #[cfg(all(test, unix))]
 mod playback_probe_test;

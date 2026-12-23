@@ -9,6 +9,7 @@ use sqlx::SqlitePool;
 use crate::{Result, Role, now_iso, valid_sub};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Member {
     pub sub: String,
     pub display_name: Option<String>,

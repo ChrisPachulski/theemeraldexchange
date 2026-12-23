@@ -59,7 +59,9 @@ struct Row {
 
 /// The public view (field order is the TS one). No kid.
 #[derive(Serialize)]
-struct View {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "Device"))]
+pub(crate) struct View {
     jti: String,
     device_id: String,
     device_name: String,
@@ -103,7 +105,9 @@ impl View {
 
 /// Serialized as a struct: `json!` would re-sort the view's keys.
 #[derive(Serialize)]
-struct Devices {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "DeviceList"))]
+pub(crate) struct Devices {
     devices: Vec<View>,
 }
 
@@ -175,7 +179,9 @@ async fn revoke_all_own(
 }
 
 #[derive(Serialize)]
-struct Renamed {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "DeviceRenamed"))]
+pub(crate) struct Renamed {
     ok: bool,
     device_name: String,
 }

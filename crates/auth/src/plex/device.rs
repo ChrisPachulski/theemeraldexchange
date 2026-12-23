@@ -143,7 +143,9 @@ async fn poll_inner(
 /// The success body, in the TS key order. The apps keep the token in the
 /// Keychain under the server id, so a server_id reset forces a re-pair.
 #[derive(Serialize)]
-struct Authorized<'a> {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PlexDeviceAuthorized"))]
+pub(crate) struct Authorized<'a> {
     status: &'static str,
     token: String,
     server_id: String,
@@ -151,7 +153,9 @@ struct Authorized<'a> {
 }
 
 #[derive(Serialize)]
-struct PairedUser<'a> {
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(rename = "PlexPairedUser"))]
+pub(crate) struct PairedUser<'a> {
     sub: &'a str,
     username: &'a str,
     role: Role,
