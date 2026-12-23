@@ -43,3 +43,18 @@ th,td{text-align:left;padding:.45rem .6rem;border-bottom:1px solid color-mix(in 
 .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
 footer{max-width:1100px;margin:0 auto;padding:1rem 1.25rem 2rem;font-size:.85rem;display:flex;gap:1rem;flex-wrap:wrap;opacity:.8}
 code{background:color-mix(in srgb,var(--text) 10%,var(--bg));padding:.1rem .3rem;border-radius:4px;word-break:break-all}
+.check{display:flex;gap:.5rem;align-items:flex-start;font-weight:400;margin:.5rem 0}
+form.stack label.check{display:flex;font-weight:400}
+.check input{margin-top:.3rem;flex:none}
+.answer>*{width:auto;max-width:100%}
+.answer .error{flex-basis:100%}
+td ul{margin:0;padding-left:1.1rem}
+h3{font-size:1.05rem;margin:1.5rem 0 .5rem}
+h4{font-size:.95rem;margin:1rem 0 .3rem}
+@media (max-width:640px){
+.stackable thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.stackable,.stackable tbody,.stackable tr{display:block}
+.stackable tr{border-bottom:1px solid color-mix(in srgb,var(--text) 15%,transparent);padding:.5rem 0}
+.stackable td{display:grid;grid-template-columns:6.5rem minmax(0,1fr);gap:.5rem;border:0;padding:.15rem 0;overflow-wrap:anywhere}
+.stackable td::before{content:attr(data-label);opacity:.7}
+}

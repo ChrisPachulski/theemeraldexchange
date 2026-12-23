@@ -59,6 +59,7 @@ cargo run --release -p studio -- serve
 | `STUDIO_PACKAGE_CONCURRENCY` | Conversions running at once | 1 |
 | `STUDIO_X264_PRESET` | Encoder speed/quality | `veryfast` |
 | `STUDIO_MAX_UPLOAD_BYTES` | Largest source file | 20 GiB |
+| `STUDIO_MAX_EXPORT_BYTES` | Largest Vimeo OTT export, all files unpacked | 512 MiB |
 | `STUDIO_AUTH_RATE_MAX`, `STUDIO_AUTH_RATE_WINDOW_SECS` | Sign-in attempts per window | 10 per 300 s |
 | `STUDIO_PAYMENTS` | `none` or `test`. `test` (simulated) is refused unless `STUDIO_DEV` is on | `none`; in dev mode `test` |
 | `STUDIO_BILLING_TICK_SECS` | Seconds between rounds of the billing timer | 30 |
@@ -258,11 +259,20 @@ Area is who the route is for; the handler's extractor enforces it.
 | PUT | `/api/admin/branding/logo` | Owner |
 | GET | `/api/admin/usage` | Staff |
 | POST | `/api/admin/import` | Owner |
+| GET, POST | `/api/admin/move` | Owner |
+| DELETE | `/api/admin/move/{item}` | Owner |
+| PUT | `/api/admin/move/{item}/files` | Owner |
+| POST | `/api/admin/move/{item}/preview`, `.../apply` | Owner |
+| GET | `/api/admin/move/{item}/report` | Owner |
+| GET | `/api/admin/held` | Owner |
+| POST | `/api/admin/held/{kind}/{item}` | Owner |
+| PUT | `/api/admin/move-decisions` | Owner |
+| | the same ten under `/api/platform/tenants/{id}/` | Platform |
 | GET, POST | `/api/platform/tenants` | Platform |
 | PATCH | `/api/platform/tenants/{id}` | Platform |
 | POST | `/api/platform/tenants/{id}/import` | Platform |
 
-69 method and path pairs. Routes can only be registered through
+89 method and path pairs. Routes can only be registered through
 `RouteSet::add` in `src/routes.rs`, which adds to the router and to the
 inventory in the same call; a unit test fails if a route is registered any
 other way.
@@ -291,7 +301,87 @@ argument builder is shaped around one live session per viewer. The optional
 The browser player is hls.js 1.6.19 (light build), vendored in
 `assets/vendor/` with its Apache-2.0 licence file. Safari uses native HLS.
 
-## Import (for the mover)
+## Moving a customer over from Vimeo OTT
+
+Admin page, "Move from Vimeo" (owner), or the same screen on the operator page.
+[`crates/studio-mover`](../studio-mover/README.md) reads the export;
+`src/moving/` is the upload, preview and apply; `src/db/moves.rs` brings the
+result into the studio.
+
+1. **Upload** the files one by one or as a zip. Names are labels in the
+   database, never paths. A zip is refused if it has more than 5,000 entries, a
+   password, a link or the same name twice, and unpacking stops at the size
+   limit by counting what comes out, whatever its headers say.
+2. **Preview** changes nothing. It is the same computation as applying, thrown
+   away at the end. It shows counts, how day and month and time zones were
+   read in each file, some members with their dates, what waits for a person
+   and why, whose card Stripe could copy, rows that cannot be moved, and
+   questions the export leaves open: what a coupon code is worth, a missing
+   price, which films a one-off product covers.
+3. **Apply** needs the owner's word on the date order and on the time zones: a
+   file that mixes both orders cannot be detected. It reads the files again
+   and refuses unless files, settings, answers and the resulting plan have the
+   digest that was previewed. One transaction: all of it or nothing. The
+   uploaded files are deleted afterwards, and when a new move is started or
+   this one discarded; until then they stay in `<data dir>/moves/<tenant>/`.
+
+**Who charges.** Until an export is applied that the owner marked as the final
+one, Vimeo goes on charging, so nothing that was moved is charged here however
+late the final export comes: imported subscriptions are held in the billing
+engine without a due date being acted on. The final export brings the dates up
+to date and releases them. A subscription whose renewal date has already passed
+at that moment waits for a person, because Vimeo may have charged it. From the
+final export on it cannot be turned back.
+
+**What becomes of what:**
+
+| In the export | Here |
+| --- | --- |
+| Films | Drafts without a file. Upload the file, then publish. If the file is already here on a later pass, the film gets the state it had at Vimeo, unless it was changed here |
+| Collections | Published, films in order |
+| Products and prices | A plan per billing interval; for sale if it was |
+| Active and trialing, billed through Stripe | Renews here on its exact second, at the price and coupon it has |
+| Billed by an app store | Access to its date. Never charged here |
+| Canceled but paid up, comped | Access to its date, or without end |
+| Paused | Access to its date, and listed for a person |
+| Expired, refunded | Recorded, no access |
+| Past due, unknown status or biller, anything the mover flagged | Held |
+| A member's second renewing subscription | Access to its date, not charged, and listed: the engine bills one per member |
+| Purchases and rentals | Access to the film, for good or to its date, once the owner has said which films the product covers |
+
+**Held things** are in a list with the reason. For each the owner can leave it
+out, take it over as shown (giving a name if it has none), or, for a
+subscription, give a renewal date or an end of access. Nothing in the list is
+charged. What had already been given stays.
+
+**A newer export** updates and does not duplicate. A value changed here since
+the last pass (a title, a price, a plan's sale state) is kept and reported. A
+member who cancelled here stays cancelled, with access to the new date if Vimeo
+renewed them meanwhile; one who changed plan stays on the new plan. Passwords,
+cards and staff-given access are not touched. If the plan's price was changed
+here, members already moved keep the price they pay; a newcomer in the later
+export is held. A member who is not in the newer export is reported, not
+deleted; their subscription is not charged and is listed. Once a subscription
+has been charged here, exports no longer affect it.
+
+**What this server has no place for.** All of it is kept as exported in
+`move_items.doc` and counted in the preview:
+
+- marketing consent, customer ids, first and last name as two fields;
+- the payment provider's customer id (kept for moving cards; there is no Stripe
+  provider yet to use it) and the coupon codes of purchases and of members who
+  do not renew here;
+- of a film: file and thumbnail addresses, length (known once the file is
+  uploaded), series, season and episode numbers, creation date;
+- of a collection: collections inside it, season number, and whether it was a
+  movie, season, playlist or category (all become a collection);
+- of a product: its description and which films a subscription covers (a plan
+  covers everything); how long a rental lasts, so rental prices are held; a
+  purchase price for several films;
+- a second currency; a second renewing subscription; "paused" and "trialing" as
+  states of an imported subscription.
+
+## Import (as a JSON document)
 
 `POST /api/admin/import` (tenant owner) and
 `POST /api/platform/tenants/{id}/import` (operator) take one JSON document:
@@ -369,6 +459,11 @@ traversal path; and the import endpoint naming B throughout. It asserts:
 - every staff or owner route answers 403 to A's member and 401 signed out,
   and every operator route answers 401 or 404 to a tenant owner, on every
   host.
+
+Both tenants have been moved over from an export with canaries in names,
+titles, addresses and file names, with things in the held list and a second
+export previewed and waiting. One pass carries out a whole move in A, with zips
+and file names that point at B's stored export.
 
 Both tenants have billing history with canaries in it (payment token, request
 keys, plan name, and prices that occur nowhere else, so that they would show in
@@ -485,8 +580,10 @@ per-transaction tenant setting would then be a second fence behind
   several renewals, of one member in a row. The same when a suspended tenant
   is switched on again.
 - Answered request ids and ledger entries are kept for good.
-- The mover is not wired in. The import endpoint exists and is tested with
-  hand-written documents only.
+- Moving over: the films' files are not fetched from Vimeo, and cards are not
+  copied (Stripe does that between accounts); the preview only counts them. A
+  decision about a held thing cannot be taken back once made. No export of a
+  real customer has been tried, only generated and hand-made ones.
 - Email. No verification, password-reset or invitation mail is sent; staff
   copy one-time links by hand. Because sign-up does not verify the address,
   someone can still learn whether an address has an account by signing up

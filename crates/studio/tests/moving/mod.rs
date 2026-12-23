@@ -4,7 +4,7 @@
 use crate::common::*;
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::Row as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use studio::billing::What;
@@ -13,6 +13,7 @@ use studio_billing::{SubscriptionId, Timestamp};
 use studio_mover::check::generate::{AS_OF, Generated};
 use studio_mover::check::score::{Cat, Score, score};
 use studio_mover::dates::{fmt_utc, parse_utc};
+use studio_mover::ids::stable_id;
 use studio_mover::model::*;
 use studio_mover::report::{Code, Entity};
 use studio_mover::{MemBundle, Options, run_move};
@@ -180,7 +181,20 @@ pub async fn answers_for(h: &Harness, s: &Studio, g: &Generated, seed: u64) -> V
     let mut coupons = serde_json::Map::new();
     let mut titles = serde_json::Map::new();
     let film = p.body["summary"]["titles"][0]["id"].clone();
+    let mut prices = serde_json::Map::new();
+    let tenant = s.db.tenant_id().as_str();
     for q in p.body["summary"]["would"]["questions"].as_array().unwrap() {
+        // An owner knows what they charge; not every one says so.
+        if q["ask"] == "price" && !seed.is_multiple_of(3) {
+            let known = g.truth.prices.iter().find(|p| {
+                let key = format!("{}/{}", p.product, p.interval);
+                q["plan"] == stable_id("pln", tenant, "plan", &key)
+            });
+            if let Some(p) = known {
+                let price = json!({"cents": p.cents, "currency": p.currency});
+                prices.insert(q["plan"].as_str().unwrap().into(), price);
+            }
+        }
         if q["ask"] == "coupon" {
             let code = q["code"].as_str().unwrap();
             coupons.insert(code.into(), coupon_term(code));
@@ -189,7 +203,7 @@ pub async fn answers_for(h: &Harness, s: &Studio, g: &Generated, seed: u64) -> V
             titles.insert(q["product"].as_str().unwrap().into(), json!([film]));
         }
     }
-    json!({"coupons": coupons, "titles": titles})
+    json!({"coupons": coupons, "titles": titles, "prices": prices})
 }
 
 fn digits(code: &str) -> i64 {
@@ -788,4 +802,111 @@ pub fn memory_mb(field: &str) -> u64 {
         .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
         .unwrap_or(0)
         / 1024
+}
+
+const HEADER: &str = "customer_id,email,first_name,last_name,city,state,country,product_id,product_name,action,action_type,status,frequency,platform,coupon_code,coupon_code_id,promotion_id,promotion_code,campaign,referrer,event_created_at,customer_created_at,expiration_date,marketing_opt_in,converted_to_paid,stripe_customer_id";
+
+/// One line of the customers file.
+pub struct Row<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub first: &'a str,
+    pub status: &'a str,
+    pub platform: &'a str,
+    pub date: &'a str,
+    pub promo: &'a str,
+}
+
+pub fn row<'a>(id: &'a str, name: &'a str, date: &'a str) -> Row<'a> {
+    Row {
+        id,
+        name,
+        first: name,
+        status: "enabled",
+        platform: "web",
+        date,
+        promo: "",
+    }
+}
+
+fn line(r: &Row) -> String {
+    format!(
+        "{},{}@example.com,{},Doe,Town,IL,US,501,Studio Pass,subscription,paid,{},monthly,{},,,,{},,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,{},true,true,",
+        r.id, r.name, r.first, r.status, r.platform, r.promo, r.date
+    )
+}
+
+/// The mover's own clean fixture as catalogue, with these members.
+pub fn export(rows: &[Row]) -> MemBundle {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../studio-mover/tests/fixtures/01_clean");
+    let mut b = MemBundle(BTreeMap::new());
+    for f in ["products.json", "videos.json", "collections.json"] {
+        b.0.insert(f.into(), std::fs::read(dir.join(f)).unwrap());
+    }
+    let mut csv = HEADER.to_string();
+    for r in rows {
+        csv.push('\n');
+        csv.push_str(&line(r));
+    }
+    csv.push('\n');
+    b.0.insert("customers.csv".into(), csv.into_bytes());
+    b
+}
+
+/// Give a seeded tenant a customer moved over, with things waiting for the
+/// owner, and a second export previewed but not applied; canaries throughout.
+pub async fn seed_move(h: &Harness, f: &mut Fixture) {
+    let low = f.tag.to_lowercase();
+    let s = Studio {
+        slug: f.slug.clone(),
+        host: f.host.clone(),
+        db: f.db.clone(),
+        owner: h.session_for(&f.id, &f.owner_id).await,
+    };
+    let c = |n: &str| canary(f.tag, "ADM", n);
+    let bundle = |date: &str, file: &str| {
+        let (live, held) = (c("moved"), c("movedheld"));
+        let mut b = export(&[
+            row("1", &live, date),
+            Row {
+                status: "who knows",
+                ..row("2", &held, date)
+            },
+        ]);
+        for (name, body) in &mut b.0 {
+            let text = String::from_utf8(body.clone()).unwrap();
+            let text = text
+                .replace("example.com,", &format!("{low}.test,"))
+                .replace("\"Warm-up\"", &format!("\"{}\"", c("movedtitle")))
+                .replace("Studio Pass", &canary(f.tag, "CAT", "movedplan"));
+            *body = text.into_bytes();
+            let _ = name;
+        }
+        b.0.insert(format!("{}.txt", c(file)), c("movefile").into_bytes());
+        b
+    };
+    let mut ids = Vec::new();
+    for (date, file, go) in [
+        ("2035-02-20T08:30:01Z", "file1", true),
+        ("2035-03-20T08:30:01Z", "file2", false),
+    ] {
+        let b = bundle(date, file);
+        let id = upload_files(h, &s, &b, false).await;
+        let g = Generated {
+            bundle: b,
+            truth: Default::default(),
+            classes: vec![],
+            options: Options::default(),
+        };
+        let p = preview_move(h, &s, id.clone(), &g, &json!({}), false).await;
+        if go {
+            apply(h, &s, &p).await;
+        }
+        ids.push(id);
+        ids.push(p.digest);
+    }
+    ids.extend(held(h, &s).await.into_keys().map(|(_, id)| id));
+    assert!(ids.len() >= 5);
+    f.moves = ids;
 }

@@ -16,6 +16,7 @@ const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 const COMMON_JS: &str = include_str!("../assets/common.js");
 const ADMIN_JS: &str = include_str!("../assets/admin.js");
+const MOVE_JS: &str = include_str!("../assets/move.js");
 const OPERATOR_JS: &str = include_str!("../assets/operator.js");
 const HLS_JS: &str = include_str!("../assets/vendor/hls.light.min.js");
 
@@ -52,6 +53,7 @@ pub async fn asset(
         "app.js" => (APP_JS, "text/javascript; charset=utf-8"),
         "common.js" => (COMMON_JS, "text/javascript; charset=utf-8"),
         "admin.js" => (ADMIN_JS, "text/javascript; charset=utf-8"),
+        "move.js" => (MOVE_JS, "text/javascript; charset=utf-8"),
         "operator.js" => (OPERATOR_JS, "text/javascript; charset=utf-8"),
         "hls.js" => (HLS_JS, "text/javascript; charset=utf-8"),
         _ => return Err(ApiError::NotFound),

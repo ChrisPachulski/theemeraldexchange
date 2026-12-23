@@ -88,9 +88,15 @@ pub async fn get(m: Mover) -> ApiResult<Response> {
                     .iter()
                     .map(|f| json!({"name": f.name, "bytes": f.bytes}))
                     .collect();
+            let mut summary = parsed(&r.summary);
+            for k in ["would", "result"] {
+                if summary[k].is_object() {
+                    summary[k]["held_because"] = words::because(&summary[k]["held_by_reason"]);
+                }
+            }
             json!({
                 "id": r.id, "status": r.status, "digest": r.digest, "files": files,
-                "options": parsed(&Some(r.options)), "summary": parsed(&r.summary),
+                "options": parsed(&Some(r.options)), "summary": summary,
                 "created_at": r.created_at, "applied_at": r.applied_at,
             })
         }
@@ -100,6 +106,7 @@ pub async fn get(m: Mover) -> ApiResult<Response> {
         "decisions": settings.decisions,
         "charging_here": settings.cut_over,
         "held": m.db.move_held_counts().await?,
+        "plans": m.db.list_plans(false).await?,
     })))
 }
 

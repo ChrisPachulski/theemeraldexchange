@@ -86,8 +86,6 @@ async fn fifty_thousand_members() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(50_000);
-    // The first damaged bundle with exact dates and a stripe column, so that
-    // there are renewals to get wrong.
     let seed = 7_700;
     let g = generate(&GenConfig {
         seed,
@@ -113,8 +111,31 @@ async fn fifty_thousand_members() {
     let clock = Instant::now();
     let p = preview(&h, &s, &g, &answers, true).await;
     println!("preview: {:?}", clock.elapsed());
+    // Another studio goes on working meanwhile: how long is it kept waiting?
+    let other = studio(&h, "other").await;
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = tokio::spawn({
+        let (db, done) = (other.db.clone(), done.clone());
+        async move {
+            let mut worst = std::time::Duration::ZERO;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                let one = Instant::now();
+                db.add_usage(1, 1, 1)
+                    .await
+                    .expect("another studio could not write");
+                worst = worst.max(one.elapsed());
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            worst
+        }
+    });
     let clock = Instant::now();
     apply(&h, &s, &p).await;
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    println!(
+        "another studio's write waited at most {:?}",
+        writer.await.unwrap()
+    );
     println!(
         "apply: {:?}, peak {} MB",
         clock.elapsed(),

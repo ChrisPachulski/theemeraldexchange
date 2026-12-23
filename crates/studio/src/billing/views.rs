@@ -82,7 +82,8 @@ fn subscription(w: &Work, m: MemberId, plans: &[Plan]) -> Value {
         "imported": s.imported_pending,
         "cancel_at_period_end": s.cancel_at_period_end,
         "current_period_end": live.then_some(s.current_end.0),
-        "renews_at": (live && !s.cancel_at_period_end).then_some(s.current_end.0),
+        // Held: the platform it comes from still charges it.
+        "renews_at": (live && !s.cancel_at_period_end && !s.import_held).then_some(s.current_end.0),
         "ended_at": s.ended_at.map(|t| t.0),
         "amount_due_cents": open.map(|i| i.amount_due),
         "next_attempt_at": s.next_job.and_then(|(at, j)| (j == SubJob::Retry).then_some(at.0)),

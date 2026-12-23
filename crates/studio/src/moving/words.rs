@@ -122,6 +122,22 @@ pub fn reason(code: &str) -> String {
     }
 }
 
+/// Counts by code as sentences, the most frequent first.
+pub fn because(by_code: &Value) -> Value {
+    let mut n: Vec<(u64, String)> = Vec::new();
+    for (code, count) in by_code.as_object().into_iter().flatten() {
+        let (says, count) = (reason(code), count.as_u64().unwrap_or(0));
+        match n.iter_mut().find(|(_, s)| *s == says) {
+            Some(x) => x.0 += count,
+            None => n.push((count, says)),
+        }
+    }
+    n.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    n.into_iter()
+        .map(|(count, says)| json!({"count": count, "says": says}))
+        .collect()
+}
+
 /// Which decisions make sense for a held thing.
 fn choices(i: &ListedItem) -> Vec<&'static str> {
     let has = |c: &str| i.why.iter().any(|w| w == c);

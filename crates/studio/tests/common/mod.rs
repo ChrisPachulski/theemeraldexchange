@@ -263,6 +263,9 @@ pub struct Fixture {
     /// Prices that occur nowhere else, as they appear in JSON. They end up in
     /// invoices, charges, ledger totals and payouts.
     pub amounts: Vec<String>,
+    /// Set by `moving::seed_move`: moves, their digests, held things. The
+    /// first is applied, the third is open.
+    pub moves: Vec<String>,
 }
 
 impl Fixture {
@@ -285,6 +288,7 @@ impl Fixture {
         ]
         .into_iter()
         .chain(self.amounts.clone())
+        .chain(self.moves.clone())
         .filter(|s| !s.is_empty())
         .collect()
     }
@@ -524,6 +528,7 @@ pub async fn seed_tenant(
         billed_id: String::new(),
         billed_plan: String::new(),
         amounts: Vec::new(),
+        moves: Vec::new(),
     }
 }
 
@@ -642,6 +647,9 @@ pub fn tenant_files(h: &Harness, tenant: &TenantId) -> std::collections::BTreeMa
     let root = h.dir.path().join("media").join("t").join(tenant.as_str());
     let mut out = std::collections::BTreeMap::new();
     walk(&root, &root, &mut out);
+    // The export waiting to be applied.
+    let moves = h.dir.path().join("moves").join(tenant.as_str());
+    walk(&moves, &moves, &mut out);
     // What the payment provider was asked to do for this tenant.
     let sim = format!("test-payments/{}.jsonl", tenant.as_str());
     if let Ok(log) = std::fs::read(h.dir.path().join(&sim)) {

@@ -271,11 +271,12 @@
     const note = (i) => i.dispute ? `disputed (${i.dispute})`
       : i.refunded_cents ? `refunded ${money(i.refunded_cents, currency)}`
         : i.status === "paid" && i.total_cents > 0 && !i.charged_cents && i.from_balance_cents > 0 ? "nothing charged: covered by your balance, or too small and added to the next invoice" : "";
-    return el("table", {}, el("thead", {}, el("tr", {}, ["No.", "Date", "For", "Total", "Charged", "Status"].map((h) => el("th", { text: h })))),
-      el("tbody", {}, list.map((i) => el("tr", {}, el("td", { text: String(i.number) }), el("td", { text: date(i.at) }),
-        el("td", { text: `${what[i.kind] || ""}${i.description || ""}` }), el("td", { text: money(i.total_cents, currency) }),
-        el("td", { text: money(i.charged_cents, currency) }),
-        el("td", {}, i.status, note(i) ? el("div", { class: "muted", text: note(i) }) : null)))));
+    const heads = ["No.", "Date", "For", "Total", "Charged", "Status"];
+    const row = (...cells) => el("tr", {}, cells.map((c, i) => el("td", { "data-label": heads[i] }, c)));
+    return el("table", { class: "stackable" }, el("thead", {}, el("tr", {}, heads.map((h) => el("th", { text: h })))),
+      el("tbody", {}, list.map((i) => row(String(i.number), date(i.at), `${what[i.kind] || ""}${i.description || ""}`,
+        money(i.total_cents, currency), money(i.charged_cents, currency),
+        el("div", {}, i.status, note(i) ? el("div", { class: "muted", text: note(i) }) : null)))));
   }
 
   async function videoPage(id) {
@@ -360,10 +361,10 @@
       if (a.subscriptions.length) main.append(el("h2", { text: "Access given by the studio" }));
     }
     main.append(el("ul", {}, a.subscriptions.map((s) =>
-      el("li", { text: `${s.plan || "Plan"}: ${s.status}${s.next_renewal_at ? `, renews ${date(s.next_renewal_at)}` : ""}` }))));
+      el("li", { text: `${s.plan || "Plan"}: ${s.status}${s.next_renewal_at ? `, until ${date(s.next_renewal_at)}` : ""}` }))));
     if (a.rentals.length) {
       main.append(el("h2", { text: "Rentals" }), el("ul", {}, a.rentals.map((x) =>
-        el("li", {}, el("a", { href: `#/v/${encodeURIComponent(x.video_id)}`, text: "Rented title" }), ` until ${date(x.until)}`))));
+        el("li", {}, el("a", { href: `#/v/${encodeURIComponent(x.video_id)}`, text: x.until >= 253402214400 ? "Bought title" : "Rented title" }), x.until >= 253402214400 ? "" : ` until ${date(x.until)}`))));
     }
     const msg = el("p", { class: "error" });
     const cur = el("input", { type: "password", required: true, autocomplete: "current-password" });

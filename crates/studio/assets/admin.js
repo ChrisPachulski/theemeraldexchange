@@ -8,6 +8,7 @@
 
   function tabs() {
     const names = [["videos", "Videos"], ["look", "Look"], ["members", "Members"], ["plans", "Plans and prices"], ["billing", "Billing"], ["usage", "Usage"]];
+    if (state.user.role === "owner") names.push(["move", "Move from Vimeo"]);
     return el("div", { class: "tabs" }, names.map(([id, label]) =>
       el("button", { class: tab === id ? "on" : "", text: label, onclick: () => { tab = id; render(); } })));
   }
@@ -304,6 +305,7 @@
     else if (tab === "members") await membersTab(root);
     else if (tab === "plans") await plansTab(root);
     else if (tab === "billing") await billingTab(root);
+    else if (tab === "move") window.Studio.movePanel(root, api, "/api/admin");
     else await usageTab(root);
   }
 

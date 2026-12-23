@@ -40,6 +40,11 @@
             el("td", {}, el("button", { class: "small secondary", text: t.suspended ? "Resume" : "Suspend", onclick: async () => {
               await call("PATCH", `/api/platform/tenants/${encodeURIComponent(t.id)}`, { suspended: !t.suspended });
               render();
+            } }), " ", el("button", { class: "small secondary", text: "Move from Vimeo", onclick: () => {
+              clear(main);
+              const panel = el("div", {});
+              main.append(el("h1", { text: t.display_name }), el("p", {}, el("button", { class: "small secondary", text: "All tenants", onclick: render })), panel);
+              window.Studio.movePanel(panel, call, `/api/platform/tenants/${encodeURIComponent(t.id)}`);
             } })));
         }))),
       el("h2", { text: "New tenant" }),

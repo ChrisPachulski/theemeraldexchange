@@ -1696,7 +1696,7 @@ impl Settle {
         }
         let row = Plan {
             id: new_id("p"),
-            name: "Moved access".into(),
+            name: "Access".into(),
             price_cents: 0,
             currency: "USD".into(),
             interval: "once".into(),
@@ -2195,6 +2195,7 @@ impl TenantDb {
                 return Err(DbError::Conflict);
             }
         }
+        let clock = std::time::Instant::now();
         let settings = self.move_settings_in(c).await?;
         let cut_over = settings.cut_over || pass.cut_over;
         let decisions = pass.decisions.unwrap_or(settings.decisions);
@@ -2228,6 +2229,7 @@ impl TenantDb {
             .qs("SELECT id FROM plans WHERE tenant_id = ?1 AND source_id = 'move-access'")
             .fetch_optional(&mut *c)
             .await?;
+        let loaded = clock.elapsed();
         let me = self.clone();
         let mut st = Settle {
             now: now(),
@@ -2263,6 +2265,7 @@ impl TenantDb {
         })
         .await
         .map_err(|e| DbError::Billing(format!("move: {e}")))?;
+        let settled = clock.elapsed();
         let Settle {
             writes,
             work,
@@ -2290,8 +2293,23 @@ impl TenantDb {
                 .bind(json(&out)?)
                 .execute(&mut *tx)
                 .await?;
+        } else if pass.scope == Scope::All {
+            // What is still open is shown with the last export.
+            self.q("UPDATE moves SET summary = json_set(summary, '$.result.questions', json(?2)) WHERE tenant_id = ?1 AND status = 'applied' \
+                    AND applied_at = (SELECT MAX(applied_at) FROM moves WHERE tenant_id = ?1)")
+                .bind(json(&out.questions)?)
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
+        // Other studios cannot write while this holds the database.
+        tracing::info!(
+            tenant = %self.tenant_id(),
+            load_ms = loaded.as_millis() as u64,
+            settle_ms = (settled - loaded).as_millis() as u64,
+            write_ms = (clock.elapsed() - settled).as_millis() as u64,
+            "move written"
+        );
         Ok(out)
     }
 
@@ -2787,17 +2805,5 @@ impl TenantDb {
             .bind(id)
             .fetch_optional(&self.pool)
             .await?)
-    }
-
-    /// The titles of the export, for the question which of them a one-off
-    /// product covers: (mover id, title).
-    pub async fn move_titles(&self) -> DbResult<Vec<(String, String)>> {
-        Ok(self
-            .q("SELECT id, COALESCE(json_extract(doc, '$.title'), '') AS title FROM move_items WHERE tenant_id = ?1 AND kind = 'video' ORDER BY title, id LIMIT 20000")
-            .fetch_all(&self.pool)
-            .await?
-            .into_iter()
-            .map(|r| (r.get("id"), r.get("title")))
-            .collect())
     }
 }

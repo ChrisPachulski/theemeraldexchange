@@ -16,58 +16,8 @@ use studio_mover::check::generate::{AS_OF, GenConfig, Generated, generate};
 use studio_mover::dates::parse_utc;
 use studio_mover::{MemBundle, Options};
 
-const HEADER: &str = "customer_id,email,first_name,last_name,city,state,country,product_id,product_name,action,action_type,status,frequency,platform,coupon_code,coupon_code_id,promotion_id,promotion_code,campaign,referrer,event_created_at,customer_created_at,expiration_date,marketing_opt_in,converted_to_paid,stripe_customer_id";
-
 fn at(s: &str) -> i64 {
     parse_utc(s).unwrap()
-}
-
-/// One line of the customers file.
-struct Row<'a> {
-    id: &'a str,
-    name: &'a str,
-    first: &'a str,
-    status: &'a str,
-    platform: &'a str,
-    date: &'a str,
-    promo: &'a str,
-}
-
-fn row<'a>(id: &'a str, name: &'a str, date: &'a str) -> Row<'a> {
-    Row {
-        id,
-        name,
-        first: name,
-        status: "enabled",
-        platform: "web",
-        date,
-        promo: "",
-    }
-}
-
-fn line(r: &Row) -> String {
-    format!(
-        "{},{}@example.com,{},Doe,Town,IL,US,501,Studio Pass,subscription,paid,{},monthly,{},,,,{},,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,{},true,true,",
-        r.id, r.name, r.first, r.status, r.platform, r.promo, r.date
-    )
-}
-
-/// The mover's own clean fixture as catalogue, with these members.
-fn export(rows: &[Row]) -> MemBundle {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../studio-mover/tests/fixtures/01_clean");
-    let mut b = MemBundle(BTreeMap::new());
-    for f in ["products.json", "videos.json", "collections.json"] {
-        b.0.insert(f.into(), std::fs::read(dir.join(f)).unwrap());
-    }
-    let mut csv = HEADER.to_string();
-    for r in rows {
-        csv.push('\n');
-        csv.push_str(&line(r));
-    }
-    csv.push('\n');
-    b.0.insert("customers.csv".into(), csv.into_bytes());
-    b
 }
 
 struct Town {

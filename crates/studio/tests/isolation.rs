@@ -16,6 +16,7 @@
 //! requests from both tenants' accounts on both hosts.
 
 mod common;
+mod moving;
 
 use axum::http::{Method, StatusCode};
 use common::*;
@@ -110,6 +111,10 @@ fn param_values(a: &Fixture, b: &Fixture, deep: bool) -> Vec<String> {
         b.billed_id.clone(),
         b.billed_plan.clone(),
         b.id.as_str().to_string(),
+        b.moves[0].clone(),
+        b.moves[2].clone(),
+        b.moves[4].clone(),
+        a.moves[2].clone(),
         a.video_paid.clone(),
         a.guest_id.clone(),
         "v_doesnotexist0000000000".into(),
@@ -143,7 +148,9 @@ fn fill(path: &str, values: &[String], pick: usize) -> String {
     let mut n = 0;
     for seg in path.split('/').skip(1) {
         out.push('/');
-        if seg.starts_with('{') {
+        if seg == "{kind}" {
+            out.push_str(["subscription", "member", "video"][pick % 3]);
+        } else if seg.starts_with('{') {
             out.push_str(&values[(pick + n * 7) % values.len()]);
             n += 1;
         } else {
@@ -177,6 +184,9 @@ fn kitchen_sink(a: &Fixture, b: &Fixture) -> serde_json::Value {
         "custom_domain": b.host, "suspended": true,
         "payment_method": "test_ok", "request_id": "sweep", "now": true, "days": 1,
         "charge": 0, "amount_cents": 1, "rent_cents": 123, "rent_days": 1, "buy_cents": 234,
+        "digest": "0", "date_order_confirmed": true, "time_zone_confirmed": true, "cut_over": true,
+        "do": "access", "at": 4_102_444_800i64, "customers_zone": "Europe/Berlin",
+        "coupons": {"SWEEP": {"percent_bps": 100}}, "decisions": {"coupons": {"SWEEP": {}}},
         "price_cents": 345, "trial_days": 0, "existing_members": true, "interval": "month",
         "color_primary": "#123456", "font": "serif", "catalogue_visibility": "public",
         "videos": [{ "source_id": canary(b.tag, "ADM", "src_video"), "title": "sweep import", "tenant_id": b.id.as_str() }],
@@ -209,6 +219,9 @@ async fn attacker_sweep() {
     // Both have members who paid, rented, were refunded, and a payout.
     seed_billing(&h, &mut a).await;
     seed_billing(&h, &mut b).await;
+    // And an export being moved over.
+    moving::seed_move(&h, &mut a).await;
+    moving::seed_move(&h, &mut b).await;
     let (a, b) = (a, b);
     let routes = inventory();
 
@@ -601,6 +614,121 @@ async fn attacker_sweep() {
     assert!(own.contains(&a.amounts[0]) && own.contains(&a.amounts[1]));
     assert!(own.contains("CANARYAAA_CAT_billedplan"));
     let _ = &member;
+
+    // ---- Pass 3c: A moves a customer over for real, and tries to reach B's
+    // files through the names in a zip.
+    let (_, owner) = fresh_logins(&h, &a).await;
+    let call =
+        |method: Method, uri: String, json: Option<serde_json::Value>, raw: Option<Vec<u8>>| Req {
+            method: Some(method),
+            host: a.host.clone(),
+            uri,
+            login: Some(owner.clone()),
+            json: json.map(|j| j.to_string()),
+            raw: raw.map(|r| (r, "application/zip")),
+            ..Default::default()
+        };
+    let none = || Some(serde_json::json!({}));
+    let r = s
+        .fire(
+            None,
+            call(Method::POST, "/api/admin/move".into(), none(), None),
+        )
+        .await;
+    let mv = format!("/api/admin/move/{}", r.json()["id"].as_str().unwrap());
+    let b_blob = std::fs::read_dir(h.dir.path().join("moves").join(b.id.as_str()))
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .file_name();
+    let evil: Vec<(String, Vec<u8>)> = ["..", "../..", "/", "x/../../.."]
+        .iter()
+        .map(|up| {
+            (
+                format!("{up}/{}/{}", b.id.as_str(), b_blob.to_string_lossy()),
+                b"overwritten".to_vec(),
+            )
+        })
+        .collect();
+    for (name, body) in &evil {
+        let r = s
+            .fire(
+                None,
+                call(
+                    Method::PUT,
+                    format!("{mv}/files?name={name}"),
+                    None,
+                    Some(body.clone()),
+                ),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK);
+        let zip = moving::zipped(&[(name.clone(), body.clone())]);
+        let r = s
+            .fire(
+                None,
+                call(
+                    Method::PUT,
+                    format!("{mv}/files?name=a.zip"),
+                    None,
+                    Some(zip),
+                ),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK);
+    }
+    let r = s.fire(None, call(Method::DELETE, mv, None, None)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = s
+        .fire(
+            None,
+            call(Method::POST, "/api/admin/move".into(), none(), None),
+        )
+        .await;
+    let mv = format!("/api/admin/move/{}", r.json()["id"].as_str().unwrap());
+    let files: Vec<_> = moving::export(&[
+        moving::row("1", "sweep", "2035-02-20T08:30:01Z"),
+        moving::Row {
+            platform: "",
+            ..moving::row("2", "sweepheld", "2035-02-20T08:30:01Z")
+        },
+    ])
+    .0
+    .into_iter()
+    .collect();
+    let put = call(
+        Method::PUT,
+        format!("{mv}/files?name=a.zip"),
+        None,
+        Some(moving::zipped(&files)),
+    );
+    let r = s.fire(None, put).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let r = s
+        .fire(
+            None,
+            call(Method::POST, format!("{mv}/preview"), none(), None),
+        )
+        .await;
+    let digest = r.json()["digest"].clone();
+    let yes = serde_json::json!({"digest": digest, "date_order_confirmed": true, "time_zone_confirmed": true});
+    let r = s
+        .fire(
+            None,
+            call(Method::POST, format!("{mv}/apply"), Some(yes), None),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    for uri in [
+        "/api/admin/move".into(),
+        format!("{mv}/report"),
+        "/api/admin/held".into(),
+    ] {
+        let r = s.fire(None, call(Method::GET, uri, None, None)).await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert!(r.text().contains("sweep") || r.text().contains("entries"));
+    }
 
     // ---- Pass 4: signed media URLs.
     // The attackers were free to wreck A's own catalogue above; give A a
@@ -1164,6 +1292,16 @@ const ACTIONS: &[(&str, &str, bool)] = &[
     ("GET", "/api/admin/offers", false),
     ("PUT", "/api/admin/videos/{id}/pricing", true),
     ("PATCH", "/api/admin/plans/{id}", true),
+    ("GET", "/api/admin/move", false),
+    ("POST", "/api/admin/move", true),
+    ("PUT", "/api/admin/move/{id}/files?name=a.csv", true),
+    ("POST", "/api/admin/move/{id}/preview", true),
+    ("POST", "/api/admin/move/{id}/apply", true),
+    ("GET", "/api/admin/move/{id}/report", false),
+    ("DELETE", "/api/admin/move/{id}", false),
+    ("GET", "/api/admin/held", false),
+    ("POST", "/api/admin/held/subscription/{id}", true),
+    ("PUT", "/api/admin/move-decisions", true),
     ("GET", "/theme.css", false),
     ("GET", "/logo", false),
 ];
@@ -1177,6 +1315,7 @@ async fn run_interleaving(ops: Vec<Op>, vis: (bool, bool)) -> Result<(), String>
     ];
     for f in &mut t {
         seed_billing(&h, f).await;
+        moving::seed_move(&h, f).await;
     }
     let t = t;
     // Actors: 0 anonymous; 1-3 A's member, guest, owner; 4-6 B's.
@@ -1199,6 +1338,15 @@ async fn run_interleaving(ops: Vec<Op>, vis: (bool, bool)) -> Result<(), String>
                 let (m, tmpl, has_body) = ACTIONS[op.action];
                 let tt = &t[op.target_tenant];
                 let ids = [&tt.video_paid, &tt.video_free, &tt.video_draft, &tt.member_id, &tt.guest_id, &tt.collection, &tt.plan, &tt.owner_id, &tt.billed_id];
+                let moves = [&tt.moves[2], &tt.moves[0]];
+                let held = [&tt.moves[4], &tt.moves[0]];
+                let ids: &[&String] = if tmpl.contains("/move/") {
+                    &moves
+                } else if tmpl.contains("/held/") {
+                    &held
+                } else {
+                    &ids
+                };
                 let mut uri = String::new();
                 for (i, part) in tmpl.split("{id}").enumerate() {
                     if i > 0 {
@@ -1216,6 +1364,8 @@ async fn run_interleaving(ops: Vec<Op>, vis: (bool, bool)) -> Result<(), String>
                     "video_ids": [tt.video_paid, tt.video_draft], "plan_id": tt.plan, "active": true, "until": 4_102_444_800i64,
                     "payment_method": "test_ok", "kind": "rent", "days": 9, "charge": op.target, "amount_cents": 1,
                     "rent_cents": 150 + op.target, "price_cents": 250 + op.target,
+                    "digest": tt.moves[3], "date_order_confirmed": true, "time_zone_confirmed": true,
+                    "do": "access", "at": 4_102_444_800i64,
                     "position_secs": 2, "display_name": format!("CANARY{me}_PUB_renamed"), "status": "active",
                     "videos": [{"source_id": format!("CANARY{me}_ADM_imp"), "title": format!("CANARY{me}_ADM_imptitle"), "published": true, "free": true}],
                     // The import names the target tenant's source id, with an address the
