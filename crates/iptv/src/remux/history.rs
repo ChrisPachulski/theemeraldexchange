@@ -8,7 +8,10 @@ use tokio::sync::mpsc;
 pub(super) struct Run {
     pub ended_ms: i64,
     pub lived_ms: i64,
+    /// Launch to the first file being opened (about the end of the probe).
     pub first_segment_ms: Option<i64>,
+    /// Launch to the first complete segment in the playlist.
+    pub first_listed_ms: Option<i64>,
     pub segments: i64,
     pub clock_warning: bool,
     pub static_picture: bool,
@@ -43,8 +46,8 @@ impl Run {
     async fn write(self, pool: &SqlitePool) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO remux_runs \
-             (ended_ms,lived_ms,first_segment_ms,segments,clock_warning,static_picture,resumed,retry_spawned,outcome,provider_sent,http_status) \
-             VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+             (ended_ms,lived_ms,first_segment_ms,segments,clock_warning,static_picture,resumed,retry_spawned,outcome,provider_sent,http_status,first_listed_ms) \
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(self.ended_ms)
         .bind(self.lived_ms)
@@ -57,6 +60,7 @@ impl Run {
         .bind(self.outcome)
         .bind(self.provider_sent)
         .bind(self.http_status)
+        .bind(self.first_listed_ms)
         .execute(pool)
         .await?;
         Ok(())

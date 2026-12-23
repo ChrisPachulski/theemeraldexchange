@@ -60,6 +60,7 @@ impl AppState {
     pub fn new(pool: SqlitePool, config: Arc<Config>) -> Self {
         let streams = Arc::new(crate::streams::Streams::new(&config));
         streams.live.remux.keep_history(&pool);
+        streams.live.remux.keep_delivery(&pool);
         let dvr = (config.dvr_enabled && !config.iptv_disabled).then(|| {
             crate::dvr::FfmpegRecorder::new(
                 pool.clone(),

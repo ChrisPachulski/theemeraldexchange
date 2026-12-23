@@ -829,6 +829,10 @@ pub(crate) async fn live_grant(
     if let Some(sid) = session_id {
         body["sessionId"] = json!(sid);
     }
+    // The web player may ask for one segment, and must then hold the picture.
+    if remux && s.config.iptv_early_start {
+        body["earlyStart"] = json!(true);
+    }
     axum::Json(body).into_response()
 }
 
@@ -1409,10 +1413,13 @@ async fn on_demand_bytes(
     }
 }
 
-/// Starting window the first manifest response waits for.
+/// Segments the first manifest response waits for.
 pub(crate) const START_SEGMENTS: usize = 4;
-/// Well inside the client's 25 s readiness watchdog; a cold HEVC probe (10M
-/// analyzeduration) can push the first segment past 8 s.
+/// What a native player's later answers need: it may reject a live playlist
+/// with one segment.
+pub(crate) const NATIVE_MIN_SEGMENTS: usize = 2;
+/// Well inside the client's 25 s readiness watchdog. A feed that declares a
+/// track late is probed twice, the second time for ten seconds.
 pub(crate) const MANIFEST_WAIT: Duration = Duration::from_secs(15);
 
 /// 503 for a missing session: terminal when every candidate feed is dead,
@@ -1549,11 +1556,35 @@ pub(crate) async fn remux_manifest(
     if s.config.iptv_feed_check {
         start_feed_check(&s, &creds, &entry);
     }
+    // The web player asks with `start=1`: it plays a single segment, and holds
+    // the picture itself until it can go on. A native player starts on whatever
+    // is listed, and with fewer than START_SEGMENTS it stalls on healthy feeds.
+    let holds = param(&q, "start") == Some("1");
+    let later = if holds { 1 } else { NATIVE_MIN_SEGMENTS };
     let deadline = Instant::now() + MANIFEST_WAIT;
-    while !remux_map::manifest_ready(&entry.manifest_path, START_SEGMENTS)
-        && Instant::now() < deadline
-    {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    // A channel not yet known to deliver evenly waits for a window that rides
+    // out a pause, but only before this session's first answer: a player that
+    // has started would be starved by the wait. Asked anew each time round, as
+    // a sibling feed may have taken over.
+    let ready = |e: &remux_map::Entry| {
+        live.remux.is_settled(&e.session_id)
+            && match live.remux.full_start(&e.dialed_stream_id) {
+                _ if !live.remux.early_starts() => {
+                    remux_map::manifest_ready(&e.manifest_path, START_SEGMENTS)
+                }
+                _ if live.has_served(&id, &sub, &e.session_id) => {
+                    remux_map::manifest_ready(&e.manifest_path, later)
+                }
+                Some(secs) => {
+                    remux_map::manifest_ready(&e.manifest_path, START_SEGMENTS)
+                        && remux_map::listed_seconds(&e.manifest_path) >= secs
+                }
+                None if holds => remux_map::manifest_ready(&e.manifest_path, 1),
+                None => remux_map::manifest_ready(&e.manifest_path, START_SEGMENTS),
+            }
+    };
+    while !ready(&entry) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
         if !owns() {
             return json_error(StatusCode::GONE, "session_gone");
         }
@@ -1577,8 +1608,8 @@ pub(crate) async fn remux_manifest(
     // A slow channel serves what it has; only a missing manifest is a retry,
     // and the session is left running (forgetting it feeds respawn churn).
     let text = match tokio::fs::read_to_string(&entry.manifest_path).await {
-        Ok(t) => t,
-        Err(_) => return remux_unavailable(live, &candidates),
+        Ok(t) if live.remux.is_settled(&entry.session_id) => t,
+        _ => return remux_unavailable(live, &candidates),
     };
     if !owns() {
         return json_error(StatusCode::GONE, "session_gone");
