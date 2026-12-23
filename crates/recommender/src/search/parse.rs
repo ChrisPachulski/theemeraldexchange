@@ -382,7 +382,7 @@ fn vocabulary() -> &'static std::collections::HashSet<&'static str> {
 /// or more that neither the grammar nor the catalog knows (or that the
 /// catalog knows only because the stemmer folds it onto its correction),
 /// exactly one edit from a grammar word.
-fn repair(t: &str, cat: &dyn Catalog) -> Option<&'static str> {
+fn repair(t: &str, cat: &dyn Catalog, short: bool) -> Option<&'static str> {
     if t.len() < 5 || !t.chars().all(|c| c.is_ascii_lowercase()) {
         return None;
     }
@@ -416,7 +416,8 @@ fn repair(t: &str, cat: &dyn Catalog) -> Option<&'static str> {
             // One wrong letter, in a word long enough that the rest pins it
             // down ("nothang", "higaest").
             std::cmp::Ordering::Equal
-                if t.len() >= 6 && a.iter().zip(&b).filter(|(x, y)| x != y).count() == 1 =>
+                if (t.len() >= 6 || (t.len() == 5 && !short))
+                    && a.iter().zip(&b).filter(|(x, y)| x != y).count() == 1 =>
             {
                 3
             }
@@ -1072,7 +1073,9 @@ impl<'a> Parser<'a> {
             if (i > 0 && named(i - 1, i)) || named(i, i + 1) || cat.surname(&toks[i]).is_some() {
                 continue;
             }
-            if let Some(fixed) = repair(&toks[i], cat) {
+            // A request of a few words is more likely a title, where a
+            // five-letter slip belongs to the title ("home aloen").
+            if let Some(fixed) = repair(&toks[i], cat, toks.len() < 5) {
                 toks[i] = fixed.to_string();
             }
         }
@@ -1534,10 +1537,51 @@ impl<'a> Parser<'a> {
                 // "not already in the library", "new to our collection":
                 // a denial just before the phrase turns it around.
                 const DENIAL: &[&str] = &[
-                    "not", "isnt", "arent", "never", "nothing", "absent", "missing", "new", "no",
-                    "without", "outside", "beyond", "dont", "doesnt", "wasnt", "non",
+                    "not",
+                    "isnt",
+                    "arent",
+                    "never",
+                    "nothing",
+                    "absent",
+                    "missing",
+                    "new",
+                    "no",
+                    "without",
+                    "outside",
+                    "beyond",
+                    "dont",
+                    "doesnt",
+                    "wasnt",
+                    "non",
+                    "leave",
+                    "leaving",
+                    "omit",
+                    "omitting",
+                    "skip",
+                    "skipping",
+                    "exclude",
+                    "excluding",
+                    "drop",
+                    "dropping",
+                    "avoid",
+                    "avoiding",
+                    "minus",
+                    "except",
+                    "ignore",
+                    "ignoring",
                 ];
                 const BETWEEN: &[&str] = &[
+                    "out",
+                    "anything",
+                    "everything",
+                    "whatever",
+                    "whats",
+                    "stuff",
+                    "things",
+                    "titles",
+                    "any",
+                    "all",
+                    "the",
                     "already",
                     "want",
                     "wanna",
@@ -2751,6 +2795,9 @@ impl<'a> Parser<'a> {
                             start = k;
                             Cmp::Max
                         }
+                        // "below 135 minutes is too short".
+                        (None, Cmp::Below) if self.ruled_out_after(end) => Cmp::Min,
+                        (None, Cmp::Above) if self.ruled_out_after(end) => Cmp::Max,
                         _ => c,
                     }
                 }
@@ -2919,6 +2966,21 @@ impl<'a> Parser<'a> {
         None
     }
 
+    /// The bound just stated is what is not wanted.
+    fn ruled_out_after(&self, end: usize) -> bool {
+        const OUT: &[&str] = &[
+            "is out",
+            "are out",
+            "is too short",
+            "is too long",
+            "too short",
+            "too long",
+            "is too much",
+            "is off the table",
+        ];
+        (end..end + 2).any(|k| self.at_any(k, OUT).is_some())
+    }
+
     /// A direction word that closes the phrase before it ("PG-13 or under 2
     /// hours": the "under" is the rating's).
     fn closes_previous(&self, k: usize) -> bool {
@@ -2944,6 +3006,8 @@ impl<'a> Parser<'a> {
             "beneath",
             "less",
             "shorter",
+            "briefer",
+            "south",
             "within",
             "inside",
             "fewer",
@@ -2962,6 +3026,9 @@ impl<'a> Parser<'a> {
             "above",
             "past",
             "longer",
+            "north",
+            "upwards",
+            "upward",
             "more",
             "exceed",
             "exceeding",
@@ -3023,7 +3090,13 @@ impl<'a> Parser<'a> {
         let before: Vec<&str> = (lo..start).map(|k| self.tok(k)).collect();
         let after: Vec<&str> = (end..hi).map(|k| self.tok(k)).collect();
         let all = || before.iter().chain(after.iter());
-        if !year && all().any(|w| matches!(*w, "about" | "around" | "roughly" | "approximately")) {
+        // "around 90 minutes"; a stray "lying around" further off is not it.
+        let near = &before[before.len().saturating_sub(2)..];
+        if !year
+            && near
+                .iter()
+                .any(|w| matches!(*w, "about" | "around" | "roughly" | "approximately"))
+        {
             return Cmp::About;
         }
         // "we have 2 hours to kill so nothing shorter", "bedtime is in 110
@@ -3072,9 +3145,16 @@ impl<'a> Parser<'a> {
             .iter()
             .position(|w| LOW.contains(w) || HIGH.contains(w))
             .map(|i| (after[i], false));
-        let out = after
-            .windows(2)
-            .any(|w| matches!(w, ["is", "out"] | ["are", "out"]));
+        let out = after.windows(2).any(|w| {
+            matches!(
+                w,
+                ["is", "out"]
+                    | ["are", "out"]
+                    | ["too", "short"]
+                    | ["too", "long"]
+                    | ["too", "much"]
+            )
+        });
         if let Some((word, negated)) = dir_before.or(dir_after) {
             let low = LOW.contains(&word);
             // After the number ("90 mins or lower") the bound is inclusive.
@@ -3338,7 +3418,7 @@ impl<'a> Parser<'a> {
         #[rustfmt::skip]
         const FETCH: &[&str] = &[
             "download", "downloading", "request", "requests", "requesting", "acquisition",
-            "acquisitions", "get",
+            "acquisitions", "get", "fetching",
         ];
         #[rustfmt::skip]
         const NEGATION: &[&str] = &[
@@ -3346,7 +3426,8 @@ impl<'a> Parser<'a> {
             "without", "missing", "lack", "lacking", "outside", "beyond", "absent", "non",
             "nobody", "noone", "none",
             "wont", "cant", "nothing", "neither", "nor", "exclude", "excluding", "except",
-            "skip", "skipping", "ignore", "ignoring", "minus",
+            "skip", "skipping", "ignore", "ignoring", "minus", "leave", "leaving", "omit",
+            "omitting", "drop", "dropping", "avoid", "avoiding",
         ];
         #[rustfmt::skip]
         const ACQUIRE: &[&str] = &[
@@ -3445,7 +3526,26 @@ impl<'a> Parser<'a> {
                 "get" => has("need") || has("go") || (has("have") && has("to")) || has("still"),
                 _ => true,
             };
-            let verdict: Option<bool> = if !in_company {
+            // "have it = yes", "owned: no": a form filled in.
+            let answer = {
+                let k = if self.tok(i + 1) == "it" {
+                    i + 2
+                } else {
+                    i + 1
+                };
+                match self.tok(k) {
+                    "yes" | "true" => Some((true, k)),
+                    "no" | "false" => Some((false, k)),
+                    _ => None,
+                }
+            };
+            let verdict: Option<bool> = if let Some((yes, k)) = answer
+                && matches!(t.as_str(), "have" | "got" | "own" | "owned")
+                && self.free(k)
+                && (yes || k == i + 2)
+            {
+                Some(yes)
+            } else if !in_company {
                 None
             } else if FETCH.contains(&t.as_str()) {
                 Some(negated)
@@ -3590,7 +3690,10 @@ impl<'a> Parser<'a> {
                 if denied_after {
                     self.take(i + 1, 1 + usize::from(next_free(i + 2) == "have"));
                 }
-                let mut end = i + 1;
+                let mut end = match answer {
+                    Some((yes, k)) if yes == owned && self.free(k) => k + 1,
+                    _ => i + 1,
+                };
                 while matches!(
                     self.tok(end),
                     "already"
