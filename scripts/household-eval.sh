@@ -21,6 +21,13 @@
 #                  when unset
 #   RESULTS        ./household-eval-results.txt
 #   EEX_BIN        ./eex-recommender
+#   PRIOR          ./ratings.prior, a file from `eex-recommender build-prior`.
+#                  When it is there it goes into the temporary copy only (the
+#                  live database never sees it) and the run compares the new
+#                  ranker, ranker_prior, with today's, ranker. When it is not,
+#                  it compares ranker with the older fused. A prior built from
+#                  MovieLens is for evaluation only; its licence bars
+#                  commercial use, so never bundle one with the product.
 #
 # The binary is built off the NAS, on any x86_64 Linux with musl-tools:
 #   rustup target add x86_64-unknown-linux-musl
@@ -37,6 +44,8 @@ die() { echo "household-eval: $*" >&2; exit 1; }
 export SEAL_AFTER
 bin="${EEX_BIN:-$here/eex-recommender}"
 results="${RESULTS:-$here/household-eval-results.txt}"
+prior="${PRIOR:-$here/ratings.prior}"
+[[ -z "${PRIOR:-}" || -r "$prior" ]] || die "no readable $prior"
 [[ -x "$bin" ]] || die "no executable $bin (set EEX_BIN)"
 
 # --- what it will cost -----------------------------------------------------
@@ -93,9 +102,15 @@ fi
 export EEX_OWNER_SUB
 
 rm -f -- "$results"
+compare=(--recipe ranker --versus fused)
+if [[ -r "$prior" ]]; then
+  "${low[@]}" "$bin" load-prior "$prior" --db "$working/exchange.db" > "$log" 2>&1 ||
+    { cat "$log" >&2; die "the ratings prior did not load"; }
+  compare=(--recipe ranker_prior --versus ranker)
+fi
 echo "scoring at low priority; this can take a while" >&2
 # The detailed JSON is dropped; the totals table goes to the results file.
-"${low[@]}" "$bin" rolling-eval --snap "$working" --recipe ranker --versus fused \
+"${low[@]}" "$bin" rolling-eval --snap "$working" "${compare[@]}" \
   --summary "$results" "$@" > /dev/null 2> "$log" ||
   { cat "$log" >&2; die "scoring failed"; }
 echo "Paste the lines below (also in $results). They hold no titles or member ids."

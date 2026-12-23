@@ -24,6 +24,11 @@ echo "exported for $SEAL_AFTER"
 SH
 cat > "$tmp/kit/eex-recommender" <<'SH'
 #!/bin/bash
+if [[ "$1" == load-prior ]]; then
+  echo "$*" > "$CALLS.prior"
+  [[ -z "${PRIOR_FAILS:-}" ]]
+  exit
+fi
 echo "$EEX_OWNER_SUB|$*" > "$CALLS"
 echo '{"private":"detail"}'
 echo "a warning naming local:most" >&2
@@ -75,7 +80,20 @@ EEX_OWNER_SUB=local:few SEAL_AFTER=2030-01-01 run > /dev/null
 [[ "$(cat "$CALLS")" == "local:few|"* ]] || fail "EEX_OWNER_SUB is ignored"
 echo "ok a named member"
 
+[[ ! -e "$CALLS.prior" ]] || fail "loaded a prior nobody gave"
+touch "$tmp/kit/ratings.prior"
+SEAL_AFTER=2030-01-01 run > /dev/null
+[[ "$(sed 's/snap\.[A-Za-z0-9]*/snap.X/' "$CALLS.prior")" == "load-prior $tmp/kit/ratings.prior --db $SNAPSHOT_DIR.X/working/exchange.db" ]] ||
+  fail "the prior went elsewhere: $(cat "$CALLS.prior")"
+[[ "$(cat "$CALLS")" == *"--recipe ranker_prior --versus ranker "* ]] || fail "compared: $(cat "$CALLS")"
+[[ "$(cat "$EXCHANGE_DB")" == "the live database" ]] || fail "the live database changed"
 rm "$CALLS"
+if PRIOR_FAILS=1 SEAL_AFTER=2030-01-01 run > /dev/null; then fail "a prior that did not load passed"; fi
+if PRIOR="$tmp/none" SEAL_AFTER=2030-01-01 run > /dev/null; then fail "a missing PRIOR passed"; fi
+[[ ! -e "$CALLS" ]] || fail "scored without the prior it was given"
+rm "$tmp/kit/ratings.prior"
+echo "ok a prior goes into the copy only, and is compared with today's ranker"
+
 if run > /dev/null; then fail "ran without a seal"; fi
 if EXPORT_FAILS=1 SEAL_AFTER=2030-01-01 run > /dev/null; then fail "a failed export passed"; fi
 [[ ! -e "$CALLS" ]] || fail "scored after a failed export"
