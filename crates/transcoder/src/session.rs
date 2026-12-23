@@ -230,6 +230,10 @@ struct Session {
     /// Milliseconds past `start_secs` the current child was started at; only a
     /// damage repair starts off a whole second.
     start_millis: u32,
+    /// The keyframe the CURRENT child's copy starts on, when it was spawned
+    /// with the exact seek (`ArgSpec::keyframe_secs`); `None` for every other
+    /// spawn. A damage repair counts on from here.
+    keyframe_secs: Option<f64>,
     /// First segment number (`-start_number`) of the CURRENT ffmpeg child.
     /// 0 for the initial spawn; each respawn advances it past the furthest
     /// segment already written so numbering stays monotonic for the session's
@@ -1702,6 +1706,7 @@ impl SessionManager {
             tolerant: false,
             repair_resume_secs: None,
             start_millis: 0,
+            keyframe_secs,
             on_grid: grid.is_some(),
             start_number: eff_start_number,
             restarts: 0,
@@ -2683,7 +2688,7 @@ impl SessionManager {
         if exit_code.is_none() {
             return false;
         }
-        let (dir, input, current_first, start_secs, max_served) = {
+        let (dir, input, current_first, start_secs, max_served, keyframe_secs) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else {
                 return false;
@@ -2716,6 +2721,7 @@ impl SessionManager {
                 s.start_number,
                 s.start_secs,
                 s.max_served_segment,
+                s.keyframe_secs,
             )
         };
         let playlist_path = dir.join("index.m3u8");
@@ -2743,7 +2749,12 @@ impl SessionManager {
         // The dead copy began at the keyframe before the second it was asked
         // for. Counting from the second instead would skip that much film and
         // put every later subtitle out by it.
-        let began = if start_secs == 0 {
+        // A copy spawned with the exact seek began on that keyframe, by
+        // construction; asking ffmpeg with the whole second would name a
+        // different one (often a GOP earlier, see args::COPY_SEEK_BACKOFF_SECS).
+        let began = if let Some(keyframe) = keyframe_secs {
+            keyframe
+        } else if start_secs == 0 {
             0.0
         } else {
             copy_start_secs(&self.ffmpeg_bin, &input, start_secs)
@@ -2909,6 +2920,7 @@ impl SessionManager {
             };
             s.start_secs = spawn_secs;
             s.start_millis = start_millis;
+            s.keyframe_secs = keyframe_secs;
             s.start_number = next_number;
             s.repair_resume_secs = None;
             if crash {
@@ -4267,6 +4279,40 @@ mod tests {
         assert_eq!(mgr.limiter.active(), (1, 1));
         mgr.stop(&id).await;
         assert_eq!(mgr.limiter.active(), (0, 0));
+    }
+
+    // A warm resume copies from its keyframe exactly (-ss keyframe - 2 ms,
+    // -copypriorss 0), so that keyframe is where a repair counts on from: not
+    // the whole second the session records, and not what ffmpeg lands on when
+    // asked for that second.
+    #[tokio::test]
+    async fn a_repair_of_a_warm_resume_counts_on_from_its_keyframe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_damage_stub(tmp.path()));
+        let input = tmp.path().join("warm.mkv");
+        std::fs::write(&input, b"x").unwrap();
+        crate::keyframes::seed_for_test(
+            &mgr.cache_root,
+            &input,
+            vec![0.0, 2.5, 5.25, 7.75, 10.5, 13.0, 15.5, 18.0],
+        )
+        .await;
+        let id = mgr
+            .start(StartOpts {
+                start_secs: 6,
+                duration_secs: Some(20),
+                ..h264_remux_opts(input.to_str().unwrap())
+            })
+            .await
+            .unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i")).await;
+        // The copy began at 5.25 s, as segment 2. The stub lists segments 0
+        // to 3, none of them this child's to keep, so the repair starts where
+        // the copy did: 5.25 s, not the 6 s the session records.
+        let ss = args[args.iter().position(|s| s == "-ss").expect("-ss") + 1].clone();
+        assert_eq!(ss, "5.250", "{args:?}");
+        mgr.stop(&id).await;
     }
 
     #[tokio::test]
