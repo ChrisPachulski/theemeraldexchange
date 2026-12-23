@@ -179,8 +179,8 @@ part of reading a cell and are not reported.
       or whose span would contain a complete row, is treated as a stray
       character: the row is flagged and the following rows are read normally;
     - a row with too many fields is read every way it could be put back
-      (extra fields as empty padding; one field as having held unquoted
-      delimiters, at each position). A reading with an impossible value
+      (some of the extra fields as empty padding at the end, the rest as
+      unquoted delimiters inside one field, at each position). A reading with an impossible value
       (letters in an id, no date in a date column, no email) is out; a
       reading with one status or frequency word the mover does not know
       stays in, because a real row may hold one. A field written in quotes
@@ -200,7 +200,7 @@ part of reading a cell and are not reported.
       not mistaken for a file of slipped rows;
     - a row split over two lines by an unquoted line break is rejoined when
       the two halves fit the header exactly and validate;
-    - empty padding fields are removed when more than half of the file's
+    - empty padding fields are removed when at least a third of the file's
       rows (and at least three) carry the same padding; a padded row in which several typed
       columns then hold values that cannot be theirs is flagged
       `row_possibly_misaligned`;

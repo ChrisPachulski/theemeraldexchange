@@ -605,9 +605,15 @@ fn faults_beside_email(cols: &Columns, fields: &[String]) -> u32 {
 /// text, so none of its pieces is empty, a timestamp, an email address or
 /// a word that belongs in a typed column (`true`, `enabled`, `monthly`,
 /// `web`).
-fn rejoin_at(rec: &Record, i: usize, extra: usize, delim: char) -> Option<Vec<String>> {
-    let pieces = rec.fields.get(i..=i + extra)?;
-    if rec.quoted.get(i..=i + extra)?.iter().any(|q| *q) {
+fn rejoin_at(
+    fields: &[String],
+    quoted: &[bool],
+    i: usize,
+    extra: usize,
+    delim: char,
+) -> Option<Vec<String>> {
+    let pieces = fields.get(i..=i + extra)?;
+    if quoted.get(i..=i + extra)?.iter().any(|q| *q) {
         return None;
     }
     if pieces.iter().any(|p| {
@@ -622,9 +628,9 @@ fn rejoin_at(rec: &Record, i: usize, extra: usize, delim: char) -> Option<Vec<St
     }) {
         return None;
     }
-    let mut f: Vec<String> = rec.fields[..i].to_vec();
+    let mut f: Vec<String> = fields[..i].to_vec();
     f.push(pieces.join(&delim.to_string()));
-    f.extend_from_slice(&rec.fields[i + extra + 1..]);
+    f.extend_from_slice(&fields[i + extra + 1..]);
     Some(f)
 }
 
@@ -768,7 +774,7 @@ fn repair_row<R: io::Read>(
             // delimiter; that is looked at below.
             let rejoinable = trim_faults > 0
                 && (0..width).any(|i| {
-                    rejoin_at(rec, i, n - width, delim)
+                    rejoin_at(&rec.fields, &rec.quoted, i, n - width, delim)
                         .is_some_and(|f| possible(cols, &f).is_some())
                 });
             // One odd value in a padded row is an odd value. Several,
@@ -803,17 +809,29 @@ fn repair_row<R: io::Read>(
         // that happens to validate would stand alone.
         let mut cands: Vec<(bool, Vec<String>)> = Vec::new();
         let mut scored: Vec<(u32, bool, Vec<String>)> = Vec::new();
-        if rec.fields[width..].iter().all(|f| clean_cell(f).is_empty()) {
-            let f: Vec<String> = rec.fields[..width].to_vec();
-            if let Some(n) = possible(cols, &f) {
-                scored.push((n, true, f));
+        // The extra fields are `p` empty padding fields at the end plus
+        // `extra - p` unquoted delimiters inside one field, for every `p`
+        // the row allows.
+        let n_fields = rec.fields.len();
+        for p in 0..=extra {
+            if p > 0 && !clean_cell(&rec.fields[n_fields - p]).is_empty() {
+                break;
             }
-        }
-        for i in 0..width {
-            if let Some(f) = rejoin_at(rec, i, extra, delim)
-                && let Some(n) = possible(cols, &f)
-            {
-                scored.push((n, false, f));
+            let kept = n_fields - p;
+            if p == extra {
+                let f: Vec<String> = rec.fields[..width].to_vec();
+                if let Some(n) = possible(cols, &f) {
+                    scored.push((n, true, f));
+                }
+                continue;
+            }
+            let quoted = rec.quoted.get(..kept).unwrap_or(&[]);
+            for i in 0..width {
+                if let Some(f) = rejoin_at(&rec.fields[..kept], quoted, i, extra - p, delim)
+                    && let Some(n) = possible(cols, &f)
+                {
+                    scored.push((n, false, f));
+                }
             }
         }
         // The reading with the fewest odd values is the one used, if all agree.
@@ -1009,13 +1027,13 @@ impl People {
         score: &dyn Fn(&[String]) -> usize,
         date_idx: &dyn Fn(&[String]) -> Vec<usize>,
         header_ok: &dyn Fn(&[String]) -> bool,
-    ) -> io::Result<(OrderEvidence, Vec<usize>)> {
+    ) -> io::Result<(OrderEvidence, Vec<usize>, Vec<usize>)> {
         let mut rd = CsvReader::new(bundle.open(name)?, score)?;
         let mut ev = OrderEvidence::default();
         let mut pad: std::collections::BTreeMap<usize, u64> = std::collections::BTreeMap::new();
         let mut n_rows = 0u64;
         let (Some(header), _, _) = find_header(&mut rd, header_ok)? else {
-            return Ok((ev, Vec::new()));
+            return Ok((ev, Vec::new(), Vec::new()));
         };
         let width = header_width(&header.fields);
         rd.set_expected(width);
@@ -1037,13 +1055,19 @@ impl People {
             }
         }
         // Padding widths that are a habit of the file, not an accident of a
-        // few rows: more than half of the rows, and at least three.
+        // few rows: at least a third of the rows, and at least three.
         let systematic = pad
-            .into_iter()
-            .filter(|(_, n)| *n >= 3 && *n * 2 > n_rows)
-            .map(|(k, _)| k)
+            .iter()
+            .filter(|(_, n)| **n >= 3 && **n * 3 >= n_rows)
+            .map(|(k, _)| *k)
             .collect();
-        Ok((ev, systematic))
+        // Widths that most rows carry.
+        let strong = pad
+            .iter()
+            .filter(|(_, n)| **n >= 3 && **n * 2 > n_rows)
+            .map(|(k, _)| *k)
+            .collect();
+        Ok((ev, systematic, strong))
     }
 
     /// Which typed columns of a customers file are reliable: at most a
@@ -1166,7 +1190,7 @@ impl People {
         name: &str,
         rep: &mut MoveReport,
     ) -> io::Result<()> {
-        let (ev, _) = Self::evidence(
+        let (ev, _, _) = Self::evidence(
             bundle,
             name,
             &tx_header_score,
@@ -1329,7 +1353,7 @@ impl People {
         catalog: &mut Catalog,
         rep: &mut MoveReport,
     ) -> io::Result<()> {
-        let (_, padding) = Self::evidence(
+        let (_, padding, strong_padding) = Self::evidence(
             bundle,
             name,
             &customers_header_score,
@@ -1344,7 +1368,9 @@ impl People {
         )?;
         // Day/month evidence comes from exactly the cells the main pass will
         // read: the same header, the same row repairs.
-        let reliable = Self::customers_reliability(bundle, name, &padding)?;
+        // Reliability of the typed columns is judged on rows of the header's
+        // width, and on padded rows only where most of the file is padded.
+        let reliable = Self::customers_reliability(bundle, name, &strong_padding)?;
         let ev = Self::customers_evidence(bundle, name, &padding, &reliable)?;
         let rd = CsvReader::new(bundle.open(name)?, &customers_header_score)?;
         let mut rows = Rows { rd, peeked: None };
