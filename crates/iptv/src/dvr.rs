@@ -1157,11 +1157,23 @@ async fn conflicts_route(State(s): State<AppState>) -> ApiResult {
                 .map(|w| dto(w, decided.get(&w.id), &titles))
         };
         match decided.get(&r.id) {
-            Some(o @ Outcome::Lose { lost_to, reason }) => conflicts.push(json!({
-                "recording": dto(r, Some(o), &titles),
-                "lost_to": winner(lost_to),
-                "reason": reason,
-            })),
+            Some(o @ Outcome::Lose { lost_to, reason }) => {
+                // How many tuners its source has in all (null: no limit),
+                // and where else the episode is showing.
+                let group = source_group(r.channel_stream_id);
+                let tuners = s.dvr.as_ref().map_or(usize::MAX, |d| d.capacity(&group));
+                let airings = rules::other_airings(&s.pool, r, Utc::now())
+                    .await
+                    .map_err(db)?;
+                conflicts.push(json!({
+                    "recording": dto(r, Some(o), &titles),
+                    "lost_to": winner(lost_to),
+                    "reason": reason,
+                    "source_group": group,
+                    "tuner_count": (tuners != usize::MAX).then_some(tuners),
+                    "airings": airings,
+                }));
+            }
             Some(o @ Outcome::Record(p)) if p.trimmed_start + p.trimmed_stop > 0 => {
                 trimmed.push(json!({
                     "recording": dto(r, Some(o), &titles),

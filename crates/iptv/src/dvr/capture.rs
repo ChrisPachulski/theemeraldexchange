@@ -89,6 +89,9 @@ impl Default for Tuning {
 /// picture falls between the two files.
 const HANDOVER_PREROLL_MS: i64 = 2_000;
 
+/// A rule builder previews as its fields change: one a second, sustained.
+const PREVIEWS_PER_MINUTE: u32 = 60;
+
 /// The tracker session a recording holds while it dials the provider.
 pub(crate) fn record_session_id(id: &str) -> String {
     format!("record:{id}")
@@ -181,6 +184,9 @@ struct Shared {
     /// and not on every (per-second) tick.
     deferred: Mutex<HashSet<String>>,
     wake: Arc<tokio::sync::Notify>,
+    /// Rule previews: reads that scan the guide, so they have a budget of
+    /// their own, apart from the one changes share.
+    preview_limit: media_core::rate_limit::RateLimiter,
     /// Tests only: stop and redial instead of handing a capture over, to
     /// measure what the handover saves.
     no_handover: AtomicBool,
@@ -243,6 +249,11 @@ impl FfmpegRecorder {
             children: Mutex::default(),
             deferred: Mutex::default(),
             wake: Arc::default(),
+            preview_limit: media_core::rate_limit::RateLimiter::new(
+                PREVIEWS_PER_MINUTE,
+                PREVIEWS_PER_MINUTE,
+                Duration::from_secs(60),
+            ),
             no_handover: AtomicBool::new(false),
         }))
     }
@@ -259,6 +270,11 @@ impl FfmpegRecorder {
     #[cfg(all(test, feature = "requires-ffmpeg"))]
     pub(crate) fn without_handover(&self) {
         self.0.no_handover.store(true, Ordering::Relaxed);
+    }
+
+    /// The rule-preview rate limit (per caller).
+    pub(crate) fn preview_limit(&self) -> &media_core::rate_limit::RateLimiter {
+        &self.0.preview_limit
     }
 
     /// Have the scheduler tick now: the schedule changed.

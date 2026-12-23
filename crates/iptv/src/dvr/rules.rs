@@ -53,6 +53,8 @@ const MAX_CHANNELS_PER_AIRING: usize = 3;
 const MOVE_WINDOW_MS: i64 = 6 * 3600 * 1000;
 /// An airing with less than this left is not worth starting.
 const MIN_REMAINING_MS: i64 = 60 * 1000;
+/// How many other showings of an episode a conflict lists.
+const MAX_OTHER_AIRINGS: usize = 12;
 /// A completed recording missing more than this share of its programme does
 /// not count as recorded: a repeat is taken.
 const GOOD_ENOUGH: f64 = 0.9;
@@ -799,6 +801,19 @@ fn wanted(rule: &Rule, cands: &[Candidate], known: &[Known], now_ms: i64) -> Vec
         .collect()
 }
 
+/// Whether a new-only rule wants the episode airing as `c`: some showing of
+/// it in the guide looks new, or the rule already tried it and lost.
+fn still_new(rule: &Rule, c: &Candidate, cands: &[Candidate], known: &[Known]) -> bool {
+    cands
+        .iter()
+        .any(|o| o.ep.same(&c.ep) && o.row.looks_new())
+        || known.iter().any(|k| {
+            matches!(k.status.as_str(), "failed" | "missed")
+                && k.rule_id.as_deref() == Some(rule.id.as_str())
+                && k.ep.same(&c.ep)
+        })
+}
+
 fn new_recording(rule: &Rule, c: &Candidate) -> NewRecording {
     NewRecording {
         channel_stream_id: c.channel_stream_id as f64,
@@ -989,6 +1004,7 @@ pub async fn expand<R: Recorder>(
     let of = |rule_id: &str| cands.get(rule_id).unwrap_or(&none);
 
     // 1. What is already scheduled follows the guide.
+    let tried = known(pool).await?;
     for rec in super::pending(pool).await? {
         let recording = rec.status == "recording";
         let Some(rule_id) = &rec.rule_id else {
@@ -1007,6 +1023,21 @@ pub async fn expand<R: Recorder>(
             continue;
         }
         match find(&rec, of(rule_id)) {
+            // A rule that now records new episodes only lets go of the
+            // repeats it had scheduled (it was changed from "all"), except a
+            // repeat that is its second chance at an episode it lost.
+            Some(c)
+                if !recording
+                    && enabled.iter().any(|r| {
+                        &r.id == rule_id && r.new_only && !still_new(r, c, of(rule_id), &tried)
+                    }) =>
+            {
+                sqlx::query("DELETE FROM dvr_recordings WHERE id = ? AND status = 'scheduled'")
+                    .bind(&rec.id)
+                    .execute(pool)
+                    .await?;
+                report.removed += 1;
+            }
             Some(c) => report.updated += usize::from(retime(pool, &rec, c, recording, now).await?),
             None => {
                 let covered = match &rec.epg_channel_id {
@@ -1397,17 +1428,127 @@ async fn from_programme_route(State(s): State<AppState>, claims: Claims, body: B
     create(&s, parse_rule(&seed, None).map_err(bad)?).await
 }
 
-/// Which airings a rule (given as in create, not saved) would record.
+/// Which airings a rule would record, without saving anything.
+///
+/// The body is a rule as in create. With `start_utc` (and
+/// `channel_stream_id`) it is seeded from that guide entry exactly as
+/// "record series" would be (its title and its feed series id), so the
+/// preview matches what the saved rule will. With `id` it is that saved rule
+/// with the body's changes on top, and the answer also lists what the rule
+/// already has scheduled (`scheduled: true`, with the recording's id).
+/// Admin; rate limited on its own, apart from changes.
 async fn preview_route(State(s): State<AppState>, claims: Claims, body: Bytes) -> ApiResult {
-    if let Some(r) = denied(&s, &claims) {
+    require_admin(&s, &claims)?;
+    let dvr = recorder(&s)?;
+    if let Err(r) = dvr.preview_limit().check(&crate::api::limit_key(&claims)) {
         return Ok(r);
     }
-    let rule = parse_rule(&json_body(&body)?, None).map_err(bad)?;
+    let mut body = json_body(&body)?;
+    let base = match body.get("id").and_then(Value::as_str) {
+        Some(id) => Some(get_rule(&s.pool, id).await.map_err(db)?.ok_or_else(not_found)?),
+        None => None,
+    };
+    if body.get("start_utc").is_some_and(|v| !v.is_null()) {
+        let channel = opt_int(&body, "channel_stream_id")
+            .ok()
+            .flatten()
+            .filter(|c| *c > 0)
+            .ok_or_else(|| bad("invalid_channel"))?;
+        let start = js_string(body.get("start_utc"));
+        if js_date(&start).is_none() {
+            return Err(bad("invalid_time"));
+        }
+        let row = programme_at(&s.pool, channel, &start)
+            .await
+            .map_err(db)?
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "programme_not_found"))?;
+        body["title"] = json!(row.title);
+        body["series_id"] = json!(row.series_id);
+    }
+    let rule = parse_rule(&body, base.as_ref()).map_err(bad)?;
     let rule = with_channel(&s.pool, rule).await?;
-    let airings = preview(&s.pool, recorder(&s)?, &rule, Utc::now())
+    let mut airings = preview(&s.pool, dvr, &rule, Utc::now())
         .await
         .map_err(db)?;
+    for a in &mut airings {
+        a["scheduled"] = json!(false);
+    }
+    if let Some(base) = &base {
+        for r in upcoming(&s, &base.id).await.map_err(db)? {
+            airings.push(json!({
+                "scheduled": true,
+                "recording_id": r["id"],
+                "status": r["status"],
+                "channel_stream_id": r["channel_stream_id"],
+                "channel_name": r["channel_name"],
+                "title": r["title"],
+                "sub_title": r["sub_title"],
+                "season": r["season"],
+                "episode": r["episode"],
+                "start_utc": r["start_utc"],
+                "stop_utc": r["stop_utc"],
+                "is_live": r["is_live"],
+                "program_key": r["program_key"],
+                "extend_secs": r["extend_secs"],
+                "would_record": r["conflict"].is_null(),
+                "conflict": r["conflict"],
+            }));
+        }
+        airings.sort_by(|a, b| {
+            a["start_utc"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["start_utc"].as_str().unwrap_or(""))
+        });
+    }
     Ok(json_ok(&json!({ "airings": airings })))
+}
+
+/// The other showings of a recording's episode in the guide now, matched the
+/// way rules dedupe (`Episode::same`), soonest first: where a conflicted
+/// recording could be made instead. Its own showing is left out.
+pub(crate) async fn other_airings(
+    pool: &SqlitePool,
+    rec: &Recording,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Vec<Value>> {
+    // The recording, seen as a rule for its own series on any channel.
+    let probe = Rule {
+        id: "airings".into(),
+        title: rec.title.clone(),
+        title_norm: normalize_title(&rec.title),
+        series_id: rec.series_key.clone(),
+        channel_stream_id: Some(rec.channel_stream_id),
+        any_channel: true,
+        ..Rule::default()
+    };
+    let ep = Episode::of_recording(rec);
+    let cands = candidates(pool, &[&probe], now).await?;
+    Ok(cands
+        .get("airings")
+        .into_iter()
+        .flatten()
+        .filter(|c| c.ep.same(&ep))
+        .filter(|c| {
+            !(c.channel_stream_id == rec.channel_stream_id && c.row.start_utc == rec.start_utc)
+        })
+        .filter(|c| c.stop > now.timestamp_millis() + MIN_REMAINING_MS)
+        .take(MAX_OTHER_AIRINGS)
+        .map(|c| {
+            json!({
+                "channel_stream_id": c.channel_stream_id,
+                "channel_name": c.channel_name,
+                "start_utc": c.row.start_utc,
+                "stop_utc": c.row.stop_utc,
+                "title": c.row.title,
+                "sub_title": c.row.sub_title,
+                "season": c.row.season,
+                "episode": c.row.episode,
+                "is_new": c.row.is_new,
+                "is_repeat": c.row.is_repeat,
+            })
+        })
+        .collect())
 }
 
 async fn patch_route(
