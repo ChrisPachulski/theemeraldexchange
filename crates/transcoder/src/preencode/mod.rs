@@ -18,7 +18,8 @@
 //! * [`predict`] — which titles to encode tonight, from [`history`];
 //!   [`nightly`] turns that into the queue file.
 //! * [`replay`] — how often that guess would have been right; [`synth`] makes
-//!   the synthetic households its tests use.
+//!   the synthetic households its tests use; [`summary`] is the totals-only
+//!   form of a grade, the one that may leave the house.
 //!
 //! ## How a play becomes a hit
 //!
@@ -37,6 +38,7 @@ pub mod predict;
 pub mod replay;
 pub mod serve;
 pub mod store;
+pub mod summary;
 pub mod synth;
 pub mod telemetry;
 pub mod types;

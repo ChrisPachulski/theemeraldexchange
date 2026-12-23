@@ -19,6 +19,13 @@ path = "src/main.rs"
 name = "preencode-plan"
 path = "src/bin/preencode_plan.rs"
 
+# The offline replay grader for the pre-encode predictor. Shipped in the image
+# so the owner can grade on the NAS without compiling there
+# (scripts/grade-preencode.sh); it reads files and prints, nothing else.
+[[bin]]
+name = "preencode-replay"
+path = "src/bin/preencode_replay.rs"
+
 [lib]
 name = "transcoder"
 path = "src/lib.rs"
