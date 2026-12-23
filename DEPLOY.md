@@ -84,8 +84,9 @@ Open it and fill the required rows plus whichever optional integrations you use:
 | `EEX_TELEMETRY_DSN` | Optional GlitchTip browser/client ingestion DSN. Leave unset to run telemetry-off; configure later without blocking a healthy app deploy. |
 
 Set each service URL to the address the service really answers on. A redirect to
-another host, port or scheme (`http` to `https` included) is refused, and the
-gateway log names the address to use instead. The plain `http://<nas-host>:<port>`
+another host or port is refused, and the gateway log names the address to use
+instead; only a service's own upgrade from `http` to `https` on the same host is
+followed. The plain `http://<nas-host>:<port>`
 form above does not redirect.
 
 `.env.production.example` carries an annotated list of the common keys, but it is

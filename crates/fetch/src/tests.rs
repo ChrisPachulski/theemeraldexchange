@@ -517,3 +517,38 @@ async fn the_time_budget_covers_the_whole_redirect_chain() {
     assert!(err.is_timeout(), "{err:?}");
     assert!(started.elapsed() < Duration::from_millis(600));
 }
+
+/// `SONARR_URL=http://host` behind a proxy that sends http to https works on
+/// main (reqwest follows it), so it has to keep working.
+#[tokio::test]
+async fn a_services_own_upgrade_to_https_is_followed_with_its_key() {
+    let tls = serve(PRIVATE, |_| ok("not really TLS")).await;
+    let port = tls.addr.port();
+    let origin = serve(PRIVATE, move |_| {
+        redirect(301, &format!("https://127.0.0.1:{port}/api"))
+    })
+    .await;
+    let base = format!("http://{}", origin.addr);
+    let f = InternalFetcher::builder().origin(&base).build().unwrap();
+    let err = f.get(&base).send().await.unwrap_err();
+    // Dialed: what fails is the handshake with this plain listener.
+    assert!(err.blocked().is_none(), "{err:?}");
+    assert_eq!(tls.connections(), 1);
+
+    let url = |s: &str| Url::parse(s).unwrap();
+    for (from, to, same) in [
+        ("http://nas:8989/a", "https://nas:9898/a", true),
+        ("http://nas/", "https://NAS./x", true),
+        ("https://nas/", "http://nas/", false),
+        ("http://nas/", "https://nas.example/", false),
+        ("http://nas:1/", "http://nas:2/", false),
+        ("https://nas:1/", "https://nas:2/", false),
+    ] {
+        assert_eq!(same_service(&url(from), &url(to)), same, "{from} -> {to}");
+        let mut req = reqwest::Request::new(Method::GET, url(from));
+        req.headers_mut()
+            .insert("x-api-key", HeaderValue::from_static("k"));
+        retarget(&mut req, url(to), same);
+        assert_eq!(req.headers().contains_key("x-api-key"), same, "{to}");
+    }
+}

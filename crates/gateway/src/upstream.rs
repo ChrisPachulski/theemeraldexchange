@@ -194,7 +194,7 @@ impl Upstream {
                     "upstream_unreachable",
                     label,
                     &format!(
-                        "{label} redirects to another address, which is not followed. Set {} to the address it redirects to (often https instead of http).",
+                        "{label} redirects to another address, which is not followed. Set {} to the address it redirects to.",
                         url_setting(label)
                     ),
                 )

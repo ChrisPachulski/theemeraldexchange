@@ -16,7 +16,7 @@
 //! * [`InternalFetcher`] — the URL is an operator-configured service (a
 //!   sidecar, Radarr/Sonarr/Plex/SABnzbd on the LAN, a fixed vendor API). Only
 //!   the exact configured origin(s) are reachable; a redirect anywhere else is
-//!   refused.
+//!   refused, except a service's own upgrade from http to https on its host.
 //!
 //! How the resolve-then-connect gap is closed. reqwest never resolves an
 //! IP-literal host, so the literal the URL check saw is the address dialed.
@@ -494,8 +494,8 @@ impl RequestBuilder {
             .or(self.core.timeout)
             .map(|t| Instant::now() + t);
         let mut hops = 0;
+        self.class.check(req.url())?;
         loop {
-            self.class.check(req.url())?;
             let Some(max) = self.core.redirects else {
                 return client.execute(req).await.map_err(FetchError::from);
             };
@@ -523,17 +523,22 @@ impl RequestBuilder {
                 .join(location)
                 .map_err(|_| FetchError::bad_redirect())?;
             // Refuse before touching the request: an Internal fetch never
-            // leaves its origin, a Public one never lands on a private host.
-            self.class.check(&target).map_err(|e| match e.blocked() {
-                Some(Blocked::OffOrigin(to)) => Blocked::RedirectOffOrigin {
-                    from: Origin::of(res.url()).map_or_else(String::new, |o| o.to_string()),
-                    to: to.clone(),
-                }
-                .into(),
-                _ => e,
-            })?;
-            let cross_origin = Origin::of(&target) != Origin::of(next.url());
-            *next.url_mut() = target;
+            // leaves its service, a Public one never lands on a private host.
+            let same_service = match self.class {
+                Class::Public => false,
+                Class::Internal(_) => same_service(res.url(), &target),
+            };
+            if !same_service {
+                self.class.check(&target).map_err(|e| match e.blocked() {
+                    Some(Blocked::OffOrigin(to)) => Blocked::RedirectOffOrigin {
+                        from: Origin::of(res.url()).map_or_else(String::new, |o| o.to_string()),
+                        to: to.clone(),
+                    }
+                    .into(),
+                    _ => e,
+                })?;
+            }
+            retarget(&mut next, target, same_service);
             let rewrite = status == 303 && next.method() != Method::HEAD
                 || matches!(status, 301 | 302) && next.method() == Method::POST;
             if rewrite {
@@ -548,9 +553,6 @@ impl RequestBuilder {
                     next.headers_mut().remove(h);
                 }
             }
-            if cross_origin {
-                strip_credentials(next.headers_mut());
-            }
             if let Some(deadline) = deadline {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
@@ -560,6 +562,29 @@ impl RequestBuilder {
             }
             req = next;
         }
+    }
+}
+
+/// Whether a configured service that answered at `from` is still the one at
+/// `to`: the same origin, or its own http-to-https upgrade (the same host name,
+/// whose certificate then has to match). The upgrade keeps the credentials: the
+/// service has just been sent them in the clear.
+fn same_service(from: &Url, to: &Url) -> bool {
+    match (Origin::of(from), Origin::of(to)) {
+        (Some(a), Some(b)) => {
+            a == b || (a.host == b.host && a.scheme == "http" && b.scheme == "https")
+        }
+        _ => false,
+    }
+}
+
+/// Aim `req` at a redirect's target, with its credentials only if that is the
+/// service they are for.
+fn retarget(req: &mut reqwest::Request, target: Url, same_service: bool) {
+    let same = same_service || Origin::of(&target) == Origin::of(req.url());
+    *req.url_mut() = target;
+    if !same {
+        strip_credentials(req.headers_mut());
     }
 }
 

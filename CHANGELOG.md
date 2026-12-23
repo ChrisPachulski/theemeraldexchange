@@ -51,7 +51,7 @@ per-feature release; the current package version is 0.9.0.
 
 - Every outbound request goes through one fetcher that connects to the address
   it checked, which closes the DNS-rebind gap accepted earlier. A configured
-  service that redirects to another origin is now refused.
+  service that redirects to another host or port is now refused.
 - Sign-in limits count per method and client address (an IPv6 client is its
   /64), so one noisy client cannot lock out the household. Tunable with
   `AUTH_RATE_LIMIT_{PIN,OAUTH,CHECK}_PER_MINUTE`.
