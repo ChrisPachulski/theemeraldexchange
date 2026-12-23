@@ -76,6 +76,14 @@ sub Test_Mappers()
     T_Eq("error: rating", EE_ErrorMessage(403, { error: "rating_blocked" }), "Your profile's rating limit blocks this title.")
     T_Eq("error: concurrency reason", EE_ErrorMessage(429, { ok: false, reason: "iptv_concurrency_limit" }), "All live streams are in use. Stop one and try again.")
     T_Eq("error: generic", EE_ErrorMessage(500, {}), "The server couldn't do that (500). Try again.")
+    off = "Channel offline. Try another channel."
+    T_Eq("live: off the air is said at once", EE_LiveVerdict(503, { error: "channel_offline_upstream" }, 0), { go: "fail", message: off })
+    T_Eq("live: still opening is asked again", EE_LiveVerdict(503, { error: "remux_warming" }, 0).go, "wait")
+    T_Eq("live: a gateway error is asked again", EE_LiveVerdict(502, invalid, 0).go, "wait")
+    T_Eq("live: a dropped network is asked again", EE_LiveVerdict(0, invalid, 4).go, "wait")
+    T_Eq("live: a playlist is played again", EE_LiveVerdict(200, invalid, 0).go, "play")
+    T_Eq("live: but not for ever", EE_LiveVerdict(503, { error: "remux_warming" }, 5), { go: "fail", message: "The channel stopped sending video." })
+    T_Eq("live: a taken session says why", EE_LiveVerdict(410, { error: "session_gone" }, 0).go, "fail")
     T_Eq("signed out on 401", EE_IsSignedOut(401, { error: "unauthenticated", reason: "invalid_bearer" }), true)
 end sub
 

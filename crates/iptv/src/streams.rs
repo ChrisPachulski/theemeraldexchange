@@ -54,6 +54,14 @@ const FAILING_FEED_MEMORY: Duration = Duration::from_secs(10 * 60);
 /// A placeholder EOFs fast every time; a provider cap kick does it once. So a
 /// feed is only tagged dead on its second fast clean EOF inside the window.
 const DEAD_FEED_STRIKES_TO_TAG: u32 = 2;
+/// A feed the provider says is not there (404, or an answer that is not
+/// video) is off the air on the second such answer in a row, as above: one is
+/// a hiccup. A placeholder stays one, but a refusal can end any minute, so it
+/// is remembered just under the clients' 30 s re-probe, which then dials again.
+const REFUSED_FEED_MEMORY: Duration = Duration::from_secs(25);
+/// Refusals further apart than this are not "in a row". Outlasts one re-probe,
+/// so a feed still refusing is called off the air again on its first answer.
+const REFUSED_STREAK_WINDOW: Duration = Duration::from_secs(120);
 /// An UP panel probe is remembered this long (a DOWN one never is).
 const PROBE_OK_TTL: Duration = Duration::from_secs(60);
 /// How long a raw live request waits for draining provider sockets.
@@ -245,6 +253,8 @@ pub struct DeadFeeds {
     inner: Mutex<(HashMap<String, Instant>, Strikes)>,
     /// Feed -> when its last launch ended without video.
     failing: Mutex<HashMap<String, Instant>>,
+    /// Feed -> (refusals in a row, the last one).
+    refused: Mutex<Strikes>,
 }
 
 impl DeadFeeds {
@@ -276,6 +286,9 @@ impl DeadFeeds {
     /// True while `stream_id` is remembered dead; self-expiring so a
     /// recovered channel is re-probed.
     pub fn is_dead(&self, stream_id: &str) -> bool {
+        if self.is_refused(stream_id) {
+            return true;
+        }
         let mut g = self.inner.lock().unwrap();
         match g.0.get(stream_id) {
             Some(exp) if *exp > Instant::now() => true,
@@ -285,6 +298,31 @@ impl DeadFeeds {
             }
             None => false,
         }
+    }
+
+    fn is_refused(&self, stream_id: &str) -> bool {
+        self.refused
+            .lock()
+            .unwrap()
+            .get(stream_id)
+            .is_some_and(|(n, at)| {
+                *n >= DEAD_FEED_STRIKES_TO_TAG && at.elapsed() < REFUSED_FEED_MEMORY
+            })
+    }
+
+    /// The provider answered that this feed is not there. Never for a refusal
+    /// about the account or its connections: that says nothing of the channel.
+    pub fn refuse(&self, stream_id: &str) {
+        let now = Instant::now();
+        let mut g = self.refused.lock().unwrap();
+        g.retain(|_, (_, at)| now.duration_since(*at) < REFUSED_STREAK_WINDOW);
+        let e = g.entry(stream_id.into()).or_insert((0, now));
+        *e = (e.0 + 1, now);
+    }
+
+    /// This feed gave video: earlier refusals no longer count.
+    pub fn opened(&self, stream_id: &str) {
+        self.refused.lock().unwrap().remove(stream_id);
     }
 
     /// Record a fast clean EOF; the second inside the window tags the feed.

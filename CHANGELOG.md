@@ -10,6 +10,10 @@ per-feature release; the current package version is 0.9.0.
 
 ### Added
 
+- A live channel the provider refuses (404, or an answer that is not video) is
+  called offline after two refusals in a row, about 10 s, instead of loading for
+  minutes. The web, Android and Roku apps all say "Channel offline"; a refusal
+  about the account or its connection limit keeps retrying as before.
 - Casting to a Chromecast from the web client, off until `VITE_CAST_APP_ID` is
   set (`clients/chromecast/README.md`): a Cast button in the film, episode and
   live players, a "now casting" panel and bar with seeking, tracks, volume and

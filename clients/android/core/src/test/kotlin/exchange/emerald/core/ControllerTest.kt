@@ -256,6 +256,18 @@ class ControllerTest {
         assertEquals("The tide is early.", c.caption())
     }
 
+    @Test fun `a channel the server calls off the air says so at once and gives its tuner back`() = rig {
+        c.open(Playable.Live(Channel(101, "One"), emptyList()))
+        c.onError(offAir = true)
+        t.advanceTimeBy(30_000)
+        assertEquals(PlayState.Phase.FAILED, c.state.value.phase)
+        assertEquals("Channel offline. Try another channel.", c.state.value.message)
+        assertEquals("not dialed again by itself", 1, port.loads.size)
+        assertEquals(1, server.paths("DELETE").size)
+        c.retry()
+        assertEquals("but the member may ask", 2, port.loads.size)
+    }
+
     @Test fun `channels tune, zap once per burst, retry, release`() = rig {
         val chans = listOf(Channel(101, "One"), Channel(102, "Two"), Channel(103, "Three"))
         c.open(Playable.Live(chans[0], chans))

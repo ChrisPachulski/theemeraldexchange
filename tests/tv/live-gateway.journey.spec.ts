@@ -179,21 +179,6 @@ test('HLS remux: tune from the guide, channel up, and an off-air channel', async
   expect(errors).toEqual([])
 })
 
-/** Play a slate channel to its end until the service calls it off the air. */
-async function knownOffAir(channel: Channel, bearer: string) {
-  const headers = { Authorization: `Bearer ${bearer}` }
-  await expect
-    .poll(
-      async () => {
-        const grant = (await (await fetch(`${API}/api/iptv/stream/live/${channel.id}/grant`, { method: 'POST', headers })).json()) as { url: string }
-        const res = await fetch(API + grant.url, { headers })
-        return [res.status, res.status === 200 ? (await res.arrayBuffer(), '') : await res.text()].join(' ')
-      },
-      { timeout: 30_000 },
-    )
-    .toContain('channel_offline_upstream')
-}
-
 /** Have the app play a channel's raw delivery. It always asks for the remux
  *  (iptv.ts grantLive); raw is what a client gets without `client=avplayer`.
  *  Only that is taken off, and only off a channel's first grant: the server
@@ -216,9 +201,6 @@ test('raw MPEG-TS: mpegts.js plays, surfs and reports an off-air channel', async
   const { remote, bearer, seen } = await pairAndOpenLive(page)
   const raw = (channel: Channel) => seen.filter((r) => new URL(r.url()).pathname === `/api/iptv/stream/live/${channel.id}.ts`)
 
-  // Once the service has seen a channel end twice at once it knows it is off
-  // the air, and answers its raw request 503 without dialing.
-  await knownOffAir(DARK, bearer)
   await remote.goTo(guide(page, NORTH))
   await remote.ok()
   await expectLivePicture(page, NORTH)
@@ -233,15 +215,22 @@ test('raw MPEG-TS: mpegts.js plays, surfs and reports an off-air channel', async
   await expect.poll(async () => (await sessions(bearer)).map((s) => s.resourceId)).toEqual([String(SOUTH.id)])
   await expect.poll(() => openTo(NORTH), { timeout: 15_000 }).toBe(0)
 
+  // The provider hangs up cleanly in the middle: dialed again, not left standing
+  // on the last frame.
+  const dials = () => stack!.provider.dials.filter((d) => d.id === SOUTH.id).length
+  const before = dials()
+  stack!.provider.end(SOUTH)
+  await expect.poll(dials, { timeout: 20_000 }).toBe(before + 1)
+  await expectLivePicture(page, SOUTH)
+
+  // An off-air slate ends the same way, every time it is dialed.
   await page.keyboard.press('PageUp')
   await expect(player(page, DARK)).toBeVisible()
   await expect(page.getByRole('alert').filter({ hasText: 'Channel offline' })).toBeVisible({ timeout: 60_000 })
   expect(raw(DARK).length).toBeGreaterThan(0)
   await remote.back()
   await expect.poll(() => stack!.provider.open(), { timeout: 15_000 }).toEqual([])
-  // The mpegts.js branch leaves player.play()'s promise unhandled, so changing
-  // channel while it starts raises this one (harmless; IptvPlayer.tsx).
-  expect(errors.filter((e) => !e.startsWith('The play() request was interrupted'))).toEqual([])
+  expect(errors).toEqual([])
 })
 
 test('catch-up: an earlier programme plays through mpegts.js, reached by remote', async ({ page }) => {
@@ -295,39 +284,26 @@ test('a token opens its own channel only', async () => {
   await expect.poll(() => stack!.provider.open(), { timeout: 15_000 }).toEqual([])
 })
 
-// ── Known gaps ────────────────────────────────────────────────────────────
-// Each one is set up with ordinary assertions; only the last, marked by
-// test.fail(), is expected not to hold today. When it does, Playwright reports
-// "expected to fail, but passed": delete the test.fail() line.
-
-test('known gap: a channel the provider refuses (404) says so within a minute', async ({ page }) => {
-  const { remote, seen } = await pairAndOpenLive(page)
+test('a channel the provider refuses (404) is offline within seconds, and back when it is', async ({ page }) => {
+  const { remote } = await pairAndOpenLive(page)
   await remote.goTo(guide(page, REFUSED))
   await remote.ok()
   await expect(player(page, REFUSED)).toBeVisible()
-  await expect.poll(() => stack!.provider.dials.some((d) => d.id === REFUSED.id), { timeout: 15_000 }).toBe(true)
-  await expect.poll(() => seen.some((r) => r.url().includes(`/${REFUSED.id}/remux/`))).toBe(true)
-  // The service answers 503 remux_warming for as long as it is asked, never
-  // channel_offline_upstream; the app shows a bare spinner for about 2 minutes,
-  // then "Reconnecting… (1 of 5)".
-  test.fail()
-  await expect(page.locator('.iptv-live-cover, .iptv-player__error')).toBeVisible({ timeout: 60_000 })
+  const card = page.getByRole('alert').filter({ hasText: 'Channel offline' })
+  // Two refusals in a row, the reconnect throttle (5 s) between them.
+  await expect(card).toBeVisible({ timeout: 25_000 })
+  expect(stack!.provider.dials.filter((d) => d.id === REFUSED.id)).toHaveLength(2)
+  // The app looks again by itself every 30 s; nobody touches the remote.
+  stack!.provider.putOnAir(REFUSED)
+  await expect(card).toHaveCount(0, { timeout: 45_000 })
+  await expectLivePicture(page, REFUSED)
+  await remote.back()
 })
 
-test('known gap: a raw feed that ends cleanly is not left on its last frame', async ({ page }) => {
-  await firstGrantRaw(page)
-  const { remote, bearer } = await pairAndOpenLive(page)
-  // A fresh dial, not the remembered 503: SOUTH plays, then its provider ends it.
-  await remote.goTo(guide(page, SOUTH))
-  await remote.ok()
-  await expectLivePicture(page, SOUTH)
-  expect(await sessions(bearer)).toMatchObject([{ kind: 'live' }])
-  stack!.provider.end(SOUTH)
-  await expect.poll(() => video(page).evaluate((v: HTMLVideoElement) => v.ended), { timeout: 40_000 }).toBe(true)
-  // mpegts.js reports a clean end, not an error: nothing reconnects or speaks.
-  test.fail()
-  await expect(page.locator('.iptv-live-cover, .iptv-player__error')).toBeVisible({ timeout: 20_000 })
-})
+// ── Known gaps ────────────────────────────────────────────────────────────
+// It is set up with ordinary assertions; only the last, marked by
+// test.fail(), is expected not to hold today. When it does, Playwright reports
+// "expected to fail, but passed": delete the test.fail() line.
 
 test('known gap: the Channels view\u2019s own "Open guide" button can be reached by remote', async ({ page }) => {
   const { remote } = await pairAndOpenLive(page)

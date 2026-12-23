@@ -48,6 +48,8 @@ export type Provider = {
   /** Every live dial, in order; `closed` once the service hung up. */
   dials: Array<{ id: number; closed: boolean }>
   open: () => number[]
+  /** A refused channel starts to answer. */
+  putOnAir: (channel: Channel) => void
   /** End a channel's running streams cleanly, as a provider does. */
   end: (channel: Channel) => void
   /** The most sockets ever open at once: the plan allows two. */
@@ -60,6 +62,7 @@ const stamp = (ms: number) => new Date(ms).toISOString().replace(/[-:T]/g, '').s
 async function startProvider(): Promise<Provider> {
   const dials: Provider['dials'] = []
   const children = new Set<ChildProcess>()
+  const onAir = new Set<number>()
   const feeds = new Map<ServerResponse, number>()
   let peak = 0
   const open = () => dials.filter((d) => !d.closed).map((d) => d.id)
@@ -122,7 +125,7 @@ async function startProvider(): Promise<Provider> {
     }
     const dial = { id: channel.id, closed: false }
     dials.push(dial)
-    if (channel.offAir === 'refused') {
+    if (channel.offAir === 'refused' && !onAir.has(channel.id)) {
       dial.closed = true
       res.writeHead(404)
       return res.end()
@@ -141,6 +144,7 @@ async function startProvider(): Promise<Provider> {
     dials,
     open,
     peak: () => peak,
+    putOnAir: (channel) => void onAir.add(channel.id),
     end: (channel) => feeds.forEach((id, res) => id === channel.id && res.end()),
     close: () => {
       children.forEach((c) => c.kill('SIGKILL'))
