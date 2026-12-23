@@ -582,23 +582,28 @@ impl FfmpegRecorder {
                 );
             }
         }
-        sqlx::query(
+        // While it is still on, only the coverage: the status is the
+        // scheduler's to write (it may be marking this row `recording` now).
+        let sql = if closed {
             "UPDATE dvr_recordings
-                SET status = ?, error = ?, captured_secs = ?, gap_secs = ?, bytes = ?, partial = ?,
-                    coverage_json = ?, updated_at = ?
-              WHERE id = ? AND status IN ('recording','scheduled')",
-        )
-        .bind(status)
-        .bind(error)
-        .bind(cov.captured_secs)
-        .bind(cov.gap_secs)
-        .bind(cov.bytes as i64)
-        .bind(closed && partial)
-        .bind(json)
-        .bind(iso(now))
-        .bind(id)
-        .execute(&sh.pool)
-        .await?;
+                SET captured_secs = ?, gap_secs = ?, bytes = ?, coverage_json = ?, updated_at = ?,
+                    partial = ?, status = ?, error = ?
+              WHERE id = ? AND status IN ('recording','scheduled')"
+        } else {
+            "UPDATE dvr_recordings
+                SET captured_secs = ?, gap_secs = ?, bytes = ?, coverage_json = ?, updated_at = ?
+              WHERE id = ? AND status IN ('recording','scheduled')"
+        };
+        let mut q = sqlx::query(sql)
+            .bind(cov.captured_secs)
+            .bind(cov.gap_secs)
+            .bind(cov.bytes as i64)
+            .bind(json)
+            .bind(iso(now));
+        if closed {
+            q = q.bind(partial).bind(status).bind(error);
+        }
+        q.bind(id).execute(&sh.pool).await?;
         Ok(!closed)
     }
 }
@@ -707,19 +712,16 @@ impl Recorder for FfmpegRecorder {
         let ctl = self.0.children.lock().unwrap().get(id).cloned();
         let (this, id) = (self.clone(), id.to_string());
         async move {
-            match ctl {
-                Some(c) => {
-                    c.closed.store(true, Ordering::Relaxed);
-                    c.term.cancel();
-                    c.done.cancelled().await;
-                }
-                // Not capturing (the service was down when the window
-                // closed, or the supervisor already left): settle from disk.
-                None => {
-                    if let Err(e) = this.settle(&id, true, "").await {
-                        tracing::warn!(recording_id = id, error = %e, "dvr finalize failed");
-                    }
-                }
+            if let Some(c) = ctl {
+                c.closed.store(true, Ordering::Relaxed);
+                c.term.cancel();
+                c.done.cancelled().await;
+            }
+            // Always, from disk: nothing may have been capturing (the service
+            // was down when the window closed), or the supervisor was already
+            // on its way out as an interruption. A no-op once settled.
+            if let Err(e) = this.settle(&id, true, "").await {
+                tracing::warn!(recording_id = id, error = %e, "dvr finalize failed");
             }
         }
     }

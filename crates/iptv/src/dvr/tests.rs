@@ -325,6 +325,11 @@ struct FakeRecorder {
     stopped: Arc<Mutex<Vec<String>>>,
     run: Arc<Mutex<HashSet<String>>>,
     throw_on_start: bool,
+    /// (id, until) of each start and extend.
+    untils: Arc<Mutex<Vec<(String, String)>>>,
+    /// Tuners; None is unlimited.
+    cap: Option<usize>,
+    dir: Option<PathBuf>,
 }
 
 impl FakeRecorder {
@@ -337,10 +342,11 @@ impl FakeRecorder {
 }
 
 impl Recorder for FakeRecorder {
-    fn start(&self, rec: &Recording, _until: DateTime<Utc>) -> Result<Option<String>, String> {
+    fn start(&self, rec: &Recording, until: DateTime<Utc>) -> Result<Option<String>, String> {
         if self.throw_on_start {
             return Err("spawn_failed".into());
         }
+        self.untils.lock().unwrap().push((rec.id.clone(), iso(until)));
         self.started.lock().unwrap().push(rec.id.clone());
         self.run.lock().unwrap().insert(rec.id.clone());
         Ok(Some(format!("/rec/{}.ts", rec.id)))
@@ -352,6 +358,15 @@ impl Recorder for FakeRecorder {
     }
     fn running(&self) -> HashSet<String> {
         self.run.lock().unwrap().clone()
+    }
+    fn extend(&self, id: &str, until: DateTime<Utc>) {
+        self.untils.lock().unwrap().push((id.into(), iso(until)));
+    }
+    fn capacity(&self, _group: &str) -> usize {
+        self.cap.unwrap_or(usize::MAX)
+    }
+    fn dvr_dir(&self) -> Option<PathBuf> {
+        self.dir.clone()
     }
 }
 
@@ -1099,10 +1114,14 @@ fn bearer(sub: &str, role: &str) -> String {
 }
 
 async fn app_with(mode: &str, dvr: &str) -> App {
+    app_cfg(mode, dvr, &[]).await
+}
+
+async fn app_cfg(mode: &str, dvr: &str, extra: &[(&str, &str)]) -> App {
     let stub = Stub::new(": > \"$out\"\nexec sleep 30\n");
     let (pool, dir) = pool().await;
     let (bin, rec_dir) = (stub.bin(), stub.rec_dir());
-    let config = test_config(&[
+    let mut pairs = vec![
         ("MEDIA_INTERNAL_PRINCIPAL_MODE", mode),
         ("INTERNAL_PRINCIPAL_SECRET", PRINCIPAL_SECRET),
         ("DVR_ENABLED", dvr),
@@ -1111,7 +1130,9 @@ async fn app_with(mode: &str, dvr: &str) -> App {
         ("XTREAM_HOST", "https://prov.example"),
         ("XTREAM_USERNAME", "u"),
         ("XTREAM_PASSWORD", "p"),
-    ]);
+    ];
+    pairs.extend_from_slice(extra);
+    let config = test_config(&pairs);
     let state = AppState::new(pool.clone(), Arc::new(config));
     App {
         app: router(state.clone()),
@@ -1707,8 +1728,10 @@ mod range_props {
     }
 }
 
+mod crash;
 #[cfg(feature = "requires-ffmpeg")]
 mod real;
+mod series;
 
 // ---- crash safety ------------------------------------------------------------------
 

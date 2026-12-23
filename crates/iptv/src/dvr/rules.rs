@@ -1048,6 +1048,12 @@ pub async fn expand<R: Recorder>(
             .filter(|c| c.ep.same(&ep) || c.ep.key() == ep.key())
             .filter(|c| c.stop > now_ms + MIN_REMAINING_MS)
             .filter(|c| !taken.contains(&(c.channel_stream_id, c.row.start_utc.as_str())))
+            // The same showing on another channel of the same tuners frees
+            // nothing: not an alternative.
+            .filter(|c| {
+                c.row.start_utc != rec.start_utc
+                    || source_group(c.channel_stream_id) != source_group(rec.channel_stream_id)
+            })
             .cloned()
             .collect();
         if !others.is_empty() {
@@ -1428,5 +1434,3 @@ async fn upcoming_route(State(s): State<AppState>, Path(id): Path<String>) -> Ap
     Ok(json_ok(&json!({ "recordings": recordings })))
 }
 
-#[cfg(test)]
-mod tests;
