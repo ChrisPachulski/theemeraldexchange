@@ -1,0 +1,18 @@
+[package]
+name = "studio-try"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+studio-billing = { path = "../../studio-billing" }
+studio-mover = { path = "../../studio-mover" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+strip = true
+[workspace]
