@@ -105,6 +105,7 @@ struct Stats {
     gave_up: u64,
     replays: u64,
     webhooks: u64,
+    slow: u64,
     latency: Vec<(&'static str, Duration)>,
 }
 
@@ -123,6 +124,7 @@ struct Server {
     rng: Arc<Mutex<Rng>>,
     stats: Stats,
     clock: i64,
+    fresh: bool,
 }
 
 impl Server {
@@ -166,6 +168,7 @@ impl Server {
         }
         self.h = Some(h);
         self.stats.restarts += 1;
+        self.fresh = true;
         self.arm(true);
     }
 
@@ -229,7 +232,16 @@ impl Server {
                 ("direct command", out)
             }
         };
-        if out.is_ok() {
+        // The first call after a restart also has the simulator read its log
+        // of two years back; a real provider keeps its own books.
+        let first = std::mem::take(&mut self.fresh);
+        if out.is_ok() && first {
+            let k = "(first command after a restart)";
+            self.stats.latency.push((k, started.elapsed()));
+        } else if out.is_ok() {
+            if started.elapsed() > Duration::from_millis(100) {
+                self.stats.slow += 1;
+            }
             self.stats.latency.push((kind, started.elapsed()));
         }
         out
@@ -341,6 +353,7 @@ async fn set_up(sc: &Scenario, mine: &[usize], chaos: Chaos, seed: u64) -> Serve
         rng: Arc::new(Mutex::new(Rng(seed))),
         stats: Stats::default(),
         clock: 0,
+        fresh: false,
     };
     // Oldest first: the clock only moves forward.
     let mut order = mine.to_vec();
@@ -697,6 +710,7 @@ type Outcome = (
 async fn play(sc: Arc<Scenario>, mine: Vec<usize>, chaos: Chaos, seed: u64) -> Outcome {
     let mut s = set_up(&sc, &mine, chaos, seed).await;
     let mut rng = Rng(seed ^ 0xe2e);
+    let mut told: BTreeSet<(usize, String)> = BTreeSet::new();
 
     // (when, order within a second, sequence) -> what
     let mut agenda: BTreeMap<(i64, u8, u64), Event> = BTreeMap::new();
@@ -864,6 +878,11 @@ async fn play(sc: Arc<Scenario>, mine: Vec<usize>, chaos: Chaos, seed: u64) -> O
                         .unwrap()
                         .events(Timestamp(at));
                     for ev in events {
+                        // After a restart the simulator sends everything
+                        // again; a few of those repeats are enough.
+                        if !told.insert((*ti, ev.id.clone())) && !rng.chance(2) {
+                            continue;
+                        }
                         for _ in 0..=u8::from(rng.chance(20)) {
                             let when = at + rng.range(0, 3 * DAY);
                             let e = Event::Webhook(*ti, ev.clone());
@@ -1032,6 +1051,8 @@ async fn play(sc: Arc<Scenario>, mine: Vec<usize>, chaos: Chaos, seed: u64) -> O
 /// every title, and a title has at most one rental and one purchase price.
 fn scenario(params: GenParams) -> Scenario {
     let mut sc = generate(params);
+    // The server's simulator has its own terms; the oracle must know them.
+    sc.sim = SimConfig::default();
     for t in &mut sc.tenants {
         for p in &mut t.plans {
             p.access = None;
@@ -1079,6 +1100,7 @@ fn check(name: &str, params: GenParams, servers: usize, chaos: Chaos) {
         all.gave_up += s.gave_up;
         all.replays += s.replays;
         all.webhooks += s.webhooks;
+        all.slow += s.slow;
         all.latency.extend(s.latency);
     }
     let played = started.elapsed();
@@ -1126,6 +1148,7 @@ fn check(name: &str, params: GenParams, servers: usize, chaos: Chaos) {
             ms(v[v.len() - 1])
         );
     }
+    println!("commands over 100 ms: {}", all.slow);
     println!("mismatches vs oracle: {mismatches}");
     println!(
         "played in {:.0} s, all in {:.0} s",

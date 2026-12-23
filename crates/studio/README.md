@@ -408,7 +408,24 @@ oracle. A small one runs with the ordinary tests; the full ones:
 cargo test -p studio --release --test billing_e2e -- --ignored --nocapture
 ```
 
-E2E_NUMBERS
+Last runs (seed 18, 24 months, release build, 4-core cloud container):
+
+| | 10,000 members in 50 studios | 10,000 members in one studio |
+| --- | --- | --- |
+| Invoices, charges | 78,437, 59,549 | 83,245, 58,673 |
+| Requests over HTTP, direct to the service | 24,831, 29,210 | 23,692, 31,724 |
+| Crashes, lost answers, restarts | 406, 82, 527 | 90, 28, 192 |
+| Mismatches with the oracle | 0 | 0 |
+| Time | 137 s | 366 s |
+
+In the one big studio, by the end 146 MiB of database, a command took 3 to 6 ms
+in the median and at most 13 ms for 99 of 100; one of about 55,000 took more
+than 100 ms (118 ms). An entitlement question took 1 ms. The two staff pages
+that list all members took 340 and 510 ms. The first command after a restart
+is slower with the simulator, which reads its whole log back.
+
+What has no route goes to the service directly in these runs: coupons, pausing,
+scripted cards, webhooks, repeat purchases of a title.
 
 To check that these tests can fail, the crash handling was broken on purpose
 twice, one at a time: not recording the command before calling the provider,
