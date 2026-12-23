@@ -4,7 +4,7 @@
 
 use std::cell::Cell as StdCell;
 
-use super::tonight::{FnRanker, Play, RecentlyAdded, TonightRanker};
+use super::tonight::{Events, Mark, Play, RecentlyAdded, Recipe, TonightRanker};
 use super::*;
 use crate::rng::Generator;
 
@@ -605,13 +605,25 @@ async fn runs_are_deterministic_for_a_seed() {
     // The table is what --summary writes for sharing: no title, no member.
     let table = human(&one);
     assert!(table.contains("verdict"));
-    assert!(!table.contains("Synthetic") && !table.contains(OWNER) && !table.contains(OTHER));
-    assert!(
-        synth
-            .dated
-            .keys()
-            .all(|(_, id)| !table.contains(&id.to_string()))
-    );
+    // It covers the Tonight row's two rankings and their comparison too.
+    assert!(one["tonight"]["rankings"]["tonight"]["all"]["plays"].as_u64() > Some(0));
+    for line in [
+        "  tonight ",
+        "  recently_added ",
+        "tonight vs recently_added all",
+    ] {
+        assert!(table.contains(line), "{line:?} in {table}");
+    }
+    let tonight = one["tonight"].to_string();
+    for text in [&table, &tonight] {
+        assert!(!text.contains("Synthetic") && !text.contains(OWNER) && !text.contains(OTHER));
+        assert!(
+            synth
+                .dated
+                .keys()
+                .all(|(_, id)| !text.contains(&id.to_string()))
+        );
+    }
 }
 
 #[tokio::test]
@@ -656,7 +668,18 @@ async fn grader_scores_only_the_sealed_period_and_logs_each_look() {
         all["pos"].as_u64().unwrap() + all["neg"].as_u64().unwrap(),
         sealed
     );
-    assert!(out["tonight"]["scopes"]["all"]["plays"].as_u64().unwrap() > 0);
+    // The Tonight check too: the first plays of the sealed period, as totals.
+    let plays = tonight::load_plays(synth.dir.path(), None)
+        .unwrap()
+        .unwrap();
+    let mut seen = HashSet::new();
+    let sealed_firsts = plays
+        .iter()
+        .filter(|p| seen.insert((p.sub.clone(), p.title.clone())) && p.ts.as_str() >= seal)
+        .count();
+    let scored = |name: &str| out["tonight"]["rankings"][name]["all"]["plays"].as_u64();
+    assert!(scored("tonight") > Some(0) && scored("tonight") <= Some(sealed_firsts as u64));
+    assert_eq!(scored("tonight"), scored("recently_added"));
 
     let again = synth.run(&engine, &flags).await.unwrap();
     assert_eq!(again["grader_runs_logged"], 2);
@@ -935,6 +958,17 @@ fn opts_flags_and_dates() {
     }
 }
 
+struct FnRanker<F>(F);
+
+impl<F> TonightRanker for FnRanker<F>
+where
+    F: Fn(&[String], &str, &[Title]) -> Vec<Title>,
+{
+    async fn rank(&self, room: &[String], ts: &str, candidates: &[Title]) -> Result<Vec<Title>> {
+        Ok((self.0)(room, ts, candidates))
+    }
+}
+
 fn scope(from: Option<&'static str>) -> tonight::Scope<'static> {
     tonight::Scope {
         kinds: &["movie", "tv"],
@@ -995,24 +1029,24 @@ async fn tonight_ranks_what_was_owned_and_unwatched() {
     let ranker = RecentlyAdded {
         added: library.clone(),
     };
-    let out = tonight::evaluate(&ranker, "recently_added", &library, &plays, &scope(None)).await;
-    let all = &out["scopes"]["all"];
+    let events = Events::new(&library, &plays, &scope(None));
+    let out = events.report(&events.place(&ranker).await.unwrap());
+    let all = &out["all"];
     assert_eq!(all["plays"], 3, "{out}");
     assert_eq!(all["hit@5"]["value"], num(2.0 / 3.0));
     assert_eq!(all["hit@10"]["value"], 1.0);
     assert_eq!(all["mrr"]["value"], num((1.0 + 1.0 / 8.0 + 1.0) / 3.0));
-    assert_eq!(out["scopes"]["tv"]["plays"], 1);
-    assert_eq!(out["skipped"]["repeat_plays"], 1);
-    assert_eq!(out["skipped"]["title_not_in_library"], 1);
-    assert_eq!(out["skipped"]["played_before_added"], 1);
+    assert_eq!(out["tv"]["plays"], 1);
+    assert_eq!(events.skipped["repeat_plays"], 1);
+    assert_eq!(events.skipped["title_not_in_library"], 1);
+    assert_eq!(events.skipped["played_before_added"], 1);
     let (lo, hi) = (
         all["hit@5"]["lo"].as_f64().unwrap(),
         all["hit@5"]["hi"].as_f64().unwrap(),
     );
     assert!(lo <= 2.0 / 3.0 && 2.0 / 3.0 <= hi);
 
-    // A later recipe plugs in as a function of (room, timestamp, candidates);
-    // what it returns outside its candidates is ignored.
+    // What a ranker returns outside its candidates is ignored.
     let rooms = std::cell::RefCell::new(Vec::new());
     let oldest_first = FnRanker(|room: &[String], ts: &str, c: &[Title]| {
         rooms
@@ -1029,15 +1063,14 @@ async fn tonight_ranks_what_was_owned_and_unwatched() {
         );
         v
     });
-    let out = tonight::evaluate(&oldest_first, "oldest", &library, &plays, &scope(None)).await;
-    assert_eq!(out["ranking"], "oldest");
+    let out = events.report(&events.place(&oldest_first).await.unwrap());
     // Movie 4 is last of four, movie 1 first, the show last of six (the room
     // has seen movies 1, 4 and 8 between them).
     assert_eq!(
-        out["scopes"]["all"]["mrr"]["value"],
+        out["all"]["mrr"]["value"],
         num((0.25 + 1.0 + 1.0 / 6.0) / 3.0)
     );
-    assert_eq!(oldest_first.rank(&[], "", &[]).await.len(), 1);
+    assert_eq!(oldest_first.rank(&[], "", &[]).await.unwrap().len(), 1);
     let rooms = rooms.into_inner();
     assert_eq!(
         rooms[0],
@@ -1051,16 +1084,231 @@ async fn tonight_ranks_what_was_owned_and_unwatched() {
     assert_eq!(rooms[2].2, 6);
 
     // Scoring from a date on (the grader) still counts earlier plays as seen.
-    let late = tonight::evaluate(
-        &ranker,
-        "recently_added",
-        &library,
-        &plays,
-        &scope(Some("2030-01-11")),
-    )
-    .await;
-    assert_eq!(late["scopes"]["all"]["plays"], 1);
-    assert_eq!(late["skipped"]["repeat_plays"], 1);
+    let late = Events::new(&library, &plays, &scope(Some("2030-01-11")));
+    assert_eq!(late.place(&ranker).await.unwrap().len(), 1);
+    assert_eq!(late.skipped["repeat_plays"], 1);
+}
+
+const T: &str = "2030-03-04T20:00:00+00:00";
+
+fn movie(tmdb_id: i64) -> Title {
+    Title {
+        kind: "movie",
+        tmdb_id,
+    }
+}
+
+fn mark(sub: &str, id: i64, signal: &str, ts: &str) -> Mark {
+    Mark {
+        sub: sub.into(),
+        title: movie(id),
+        signal: signal.into(),
+        at: tonight::epoch(ts).unwrap(),
+    }
+}
+
+/// The real recipe over a made-up catalog: 160 movies in 8 clusters (id % 8),
+/// all owned since before the record. `A` likes cluster 1 before `T`.
+struct Room {
+    db: crate::recipes::tonight::tests::Db,
+    added: HashMap<Title, i64>,
+}
+
+const A: &str = "local:synth-a";
+const B: &str = "local:synth-b";
+
+impl Room {
+    async fn new() -> Room {
+        let at = tonight::epoch(PREHISTORY).unwrap();
+        Room {
+            db: crate::recipes::tonight::tests::db(160, 0).await,
+            added: (1..=160).map(|i| (movie(i), at)).collect(),
+        }
+    }
+
+    fn recipe<'a>(&'a self, marks: &[Mark], plays: &'a [Play]) -> Recipe<'a> {
+        Recipe {
+            pool: &self.db.pool,
+            added: &self.added,
+            plays,
+            marks: marks.to_vec(),
+            runtimes: HashMap::new(),
+            catalog: Default::default(),
+        }
+    }
+
+    /// The row at `ts`, over titles 41..=160.
+    async fn row(&self, r: &Recipe<'_>, room: &[&str], ts: &str) -> Vec<i64> {
+        let room: Vec<String> = room.iter().map(|m| m.to_string()).collect();
+        let candidates: Vec<Title> = (41..=160).map(movie).collect();
+        let ranked = r.rank(&room, ts, &candidates).await.unwrap();
+        ranked.into_iter().map(|t| t.tmdb_id).collect()
+    }
+}
+
+fn before() -> Vec<Mark> {
+    (0..5)
+        .map(|i| mark(A, 1 + 8 * i, "like", "2030-02-01T12:00:00+00:00"))
+        .chain((0..3).map(|i| mark(A, 2 + 8 * i, "dislike", "2030-02-02T12:00:00+00:00")))
+        .collect()
+}
+
+/// Everything a member could still do from `ts` on, all of it pointing away
+/// from what they liked before: judge the candidates and their neighbours,
+/// and play cluster 2 through.
+fn after(ts: &str) -> (Vec<Mark>, Vec<Play>) {
+    let mut marks = Vec::new();
+    let mut plays = Vec::new();
+    for sub in [A, B] {
+        for i in 0..20 {
+            marks.push(mark(sub, 1 + 8 * i, "dislike", ts));
+            marks.push(mark(sub, 4 + 8 * i, "reject", ts));
+            marks.push(mark(sub, 5 + 8 * i, "clicked", ts));
+            plays.push(play(sub, "movie", 2 + 8 * i, ts));
+        }
+        marks.push(mark(sub, 200, "watched", ts));
+    }
+    (marks, plays)
+}
+
+#[tokio::test]
+async fn a_future_signal_never_moves_an_earlier_tonight_row() {
+    let r = Room::new().await;
+    let known = before();
+    let clean = r.recipe(&known, &[]);
+    let alone = r.row(&clean, &[A], T).await;
+    assert_eq!(alone.len(), tonight::ROW);
+    // The taste is at work: cluster 1 leads, cluster 2 does not.
+    assert_eq!(alone[0] % 8, 1, "{alone:?}");
+    let both = r.row(&clean, &[A, B], T).await;
+
+    // At the very second of the play, a day later and a year later.
+    for ts in [T, "2030-03-05T20:00:00+00:00", "2031-03-04T20:00:00+00:00"] {
+        let (marks, plays) = after(ts);
+        let marks: Vec<Mark> = known.iter().cloned().chain(marks).collect();
+        let spoiled = r.recipe(&marks, &plays);
+        assert_eq!(r.row(&spoiled, &[A], T).await, alone, "planted at {ts}");
+        assert_eq!(r.row(&spoiled, &[A, B], T).await, both, "planted at {ts}");
+        // Nor does having ranked a later evening first, with one member's
+        // taste and models built from all of it.
+        let later = r.row(&spoiled, &[A], "2031-06-01T20:00:00+00:00").await;
+        assert_ne!(later, alone);
+        assert_eq!(r.row(&spoiled, &[A], T).await, alone, "after a later play");
+    }
+
+    // The same signals one second earlier are fair to use, and do count.
+    let (marks, plays) = after("2030-03-04T19:59:59+00:00");
+    let marks: Vec<Mark> = known.iter().cloned().chain(marks).collect();
+    let informed = r.recipe(&marks, &plays);
+    let row = r.row(&informed, &[A], T).await;
+    assert!(row.iter().all(|id| id % 8 != 1 && id % 8 != 4), "{row:?}");
+}
+
+#[tokio::test]
+async fn a_plays_own_early_signal_does_not_give_it_away() {
+    // The live `watched` signal lands 40% in, before the play's own date, and
+    // a verdict can follow it. For a title nobody had played, neither counts.
+    let r = Room::new().await;
+    let known = before();
+    let clean = r.row(&r.recipe(&known, &[]), &[A], T).await;
+    let mut marks = known.clone();
+    marks.push(mark(A, 60, "watched", "2030-03-04T19:20:00+00:00"));
+    marks.push(mark(A, 60, "like", "2030-03-04T19:50:00+00:00"));
+    let early = r.recipe(&marks, &[]);
+    assert_eq!(r.row(&early, &[A], T).await, clean);
+    // A click with no such mark was known before the play and stays.
+    let mut clicked = known;
+    clicked.extend((0..8).map(|i| mark(A, 44 + 8 * i, "clicked", "2030-03-01T19:00:00+00:00")));
+    assert_ne!(r.row(&r.recipe(&clicked, &[]), &[A], T).await, clean);
+}
+
+#[tokio::test]
+async fn sealed_rows_do_not_reach_the_tonight_check() {
+    let synth = Synth::build(200, 0.5, 8).await;
+    let seal = "2030-06-01";
+    let engine = Planted::new(&synth, &[("a", 1.0)]).sealed(seal, false);
+    let flags = ["--recipe", "a", "--seal-after", seal, "--resamples", "100"];
+    let honest = synth.run(&engine, &flags).await.unwrap();
+    assert!(honest["tonight"]["rankings"]["tonight"]["all"]["plays"].as_u64() > Some(0));
+
+    // Rewrite the sealed period: every owned title vetoed and played.
+    let pool = crate::db::open(&synth.dir.path().join("exchange.db"))
+        .await
+        .unwrap();
+    let path = synth.dir.path().join("plays.json");
+    let mut plays: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let owned = plays.as_array().unwrap().clone();
+    for p in &owned {
+        sqlx::query(
+            "INSERT OR IGNORE INTO user_feedback(sub, kind, tmdb_id, signal, ts)
+             VALUES (?, ?, ?, 'reject', '2030-06-01T00:00:00.000000+00:00')",
+        )
+        .bind(p["sub"].as_str())
+        .bind(p["kind"].as_str())
+        .bind(p["tmdbId"].as_i64())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut late = p.clone();
+        late["ts"] = json!("2030-06-01T20:15:00+00:00");
+        plays.as_array_mut().unwrap().push(late);
+    }
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    std::fs::write(&path, plays.to_string()).unwrap();
+    let out = synth.run(&engine, &flags).await.unwrap();
+    assert_eq!(out["tonight"], honest["tonight"]);
+}
+
+#[tokio::test]
+async fn the_tonight_verdict_needs_enough_plays_that_differ() {
+    // One first play a day of a different movie, 40 candidates throughout.
+    let library: HashMap<Title, i64> = (1..=100)
+        .map(|i| (movie(i), tonight::epoch(PREHISTORY).unwrap()))
+        .collect();
+    let plays: Vec<Play> = (0..60)
+        .map(|d| {
+            let ts = format!("{}T20:00:00+00:00", day(d));
+            play("m:a", "movie", 1 + d as i64, &ts)
+        })
+        .collect();
+    let events = Events::new(&library, &plays, &scope(None));
+    // The old ranking always misses; the new one hits the first `n` plays.
+    let miss: Vec<Option<usize>> = vec![Some(12); 60];
+    let hits = |n: usize| -> Vec<Option<usize>> {
+        (0..60).map(|i| Some(if i < n { 0 } else { 12 })).collect()
+    };
+    let call = |new: &Vec<Option<usize>>, old: &Vec<Option<usize>>| {
+        events.compare(new, old)["all"].clone()
+    };
+    // Nine hits against none is a tidy interval above zero, and too few.
+    let nine = call(&hits(9), &miss);
+    assert!(nine["hit@5_diff"]["value"].as_f64() > Some(0.0));
+    assert_eq!(nine["verdict"], "cannot tell");
+    assert!(nine["verdict_note"].is_string());
+    let win = call(&hits(40), &miss);
+    assert_eq!(
+        (&win["verdict"], &win["verdict_note"]),
+        (&json!("win"), &Value::Null)
+    );
+    assert_eq!(win["only_new_hits"], 40);
+    assert_eq!(call(&miss, &hits(40))["verdict"], "loss");
+    // Two rankings that each win half the plays: plenty of data, no winner.
+    let split = |odd: bool| -> Vec<Option<usize>> {
+        (0..60)
+            .map(|i| Some(if (i % 2 == 1) == odd { 0 } else { 12 }))
+            .collect()
+    };
+    let even = call(&split(true), &split(false));
+    assert_eq!(
+        (&even["verdict"], &even["verdict_note"]),
+        (&json!("cannot tell"), &Value::Null)
+    );
+    // Wins bunched in a few weeks widen the interval past the by-play one.
+    assert_eq!(call(&hits(20), &miss)["hit@5_diff"]["method"], "week");
 }
 
 #[test]

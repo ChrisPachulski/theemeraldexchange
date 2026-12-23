@@ -373,9 +373,9 @@ async fn generations(
         .collect())
 }
 
-type SignalSets = HashMap<(String, String), (HashSet<i64>, HashSet<i64>)>;
-
 /// (positives, negatives) by (sub, kind).
+pub(crate) type SignalSets = HashMap<(String, String), (HashSet<i64>, HashSet<i64>)>;
+
 async fn signals(pool: &SqlitePool, subs: &[String]) -> Result<SignalSets> {
     let rows: Vec<(String, String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT sub, kind, tmdb_id, signal FROM user_feedback
@@ -384,6 +384,13 @@ async fn signals(pool: &SqlitePool, subs: &[String]) -> Result<SignalSets> {
     .bind(subs_json(subs))
     .fetch_all(pool)
     .await?;
+    Ok(signal_sets(rows))
+}
+
+/// Folds (sub, kind, tmdb id, signal) rows into each member's sets.
+pub(crate) fn signal_sets(
+    rows: impl IntoIterator<Item = (String, String, i64, String)>,
+) -> SignalSets {
     let mut out = SignalSets::new();
     for (sub, kind, id, signal) in rows {
         let e = out.entry((sub, kind)).or_default();
@@ -397,7 +404,7 @@ async fn signals(pool: &SqlitePool, subs: &[String]) -> Result<SignalSets> {
     for (pos, neg) in out.values_mut() {
         pos.retain(|id| !neg.contains(id));
     }
-    Ok(out)
+    out
 }
 
 // --- the ranking -------------------------------------------------------------
@@ -760,21 +767,24 @@ fn reason(
     }
 }
 
+type Catalogs = HashMap<Kind, Arc<Catalog>>;
+
+/// The catalogs of the kinds among `req`'s candidates.
+async fn catalogs(pool: &SqlitePool, caches: &Caches, req: &Request) -> Result<Catalogs> {
+    let mut cats = Catalogs::new();
+    for k in [Kind::Movie, Kind::Tv] {
+        if req.candidates.iter().any(|c| c.kind == k) {
+            cats.insert(k, caches.catalog(pool, k.as_str(), false).await?);
+        }
+    }
+    Ok(cats)
+}
+
 /// Rank `req`'s candidates for its room. Slow only the first time a member is
 /// seen, or after their feedback or the catalog changed.
 pub async fn rank(pool: &SqlitePool, caches: &Arc<Caches>, req: Request) -> Result<Ranked> {
-    let now = req.now.unwrap_or_else(|| chrono::Utc::now().timestamp());
     let gens = generations(pool, &req.members).await?;
-    let mut kinds: Vec<Kind> = Vec::new();
-    for k in [Kind::Movie, Kind::Tv] {
-        if req.candidates.iter().any(|c| c.kind == k) {
-            kinds.push(k);
-        }
-    }
-    let mut cats: HashMap<Kind, Arc<Catalog>> = HashMap::new();
-    for k in &kinds {
-        cats.insert(*k, caches.catalog(pool, k.as_str(), false).await?);
-    }
+    let cats = catalogs(pool, caches, &req).await?;
     // Which (member, kind) entries are stale.
     let generation_of = |sub: &str, kind: Kind| -> Generation {
         gens.get(&(sub.to_string(), kind.as_str().to_string()))
@@ -782,8 +792,8 @@ pub async fn rank(pool: &SqlitePool, caches: &Arc<Caches>, req: Request) -> Resu
             .unwrap_or((0, None, 0.0))
     };
     let mut stale: Vec<(String, Kind)> = Vec::new();
-    for k in &kinds {
-        let cat_id = Arc::as_ptr(&cats[k]) as usize;
+    for (k, cat) in &cats {
+        let cat_id = Arc::as_ptr(cat) as usize;
         for m in &req.members {
             let fresh = caches
                 .tonight
@@ -794,8 +804,7 @@ pub async fn rank(pool: &SqlitePool, caches: &Arc<Caches>, req: Request) -> Resu
             }
         }
     }
-    let cold = !stale.is_empty();
-    let sets = if cold {
+    let sets = if !stale.is_empty() {
         let subs: Vec<String> = {
             let mut s: Vec<String> = stale.iter().map(|(m, _)| m.clone()).collect();
             s.sort();
@@ -807,23 +816,57 @@ pub async fn rank(pool: &SqlitePool, caches: &Arc<Caches>, req: Request) -> Resu
         SignalSets::new()
     };
 
-    let caches2 = caches.clone();
-    let stale_gens: Vec<(String, Kind, Generation)> = stale
+    let stale: Vec<Stale> = stale
         .into_iter()
         .map(|(m, k)| {
             let g = generation_of(&m, k);
             (m, k, g)
         })
         .collect();
+    rank_from(pool, cats, caches.tonight.clone(), stale, sets, req).await
+}
+
+/// [`rank`] for a replay: each member's judgments are `sets`, never the
+/// database's, and every model is fitted here and dropped here, so nothing
+/// known at one replayed moment can reach another. `caches` lends only its
+/// catalog.
+pub(crate) async fn rank_replayed(
+    pool: &SqlitePool,
+    caches: &Caches,
+    sets: SignalSets,
+    req: Request,
+) -> Result<Ranked> {
+    let cats = catalogs(pool, caches, &req).await?;
+    let stale = cats
+        .keys()
+        .flat_map(|k| req.members.iter().map(|m| (m.clone(), *k, (0, None, 0.0))))
+        .collect();
+    rank_from(pool, cats, Arc::default(), stale, sets, req).await
+}
+
+/// A (member, kind) whose taste must be built, and the generation to file it
+/// under.
+type Stale = (String, Kind, Generation);
+
+/// Builds the `stale` tastes from `sets` into `tastes`, then ranks.
+async fn rank_from(
+    pool: &SqlitePool,
+    cats: Catalogs,
+    tastes: Arc<TasteCache>,
+    stale: Vec<Stale>,
+    sets: SignalSets,
+    req: Request,
+) -> Result<Ranked> {
+    let now = req.now.unwrap_or_else(|| chrono::Utc::now().timestamp());
+    let cold = !stale.is_empty();
     // Off the async threads, and it runs to the end even if the caller hangs
     // up, so a cold build is not wasted.
     let work = tokio::task::spawn_blocking(move || {
         let empty = (HashSet::new(), HashSet::new());
-        for (m, k, g) in stale_gens {
-            let _one = caches2.tonight.building.lock().unwrap();
+        for (m, k, g) in stale {
+            let _one = tastes.building.lock().unwrap();
             let cat_id = Arc::as_ptr(&cats[&k]) as usize;
-            if caches2
-                .tonight
+            if tastes
                 .get(&m, k)
                 .is_some_and(|t| t.catalog == cat_id && t.generation == g)
             {
@@ -832,21 +875,21 @@ pub async fn rank(pool: &SqlitePool, caches: &Arc<Caches>, req: Request) -> Resu
             let (pos, neg) = sets
                 .get(&(m.clone(), k.as_str().to_string()))
                 .unwrap_or(&empty);
-            caches2.tonight.build(&m, k, &cats[&k], g, pos, neg);
+            tastes.build(&m, k, &cats[&k], g, pos, neg);
         }
         let inputs: HashMap<Kind, KindInput> = cats
             .iter()
             .map(|(k, cat)| {
-                let tastes = req
+                let room = req
                     .members
                     .iter()
-                    .filter_map(|m| caches2.tonight.get(m, *k))
+                    .filter_map(|m| tastes.get(m, *k))
                     .collect();
                 (
                     *k,
                     KindInput {
                         cat: cat.clone(),
-                        tastes,
+                        tastes: room,
                     },
                 )
             })
