@@ -29,6 +29,8 @@ const USAGE = `node scripts/antenna-bench/bench.mjs <zap|record|picture> [option
   --tuners N              tuners in the device (default 2)
   zap:     --n 40  --patterns surf,flip,random,mix  --lock-ms 0,1000  --timeout-ms 30000
            --dwell surf=1-3,flip=3-6,random=2-6
+           --quiet-cores 1.5  hold each click until other programs use fewer cores
+           --quiet-wait-s 30  ... for at most this long
   record:  --reps 3  --window-s 60  --faults ${RECORD_FAULTS.join(',')}  --fault-s 10  --restart-after-s 5  --parallel 3
   picture: --watch-s 12`
 
@@ -54,6 +56,8 @@ const { values: opt, positionals } = parseArgs({
     'restart-after-s': { type: 'string', default: '5' },
     parallel: { type: 'string', default: '3' },
     'watch-s': { type: 'string', default: '12' },
+    'quiet-cores': { type: 'string', default: '0' },
+    'quiet-wait-s': { type: 'string', default: '30' },
     help: { type: 'boolean', short: 'h' },
   },
 })
@@ -149,6 +153,19 @@ async function browserPage(url) {
   return { browser, page }
 }
 
+/** Hold the next click while something else is using the machine, for a while. */
+async function quiet() {
+  const limit = Number(opt['quiet-cores'])
+  if (!limit) return 0
+  const from = Date.now()
+  const probe = cpuMeter()
+  while (Date.now() - from < Number(opt['quiet-wait-s']) * 1000) {
+    await sleep(1500)
+    if (probe().other_cpu_cores < limit) break
+  }
+  return Date.now() - from
+}
+
 async function zap() {
   const timeoutMs = Number(opt['timeout-ms'])
   const page = await buildPage()
@@ -165,10 +182,12 @@ async function zap() {
       const samples = []
       for (const [i, step] of steps.entries()) {
         const c = s.channels[step.to]
+        const waited = await quiet()
+        meter()
         const r = await b.page.evaluate((a) => window.bench.zap(a), {
           channel: { id: c.id, name: c.name }, timeoutMs, dwellMs: step.dwell_ms,
         })
-        samples.push({ i, ...step, channel: c.number, file: c.file, ...r, ...meter() })
+        samples.push({ i, ...step, channel: c.number, file: c.file, ...r, ...meter(), quiet_wait_ms: waited })
         const x = samples.at(-1)
         console.error(`${opt.label ?? ''} lock${lockMs} ${pattern} ${i + 1}/${steps.length} ${step.setup ? '(setup) ' : ''}-> ${c.number} ${x.outcome} ${x.first_frame_ms ?? '-'} ms${x.error ? ` ${x.error}` : ''} other=${x.other_cpu_cores}`)
       }

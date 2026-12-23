@@ -114,7 +114,9 @@ placed by their neighbours).
 - The service, ffmpeg, Chromium and the tuner share one machine. Chromium
   decodes and paints in software. Each sample carries `other_cpu_cores` (CPU
   used by anything that is not the benchmark) and `load1`; rerun a cell that was
-  disturbed.
+  disturbed. On a shared machine `--quiet-cores 1.5` holds each click until
+  others use fewer than 1.5 cores, for at most `--quiet-wait-s`; the wait only
+  lengthens the dwell and is in the sample as `quiet_wait_ms`.
 - Not in the path: the real gateway (a small proxy stands in for it), TLS, the
   tunnel, a real network, a real tuner.
 - softtuner sends in real time from the first byte. An Xtream provider usually
