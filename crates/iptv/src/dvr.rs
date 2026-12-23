@@ -6,6 +6,12 @@
 //! under the upstream cap and defers while the cap is full. Mounted and
 //! scheduled only with DVR_ENABLED.
 //!
+//! An ffmpeg that dies inside the window (killed, crashed, upstream dropped)
+//! does not end the recording: the row stays `recording`, the slot is given
+//! back, and a later tick dials again after a growing delay ([`retry_delay`],
+//! at most [`MAX_DEATHS`] short-lived runs in a row). The new ffmpeg appends
+//! to the same file on the same timeline ([`resume_point`]).
+//!
 //! Hono keeps requireAuth, the live section, the rating cap and membership;
 //! this service checks the admin principal on schedule/delete and the
 //! recording token's kind and id on play.
@@ -60,12 +66,103 @@ const NO_MEDIA: &str = "ffmpeg recorded no media (file missing or empty)";
 
 /// Whether a recording's file exists and holds bytes. ffmpeg writes nothing
 /// (not even the mpegts tables) before its first copied packet, so a non-empty
-/// file is one with media in it; a resumed recording overwrites the earlier
-/// partial, so the file never holds anything but this recorder's output.
+/// file is one with media in it. A resumed recording appends to it, so media
+/// recorded before an interruption counts too.
 async fn has_media(path: impl AsRef<std::path::Path>) -> bool {
+    file_len(path).await > 0
+}
+
+async fn file_len(path: impl AsRef<std::path::Path>) -> u64 {
     tokio::fs::metadata(path)
         .await
-        .is_ok_and(|m| m.is_file() && m.len() > 0)
+        .map_or(0, |m| if m.is_file() { m.len() } else { 0 })
+}
+
+/// Deaths in a row, none after a healthy run, that end a recording early: the
+/// provider blocks accounts that keep reconnecting.
+const MAX_DEATHS: u32 = 8;
+/// A recorder that ran this long before it died starts the count over.
+const HEALTHY_RUN: chrono::Duration = chrono::Duration::minutes(5);
+/// A clean exit this close to the end of the window is the end of the
+/// recording: ffmpeg counts `-t` in stream time, and a feed that opens with a
+/// burst reaches it a little early. Any earlier, the upstream hung up.
+const END_SLACK_MS: f64 = 30_000.0;
+
+/// The wait before the redial that follows death number `deaths` (1-based):
+/// 10 s doubling to 5 minutes. The scheduler tick rounds it up.
+fn retry_delay(deaths: u32) -> chrono::Duration {
+    chrono::Duration::seconds((10i64 << deaths.saturating_sub(1).min(5)).min(300))
+}
+
+const TS_PACKET: usize = 188;
+/// How much of the file's end is searched for its last timestamp: seconds of
+/// even a UHD channel.
+const PTS_TAIL: u64 = 4 << 20;
+/// ffmpeg's mpegts muxer stamps its first packet 1.4 s after the output
+/// offset; starting that much earlier leaves a tenth of a second at the join.
+const MUX_LEAD_SECS: f64 = 1.3;
+
+/// Where the next ffmpeg continues an interrupted recording.
+struct ResumePoint {
+    /// Length of what is kept, in whole TS packets.
+    len: u64,
+    /// `-output_ts_offset` that puts the new packets after the kept ones.
+    /// None: the kept part carries no timestamp.
+    offset_secs: Option<f64>,
+}
+
+/// None when `path` holds nothing to continue. Only looks; see [`append_to`].
+fn resume_point(path: &std::path::Path) -> std::io::Result<Option<ResumePoint>> {
+    use std::io::{Read, Seek};
+    let mut f = match std::fs::File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        f => f?,
+    };
+    let len = f.metadata()?.len();
+    let len = len - len % TS_PACKET as u64;
+    if len == 0 {
+        return Ok(None);
+    }
+    let tail = len.min(PTS_TAIL - PTS_TAIL % TS_PACKET as u64);
+    f.seek(SeekFrom::Start(len - tail))?;
+    let mut buf = Vec::new();
+    f.take(tail).read_to_end(&mut buf)?;
+    let last = buf
+        .chunks_exact(TS_PACKET)
+        .filter_map(packet_pts)
+        .reduce(f64::max);
+    Ok(Some(ResumePoint {
+        len,
+        offset_secs: last.map(|pts| (pts - MUX_LEAD_SECS).max(0.0)),
+    }))
+}
+
+/// The file opened for appending, its half-written last packet cut off.
+fn append_to(path: &std::path::Path, len: u64) -> std::io::Result<std::fs::File> {
+    let f = std::fs::OpenOptions::new().append(true).open(path)?;
+    f.set_len(len)?;
+    Ok(f)
+}
+
+/// Seconds of the PTS in a TS packet that starts an audio or video PES.
+fn packet_pts(p: &[u8]) -> Option<f64> {
+    // Sync byte, payload_unit_start, payload present.
+    if p[0] != 0x47 || p[1] & 0x40 == 0 || p[3] & 0x10 == 0 {
+        return None;
+    }
+    let skip = if p[3] & 0x20 != 0 {
+        1 + p[4] as usize
+    } else {
+        0
+    };
+    let pes = p.get(4 + skip..)?;
+    let av = matches!(pes.get(3)?, 0xBD | 0xC0..=0xEF);
+    if pes[..3] != [0, 0, 1] || !av || pes.get(7)? & 0x80 == 0 {
+        return None;
+    }
+    let b: Vec<u64> = pes.get(9..14)?.iter().map(|b| u64::from(*b)).collect();
+    let pts = (b[0] >> 1 & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1;
+    Some(pts as f64 / 90_000.0)
 }
 
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
@@ -275,15 +372,19 @@ pub trait Recorder: Send + Sync {
     fn running(&self) -> HashSet<String>;
     /// Keep in-flight recordings' upstream slots alive between ticks.
     fn heartbeat(&self) {}
+    /// The window closed: forget any pending redial, and say what the last
+    /// recorder died of when one was pending.
+    fn end_gap(&self, _id: &str) -> Option<String> {
+        None
+    }
 }
 
 /// One scheduler pass. Stopping awaits the recorder, so `completed` is never
 /// written while ffmpeg still holds the file; the recorder's exit handler
 /// writes the real outcome and the write here only backstops a row still
 /// `recording` (an orphan whose window closed while the service was down):
-/// `completed` over the file it left, `failed` when there is none. A resumed
-/// recording re-captures the rest of its window into a fresh file (the
-/// pre-restart partial is not stitched in).
+/// `completed` over the file it left, `failed` when there is none. The same
+/// for a recording whose window closed before its next redial.
 pub async fn tick<R: Recorder>(
     pool: &SqlitePool,
     recorder: &R,
@@ -301,6 +402,12 @@ pub async fn tick<R: Recorder>(
         if running.contains(&r.id) {
             continue;
         }
+        // A cancel since the rows were read (stops above can take seconds)
+        // must not open a provider connection.
+        let status = get_recording(pool, &r.id).await?.map(|r| r.status);
+        if !matches!(status.as_deref(), Some("scheduled" | "recording")) {
+            continue;
+        }
         match recorder.start(&r) {
             // Deferred: recording yields to live viewers rather than opening
             // an over-cap connection that corrupts them.
@@ -308,7 +415,7 @@ pub async fn tick<R: Recorder>(
             // Only while still active: a child that already exited (or a
             // cancel) has written the real outcome.
             Ok(Some(path)) => {
-                sqlx::query(
+                let marked = sqlx::query(
                     "UPDATE dvr_recordings SET status='recording', file_path=?, error=NULL, updated_at=?
                       WHERE id=? AND status IN ('scheduled','recording')",
                 )
@@ -317,12 +424,22 @@ pub async fn tick<R: Recorder>(
                 .bind(&r.id)
                 .execute(pool)
                 .await?;
+                // Cancelled while it was being started: the cancel found
+                // nothing to stop, so stop it here.
+                if marked.rows_affected() == 0
+                    && get_recording(pool, &r.id)
+                        .await?
+                        .is_none_or(|r| r.status == "cancelled")
+                {
+                    recorder.stop(&r.id).await;
+                }
             }
             Err(e) => mark_status(pool, &r.id, "failed", None, Some(&e), now).await?,
         }
     }
     for r in plan.to_stop {
         recorder.stop(&r.id).await;
+        let died_of = recorder.end_gap(&r.id);
         let Some(row) = get_recording(pool, &r.id).await? else {
             continue;
         };
@@ -333,7 +450,10 @@ pub async fn tick<R: Recorder>(
             Some(path) if has_media(path).await => {
                 mark_status(pool, &r.id, "completed", None, None, now).await?
             }
-            _ => mark_status(pool, &r.id, "failed", None, Some(NO_MEDIA), now).await?,
+            _ => {
+                let error = died_of.as_deref().unwrap_or(NO_MEDIA);
+                mark_status(pool, &r.id, "failed", None, Some(error), now).await?
+            }
         }
     }
     for r in plan.to_miss {
@@ -361,11 +481,20 @@ pub fn spawn_scheduler<R: Recorder + 'static>(
     })
 }
 
-/// ffmpeg argv copying a live .ts stream to a file, bounded by `-t`. Every
+/// Where a recorder writes.
+pub enum Output<'a> {
+    /// Its own file, overwriting whatever is there.
+    File(&'a str),
+    /// stdout, opened on the end of an interrupted recording. The timestamps
+    /// go on from the offset, and the first packets say the counters restart.
+    Append { offset_secs: f64 },
+}
+
+/// ffmpeg argv copying a live .ts stream to `out`, bounded by `-t`. Every
 /// network hop, redirects included, goes through the egress proxy.
 pub fn build_record_args(
     upstream: &str,
-    file: &str,
+    out: Output,
     duration_secs: f64,
     proxy: &[String],
 ) -> Vec<String> {
@@ -377,9 +506,18 @@ pub fn build_record_args(
     a.extend_from_slice(proxy);
     a.extend(["-i", upstream, "-t"].map(String::from));
     a.push(secs.to_string());
-    // -y: a resumed recording re-captures into its existing <id>.ts, which
-    // ffmpeg under -nostdin would otherwise refuse (and still exit 0).
-    a.extend(["-c", "copy", "-f", "mpegts", "-y", file].map(String::from));
+    a.extend(["-c", "copy", "-f", "mpegts"].map(String::from));
+    // -y: an <id>.ts with nothing worth keeping is overwritten; ffmpeg under
+    // -nostdin would otherwise refuse (and still exit 0).
+    match out {
+        Output::File(file) => a.extend(["-y", file].map(String::from)),
+        Output::Append { offset_secs } => {
+            a.extend(["-mpegts_flags", "+initial_discontinuity"].map(String::from));
+            a.push("-output_ts_offset".into());
+            a.push(format!("{offset_secs:.3}"));
+            a.push("pipe:1".into());
+        }
+    }
     a
 }
 
@@ -414,6 +552,39 @@ struct Child {
     done: CancellationToken,
 }
 
+/// A recording between two ffmpegs: died inside its window, not dialed again
+/// yet. Held in memory only, so a restarted service redials at once.
+struct Gap {
+    deaths: u32,
+    not_before: DateTime<Utc>,
+    died_of: String,
+}
+
+/// How a recorder's ffmpeg ended.
+struct Exit {
+    code: Option<i32>,
+    signal: Option<i32>,
+    /// We sent the SIGTERM (stop, shutdown, or a recorder that never wrote).
+    termed: bool,
+    /// Stopped because it never wrote.
+    stalled: bool,
+    began: DateTime<Utc>,
+}
+
+impl Exit {
+    fn describe(&self) -> String {
+        if self.stalled {
+            return "ffmpeg got nothing from the channel".into();
+        }
+        if self.code == Some(0) {
+            return "the channel's stream ended early".into();
+        }
+        let code = self.code.map_or_else(|| "null".into(), |c| c.to_string());
+        let signal = self.signal.map(signal_name).unwrap_or_default();
+        format!("ffmpeg exited code={code} signal={signal}")
+    }
+}
+
 type Clock = Box<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 struct Shared {
@@ -428,6 +599,7 @@ struct Shared {
     kill_grace: Duration,
     first_bytes: Duration,
     children: Mutex<HashMap<String, Child>>,
+    gaps: Mutex<HashMap<String, Gap>>,
 }
 
 /// Spawns one ffmpeg per recording. Cheap to clone; clones share children.
@@ -468,6 +640,7 @@ impl FfmpegRecorder {
             kill_grace,
             first_bytes,
             children: Mutex::default(),
+            gaps: Mutex::default(),
         }))
     }
 
@@ -501,7 +674,22 @@ impl FfmpegRecorder {
         }
     }
 
-    async fn supervise(self, id: String, mut child: tokio::process::Child, ctl: Child) {
+    /// A cancelled recording that has no ffmpeg (any more): drop the pending
+    /// redial and what it had recorded.
+    async fn discard(&self, id: &str) {
+        self.0.gaps.lock().unwrap().remove(id);
+        let _ = tokio::fs::remove_file(self.file_path_for(id)).await;
+    }
+
+    /// `kept` is the length of the file the recorder started on.
+    async fn supervise(
+        self,
+        id: String,
+        mut child: tokio::process::Child,
+        ctl: Child,
+        kept: u64,
+        began: DateTime<Utc>,
+    ) {
         let sh = &self.0;
         if let Some(stderr) = child.stderr.take() {
             let (remux, id) = (sh.remux.clone(), id.clone());
@@ -526,7 +714,7 @@ impl FfmpegRecorder {
         // Resolves only for a recorder that has written nothing by the deadline.
         let silent = async {
             tokio::time::sleep(sh.first_bytes).await;
-            if has_media(&file).await {
+            if file_len(&file).await > kept {
                 std::future::pending::<()>().await;
             }
         };
@@ -541,7 +729,7 @@ impl FfmpegRecorder {
                 tracing::warn!(
                     recording_id = id,
                     waited_secs = sh.first_bytes.as_secs(),
-                    "dvr ffmpeg wrote nothing; stopping it for the next tick to dial again"
+                    "dvr ffmpeg wrote nothing; stopping it to dial again"
                 );
                 (termed, stalled) = (true, true);
                 terminate(&mut child, sh.kill_grace).await
@@ -553,7 +741,14 @@ impl FfmpegRecorder {
         };
         // Free the slot as soon as ffmpeg let go of the provider socket.
         sh.tracker.release(&record_session_id(&id));
-        if let Err(e) = self.finalize(&id, code, signal, termed, stalled).await {
+        let exit = Exit {
+            code,
+            signal,
+            termed,
+            stalled,
+            began,
+        };
+        if let Err(e) = self.finalize(&id, exit).await {
             tracing::warn!(recording_id = id, error = %e, "dvr finalize failed");
         }
         // Only now: until the outcome is written, running() keeps tick from
@@ -562,14 +757,7 @@ impl FfmpegRecorder {
         ctl.done.cancel();
     }
 
-    async fn finalize(
-        &self,
-        id: &str,
-        code: Option<i32>,
-        signal: Option<i32>,
-        termed: bool,
-        stalled: bool,
-    ) -> sqlx::Result<()> {
+    async fn finalize(&self, id: &str, exit: Exit) -> sqlx::Result<()> {
         let sh = &self.0;
         let Some(row) = get_recording(&sh.pool, id).await? else {
             return Ok(());
@@ -577,7 +765,7 @@ impl FfmpegRecorder {
         // A DELETE flipped it to cancelled and stopped us: the partial is
         // junk, removed now that ffmpeg released the descriptor.
         if row.status == "cancelled" {
-            let _ = tokio::fs::remove_file(self.file_path_for(id)).await;
+            self.discard(id).await;
             return Ok(());
         }
         // 'scheduled': the child exited before tick marked it recording.
@@ -587,16 +775,20 @@ impl FfmpegRecorder {
         let now = (sh.now)();
         // Exited because of a SIGTERM: killed by it, or (real ffmpeg) trapped
         // our SIGTERM and exited 255.
-        let sigtermed = signal == Some(libc::SIGTERM)
-            || (termed && signal.is_none() && code == Some(FFMPEG_SIGNALLED_EXIT));
-        // A SIGTERM inside the window is an interruption (shutdown, deploy),
-        // not a finished recording: leave the row for the next tick to resume.
-        // The same for a recorder stopped because it never wrote, however it
-        // died.
-        if (sigtermed || stalled) && ms(&row.stop_utc) > now_ms(now) {
+        let sigtermed = exit.signal == Some(libc::SIGTERM)
+            || (exit.termed && exit.signal.is_none() && exit.code == Some(FFMPEG_SIGNALLED_EXIT));
+        let left_ms = ms(&row.stop_utc) - now_ms(now);
+        // Our own stop inside the window is a shutdown (a deploy), not a
+        // finished recording: leave the row for the next boot to resume.
+        if exit.termed && !exit.stalled && left_ms > 0.0 {
             return Ok(());
         }
-        if sigtermed || code == Some(0) {
+        let at_the_end = exit.code == Some(0) && left_ms <= END_SLACK_MS;
+        if left_ms > 0.0 && !at_the_end {
+            return self.interrupted(id, &exit, now).await;
+        }
+        self.0.gaps.lock().unwrap().remove(id);
+        if sigtermed || exit.code == Some(0) {
             // Ending on time is not enough: `completed` is a file to play.
             if has_media(self.file_path_for(id)).await {
                 mark_status(&sh.pool, id, "completed", None, None, now).await
@@ -605,17 +797,80 @@ impl FfmpegRecorder {
                 mark_status(&sh.pool, id, "failed", None, Some(NO_MEDIA), now).await
             }
         } else {
-            let code = code.map_or_else(|| "null".into(), |c| c.to_string());
-            let signal = signal.map(signal_name).unwrap_or_default();
-            let error = format!("ffmpeg exited code={code} signal={signal}");
-            mark_status(&sh.pool, id, "failed", None, Some(&error), now).await
+            mark_status(&sh.pool, id, "failed", None, Some(&exit.describe()), now).await
         }
+    }
+
+    /// ffmpeg died inside the window. The row stays `recording` and a tick
+    /// after the delay dials again, until too many deaths in a row. Then it
+    /// ends like one whose window closed: `completed` over the media it has
+    /// (an event channel off air before its padded window is over), `failed`
+    /// with the reason without any. The reason is only logged for a completed
+    /// row: clients show a stored error whatever the status.
+    async fn interrupted(&self, id: &str, exit: &Exit, now: DateTime<Utc>) -> sqlx::Result<()> {
+        let sh = &self.0;
+        let died_of = exit.describe();
+        let healthy = !exit.stalled && now - exit.began >= HEALTHY_RUN;
+        let deaths = {
+            let mut gaps = sh.gaps.lock().unwrap();
+            let before = if healthy {
+                0
+            } else {
+                gaps.get(id).map_or(0, |g| g.deaths)
+            };
+            let deaths = before + 1;
+            if deaths < MAX_DEATHS {
+                let gap = Gap {
+                    deaths,
+                    not_before: now + retry_delay(deaths),
+                    died_of: died_of.clone(),
+                };
+                gaps.insert(id.into(), gap);
+            } else {
+                gaps.remove(id);
+            }
+            deaths
+        };
+        if deaths < MAX_DEATHS {
+            tracing::warn!(
+                recording_id = id,
+                died_of,
+                deaths,
+                retry_in_secs = retry_delay(deaths).num_seconds(),
+                "dvr recording interrupted; it resumes while its window is open"
+            );
+            return Ok(());
+        }
+        let media = has_media(self.file_path_for(id)).await;
+        tracing::warn!(
+            recording_id = id,
+            died_of,
+            deaths,
+            media,
+            "dvr recording given up"
+        );
+        if media {
+            return mark_status(&sh.pool, id, "completed", None, None, now).await;
+        }
+        let error = format!("{died_of} (gave up after {deaths} tries)");
+        mark_status(&sh.pool, id, "failed", None, Some(&error), now).await
     }
 }
 
 impl Recorder for FfmpegRecorder {
     fn start(&self, rec: &Recording) -> Result<Option<String>, String> {
         let sh = &self.0;
+        let now = (sh.now)();
+        // Interrupted a moment ago: the provider blocks reconnect churn.
+        if sh
+            .gaps
+            .lock()
+            .unwrap()
+            .get(&rec.id)
+            .is_some_and(|g| now < g.not_before)
+        {
+            return Ok(None);
+        }
         if sh.cap > 0 && self.upstream_in_use() >= sh.cap {
             // A feed check's capture never delays a recording past the next tick.
             sh.remux.preempt_aux("dvr");
@@ -659,17 +914,39 @@ impl Recorder for FfmpegRecorder {
         if let Err(e) = std::fs::create_dir_all(&sh.dir) {
             return fail(format!("dvr dir: {e}"));
         }
-        let path = self.file_path_for(&rec.id).to_string_lossy().into_owned();
-        let secs = (ms(&rec.stop_utc) - now_ms((sh.now)())) / 1000.0;
-        let args = build_record_args(
-            &live_url(&creds, rec.channel_stream_id),
-            &path,
-            secs,
-            &proxy,
-        );
+        let file = self.file_path_for(&rec.id);
+        let path = file.to_string_lossy().into_owned();
+        // Media from before an interruption (or a restart of this service) is
+        // kept: this ffmpeg writes on at the end of it.
+        let resumed = resume_point(&file)
+            .and_then(|p| p.map(|p| Ok((append_to(&file, p.len)?, p))).transpose());
+        let (stdout, out, kept) = match resumed {
+            Ok(None) => (Stdio::null(), Output::File(&path), 0),
+            Ok(Some((end, p))) => {
+                // No timestamp to go on from: the time since the start.
+                let offset_secs = p
+                    .offset_secs
+                    .unwrap_or_else(|| ((now_ms(now) - ms(&rec.start_utc)) / 1000.0).max(0.0));
+                tracing::info!(
+                    recording_id = rec.id,
+                    kept_bytes = p.len,
+                    offset_secs,
+                    "dvr recording resumed"
+                );
+                (end.into(), Output::Append { offset_secs }, p.len)
+            }
+            // Deferred, not failed: overwriting would lose the earlier part.
+            Err(e) => {
+                tracing::warn!(recording_id = rec.id, error = %e, "dvr file not readable; retrying");
+                sh.tracker.release(&session);
+                return Ok(None);
+            }
+        };
+        let secs = (ms(&rec.stop_utc) - now_ms(now)) / 1000.0;
+        let args = build_record_args(&live_url(&creds, rec.channel_stream_id), out, secs, &proxy);
         let child = launch::command(Tool::Ffmpeg, &sh.ffmpeg, &args).and_then(|mut cmd| {
             cmd.stdin(Stdio::null())
-                .stdout(Stdio::null())
+                .stdout(stdout)
                 .stderr(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
@@ -695,7 +972,10 @@ impl Recorder for FfmpegRecorder {
             path.clone().into(),
             ctl.done.clone(),
         ));
-        tokio::spawn(self.clone().supervise(rec.id.clone(), child, ctl));
+        tokio::spawn(
+            self.clone()
+                .supervise(rec.id.clone(), child, ctl, kept, now),
+        );
         Ok(Some(path))
     }
 
@@ -717,6 +997,10 @@ impl Recorder for FfmpegRecorder {
         for id in self.0.children.lock().unwrap().keys() {
             self.0.tracker.heartbeat(&record_session_id(id));
         }
+    }
+
+    fn end_gap(&self, id: &str) -> Option<String> {
+        Some(self.0.gaps.lock().unwrap().remove(id)?.died_of)
     }
 }
 
@@ -846,9 +1130,14 @@ pub(crate) async fn delete_route(
         .await
         .map_err(db)?
         .ok_or_else(not_found)?;
-    if rec.status == "recording" {
+    if outcome == "cancelled" {
+        // Whatever the row said above: a tick may have started it since. With
+        // no ffmpeg (between two of them), this is what drops the partial.
         if let Some(d) = s.dvr.clone() {
-            tokio::spawn(async move { d.stop(&id).await });
+            tokio::spawn(async move {
+                d.stop(&id).await;
+                d.discard(&id).await;
+            });
         }
     } else if outcome == "deleted"
         && let Some(path) = rec.file_path

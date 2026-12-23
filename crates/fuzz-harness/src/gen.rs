@@ -951,6 +951,42 @@ pub fn bytes(r: &mut Rng) -> Vec<u8> {
         .collect()
 }
 
+/// A transport stream: programme tables and picture and sound packets with
+/// plausible headers over random contents, now and then cut short.
+pub fn transport(r: &mut Rng) -> Vec<u8> {
+    let mut out = vec![r.next_u64() as u8];
+    for i in 0..r.below(60) {
+        let mut p: Vec<u8> = (0..188).map(|_| r.next_u64() as u8).collect();
+        let (pid, start): (u16, &[u8]) = match if i < 2 { i } else { r.below(5) } {
+            0 => (0, &[0, 0, 0xB0, 13, 0, 1, 0xC1, 0, 0, 0, 1, 0xF0, 0]),
+            1 => (
+                0x1000,
+                &[
+                    0, 2, 0xB0, 23, 0, 1, 0xC1, 0, 0, 0xE1, 0, 0xF0, 0, 0x1B, 0xE1, 0, 0xF0, 0,
+                    0x0F, 0xE1, 1, 0xF0, 0,
+                ],
+            ),
+            2 => (0x100, &[0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5]),
+            3 => (0x101, &[0, 0, 1, 0xC0, 0, 0, 0x80, 0xC0, 10]),
+            _ => (r.below(0x2000) as u16, &[]),
+        };
+        p[..4].copy_from_slice(&[0x47, 0x40 | (pid >> 8) as u8, pid as u8, 0x10]);
+        p[4..4 + start.len()].copy_from_slice(start);
+        // An adaptation field of any length, a table length out of range.
+        if r.chance(6) {
+            p[3] = 0x30;
+        }
+        if r.chance(8) {
+            p[7] = r.next_u64() as u8;
+        }
+        if r.chance(20) {
+            p.truncate(r.below(188));
+        }
+        out.extend(p);
+    }
+    out
+}
+
 pub fn text(r: &mut Rng) -> Vec<u8> {
     match r.below(4) {
         0 => nasty(r).into_bytes(),

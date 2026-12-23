@@ -58,6 +58,7 @@ pub static ALL: &[Target] = &[
     t("m3u", iptv::fuzz_api::m3u, &[g::lines, g::headers]),
     t("hls_manifest", iptv::fuzz_api::hls_manifest, &[g::hls]),
     t("remux_manifest", iptv::fuzz_api::remux_manifest, &[g::hls]),
+    t("live_feed", iptv::fuzz_api::live_feed, &[g::transport, g::headers, g::bytes]),
     // ffmpeg output read by iptv.
     t("ffmpeg_stderr", iptv::fuzz_api::ffmpeg_stderr, &[g::stderr]),
     t("picture_sample", iptv::fuzz_api::picture_sample, &[g::framecrc, g::hls]),
