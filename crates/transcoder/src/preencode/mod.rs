@@ -15,7 +15,8 @@
 //!   concurrency permit.
 //! * [`serve`] — the playlist a pre-encoded session hands each kind of client.
 //! * [`telemetry`] — play counters and the play log.
-//! * [`predict`] — which titles to encode tonight, from [`history`].
+//! * [`predict`] — which titles to encode tonight, from [`history`];
+//!   [`nightly`] turns that into the queue file.
 //! * [`replay`] — how often that guess would have been right; [`synth`] makes
 //!   the synthetic households its tests use.
 //!
@@ -31,6 +32,7 @@
 //! encoder, a re-grabbed file) changes the key and misses.
 
 pub mod history;
+pub mod nightly;
 pub mod predict;
 pub mod replay;
 pub mod serve;

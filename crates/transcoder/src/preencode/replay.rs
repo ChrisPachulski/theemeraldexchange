@@ -11,10 +11,10 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::history::Dataset;
+use super::history::{Dataset, logged_profiles};
 use super::predict::{
     ExternalScore, FileFacts, FileId, Need, PROFILE_WEB_H264, Plan, PlayEvent, PredictConfig,
-    PredictInput, Signal, StoreEntry, Ts, encode_shape, ladder_size_bytes, predict, profile_caps,
+    PredictInput, Signal, StoreEntry, Ts, encode_shape, ladder_size_bytes, predict,
 };
 
 const DAY: Ts = 86_400;
@@ -194,22 +194,7 @@ fn profiles_known(
             p.clone_from(forced);
         }
     }
-    let mut logged: BTreeMap<(&str, &str), u64> = BTreeMap::new();
-    for e in history {
-        if let Some(p) = &e.profile {
-            *logged.entry((e.member.as_str(), p.as_str())).or_default() += 1;
-        }
-    }
-    let mut best: BTreeMap<&str, (u64, &str)> = BTreeMap::new();
-    for ((member, profile), n) in logged {
-        let top = best.entry(member).or_insert((0, profile));
-        if n > top.0 {
-            *top = (n, profile);
-        }
-    }
-    for (member, (_, profile)) in best {
-        out.insert(member.to_string(), profile.to_string());
-    }
+    out.extend(logged_profiles(history));
     out
 }
 
@@ -276,6 +261,7 @@ pub fn replay(ds: &Dataset, predictor: &dyn Predictor, cfg: &ReplayConfig) -> Re
             history: &history,
             member_profiles: &profiles,
             default_profile,
+            profiles: &ds.profiles,
             store: &entries,
             external: &external,
             budget_bytes: cfg.budget_bytes,
@@ -336,7 +322,10 @@ pub fn replay(ds: &Dataset, predictor: &dyn Predictor, cfg: &ReplayConfig) -> Re
                 .or(cfg.forced_profile.as_deref())
                 .or(ds.member_profiles.get(&play.member).map(String::as_str))
                 .unwrap_or(&cfg.default_profile);
-            let need = profile_caps(profile).map(|caps| encode_shape(file, &caps).need);
+            let need = ds
+                .profiles
+                .get(profile)
+                .map(|caps| encode_shape(file, &caps).need);
             let need = match need {
                 Some(Need::DirectPlay) => {
                     report.direct_plays += 1;
@@ -515,7 +504,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::super::predict::testkit::{D, T0, direct, episode, movie, play};
-    use super::super::predict::{PROFILE_APPLE_NATIVE, PlaySource};
+    use super::super::predict::{PROFILE_APPLE_NATIVE, PlaySource, ProfileBook};
     use super::super::synth::{Household, SynthConfig, generate};
     use super::*;
 
@@ -792,6 +781,7 @@ mod tests {
             history: &ds.plays,
             member_profiles: &BTreeMap::new(),
             default_profile: PROFILE_WEB_H264,
+            profiles: &ProfileBook::default(),
             store: &[],
             external: &[],
             budget_bytes: GB,

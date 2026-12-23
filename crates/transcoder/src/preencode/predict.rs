@@ -15,7 +15,8 @@ use media_core::capability::ClientCaps;
 use media_core::models::{AudioTrack, MediaFileRow};
 use serde::{Deserialize, Serialize};
 
-use crate::plan::{TranscodePlan, VideoOp, plan_transcode};
+use super::types::CapsProfile;
+use crate::plan::{TranscodePlan, VideoOp, plan_transcode, plan_transcode_forced};
 
 /// Unix seconds, UTC.
 pub type Ts = i64;
@@ -23,20 +24,6 @@ pub type FileId = i64;
 
 const DAY: f64 = 86_400.0;
 const GB: f64 = 1_000_000_000.0;
-
-// TODO(merge): replace with preencode::types
-/// One line of the queue the overnight worker consumes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PreencodeJob {
-    pub file_id: FileId,
-    /// Empty when the caller had no `file_id -> path` map (the export carries
-    /// no paths); the worker then resolves the path from `media_files`.
-    pub source_path: String,
-    /// Name of a client caps profile, see [`profile_caps`].
-    pub profile: String,
-    /// Higher is more valuable. The store evicts in ascending order.
-    pub priority: f64,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,7 +149,15 @@ pub struct PlayEvent {
 
 // ── Client profiles and the need for a transcode ─────────────────────────
 
-/// The web SPA's conservative `browserCaps()` baseline.
+// The named profiles are stand-ins for the offline replay, where no real
+// client profile was recorded. They follow what the clients send (the web's
+// `buildProbedCaps()` in `src/lib/api/media.ts`; the Apple apps'
+// `PlaybackCaps.appleNative`), but a browser's probe depends on the machine it
+// runs on, so they are approximations and are NEVER written to a queue: only a
+// profile recorded in `plays.jsonl` is.
+
+/// A browser with hls.js and no hardware HEVC (what Chrome and Firefox probe
+/// to on most machines): H.264, stereo AAC, alternate audio.
 pub const PROFILE_WEB_H264: &str = "web_h264";
 /// A browser whose probe proved HEVC decode (fMP4 HEVC over hls.js).
 pub const PROFILE_WEB_HEVC: &str = "web_hevc";
@@ -174,23 +169,25 @@ fn strs(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// The caps a named profile stands for, or `None` for an unknown name.
-pub fn profile_caps(name: &str) -> Option<ClientCaps> {
-    match name {
-        PROFILE_WEB_H264 => Some(ClientCaps {
+/// The stand-in a named profile stands for, or `None` for an unknown name.
+pub fn profile_caps(name: &str) -> Option<CapsProfile> {
+    let caps = match name {
+        PROFILE_WEB_H264 => ClientCaps {
             containers: strs(&["mp4"]),
             video_codecs: strs(&["h264"]),
             max_height: Some(2160),
+            alt_audio: true,
             ..ClientCaps::default()
-        }),
-        PROFILE_WEB_HEVC => Some(ClientCaps {
+        },
+        PROFILE_WEB_HEVC => ClientCaps {
             containers: strs(&["mp4"]),
             video_codecs: strs(&["h264", "hevc"]),
             max_height: Some(2160),
             hls_fmp4_hevc: true,
+            alt_audio: true,
             ..ClientCaps::default()
-        }),
-        PROFILE_APPLE_NATIVE => Some(ClientCaps {
+        },
+        PROFILE_APPLE_NATIVE => ClientCaps {
             containers: strs(&["mp4"]),
             video_codecs: strs(&["h264", "hevc"]),
             max_height: Some(2160),
@@ -200,8 +197,45 @@ pub fn profile_caps(name: &str) -> Option<ClientCaps> {
             hls_fmp4_hevc: true,
             native_hls: true,
             ..ClientCaps::default()
-        }),
-        _ => None,
+        },
+        _ => return None,
+    };
+    Some(CapsProfile::from_request(&caps, false))
+}
+
+/// The client profiles a prediction may name: the ones really recorded in the
+/// play log, by [`CapsProfile::key`], and behind them the named stand-ins.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileBook {
+    real: BTreeMap<String, CapsProfile>,
+}
+
+impl ProfileBook {
+    /// Record a profile a client really sent; returns its key.
+    pub fn insert(&mut self, profile: &CapsProfile) -> String {
+        let canonical = profile.canonical();
+        let key = canonical.key();
+        self.real.insert(key.clone(), canonical);
+        key
+    }
+
+    /// The profile `name` stands for: a recorded one, else a named stand-in.
+    pub fn get(&self, name: &str) -> Option<CapsProfile> {
+        self.real.get(name).cloned().or_else(|| profile_caps(name))
+    }
+
+    /// True when `name` is a profile a client really sent.
+    pub fn is_real(&self, name: &str) -> bool {
+        self.real.contains_key(name)
+    }
+
+    pub fn has_real(&self) -> bool {
+        !self.real.is_empty()
+    }
+
+    /// Keys of the recorded profiles, in order.
+    pub fn real_keys(&self) -> Vec<String> {
+        self.real.keys().cloned().collect()
     }
 }
 
@@ -236,8 +270,14 @@ pub struct EncodeShape {
 
 /// Runs the transcoder's own planner, so "would this play transcode" means
 /// here exactly what it means at Play.
-pub fn encode_shape(file: &FileFacts, caps: &ClientCaps) -> EncodeShape {
-    match plan_transcode(&file.media_row(), caps) {
+pub fn encode_shape(file: &FileFacts, profile: &CapsProfile) -> EncodeShape {
+    let (row, caps) = (file.media_row(), profile.to_caps());
+    let plan = if profile.force_transcode {
+        plan_transcode_forced(&row, &caps)
+    } else {
+        plan_transcode(&row, &caps)
+    };
+    match plan {
         TranscodePlan::DirectPlay { .. } => EncodeShape {
             need: Need::DirectPlay,
             out_height: None,
@@ -466,9 +506,11 @@ pub struct PredictInput<'a> {
     pub files: &'a [FileFacts],
     /// Ordered by `start`.
     pub history: &'a [PlayEvent],
-    /// Member to caps profile; members not listed get `default_profile`.
+    /// Member to profile name; members not listed get `default_profile`.
     pub member_profiles: &'a BTreeMap<String, String>,
     pub default_profile: &'a str,
+    /// What the profile names stand for.
+    pub profiles: &'a ProfileBook,
     pub store: &'a [StoreEntry],
     pub external: &'a [ExternalScore],
     pub budget_bytes: u64,
@@ -537,22 +579,6 @@ pub struct Plan {
     pub evict: Vec<Eviction>,
     /// Every candidate over the probability floor, ranked, selected or not.
     pub ranked: Vec<Candidate>,
-}
-
-impl Plan {
-    /// The queue for the worker. `paths` maps file ids to source paths; a
-    /// missing id leaves `source_path` empty.
-    pub fn to_jobs(&self, paths: &BTreeMap<FileId, String>) -> Vec<PreencodeJob> {
-        self.jobs
-            .iter()
-            .map(|c| PreencodeJob {
-                file_id: c.file_id,
-                source_path: paths.get(&c.file_id).cloned().unwrap_or_default(),
-                profile: c.profile.clone(),
-                priority: c.priority,
-            })
-            .collect()
-    }
 }
 
 // ── Signals ──────────────────────────────────────────────────────────────
@@ -939,7 +965,7 @@ pub fn rank(
     }
     let mut ranked = Vec::new();
     for ((file_id, profile), reasons) in grouped {
-        let (Some(file), Some(caps)) = (files.get(&file_id), profile_caps(&profile)) else {
+        let (Some(file), Some(caps)) = (files.get(&file_id), input.profiles.get(&profile)) else {
             continue;
         };
         let shape = encode_shape(file, &caps);
@@ -991,7 +1017,9 @@ pub fn predict(
     for (key, entry) in &stored {
         let cand = scored.get(key);
         let age = days_between(entry.created_at, input.now);
-        let reason = if !known.contains(&entry.file_id) || profile_caps(&entry.profile).is_none() {
+        let reason = if !known.contains(&entry.file_id)
+            || input.profiles.get(&entry.profile).is_none()
+        {
             Some(EvictReason::Gone)
         } else if cand.is_none() {
             Some(EvictReason::Cold)
@@ -1163,6 +1191,7 @@ pub(crate) mod testkit {
         pub files: Vec<FileFacts>,
         pub history: Vec<PlayEvent>,
         pub profiles: BTreeMap<String, String>,
+        pub book: ProfileBook,
         pub store: Vec<StoreEntry>,
         pub external: Vec<ExternalScore>,
         pub budget_bytes: u64,
@@ -1176,6 +1205,7 @@ pub(crate) mod testkit {
                 files,
                 history,
                 profiles: BTreeMap::new(),
+                book: ProfileBook::default(),
                 store: Vec::new(),
                 external: Vec::new(),
                 budget_bytes: 1_000_000_000_000,
@@ -1190,6 +1220,7 @@ pub(crate) mod testkit {
                 history: &self.history,
                 member_profiles: &self.profiles,
                 default_profile: PROFILE_WEB_H264,
+                profiles: &self.book,
                 store: &self.store,
                 external: &self.external,
                 budget_bytes: self.budget_bytes,
@@ -1760,18 +1791,38 @@ mod tests {
     }
 
     #[test]
-    fn job_queue_carries_the_path_when_one_is_known() {
-        let fx = Fixture::new(season(1, 3), vec![play("m1", 101, T0 - D, true)]);
-        let plan = predict(&fx.input(T0), &PredictConfig::default(), &ladder_size_bytes);
-        let paths = BTreeMap::from([(102, "/media/x.mkv".to_string())]);
-        let jobs = plan.to_jobs(&paths);
-        assert_eq!(jobs[0].file_id, 102);
-        assert_eq!(jobs[0].source_path, "/media/x.mkv");
-        assert_eq!(jobs[0].profile, PROFILE_WEB_H264);
-        let json = serde_json::to_string(&jobs[0]).unwrap();
-        assert_eq!(
-            serde_json::from_str::<PreencodeJob>(&json).unwrap(),
-            jobs[0]
+    fn a_recorded_profile_is_used_under_its_key_and_honours_force_transcode() {
+        // A real client: H.264 only, capped at 720p, asking for buffered delivery.
+        let real = CapsProfile {
+            max_height: Some(720),
+            force_transcode: true,
+            ..profile_caps(PROFILE_WEB_H264).unwrap()
+        };
+        let mut fx = Fixture::new(
+            season(1, 3).into_iter().map(direct).collect(),
+            vec![play("m1", 101, T0 - D, true)],
         );
+        let key = fx.book.insert(&real);
+        assert_eq!(key, real.key());
+        assert!(fx.book.is_real(&key) && !fx.book.is_real(PROFILE_WEB_H264));
+        assert_eq!(fx.book.get(&key), Some(real.clone()));
+        assert!(
+            fx.book.get(PROFILE_WEB_H264).is_some(),
+            "stand-ins stay behind"
+        );
+        fx.profiles.insert("m1".into(), key.clone());
+        // Direct-play files, but the client forces HLS: a copy-remux.
+        let plan = predict(&fx.input(T0), &PredictConfig::default(), &ladder_size_bytes);
+        assert_eq!(plan.jobs[0].profile, key);
+        assert_eq!(plan.jobs[0].need, Need::Remux);
+        // An entry stored for a profile nobody knows is let go.
+        fx.store = vec![StoreEntry {
+            file_id: 102,
+            profile: "0123456789abcdef".into(),
+            bytes: 5,
+            created_at: T0 - D,
+        }];
+        let plan = predict(&fx.input(T0), &PredictConfig::default(), &ladder_size_bytes);
+        assert_eq!(plan.evict[0].reason, EvictReason::Gone);
     }
 }
