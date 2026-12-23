@@ -86,11 +86,9 @@ def docker_compose(args: list[str], cwd: Path, env_file: Path | None = None) -> 
 
 def load_compose(path: Path) -> dict:
     """The compose model with every profile enabled and nothing interpolated."""
-    empty = path.parent / ".gate-empty-env"
     r = docker_compose(["-f", str(path), "--profile", "*", "config", "--no-interpolate", "--format", "json"], path.parent)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip() or "docker compose config failed")
-    _ = empty
     return json.loads(r.stdout)
 
 

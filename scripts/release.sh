@@ -238,8 +238,10 @@ stage_sign() {
   [[ -f "$manifest" ]] || { err "no release-manifest.json — run the bundle stage first"; return 1; }
   local keydir key pub
   keydir=$(mktemp -d); chmod 700 "$keydir"
+  # Each stage runs in its own subshell: this EXIT trap removes the key
+  # material however the stage ends (a RETURN trap would be skipped by set -e).
   # shellcheck disable=SC2064
-  trap "rm -rf '$keydir'" RETURN
+  trap "rm -rf '$keydir'" EXIT
   key="$keydir/key.pem"; pub="$keydir/pub.pem"
   rm -f "$OUT/DRY-RUN-SIGNATURE"
   if [[ -n "${RELEASE_SIGNING_KEY:-}" ]]; then
