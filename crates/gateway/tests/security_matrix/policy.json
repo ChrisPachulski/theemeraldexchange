@@ -4429,6 +4429,62 @@
     },
     {
       "access": "rated",
+      "at": "/api/media/stream/{title}/subtitles",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": {
+        "kind": "vod",
+        "rid": "media:{title}"
+      },
+      "path": "/api/media/stream/{kind}/{id}/subtitles",
+      "purpose": "the tracks of a title played directly: same rule as its bytes",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "rated",
+      "at": "/api/media/stream/{title}/subs/emb-2.vtt",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": {
+        "kind": "vod",
+        "rid": "media:{title}"
+      },
+      "path": "/api/media/stream/{kind}/{id}/subs/{file}",
+      "purpose": "a title's dialogue, for the track beside its bytes",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "rated",
       "at": "/api/media/subtitles/{title}",
       "body": null,
       "capped": null,
@@ -5660,6 +5716,31 @@
       "token": null
     },
     {
+      "access": "admin",
+      "at": "/api/media/subtitles/coverage",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/subtitles/coverage",
+      "purpose": "how much of the library has subtitles",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
       "access": "internal",
       "at": "/health",
       "body": null,
@@ -5790,6 +5871,88 @@
       "token": null
     },
     {
+      "access": "internal",
+      "at": "/api/transcode/subtitles/prepare",
+      "body": {
+        "path": "/x"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/transcode/subtitles/prepare",
+      "purpose": "media-core's nightly pass prepares a file path's subtitles",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "transcoder",
+      "token": null
+    },
+    {
+      "access": "internal",
+      "at": "/api/transcode/subtitles/tracks",
+      "body": {
+        "path": "/x"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/transcode/subtitles/tracks",
+      "purpose": "media-core lists a file path's prepared subtitles",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "transcoder",
+      "token": null
+    },
+    {
+      "access": "internal",
+      "at": "/api/transcode/subtitles/track",
+      "body": {
+        "key": "emb-2",
+        "path": "/x"
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "POST",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/transcode/subtitles/track",
+      "purpose": "media-core reads a file path's dialogue, whatever the rating",
+      "rid": null,
+      "section": null,
+      "send": "POST",
+      "surface": "transcoder",
+      "token": null
+    },
+    {
       "access": "member",
       "at": "/api/transcode/sessions",
       "body": null,
@@ -5836,6 +5999,62 @@
       },
       "path": "/api/transcode/session/{id}/index.m3u8",
       "purpose": "a session's manifest, by its grant or its owner",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "transcoder",
+      "token": null
+    },
+    {
+      "access": "member",
+      "at": "/api/transcode/session/s1/subtitles",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": {
+        "kind": "remux",
+        "rid": "media:session:s1"
+      },
+      "path": "/api/transcode/session/{id}/subtitles",
+      "purpose": "a session's subtitle tracks, by its grant or its owner",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "transcoder",
+      "token": null
+    },
+    {
+      "access": "member",
+      "at": "/api/transcode/session/s1/subs/emb-2.vtt",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": {
+        "kind": "remux",
+        "rid": "media:session:s1"
+      },
+      "path": "/api/transcode/session/{id}/subs/{file}",
+      "purpose": "a session's dialogue, by its grant or its owner",
       "rid": null,
       "section": null,
       "send": "GET",

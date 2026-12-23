@@ -181,6 +181,7 @@ route_table! {
         RefreshPodcast = Post "/api/media/podcasts/{id}/refresh",
         ListPodcastEpisodes = Get "/api/media/podcasts/{id}/episodes",
         SubtitleJobStatus = Get "/api/media/subtitles/status",
+        SubtitleCoverage = Get "/api/media/subtitles/coverage",
         ListSubtitles = Get "/api/media/subtitles/{kind}/{id}",
         SubtitleFile = Get "/api/media/subtitles/{kind}/{id}/file",
         DownloadSubtitle = Post "/api/media/subtitles/{kind}/{id}/download",
@@ -199,6 +200,8 @@ route_table! {
         ListLanguageChecks = Get "/api/media/language-checks",
         ListSecondReading = Get "/api/media/second-reading",
         StreamFile = Get "/api/media/stream/{kind}/{id}",
+        StreamSubtitles = Get "/api/media/stream/{kind}/{id}/subtitles",
+        StreamSubtitleTrack = Get "/api/media/stream/{kind}/{id}/subs/{file}",
     }
 }
 
@@ -210,7 +213,12 @@ route_table! {
         Grant = Post "/api/transcode/grant",
         Warm = Post "/api/transcode/warm",
         LangId = Post "/api/transcode/langid",
+        SubtitlesPrepare = Post "/api/transcode/subtitles/prepare",
+        SubtitlesTracks = Post "/api/transcode/subtitles/tracks",
+        SubtitlesTrack = Post "/api/transcode/subtitles/track",
         SessionManifest = Get "/api/transcode/session/{id}/index.m3u8",
+        SessionSubtitles = Get "/api/transcode/session/{id}/subtitles",
+        SessionSubtitleTrack = Get "/api/transcode/session/{id}/subs/{file}",
         SessionSegment = Get "/api/transcode/session/{id}/{segment}",
         SessionHeartbeat = Post "/api/transcode/session/{id}/heartbeat",
         SessionSeek = Post "/api/transcode/session/{id}/seek",

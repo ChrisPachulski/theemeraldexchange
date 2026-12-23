@@ -62,7 +62,22 @@ mod tests {
                 include_str!("../../iptv/src/ad_detect/signal.rs"),
                 1,
             ),
-            ("args", include_str!("../../transcoder/src/args.rs"), 2),
+            ("args", include_str!("../../transcoder/src/args.rs"), 3),
+            (
+                "subs/ocr",
+                include_str!("../../transcoder/src/subs/ocr.rs"),
+                1,
+            ),
+            (
+                "subs/sync",
+                include_str!("../../transcoder/src/subs/sync.rs"),
+                1,
+            ),
+            (
+                "subs/generate",
+                include_str!("../../transcoder/src/subs/generate.rs"),
+                2,
+            ),
             (
                 "trickplay",
                 include_str!("../../transcoder/src/trickplay.rs"),
