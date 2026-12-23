@@ -244,6 +244,47 @@ CPU. Verify after first boot:
 ssh root@theemeraldexchange.local 'docker logs exchange-transcoder 2>&1 | grep -i -m1 encoder'
 ```
 
+#### Pre-encoded titles (optional, off by default)
+
+The transcoder can keep finished HLS encodes of titles a member is likely to
+play next, and serve them at Play as plain files: no ffmpeg start-up, no
+transcode slot, every seek a file read. It is off unless
+`TRANSCODER_PREENCODE_DIR` is set; unset, nothing about playback changes.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TRANSCODER_PREENCODE_DIR` | unset (off) | Store directory inside the container. `/scratch/preencode` uses the existing scratch mount; the boot sweep leaves it alone. |
+| `TRANSCODER_PREENCODE_MAX_GB` | `50` | Disk budget. The store refuses or evicts (lowest queue priority first, then least recently served) to stay under it, and never evicts a title that is playing. |
+| `TRANSCODER_PREENCODE_WINDOW` | unset (worker off) | `HH:MM-HH:MM` in the container's local time, e.g. `01:00-06:00`. The overnight worker only encodes inside it and kills its encode at the end. |
+| `TRANSCODER_PREENCODE_MAX_LOAD` | `2.0` | The worker does not start, and pauses or aborts, while the 1-minute load average (less its own encode) is above this. |
+| `TRANSCODER_PREENCODE_MAX_TITLES` | `6` | Encode attempts per night. |
+| `TRANSCODER_TZ` | `UTC` | IANA zone the window is read in (compose passes it as `TZ`). The worker logs its local time when it starts; check it once. |
+
+Disk rule of thumb at the current bitrate ladder (`crates/transcoder/src/args.rs`):
+a 1080p re-encode is about **4.6 GB per hour** of video (10 Mbps video plus
+audio), 720p about 1.9 GB/h, 480p about 1 GB/h, and never more than the source
+file; a copy-remux (most local titles) is the size of the source. The default
+50 GB is roughly ten hours of 1080p re-encodes.
+
+Rollout in two steps, so there is a baseline to compare against:
+
+1. Set only `TRANSCODER_PREENCODE_DIR=/scratch/preencode` and redeploy. Nothing
+   is encoded yet; `/health` gains a `preencode` object whose `plays` counters
+   give the share of plays served pre-encoded, the time from the grant to the
+   first segment for live and pre-encoded plays, and the `transcoder_busy`
+   count. The transcoder also starts appending one line per started session to
+   `plays.jsonl` in the store directory (file, client profile, time; no member
+   identifier), which the predictor reads.
+2. Set `TRANSCODER_PREENCODE_WINDOW` (and `TRANSCODER_TZ`). The worker then
+   encodes what the predictor lists in `queue.json` in the store directory,
+   one title at a time, at `nice 19` and idle I/O priority. It holds no
+   transcode slot and gets out of the way of any playback session: a software
+   encode is paused, a GPU encode is aborted and retried later.
+
+To turn it off, unset `TRANSCODER_PREENCODE_DIR` and redeploy; the directory can
+then be deleted. Deleting `entries/` at any time is safe too: a missing title is
+just a normal live transcode.
+
 ### 8. Moving iptv.db to the iptv service (one time)
 
 Live TV, the guide and DVR now run in their own container (`exchange-iptv`,

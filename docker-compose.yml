@@ -556,6 +556,33 @@ services:
       # Concurrency caps (§4.4/§4.5). Defaults match concurrency.rs (4 / 1).
       MAX_CONCURRENT_TRANSCODES: "${MAX_CONCURRENT_TRANSCODES:-4}"
       MAX_CONCURRENT_CPU_TRANSCODES: "${MAX_CONCURRENT_CPU_TRANSCODES:-1}"
+      # Pre-encoded titles (crates/transcoder/src/preencode/; DEPLOY.md
+      # "Pre-encoded titles"). OFF by default: with TRANSCODER_PREENCODE_DIR
+      # empty none of this runs and playback is exactly as before.
+      #   _DIR         where finished titles are kept. /scratch/preencode puts it
+      #                on the scratch mount above (the boot sweep leaves it alone).
+      #                Setting ONLY this serves what is in the store and reports
+      #                play counters on /health, but encodes nothing.
+      #   _MAX_GB      disk budget the store enforces (default 50). Rule of
+      #                thumb at the current ladder: ~4.6 GB per hour of 1080p
+      #                re-encode (10 Mbps + audio), ~1.9 GB/h at 720p, ~1 GB/h at
+      #                480p, never more than the source; a copy-remux costs the
+      #                source file's own size.
+      #   _WINDOW      HH:MM-HH:MM, when the overnight worker may encode (e.g.
+      #                01:00-06:00; may wrap midnight). Empty = worker off. It is
+      #                the CONTAINER's local time: UTC unless TZ is set below.
+      #   _MAX_LOAD    the worker waits/pauses while the 1-minute load average
+      #                (less its own encode) is above this. Default 2.0 for the
+      #                6-thread NAS that also runs Plex.
+      #   _MAX_TITLES  encode attempts per night (default 6).
+      TRANSCODER_PREENCODE_DIR: "${TRANSCODER_PREENCODE_DIR:-}"
+      TRANSCODER_PREENCODE_MAX_GB: "${TRANSCODER_PREENCODE_MAX_GB:-50}"
+      TRANSCODER_PREENCODE_WINDOW: "${TRANSCODER_PREENCODE_WINDOW:-}"
+      TRANSCODER_PREENCODE_MAX_LOAD: "${TRANSCODER_PREENCODE_MAX_LOAD:-2.0}"
+      TRANSCODER_PREENCODE_MAX_TITLES: "${TRANSCODER_PREENCODE_MAX_TITLES:-6}"
+      # Time zone the pre-encode window is read in (IANA name, e.g.
+      # America/New_York). Only the window uses it; logs stay UTC.
+      TZ: "${TRANSCODER_TZ:-UTC}"
       # Internal-principal verification (contract §4), SAME knobs AND default as
       # media-core: enforce (fail-closed). Boot-fails without the secret, so a
       # deploy that forgets INTERNAL_PRINCIPAL_SECRET refuses to start rather
