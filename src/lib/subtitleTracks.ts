@@ -95,9 +95,10 @@ export const MAX_SUBTITLE_POLLS = 130
 export const MAX_SUBTITLE_POLL_FAILURES = 5
 const SUBTITLE_POLL_TIMEOUT_MS = 15_000
 
-/** 1s → 2 → 4 → … capped at a minute. */
+/** At once, then 1s → 2 → 4 → … capped at a minute. A direct-play grant lists
+ *  no tracks, so the first answer is what puts subtitles on the first frames. */
 export function subtitlePollDelayMs(poll: number): number {
-  return Math.min(1000 * 2 ** poll, SUBTITLE_POLL_MAX_DELAY_MS)
+  return poll === 0 ? 0 : Math.min(1000 * 2 ** (poll - 1), SUBTITLE_POLL_MAX_DELAY_MS)
 }
 
 /** Ask for the track list until the server says it is complete, handing every

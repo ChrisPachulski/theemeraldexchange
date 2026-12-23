@@ -554,53 +554,32 @@ async fn playback_with_slow_probe(slow_path: Option<&str>) -> Vec<super::fake::C
     fake.settle().await
 }
 
-// Subtitles never stand between a viewer and a direct-play grant: a
-// media-core that hangs on the track list, or fails it, costs at most the
-// lookup's own budget and leaves an empty list the client can ask for again.
-async fn direct_play_with_subtitle_list(list: Option<Route>) -> (Value, Duration) {
+// Subtitles never stand between a viewer and a direct-play grant: it says
+// where to ask for the tracks, and asks nothing itself.
+#[tokio::test]
+async fn a_direct_play_grant_looks_up_no_subtitles() {
     let fake = Fake::start(SECRET).await;
-    let mut routes = vec![Route::json(
+    fake.set_routes(vec![Route::json(
         "POST",
         "/mc/api/media/play/movie/7/grant",
         200,
         json!({ "directPlay": true, "file": { "duration_secs": 60 } }),
-    )];
-    routes.extend(list);
-    fake.set_routes(routes);
+    )]);
     let dir = tempfile::tempdir().unwrap();
     let st = state(&fake, &dir, &[]).await;
     let cookie = member(&st, ADMIN, "admin", "admin").await;
-    let app = crate::router(st);
-    let started = Instant::now();
-    let req = json_req(
-        "POST",
-        "/api/media/playback/movie/7",
-        Some(&cookie),
-        Some(&json!({})),
-    );
-    let r = tokio::time::timeout(Duration::from_secs(5), send(&app, req))
-        .await
-        .expect("the subtitle lookup held the direct-play grant");
-    let took = started.elapsed();
+    let r = send(
+        &crate::router(st),
+        json_req(
+            "POST",
+            "/api/media/playback/movie/7",
+            Some(&cookie),
+            Some(&json!({})),
+        ),
+    )
+    .await;
     assert_eq!(r.status, 200, "{}", r.body);
-    (serde_json::from_str(&r.body).unwrap(), took)
-}
-
-#[tokio::test]
-async fn a_hanging_subtitle_list_does_not_hold_a_direct_play_grant() {
-    let slow = Route {
-        slow: true,
-        ..Route::json(
-            "GET",
-            "/mc/api/media/stream/movie/7/subtitles",
-            200,
-            Value::Null,
-        )
-    };
-    let (grant, took) = direct_play_with_subtitle_list(Some(slow)).await;
-
-    assert!(took < Duration::from_secs(2), "{took:?}");
-    assert_eq!(grant["delivery"], "progressive");
+    let grant: Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(grant["subtitles"], json!([]));
     assert!(
         grant["subtitlesUrl"]
@@ -608,17 +587,7 @@ async fn a_hanging_subtitle_list_does_not_hold_a_direct_play_grant() {
             .unwrap()
             .starts_with("/api/media/stream/movie/7/subtitles?t=")
     );
-}
-
-#[tokio::test]
-async fn a_failed_or_malformed_subtitle_list_is_an_empty_one() {
-    for body in [None, Some(json!("nope")), Some(json!({ "subtitles": 7 }))] {
-        let route =
-            body.map(|b| Route::json("GET", "/mc/api/media/stream/movie/7/subtitles", 200, b));
-        let (grant, _) = direct_play_with_subtitle_list(route).await;
-        assert_eq!(grant["subtitles"], json!([]));
-        assert!(grant["url"].as_str().unwrap().contains("?t="));
-    }
+    assert_eq!(fake.settle().await.len(), 1, "only the capability grant");
 }
 
 #[test]
@@ -692,7 +661,7 @@ async fn an_unreachable_upstream_logs_no_url_or_token() {
         .port();
     let url = format!("http://127.0.0.1:{port}/api/iptv/stream/1?t=SECRET-STREAM-TOKEN");
     let r = Proxy::default()
-        .send(
+        .dial(
             "iptv",
             Method::GET,
             &url,

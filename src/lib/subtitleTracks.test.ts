@@ -99,8 +99,8 @@ describe('pollSubtitleTracks', () => {
   afterEach(() => vi.useRealTimers())
   const none = { tracks: [], pending: false }
 
-  it('backs off to a minute', () => {
-    expect([0, 1, 2, 3].map(subtitlePollDelayMs)).toEqual([1000, 2000, 4000, 8000])
+  it('asks at once, then backs off to a minute', () => {
+    expect([0, 1, 2, 3].map(subtitlePollDelayMs)).toEqual([0, 1000, 2000, 4000])
     expect(subtitlePollDelayMs(40)).toBe(SUBTITLE_POLL_MAX_DELAY_MS)
   })
 

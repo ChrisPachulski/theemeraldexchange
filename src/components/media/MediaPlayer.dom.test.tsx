@@ -726,14 +726,13 @@ describe('MediaPlayer (mounted) — subtitles', () => {
     await tick(0)
     attachVideo()
     const grantBefore = engineProps.current?.grant
-    await tick(1000)
     expect(screen.getByRole('button', { name: 'Subtitles: Off' })).toBeInTheDocument()
+    await tick(1000)
     await tick(2000)
-    await tick(4000)
     // A known track keeps its URL, so the one on screen would not reload.
     expect(shown()).toBe('https://api.example/subs/gen-1.vtt?t=tok')
     expect(radio('English Auto-generated')).toBeChecked()
-    await tick(8000)
+    await tick(4000)
     // A person's track arrived and the viewer had not chosen: take it.
     expect(shown()).toBe(EN.url)
     expect(engineProps.current?.grant).toBe(grantBefore)
@@ -755,7 +754,7 @@ describe('MediaPlayer (mounted) — subtitles', () => {
     expect(shown()).toBe(ES.url)
     unmount()
     await tick(600_000)
-    expect(subtitleTracksMock).toHaveBeenCalledTimes(1)
+    expect(subtitleTracksMock).toHaveBeenCalledTimes(2)
   })
 
   it('foreign-audio mode follows the audio language the engine reports', async () => {

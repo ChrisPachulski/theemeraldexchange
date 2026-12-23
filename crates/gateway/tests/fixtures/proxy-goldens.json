@@ -135,7 +135,7 @@
         },
         {
           "method": "GET",
-          "path": "/mc/api/media/art/7",
+          "path": "/mc/api/media/photos/7/file",
           "status": 200,
           "headers": {},
           "body": "raw-bytes"
@@ -151,7 +151,7 @@
         },
         {
           "method": "GET",
-          "path": "/mc/api/media/whoami",
+          "path": "/mc/api/media/audiobooks",
           "status": 401,
           "headers": {
             "content-type": "application/json"
@@ -238,9 +238,9 @@
           ]
         },
         {
-          "name": "alice GET /api/media/art/7",
+          "name": "alice GET /api/media/photos/7/file",
           "as": "alice",
-          "path": "/api/media/art/7",
+          "path": "/api/media/photos/7/file",
           "status": 200,
           "headers": {
             "content-type": "application/octet-stream"
@@ -251,7 +251,7 @@
           "calls": [
             {
               "method": "GET",
-              "path": "/mc/api/media/art/7",
+              "path": "/mc/api/media/photos/7/file",
               "query": "",
               "principal": {
                 "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
@@ -297,9 +297,9 @@
           ]
         },
         {
-          "name": "alice GET /api/media/whoami",
+          "name": "alice GET /api/media/audiobooks",
           "as": "alice",
-          "path": "/api/media/whoami",
+          "path": "/api/media/audiobooks",
           "status": 502,
           "headers": {
             "content-type": "application/json"
@@ -310,7 +310,7 @@
           "calls": [
             {
               "method": "GET",
-              "path": "/mc/api/media/whoami",
+              "path": "/mc/api/media/audiobooks",
               "query": "",
               "principal": {
                 "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
@@ -1263,7 +1263,7 @@
           "headers": {
             "content-type": "application/json"
           },
-          "body": "{\"delivery\":\"progressive\",\"url\":\"/api/media/stream/movie/7?t=<token>\",\"durationSecs\":7200,\"subtitles\":[{\"key\":\"emb-2\",\"url\":\"/api/media/stream/movie/7/subs/emb-2.vtt?t=<token>\",\"language\":\"eng\",\"title\":null,\"forced\":false,\"sdh\":false,\"source\":\"embedded\",\"shifted\":false},{\"key\":\"ext-0\",\"url\":\"/api/media/stream/movie/7/subs/ext-0.vtt?t=<token>\",\"language\":\"spa\",\"title\":\"Espa\u00f1ol SDH\",\"forced\":false,\"sdh\":true,\"source\":\"external\",\"shifted\":true}],\"subtitlesUrl\":\"/api/media/stream/movie/7/subtitles?t=<token>\"}",
+          "body": "{\"delivery\":\"progressive\",\"url\":\"/api/media/stream/movie/7?t=<token>\",\"durationSecs\":7200,\"subtitles\":[],\"subtitlesUrl\":\"/api/media/stream/movie/7/subtitles?t=<token>\"}",
           "calls": [
             {
               "method": "POST",
@@ -1278,18 +1278,6 @@
                 "content-type": "application/json"
               },
               "body": "{\"containers\":[\"mp4\",\"mkv\"],\"video_codecs\":[\"h264\",\"hevc\"],\"max_height\":1080,\"hdr\":true,\"audio_codecs\":[\"aac\",\"eac3\"],\"aac_max_channels\":6,\"hls_fmp4_hevc\":true,\"dolby_vision\":true,\"max_bitrate\":8000000}"
-            },
-            {
-              "method": "GET",
-              "path": "/mc/api/media/stream/movie/7/subtitles",
-              "query": "",
-              "principal": {
-                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
-                "role": "user",
-                "auth_mode": "apple"
-              },
-              "headers": {},
-              "body": ""
             }
           ]
         },
@@ -2261,25 +2249,12 @@
           "path": "/api/media/playback/movie/7",
           "status": 404,
           "headers": {
-            "content-type": "application/json"
+            "content-type": "text/plain; charset=UTF-8"
           },
-          "body": "{\"error\":\"no fixture\"}",
-          "body_len": 22,
-          "body_sum": 2024,
-          "calls": [
-            {
-              "method": "GET",
-              "path": "/mc/api/media/playback/movie/7",
-              "query": "",
-              "principal": {
-                "sub": "local:01ARZ3NDEKTSV4RRFFQ69G5FAV",
-                "role": "admin",
-                "auth_mode": "local"
-              },
-              "headers": {},
-              "body": ""
-            }
-          ]
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
         }
       ],
       "state": null
@@ -3222,13 +3197,6 @@
           "body": "ts"
         },
         {
-          "method": "GET",
-          "path": "/tc/api/transcode/grants",
-          "status": 200,
-          "headers": {},
-          "body": "ok"
-        },
-        {
           "method": "POST",
           "path": "/tc/api/transcode/grant",
           "status": 200,
@@ -3394,27 +3362,14 @@
           "name": "alice GET /api/transcode/grants",
           "as": "alice",
           "path": "/api/transcode/grants",
-          "status": 200,
+          "status": 404,
           "headers": {
-            "content-type": "application/octet-stream"
+            "content-type": "text/plain; charset=UTF-8"
           },
-          "body": null,
-          "body_len": 2,
-          "body_sum": 218,
-          "calls": [
-            {
-              "method": "GET",
-              "path": "/tc/api/transcode/grants",
-              "query": "",
-              "principal": {
-                "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
-                "role": "user",
-                "auth_mode": "apple"
-              },
-              "headers": {},
-              "body": ""
-            }
-          ]
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
         },
         {
           "name": "alice POST /api/transcode/grant",
@@ -4080,13 +4035,13 @@
           "name": "bob GET /api/iptv/stream/vod/5/grant",
           "as": "bob",
           "path": "/api/iptv/stream/vod/5/grant",
-          "status": 401,
+          "status": 404,
           "headers": {
-            "content-type": "application/json"
+            "content-type": "text/plain; charset=UTF-8"
           },
-          "body": "{\"error\":\"invalid_token\",\"detail\":\"invalid_signature\"}",
-          "body_len": 54,
-          "body_sum": 5060,
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
           "calls": []
         },
         {
@@ -4148,7 +4103,7 @@
           "body": "[]"
         },
         {
-          "method": "GET",
+          "method": "DELETE",
           "path": "/iptv/api/iptv/sessions/s1",
           "status": 200,
           "headers": {
@@ -4221,9 +4176,10 @@
           ]
         },
         {
-          "name": "alice GET /api/iptv/sessions/s1",
+          "name": "alice DELETE /api/iptv/sessions/s1",
           "as": "alice",
           "path": "/api/iptv/sessions/s1",
+          "method": "DELETE",
           "status": 200,
           "headers": {
             "content-type": "application/json"
@@ -4233,7 +4189,7 @@
           "body_sum": 248,
           "calls": [
             {
-              "method": "GET",
+              "method": "DELETE",
               "path": "/iptv/api/iptv/sessions/s1",
               "query": "",
               "principal": {
@@ -4283,13 +4239,13 @@
           "name": "alice GET /api/iptv/sessions/s1/extra",
           "as": "alice",
           "path": "/api/iptv/sessions/s1/extra",
-          "status": 403,
+          "status": 404,
           "headers": {
-            "content-type": "application/json"
+            "content-type": "text/plain; charset=UTF-8"
           },
-          "body": "{\"error\":\"section_blocked\"}",
-          "body_len": 27,
-          "body_sum": 2572,
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
           "calls": []
         },
         {
@@ -4641,29 +4597,12 @@
           "body_in": "{}",
           "status": 404,
           "headers": {
-            "content-type": "application/json"
+            "content-type": "text/plain; charset=UTF-8"
           },
-          "body": "{\"error\":\"no fixture\"}",
-          "body_len": 22,
-          "body_sum": 2024,
-          "calls": [
-            {
-              "method": "POST",
-              "path": "/iptv/api/iptv/playlist.m3u",
-              "query": "",
-              "principal": {
-                "sub": "local:01ARZ3NDEKTSV4RRFFQ69G5FAV",
-                "role": "admin",
-                "auth_mode": "local"
-              },
-              "headers": {
-                "content-type": "text/plain;charset=UTF-8",
-                "x-forwarded-proto": "http",
-                "x-forwarded-host": "localhost"
-              },
-              "body": "{}"
-            }
-          ]
+          "body": "404 Not Found",
+          "body_len": 13,
+          "body_sum": 1029,
+          "calls": []
         }
       ],
       "state": null
@@ -4740,7 +4679,7 @@
       "upstream": [
         {
           "method": "GET",
-          "path": "/iptv/api/iptv/stream/vod/5.mp4",
+          "path": "/iptv/api/iptv/stream/vod/5/mp4",
           "status": 200,
           "headers": {
             "content-type": "video/mp4"
@@ -4755,7 +4694,7 @@
       "steps": [
         {
           "name": "vod bytes",
-          "path": "/api/iptv/stream/vod/5.mp4?t={token}",
+          "path": "/api/iptv/stream/vod/5/mp4?t={token}",
           "token": {
             "kind": "vod",
             "rid": "5",
@@ -4771,7 +4710,7 @@
           "calls": [
             {
               "method": "GET",
-              "path": "/iptv/api/iptv/stream/vod/5.mp4",
+              "path": "/iptv/api/iptv/stream/vod/5/mp4",
               "query": "t=<token>",
               "principal": {
                 "sub": "apple:000001.0123456789abcdef0123456789abcdef.0001",
