@@ -395,7 +395,7 @@ pub(crate) async fn scan_once_with_probe_bin(
             Ok(Some((prev_size, prev_mtime)))
                 if prev_size == file.size_bytes && prev_mtime == file.mtime =>
             {
-                let parsed = filename::classify(file.root_kind, &file.path, &file.name);
+                let parsed = filed_reading(db, file.root_kind, &file.path, &file.name).await?;
                 match backfill_metadata(db, path_str, &parsed, tmdb).await {
                     Ok(true) => report.backfilled += 1,
                     Ok(false) => {}
@@ -454,7 +454,7 @@ pub(crate) async fn scan_once_with_probe_bin(
                 };
                 // Successful probe: clear any stale probe-failure negcache row.
                 clear_probe_failure(db, path_str).await?;
-                let parsed = filename::classify(file.root_kind, &file.path, &file.name);
+                let parsed = filed_reading(db, file.root_kind, &file.path, &file.name).await?;
                 match index_file(
                     db,
                     path_str,
@@ -2015,7 +2015,9 @@ async fn fold_stray_folder_episodes(db: &Db) -> Result<StrayReport, AppError> {
         let path = Path::new(path);
         let folder = show_folder(path)?;
         let name = path.file_name()?.to_str()?;
-        match filename::classify(filename::RootKind::Shows, path, name) {
+        // Only a number the name itself carries homes a file: the path
+        // parser's second reading is the scan's own to apply ([`filed_reading`]).
+        match filename::classify_without_fallback(filename::RootKind::Shows, path, name) {
             // Episode 0 is the parser's "no number found" ("s02e03.mkv"), not a slot.
             ParsedName::Episode {
                 season, episode, ..
@@ -2194,8 +2196,10 @@ async fn place_absolute_episodes(
         let number = filename::absolute_number(name);
         // A name that parses to a slot (another file holds it) is not read
         // again by its other numbers.
+        // (Without the path parser's second reading: a file it numbered has
+        // its row already, and this pass reads the others as it always did.)
         let parsed = matches!(
-            filename::classify(filename::RootKind::Shows, file, name),
+            filename::classify_without_fallback(filename::RootKind::Shows, file, name),
             ParsedName::Episode { episode, .. } if episode > 0
         );
         let bare = if parsed {
@@ -2433,17 +2437,18 @@ async fn repoint_mistitled_slots(db: &Db) -> Result<usize, AppError> {
         else {
             continue;
         };
-        let candidates = match filename::classify(filename::RootKind::Shows, file, name) {
-            ParsedName::Episode {
-                season: s, episode, ..
-            } if episode > 0 => {
-                if s != season {
-                    continue;
+        let candidates =
+            match filename::classify_without_fallback(filename::RootKind::Shows, file, name) {
+                ParsedName::Episode {
+                    season: s, episode, ..
+                } if episode > 0 => {
+                    if s != season {
+                        continue;
+                    }
+                    vec![episode]
                 }
-                vec![episode]
-            }
-            _ => filename::bare_numbers(name),
-        };
+                _ => filename::bare_numbers(name),
+            };
         if candidates.is_empty() {
             continue;
         }
@@ -2594,7 +2599,7 @@ async fn reslot_unnumbered_episodes(db: &Db, report: &mut StrayReport) -> Result
         if !unnumbered && !filename::has_resolution_token(name) {
             continue;
         }
-        let parsed = match filename::classify(filename::RootKind::Shows, path, name) {
+        let parsed = match filed_reading(db, filename::RootKind::Shows, path, name).await? {
             ParsedName::Episode {
                 season, episode, ..
             } if (season, episode) != (was_season, was_episode)
@@ -4060,7 +4065,13 @@ async fn index_file(
             let locked = locked_movie_for(db, file_id).await?.is_some();
             let m = match locked {
                 true => None,
-                false => tmdb.match_movie(title, *year, probe.duration_secs).await,
+                false => match tmdb
+                    .match_movie_at(path, title, *year, probe.duration_secs)
+                    .await
+                {
+                    TmdbFetch::Found(m) => Some(m),
+                    TmdbFetch::DefinitiveMiss | TmdbFetch::Transient => None,
+                },
             };
             upsert_movie(db, title, *year, file_id, &scanned_at, m.as_ref()).await?;
             locked || m.is_some()
@@ -4130,6 +4141,63 @@ async fn index_file(
     };
 
     Ok(enriched)
+}
+
+/// The reading the scan files `path` by: [`filename::classify`], whose
+/// number for a name the older readings find none in comes from the path
+/// parser ([`filename::classify_without_fallback`] says whether it did).
+/// That second reading only fills a gap. It is dropped, and the file read
+/// as it always was, when:
+///
+/// - an episode row with a number (episode above 0) already holds the file:
+///   a later pass placed it (by TMDB's season orders, an episode title, its
+///   subtitles), and a slot that exists is never changed or doubled;
+/// - an admin bound the file by its path (a `show` row in
+///   `match_overrides`), or its show is one an admin bound
+///   ([`locked_show_for`]): a bound show's files stay as they are.
+async fn filed_reading(
+    db: &Db,
+    kind: filename::RootKind,
+    path: &Path,
+    name: &str,
+) -> Result<ParsedName, AppError> {
+    let plain = filename::classify_without_fallback(kind, path, name);
+    let numbered = matches!(&plain, ParsedName::Episode { episode, .. } if *episode > 0);
+    if kind != filename::RootKind::Shows || numbered {
+        return Ok(plain);
+    }
+    let read = filename::classify(kind, path, name);
+    let (ParsedName::Episode { show, .. }, false, Some(path)) =
+        (&read, read == plain, path.to_str())
+    else {
+        return Ok(plain);
+    };
+    if fix_match::override_for(db, "show", path).await?.is_some() {
+        return Ok(plain);
+    }
+    let file_id: Option<i64> = sqlx::query_scalar("SELECT id FROM media_files WHERE path = ?")
+        .bind(path)
+        .fetch_optional(&db.pool)
+        .await?;
+    if let Some(file_id) = file_id {
+        let placed: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM episodes WHERE file_id = ? AND episode > 0 LIMIT 1")
+                .bind(file_id)
+                .fetch_optional(&db.pool)
+                .await?;
+        if placed.is_some() {
+            return Ok(plain);
+        }
+    }
+    // A file not indexed yet has no row; its folder can still be a bound
+    // show's (no file has id 0).
+    if locked_show_for(db, file_id.unwrap_or(0), show, path)
+        .await?
+        .is_some()
+    {
+        return Ok(plain);
+    }
+    Ok(read)
 }
 
 /// The episode row holding `file_id`, if any: `(episode id, show id, show
@@ -4503,7 +4571,7 @@ async fn backfill_metadata(
                     .fetch_optional(&db.pool)
                     .await?
                     .flatten();
-            match tmdb.match_movie_outcome(title, *year, duration).await {
+            match tmdb.match_movie_at(path, title, *year, duration).await {
                 TmdbFetch::Found(m) => {
                     upsert_movie(db, title, *year, file_id, &scanned_at, Some(&m)).await?;
                     Ok(true)
@@ -7351,6 +7419,273 @@ mod tests {
             hits_before,
             "cooldown must issue zero further TMDB requests"
         );
+    }
+
+    // ── The path parser's second reading (films, episode numbers) ─────────
+
+    /// A TMDB stub whose `/search/movie` knows one film, "Tallow Street"
+    /// (2011, id 5150); every other search completes with no results.
+    fn tallow_stub() -> crate::tmdb::stub::StubServer {
+        crate::tmdb::stub::StubServer::start(|raw| {
+            let known = raw.starts_with("/3/search/movie")
+                && (raw.contains("query=Tallow+Street&")
+                    || raw.contains("query=Tallow%20Street&")
+                    || raw.ends_with("query=Tallow+Street")
+                    || raw.ends_with("query=Tallow%20Street"));
+            if known {
+                let doc = r#"{"results":[{"id":5150,"title":"Tallow Street","release_date":"2011-04-01"}]}"#;
+                (200, doc.to_string())
+            } else if raw.starts_with("/3/search/") {
+                (200, r#"{"results":[]}"#.to_string())
+            } else {
+                (404, "{}".to_string())
+            }
+        })
+    }
+
+    const TALLOW: &str = "/lib/Tallow Street (2011)/Tallow.Street.TRUEFRENCH.DVDRip.XviD-GRP.avi";
+
+    fn tallow_parsed() -> ParsedName {
+        let path = Path::new(TALLOW);
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let parsed = filename::classify(filename::RootKind::Movies, path, name);
+        // What the scan has always read here, and still does.
+        assert_eq!(
+            parsed,
+            ParsedName::Movie {
+                title: "Tallow Street TRUEFRENCH".into(),
+                year: None
+            }
+        );
+        parsed
+    }
+
+    #[tokio::test]
+    async fn an_unmatched_film_matches_under_the_reparsed_title() {
+        let db = Db::connect_memory().await.unwrap();
+        let file_id = seed_media_file(&db, TALLOW).await;
+        upsert_movie(&db, "Tallow Street TRUEFRENCH", None, file_id, "t", None)
+            .await
+            .unwrap();
+        let stub = tallow_stub();
+        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        let did = backfill_metadata(&db, TALLOW, &tallow_parsed(), &tmdb)
+            .await
+            .unwrap();
+        assert!(did);
+        let row: (String, Option<i64>, Option<i64>) =
+            sqlx::query_as("SELECT title, year, tmdb_id FROM movies WHERE file_id = ?")
+                .bind(file_id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("Tallow Street".into(), Some(2011), Some(5150)));
+        // The old title's search, then the reparsed one's.
+        assert_eq!(stub.hit_count_containing("/search/movie"), 2);
+    }
+
+    #[tokio::test]
+    async fn a_film_neither_title_matches_is_stamped_once_and_cools_down() {
+        let db = Db::connect_memory().await.unwrap();
+        let path = "/lib/Marrow Lane (2011)/Marrow.Lane.TRUEFRENCH.DVDRip.XviD-GRP.avi";
+        let file_id = seed_media_file(&db, path).await;
+        upsert_movie(&db, "Marrow Lane TRUEFRENCH", None, file_id, "t", None)
+            .await
+            .unwrap();
+        let stub = tallow_stub();
+        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        let parsed = ParsedName::Movie {
+            title: "Marrow Lane TRUEFRENCH".into(),
+            year: None,
+        };
+        assert!(!backfill_metadata(&db, path, &parsed, &tmdb).await.unwrap());
+        let searched = stub.hit_count_containing("/search/movie");
+        assert!(searched >= 2, "both titles were searched");
+        // Within the cooldown neither title is searched again.
+        assert!(!backfill_metadata(&db, path, &parsed, &tmdb).await.unwrap());
+        assert_eq!(stub.hit_count_containing("/search/movie"), searched);
+        let row: (String, Option<i64>, i64) = sqlx::query_as(
+            "SELECT title, tmdb_id, match_lookup_attempts FROM movies WHERE file_id = ?",
+        )
+        .bind(file_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(row, ("Marrow Lane TRUEFRENCH".into(), None, 1));
+    }
+
+    #[tokio::test]
+    async fn a_bound_film_is_never_searched_under_any_title() {
+        let db = Db::connect_memory().await.unwrap();
+        // Locked on another film than the one its name reparses to.
+        let file_id = seed_matched_unrated_movie(&db, TALLOW, 949).await;
+        sqlx::query("UPDATE movies SET match_locked = 1, content_rating = 'R' WHERE file_id = ?")
+            .bind(file_id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let stub = tallow_stub();
+        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        assert!(
+            !backfill_metadata(&db, TALLOW, &tallow_parsed(), &tmdb)
+                .await
+                .unwrap()
+        );
+        // A second rip beside it is the bound film's too.
+        let copy = "/lib/Tallow Street (2011)/Tallow.Street.TRUEFRENCH.BDRip.x264-GRP.mkv";
+        seed_media_file(&db, copy).await;
+        let parsed = ParsedName::Movie {
+            title: "Tallow Street TRUEFRENCH".into(),
+            year: None,
+        };
+        assert!(!backfill_metadata(&db, copy, &parsed, &tmdb).await.unwrap());
+        assert_eq!(stub.total_hits(), 0);
+        let rows: Vec<(String, Option<i64>)> =
+            sqlx::query_as("SELECT title, tmdb_id FROM movies ORDER BY id")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, vec![("Heat".to_string(), Some(949))]);
+    }
+
+    #[tokio::test]
+    async fn an_overridden_film_is_bound_not_searched() {
+        let db = Db::connect_memory().await.unwrap();
+        let file_id = seed_matched_unrated_movie(&db, TALLOW, 949).await;
+        sqlx::query("UPDATE movies SET content_rating = 'R' WHERE file_id = ?")
+            .bind(file_id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO match_overrides (path, kind, tmdb_id, set_at) VALUES (?, 'movie', 949, 't')",
+        )
+        .bind(TALLOW)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let stub = tallow_stub();
+        let tmdb = TmdbClient::with_base(Some("k".into()), stub.base.clone());
+        backfill_metadata(&db, TALLOW, &tallow_parsed(), &tmdb)
+            .await
+            .unwrap();
+        assert_eq!(stub.hit_count_containing("/search/"), 0);
+        let row: (String, Option<i64>, bool) =
+            sqlx::query_as("SELECT title, tmdb_id, match_locked = 1 FROM movies WHERE file_id = ?")
+                .bind(file_id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("Heat".into(), Some(949), true));
+    }
+
+    /// An unnumbered file's S0E0 row on a new unmatched show: `(show id,
+    /// file id)`. Only the path parser reads this name's number.
+    const UNNUMBERED: &str = "/tv/Glass Harbor/Season 2/Glass Harbor 07.mkv";
+
+    async fn seed_unnumbered(db: &Db) -> (i64, i64) {
+        let show = upsert_show(db, "Glass Harbor", "t", None).await.unwrap();
+        let file_id = seed_media_file(db, UNNUMBERED).await;
+        upsert_episode(db, show, 0, 0, file_id, None).await.unwrap();
+        (show, file_id)
+    }
+
+    async fn slots(db: &Db) -> Vec<(i64, i64, i64)> {
+        sqlx::query_as("SELECT show_id, season, episode FROM episodes ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+    }
+
+    fn glass_harbor(season: i64, episode: i64) -> ParsedName {
+        ParsedName::Episode {
+            show: "Glass Harbor".into(),
+            season,
+            episode,
+        }
+    }
+
+    async fn filed(db: &Db, path: &str) -> ParsedName {
+        let path = Path::new(path);
+        let name = path.file_name().unwrap().to_str().unwrap();
+        filed_reading(db, filename::RootKind::Shows, path, name)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_unnumbered_file_is_filed_by_the_second_reading() {
+        let db = Db::connect_memory().await.unwrap();
+        // Not indexed yet, then held at S0E0: read S02E07 both times.
+        assert_eq!(filed(&db, UNNUMBERED).await, glass_harbor(2, 7));
+        let (show, _) = seed_unnumbered(&db).await;
+        assert_eq!(filed(&db, UNNUMBERED).await, glass_harbor(2, 7));
+        // The S0E0 row moves to the slot; nothing is added.
+        let mut report = StrayReport::default();
+        reslot_unnumbered_episodes(&db, &mut report).await.unwrap();
+        assert_eq!(report.reslotted, 1);
+        assert_eq!(slots(&db).await, vec![(show, 2, 7)]);
+        // A name the older readings number is read by them alone.
+        let numbered = "/tv/Glass Harbor/Season 2/Glass.Harbor.S02E08.mkv";
+        assert_eq!(filed(&db, numbered).await, glass_harbor(2, 8));
+    }
+
+    #[tokio::test]
+    async fn a_slot_a_file_already_holds_is_never_replaced() {
+        let db = Db::connect_memory().await.unwrap();
+        let (show, file_id) = seed_unnumbered(&db).await;
+        // A later pass placed the file elsewhere than the name reads.
+        sqlx::query("UPDATE episodes SET season = 2, episode = 9 WHERE file_id = ?")
+            .bind(file_id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(filed(&db, UNNUMBERED).await, glass_harbor(0, 0));
+        let mut report = StrayReport::default();
+        reslot_unnumbered_episodes(&db, &mut report).await.unwrap();
+        assert_eq!(report.reslotted, 0);
+        assert_eq!(slots(&db).await, vec![(show, 2, 9)]);
+    }
+
+    #[tokio::test]
+    async fn a_bound_shows_files_keep_their_old_reading() {
+        // The show an admin bound (Fix Match).
+        let db = Db::connect_memory().await.unwrap();
+        let (show, _) = seed_unnumbered(&db).await;
+        sqlx::query("UPDATE shows SET tmdb_id = 4242, match_locked = 1 WHERE id = ?")
+            .bind(show)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(filed(&db, UNNUMBERED).await, glass_harbor(0, 0));
+        // A new file in its folder, which no row holds yet.
+        let new = "/tv/Glass Harbor/Season 2/Glass Harbor 08.mkv";
+        assert_eq!(filed(&db, new).await, glass_harbor(0, 0));
+        let mut report = StrayReport::default();
+        reslot_unnumbered_episodes(&db, &mut report).await.unwrap();
+        assert_eq!(report.reslotted, 0);
+        assert_eq!(slots(&db).await, vec![(show, 0, 0)]);
+        let title: String = sqlx::query_scalar("SELECT title FROM shows WHERE id = ?")
+            .bind(show)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(title, "Glass Harbor");
+
+        // A file an admin bound by its path.
+        let db = Db::connect_memory().await.unwrap();
+        let (show, _) = seed_unnumbered(&db).await;
+        sqlx::query(
+            "INSERT INTO match_overrides (path, kind, tmdb_id, set_at) VALUES (?, 'show', 4242, 't')",
+        )
+        .bind(UNNUMBERED)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(filed(&db, UNNUMBERED).await, glass_harbor(0, 0));
+        let mut report = StrayReport::default();
+        reslot_unnumbered_episodes(&db, &mut report).await.unwrap();
+        assert_eq!(slots(&db).await, vec![(show, 0, 0)]);
     }
 
     #[tokio::test]
