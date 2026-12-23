@@ -402,6 +402,10 @@ pub struct People {
 struct Columns {
     idx: Vec<Vec<usize>>,
     width: usize,
+    /// Per column: nearly all of its cells in this file validate, so a cell
+    /// that does not is a sign of a damaged row rather than of a file that
+    /// simply writes the column in a way the mover does not know.
+    reliable: Vec<bool>,
 }
 
 enum Cell<'a> {
@@ -438,6 +442,7 @@ impl Columns {
         Columns {
             idx,
             width: header.len(),
+            reliable: vec![true; NCOLS],
         }
     }
 
@@ -519,45 +524,43 @@ fn faults(cols: &Columns, fields: &[String]) -> u32 {
         Some(v) if normalise_email(v).is_ok() => {}
         _ => n += 2,
     }
-    for c in [Col::CustomerId, Col::ProductId] {
-        if let Some(v) = val(c)
-            && matches!(canon_id(v), SourceId::Invalid)
+    for c in TYPED {
+        if cols.reliable[c as usize]
+            && let Some(v) = val(c)
+            && cell_invalid(c, v)
         {
             n += 1;
         }
-    }
-    for c in DATE_COLS {
-        if let Some(v) = val(c)
-            && !v.is_empty()
-            && parse_ts(v).is_err()
-        {
-            n += 1;
-        }
-    }
-    if let Some(v) = val(Col::Status)
-        && !v.is_empty()
-        && parse_status(v).is_none()
-    {
-        n += 1;
-    }
-    if let Some(v) = val(Col::Frequency)
-        && parse_freq(v) == Freq::Unknown
-    {
-        n += 1;
-    }
-    if let Some(v) = val(Col::MarketingOptIn)
-        && !v.is_empty()
-        && parse_bool(v).is_none()
-    {
-        n += 1;
-    }
-    if let Some(v) = val(Col::ProviderCustomerId)
-        && !v.is_empty()
-        && !valid_provider_id(v)
-    {
-        n += 1;
     }
     n
+}
+
+/// Columns whose cells can be checked against a vocabulary or a format.
+const TYPED: [Col; 9] = [
+    Col::CustomerId,
+    Col::ProductId,
+    Col::EventCreatedAt,
+    Col::CustomerCreatedAt,
+    Col::ExpirationDate,
+    Col::Status,
+    Col::Frequency,
+    Col::MarketingOptIn,
+    Col::ProviderCustomerId,
+];
+
+/// Whether a (cleaned) cell cannot be a value of its typed column.
+fn cell_invalid(c: Col, v: &str) -> bool {
+    match c {
+        Col::CustomerId | Col::ProductId => matches!(canon_id(v), SourceId::Invalid),
+        Col::EventCreatedAt | Col::CustomerCreatedAt | Col::ExpirationDate => {
+            !v.is_empty() && parse_ts(v).is_err()
+        }
+        Col::Status => !v.is_empty() && parse_status(v).is_none(),
+        Col::Frequency => parse_freq(v) == Freq::Unknown,
+        Col::MarketingOptIn => !v.is_empty() && parse_bool(v).is_none(),
+        Col::ProviderCustomerId => !v.is_empty() && !valid_provider_id(v),
+        _ => false,
+    }
 }
 
 fn plausible(cols: &Columns, fields: &[String]) -> bool {
@@ -743,7 +746,7 @@ fn repair_row<R: io::Read>(
             // delimiter; that is looked at below.
             let rejoinable = trim_faults > 0
                 && (0..width).any(|i| {
-                    rejoin_at(rec, i, n - width, delim).is_some_and(|f| plausible(cols, &f))
+                    rejoin_at(rec, i, n - width, delim).is_some_and(|f| faults(cols, &f) <= 1)
                 });
             // One odd value in a padded row is an odd value. Several,
             // or one together with another possible reading, and the
@@ -772,19 +775,25 @@ fn repair_row<R: io::Read>(
         // valid: "the extra fields are empty padding" and "one field
         // held unquoted delimiters" at each possible position.
         let extra = rec.fields.len() - width;
+        // A reading with one odd value is still a reading (a real row may
+        // hold one odd value); it must not be left out, or a wrong reading
+        // that happens to validate would stand alone.
         let mut cands: Vec<(bool, Vec<String>)> = Vec::new();
+        let mut scored: Vec<(u32, bool, Vec<String>)> = Vec::new();
         if rec.fields[width..].iter().all(|f| clean_cell(f).is_empty()) {
             let f: Vec<String> = rec.fields[..width].to_vec();
-            if plausible(cols, &f) {
-                cands.push((true, f));
-            }
+            scored.push((faults(cols, &f), true, f));
         }
         for i in 0..width {
-            if let Some(f) = rejoin_at(rec, i, extra, delim)
-                && plausible(cols, &f)
-            {
-                cands.push((false, f));
+            if let Some(f) = rejoin_at(rec, i, extra, delim) {
+                scored.push((faults(cols, &f), false, f));
             }
+        }
+        scored.retain(|(n, _, _)| *n <= 1);
+        // The reading with the fewest odd values is the one used, if all agree.
+        scored.sort_by_key(|(n, _, _)| *n);
+        for (_, padding, f) in scored {
+            cands.push((padding, f));
         }
         let same = |set: &[Col]| {
             set.iter().all(|c| {
@@ -918,6 +927,20 @@ fn repair_row<R: io::Read>(
             );
         }
     }
+    // Whatever the field count says: a row in which several typed columns
+    // hold values that cannot be theirs has slipped sideways.
+    if damaged.is_none() && faults_beside_email(cols, &rec.fields) >= 2 {
+        damaged = Some(Code::RowMisaligned);
+        rep.add(
+            Entity::Row,
+            Code::RowMisaligned,
+            None,
+            Some(name),
+            Some(rec.line_start),
+            None,
+            "",
+        );
+    }
     Ok(Repair {
         damaged,
         name_unreadable,
@@ -997,12 +1020,56 @@ impl People {
         Ok((ev, systematic))
     }
 
+    /// Which typed columns of a customers file are reliable: at most a
+    /// tenth of their non-empty cells (and at least one is always allowed)
+    /// fail validation. Read from rows of the header's width, with or
+    /// without empty padding.
+    fn customers_reliability(bundle: &dyn Bundle, name: &str) -> io::Result<Vec<bool>> {
+        let mut reliable = vec![true; NCOLS];
+        let mut rd = CsvReader::new(bundle.open(name)?, &customers_header_score)?;
+        let (Some(mut header), _, _) = find_header(&mut rd, &customers_header_ok)? else {
+            return Ok(reliable);
+        };
+        let width = header_width(&header.fields);
+        header.fields.truncate(width);
+        rd.set_expected(width);
+        let cols = Columns::new(
+            &header.fields,
+            &|h| customers_col(h).map(|c| c as usize),
+            &|h| !VAGUE.contains(&norm_header(h).as_str()),
+        );
+        let mut seen = [0u64; NCOLS];
+        let mut bad = [0u64; NCOLS];
+        while let Some(rec) = rd.next_record()? {
+            let n = rec.fields.len();
+            if n < width || !rec.fields[width..].iter().all(|f| clean_cell(f).is_empty()) {
+                continue;
+            }
+            for c in TYPED {
+                if let Cell::Val(v) = cols.get(c as usize, &rec.fields[..width])
+                    && !v.is_empty()
+                {
+                    seen[c as usize] += 1;
+                    if cell_invalid(c, v) {
+                        bad[c as usize] += 1;
+                    }
+                }
+            }
+        }
+        for c in TYPED {
+            let i = c as usize;
+            reliable[i] = bad[i] <= (seen[i] / 10).max(1);
+        }
+        Ok(reliable)
+    }
+
     /// Day/month evidence of a customers file, from every date cell of
     /// every row the main pass will accept, read the way it will read it.
     fn customers_evidence(
         bundle: &dyn Bundle,
         name: &str,
         padding: &[usize],
+        reliable: &[bool],
     ) -> io::Result<OrderEvidence> {
         let mut ev = OrderEvidence::default();
         let rd = CsvReader::new(bundle.open(name)?, &customers_header_score)?;
@@ -1013,11 +1080,12 @@ impl People {
         let width = header_width(&header.fields);
         header.fields.truncate(width);
         rows.rd.set_expected(width);
-        let cols = Columns::new(
+        let mut cols = Columns::new(
             &header.fields,
             &|h| customers_col(h).map(|c| c as usize),
             &|h| !VAGUE.contains(&norm_header(h).as_str()),
         );
+        cols.reliable = reliable.to_vec();
         if !cols.has(Col::Email as usize) {
             return Ok(ev);
         }
@@ -1243,7 +1311,8 @@ impl People {
         )?;
         // Day/month evidence comes from exactly the cells the main pass will
         // read: the same header, the same row repairs.
-        let ev = Self::customers_evidence(bundle, name, &padding)?;
+        let reliable = Self::customers_reliability(bundle, name)?;
+        let ev = Self::customers_evidence(bundle, name, &padding, &reliable)?;
         let rd = CsvReader::new(bundle.open(name)?, &customers_header_score)?;
         let mut rows = Rows { rd, peeked: None };
         let file_no = self.files.len() as u16;
@@ -1309,11 +1378,12 @@ impl People {
         let width = header_width(&header.fields);
         header.fields.truncate(width);
         rows.rd.set_expected(width);
-        let cols = Columns::new(
+        let mut cols = Columns::new(
             &header.fields,
             &|h| customers_col(h).map(|c| c as usize),
             &|h| !VAGUE.contains(&norm_header(h).as_str()),
         );
+        cols.reliable = reliable;
         let header_norm: Vec<String> = header.fields.iter().map(|h| norm_header(h)).collect();
         if !cols.has(Col::Email as usize) {
             rep.add(

@@ -135,11 +135,16 @@ part of reading a cell and are not reported.
    `date_invalid_date`, `date_missing`. When the calendar date is certain it
    is kept as `date_hint`. Two-digit years 00-69 are 20xx, 70-99 are 19xx.
 5. **Day or month first** (`3/4/2025 ...`) is decided once per file from all
-   of its dates: if some date can only be day-first (`25/12`) and none can
-   only be month-first, the file is day-first, and the other way round. The
-   decision and the counts behind it are in the report. If the file has both
-   kinds, or neither, only dates that read the same both ways (`7/7`) or can
-   only be read one way are accepted; the rest are flagged.
+   of its dates, never per row: if some date can only be day-first (`25/12`)
+   and none can only be month-first, the file is day-first, and the other
+   way round. The evidence is taken from exactly the rows the mover goes on
+   to read (padded and rejoined rows included). The decision and the counts
+   behind it are in the report. If the file has both kinds, or neither, only
+   dates that read the same both ways (`7/7`) or can only be read one way are
+   accepted; the rest are flagged. When one file writes such dates in more
+   than one notation (`4/3/2025` next to `04.03.2025`, or with and without
+   leading zeros), each notation is decided on its own evidence: dates
+   written differently were not written by the same hand.
 6. **Time zones are never assumed.** `Z`, `UTC`, `GMT`, numeric offsets,
    `EST`/`EDT`/`PST`/`PDT`/`MDT`/`CDT`, `ET`/`PT` are understood. A time with
    no zone is flagged unless the operator names the zone for that file; then
@@ -149,7 +154,8 @@ part of reading a cell and are not reported.
    flagged. If the customers date is unusable and the transactions date is
    exact and does not contradict what can still be read of the customers
    date: the transactions date is used and reported. Refunded charges are
-   ignored.
+   ignored. Charges are matched by email and product, or by customer id and
+   product when the charges under that id do not name a different email.
 8. **Status.** `enabled`/`active` -> active (renews at the exported date);
    `free_trial` -> trialing (first charge at the date); `canceled` ->
    canceled (access until the date, no renewal); `disabled`/`expired` ->
@@ -174,8 +180,12 @@ part of reading a cell and are not reported.
       character: the row is flagged and the following rows are read normally;
     - a row with too many fields is repaired only if every reading that keeps
       the typed columns valid agrees on email, ids, product, status,
-      interval, dates, platform, coupon and consent; if those readings differ
-      only in the name, the name is left empty and the member flagged;
+      interval, dates, platform, coupon and consent (a field written in
+      quotes is never part of a split field, and a split field has no piece
+      that is empty, a date, an email or a word such as `true` or
+      `enabled`); if the readings differ only in the name, the name is left
+      empty and the member flagged; if they agree only on the email, the
+      member is kept by email and everything else from the row is flagged;
       otherwise the row is not moved;
     - a row split over two lines by an unquoted line break is rejoined when
       the two halves fit the header exactly and validate;
@@ -241,10 +251,12 @@ cargo run --release -p studio-mover --bin mover-check -- --big 1000000 /tmp/stud
   have nothing silently wrong); `tests/idempotency.rs`, stable ids, second
   pass, and a test that the scorer catches deliberately wrong plans;
   `tests/cli.rs`, the command line.
-- `mover-check --bundles N --seed S`: the main check. For each bundle it
+- `mover-check --bundles N --seed S [--max-members M]`: the main check. For each bundle it
   invents a customer with known truth, renders a clean export, applies a
   random stack of damage (the classes are listed in its output), runs the
-  mover and scores the plan. Sizes run from 10 to 50,000 members. It prints a
+  mover and scores the plan. Sizes run from 10 to 50,000 members; with
+  `--max-members M` every bundle has 1 to M members instead (small bundles
+  are where odd combinations show up, and they are cheap). It prints a
   table and exits non-zero if anything is silently wrong. `--per-class`
   prints a table per damage class; `--one <bundle-seed> <members> [dir]`
   replays one bundle and can write it to a directory.
@@ -274,6 +286,16 @@ See the end of this file for the numbers of the last full run.
 - **The self-check knows only the damage it was taught.** Its generator and
   the mover were written by the same hand; the scorer compares against
   independent truth, but a kind of damage nobody thought of is not in it.
+- **Both day/month orders in one file, written the same way.** If a file
+  mixes month-first and day-first rows in one notation and only one of the
+  two orders happens to contain a date with a day above 12, every ambiguous
+  date in it is read in that order, and the rows written the other way are
+  wrong without a flag. No reader can see this from the file. It is what
+  "decide from the file as a whole" costs; the report states the decision and
+  its evidence counts for exactly this reason. `dates::tests::
+  known_limit_both_orders_in_one_notation` pins the behaviour. The
+  self-check does not generate this case (its truth is neither recoverable
+  nor detectable); it does generate both orders in two notations.
 - A spreadsheet silently changing a value into another valid value (a coupon
   `00123` saved as `123`, a long numeric id rounded but not shown in
   scientific notation) cannot be detected by anyone.

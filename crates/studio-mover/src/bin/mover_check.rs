@@ -8,6 +8,13 @@ use std::time::Instant;
 use studio_mover::check::{Cat, GenConfig, Rng, Score, generate, score};
 use studio_mover::run_move;
 
+// Output that does not panic when the reader goes away (`| head`).
+macro_rules! println {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($t)*);
+    }};
+}
 fn size_for(i: u64, total: u64, r: &mut Rng) -> usize {
     // Mostly small bundles, a tail of large ones, and a fixed few at 50,000.
     let big = (total / 200).max(1);

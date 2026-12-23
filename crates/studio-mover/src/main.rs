@@ -6,6 +6,20 @@ use std::process::ExitCode;
 use studio_mover::apply::plan_ops;
 use studio_mover::{DirBundle, ImportPlan, MoveReport, Options, run_move};
 
+// Output that does not panic when the reader goes away (`| head`).
+macro_rules! println {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($t)*);
+    }};
+}
+macro_rules! print {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout(), $($t)*);
+    }};
+}
+
 const USAGE: &str = "\
 studio-mover plan <bundle-dir> --tenant <slug> [options]
 studio-mover diff <old-plan.json> <new-plan.json>
