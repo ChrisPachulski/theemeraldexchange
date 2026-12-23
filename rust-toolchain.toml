@@ -1,0 +1,7 @@
+# The compiler CI lints and tests with (the `toolchain:` inputs in
+# .github/workflows). rustup reads this file, so a local `cargo clippy` gives
+# CI's answer. Change both together. The Dockerfiles do not copy this file and
+# keep the newer Rust their base images carry.
+[toolchain]
+channel = "1.96"
+components = ["clippy", "rustfmt"]
