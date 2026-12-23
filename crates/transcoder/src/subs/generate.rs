@@ -1046,7 +1046,7 @@ fn words_of(seg: &Seg, base_ms: u64) -> Vec<Word> {
         // A token of a spaceless script (CJK, Thai) is its own, glued word, so
         // such text can still be split into cues and wrapped.
         let spaceless = text.chars().any(is_spaceless_script);
-        let append = !starts_word && !(spaceless && !punct_only);
+        let append = !starts_word && (punct_only || !spaceless);
         match words.last_mut() {
             Some(w) if append => {
                 w.text.push_str(text);
