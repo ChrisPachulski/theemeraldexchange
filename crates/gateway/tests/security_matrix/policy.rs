@@ -1349,8 +1349,8 @@ pub fn rows() -> Vec<Row> {
         m("GET", "/api/media/subtitles/status", Member, "whether a subtitle job is running"),
         m("GET", "/api/media/markers", Member, "a title's intro and credits marks")
             .at("/api/media/markers?media_kind=movie&media_id=1"),
-        m("GET", "/api/media/scan/status", Member, "whether a library scan is running"),
         // Library operations: owner-only.
+        m("GET", "/api/media/scan/status", Admin, "the last scan report, which names files on the server"),
         m("PUT", "/api/media/markers", Admin, "edits a title's marks").body(
             json!({"media_kind": "movie", "media_id": 1, "marker_type": "intro", "start_secs": 1, "end_secs": 9})),
         m("DELETE", "/api/media/markers", Admin, "deletes a title's marks")
