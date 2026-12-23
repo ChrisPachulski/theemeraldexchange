@@ -282,7 +282,8 @@ const rs = rustSites(tree, svc?.driven ?? [])
 const py = pythonSites(tree)
 const sites = [...(ts?.sites ?? []), ...(rs?.sites ?? []), ...py.sites]
 for (const x of [ts, rs, py]) for (const f of x?.findings ?? []) add(f)
-if (ts && !ts.guards && passes.length) report.notes.push('the Node gateway has no address guard at this commit: the address table had nothing to run against')
+if (ts?.unused.length) report.notes.push(`nothing calls ${ts.unused.join(', ')} at this commit, so its gaps are not counted`)
+else if (ts && !ts.guards && passes.length) report.notes.push('the Node gateway has no address guard at this commit: the address table had nothing to run against')
 for (const f of compose(tree)) add(f)
 const count = (v) => sites.filter((s) => s.verdict === v).length
 report.parts.outbound = { sites: sites.length, open: count('open'), checked: count('checked'), operator: count('operator'), wrapper: count('wrapper'), unjudged: count('unjudged'),

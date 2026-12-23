@@ -495,6 +495,7 @@ if (fs.existsSync(matrixFile)) await section("replay of the gateway's requests",
     const r = await s.ask(p.method, at, { headers, body: p.body })
     if (r.status === 401 || r.status === 403) continue
     if (r.status === 404 && own[at.split('/')[3]] !== undefined) continue
+    if (r.status >= 400 && /%2f/i.test(p.path)) continue // no such id: nothing ran
     const landed = rowFor(routes[p.svc].routes, p.method, p.path)
     if (!landed) continue
     if (r.status === 404 || r.status === 400 || r.status === 422) {

@@ -253,12 +253,14 @@ impl Fixture {
         c.ext.wikidata_sparql = format!("{third}/wikidata");
         c.ext.rt_base = format!("{third}/rt/");
         c.ext.anthropic_base = format!("{third}/anthropic");
-        for bin in [
+        // Typed, so it still builds on a commit that has none of them.
+        let bins: Vec<&mut String> = vec![
             &mut c.ext.ytresolve_bin,
             &mut c.ext.ytdlp_bin,
             &mut c.ext.ffmpeg_bin,
             &mut c.ext.ffprobe_bin,
-        ] {
+        ];
+        for bin in bins {
             *bin = format!("/nonexistent/eex-test/{bin}");
         }
         c.ext.mux_dir = self.dir.path().join("mux");

@@ -33,10 +33,13 @@ const RS_FN = /\bfn\s+(\w+)/g
 export function nodeSites(tree, passes) {
   const files = walk(path.join(tree, 'server'), ['.ts']).filter((f) => !/\.test\.ts$|\/(test|mocks|scripts|__fixtures__)\//.test(f))
   if (!files.length) return null
-  const guards = passes.flatMap((p) => p.guards ?? [])
+  let guards = passes.flatMap((p) => p.guards ?? [])
   const guarded = new Set(guards.map((g) => g.fn))
   const seen = passes.flatMap((p) => p.sites.map((s) => ({ ...s, pass: p.pass })))
   const texts = new Map(files.map((f) => [path.relative(tree, f), stripComments(fs.readFileSync(f, 'utf8'))]))
+  // A guard nothing calls any more protects nothing and endangers nothing.
+  const unused = guards.filter((g) => ![...texts].some(([f, t]) => f !== g.site.split(':')[0] && new RegExp(`\\b${g.fn}\\(`).test(t)))
+  guards = guards.filter((g) => !unused.includes(g))
   const consts = {}
   for (const t of texts.values()) for (const m of t.matchAll(/const (\w+)\s*(?::[^=\n]+)?=\s*(?:new URL\(\s*)?(['"`]https?:\/\/[^'"`]+)/g)) consts[m[1]] = m[2]
   const sites = []
@@ -100,7 +103,7 @@ export function nodeSites(tree, passes) {
       else findings.push({ part: 'outbound', kind: 'rebind', where: `${g.site} ${g.fn}`, what, proof: 'behaviour' })
     }
   }
-  return { sites, findings, guards: guards.length }
+  return { sites, findings, guards: guards.length, unused: unused.map((g) => `${g.site} ${g.fn}`) }
 }
 
 function staticTs(s, consts, guarded) {
