@@ -59,6 +59,7 @@ credential must belong to an administrator.
 ```json
 { "media_kind": "movie", "media_id": 12, "analyzer_version": "0.1.0",
   "duration_ms": 5400000, "analysis_secs": 812.4,
+  "checked": ["flashing", "sex", "violence"],
   "marks": [ { "category": "violence", "level": 3, "start_ms": 61200, "end_ms": 75840,
                "action": "skip", "confidence": 0.91, "detector": "clip-zs", "note": "..." } ] }
 ```

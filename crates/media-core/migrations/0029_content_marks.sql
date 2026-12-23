@@ -30,6 +30,8 @@ CREATE INDEX content_marks_by_item ON content_marks(media_kind, media_id, start_
 
 -- One row per analyzed title. Its absence means "this film has not been
 -- checked", which the client must say rather than imply the film is clean.
+-- `checked` lists the categories that were really looked at (comma-separated):
+-- a film without subtitles is not checked for language, say.
 CREATE TABLE content_analysis (
   media_kind       TEXT NOT NULL CHECK (media_kind IN ('movie','episode')),
   media_id         INTEGER NOT NULL,
@@ -37,6 +39,7 @@ CREATE TABLE content_analysis (
   analyzed_at      TEXT NOT NULL,
   duration_ms      INTEGER NOT NULL,
   analysis_secs    REAL,
+  checked          TEXT NOT NULL,
   PRIMARY KEY (media_kind, media_id)
 );
 

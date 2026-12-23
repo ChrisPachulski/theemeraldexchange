@@ -71,7 +71,7 @@ async function setup(page: Page, opts: { filters?: unknown; checked?: boolean } 
     }
     if (p.endsWith('/content-marks')) {
       const checked = opts.checked !== false
-      const analysis = { analyzer_version: '0.1.0', analyzed_at: '2026-01-01T00:00:00Z', duration_ms: 30000, analysis_secs: 1 }
+      const analysis = { analyzer_version: '0.1.0', analyzed_at: '2026-01-01T00:00:00Z', duration_ms: 30000, analysis_secs: 1, checked: ['violence', 'sex', 'language', 'flashing'] }
       return route.fulfill(json({ analysis: checked ? analysis : null, items: checked ? MARKS : [] }))
     }
     if (p.endsWith('/content-reports')) {

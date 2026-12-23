@@ -171,7 +171,7 @@ export async function handle(req: Request): Promise<Response> {
           analyzer_version: '0.1.0',
           analyzed_at: '2026-01-01T00:00:00Z',
           duration_ms: 10_000,
-          analysis_secs: 1.5,
+          analysis_secs: 1.5, checked: ['violence', 'sex', 'language', 'flashing'],
         },
         items: MOCK_MARKS,
       })

@@ -35,6 +35,8 @@ export type ContentAnalysis = {
   analyzed_at: string
   duration_ms: number | null
   analysis_secs: number | null
+  /** Categories that were really looked at; any other is "not checked". */
+  checked?: string[]
 }
 
 /** GET /content-marks. `analysis: null` = this film has not been checked. */
@@ -181,6 +183,13 @@ export function formatCutDuration(ms: number): string {
   return `${s} s`
 }
 
+const CATEGORY_NOUN: Record<FilterCategory, string> = {
+  violence: 'violence',
+  sex: 'sex',
+  language: 'swearing',
+  flashing: 'flashing lights',
+}
+
 const SKIP_NOUN: Record<FilterCategory, [string, string]> = {
   violence: ['violent moment', 'violent moments'],
   sex: ['sexual moment', 'sexual moments'],
@@ -195,12 +204,13 @@ function joinList(parts: string[]): string {
 
 /**
  * The pre-play notice for one film and one person. Null when the person has
- * no filter on (nothing to say). `checked` is `analysis !== null` from
- * GET /content-marks.
+ * no filter on (nothing to say). `checked` is `analysis.checked` from
+ * GET /content-marks (empty when there is no analysis): a category the person
+ * filters that is not in it is named as not checked, never implied clean.
  */
 export function summarizePlan(
   cuts: ReadonlyArray<Cut>,
-  opts: { checked: boolean; filters: FamilyFilters | null | undefined },
+  opts: { checked: ReadonlyArray<string>; filters: FamilyFilters | null | undefined },
 ): PlanSummary | null {
   if (!anyFilterOn(opts.filters)) return null
   const categories: PlanSummary['categories'] = {}
@@ -219,11 +229,14 @@ export function summarizePlan(
       row.ms += ms
     }
   }
+  const wanted = FILTER_CATEGORIES.filter((c) => filterAction(c, opts.filters?.[c]) !== null)
+  const missing = wanted.filter((c) => !opts.checked.includes(c))
+  const tail = missing.length > 0 ? `Not checked for ${joinList(missing.map((c) => CATEGORY_NOUN[c]))}. ${NOTICE_TAGLINE}` : NOTICE_TAGLINE
   if (cuts.length === 0) {
     // Manual marks can exist on a film no analyzer has run on; with none
     // either, say so plainly rather than imply a clean bill.
-    return opts.checked
-      ? { state: 'clean', text: `Nothing to skip or mute in this film. ${NOTICE_TAGLINE}`, categories, skippedMs, mutedMs }
+    return missing.length < wanted.length
+      ? { state: 'clean', text: `Nothing found to skip or mute. ${tail}`, categories, skippedMs, mutedMs }
       : { state: 'unchecked', text: NOTICE_UNCHECKED, categories, skippedMs, mutedMs }
   }
   const skipParts: string[] = []
@@ -242,7 +255,7 @@ export function summarizePlan(
   if (muteParts.length > 0) clauses.push(`mute ${joinList(muteParts)}`)
   return {
     state: 'cuts',
-    text: `Will ${clauses.join(' and ')}. ${NOTICE_TAGLINE}`,
+    text: `Will ${clauses.join(' and ')}. ${tail}`,
     categories,
     skippedMs,
     mutedMs,

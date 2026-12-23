@@ -65,7 +65,7 @@ def make_mark(category: str, level: int, start_ms: int, end_ms: int, action: str
 def validate_document(doc: dict) -> list[str]:
     """Problems that would make a marks document violate the shared contract."""
     errs = []
-    for key in ("media_kind", "media_id", "analyzer_version", "duration_ms", "analysis_secs", "marks"):
+    for key in ("media_kind", "media_id", "analyzer_version", "duration_ms", "analysis_secs", "checked", "marks"):
         if key not in doc:
             errs.append(f"missing {key}")
     for i, m in enumerate(doc.get("marks", [])):
@@ -78,4 +78,10 @@ def validate_document(doc: dict) -> list[str]:
         s, e = m.get("start_ms"), m.get("end_ms")
         if not (isinstance(s, int) and isinstance(e, int) and 0 <= s < e):
             errs.append(f"marks[{i}]: bad span {s!r}..{e!r}")
+    checked = doc.get("checked", [])
+    if len(set(checked)) != len(checked) or any(c not in CATEGORIES for c in checked):
+        errs.append(f"bad checked list {checked!r}")
+    unlisted = {m.get("category") for m in doc.get("marks", [])} - set(checked)
+    if unlisted:
+        errs.append(f"marks in categories not listed as checked: {sorted(map(str, unlisted))}")
     return errs

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  FILTER_CATEGORIES,
   NOTICE_UNCHECKED,
   anyFilterOn,
   buildCutPlan,
@@ -218,22 +219,36 @@ describe('anyFilterOn', () => {
 })
 
 describe('summarizePlan', () => {
+  const CHECKED: string[] = [...FILTER_CATEGORIES]
+  it('names what was not checked, never implying it is clean', () => {
+    const seen = ['violence', 'sex', 'flashing']
+    expect(summarizePlan([], { checked: seen, filters: ALL })).toMatchObject({
+      state: 'clean',
+      text: 'Nothing found to skip or mute. Not checked for swearing. A help, not a guarantee.',
+    })
+    const cuts = buildCutPlan([mark('violence', 3, 10_000, 15_000)], ALL, HOUR)
+    expect(summarizePlan(cuts, { checked: seen, filters: ALL })?.text).toContain('(5 s). Not checked for swearing. A help')
+    // Only what this person filters is named.
+    const onlySwearing = { language: { action: 'mute', minLevel: 1 } } as const
+    expect(summarizePlan([], { checked: seen, filters: onlySwearing })?.state).toBe('unchecked')
+  })
+
   it('says nothing when the person has no filter on', () => {
-    expect(summarizePlan([], { checked: true, filters: undefined })).toBeNull()
-    expect(summarizePlan([], { checked: false, filters: { violence: { action: 'off', minLevel: 1 } } })).toBeNull()
+    expect(summarizePlan([], { checked: CHECKED, filters: undefined })).toBeNull()
+    expect(summarizePlan([], { checked: [], filters: { violence: { action: 'off', minLevel: 1 } } })).toBeNull()
   })
 
   it('says an unchecked film will not be filtered', () => {
-    const s = summarizePlan([], { checked: false, filters: ALL })
+    const s = summarizePlan([], { checked: [], filters: ALL })
     expect(s?.state).toBe('unchecked')
     expect(s?.text).toBe('This film has not been checked. Nothing will be skipped.')
     expect(s?.text).toBe(NOTICE_UNCHECKED)
   })
 
   it('says a checked film with nothing to cut is clean, still as a help not a guarantee', () => {
-    const s = summarizePlan([], { checked: true, filters: ALL })
+    const s = summarizePlan([], { checked: CHECKED, filters: ALL })
     expect(s?.state).toBe('clean')
-    expect(s?.text).toBe('Nothing to skip or mute in this film. A help, not a guarantee.')
+    expect(s?.text).toBe('Nothing found to skip or mute. A help, not a guarantee.')
   })
 
   it('counts cuts and total time per category', () => {
@@ -244,7 +259,7 @@ describe('summarizePlan', () => {
       mark('violence', 2, 300_000, 330_000),
       ...Array.from({ length: 12 }, (_, i) => mark('language', 2, 400_000 + i * 5000, 400_400 + i * 5000)),
     ]
-    const s = summarizePlan(buildCutPlan(items, ALL, HOUR), { checked: true, filters: ALL })
+    const s = summarizePlan(buildCutPlan(items, ALL, HOUR), { checked: CHECKED, filters: ALL })
     expect(s?.state).toBe('cuts')
     expect(s?.text).toBe(
       'Will skip 4 violent moments (2 min 10 s) and mute language 12 times. A help, not a guarantee.',
@@ -257,7 +272,7 @@ describe('summarizePlan', () => {
 
   it('uses singular wording and lists several skipped categories', () => {
     const items = [mark('violence', 3, 10_000, 15_000), mark('sex', 2, 60_000, 150_000), mark('flashing', 3, 200_000, 203_000)]
-    const s = summarizePlan(buildCutPlan(items, ALL, HOUR), { checked: true, filters: ALL })
+    const s = summarizePlan(buildCutPlan(items, ALL, HOUR), { checked: CHECKED, filters: ALL })
     expect(s?.text).toBe(
       'Will skip 1 violent moment (5 s), 1 sexual moment (1 min 30 s) and 1 flashing sequence (3 s). A help, not a guarantee.',
     )
@@ -266,17 +281,17 @@ describe('summarizePlan', () => {
   it('describes skipped language and a single mute', () => {
     const skipLanguage: FamilyFilters = { language: { action: 'skip', minLevel: 1 } }
     const items = [mark('language', 2, 10_000, 12_000)]
-    expect(summarizePlan(buildCutPlan(items, skipLanguage, HOUR), { checked: true, filters: skipLanguage })?.text).toBe(
+    expect(summarizePlan(buildCutPlan(items, skipLanguage, HOUR), { checked: CHECKED, filters: skipLanguage })?.text).toBe(
       'Will skip 1 moment of strong language (2 s). A help, not a guarantee.',
     )
-    expect(summarizePlan(buildCutPlan(items, ALL, HOUR), { checked: true, filters: ALL })?.text).toBe(
+    expect(summarizePlan(buildCutPlan(items, ALL, HOUR), { checked: CHECKED, filters: ALL })?.text).toBe(
       'Will mute language once. A help, not a guarantee.',
     )
   })
 
   it('reports the cuts of manual marks on a film no analyzer has run on', () => {
     const s = summarizePlan(buildCutPlan([mark('violence', 3, 10_000, 15_000)], ALL, HOUR), {
-      checked: false,
+      checked: [],
       filters: ALL,
     })
     expect(s?.state).toBe('cuts')

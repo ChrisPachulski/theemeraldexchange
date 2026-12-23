@@ -44,6 +44,8 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
     stats: dict = {"film_secs": film_secs, "passes": {}, "notes": []}
     marks: list[dict] = []
     cuts: list[int] = []
+    # Categories really looked at. The player names the rest as not checked.
+    checked: set[str] = set()
 
     need_frames = info.has_video and ("flashing" in detectors or
                                       (("visual" in detectors) and not shots_in))
@@ -66,6 +68,7 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
         if shot_det:
             cuts = shot_det.finish()
         if flash_det:
+            checked.add("flashing")
             marks += flashing.events_to_marks(flash_det.finish(), cuts, info.duration_ms)
         stats["passes"]["shots+flashing" if flash_det else "shots"] = time.monotonic() - t0
         _log(quiet, f"shots/flashing pass done: {len(cuts)} cuts")
@@ -79,12 +82,20 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
             if not subs_path:
                 out = os.path.join(tmp, "embedded.srt")
                 chosen = media.extract_subtitles(film, out, info, subs_language)
-                if chosen:
+                tag = (chosen or {}).get("language") or ""
+                if chosen and (chosen["forced"] or tag not in ("", "und", "en", "eng")):
+                    # A forced track holds a few lines, and the word list is
+                    # English: neither can say the film was checked.
+                    stats["notes"].append(
+                        f"language: embedded track {chosen['index']} is "
+                        f"{'forced' if chosen['forced'] else tag}, not usable")
+                elif chosen:
                     subs_path = out
                     stats["notes"].append(
                         f"language: used embedded subtitle track {chosen['index']} "
                         f"({chosen['codec']}, {chosen['language'] or 'no language tag'})")
             if subs_path:
+                checked.add("language")
                 marks += language.detect_language(subs_path, word_timing, word_times, info.duration_ms)
             else:
                 stats["notes"].append("language: NOT CHECKED, no subtitle file and no embedded text track")
@@ -99,6 +110,7 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
             scorer = visual.make_scorer(visual_detector, model_dir)
             stats["passes"]["visual-load"] = time.monotonic() - t0
             t0 = time.monotonic()
+            checked.update(("violence", "sex"))
             marks += visual.detect_visual(film, scorer, cuts, info.duration_ms, visual_fps)
             stats["passes"]["visual"] = time.monotonic() - t0
 
@@ -109,6 +121,7 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
         "analyzer_version": ANALYZER_VERSION,
         "duration_ms": info.duration_ms,
         "analysis_secs": round(time.monotonic() - t_start, 1),
+        "checked": sorted(checked),
         "marks": marks,
     }
     problems = spans.validate_document(doc)

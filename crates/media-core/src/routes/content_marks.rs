@@ -48,6 +48,9 @@ pub struct MarksDocument {
     pub duration_ms: i64,
     #[serde(default)]
     pub analysis_secs: Option<f64>,
+    /// The categories the analyzer really looked at. A category left out is
+    /// "not checked", which the player says instead of implying it is clean.
+    pub checked: Vec<String>,
     pub marks: Vec<MarkInput>,
 }
 
@@ -160,6 +163,19 @@ pub(super) fn validate_document(d: &MarksDocument) -> Option<&'static str> {
     if d.marks.len() > MAX_MARKS {
         return Some("too many marks (limit 20000)");
     }
+    if d.checked
+        .iter()
+        .enumerate()
+        .any(|(i, c)| !CATEGORIES.contains(&c.as_str()) || d.checked[..i].contains(c))
+    {
+        return Some("checked must list distinct known categories");
+    }
+    if d.marks
+        .iter()
+        .any(|m| CATEGORIES.contains(&m.category.as_str()) && !d.checked.contains(&m.category))
+    {
+        return Some("marks may only use categories listed in checked");
+    }
     d.marks.iter().find_map(validate_mark)
 }
 
@@ -211,6 +227,7 @@ struct AnalysisRow {
     analyzed_at: String,
     duration_ms: i64,
     analysis_secs: Option<f64>,
+    checked: String,
 }
 
 /// GET the marks of one title, ordered by start. Readable by any member: the
@@ -221,7 +238,7 @@ pub(super) async fn get_content_marks(
     Query(q): Query<MarksQuery>,
 ) -> AppResult<Json<Value>> {
     let analysis = sqlx::query_as::<_, AnalysisRow>(
-        "SELECT analyzer_version, analyzed_at, duration_ms, analysis_secs \
+        "SELECT analyzer_version, analyzed_at, duration_ms, analysis_secs, checked \
          FROM content_analysis WHERE media_kind = ? AND media_id = ?",
     )
     .bind(&q.media_kind)
@@ -259,6 +276,7 @@ pub(super) async fn get_content_marks(
             "analyzed_at": a.analyzed_at,
             "duration_ms": a.duration_ms,
             "analysis_secs": a.analysis_secs,
+            "checked": a.checked.split(',').filter(|c| !c.is_empty()).collect::<Vec<_>>(),
         })
     });
     Ok(Json(json!({ "analysis": analysis, "items": items })))
@@ -313,11 +331,12 @@ pub(super) async fn put_content_marks(
     }
     sqlx::query(
         "INSERT INTO content_analysis \
-         (media_kind, media_id, analyzer_version, analyzed_at, duration_ms, analysis_secs) \
-         VALUES (?, ?, ?, ?, ?, ?) \
+         (media_kind, media_id, analyzer_version, analyzed_at, duration_ms, analysis_secs, checked) \
+         VALUES (?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(media_kind, media_id) DO UPDATE SET \
          analyzer_version = excluded.analyzer_version, analyzed_at = excluded.analyzed_at, \
-         duration_ms = excluded.duration_ms, analysis_secs = excluded.analysis_secs",
+         duration_ms = excluded.duration_ms, analysis_secs = excluded.analysis_secs, \
+         checked = excluded.checked",
     )
     .bind(&body.media_kind)
     .bind(body.media_id)
@@ -325,6 +344,7 @@ pub(super) async fn put_content_marks(
     .bind(&now)
     .bind(body.duration_ms)
     .bind(body.analysis_secs)
+    .bind(body.checked.join(","))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -566,6 +586,7 @@ mod tests {
             analyzer_version: "0.1.0".into(),
             duration_ms: 5_400_000,
             analysis_secs: Some(812.4),
+            checked: CATEGORIES.iter().map(|c| c.to_string()).collect(),
             marks,
         }
     }
@@ -619,6 +640,13 @@ mod tests {
         assert!(with(|d| d.analyzer_version = "v".repeat(65)).is_some());
         assert!(with(|d| d.duration_ms = 0).is_some());
         assert!(with(|d| d.duration_ms = MAX_MS + 1).is_some());
+        // A mark in a category not listed, an unknown or a repeated category.
+        assert!(with(|d| d.checked.clear()).is_none());
+        let mut unlisted = doc(vec![mark("sex", 1, 0, 9, "skip")]);
+        unlisted.checked = vec!["violence".into()];
+        assert!(validate_document(&unlisted).is_some());
+        assert!(with(|d| d.checked.push("gore".into())).is_some());
+        assert!(with(|d| d.checked.push("sex".into())).is_some());
         assert!(with(|d| d.analysis_secs = None).is_none());
         assert!(with(|d| d.analysis_secs = Some(-1.0)).is_some());
         assert!(with(|d| d.analysis_secs = Some(f64::INFINITY)).is_some());
@@ -657,6 +685,7 @@ mod tests {
         json!({
             "media_kind": "movie", "media_id": movie_id, "analyzer_version": "0.1.0",
             "duration_ms": 5_400_000, "analysis_secs": 812.4,
+            "checked": ["violence", "sex", "language", "flashing"],
             "marks": [
                 { "category": "language", "level": 2, "start_ms": 90_000, "end_ms": 90_400,
                   "action": "mute", "confidence": 0.8, "detector": "asr" },
@@ -697,6 +726,10 @@ mod tests {
         assert_eq!(v["analysis"]["analyzer_version"], "0.1.0");
         assert_eq!(v["analysis"]["duration_ms"], 5_400_000);
         assert_eq!(v["analysis"]["analysis_secs"], 812.4);
+        assert_eq!(
+            v["analysis"]["checked"],
+            json!(["violence", "sex", "language", "flashing"])
+        );
         assert!(v["analysis"]["analyzed_at"].is_string());
         let items = v["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);

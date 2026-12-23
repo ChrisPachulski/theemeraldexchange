@@ -13,7 +13,7 @@ import helpers  # noqa: F401
 import upload
 
 DOC = {"media_kind": "movie", "media_id": 12, "analyzer_version": "0.1.0", "duration_ms": 60000,
-       "analysis_secs": 1.5, "marks": [{"category": "language", "level": 2, "start_ms": 1000, "end_ms": 2000,
+       "analysis_secs": 1.5, "checked": ["language"], "marks": [{"category": "language", "level": 2, "start_ms": 1000, "end_ms": 2000,
                                         "action": "mute", "confidence": 0.9, "detector": "subs-lexicon"}]}
 
 

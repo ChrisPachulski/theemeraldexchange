@@ -477,8 +477,9 @@ They are a help, not a guarantee.
 A mark is `{ category, level, start_ms, end_ms, action }` on a `movie` or
 `episode`: `level` 1 mild to 3 strong, `action` `skip` or `mute` (`mute` for
 `language` only), and `0 <= start_ms < end_ms`. The marks document adds
-`analyzer_version`, `duration_ms`, optional `analysis_secs` and up to 20,000
-`marks`, each with optional `confidence` (0 to 1), `detector` and `note`.
+`analyzer_version`, `duration_ms`, optional `analysis_secs`, `checked` (the
+categories really looked at; the player says which were not) and up to 20,000
+`marks` in those categories, each with optional `confidence` (0 to 1), `detector` and `note`.
 Invalid input is a 400 and stores nothing; an unknown title is a 404. The
 gateway caps a proxied body at 1 MiB, so a larger document goes to media-core
 directly. A member's reports are erased with their watch history

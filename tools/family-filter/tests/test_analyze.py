@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 
@@ -70,7 +71,8 @@ class AnalyzeCliTest(unittest.TestCase):
         with open(out, encoding="utf-8") as f:
             doc = json.load(f)
         self.assertEqual(list(doc), ["media_kind", "media_id", "analyzer_version", "duration_ms",
-                                     "analysis_secs", "marks"])
+                                     "analysis_secs", "checked", "marks"])
+        self.assertEqual(doc["checked"], ["flashing", "language", "sex", "violence"])
         self.assertEqual((doc["media_kind"], doc["media_id"], doc["analyzer_version"]), ("movie", 12, "0.1.0"))
         self.assertAlmostEqual(doc["duration_ms"], self.duration, delta=100)
         self.assertIsInstance(doc["analysis_secs"], float)
@@ -114,6 +116,22 @@ class AnalyzeCliTest(unittest.TestCase):
                                "--detectors", "language", "-q")
         self.assertEqual(rc, 0)
         self.assertIn("NOT CHECKED", err)
+        with open(out, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["checked"], [])
+
+    def test_a_forced_or_foreign_track_does_not_count_as_checked(self):
+        out = os.path.join(self.tmp.name, "m5.json")
+        for i, args in enumerate((["-metadata:s:s:0", "language=fre"], ["-disposition:s:0", "forced"])):
+            film = os.path.join(self.tmp.name, f"track{i}.mkv")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", self.film_subs, "-map", "0", "-c", "copy",
+                            *args, film], check=True, stdin=subprocess.DEVNULL)
+            rc, err = self.run_cli(film, "--media-kind", "movie", "--media-id", "3", "-o", out,
+                                   "--detectors", "language", "-q")
+            self.assertEqual(rc, 0)
+            self.assertIn("NOT CHECKED", err)
+            with open(out, encoding="utf-8") as f:
+                doc = json.load(f)
+            self.assertEqual((doc["checked"], doc["marks"]), ([], []))
 
     def test_refuses_to_write_over_the_film_and_unknown_detectors(self):
         for args in ([self.film, "--media-kind", "movie", "--media-id", "1", "-o", self.film],

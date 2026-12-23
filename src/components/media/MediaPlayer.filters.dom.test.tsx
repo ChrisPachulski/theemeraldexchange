@@ -103,7 +103,7 @@ const mark = (category: string, level: number, start_ms: number, end_ms: number)
 
 function checked(items: ContentMark[]): ContentMarks {
   return {
-    analysis: { analyzer_version: '0.1.0', analyzed_at: '2026-01-01T00:00:00Z', duration_ms: 5_400_000, analysis_secs: 800 },
+    analysis: { analyzer_version: '0.1.0', analyzed_at: '2026-01-01T00:00:00Z', duration_ms: 5_400_000, analysis_secs: 800, checked: ['violence', 'sex', 'language', 'flashing'] },
     items,
   }
 }

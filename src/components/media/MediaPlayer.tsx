@@ -540,7 +540,7 @@ export function MediaPlayer({
   const filterNotice = !marksLoaded
     ? null
     : marks
-      ? (summarizePlan(cuts, { checked: marks.analysis !== null, filters })?.text ?? null)
+      ? (summarizePlan(cuts, { checked: marks.analysis?.checked ?? [], filters })?.text ?? null)
       : 'Family filters could not be loaded. Nothing will be skipped.'
 
   // "Play again" (session lost or frozen) re-grants where playback stopped,
