@@ -26,6 +26,7 @@ THRESHOLD = 0.5
 RANGE_LEVEL = 0.5        # many-hot probability that extends a transition
 HARD_FRAMES = 2          # a transition of at most this many frames is a hard cut
 MIN_SHOT_FRAMES = 4
+BLANK_SPREAD = 4.0       # a frame whose pixel values spread less than this (of 255) shows nothing
 
 
 class Boundary(NamedTuple):
@@ -55,6 +56,7 @@ class ShotNet:
         self._limit = 4 * workers
         self._windows: list = []
         self._buf: list[np.ndarray] = []
+        self.blank: list[bool] = []      # per frame: nothing to see
         self._n = 0
 
     def push(self, frame: np.ndarray) -> None:
@@ -62,6 +64,7 @@ class ShotNet:
         if self._n == 0:
             self._buf = [frame] * CONTEXT
         self._buf.append(frame)
+        self.blank.append(float(frame.std()) < BLANK_SPREAD)
         self._n += 1
         if len(self._buf) == WINDOW:
             self._submit()
@@ -90,7 +93,35 @@ class ShotNet:
         self._pool.shutdown()
         self.centre = np.concatenate([d[0] for d in done])[:self._n]
         self.inside = np.concatenate([d[1] for d in done])[:self._n]
-        return boundaries(self.centre, self.inside, self.fps)
+        return with_blanks(boundaries(self.centre, self.inside, self.fps), self.blank, self.fps)
+
+
+def blank_shots(shots: Sequence[tuple[int, int]], blank: Sequence[bool], fps: float) -> np.ndarray:
+    """Which shots show nothing for at least nine tenths of their length."""
+    b = np.asarray(blank, dtype=float)
+    out = []
+    for s, e in shots:
+        part = b[int(s * fps / 1000):max(int(s * fps / 1000) + 1, int(e * fps / 1000))]
+        out.append(len(part) > 0 and part.mean() >= 0.9)
+    return np.array(out, dtype=bool)
+
+
+def with_blanks(bounds: Sequence[Boundary], blank: Sequence[bool], fps: float) -> list[Boundary]:
+    """Add a boundary where the picture goes blank for a second or more, and where it comes back.
+    The model sees a slow fade into a long black as one shot."""
+    out = list(bounds)
+    i, n = 0, len(blank)
+    while i < n:
+        j = i
+        while j < n and blank[j] == blank[i]:
+            j += 1
+        if blank[i] and j - i >= fps:
+            for k in (i, j):
+                t = int(round(k * 1000 / fps))
+                if 0 < k < n and all(not (b.start_ms - 500 <= t <= b.end_ms + 500) for b in out):
+                    out.append(Boundary(t, t))
+        i = j
+    return sorted(out)
 
 
 def boundaries(centre: np.ndarray, inside: np.ndarray, fps: float) -> list[Boundary]:

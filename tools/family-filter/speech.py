@@ -43,12 +43,13 @@ MODEL = "whisper-small.en"
 PROMPT = "Uncensored, word for word: What the fuck? Holy shit! You son of a bitch. God damn it, you bastard."
 # Every edge first moves out by *_PAD (typical model error), then on to the
 # quietest moment before *_REACH.
-START_PAD, START_REACH = 60, 260
+START_PAD, START_REACH = 60, 150
 END_PAD, END_REACH = 110, 320
 SLACK_MS = 1500          # audio looked at either side of a subtitle cue
 SEARCH_MS = 8000         # how far out of step a subtitle may be and still be put right
 MIN_WORD_PROB = 0.05     # below this an aligned subtitle word is not trusted
 CONTEXT_MS = 3000        # words this near a primed-only swear word must agree with the plain pass
+PRIMED_PROB = 0.3        # and the word itself must be at least this likely
 GOOD_LOGPROB = -1.0      # typical transcript segment below this: not usable English speech
 
 SPEECH_DETECTOR = "speech-lexicon"
@@ -233,6 +234,8 @@ def confirmed_hits(plain: Sequence[dict], primed: Sequence[dict]) -> list[tuple[
     for seg, hit, ws in _segment_hits(primed):
         s, e = ws[0]["start_ms"], ws[-1]["end_ms"]
         if any(a[0]["start_ms"] < e and a[-1]["end_ms"] > s for _, a in out):
+            continue
+        if min(w["prob"] for w in ws) < PRIMED_PROB:
             continue
         near = [w for w in seg["words"] if w not in ws and w["end_ms"] > s - CONTEXT_MS and w["start_ms"] < e + CONTEXT_MS]
         i, j = bisect.bisect_left(starts, s - CONTEXT_MS - 700), bisect.bisect_right(starts, e + CONTEXT_MS + 700)

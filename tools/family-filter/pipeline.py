@@ -82,7 +82,7 @@ def read_stills(path: str) -> Iterator[np.ndarray]:
 
 # ------------------------------------------------------------------ picture
 
-def picture_evidence(stills: str, shot_list, clip, nsfw, every_s: float = 2.0, most: int = 12):
+def picture_evidence(stills: str, shot_list, clip, nsfw, every_s: float = 4.0, most: int = 3):
     """(shot index of each crop, prompt-group scores, nudity log-odds) for the sampled frames."""
     probe_area, n = [], 0
     for f in read_stills(stills):
@@ -197,7 +197,11 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
             bounds = net.finish()
             if flash:
                 checked.add("flashing")
-                marks += flashing.events_to_marks(flash.finish(), shots_net.edge_times(bounds), info.duration_ms)
+                lights = flashing.events_to_marks(flash.finish(), shots_net.edge_times(bounds), info.duration_ms)
+                for m in lights:            # for a parent to read; the figures are in v1's note
+                    m["note"] = ("Fast flashing over a large part of the picture" if m["level"] == 3
+                                 else "Flashing close to the safety limit")
+                marks += lights
             timed("decode+shots+flashing", t0)
 
         audio = track = None
@@ -230,9 +234,11 @@ def analyze(film: str, media_kind: str, media_id: int, detectors=("flashing", "l
                 notes.append("no soundtrack: violence judged on the picture alone")
             t0 = time.monotonic()
             shot_list = shots_net.shots_from(bounds, info.duration_ms)
-            evidence = picture_evidence(stills, shot_list, clip, nsfw)
-            features = fusion.shot_features(shot_list, *evidence, sounds, weights["usual"])
-            found = fusion.marks(features, shot_list, weights, info.duration_ms)
+            parts, owner = fusion.pieces(shot_list)
+            evidence = picture_evidence(stills, parts, clip, nsfw)
+            features = fusion.shot_features(parts, *evidence, sounds, weights["usual"])
+            features["blank"] = shots_net.blank_shots(parts, net.blank, fps)
+            found = fusion.marks(features, parts, weights, info.duration_ms, owner=owner)
             checked.update(("violence", "sex"))
             marks += found
             stats["shots"] = len(shot_list)

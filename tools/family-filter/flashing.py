@@ -45,6 +45,7 @@ REF_W, REF_H = 1024, 768
 BLOCK_W, BLOCK_H = 341, 256
 AREA_SHARE = 0.25
 RED_RATIO = 0.8
+CLEAR_RHYTHM = 0.8       # v2: how closely cells must follow the common signal to be reported as "near"
 RED_UV_DIST = 0.2
 # R+G+B (linear) below this is treated as black: no hue, never "saturated red".
 RED_MIN_SUM = 0.02
@@ -232,21 +233,30 @@ class FlashDetector:
             fail_area = _max_block_sum(count >= self.fail_transitions, self.block_w, self.block_h) \
                 if peak >= self.fail_transitions else 0
             near_area = _max_block_sum(count >= self.near_transitions, self.block_w, self.block_h)
+            weak = False
             if self.together and near_area > self.area_limit:
                 first = (self._n + 1) % (self.window + 1)
                 history = np.roll(self._states[bit - 1], -first, axis=0)
                 step, switches = in_step(history, count >= self.near_transitions)
-                near_area = _max_block_sum(step, self.block_w, self.block_h) \
-                    if switches >= self.near_transitions else 0
+                # Frames that follow the rhythm loosely extend a confirmed episode (level 1,
+                # never reported alone). "Near" is a warning about something that passes, so
+                # it asks for a clearer rhythm.
+                weak = switches >= self.near_transitions \
+                    and _max_block_sum(step, self.block_w, self.block_h) > self.area_limit
+                clear, clear_switches = in_step(history, count >= self.near_transitions, CLEAR_RHYTHM)
+                near_area = _max_block_sum(clear, self.block_w, self.block_h) \
+                    if clear_switches >= self.near_transitions else 0
                 fail_area = _max_block_sum(step & (count >= self.fail_transitions), self.block_w, self.block_h) \
                     if switches >= self.fail_transitions else 0
             lv = 0
             if fail_area > self.area_limit:
                 lv = 3
-            elif near_area > self.area_limit or fail_area > 0.5 * self.area_limit:
+            elif near_area > self.area_limit or (not self.together and fail_area > 0.5 * self.area_limit):
                 lv = 2
+            elif weak:
+                lv = 1
             if lv:
-                kind |= bit
+                kind |= bit if lv > 1 else 0
                 share = max(share, (fail_area if lv == 3 else near_area) / self.area_limit)
                 if self.tight:
                     cells = count >= (self.fail_transitions if lv == 3 else self.near_transitions)
@@ -289,7 +299,7 @@ class FlashDetector:
         """Episodes at level 2 or 3, unpadded: each covers the one-second
         periods that tripped the threshold. Episodes less than 500 ms apart merge."""
         levels = np.asarray(self._levels, dtype=np.int8)
-        idx = np.flatnonzero(levels >= 2)
+        idx = np.flatnonzero(levels >= 1)
         if idx.size == 0:
             return []
         ms = 1000.0 / self.fps
@@ -305,6 +315,8 @@ class FlashDetector:
         for g in groups:
             a, b = g[0], g[-1]
             sel = slice(a, b + 1)
+            if levels[sel].max() < 2:
+                continue
             start_ms, end_ms = max(0, int(round((a + 1) * ms - 1000.0))), int(round((b + 1) * ms))
             if self.tight:
                 first, last = self._tight_bounds(g)
