@@ -112,7 +112,15 @@ pub(super) async fn refresh_movie_with(
     };
     let fetched = match tmdb_id {
         Some(tid) => tmdb.title_by_id("movie", tid).await,
-        None => tmdb.match_movie_outcome(&title, year).await,
+        None => {
+            let duration: Option<i64> =
+                sqlx::query_scalar("SELECT duration_secs FROM media_files WHERE id = ?")
+                    .bind(file_id)
+                    .fetch_optional(&db.pool)
+                    .await?
+                    .flatten();
+            tmdb.match_movie_outcome(&title, year, duration).await
+        }
     };
     let found = match fetched {
         TmdbFetch::Found(m) => m,

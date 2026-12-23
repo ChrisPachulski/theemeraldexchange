@@ -28,6 +28,7 @@ use crate::tmdb_split::SplitChain;
 
 pub(crate) mod fix_match;
 pub(crate) mod refresh;
+pub mod text_gate;
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct ScanReport {
@@ -1328,6 +1329,49 @@ fn representative_file(paths: &[String]) -> Option<&str> {
     best.map(|(_, p)| p)
 }
 
+/// The median probed duration (seconds) of the regular episode files in the
+/// show folder holding `file` ([`crate::show_match::show_folder`]): the
+/// files directly in it and in its "Season N" folders (N >= 1), so specials
+/// and extras do not count. `None` until at least
+/// [`crate::runtime_evidence::MIN_SHOW_FILES`] of them are indexed with a
+/// duration: the first file of a new folder decides nothing by its length,
+/// and the post-scan re-match ([`reconcile_show_matches`]) weighs the whole
+/// folder. One indexed range read, no file I/O.
+async fn folder_median_runtime(db: &Db, file: &Path) -> Result<Option<i64>, AppError> {
+    use crate::show_match::{season_dir_number, show_folder};
+    let Some(folder) = show_folder(file) else {
+        return Ok(None);
+    };
+    let Some(prefix) = folder.to_str() else {
+        return Ok(None);
+    };
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT path, duration_secs FROM media_files \
+         WHERE path >= ? AND path < ? AND duration_secs IS NOT NULL",
+    )
+    .bind(format!("{prefix}/"))
+    .bind(format!("{prefix}0"))
+    .fetch_all(&db.pool)
+    .await?;
+    let durations: Vec<i64> = rows
+        .into_iter()
+        .filter(|(path, _)| {
+            let Some(parent) = Path::new(path).parent() else {
+                return false;
+            };
+            parent == folder
+                || (parent.parent() == Some(folder.as_path())
+                    && parent
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .and_then(season_dir_number)
+                        .is_some_and(|n| n >= 1))
+        })
+        .map(|(_, secs)| secs)
+        .collect();
+    Ok(crate::runtime_evidence::median_secs(&durations))
+}
+
 /// Post-scan pass for wrong-series matches. Every matched show not yet
 /// checked under [`SHOW_MATCH_RULE`] is re-picked with its folder's evidence
 /// ([`TmdbClient::pick_show`], stored match weighed): when the folder rules
@@ -1383,7 +1427,8 @@ pub async fn reconcile_show_matches(
                 continue;
             };
             report.checked += 1;
-            let ev = tmdb.evidence_for_file(file).await;
+            let mut ev = tmdb.evidence_for_file(file).await;
+            ev.median_runtime_secs = folder_median_runtime(db, file).await?;
             let mut extra = vec![stored];
             if let Some(folder) = crate::show_match::show_folder(file) {
                 extra.extend(folder_show_ids(db, &folder, Some(show_id)).await?);
@@ -4015,7 +4060,7 @@ async fn index_file(
             let locked = locked_movie_for(db, file_id).await?.is_some();
             let m = match locked {
                 true => None,
-                false => tmdb.match_movie(title, *year).await,
+                false => tmdb.match_movie(title, *year, probe.duration_secs).await,
             };
             upsert_movie(db, title, *year, file_id, &scanned_at, m.as_ref()).await?;
             locked || m.is_some()
@@ -4043,8 +4088,9 @@ async fn index_file(
                 None => {
                     let stored = stored_show_match(db, show).await?.and_then(|(_, t, _)| t);
                     let siblings = new_show_siblings(db, path, stored).await?;
+                    let runtime = folder_median_runtime(db, Path::new(path)).await?;
                     let m = tmdb
-                        .match_show_at(show, Path::new(path), stored, &siblings)
+                        .match_show_with(show, Path::new(path), stored, &siblings, runtime)
                         .await;
                     let show_id = upsert_show(db, show, &scanned_at, m.as_ref()).await?;
                     (show_id, m.map(|m| m.tmdb_id))
@@ -4451,7 +4497,13 @@ async fn backfill_metadata(
             ) {
                 return Ok(false);
             }
-            match tmdb.match_movie_outcome(title, *year).await {
+            let duration: Option<i64> =
+                sqlx::query_scalar("SELECT duration_secs FROM media_files WHERE id = ?")
+                    .bind(file_id)
+                    .fetch_optional(&db.pool)
+                    .await?
+                    .flatten();
+            match tmdb.match_movie_outcome(title, *year, duration).await {
                 TmdbFetch::Found(m) => {
                     upsert_movie(db, title, *year, file_id, &scanned_at, Some(&m)).await?;
                     Ok(true)
@@ -4553,8 +4605,9 @@ async fn backfill_metadata(
                 None => {
                     let stored = stored.and_then(|(_, t, _)| t);
                     let siblings = new_show_siblings(db, path, stored).await?;
+                    let runtime = folder_median_runtime(db, Path::new(path)).await?;
                     let m = tmdb
-                        .match_show_at(show, Path::new(path), stored, &siblings)
+                        .match_show_with(show, Path::new(path), stored, &siblings, runtime)
                         .await;
                     let show_id = upsert_show(db, show, &scanned_at, m.as_ref()).await?;
                     (show_id, m.map(|m| m.tmdb_id))
@@ -10306,6 +10359,42 @@ mod show_match_tests {
             .unwrap();
         assert_eq!(again.tmdb_id, 160);
         assert_eq!(stub.total_hits(), before);
+    }
+
+    #[tokio::test]
+    async fn folder_median_runtime_counts_regular_episodes_of_the_one_folder() {
+        let db = Db::connect_memory().await.unwrap();
+        let add = |path: &'static str, secs: Option<i64>| {
+            let db = db.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO media_files (path, size_bytes, mtime, duration_secs, \
+                     audio_tracks_json, subtitle_tracks_json, scanned_at) \
+                     VALUES (?, 1, 't', ?, '[]', '[]', 't')",
+                )
+                .bind(path)
+                .bind(secs)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            }
+        };
+        add("/tv/Show/Season 1/Show - S01E01.mkv", Some(1320)).await;
+        add("/tv/Show/Season 1/Show - S01E02.mkv", Some(1300)).await;
+        let file = Path::new("/tv/Show/Season 1/Show - S01E01.mkv");
+        // Two files are not a median yet.
+        assert_eq!(folder_median_runtime(&db, file).await.unwrap(), None);
+        add("/tv/Show/Season 2/Show - S02E01.mkv", Some(1310)).await;
+        assert_eq!(folder_median_runtime(&db, file).await.unwrap(), Some(1310));
+        // Specials, extras, unprobed files and the neighbouring "Show 2"
+        // and "Show (2024)" folders do not move it.
+        add("/tv/Show/Specials/Show - S00E01.mkv", Some(5400)).await;
+        add("/tv/Show/Season 0/Show - S00E02.mkv", Some(5400)).await;
+        add("/tv/Show/Featurettes/Making Of.mkv", Some(5400)).await;
+        add("/tv/Show/Season 2/Show - S02E02.mkv", None).await;
+        add("/tv/Show 2/Season 1/Show 2 - S01E01.mkv", Some(5400)).await;
+        add("/tv/Show (2024)/Season 1/Show - S01E01.mkv", Some(5400)).await;
+        assert_eq!(folder_median_runtime(&db, file).await.unwrap(), Some(1310));
     }
 
     // One Piece: the anime row (37854) and a live-action row (111110) both

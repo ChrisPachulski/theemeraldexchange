@@ -147,6 +147,11 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0028_match_overrides",
         include_str!("../migrations/0028_match_overrides.sql"),
     ),
+    (
+        29,
+        "0029_episode_text_gate",
+        include_str!("../migrations/0029_episode_text_gate.sql"),
+    ),
 ];
 
 #[derive(Clone)]
