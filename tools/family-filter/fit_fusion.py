@@ -30,7 +30,7 @@ import score
 def logistic(x: np.ndarray, y: np.ndarray, w: np.ndarray, l2: float, nonneg: bool = True) -> dict:
     """Weighted L2 logistic regression by projected Newton steps. Every feature is evidence FOR
     the category, so weights are kept at zero or above: silence never argues against a picture."""
-    mean, scale = x.mean(axis=0), x.std(axis=0) + 1e-6
+    mean, scale = x.mean(axis=0), np.maximum(x.std(axis=0), 1e-3)
     z = np.hstack([(x - mean) / scale, np.ones((len(x), 1))])
     b = np.zeros(z.shape[1])
     free = np.ones(len(b), dtype=bool)
@@ -115,7 +115,7 @@ def evaluate(films: dict, model_for, cat: str) -> dict:
     tot = {"films": 0, "strong": 0, "caught": 0, "moderate_up": 0, "moderate_up_caught": 0,
            "labels": 0, "labels_caught": 0, "cuts": 0, "wrong": 0,
            "removed_ms": 0, "clean_removed_ms": 0, "clean_ms": 0, "duration_ms": 0,
-           "strong3": 0, "cuts3": 0, "wrong3": 0}
+           "strong3": 0, "cuts3": 0, "wrong3": 0, "mild3": 0}
     per = {}
     for name, f in films.items():
         dur = f["shots"][-1][1]
@@ -142,6 +142,9 @@ def evaluate(films: dict, model_for, cat: str) -> dict:
         tot["strong3"] += r3["strong_caught"]
         tot["cuts3"] += r3["cuts"]
         tot["wrong3"] += r3["wrong_cuts"]
+        three = [(m["start_ms"], m["end_ms"]) for m in labels if m["level"] == 3]
+        cuts3 = score.category_cuts(marks, cat, {"action": "skip", "minLevel": 3}, dur)
+        tot["mild3"] += sum(score.overlap(c, three) < 1 for c in cuts3)
         tot["clean_ms"] += dur - score.total(spans_)
         tot["films"] += 1
         tot["duration_ms"] += dur
@@ -177,6 +180,9 @@ SETTINGS = {
 SETTINGS["sex"] = SETTINGS["violence"]
 
 
+LONGEST_MS = 90000      # a suggestion longer than this is cut in two for review
+
+
 def cost(t: dict) -> float:
     """Missed strong moments weigh most; then missed moderate ones, wrong cuts (more beyond the
     target of two a film), and unlabelled film time removed, since a wrong cut can also hide as
@@ -188,11 +194,40 @@ def cost(t: dict) -> float:
     return 4 * miss + 1.5 * other + 0.25 * wrong + 0.5 * max(0.0, wrong - 2) + 2 * clean
 
 
+def level3_cost(t: dict) -> float:
+    """For someone who filters level 3 only: strong moments missed, then cuts with no strong moment in them."""
+    miss = 1 - t["strong3"] / t["strong"] if t["strong"] else 0.0
+    return 3 * miss + 0.25 * (t["wrong3"] + 0.5 * t["mild3"]) / max(t["films"], 1)
+
+
+def fit_confidence(films: dict, model_for, cat: str) -> dict:
+    """How often is a run right? Logistic fit on runs from films the weights had not seen, taken
+    at a low threshold so that doubtful ones are among them. Two made-up runs, one right and one
+    wrong, keep a perfect record from turning into certainty."""
+    rows, right = [], []
+    for name, f in films.items():
+        m = {**model_for(name), "enter": 0.25, "stay": 0.25, "bridge": 0, "longest_ms": 0}
+        for run in fusion.found(f["features"], f["shots"], {cat: m}, cat):
+            rows.append([fusion._logit(run["any"]), fusion._logit(run["strong"])])
+            right.append(float((f[cat][run["first"]:run["last"] + 1] > 0).any()))
+    if len(set(right)) < 2 or len(rows) < 10:
+        return {}
+    mean = np.mean(rows, axis=0).tolist()
+    x, y = np.array(rows + [mean, mean]), np.array(right + [1.0, 0.0])
+    fit = logistic(x, y, np.ones(len(y)), 2.0)
+    w = np.array(fit["weights"]) / np.array(fit["scale"])
+    return {"bias": round(float(fit["bias"] - w @ np.array(fit["mean"])), 4),
+            "any": round(float(w[0]), 4), "strong": round(float(w[1]), 4),
+            "runs": len(rows), "right": int(sum(right))}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("data")
     ap.add_argument("--hold-out", default="")
     ap.add_argument("--l2", type=float, default=30.0)
+    ap.add_argument("--allow-wrong", type=float, default=0.0,
+                    help="lower the threshold while cross-validated wrong cuts per film stay under this")
     ap.add_argument("--show-held-out", action="store_true", help="print the held-out result (once, at the end)")
     ap.add_argument("-o", "--out")
     args = ap.parse_args(argv)
@@ -212,13 +247,27 @@ def main(argv=None) -> int:
         # Thresholds are chosen on predictions for films the regression had not seen.
         folds = {g: train({n: f for n, f in fit.items() if f["group"] != g}, cat, args.l2)
                  for g in {f["group"] for f in fit.values()}}
-        best = min((cost(evaluate(fit, lambda n: {cat: {**folds[fit[n]["group"]], **s, "level2": 0.6,
-                                                         "level3": 0.5}}, cat)["total"]), i)
-                   for i, s in enumerate(SETTINGS[cat]))
-        chosen = SETTINGS[cat][best[1]]
-        extra = {**chosen, "level2": 0.6, "level3": 0.5}
-        print(cat, "settings", chosen, "cost", round(best[0], 3))
-        cv = evaluate(fit, lambda n: {cat: {**folds[fit[n]["group"]], **extra}}, cat)
+        def folded(extra):
+            return lambda n: {cat: {**folds[fit[n]["group"]], **extra}}
+
+        fixed = {"level2": 0.6, "level3": 0.5, "longest_ms": LONGEST_MS}
+        costs = [cost(evaluate(fit, folded({**s, **fixed}), cat)["total"]) for s in SETTINGS[cat]]
+        best = int(np.argmin(costs))
+        extra = {**SETTINGS[cat][best], **fixed}
+        # A person reviews every suggestion, so lean towards finding more: open the
+        # threshold as far as the allowed number of wrong ones goes.
+        for enter in np.arange(extra["enter"] - 0.05, 0.24, -0.05) if args.allow_wrong else ():
+            looser = {**extra, "enter": round(float(enter), 2), "stay": min(extra["stay"], round(float(enter), 2))}
+            t = evaluate(fit, folded(looser), cat)["total"]
+            if t["wrong"] > args.allow_wrong * t["films"]:
+                break
+            extra = looser
+        three = [(level3_cost(evaluate(fit, folded({**extra, "level3": v}), cat)["total"]), abs(v - 0.5), v)
+                 for v in (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)]
+        extra["level3"] = min(three)[2]
+        extra["confidence"] = fit_confidence(fit, lambda n: {**folds[fit[n]["group"]], **extra}, cat)
+        print(cat, "settings", extra, "cost", round(costs[best], 3))
+        cv = evaluate(fit, folded(extra), cat)
         print(" cross-validated on the fitted films:", json.dumps(cv["total"]))
         for n, r in cv["films"].items():
             print("   ", n, r)

@@ -39,6 +39,12 @@ class BoundariesTest(unittest.TestCase):
         c[49], c[51] = 0.9, 0.6
         self.assertEqual(len(shots_net.boundaries(c, i, 25)), 1)
 
+    def test_a_long_blank_is_a_shot_of_its_own(self):
+        blank = [False] * 100 + [True] * 100 + [False] * 50 + [True] * 10
+        self.assertEqual(shots_net.with_blanks([], blank, 25), [Boundary(4000, 4000), Boundary(8000, 8000)])
+        near = [Boundary(3800, 4100)]
+        self.assertEqual(shots_net.with_blanks(near, blank, 25), near + [Boundary(8000, 8000)])
+
     def test_shots_include_the_transition_on_both_sides(self):
         got = shots_net.shots_from([Boundary(1000, 1000), Boundary(2000, 2800)], 5000)
         self.assertEqual(got, [(0, 1000), (1000, 2800), (2000, 5000)])
@@ -115,6 +121,20 @@ class FusionTest(unittest.TestCase):
                          [("violence", 2000, 9000, 3, "skip")])
         self.assertEqual(got[0]["note"], "Looks like someone shooting, gunshots heard")
 
+    def test_a_long_run_is_cut_at_its_weakest_boundary(self):
+        shots_ = [(i * 10000, (i + 1) * 10000) for i in range(12)]
+        p = np.full(12, 0.9)
+        p[5] = p[6] = 0.4
+        parts = fusion._split(0, 11, p, shots_, 90000)
+        self.assertEqual(parts, [(0, 5), (6, 11)])
+        self.assertEqual(fusion._split(0, 11, p, shots_, 0), [(0, 11)])
+
+    def test_confidence_rises_with_the_evidence_and_stays_below_one(self):
+        m = {"confidence": {"bias": 0.5, "any": 0.6, "strong": 0.2}}
+        got = [fusion.confidence(m, {"any": a, "strong": s}) for a, s in ((0.6, 0.1), (0.9, 0.5), (0.99, 0.9))]
+        self.assertEqual(got, sorted(got))
+        self.assertLess(got[-1], 1.0)
+
     def test_nothing_seen_gives_nothing(self):
         model = {"violence": flat_model("violence", "see:action"), "sex": flat_model("sex", "nsfw")}
         self.assertEqual(fusion.marks(self.features(), self.SHOTS, model, 12000), [])
@@ -131,6 +151,11 @@ class FusionTest(unittest.TestCase):
         p = fusion.with_neighbours(np.array([0.9, 0.3, 0.9, 0.05, 0.05]), self.SHOTS, 0.35)
         self.assertGreater(p[1], 0.5)
         self.assertLess(p[4], 0.1)
+
+    def test_a_long_black_ending_does_not_borrow_from_the_scene_before(self):
+        shots_ = [(0, 3000), (3000, 6000), (6000, 60000)]
+        p = fusion.with_neighbours(np.array([0.95, 0.95, 0.05]), shots_, 0.5)
+        self.assertAlmostEqual(p[2], 0.05, places=3)
 
     def test_shipped_weights_match_the_features(self):
         w = fusion.load_weights()

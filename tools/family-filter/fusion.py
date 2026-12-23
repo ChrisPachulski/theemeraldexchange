@@ -27,6 +27,7 @@ import spans
 
 WEIGHTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fusion_weights.json")
 DETECTOR = "fusion-v2"
+UNKNOWN_CONFIDENCE = 0.6
 
 # Related prompt groups and sounds are pooled: a shot counts by its strongest
 # member. The development films hold much war and accident footage and little of
@@ -115,10 +116,13 @@ def probability(model: dict, x: np.ndarray) -> np.ndarray:
 
 def with_neighbours(p: np.ndarray, shots: Sequence[tuple[int, int]], share: float,
                     reach_ms: int = 4000) -> np.ndarray:
-    """Blend each shot's log-odds with those of the shots either side of it."""
+    """Blend each shot's log-odds with those of the shots either side of it. A long shot
+    neither lends nor borrows: it has evidence enough of its own."""
     z = np.log(np.clip(p, 1e-6, 1 - 1e-6) / (1 - np.clip(p, 1e-6, 1 - 1e-6)))
     out = z.copy()
     for i in range(len(z)):
+        if shots[i][1] - shots[i][0] >= 15000:
+            continue
         near = [z[j] for j in (i - 1, i + 1) if 0 <= j < len(z)
                 and shots[j][1] - shots[j][0] < 15000 and
                 (shots[i][0] - shots[j][1] < reach_ms if j < i else shots[j][0] - shots[i][1] < reach_ms)]
@@ -163,15 +167,27 @@ def found(features: dict, shots: Sequence[tuple[int, int]], model: dict, cat: st
     for a, b in runs(p, m["enter"], m["stay"], m["bridge"]):
         if out and shots[a][0] - shots[out[-1]["last"]][1] < m.get("join_ms", 0):
             a = out.pop()["first"]
-        out.append({"first": a, "last": b, "any": float(p[a:b + 1].max()), "strong": float(strong[a:b + 1].max())})
-    return out
+        out.append({"first": a, "last": b})
+    parts = [q for r in out for q in _split(r["first"], r["last"], p, shots, m.get("longest_ms", 0))]
+    return [{"first": a, "last": b, "any": float(p[a:b + 1].max()), "strong": float(strong[a:b + 1].max())}
+            for a, b in parts]
+
+
+def _split(a: int, b: int, p: np.ndarray, shots: Sequence[tuple[int, int]], longest_ms: int) -> list[tuple[int, int]]:
+    """Cut a run that is too long to judge in one look at its least certain shot boundary."""
+    if not longest_ms or a == b or shots[b][1] - shots[a][0] <= longest_ms:
+        return [(a, b)]
+    whole = shots[b][1] - shots[a][0]
+    best = min(range(a, b), key=lambda k: (p[k] + p[k + 1]) / 2
+               + abs(shots[k][1] - shots[a][0] - whole / 2) / whole)       # weak, and not too near an end
+    return _split(a, best, p, shots, longest_ms) + _split(best + 1, b, p, shots, longest_ms)
 
 
 def confidence(model: dict, run: dict) -> float:
     """How often a run like this one was right on films the weights had not seen."""
     c = model.get("confidence")
-    if not c:
-        return run["any"]
+    if not c:                   # too few examples to know: never claim to be sure
+        return min(run["any"], UNKNOWN_CONFIDENCE)
     z = c["bias"] + c["any"] * _logit(run["any"]) + c["strong"] * _logit(run["strong"])
     return float(1.0 / (1.0 + np.exp(-z)))
 
