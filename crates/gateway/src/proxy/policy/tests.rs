@@ -301,6 +301,7 @@ const IPTV: &[(&str, &str, For)] = &[
         "/api/iptv/tuners/{device}/channels/{stream_id}",
         For::Admins,
     ),
+    ("DELETE", "/api/iptv/tuners/{device}", For::Admins),
     ("PATCH", "/api/dvr/recordings/{id}", For::Admins),
     ("GET", "/api/dvr/conflicts", For::LiveBrowse),
     ("GET", "/api/dvr/rules", For::LiveBrowse),

@@ -152,6 +152,7 @@ fn handler(id: IptvRoute, m: MethodFilter) -> MethodRouter<AppState> {
         IptvRoute::DvrPlay => on(m, dvr::play_route),
         IptvRoute::ListTuners => on(m, crate::tuner::api::list),
         IptvRoute::AddTuner => on(m, crate::tuner::api::add),
+        IptvRoute::RemoveTuner => on(m, crate::tuner::api::remove),
         IptvRoute::DiscoverTuners => on(m, crate::tuner::api::discover),
         IptvRoute::TunerScanStatus => on(m, crate::tuner::api::scan_status),
         IptvRoute::TunerScan => on(m, crate::tuner::api::scan),
