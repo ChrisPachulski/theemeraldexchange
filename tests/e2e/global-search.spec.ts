@@ -219,3 +219,42 @@ test('when plain-language search is not ready the title search is unchanged', as
   await expect(page.getByRole('region', { name: 'Not in your library' }).getByRole('button')).toHaveCount(2)
   await expect(page.getByRole('region', { name: 'Suggestions' })).toHaveCount(0)
 })
+
+test('a remembered line finds its moment and plays from there', async ({ page }) => {
+  await setup(page)
+  await page.route('**/api/limits', (route) =>
+    route.fulfill(json({ maxMovieGb: 10, iptvEnabled: false, mediaEnabled: true, momentsEnabled: true })),
+  )
+  const bodies: unknown[] = []
+  await page.route('**/api/search/moments', (route) => {
+    bodies.push(route.request().postDataJSON())
+    return route.fulfill(
+      json({
+        moments: [
+          {
+            kind: 'episode', id: 900, title: OWNED_SHOW.title, year: 1969, season: 1, episode: 2,
+            episodeTitle: 'A Clue for Scooby-Doo', line: 'And I would have gotten away with it, too.',
+            startSecs: 1261, fidelity: 'exact',
+          },
+        ],
+      }),
+    )
+  })
+  const starts: unknown[] = []
+  await page.route('**/api/media/playback/**', (route) => {
+    starts.push([new URL(route.request().url()).pathname, route.request().postDataJSON().start_secs])
+    return route.fulfill(json({ error: 'not_here' }, 503))
+  })
+  await page.goto('/#/search')
+  await page.getByRole('searchbox', { name: 'Search everything' }).fill('i would have gotten away with it')
+  const moment = page.getByRole('region', { name: 'Moments' }).getByRole('button')
+  await expect(moment).toHaveAccessibleName(/Where Are You! S1 E2 “And I would .*” Play from 21:01$/)
+  expect(bodies).toEqual([{ query: 'i would have gotten away with it' }])
+
+  // By keyboard: from the box straight to the moment, and no question where to start.
+  await page.keyboard.press('Tab')
+  await expect(moment).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog', { name: /A Clue for Scooby-Doo/ })).toBeVisible()
+  await expect.poll(() => starts).toContainEqual(['/api/media/playback/episode/900', 1261])
+})
