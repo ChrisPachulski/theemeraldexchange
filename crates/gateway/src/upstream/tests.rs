@@ -330,3 +330,32 @@ async fn a_reply_forwards_status_content_type_and_body() {
     assert_eq!(res.headers()[header::CONTENT_TYPE], "text/plain");
     assert!(res.headers().get("x-internal").is_none());
 }
+
+/// The operator's log names both addresses. The reply reaches members, so it
+/// names the setting and neither address.
+#[tokio::test]
+async fn a_redirect_to_another_origin_says_which_setting_to_change() {
+    let (target, log) = fake().await;
+    let to = target.clone();
+    let app = Router::new().fallback(any(move || {
+        let to = format!("{to}/tv");
+        async move { (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, to)]) }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let up = Upstream::default();
+    for (label, setting) in [
+        ("sonarr", "SONARR_URL"),
+        ("radarr", "RADARR_URL"),
+        ("sab", "SAB_URL"),
+    ] {
+        let req = up.service(&base).get(format!("{base}/?apikey=SECRET"));
+        let reply = up.fetch(req, LAN_TIMEOUT, label).await;
+        assert_eq!(reply.status, StatusCode::GATEWAY_TIMEOUT);
+        let message = json(&reply)["message"].as_str().unwrap().to_string();
+        assert!(message.contains(setting), "{message}");
+        assert!(!message.contains("127.0.0.1") && !message.contains("SECRET"));
+    }
+    assert!(log.lock().unwrap().is_empty(), "the redirect was followed");
+}

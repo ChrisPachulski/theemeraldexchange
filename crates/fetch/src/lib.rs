@@ -524,7 +524,14 @@ impl RequestBuilder {
                 .map_err(|_| FetchError::bad_redirect())?;
             // Refuse before touching the request: an Internal fetch never
             // leaves its origin, a Public one never lands on a private host.
-            self.class.check(&target)?;
+            self.class.check(&target).map_err(|e| match e.blocked() {
+                Some(Blocked::OffOrigin(to)) => Blocked::RedirectOffOrigin {
+                    from: Origin::of(res.url()).map_or_else(String::new, |o| o.to_string()),
+                    to: to.clone(),
+                }
+                .into(),
+                _ => e,
+            })?;
             let cross_origin = Origin::of(&target) != Origin::of(next.url());
             *next.url_mut() = target;
             let rewrite = status == 303 && next.method() != Method::HEAD

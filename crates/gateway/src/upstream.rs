@@ -13,7 +13,7 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use emerald_fetch::{FetchError, InternalFetcher, PublicFetcher};
+use emerald_fetch::{Blocked, FetchError, InternalFetcher, PublicFetcher};
 use serde::Serialize;
 
 use crate::config::Config;
@@ -186,6 +186,19 @@ impl Upstream {
         };
         match tokio::time::timeout(timeout, send).await {
             Ok(Ok(reply)) => reply,
+            // The log names both addresses; the reply, which a member can see,
+            // names only the setting.
+            Ok(Err(e)) if matches!(e.blocked(), Some(Blocked::RedirectOffOrigin { .. })) => {
+                tracing::error!(event = "upstream", "{label}: {e} ({})", url_setting(label));
+                unreachable_reply(
+                    "upstream_unreachable",
+                    label,
+                    &format!(
+                        "{label} redirects to another address, which is not followed. Set {} to the address it redirects to (often https instead of http).",
+                        url_setting(label)
+                    ),
+                )
+            }
             // without_url: the SAB URL carries its apikey.
             Ok(Err(e)) => unreachable_reply("upstream_unreachable", label, &e.without_url()),
             Err(_) => unreachable_reply("upstream_timeout", label, &"This operation was aborted"),
@@ -268,6 +281,16 @@ pub fn auth_failure(reply: Reply, svc: &str) -> Reply {
         StatusCode::BAD_GATEWAY,
         &serde_json::json!({ "error": format!("{svc}_auth_failed") }),
     )
+}
+
+/// The setting that holds a service's address.
+fn url_setting(label: &str) -> &'static str {
+    match label {
+        "sonarr" => "SONARR_URL",
+        "radarr" => "RADARR_URL",
+        "sab" => "SAB_URL",
+        _ => "its configured URL",
+    }
 }
 
 fn unreachable_reply(reason: &str, label: &str, message: &dyn std::fmt::Display) -> Reply {

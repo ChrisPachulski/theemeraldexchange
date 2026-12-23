@@ -83,6 +83,11 @@ Open it and fill the required rows plus whichever optional integrations you use:
 | `GLITCHTIP_SECRET_KEY`, `GLITCHTIP_DB_PASSWORD`, `GLITCHTIP_DOMAIN` | **Set BEFORE the first `compose up`** (`openssl rand -base64 48` for the secret key, `openssl rand -hex 24` for the DB password). The DB password must be hex (base64 characters break the `DATABASE_URL`); the domain needs an `http(s)://` scheme. |
 | `EEX_TELEMETRY_DSN` | Optional GlitchTip browser/client ingestion DSN. Leave unset to run telemetry-off; configure later without blocking a healthy app deploy. |
 
+Set each service URL to the address the service really answers on. A redirect to
+another host, port or scheme (`http` to `https` included) is refused, and the
+gateway log names the address to use instead. The plain `http://<nas-host>:<port>`
+form above does not redirect.
+
 `.env.production.example` carries an annotated list of the common keys, but it is
 **not** complete — the backend reads a number of keys that never appear in it,
 including `USE_MEDIA_CORE`, `USE_LOCAL_RECOMMENDER`, `MEDIA_LIBRARY_HOST_PATH`,

@@ -386,7 +386,7 @@ async fn an_internal_fetch_cannot_be_redirected_off_its_origin() {
             .await
             .unwrap_err();
         assert!(
-            matches!(err.blocked(), Some(Blocked::OffOrigin(_))),
+            matches!(err.blocked(), Some(Blocked::RedirectOffOrigin { from, .. }) if *from == base),
             "{err:?}"
         );
     }

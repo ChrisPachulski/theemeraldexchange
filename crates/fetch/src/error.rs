@@ -25,8 +25,13 @@ pub enum Blocked {
         error: String,
     },
     NoRecords(String),
-    /// An Internal fetch aimed (or redirected) outside its configured origins.
+    /// An Internal fetch aimed outside its configured origins.
     OffOrigin(String),
+    /// A configured service answered with a redirect to another origin.
+    RedirectOffOrigin {
+        from: String,
+        to: String,
+    },
 }
 
 impl fmt::Display for Blocked {
@@ -46,6 +51,10 @@ impl fmt::Display for Blocked {
             Blocked::OffOrigin(o) => {
                 write!(f, "blocked request outside the configured origin: {o}")
             }
+            Blocked::RedirectOffOrigin { from, to } => write!(
+                f,
+                "{from} redirects to {to}, which is not followed; configure {to} directly if that is the service's real address"
+            ),
         }
     }
 }
