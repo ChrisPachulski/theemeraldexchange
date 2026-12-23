@@ -864,11 +864,19 @@ fn the_env_switch_limit_and_threshold_are_read_with_safe_defaults() {
 }
 
 #[tokio::test]
-async fn the_service_starts_a_detector_only_with_dvr_on() {
+async fn the_service_starts_a_detector_only_when_asked_to_and_with_dvr_on() {
+    let opted_in = |state: &crate::api::AppState| {
+        let mut state = state.clone();
+        let mut config = (*state.config).clone();
+        config.ad_detect = true;
+        state.config = std::sync::Arc::new(config);
+        state
+    };
     let off = app_with("enforce", "0").await;
-    assert!(spawn(&off.state).is_none());
+    assert!(spawn(&opted_in(&off.state)).is_none(), "no DVR");
     let on = app().await;
-    let worker = spawn(&on.state).expect("detector with DVR on");
+    assert!(spawn(&on.state).is_none(), "off unless AD_DETECT=1");
+    let worker = spawn(&opted_in(&on.state)).expect("detector with DVR on");
     worker.stop().await;
 }
 
