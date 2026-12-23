@@ -1264,6 +1264,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "indexmap",
+ "iptv",
  "media-core",
  "proptest",
  "rand 0.10.4",
@@ -1281,6 +1282,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "transcoder",
  "ulid",
  "uuid",
 ]

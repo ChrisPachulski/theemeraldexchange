@@ -58,3 +58,6 @@ sentry-tracing = "0.49"
 emerald-fetch = { path = "../fetch", features = ["test-seams"] }
 tempfile = "3"
 proptest.workspace = true
+# tests/security_matrix runs the sidecars' own routers behind the gateway.
+transcoder = { path = "../transcoder" }
+iptv = { path = "../iptv" }
