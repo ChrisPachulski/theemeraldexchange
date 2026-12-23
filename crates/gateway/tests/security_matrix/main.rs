@@ -9,6 +9,12 @@
 //!   a double slash. A respelled path either reaches the same route with the
 //!   same answer or is refused, and never does better than the plain one.
 //!   Every position in the path is tried; a cell passes when all of them do.
+//! - Other proofs: a cookie from when the member was an admin, a revoked
+//!   device, a bearer that does not verify beside a good cookie, a write sent
+//!   by another site, a member whose sections are closed, a kid's profile
+//!   with no rating set, and stream tokens that are expired, forged or of
+//!   another kind are worth nothing more.
+//! - No answer may hold a server secret or what is only another member's.
 //! - known_open.txt lists cells that fail today. The suite stays green on
 //!   them, prints how many there are, and fails when a listed cell passes, so
 //!   a fix removes its lines.
@@ -32,7 +38,7 @@ use emerald_contracts::stream_token::StreamKind;
 use inventory::{Route, SURFACES, Surface};
 use policy::{Access, CALLERS, Caller, Capped, Row, expected};
 use serde_json::{Value, json};
-use world::{Fixture, TITLES, World};
+use world::{Fixture, Proof, TITLES, World};
 
 const KNOWN_OPEN: &str = include_str!("known_open.txt");
 
@@ -134,6 +140,17 @@ enum Cred {
     SessionInstead,
     /// A valid token for something else.
     OtherToken(StreamKind),
+    /// Token-only routes: no token made this way may open one.
+    BadToken(StreamKind, String, BadToken),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BadToken {
+    Expired,
+    Forged,
+    /// Signed with the key that protects sessions.
+    SessionKey,
+    OtherKind,
 }
 
 fn shapes(row: &Row, caller: Caller) -> Vec<Shape> {
@@ -162,7 +179,17 @@ fn shapes(row: &Row, caller: Caller) -> Vec<Shape> {
                     StreamKind::Playlist => "iptv-channels-all".into(),
                     _ => "7".into(),
                 });
-                push(Cred::Token(kind, rid));
+                push(Cred::Token(kind, rid.clone()));
+                if caller == Caller::Member {
+                    for bad in [
+                        BadToken::Expired,
+                        BadToken::Forged,
+                        BadToken::SessionKey,
+                        BadToken::OtherKind,
+                    ] {
+                        push(Cred::BadToken(kind, rid.clone(), bad));
+                    }
+                }
                 if caller != Caller::Anonymous {
                     push(Cred::SessionInstead);
                 }
@@ -170,6 +197,8 @@ fn shapes(row: &Row, caller: Caller) -> Vec<Shape> {
             _ => push(Cred::Session),
         }
         if let Some((kind, rid)) = row.or_token
+            // Signed out there is no token to show: that is the row above.
+            && caller != Caller::Anonymous
             // The cap was applied when the token was minted, so a capped
             // member holds one only for a title within it.
             && !(caller == Caller::Capped && (above_cap || row.access == Access::Uncapped))
@@ -177,9 +206,7 @@ fn shapes(row: &Row, caller: Caller) -> Vec<Shape> {
             // Only what a session cannot show: "colon" ids name the title.
             let rid = rid.replace("{title}", &title.replace('/', ":"));
             push(Cred::Token(kind, rid));
-            if caller != Caller::Anonymous {
-                push(Cred::OtherToken(kind));
-            }
+            push(Cred::OtherToken(kind));
         }
     }
     out
@@ -187,7 +214,7 @@ fn shapes(row: &Row, caller: Caller) -> Vec<Shape> {
 
 fn expected_for(row: &Row, caller: Caller, shape: &Shape) -> u16 {
     match shape.cred {
-        Cred::SessionInstead | Cred::OtherToken(_) => 401,
+        Cred::SessionInstead | Cred::OtherToken(_) | Cred::BadToken(..) => 401,
         _ => expected(row, caller, shape.above_cap),
     }
 }
@@ -200,7 +227,8 @@ fn refusal(status: u16) -> bool {
 struct Cell {
     key: String,
     caller: Caller,
-    spelling: Spelling,
+    /// A spelling's name, or another proof's.
+    spelling: &'static str,
     /// The first request that broke the policy: path, expected, got.
     broken: Option<(String, String, String)>,
     /// Every distinct wrong answer in the cell.
@@ -210,12 +238,7 @@ struct Cell {
 
 impl Cell {
     fn id(&self) -> String {
-        format!(
-            "{} | {} | {}",
-            self.key,
-            self.caller.name(),
-            self.spelling.name()
-        )
+        format!("{} | {} | {}", self.key, self.caller.name(), self.spelling)
     }
 }
 
@@ -230,8 +253,27 @@ async fn judge(
 ) -> Option<(String, String)> {
     let want = expected_for(row, caller, shape);
     let query = row_query(&shape.at);
-    let (token, cookieless) = match &shape.cred {
+    let (token, url_only) = match &shape.cred {
         Cred::Session | Cred::SessionInstead => (None, false),
+        Cred::BadToken(k, rid, bad) => {
+            let (now, wrong) = (world::now(), "matrix-wrong-secret-0123456789abcdef01234");
+            let t = match bad {
+                BadToken::Expired => {
+                    world::token_with(caller, *k, rid, now - 90_000, world::STREAM)
+                }
+                BadToken::Forged => world::token_with(caller, *k, rid, now, wrong),
+                BadToken::SessionKey => world::token_with(caller, *k, rid, now, world::SESSION),
+                BadToken::OtherKind => {
+                    let other = if *k == StreamKind::Vod {
+                        StreamKind::Live
+                    } else {
+                        StreamKind::Vod
+                    };
+                    world::token(caller, other, rid)
+                }
+            };
+            (t.map(|t| (*k, t)), true)
+        }
         Cred::Token(k, rid) => (world::token(caller, *k, rid).map(|t| (*k, t)), true),
         Cred::OtherToken(k) => (
             world::token(caller, *k, "media:other:0").map(|t| (*k, t)),
@@ -252,7 +294,8 @@ async fn judge(
     } else {
         format!("{raw}?{q}")
     };
-    let got = w.send(row.send, &target, caller, cookieless, body).await?;
+    let proof = if url_only { Proof::UrlOnly } else { Proof::Own };
+    let got = w.send(row.send, &target, caller, proof, body).await?;
     let reached: Vec<&str> = got.reached.iter().map(|r| r.route.as_str()).collect();
     let show = || {
         let ran: Vec<String> = got
@@ -264,6 +307,12 @@ async fn judge(
         format!("{}{at}{}", got.status, ran.join(", "))
     };
 
+    if !got.leaked.is_empty() {
+        return Some((
+            "an answer that is the caller's to read".into(),
+            format!("{} holding {}", got.status, got.leaked.join(" and ")),
+        ));
+    }
     // Whoever is forwarded is the caller, at the caller's own level.
     for r in &got.reached {
         let own = world::sub(caller) == Some(r.sub.as_str());
@@ -335,6 +384,146 @@ fn sidecar_decides(row: &Row, caller: Caller) -> bool {
     row.surface != Surface::Edge && row.access == Access::Admin && caller != Caller::Admin
 }
 
+/// The other proofs worth trying as `caller`: each must be refused, or be
+/// worth no more than a plain member's.
+fn proofs(row: &Row, caller: Caller, shape: &Shape) -> Vec<Proof> {
+    let mut out = vec![];
+    if caller == Caller::Member {
+        out.extend([Proof::OldDevice, Proof::BadBearer]);
+        if row.access == Access::Admin {
+            out.push(Proof::StaleAdminCookie);
+        }
+        // Edge rows of the proxies' own paths answer for the rows behind them.
+        if row.section().is_some() {
+            out.push(Proof::NoSections);
+        }
+        if row.access == Access::Uncapped || row.access == Access::Rated && shape.above_cap {
+            out.push(Proof::Kid);
+        }
+    }
+    if caller == Caller::Revoked {
+        out.push(Proof::OldDevice);
+    }
+    let write = !matches!(row.send, "GET" | "HEAD");
+    let may = |c| matches!(expected(row, c, false), 200..=299);
+    if write && matches!(caller, Caller::Member | Caller::Admin) && may(caller) {
+        out.push(Proof::OtherSite);
+    }
+    out
+}
+
+async fn other_proof(
+    w: &World,
+    row: &Row,
+    caller: Caller,
+    shape: &Shape,
+    proof: Proof,
+    cells: &mut Vec<Cell>,
+) {
+    let how = match proof {
+        Proof::StaleAdminCookie => "cookie from when they were an admin",
+        Proof::OldDevice => "revoked device",
+        Proof::BadBearer => "rejected bearer beside a cookie",
+        Proof::OtherSite => "sent by another site",
+        Proof::NoSections => "member with every section closed",
+        Proof::Kid => "kid's profile with no rating set",
+        Proof::Own | Proof::UrlOnly => return,
+    };
+    let target = w.fill(&shape.at, caller).await;
+    let body = match &row.body {
+        Some(Value::String(s)) => Some(w.fill(s, caller).await),
+        Some(v) => Some(w.fill(&v.to_string(), caller).await),
+        None => None,
+    };
+    let Some(got) = w
+        .send(row.send, &target, caller, proof, body.as_deref())
+        .await
+    else {
+        return;
+    };
+    let at = match cells.iter().position(|c| c.spelling == how) {
+        Some(i) => i,
+        None => {
+            cells.push(Cell {
+                key: row.key(),
+                caller,
+                spelling: how,
+                broken: None,
+                wrong: BTreeSet::new(),
+                sent: 0,
+            });
+            cells.len() - 1
+        }
+    };
+    let cell = &mut cells[at];
+    cell.sent += 1;
+    if refusal(got.status) && got.reached.is_empty() {
+        return;
+    }
+    let ran: Vec<&str> = got.reached.iter().map(|r| r.route.as_str()).collect();
+    let got = match ran.is_empty() {
+        true => got.status.to_string(),
+        false => format!("{}, ran {}", got.status, ran.join(", ")),
+    };
+    cell.wrong.insert(got.clone());
+    cell.broken
+        .get_or_insert((target, "a refusal, with nothing run".into(), got));
+}
+
+/// Every value a member puts in a path or query, replaced by one that climbs:
+/// none may steer the gateway's own request to its upstream elsewhere.
+async fn steering(w: &World, row: &Row, shape: &Shape, cells: &mut Vec<Cell>) {
+    let at = w.fill(&shape.at, Caller::Member).await;
+    let (path, query) = at.split_once('?').unwrap_or((&at, ""));
+    let mut tries = vec![];
+    let segs: Vec<&str> = path.split('/').collect();
+    for (i, pat) in row.path.split('/').enumerate() {
+        if pat.starts_with('{') && !pat.starts_with("{*") {
+            let (value, name) = world::climb();
+            let mut v = segs.clone();
+            v[i] = &value;
+            tries.push((format!("{}?{query}", v.join("/")), name));
+        }
+    }
+    for kv in query.split('&').filter(|kv| !kv.is_empty()) {
+        let (value, name) = world::climb();
+        let key = kv.split('=').next().unwrap();
+        let q = query.replace(kv, &format!("{key}={value}"));
+        tries.push((format!("{path}?{q}"), name));
+    }
+    let mut cell = Cell {
+        key: row.key(),
+        caller: Caller::Member,
+        spelling: "a value that climbs out of its place",
+        broken: None,
+        wrong: BTreeSet::new(),
+        sent: tries.len(),
+    };
+    let body = match &row.body {
+        Some(v) => Some(w.fill(&v.to_string(), Caller::Member).await),
+        None => None,
+    };
+    for (target, name) in tries {
+        w.send(
+            row.send,
+            &target,
+            Caller::Member,
+            Proof::Own,
+            body.as_deref(),
+        )
+        .await;
+        if w.climbed(&name) {
+            let got = "the gateway's own request went to the path it names".to_string();
+            cell.wrong.insert(got.clone());
+            cell.broken
+                .get_or_insert((target, "a value that stays in its place".into(), got));
+        }
+    }
+    if cell.sent > 0 {
+        cells.push(cell);
+    }
+}
+
 async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
     if !sidecars::REAL && sidecar_decides(&row, caller) {
         return vec![];
@@ -344,7 +533,7 @@ async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
         .map(|s| Cell {
             key: row.key(),
             caller,
-            spelling: *s,
+            spelling: s.name(),
             broken: None,
             wrong: BTreeSet::new(),
             sent: 0,
@@ -356,6 +545,27 @@ async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
         Some(fx.world(!row.no_media_core).await)
     };
     for shape in shapes(&row, caller) {
+        if let Cred::Session = shape.cred
+            && row.access != Access::Public
+        {
+            if caller == Caller::Member
+                && let Some(w) = &shared
+                && !cells.iter().any(|c| c.spelling.contains("climbs"))
+            {
+                steering(w, &row, &shape, &mut cells).await;
+            }
+            for proof in proofs(&row, caller, &shape) {
+                let own;
+                let w = match &shared {
+                    Some(w) => w,
+                    None => {
+                        own = fx.world(!row.no_media_core).await;
+                        &own
+                    }
+                };
+                other_proof(w, &row, caller, &shape, proof, &mut cells).await;
+            }
+        }
         // The iptv service checks what its tokens are bound to.
         if !sidecars::REAL
             && matches!(shape.cred, Cred::OtherToken(_))
@@ -363,7 +573,7 @@ async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
         {
             continue;
         }
-        for cell in &mut cells {
+        for (cell, spelling) in cells.iter_mut().zip(SPELLINGS) {
             // Placeholders name things without slashes, so the spelled paths
             // can be made first and filled per request.
             let path = shape.at.split('?').next().unwrap().to_string();
@@ -377,7 +587,7 @@ async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
                     }
                 };
                 let filled = w.fill(&path, caller).await;
-                let all = spell(&filled, cell.spelling, row.access == Access::Internal);
+                let all = spell(&filled, spelling, row.access == Access::Internal);
                 let Some(raw) = all.get(i) else { break };
                 let body = match &row.body {
                     Some(Value::String(s)) => Some(w.fill(s, caller).await),
@@ -386,7 +596,7 @@ async fn run(fx: Arc<Fixture>, row: Arc<Row>, caller: Caller) -> Vec<Cell> {
                 };
                 cell.sent += 1;
                 if let Some((want, got)) =
-                    judge(w, &row, caller, &shape, cell.spelling, raw, body.as_deref()).await
+                    judge(w, &row, caller, &shape, spelling, raw, body.as_deref()).await
                 {
                     cell.wrong.insert(got.clone());
                     // The recorded path keeps the row's shape, not a value.
@@ -481,6 +691,63 @@ fn the_inventory_covers_each_router() {
     }
 }
 
+/// The policy as data, for `scripts/security/suite`, which holds the servers
+/// this one replaced to the same rows. Committed, so judging an old commit
+/// does not need this tree built; regenerate with SECURITY_MATRIX_WRITE_POLICY=1.
+#[test]
+fn the_exported_policy_is_current() {
+    let rows: Vec<Value> = policy::rows().iter().map(policy_entry).collect();
+    let titles: Vec<Value> = TITLES
+        .iter()
+        .map(|(t, above)| json!({"title": t, "above_cap": above}))
+        .collect();
+    let text = serde_json::to_string_pretty(&json!({
+        "about": "generated from policy.rs by the_exported_policy_is_current; do not edit",
+        "titles": titles,
+        "rows": rows,
+    }))
+    .unwrap()
+        + "\n";
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/security_matrix/policy.json");
+    if std::env::var_os("SECURITY_MATRIX_WRITE_POLICY").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(&path).is_ok_and(|on_disk| on_disk == text),
+        "policy.json is stale: SECURITY_MATRIX_WRITE_POLICY=1 cargo test -p gateway \
+         --test security_matrix the_exported_policy"
+    );
+}
+
+fn policy_entry(row: &Row) -> Value {
+    let (access, token, rid, capped) = match row.access {
+        Access::Public => ("public", None, None, None),
+        Access::Member => ("member", None, None, None),
+        Access::Admin => ("admin", None, None, None),
+        Access::Rated => ("rated", None, None, None),
+        Access::Uncapped => ("uncapped", None, None, None),
+        Access::Internal => ("internal", None, None, None),
+        Access::Token(k, rid, c) => (
+            "token",
+            Some(k.as_wire()),
+            rid,
+            Some(match c {
+                Capped::GrantDecided => "grant-decided",
+                Capped::Rechecked => "rechecked",
+            }),
+        ),
+    };
+    json!({
+        "surface": row.surface.name(), "method": row.method, "path": row.path,
+        "purpose": row.purpose, "access": access, "token": token, "rid": rid, "capped": capped,
+        "send": row.send, "at": row.at, "ok": row.ok, "body": row.body,
+        "or_token": row.or_token.map(|(k, rid)| json!({"kind": k.as_wire(), "rid": rid})),
+        "section": row.section(),
+        "fresh": row.fresh, "no_media_core": row.no_media_core, "optional": row.optional,
+        "kinds": row.kinds,
+    })
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_cell_matches_the_policy() {
     let report = std::env::var_os("SECURITY_MATRIX_REPORT").is_some();
@@ -492,13 +759,11 @@ async fn every_cell_matches_the_policy() {
     let mut jobs = tokio::task::JoinSet::new();
     let slots = Arc::new(tokio::sync::Semaphore::new(8));
     let mut table = vec![];
-    let mut run_rows = 0usize;
     for row in policy::rows() {
         let Some(route) = by_key.get(&row.key()) else {
             absent.push(row.key());
             continue;
         };
-        run_rows += 1;
         table.push(table_entry(&row, route));
         let row = Arc::new(row);
         for caller in CALLERS {
@@ -541,7 +806,8 @@ async fn every_cell_matches_the_policy() {
         "routes": { "total": routes.len(), "by_surface": per },
         "callers": CALLERS.map(Caller::name),
         "spellings": SPELLINGS.map(Spelling::name),
-        "cells_total": (run_rows + no_row.len()) * CALLERS.len() * SPELLINGS.len(),
+        // Every cell that was asked, and the ones a missing row leaves unasked.
+        "cells_total": cells.len() + no_row.len() * CALLERS.len() * SPELLINGS.len(),
         "cells_proven": cells.len() - failing.len(),
         "requests_sent": cells.iter().map(|c| c.sent).sum::<usize>(),
         "open_findings": { "cells": failing.len(), "routes": open_routes.len() },
@@ -555,7 +821,7 @@ async fn every_cell_matches_the_policy() {
         .map(|c| {
             let (_, want, got) = c.broken.as_ref().unwrap();
             let src = by_key.get(&c.key).map(|r| format!("{}:{}", r.file, r.line));
-            json!({"route": c.key, "caller": c.caller.name(), "spelling": c.spelling.name(),
+            json!({"route": c.key, "caller": c.caller.name(), "spelling": c.spelling,
                 "expected": want, "got": got, "all_wrong_answers": c.wrong, "source": src,
                 "known_open": known.contains(&c.id())})
         })
