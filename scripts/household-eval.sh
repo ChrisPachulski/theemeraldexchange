@@ -64,9 +64,10 @@ echo "disk: about $((need_kb / 1024)) MB in $parent while it runs, $((free_kb / 
 ((free_kb >= need_kb * 2)) ||
   die "too little free space: this wants twice what it needs ($((need_kb * 2 / 1024)) MB) free. Nothing was written"
 # Measured on a cloud machine with a made-up catalog: 10 s for a 110 MB
-# database and four cutoffs. The allowance is for a slower, busier NAS, more
+# database and four cutoffs, and 53 s with 250 evenings of a 2,200-title
+# library to score for Tonight. The allowance is for a slower, busier NAS, more
 # history and the lowest priority.
-echo "time: probably under $((db_kb / 51200 + 2)) minutes; longer if the box is busy, as everything else goes first" >&2
+echo "time: probably under $((db_kb / 51200 + 5)) minutes; longer if the box is busy, as everything else goes first" >&2
 
 # A directory only this run made, so deleting it can touch nothing else.
 snap="$(mktemp -d "$base.XXXXXX")"
