@@ -430,3 +430,12 @@ html.tv-playing [class^='home-nav'],
 html.tv-playing .home__entries {
   visibility: hidden;
 }
+
+/* The account menu stays inside the safe area and scrolls within itself. */
+html.tv .user-menu__dropdown {
+  right: 0;
+  width: 26rem;
+  max-width: calc(100vw - 2 * var(--tv-safe-x));
+  max-height: calc(100vh - 2 * var(--tv-safe-y) - 4rem);
+  overflow-y: auto;
+}
