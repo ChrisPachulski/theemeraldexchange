@@ -9,3 +9,22 @@ description = "Emerald Studio mover: imports a customer's Vimeo OTT export (vide
 publish = false
 
 [dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[[bin]]
+name = "studio-mover"
+path = "src/main.rs"
+
+[[bin]]
+name = "mover-check"
+path = "src/bin/mover_check.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,46 @@
+{
+ "_embedded": {
+  "collections": [
+   {
+    "_links": {
+     "self": {
+      "href": "https://api.vhx.tv/collections/70"
+     }
+    },
+    "id": 70,
+    "name": "Basics",
+    "type": "series",
+    "items_count": 3,
+    "_embedded": {
+     "items": [
+      {
+       "_links": {
+        "self": {
+         "href": "https://api.vhx.tv/videos/3"
+        }
+       },
+       "id": 3
+      },
+      {
+       "_links": {
+        "self": {
+         "href": "https://api.vhx.tv/videos/1"
+        }
+       },
+       "id": 1
+      },
+      {
+       "_links": {
+        "self": {
+         "href": "https://api.vhx.tv/videos/2"
+        }
+       },
+       "id": 2
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "total": 1
+}

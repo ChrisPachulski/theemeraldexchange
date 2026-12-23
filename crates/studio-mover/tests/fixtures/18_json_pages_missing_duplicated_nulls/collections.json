@@ -1,0 +1,51 @@
+{
+ "_embedded": {
+  "collections": [
+   {
+    "_links": {
+     "self": {
+      "href": "https://api.vhx.tv/collections/70"
+     }
+    },
+    "id": 70,
+    "name": "All",
+    "type": "playlist",
+    "items_count": 3,
+    "_embedded": {
+     "items": [
+      {
+       "_links": {
+        "self": {
+         "href": "https://api.vhx.tv/videos/2"
+        }
+       },
+       "id": 2
+      },
+      {
+       "_links": {
+        "self": {
+         "href": "https://api.vhx.tv/videos/4"
+        }
+       },
+       "id": 4
+      },
+      {
+       "_links": {
+        "self": {
+         "href": "https://api.vhx.tv/videos/1"
+        }
+       },
+       "id": 1
+      }
+     ]
+    }
+   },
+   {
+    "id": 71,
+    "name": "Empty promise",
+    "type": "season",
+    "items_count": 3
+   }
+  ]
+ }
+}

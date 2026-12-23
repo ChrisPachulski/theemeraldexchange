@@ -1,0 +1,160 @@
+{
+ "_links": {
+  "self": {
+   "href": "https://api.vhx.tv/videos?page=1"
+  },
+  "next": {
+   "href": null
+  },
+  "last": {
+   "href": "https://api.vhx.tv/videos?page=1"
+  }
+ },
+ "count": 3,
+ "total": 3,
+ "_embedded": {
+  "videos": [
+   {
+    "_links": {
+     "self": {
+      "href": "https://api.vhx.tv/videos/1"
+     },
+     "files": {
+      "href": "https://api.vhx.tv/videos/1/files"
+     }
+    },
+    "_embedded": {
+     "files": [
+      {
+       "_links": {
+        "source": {
+         "href": "https://cdn.example.com/v/1/1080p.mp4"
+        }
+       },
+       "quality": "1080p",
+       "format": "mp4",
+       "size": {
+        "bytes": 1000
+       }
+      }
+     ]
+    },
+    "id": 1,
+    "title": "Warm-up",
+    "description": "About Warm-up",
+    "status": "uploaded",
+    "duration": {
+     "seconds": 601,
+     "formatted": "00:10:00"
+    },
+    "thumbnail": {
+     "source": "https://cdn.example.com/t/1.jpg"
+    },
+    "metadata": {
+     "series_name": "Basics",
+     "season_number": 1,
+     "episode_number": 1
+    },
+    "plans": [
+     "public"
+    ],
+    "created_at": "2020-02-25T20:19:30Z",
+    "updated_at": "2024-02-25T20:19:30Z"
+   },
+   {
+    "_links": {
+     "self": {
+      "href": "https://api.vhx.tv/videos/2"
+     },
+     "files": {
+      "href": "https://api.vhx.tv/videos/2/files"
+     }
+    },
+    "_embedded": {
+     "files": [
+      {
+       "_links": {
+        "source": {
+         "href": "https://cdn.example.com/v/2/1080p.mp4"
+        }
+       },
+       "quality": "1080p",
+       "format": "mp4",
+       "size": {
+        "bytes": 1000
+       }
+      }
+     ]
+    },
+    "id": 2,
+    "title": "Flow",
+    "description": "About Flow",
+    "status": "uploaded",
+    "duration": {
+     "seconds": 602,
+     "formatted": "00:10:00"
+    },
+    "thumbnail": {
+     "source": "https://cdn.example.com/t/2.jpg"
+    },
+    "metadata": {
+     "series_name": "Basics",
+     "season_number": 1,
+     "episode_number": 2
+    },
+    "plans": [
+     "standard"
+    ],
+    "created_at": "2020-02-25T20:19:30Z",
+    "updated_at": "2024-02-25T20:19:30Z"
+   },
+   {
+    "_links": {
+     "self": {
+      "href": "https://api.vhx.tv/videos/3"
+     },
+     "files": {
+      "href": "https://api.vhx.tv/videos/3/files"
+     }
+    },
+    "_embedded": {
+     "files": [
+      {
+       "_links": {
+        "source": {
+         "href": "https://cdn.example.com/v/3/1080p.mp4"
+        }
+       },
+       "quality": "1080p",
+       "format": "mp4",
+       "size": {
+        "bytes": 1000
+       }
+      }
+     ]
+    },
+    "id": 3,
+    "title": "Cool-down",
+    "description": "About Cool-down",
+    "status": "uploaded",
+    "duration": {
+     "seconds": 603,
+     "formatted": "00:10:00"
+    },
+    "thumbnail": {
+     "source": "https://cdn.example.com/t/3.jpg"
+    },
+    "metadata": {
+     "series_name": "Basics",
+     "season_number": 1,
+     "episode_number": 3
+    },
+    "plans": [
+     "standard"
+    ],
+    "created_at": "2020-02-25T20:19:30Z",
+    "updated_at": "2024-02-25T20:19:30Z"
+   }
+  ]
+ }
+}

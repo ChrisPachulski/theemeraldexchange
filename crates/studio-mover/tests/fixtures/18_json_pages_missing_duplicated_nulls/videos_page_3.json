@@ -1,0 +1,96 @@
+{
+ "_links": {
+  "self": {
+   "href": "https://api.vhx.tv/videos?page=3"
+  },
+  "next": {
+   "href": null
+  },
+  "last": {
+   "href": "https://api.vhx.tv/videos?page=3"
+  }
+ },
+ "count": 4,
+ "total": 6,
+ "_embedded": {
+  "videos": [
+   {
+    "_links": {
+     "self": {
+      "href": "https://api.vhx.tv/videos/5"
+     },
+     "files": {
+      "href": "https://api.vhx.tv/videos/5/files"
+     }
+    },
+    "_embedded": {
+     "files": [
+      {
+       "_links": {
+        "source": {
+         "href": "https://cdn.example.com/v/5/1080p.mp4"
+        }
+       },
+       "quality": "1080p",
+       "format": "mp4",
+       "size": {
+        "bytes": 1000
+       }
+      }
+     ]
+    },
+    "id": 5,
+    "title": null,
+    "description": "About Five",
+    "status": "uploaded",
+    "duration": {
+     "seconds": 605,
+     "formatted": "00:10:00"
+    },
+    "thumbnail": {
+     "source": "https://cdn.example.com/t/5.jpg"
+    },
+    "metadata": {
+     "series_name": "Basics",
+     "season_number": 1,
+     "episode_number": 5
+    },
+    "plans": [
+     "standard"
+    ],
+    "created_at": "2020-02-25T20:19:30Z",
+    "updated_at": "2024-02-25T20:19:30Z"
+   },
+   {
+    "_links": {
+     "self": {
+      "href": "https://api.vhx.tv/videos/6"
+     }
+    },
+    "_embedded": null,
+    "id": 6,
+    "title": "Six",
+    "description": "About Six",
+    "status": "uploaded",
+    "duration": null,
+    "thumbnail": {
+     "source": "https://cdn.example.com/t/6.jpg"
+    },
+    "metadata": {
+     "series_name": "Basics",
+     "season_number": 1,
+     "episode_number": 6
+    },
+    "plans": [
+     "standard"
+    ],
+    "created_at": "2020-02-25T20:19:30Z",
+    "updated_at": "2024-02-25T20:19:30Z"
+   },
+   null,
+   {
+    "title": "no id"
+   }
+  ]
+ }
+}

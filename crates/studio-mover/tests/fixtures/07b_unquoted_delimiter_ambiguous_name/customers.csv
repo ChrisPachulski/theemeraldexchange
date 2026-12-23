@@ -1,0 +1,2 @@
+customer_id,email,first_name,last_name,product_id,product_name,action,status,frequency,platform,expiration_date,marketing_opt_in
+1001,ann@example.com,Ann,Smith, Jr.,501,Studio Pass,subscription,enabled,monthly,web,2027-03-04T15:30:00Z,true

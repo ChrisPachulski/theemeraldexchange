@@ -1,0 +1,6 @@
+id,product_id,site_id,user_id,user_email,amount,refunded_at,renews_at
+9001,501,77,1001,ann@example.com,9.99,,2027-02-04T15:30:00Z
+9002,501,77,1001,ann@example.com,9.99,,2027-03-04T15:30:00Z
+9003,501,77,1002,bob@example.com,9.99,,2027-04-05T15:30:00Z
+9004,501,77,1003,zoe@example.com,9.99,,2027-03-04 10:30:00
+9005,501,77,1004,li@example.com,9.99,,2027-09-09T09:09:09Z
