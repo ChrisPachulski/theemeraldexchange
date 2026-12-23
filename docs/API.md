@@ -71,6 +71,7 @@ subject when applicable. A consumed code cannot be reused.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | POST | `/api/auth/device/link/start` | public | The server issues a link code and returns its verification URL, lifetime and polling interval. |
+| POST | `/api/auth/device/link/inspect` | session (cookie/bearer) | Body `{code}`. What the code would sign in: `{device_name, device_platform, age_secs, expires_in}`. Changes nothing. The name and platform are the device's own claims, so show them as such before approving. Errors as for claim. |
 | POST | `/api/auth/device/link/claim` | session (cookie/bearer) | Approve this device as the signed-in member. |
 | POST | `/api/auth/device/link/poll` | public | Device polls the code; once claimed, mints a device-token Bearer identical in shape to the Plex device-pair path. |
 

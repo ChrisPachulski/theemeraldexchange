@@ -82,7 +82,7 @@ async fn start_claim_poll_mints_a_device_token_for_the_claiming_member() {
     assert_eq!(
         r.text,
         format!(
-            r#"{{"code":"{code}","verify_url":"/#/link/{code}","expires_in":600,"interval":2}}"#
+            r#"{{"code":"{code}","verify_url":"/#/link/{code}","expires_in":180,"interval":2}}"#
         ),
         "no Host, no SPA origin: a relative verify_url"
     );
@@ -304,6 +304,11 @@ async fn start_sweeps_codes_expired_more_than_a_ttl_ago() {
     let now = st.now();
     insert_code(&st, "OLDD2345", now - LINK_CODE_TTL_SECS - 1).await;
     insert_code(&st, "RCNT2345", now - LINK_CODE_TTL_SECS + 5).await;
+    // Another device's codes: a device's own unclaimed one goes at once.
+    sqlx::query("UPDATE device_link_codes SET device_id = 'ulid-tv-9'")
+        .execute(&st.pool)
+        .await
+        .unwrap();
     started(&crate::router(st.clone())).await;
     let left: Vec<String> = sqlx::query_scalar(
         "SELECT code FROM device_link_codes WHERE code IN ('OLDD2345', 'RCNT2345')",
@@ -389,4 +394,83 @@ async fn start_and_poll_reject_bad_bodies() {
     let logs = logs();
     assert!(logs.contains("outcome=\"invalid\""), "{logs}");
     assert!(logs.contains("provider=\"link\""), "{logs}");
+}
+
+#[tokio::test]
+async fn inspect_shows_the_request_and_changes_nothing() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let code = started(&app).await;
+    let body = json!({ "code": code }).to_string();
+    assert_eq!(post(&app, "/inspect", &body, &[]).await.status, 401);
+
+    let cookie = cookie(&st, APPLE, "p", Role::User);
+    let auth = [("cookie", cookie.as_str())];
+    for _ in 0..2 {
+        let r = post(&app, "/inspect", &body, &auth).await;
+        assert_eq!(r.status, 200, "{}", r.text);
+        let v = r.json();
+        assert_eq!(v["device_name"], "Living room");
+        assert_eq!(v["device_platform"], "tvos");
+        assert!(v["age_secs"].as_i64().unwrap() <= 5);
+        assert!((175..=180).contains(&v["expires_in"].as_i64().unwrap()));
+    }
+    let pending = post(&app, "/poll", &poll_body(&code, "ulid-tv-1"), &[]).await;
+    assert_eq!(pending.text, r#"{"status":"pending"}"#);
+
+    insert_code(&st, "EXPD2345", st.now() - 1).await;
+    assert_eq!(post(&app, "/claim", &body, &auth).await.status, 200);
+    for (code, status) in [
+        ("nope", 400),
+        ("ABCDEFGH", 404),
+        ("EXPD2345", 410),
+        (code.as_str(), 409),
+    ] {
+        let r = post(
+            &app,
+            "/inspect",
+            &json!({ "code": code }).to_string(),
+            &auth,
+        )
+        .await;
+        assert_eq!(r.status, status, "{code}: {}", r.text);
+    }
+}
+
+#[tokio::test]
+async fn a_devices_new_code_replaces_its_unclaimed_one_only() {
+    let (_db, st) = state().await;
+    add_member(&st.pool, APPLE, "user", "apple").await;
+    let app = crate::router(st.clone());
+    let cookie = cookie(&st, APPLE, "p", Role::User);
+    let auth = [("cookie", cookie.as_str())];
+    let first = started(&app).await;
+    let other = post(
+        &app,
+        "/start",
+        r#"{"device_id":"ulid-tv-2","device_name":"Bedroom","device_platform":"tvos"}"#,
+        &[],
+    )
+    .await
+    .json()["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let second = started(&app).await;
+    let claim = |code: String| {
+        let (app, auth) = (&app, &auth);
+        async move {
+            post(app, "/claim", &json!({ "code": code }).to_string(), auth)
+                .await
+                .status
+        }
+    };
+    assert_eq!(claim(first).await, 404);
+    assert_eq!(claim(second.clone()).await, 200);
+    assert_eq!(claim(other).await, 200);
+    // A claimed code survives a restart of the pairing until it is collected.
+    started(&app).await;
+    let done = post(&app, "/poll", &poll_body(&second, "ulid-tv-1"), &[]).await;
+    assert_eq!(done.json()["status"], "authorized", "{}", done.text);
 }

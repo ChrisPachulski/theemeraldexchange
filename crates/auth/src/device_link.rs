@@ -5,6 +5,7 @@
 //! `device_tokens` row as every other pairing.
 //!
 //!   POST /api/auth/device/link/start  {device_id, device_name, device_platform}
+//!   POST /api/auth/device/link/inspect {code}            (RequireAuth)
 //!   POST /api/auth/device/link/claim  {code}             (RequireAuth)
 //!   POST /api/auth/device/link/poll   {code, device_id}
 
@@ -26,13 +27,15 @@ use crate::{AuthMode, AuthState, Error, RequireAuth, Result, Role, js_space, js_
 /// No 0/O/1/I, so the code survives being read off a TV and typed on a phone.
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH: usize = 8;
-pub const LINK_CODE_TTL_SECS: i64 = 600;
+/// Long enough to fetch a phone and scan; a device shows a new one after.
+pub const LINK_CODE_TTL_SECS: i64 = 180;
 const POLL_INTERVAL_SECS: i64 = 2;
 const MAX_BODY_BYTES: usize = 2048;
 
 pub(crate) fn routes() -> Router<AuthState> {
     Router::new()
         .route("/api/auth/device/link/start", post(start))
+        .route("/api/auth/device/link/inspect", post(inspect))
         .route("/api/auth/device/link/claim", post(claim))
         .route("/api/auth/device/link/poll", post(poll))
 }
@@ -72,6 +75,16 @@ struct Started {
     interval: i64,
 }
 
+/// What the member is about to approve. The name and platform are the
+/// device's own claims.
+#[derive(Serialize)]
+struct Pending {
+    device_name: String,
+    device_platform: String,
+    age_secs: i64,
+    expires_in: i64,
+}
+
 #[derive(Serialize)]
 struct Claimed {
     ok: bool,
@@ -105,6 +118,7 @@ struct Row {
     device_id: String,
     device_name: String,
     device_platform: String,
+    created_at: i64,
     expires_at: i64,
     claimed_sub: Option<String>,
     claimed_username: Option<String>,
@@ -115,7 +129,7 @@ struct Row {
 
 async fn row(st: &AuthState, code: &str) -> Result<Option<Row>> {
     Ok(sqlx::query_as(
-        "SELECT device_id, device_name, device_platform, expires_at, claimed_sub, \
+        "SELECT device_id, device_name, device_platform, created_at, expires_at, claimed_sub, \
          claimed_username, claimed_role, claimed_auth_mode, consumed_at \
          FROM device_link_codes WHERE code = ?",
     )
@@ -186,6 +200,11 @@ async fn start_inner(
         .bind(now - LINK_CODE_TTL_SECS)
         .execute(&st.pool)
         .await?;
+    // A device shows one code, so its earlier unclaimed one is dead.
+    sqlx::query("DELETE FROM device_link_codes WHERE device_id = ? AND claimed_sub IS NULL")
+        .bind(device_id)
+        .execute(&st.pool)
+        .await?;
     let code = generate_code();
     sqlx::query(
         "INSERT INTO device_link_codes \
@@ -210,6 +229,64 @@ async fn start_inner(
     .into_response())
 }
 
+fn already_claimed() -> Response {
+    error(StatusCode::CONFLICT, json!({ "error": "already_claimed" }))
+}
+
+/// The open code `body` names, or the refusal: 400 no code, 404 unknown,
+/// 410 expired, 409 claimed.
+async fn open_code(
+    st: &AuthState,
+    body: &Value,
+) -> Result<std::result::Result<(String, Row), Response>> {
+    let refuse = |status, code: &str| Ok(Err(error(status, json!({ "error": code }))));
+    let code = normalize_code(body.get("code"));
+    if !code_shape(&code) {
+        return refuse(StatusCode::BAD_REQUEST, "invalid_code");
+    }
+    let Some(row) = row(st, &code).await? else {
+        return refuse(StatusCode::NOT_FOUND, "unknown_code");
+    };
+    if row.expires_at < st.now() {
+        return refuse(StatusCode::GONE, "expired");
+    }
+    if row.claimed_sub.is_some() {
+        return Ok(Err(already_claimed()));
+    }
+    Ok(Ok((code, row)))
+}
+
+/// What a code would sign in, for the member to look at before approving.
+/// Changes nothing. It counts against the polling limit, so a member cannot
+/// use it to search for other people's codes.
+async fn inspect(
+    State(st): State<AuthState>,
+    RequireAuth(_): RequireAuth,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response> {
+    let outcome = Reporter::new(&headers, Provider::Link, Phase::Check);
+    if let Err(r) = st.limiter.check(&headers, Kind::Check, &outcome) {
+        return Ok(r);
+    }
+    let body = match json_body(body, MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(r) => return Ok(r),
+    };
+    let (_, row) = match open_code(&st, &body).await? {
+        Ok(found) => found,
+        Err(r) => return Ok(r),
+    };
+    let now = st.now();
+    Ok(Json(Pending {
+        device_name: row.device_name,
+        device_platform: row.device_platform,
+        age_secs: (now - row.created_at).max(0),
+        expires_in: row.expires_at - now,
+    })
+    .into_response())
+}
+
 /// Bind the signed-in member (sub, name, live role, provider) to a code.
 async fn claim(
     State(st): State<AuthState>,
@@ -220,27 +297,11 @@ async fn claim(
         Ok(b) => b,
         Err(r) => return Ok(r),
     };
-    let code = normalize_code(body.get("code"));
-    if !code_shape(&code) {
-        return Ok(error(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "invalid_code" }),
-        ));
-    }
-    let now = st.now();
-    let Some(row) = row(&st, &code).await? else {
-        return Ok(error(
-            StatusCode::NOT_FOUND,
-            json!({ "error": "unknown_code" }),
-        ));
+    let (code, row) = match open_code(&st, &body).await? {
+        Ok(found) => found,
+        Err(r) => return Ok(r),
     };
-    if row.expires_at < now {
-        return Ok(error(StatusCode::GONE, json!({ "error": "expired" })));
-    }
-    let already = || error(StatusCode::CONFLICT, json!({ "error": "already_claimed" }));
-    if row.claimed_sub.is_some() {
-        return Ok(already());
-    }
+    let now = st.now();
     let s = &p.session;
     // Guarded on claimed_sub so two racing claims cannot both bind.
     let bound = sqlx::query(
@@ -257,7 +318,7 @@ async fn claim(
     .await?
     .rows_affected();
     if bound == 0 {
-        return Ok(already());
+        return Ok(already_claimed());
     }
     Ok(Json(Claimed {
         ok: true,
