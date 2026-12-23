@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mintBearer, openBearer } from './lib/jwe.mjs'
-import { recordPlan, zapPlan } from './lib/plan.mjs'
+import { recordPlan, shareLineup, zapPlan } from './lib/plan.mjs'
 import { percentile, scoreOf, summarize } from './lib/stats.mjs'
+import { tunerStory } from './lib/truth.mjs'
 
 const files = ['a', 'b', 'c', 'd', 'a', 'b']
 
@@ -59,4 +60,36 @@ test('the bearer opens with the same secret and lives 60 s', () => {
   assert.equal(c.exp - c.iat, 60)
   assert.equal(c.iss, 'eex')
   assert.throws(() => openBearer('t'.repeat(40), mintBearer('s'.repeat(40))))
+})
+
+test('viewers and recordings never share a channel', () => {
+  const { viewers, kept } = shareLineup(24, 2, 2)
+  assert.deepEqual(kept, [22, 23])
+  assert.equal(new Set([...viewers.flat(), ...kept]).size, 24)
+  assert.deepEqual(shareLineup(24, 1, 0).viewers[0].length, 24)
+})
+
+test('steadiness is scored like the first picture', () => {
+  const s = (o) => ({ outcome: 'ok', first_frame_ms: 100, steady_ms: 300, picture: 'right', behind_live_s: 1, other_cpu_cores: 0, ...o })
+  const m = summarize([s({}), s({ steady_ms: null }), s({ behind_live_s: 9 })], 9000)
+  assert.deepEqual([m.steady_p50_ms, m.never_steady, m.p50_ms], [9000, 1, 100])
+})
+
+test("a recording's story is read from the tuner's log", () => {
+  const on = (conn, channel, unix_ms) => ({ event: 'connect', conn, channel, unix_ms })
+  const off = (conn, unix_ms) => ({ event: 'disconnect', conn, unix_ms, reason: 'client_closed' })
+  const row = { channel: '9.1', start_unix_ms: 10000, stop_unix_ms: 20000 }
+  const log = [
+    on(1, '5.1', 1000), on(2, '7.1', 2000), off(2, 10100), on(3, '9.1', 10300), off(3, 14000), on(4, '9.1', 15000), off(4, 20100),
+    { event: 'rejected', unix_ms: 10050, channel: '9.1', status: 503, reason: '805' },
+  ]
+  const t = tunerStory(log, row, 2)
+  assert.equal(t.all_held_at_start, true)
+  assert.equal(t.first_connect_after_ms, 300)
+  assert.equal(t.reconnects, 1)
+  assert.deepEqual(t.without_a_tuner_s, [[0, 0.3], [4, 5]])
+  assert.deepEqual(t.refused, [{ at_s: 0.1, channel: '9.1', status: 503 }])
+  assert.deepEqual(t.ended_inside, [{ at_s: 4, reason: 'client_closed' }])
+  const calm = tunerStory([on(1, '9.1', 5000), off(1, 25000)], row, 2)
+  assert.deepEqual([calm.reconnects, calm.first_connect_after_ms, calm.without_a_tuner_s], [0, 0, []])
 })

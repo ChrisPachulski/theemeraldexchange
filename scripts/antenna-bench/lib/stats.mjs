@@ -28,6 +28,9 @@ export function faultOf(s) {
 export function applyVerdicts(samples, verdicts) {
   for (const x of samples) {
     x.match = verdicts.filter((v) => v.sample === x.i).map(({ sample: _s, ...v }) => v)
+    const last = x.shots?.findLast((h) => h.last)
+    const lastMatch = last && x.match.find((m) => m.k === x.shots.indexOf(last))
+    x.age_at_leaving_s = lastMatch?.verdict === 'right' ? lastMatch.behind_live_s : null
     // Any wrong shot condemns the sample; otherwise the first frame speaks.
     x.picture = x.match.length ? (x.match.some((m) => m.verdict === 'wrong') ? 'wrong' : x.match[0].verdict) : 'none'
     const m = x.match[0]?.verdict === 'right' ? x.match[0] : null
@@ -43,6 +46,12 @@ export function scoreOf(s, timeoutMs) {
   return faultOf(s) ? timeoutMs : Math.min(s.first_frame_ms, timeoutMs)
 }
 
+/** When the new channel moved at normal speed; the timeout if the change failed
+ *  or it never did. */
+export function steadyScoreOf(s, timeoutMs) {
+  return faultOf(s) || s.steady_ms == null ? timeoutMs : Math.min(s.steady_ms, timeoutMs)
+}
+
 export function summarize(samples, timeoutMs) {
   const scores = samples.map((s) => scoreOf(s, timeoutMs))
   const ok = samples.filter((s) => s.outcome === 'ok')
@@ -54,6 +63,9 @@ export function summarize(samples, timeoutMs) {
     p50_ms: percentile(scores, 0.5),
     p95_ms: percentile(scores, 0.95),
     max_ms: scores.length ? Math.max(...scores) : null,
+    steady_p50_ms: percentile(samples.map((s) => steadyScoreOf(s, timeoutMs)), 0.5),
+    steady_p95_ms: percentile(samples.map((s) => steadyScoreOf(s, timeoutMs)), 0.95),
+    never_steady: samples.filter((s) => s.outcome === 'ok' && s.steady_ms == null).length,
     failures: samples.filter((s) => s.outcome === 'failed').length,
     timeouts: samples.filter((s) => s.outcome === 'timeout').length,
     faults: samples.reduce((a, s) => {

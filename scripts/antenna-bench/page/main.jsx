@@ -1,5 +1,6 @@
 // Measures channel changes. Knows nothing about how the player gets its media.
 import { classify, createPlayer } from 'bench-player'
+import { motion, steadyAt } from '../lib/motion.mjs'
 
 const THUMB = [320, 180]
 const canvas = document.createElement('canvas')
@@ -38,7 +39,7 @@ function firstOf(kind, since) {
   return null
 }
 
-const FREEZE_MS = 250
+const CALL_GAP_MS = 250
 
 /** Is the video what the viewer sees at its middle and around it? A card laid
  *  over it ("Reconnecting") is not a picture. */
@@ -49,7 +50,7 @@ function covered(video) {
   )
 }
 
-async function zap({ channel, timeoutMs, dwellMs, hoverMs = 0 }) {
+async function zap({ channel, timeoutMs, dwellMs, hoverMs = 0, lastShot = false }) {
   if (hoverMs) {
     player.hover(channel)
     await sleep(hoverMs)
@@ -57,9 +58,17 @@ async function zap({ channel, timeoutMs, dwellMs, hoverMs = 0 }) {
   performance.clearResourceTimings()
   const frames = [] // [when it was put on screen, media time]
   const shots = []
-  const me = {}
+  const me = { ticks: [], calls: [] }
   const first = new Promise((resolve) => {
     me.watch = (video) => {
+      me.video = video
+      const tick = () => {
+        if (active !== me) return
+        const q = video.getVideoPlaybackQuality()
+        me.ticks.push([performance.now() - click, video.currentTime, q.totalVideoFrames - q.droppedVideoFrames, video.playbackRate])
+        requestAnimationFrame(tick)
+      }
+      tick()
       const onFrame = (_now, m) => {
         if (active !== me) return
         const at = Math.max(m.expectedDisplayTime, m.presentationTime)
@@ -69,6 +78,7 @@ async function zap({ channel, timeoutMs, dwellMs, hoverMs = 0 }) {
           return
         }
         frames.push([at, m.mediaTime])
+        me.calls.push(at - click)
         // The time above is already taken; reading the picture cannot move it.
         if (frames.length === 1) {
           me.size = [m.width, m.height]
@@ -94,7 +104,18 @@ async function zap({ channel, timeoutMs, dwellMs, hoverMs = 0 }) {
   )
   const how = await Promise.race([first, failed, sleep(timeoutMs).then(() => 'timeout')])
   // Freshly landed resource entries are queued a task later.
-  if (how === 'frame') await sleep(Math.max(50, dwellMs))
+  let stayMs = Math.max(50, dwellMs)
+  if (how === 'frame') {
+    const since = frames[0][0]
+    await sleep(stayMs)
+    // Whether the picture moves steadily takes a second to tell. A viewer who
+    // leaves sooner is kept until it is known, for ten seconds at most.
+    while (performance.now() - since < 10000 && steadyAt(me.ticks, me.calls, since - click, performance.now() - click) === null) await sleep(50)
+    stayMs = performance.now() - since
+    if (lastShot && me.video.isConnected) {
+      shots.push({ last: true, ms: performance.now() - click, unix_ms: performance.timeOrigin + performance.now(), gray: grab(me.video) })
+    }
+  }
   const end = performance.now()
   active = null
   // Moving: the first of ten frames in a row with no gap over 100 ms.
@@ -111,7 +132,7 @@ async function zap({ channel, timeoutMs, dwellMs, hoverMs = 0 }) {
   const seen = frames.filter(([t]) => moving !== null && t >= moving).map(([t]) => t)
   for (const [i, t] of [...seen, end].entries()) {
     const gap = i === 0 ? 0 : t - seen[i - 1]
-    if (gap > FREEZE_MS) frozen += gap
+    if (gap > CALL_GAP_MS) frozen += gap
     longest = Math.max(longest, gap)
   }
   const round = (v) => (v === null ? null : Math.round(v * 10) / 10)
@@ -127,6 +148,10 @@ async function zap({ channel, timeoutMs, dwellMs, hoverMs = 0 }) {
     moving_ms: round(moving === null ? null : moving - click),
     frozen_ms: round(frozen),
     longest_gap_ms: round(longest),
+    ...(frames.length ? motion(me.ticks, me.calls, frames[0][0] - click, end - click) : { steady_ms: null, before_steady: null, freezes: [] }),
+    stay_ms: how === 'frame' ? Math.round(stayMs) : null,
+    // Everything the motion rule saw, so it can be applied again.
+    timeline: { ticks: me.ticks.map((t) => t.map((v) => Math.round(v * 1000) / 1000)), calls: me.calls.map(round) },
     frames: frames.length,
     frames_under_a_cover: me.hidden ?? 0,
     size: me.size ?? null,

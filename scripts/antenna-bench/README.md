@@ -44,8 +44,18 @@ One sample is one channel change:
   the new channel's `<video>`, from `requestVideoFrameCallback` (the later of
   its presentation and expected-display times). `grant`, `manifest` and
   `first_segment` are when each response had fully arrived.
-- `moving_ms`: the first of ten frames in a row with no gap over 100 ms.
-  `frozen_ms`: time after that in gaps over 250 ms, during the dwell.
+- **steady**: the first moment after which the picture moves at normal speed for
+  a whole second: no stop of 100 ms or more, and the playhead covers at least 90%
+  of the time (the player may run at 0.93 on purpose). `lib/motion.mjs` is the
+  rule. A stop is the playhead standing, or the picture standing while the
+  playhead runs. A missing frame callback alone is not one: the browser's own
+  count of shown pictures must have stood too. A change that never gets there
+  within ten seconds counts as the timeout. Telling takes a second, so a viewer
+  due to leave sooner is kept until it is known.
+- `freezes`: stops of 250 ms or more after that, with when and how long.
+  `before_steady` splits the wait before it. `timeline` keeps every sample both
+  come from. `moving_ms` and `frozen_ms` are the older figures from callbacks
+  alone; they overstate.
 - **Failures count.** A failed grant, a timeout (`--timeout-ms`, default 30 s),
   another channel's picture, a first picture nobody can name (blank, torn) or one
   more than 5 s old enters the percentiles as the timeout value, and is counted
@@ -87,6 +97,15 @@ be ready by luck.
 The files are spread over the channel numbers in turn, so some channels replay
 the same file. No scored change goes between two of those, since their pictures
 cannot be told apart.
+
+`--viewers 2` runs members side by side, each on channels of their own.
+`--recordings N` records through the whole session and `--record-now N` asks for
+recordings that start at once halfway in, all on channels nobody visits.
+`report.mjs` then says from the tuner's log whether every tuner was held when a
+recording was asked for, how long it waited, whether it was ever cut off or
+connected again, and from the file (as in `record`) what is missing.
+`--stay-s 30` stays that long on every channel; `age_at_leaving_s` against
+`behind_live_s` says whether the picture falls behind.
 
 ## record
 
@@ -150,6 +169,6 @@ scoring, from the screenshots kept beside each result.
 
 ## Tests
 
-    node --test scripts/antenna-bench/test.mjs
+    node --test scripts/antenna-bench/test.mjs scripts/antenna-bench/test_motion.mjs
     python3 scripts/antenna-bench/test_identify.py
     python3 scripts/antenna-bench/test_judge.py
