@@ -33,6 +33,7 @@ use crate::fingerprint::{FP_FPS, FP_FRAME_BYTES};
 use crate::streams::{DEAD_FEED_CLEAN_EOF, DeadFeeds, UPSTREAM_USER_AGENT, encode_uri_component};
 
 mod cadence;
+mod delivery;
 mod history;
 pub(crate) mod memory;
 mod picture;
@@ -53,16 +54,6 @@ const PROBE_FAST: &str = "1M";
 /// For feeds that declare a track late. Mapping is fixed once the probe ends:
 /// a track it could not describe stays missing for the whole launch.
 const PROBE_PATIENT: &str = "10M";
-/// Longer than the usual keyframe spacing: the source paused.
-const PAUSE_GAP: Duration = Duration::from_secs(4);
-/// A channel seen pausing starts on a window that covers it for this long.
-const PAUSE_MEMORY: Duration = Duration::from_secs(24 * 3600);
-/// Viewing without a pause after which a channel may start with no reserve.
-const STEADY_AFTER: Duration = Duration::from_secs(600);
-/// Media an unproven channel starts with: about what every start used to hold.
-const UNPROVEN_START_SECONDS: f64 = 8.0;
-/// The most media a start waits for, inside the 15 s playlist wait.
-const DEEP_START_SECONDS: f64 = 10.0;
 /// Media a feed must have published for an early stall to earn a retry.
 const EARLY_RETRY_SECONDS: f64 = 8.0;
 /// A provider can send keepalives forever without a single playable frame.
@@ -339,14 +330,6 @@ struct Session {
     ctl: UnboundedSender<Sig>,
 }
 
-#[derive(Clone, Copy, Default)]
-struct Delivery {
-    /// Viewing without a pause.
-    steady: Duration,
-    /// The longest recent gap between segments, and when to forget it.
-    pause: Option<(Duration, Instant)>,
-}
-
 #[derive(Default)]
 struct Inner {
     sessions: HashMap<String, Session>,
@@ -426,8 +409,7 @@ struct Shared {
     inner: Mutex<Inner>,
     reencode: Mutex<HashMap<String, Instant>>,
     film: Mutex<HashMap<String, Instant>>,
-    /// How evenly each feed has delivered since this process started.
-    delivery: Mutex<HashMap<String, Delivery>>,
+    delivery: delivery::Delivery,
     /// Feeds that declare a track after the short probe has ended.
     patient: Mutex<HashMap<String, Instant>>,
     activity: Mutex<Instant>,
@@ -515,7 +497,7 @@ impl Remux {
             inner: Mutex::default(),
             reencode: Mutex::default(),
             film: Mutex::default(),
-            delivery: Mutex::default(),
+            delivery: Default::default(),
             patient: Mutex::default(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
@@ -695,36 +677,6 @@ impl Remux {
     /// True while this channel was recently seen padding film to 30 fps.
     pub fn is_film(&self, stream_id: &str) -> bool {
         remembered(&self.0.film, stream_id)
-    }
-
-    /// A feed's next segment came `gap` after the one before it.
-    pub(crate) fn note_gap(&self, stream_id: &str, gap: Duration) {
-        let now = Instant::now();
-        let mut all = self.0.delivery.lock().unwrap();
-        let d = all.entry(stream_id.into()).or_default();
-        if gap <= PAUSE_GAP {
-            d.steady += gap;
-            return;
-        }
-        let known = d.pause.filter(|p| p.1 > now).map(|p| p.0);
-        d.pause = Some((known.map_or(gap, |k| k.max(gap)), now + PAUSE_MEMORY));
-    }
-
-    /// Seconds of media a viewer of this channel should start with. A viewer
-    /// who starts early has little in reserve, so a channel earns it: none
-    /// once it has long delivered evenly, else enough to play through a pause.
-    pub fn start_seconds(&self, stream_id: &str) -> f64 {
-        let all = self.0.delivery.lock().unwrap();
-        let d = all.get(stream_id).copied().unwrap_or_default();
-        let pause = d
-            .pause
-            .filter(|p| p.1 > Instant::now())
-            .map_or(0.0, |p| (p.0.as_secs_f64() + 1.0).min(DEEP_START_SECONDS));
-        if d.steady >= STEADY_AFTER {
-            pause
-        } else {
-            pause.max(UNPROVEN_START_SECONDS)
-        }
     }
 
     /// False while the short probe's result is unread: its launch may still be

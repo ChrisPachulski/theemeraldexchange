@@ -646,6 +646,11 @@ impl Recorder for FfmpegRecorder {
             .lock()
             .unwrap()
             .insert(rec.id.clone(), ctl.clone());
+        tokio::spawn(sh.remux.clone().watch_recording(
+            rec.channel_stream_id.to_string(),
+            path.clone().into(),
+            ctl.done.clone(),
+        ));
         tokio::spawn(self.clone().supervise(rec.id.clone(), child, ctl));
         Ok(Some(path))
     }

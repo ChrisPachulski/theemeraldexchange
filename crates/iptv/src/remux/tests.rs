@@ -183,7 +183,7 @@ fn r(run: &str) -> R {
 }
 
 /// Exercise a proven stream's recovery without waiting for real-time deadlines.
-fn proven() -> Timings {
+pub(crate) fn proven() -> Timings {
     Timings {
         relaunch_floor: Duration::ZERO,
         stall: Duration::from_millis(200),
@@ -673,31 +673,6 @@ async fn a_late_track_costs_one_longer_probe_and_is_remembered() {
 }
 
 #[tokio::test]
-async fn a_channel_earns_an_early_start_by_delivering_evenly() {
-    let r = r(LIVE);
-    let secs = Duration::from_secs;
-    let watch = |id: &str, seconds: u64| {
-        for _ in 0..seconds / 2 {
-            r.remux.note_gap(id, secs(2));
-        }
-    };
-    assert_eq!(r.remux.start_seconds("1"), UNPROVEN_START_SECONDS);
-    watch("1", 598);
-    assert_eq!(r.remux.start_seconds("1"), UNPROVEN_START_SECONDS);
-    watch("1", 2);
-    assert_eq!(r.remux.start_seconds("1"), 0.0);
-    // One pause and it waits for enough to ride out the longest.
-    r.remux.note_gap("1", secs(6));
-    r.remux.note_gap("1", secs(5));
-    assert_eq!(r.remux.start_seconds("1"), 7.0);
-    r.remux.note_gap("1", secs(60)); // never past the playlist wait
-    assert_eq!(r.remux.start_seconds("1"), DEEP_START_SECONDS);
-    // Unproven, a short pause does not shorten the wait.
-    r.remux.note_gap("2", secs(5));
-    assert_eq!(r.remux.start_seconds("2"), UNPROVEN_START_SECONDS);
-}
-
-#[tokio::test]
 async fn a_stalled_feed_is_remembered_as_pausing() {
     let fake = Fake::new(&format!(
         "{OUTPUT}echo \"Opening 'seg_00000.ts' for writing\" >&2\n{LIVE}"
@@ -706,7 +681,10 @@ async fn a_stalled_feed_is_remembered_as_pausing() {
     let s = r.start("79", "plex:test").unwrap();
     r.launched(1).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(r.remux.start_seconds("79"), UNPROVEN_START_SECONDS);
+    assert_eq!(
+        r.remux.start_seconds("79"),
+        delivery::UNPROVEN_START_SECONDS
+    );
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(13)).await;
     tokio::time::resume();
@@ -714,7 +692,7 @@ async fn a_stalled_feed_is_remembered_as_pausing() {
         !r.remux.is_active(&s.session_id)
     })
     .await;
-    assert_eq!(r.remux.start_seconds("79"), DEEP_START_SECONDS);
+    assert_eq!(r.remux.start_seconds("79"), delivery::DEEP_START_SECONDS);
 }
 
 /// A dead channel's placeholder is often a short clip without sound. When it
