@@ -5,35 +5,59 @@
   row-gap: var(--s-2);
 }
 
-/* "Who's watching?": one toggle pill per household member. */
+/* "Who's watching?": one toggle pill per household member. The question sits
+   on the pill's own slate, not on the moving kraken behind the row. */
 .tonight__who {
   display: inline-flex;
   align-items: center;
-  gap: var(--s-2);
   min-width: 0;
-}
-
-.tonight__who-label {
-  font-family: var(--font-display);
-  font-size: var(--t-xs);
-  font-weight: var(--w-ui);
-  letter-spacing: var(--tr-eyebrow);
-  text-transform: uppercase;
-  color: var(--text-subtle);
-  white-space: nowrap;
-}
-
-.tonight__who-list {
-  display: inline-flex;
-  gap: 2px;
   max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
   padding: 4px;
   background: color-mix(in oklch, var(--surface) 80%, transparent);
   border: 1px solid var(--border);
   border-radius: var(--r-pod);
   box-shadow: inset 0 1px 0 var(--frost);
+}
+
+.tonight__who-label {
+  flex: 0 0 auto;
+  padding: 0 var(--s-3);
+  font-family: var(--font-display);
+  font-size: var(--t-xs);
+  font-weight: var(--w-ui);
+  letter-spacing: var(--tr-eyebrow);
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.tonight__who-list {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-radius: var(--r-pod);
+}
+
+/* The names need the whole width of a phone: the question moves up beside
+   the row's label and the frame closes around the names alone. */
+@media (max-width: 520px) {
+  .tonight__who {
+    display: contents;
+  }
+
+  .tonight__who-label {
+    padding: 0;
+  }
+
+  .tonight__who-list {
+    max-width: 100%;
+    padding: 4px;
+    background: color-mix(in oklch, var(--surface) 80%, transparent);
+    border: 1px solid var(--border);
+    box-shadow: inset 0 1px 0 var(--frost);
+  }
 }
 
 .tonight__person {
@@ -83,6 +107,17 @@
   --tonight-card: calc(var(--shelf-card) * 1.3);
   width: var(--tonight-card);
   contain-intrinsic-size: var(--tonight-card) calc(var(--tonight-card) * 1.5 + 72px);
+}
+
+/* On the poster's lower edge, so a started title's caption still lines up
+   with its neighbours'. */
+.tonight .home-shelf__progress {
+  position: absolute;
+  top: calc(var(--tonight-card, var(--shelf-card)) * 1.5 - var(--s-3));
+  left: var(--s-2);
+  right: var(--s-2);
+  width: auto;
+  margin: 0;
 }
 
 .tonight__rank {

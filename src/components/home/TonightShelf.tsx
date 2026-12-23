@@ -14,6 +14,9 @@ const MediaPlayer = lazy(() =>
   import('../media/MediaPlayer').then((m) => ({ default: m.MediaPlayer })),
 )
 
+// A lead card is 1.3 times a shelf card, so 218 CSS px at its widest.
+const LEAD_SIZES = '218px'
+
 type Library = {
   tmdbId?: number | null
   images?: Array<{ coverType: string; remoteUrl?: string; url?: string }>
@@ -70,7 +73,7 @@ export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Li
 
   return (
     <>
-      <section className="trending" aria-label="Tonight">
+      <section className="trending tonight" aria-label="Tonight">
         <div className="trending__header tonight__header">
           <h3 className="trending__label">Tonight</h3>
           {household.length > 1 && (
@@ -103,13 +106,14 @@ export function TonightShelf({ movies, shows }: { movies?: Library[]; shows?: Li
               const lead = i < TONIGHT_LEAD
               const arr = (item.kind === 'movie' ? moviePosters : showPosters).get(item.tmdbId)
               const progress = tonightProgress(item)
+              const art = posterImg(arr ?? item.posterPath)
               return (
                 <div
                   key={`${item.kind}:${item.tmdbId}`}
                   className={lead ? 'trending__card-wrap tonight__lead' : 'trending__card-wrap'}
                 >
                   <button type="button" className="trending__card" onClick={() => open(item, i)}>
-                    <PosterArtwork image={posterImg(arr ?? item.posterPath)} title={item.title}
+                    <PosterArtwork image={art && lead ? { ...art, sizes: art.srcSet && LEAD_SIZES } : art} title={item.title}
                       className="trending__poster" fallbackClass="trending__poster trending__poster--fallback" />
                     {progress != null && (
                       <span className="home-shelf__progress" aria-hidden="true">
