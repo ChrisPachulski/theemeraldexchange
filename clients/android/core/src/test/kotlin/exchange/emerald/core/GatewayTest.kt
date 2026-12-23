@@ -72,7 +72,7 @@ class GatewayTest {
 
     /** What a signed-in member's browser does with the code on the phone. */
     private fun claim(code: String) {
-        val body = """{"code":"${LinkState(code = code).displayCode}","typed":true}""".toRequestBody("application/json".toMediaType())
+        val body = """{"code":"${LinkState(code = code).displayCode}","typed":true,"allow_admin":true}""".toRequestBody("application/json".toMediaType())
         val r = Request.Builder().url("$url/api/auth/device/link/claim").header("Cookie", System.getProperty("gateway.cookie")).header("Origin", url).post(body).build()
         OkHttpClient().newCall(r).execute().use { assertEquals(it.body!!.string(), 200, it.code) }
     }
