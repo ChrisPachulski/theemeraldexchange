@@ -179,6 +179,11 @@ function LinkCode() {
             {spaced(phase.started.code)}
           </p>
           <p className="tv-pair__lead" role="status">Waiting for approval. This screen updates by itself.</p>
+          {/* The one control here, so the remote always has a visible
+              highlight and something to do if the code went stale. */}
+          <button type="button" className="tv-pair__button tv-pair__button--quiet" onClick={() => setAttempt((n) => n + 1)} data-tv-autofocus>
+            Get a new code
+          </button>
         </>
       )}
       {phase.kind === 'starting' && <p className="tv-pair__lead" role="status">Getting a link code</p>}
