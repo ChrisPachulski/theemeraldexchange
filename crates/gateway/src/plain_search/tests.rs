@@ -73,7 +73,8 @@ fn answer() -> Value {
             hit(4, "New R", &["comedy"]),
             hit(5, "Unrated", &["comedy"]),
         ],
-        "parsed": { "runtime": { "min": null, "max": 89 }, "watched_by": ["sam"], "soft": "funny" },
+        "parsed": { "runtime": { "min": null, "max": 89 }, "watched_by": ["sam"], "soft": "funny",
+                    "not_understood": ["own"] },
         "diag": { "parse_ms": 1 },
     })
 }
@@ -188,7 +189,7 @@ async fn an_uncapped_member_gets_every_result_with_art_and_reasons() {
     // Only the listed fields: no member names, no diagnostics.
     assert_eq!(
         body["parsed"],
-        json!({ "runtime": { "min": null, "max": 89 } })
+        json!({ "runtime": { "min": null, "max": 89 }, "not_understood": ["own"] })
     );
     assert!(body.get("diag").is_none());
     assert_eq!(

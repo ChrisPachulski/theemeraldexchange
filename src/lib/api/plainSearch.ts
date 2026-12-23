@@ -15,6 +15,8 @@ export type ParsedRequest = {
   year?: Range
   kind?: 'movie' | 'tv'
   genres?: { name: string }[]
+  /** Either-or groups: one genre of each. */
+  genres_any?: { name: string }[][]
   genres_not?: { name: string }[]
   certification?: { min: string | null; max: string | null }
   /** The cap the search ran under, when anyone asking has one. */
@@ -29,6 +31,8 @@ export type ParsedRequest = {
   tone?: { genre: string; weight: number }[]
   avoid?: string[]
   prior?: 'acclaimed' | 'popular' | 'lesser-known'
+  /** Words that looked like a limit and were not applied. */
+  not_understood?: string[]
 }
 
 export type PlainSearchTitle = {

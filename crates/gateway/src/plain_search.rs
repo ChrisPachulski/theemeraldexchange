@@ -57,6 +57,7 @@ const PARSED_FIELDS: &[&str] = &[
     "year",
     "kind",
     "genres",
+    "genres_any",
     "genres_not",
     "certification",
     "owned",
@@ -71,6 +72,7 @@ const PARSED_FIELDS: &[&str] = &[
     "prior",
     "descriptive",
     "rating_cap",
+    "not_understood",
 ];
 
 pub struct PlainSearch {
