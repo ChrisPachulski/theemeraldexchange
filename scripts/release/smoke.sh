@@ -144,7 +144,9 @@ smoke_kind() {
   say "sh install.sh <media folder>"
   # One container is what install.sh does by itself, so that run names nothing.
   local choice=(); [[ "$kind" == one ]] || choice=("EMERALD_BUNDLE=$kind")
-  ( cd "$dir" && env -u EMERALD_BUNDLE ${choice[@]+"${choice[@]}"} EMERALD_PORT="$port" EMERALD_PULL="$pull" \
+  # Updates off: this release is not the published one yet, and the updater
+  # would rightly look for that.
+  ( cd "$dir" && env -u EMERALD_BUNDLE ${choice[@]+"${choice[@]}"} EMERALD_UPDATES=off EMERALD_PORT="$port" EMERALD_PULL="$pull" \
       timeout "$TIMEOUT" sh ./install.sh "$WORK/media" </dev/null > "$WORK/$kind.log" 2>&1 ) \
     || { sed 's/^/[smoke]   install: /' "$WORK/$kind.log"; die "install.sh failed (an image that is missing or private, or a container that never gets healthy, fails here)"; }
   local code; code=$(cd "$dir" && docker compose -f "$FILE" exec -T "$svc" cat "$code_file") || die "a fresh install has no claim code"
@@ -153,7 +155,27 @@ smoke_kind() {
   "$HELPER" check --gateway "http://127.0.0.1:$port" --claim-code "$code" \
     --sample "$SAMPLE" --title "$TITLE" --expect-release "$VERSION" --timeout "$TIMEOUT" \
     || die "the installed $kind bundle does not work"
+  updater_works "$dir"
   down
+}
+
+# The updater's own image, on this architecture: it starts, reaches Docker and
+# finds the install. (That it updates and goes back: tests/self-update/run.sh.)
+updater_works() {
+  local dir="$1" pair rc=0
+  for pair in ${IMAGES[@]+"${IMAGES[@]}"}; do
+    sed -i -E "s#^( *image: ).*/theemeraldexchange-${pair%%=*}@sha256:.*#\1${pair#*=}#" "$dir/docker-compose.updater.yml"
+  done
+  if [[ ${#IMAGES[@]} -gt 0 ]] && grep -q 'theemeraldexchange-updater@' "$dir/docker-compose.updater.yml"; then
+    say "REHEARSAL: no local updater image given; not tested"; return 0
+  fi
+  ( cd "$dir" && EMERALD_DIR="$dir" docker compose -p "$COMPOSE_PROJECT_NAME-updater" -f docker-compose.updater.yml \
+      run --rm -T updater selftest ) || rc=$?
+  case "$rc" in
+    0) say "the updater works here" ;;
+    4) say "the updater works here; updates stay off, no release key is committed" ;;
+    *) die "the updater image does not work here (exit $rc)" ;;
+  esac
 }
 for k in "${KIND_LIST[@]}"; do smoke_kind "$k"; done
 

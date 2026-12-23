@@ -1,0 +1,32 @@
+# Keeps the latest release believable: its signed manifest is valid for 60 days
+# (scripts/release/renew-manifest.sh says why). Does nothing until a release
+# key is committed and a release exists. Should this stop working, households
+# keep running what they have and their admin is told that the release list is
+# out of date.
+name: renew-manifest
+
+on:
+  schedule:
+    - cron: "17 5 1,15 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renew-manifest
+
+jobs:
+  renew:
+    if: github.repository == 'ChrisPachulski/theemeraldexchange'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # replaces two files of the latest GitHub release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sign the latest manifest again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: scripts/release/renew-manifest.sh
