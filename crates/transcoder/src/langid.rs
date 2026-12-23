@@ -61,6 +61,14 @@ impl Default for LangId {
     }
 }
 
+/// `nice -n 19 <bin>` for whisper and tesseract: the child yields the CPU to
+/// every transcode. ffmpeg and ffprobe start through [`launch`] instead.
+pub(crate) fn niced(bin: &str) -> Command {
+    let mut cmd = Command::new("nice");
+    cmd.args(["-n", "19", bin]);
+    cmd
+}
+
 impl LangId {
     pub fn new(
         ffmpeg_bin: &str,
@@ -168,10 +176,10 @@ impl LangId {
         if !out.status.success() {
             return Err(format!("decode_failed: {}", first_line(&out.stderr)));
         }
+        let _speech = crate::subs::generate::WHISPER_SLOT.lock().await;
         // whisper-cli: only the operator's model, our own numbers and our own
         // temp file, no caller value.
-        let mut detect = Command::new("nice");
-        detect.args(["-n", "19", whisper]);
+        let mut detect = niced(whisper);
         detect.arg("-m").arg(model);
         detect.args(["-l", "auto", "-dl", "-t"]);
         detect.arg(self.threads.to_string());
