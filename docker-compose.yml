@@ -542,6 +542,8 @@ services:
       # unavailable, so "vaapi" is a safe default. Override to "cpu" via the env
       # to force libx264 (e.g. to sidestep a driver issue).
       TRANSCODER_HW_ENCODER: "${TRANSCODER_HW_ENCODER:-vaapi}"
+      # 0 re-encodes Dolby Vision profile 8 to 1080p SDR instead of copying it.
+      TRANSCODER_DV_PASSTHROUGH: "${TRANSCODER_DV_PASSTHROUGH:-1}"
       # Concurrency caps (§4.4/§4.5). Defaults match concurrency.rs (4 / 1).
       MAX_CONCURRENT_TRANSCODES: "${MAX_CONCURRENT_TRANSCODES:-4}"
       MAX_CONCURRENT_CPU_TRANSCODES: "${MAX_CONCURRENT_CPU_TRANSCODES:-1}"
