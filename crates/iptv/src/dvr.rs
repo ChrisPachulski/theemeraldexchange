@@ -716,7 +716,10 @@ pub async fn tick<R: Recorder>(
     // by a request that did not reach the recorder, or while it was being
     // started): nobody else would ever stop it.
     for id in running.iter().filter(|id| !pending_ids.contains(*id)) {
-        tracing::warn!(recording_id = id, "stopping a capture with no pending recording");
+        tracing::warn!(
+            recording_id = id,
+            "stopping a capture with no pending recording"
+        );
         recorder.stop(id).await;
     }
 
@@ -833,7 +836,11 @@ pub async fn tick<R: Recorder>(
             // a lookup failed): it is tried again on the next tick, and when
             // its window closes it is settled from what it captured.
             Err(e) if r.status == "recording" => {
-                tracing::warn!(recording_id = r.id, error = e, "recording could not be resumed; retrying");
+                tracing::warn!(
+                    recording_id = r.id,
+                    error = e,
+                    "recording could not be resumed; retrying"
+                );
             }
             Err(e) => mark_status(pool, &r.id, "failed", None, Some(&e), now).await?,
         }

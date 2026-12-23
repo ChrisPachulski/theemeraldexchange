@@ -118,7 +118,10 @@ async fn a_recording_from_before_parts_whose_window_closed_is_complete_not_faile
         .unwrap();
     tick(&r.pool, &r.rec, t(AFTER_WINDOW)).await.unwrap();
     let got = status(&r.pool, &row.id).await;
-    assert_eq!((got.status.as_str(), got.error.clone()), ("completed", None));
+    assert_eq!(
+        (got.status.as_str(), got.error.clone()),
+        ("completed", None)
+    );
     let dir = r.rec.file_path_for(&row.id);
     assert_eq!(got.file_path.as_deref(), dir.to_str());
     assert_eq!(got.bytes, Some(21));

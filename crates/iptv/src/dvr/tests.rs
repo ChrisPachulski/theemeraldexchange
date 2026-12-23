@@ -515,9 +515,16 @@ async fn a_recording_cancelled_while_it_was_being_started_is_stopped() {
 async fn a_tick_stops_every_capture_that_is_not_of_a_pending_recording() {
     let (pool, _d) = pool().await;
     let live = sched(&pool, 1, S11, S13).await;
-    mark_status(&pool, &live.id, "recording", Some("/rec/a.ts"), None, t(NOW))
-        .await
-        .unwrap();
+    mark_status(
+        &pool,
+        &live.id,
+        "recording",
+        Some("/rec/a.ts"),
+        None,
+        t(NOW),
+    )
+    .await
+    .unwrap();
     let gone = sched(&pool, 2, S11, S13).await;
     cancel(&pool, &gone.id, t(NOW)).await.unwrap();
     let rec = FakeRecorder::default();

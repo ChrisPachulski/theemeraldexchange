@@ -278,7 +278,11 @@ fn rules_parse_validate_and_update() {
     .unwrap();
     let edited = parse_rule(&json!({ "priority": 2 }), Some(&sent)).unwrap();
     assert_eq!(
-        (edited.pad_start_secs, edited.pad_stop_secs, edited.extend_mode.as_str()),
+        (
+            edited.pad_start_secs,
+            edited.pad_stop_secs,
+            edited.extend_mode.as_str()
+        ),
         (0, 300, "auto")
     );
     assert!(r.enabled && !r.new_only && !r.any_channel && r.keep_last.is_none());
