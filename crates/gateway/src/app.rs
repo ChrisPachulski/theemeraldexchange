@@ -148,6 +148,12 @@ async fn unclaimed_lockdown(State(st): State<AppState>, req: Request, next: Next
     if UNCLAIMED_API.contains(&path) || auth::claim::is_claimed(&st.auth).await.unwrap_or(false) {
         return next.run(req).await;
     }
+    // Which build is serving: deploys, releases and updates check it before
+    // anyone can have claimed the server. The release alone, not the ids and
+    // sign-in modes the full answer carries.
+    if path == "/api/version" && req.method() == axum::http::Method::GET {
+        return Json(json!({ "release": st.config.release })).into_response();
+    }
     if path == "/api" || path.starts_with("/api/") {
         return (
             StatusCode::SERVICE_UNAVAILABLE,

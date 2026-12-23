@@ -488,12 +488,19 @@ async fn an_unclaimed_server_serves_only_health_the_shell_and_the_claim() {
     );
     assert_eq!(send(&app, get_req("/assets/app.js")).await.body, "shell()");
 
+    // Which build is serving, and nothing else about it.
+    let version = send(&app, get_req("/api/version")).await;
+    assert_eq!(version.status, StatusCode::OK);
+    let version: serde_json::Value = serde_json::from_str(&version.body).unwrap();
+    assert_eq!(version.as_object().unwrap().len(), 1, "{version}");
+    assert!(version["release"].is_string());
+
     // Shut: identity, config, library, streams, admin, sign-in. Each is the
     // same 503 whether or not the route exists.
     for path in [
         "/api",
         "/api/me",
-        "/api/version",
+        "/api/version/",
         "/api/limits",
         "/api/auth/methods",
         "/api/auth/workos/start",
@@ -688,7 +695,7 @@ async fn a_restart_keeps_a_claimed_server_claimed_and_an_unclaimed_one_locked() 
     let (claimed, restarted) = reopen().await;
     assert!(!claimed);
     assert_eq!(
-        send(&restarted, get_req("/api/version")).await.status,
+        send(&restarted, get_req("/api/limits")).await.status,
         StatusCode::SERVICE_UNAVAILABLE
     );
 
@@ -699,7 +706,7 @@ async fn a_restart_keeps_a_claimed_server_claimed_and_an_unclaimed_one_locked() 
     );
     // The process that was already running sees the claim too.
     assert_eq!(
-        send(&app, get_req("/api/version")).await.status,
+        send(&app, get_req("/api/limits")).await.status,
         StatusCode::OK
     );
 
@@ -707,7 +714,7 @@ async fn a_restart_keeps_a_claimed_server_claimed_and_an_unclaimed_one_locked() 
     assert!(claimed);
     assert!(!dir.path().join("claim-code").exists());
     assert_eq!(
-        send(&restarted, get_req("/api/version")).await.status,
+        send(&restarted, get_req("/api/limits")).await.status,
         StatusCode::OK
     );
     assert_eq!(
@@ -721,7 +728,7 @@ async fn admin_subs_is_an_owner_so_nothing_is_locked_and_nothing_is_claimable() 
     let (dir, st, app) = unclaimed_app(&[("ADMIN_SUBS", "google:1")]).await;
     assert!(!dir.path().join("claim-code").exists());
     assert_eq!(
-        send(&app, get_req("/api/version")).await.status,
+        send(&app, get_req("/api/limits")).await.status,
         StatusCode::OK
     );
     assert_eq!(
