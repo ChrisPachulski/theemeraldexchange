@@ -1,8 +1,14 @@
 //! The streaming proxies to the internal services: /api/media (media-core),
 //! /api/transcode (transcoder HLS), /api/iptv and /api/dvr (the iptv
-//! service). The gateway decides who may reach them; [`Proxy::send`] is the
-//! one forwarder: request headers from an allowlist plus an internal
-//! principal, a time-to-first-byte deadline only (a byte stream then runs as
+//! service).
+//!
+//! Every request takes the same steps. [`path::resolve`] decodes the path
+//! once and matches it against the service's own route table (no match is a
+//! 404 that authenticates, mints and sends nothing); [`gate`] looks up the
+//! caller; [`policy`] decides, from one policy per route; and
+//! [`Proxy::send`], the one forwarder, takes only the [`policy::Cleared`]
+//! that decision makes and sends the path it was made on: request headers
+//! from an allowlist plus an internal principal, a time-to-first-byte deadline only (a byte stream then runs as
 //! long as the viewer watches), redirects never followed, and the response
 //! body passed through unbuffered. A client that hangs up drops the body,
 //! which closes the upstream socket: that is how the services learn to free a
@@ -10,10 +16,13 @@
 
 #[cfg(test)]
 pub(crate) mod fake;
+mod gate;
 #[cfg(test)]
 mod goldens;
 pub mod iptv;
 pub mod media;
+mod path;
+mod policy;
 pub mod transcode;
 
 use std::time::Duration;
@@ -24,6 +33,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, he
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
+use self::policy::Cleared;
 use crate::AppState;
 use crate::principal::Caller;
 use crate::routes::err;
@@ -74,8 +84,25 @@ impl Proxy {
         }
     }
 
-    /// Send and wait for the response headers only (`ttfb`).
+    /// Forward what the policy core cleared, on the path it cleared, and wait
+    /// for the response headers only (`ttfb`). `query` is empty or `?...`.
     pub async fn send(
+        &self,
+        st: &AppState,
+        cleared: &Cleared,
+        query: &str,
+        headers: HeaderMap,
+        body: Option<Bytes>,
+        ttfb: Duration,
+    ) -> Result<reqwest::Response, Response> {
+        let service = cleared.service();
+        let url = format!("{}{}{query}", service.base(&st.config), cleared.path());
+        let method = cleared.method().clone();
+        self.dial(service.name(), method, &url, headers, body, ttfb)
+            .await
+    }
+
+    async fn dial(
         &self,
         service: &'static str,
         method: Method,
@@ -177,7 +204,7 @@ pub fn token_caller(sub: &str) -> Caller<'_> {
 /// the dev posture (no INTERNAL_PRINCIPAL_SECRET, or server_id unresolved).
 /// A failed mint is the 502 `principal_mint_failed`: never forward
 /// unauthenticated when a principal is expected.
-pub async fn principal(
+async fn principal(
     st: &AppState,
     caller: &Caller<'_>,
     req_id: Option<&str>,
@@ -202,19 +229,23 @@ pub async fn principal(
         })
 }
 
+/// The headers a forward starts from: the principal of the cleared caller.
+async fn principal_headers(
+    st: &AppState,
+    cleared: &Cleared,
+    inbound: &HeaderMap,
+) -> Result<HeaderMap, Response> {
+    let mut headers = HeaderMap::new();
+    let caller = cleared.actor().caller();
+    if let Some(bearer) = principal(st, &caller, req_id(inbound)).await? {
+        headers.insert(header::AUTHORIZATION, bearer);
+    }
+    Ok(headers)
+}
+
 /// The inbound request id for the principal (absent only outside the edge).
 pub fn req_id(headers: &HeaderMap) -> Option<&str> {
     Some(crate::app::request_id_of(headers)).filter(|id| *id != "-")
-}
-
-/// `401 access_revoked` unless `sub` is an allowed member (re-checked on every
-/// tokened request, so a revocation reaches an already-minted grant).
-pub async fn require_member(st: &AppState, sub: &str) -> Result<(), Response> {
-    match auth::member_status(&st.auth.pool, &st.config.auth.admin_subs, sub).await {
-        Ok(auth::members::MemberStatus::Allowed) => Ok(()),
-        Ok(_) => Err(err(StatusCode::UNAUTHORIZED, "access_revoked")),
-        Err(e) => Err(e.into_response()),
-    }
 }
 
 /// The query re-serialized as URLSearchParams does, minus every `t` (the

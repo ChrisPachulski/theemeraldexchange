@@ -1,6 +1,10 @@
 //! HTTP surface. `/health` + `/version` are public; everything under
 //! `/api/media/*` sits behind the internal-principal layer.
 //!
+//! The routes themselves are data ([`MEDIA_ROUTES`], which the gateway also
+//! allow-lists from): a new route needs an entry there, an arm in [`handler`]
+//! and a gateway policy, or the build fails.
+//!
 //! This module owns the router assembly, the principal layer wiring, and the
 //! helpers more than one resource needs (pagination, FTS escaping, path
 //! containment, acting-sub resolution, the admin gate). Handlers live in the
@@ -11,9 +15,10 @@ use axum::Json;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{MethodFilter, MethodRouter, on};
 use axum::{Extension, Router, middleware};
 use emerald_contracts::internal_principal::InternalClaims;
+use emerald_contracts::routes::{MEDIA_ROUTES, MediaRoute, Route};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -24,6 +29,7 @@ use crate::capability::{self, ClientCaps};
 use crate::config::PrincipalMode;
 use crate::error::{AppError, AppResult};
 use crate::models::{EpisodeRow, MediaFileRow, MovieRow, ShowRow, WatchStateRow};
+use crate::route_table::mount;
 use crate::{AppState, SCHEMA_VERSION};
 
 mod audiobooks;
@@ -107,95 +113,18 @@ pub fn router(state: AppState) -> Router {
     // there would truncate a legitimate multi-hour playback. Its abuse vector
     // (too many long-lived streams) is instead bounded by the per-instance
     // `stream_semaphore` that `stream_file` acquires.
-    let timed_api = Router::new()
-        .route("/movies", get(list_movies))
-        .route("/movies/{id}", get(get_movie))
-        .route("/shows", get(list_shows))
-        .route("/shows/{id}", get(get_show))
-        .route("/shows/{id}/episodes", get(list_episodes))
-        .route("/episodes", get(list_episodes_all))
-        .route("/episodes/{id}", get(get_episode))
-        .route("/music/artists", get(list_artists))
-        .route("/music/albums", get(list_albums))
-        .route("/music/tracks", get(list_tracks))
-        .route("/play/{kind}/{id}/grant", post(play_grant))
-        .route(
-            "/watch",
-            get(get_watch).post(post_watch).delete(delete_watch),
-        )
-        .route("/watch/next-up", get(get_next_up))
-        .route("/watch/bulk", post(post_watch_bulk))
-        .route(
-            "/watch/{kind}/{id}",
-            axum::routing::delete(delete_watch_one),
-        )
-        .route("/playlists", get(list_playlists).post(create_playlist))
-        .route(
-            "/playlists/{id}",
-            get(get_playlist)
-                .put(rename_playlist)
-                .delete(delete_playlist),
-        )
-        .route(
-            "/playlists/{id}/items",
-            post(add_playlist_item)
-                .put(reorder_playlist)
-                .delete(delete_playlist_item),
-        )
-        .route(
-            "/collections",
-            get(list_collections).post(create_collection),
-        )
-        .route(
-            "/collections/{id}",
-            get(get_collection)
-                .put(rename_collection)
-                .delete(delete_collection),
-        )
-        .route(
-            "/collections/{id}/items",
-            post(add_collection_item).delete(delete_collection_item),
-        )
-        .route("/photos", get(list_photos))
-        .route("/photos/{id}/file", get(photo_file))
-        .route("/images/{kind}/{id}", get(get_image))
-        .route("/theme/show/{id}", get(show_theme))
-        .route("/audiobooks", get(list_audiobooks))
-        .route("/audiobooks/{id}", get(get_audiobook))
-        .route("/youtube/channels", get(list_youtube_channels))
-        .route("/youtube/channel-art", get(youtube_channel_art))
-        .route("/youtube/videos", get(list_youtube_videos))
-        .route("/youtube/videos/{id}/thumb", get(youtube_thumb))
-        .route("/podcasts", get(list_podcasts).post(add_podcast))
-        .route("/podcasts/{id}", axum::routing::delete(delete_podcast))
-        .route("/podcasts/{id}/refresh", post(refresh_podcast_route))
-        .route("/podcasts/{id}/episodes", get(list_podcast_episodes))
-        .route("/subtitles/status", get(subtitle_job_status))
-        .route("/subtitles/{kind}/{id}", get(list_subtitles))
-        .route("/subtitles/{kind}/{id}/file", get(subtitle_file))
-        .route("/subtitles/{kind}/{id}/download", post(download_subtitle))
-        .route(
-            "/subtitles/{kind}/{id}/transcribe",
-            post(transcribe_subtitle),
-        )
-        .route(
-            "/markers",
-            get(get_markers).put(put_marker).delete(delete_marker),
-        )
-        .route("/chapters/{kind}/{id}", get(get_chapters))
-        .route("/scan", post(trigger_scan))
-        .route("/scan/status", get(scan_status))
-        .route("/refresh/{kind}/{id}", post(refresh_title))
-        .route("/match/{kind}/{id}/candidates", get(match_candidates))
-        .route("/match/{kind}/{id}", post(fix_match))
-        .route("/duplicates", get(list_duplicates))
-        .route("/language-checks", get(list_language_checks))
-        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            API_REQUEST_TIMEOUT,
-        ));
-
-    let stream_api = Router::new().route("/stream/{kind}/{id}", get(stream_file));
+    let timed = |r: &&'static Route<MediaRoute>| !matches!(r.id, MediaRoute::StreamFile);
+    let public =
+        |r: &&'static Route<MediaRoute>| matches!(r.id, MediaRoute::Health | MediaRoute::Version);
+    let timed_api = mount(
+        MEDIA_ROUTES.iter().filter(|r| !public(r) && timed(r)),
+        handler,
+    )
+    .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+        StatusCode::REQUEST_TIMEOUT,
+        API_REQUEST_TIMEOUT,
+    ));
+    let stream_api = mount(MEDIA_ROUTES.iter().filter(|r| !timed(r)), handler);
 
     let api = timed_api
         .merge(stream_api)
@@ -204,11 +133,81 @@ pub fn router(state: AppState) -> Router {
             principal_layer,
         ));
 
-    Router::new()
-        .route("/health", get(health))
-        .route("/version", get(version))
-        .nest("/api/media", api)
+    mount(MEDIA_ROUTES.iter().filter(public), handler)
+        .merge(api)
         .with_state(state)
+}
+
+/// The handler behind each route of [`MEDIA_ROUTES`].
+fn handler(id: MediaRoute, m: MethodFilter) -> MethodRouter<AppState> {
+    match id {
+        MediaRoute::Health => on(m, health),
+        MediaRoute::Version => on(m, version),
+        MediaRoute::ListMovies => on(m, list_movies),
+        MediaRoute::GetMovie => on(m, get_movie),
+        MediaRoute::ListShows => on(m, list_shows),
+        MediaRoute::GetShow => on(m, get_show),
+        MediaRoute::ListShowEpisodes => on(m, list_episodes),
+        MediaRoute::ListEpisodes => on(m, list_episodes_all),
+        MediaRoute::GetEpisode => on(m, get_episode),
+        MediaRoute::ListArtists => on(m, list_artists),
+        MediaRoute::ListAlbums => on(m, list_albums),
+        MediaRoute::ListTracks => on(m, list_tracks),
+        MediaRoute::PlayGrant => on(m, play_grant),
+        MediaRoute::GetWatch => on(m, get_watch),
+        MediaRoute::PostWatch => on(m, post_watch),
+        MediaRoute::DeleteWatch => on(m, delete_watch),
+        MediaRoute::NextUp => on(m, get_next_up),
+        MediaRoute::WatchBulk => on(m, post_watch_bulk),
+        MediaRoute::DeleteWatchOne => on(m, delete_watch_one),
+        MediaRoute::ListPlaylists => on(m, list_playlists),
+        MediaRoute::CreatePlaylist => on(m, create_playlist),
+        MediaRoute::GetPlaylist => on(m, get_playlist),
+        MediaRoute::RenamePlaylist => on(m, rename_playlist),
+        MediaRoute::DeletePlaylist => on(m, delete_playlist),
+        MediaRoute::AddPlaylistItem => on(m, add_playlist_item),
+        MediaRoute::ReorderPlaylist => on(m, reorder_playlist),
+        MediaRoute::DeletePlaylistItem => on(m, delete_playlist_item),
+        MediaRoute::ListCollections => on(m, list_collections),
+        MediaRoute::CreateCollection => on(m, create_collection),
+        MediaRoute::GetCollection => on(m, get_collection),
+        MediaRoute::RenameCollection => on(m, rename_collection),
+        MediaRoute::DeleteCollection => on(m, delete_collection),
+        MediaRoute::AddCollectionItem => on(m, add_collection_item),
+        MediaRoute::DeleteCollectionItem => on(m, delete_collection_item),
+        MediaRoute::ListPhotos => on(m, list_photos),
+        MediaRoute::PhotoFile => on(m, photo_file),
+        MediaRoute::GetImage => on(m, get_image),
+        MediaRoute::ShowTheme => on(m, show_theme),
+        MediaRoute::ListAudiobooks => on(m, list_audiobooks),
+        MediaRoute::GetAudiobook => on(m, get_audiobook),
+        MediaRoute::YoutubeChannels => on(m, list_youtube_channels),
+        MediaRoute::YoutubeChannelArt => on(m, youtube_channel_art),
+        MediaRoute::YoutubeVideos => on(m, list_youtube_videos),
+        MediaRoute::YoutubeThumb => on(m, youtube_thumb),
+        MediaRoute::ListPodcasts => on(m, list_podcasts),
+        MediaRoute::AddPodcast => on(m, add_podcast),
+        MediaRoute::DeletePodcast => on(m, delete_podcast),
+        MediaRoute::RefreshPodcast => on(m, refresh_podcast_route),
+        MediaRoute::ListPodcastEpisodes => on(m, list_podcast_episodes),
+        MediaRoute::SubtitleJobStatus => on(m, subtitle_job_status),
+        MediaRoute::ListSubtitles => on(m, list_subtitles),
+        MediaRoute::SubtitleFile => on(m, subtitle_file),
+        MediaRoute::DownloadSubtitle => on(m, download_subtitle),
+        MediaRoute::TranscribeSubtitle => on(m, transcribe_subtitle),
+        MediaRoute::GetMarkers => on(m, get_markers),
+        MediaRoute::PutMarker => on(m, put_marker),
+        MediaRoute::DeleteMarker => on(m, delete_marker),
+        MediaRoute::GetChapters => on(m, get_chapters),
+        MediaRoute::TriggerScan => on(m, trigger_scan),
+        MediaRoute::ScanStatus => on(m, scan_status),
+        MediaRoute::RefreshTitle => on(m, refresh_title),
+        MediaRoute::MatchCandidates => on(m, match_candidates),
+        MediaRoute::FixMatch => on(m, fix_match),
+        MediaRoute::ListDuplicates => on(m, list_duplicates),
+        MediaRoute::ListLanguageChecks => on(m, list_language_checks),
+        MediaRoute::StreamFile => on(m, stream_file),
+    }
 }
 
 /// List-endpoint query params. Every field here is evaluated — do not add

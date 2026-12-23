@@ -1,17 +1,11 @@
 //! /api/media (routes/media.ts): the playback grant and the proxy to
 //! media-core's library, metadata and direct-play bytes.
 //!
-//! The gate decodes the path once, as media-core's router decodes its params
-//! (a raw match let `/chapters/%6dovie/7` skip every gate yet reach movie 7):
-//! - `/stream/<kind>/<id>?t=`: a `vod` media token bound to that title, plus
-//!   membership; cookieless (a cross-origin `<video>` sends no cookie). The
-//!   rating cap was applied when the grant minted the token.
-//! - `/stream/...` without a token: the session, then the rating cap, so a
-//!   capped profile cannot skip the grant.
-//! - `/subtitles/{movie,episode}/<id>/...` and `/chapters/{movie,episode,video}/<id>`:
-//!   the session and the rating cap (dialogue is the blocked content).
-//! - `/youtube/...`: the session; an unrated catalog, hidden from any cap.
-//! - everything else: the session.
+//! Who may use each route, and why, is [`super::policy`]. The bytes at
+//! `/stream/<kind>/<id>` take a `vod` media token bound to that title
+//! (`?t=`, cookieless: a cross-origin `<video>` sends no cookie), whose rating
+//! cap was applied when the grant minted it, or else the session under the
+//! cap, so a capped profile cannot skip the grant.
 
 use std::time::{Duration, Instant};
 
@@ -22,15 +16,21 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, post};
+use emerald_contracts::routes::MediaRoute;
 use serde_json::{Map, Value, json};
 
-use super::{MEDIA_TTFB, Proxy, copy, principal, query_without_token, req_id, token_caller};
+use super::gate::{self, Gated, Who};
+use super::path::Target;
+use super::policy::PlaybackRoute;
+use super::{
+    MEDIA_TTFB, Proxy, copy, encode_uri_component, principal, principal_headers,
+    query_without_token, token_caller,
+};
 use crate::AppState;
-use crate::arr::shared::{query_first, query_pairs};
+use crate::arr::shared::query_first;
 use crate::media_token;
-use crate::parental::{Title, rating_blocked};
-use crate::principal::Caller;
-use crate::routes::{err, js_number, js_str_number, truthy};
+use crate::parental::Title;
+use crate::routes::{err, js_number, truthy};
 use crate::upstream::LAN_TIMEOUT;
 
 /// Range, seeking and revalidation work end to end through the proxy.
@@ -50,148 +50,50 @@ pub(super) const FORWARD_RESPONSE: &[&str] = &[
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/media/playback/{kind}/{id}",
-            post(playback).fallback(proxy),
-        )
+        .route("/api/media/playback/{kind}/{id}", post(playback))
         .route("/api/media", any(proxy))
         .route("/api/media/{*rest}", any(proxy))
 }
 
-/// Who a gated request acts as.
-struct Actor {
-    session: auth::session::Session,
-    device_id: Option<String>,
-}
+impl Gated for PlaybackRoute {}
 
-impl Actor {
-    fn caller(&self) -> Caller<'_> {
-        Caller {
-            sub: &self.session.sub,
-            role: self.session.role.as_str(),
-            auth_mode: self.session.sub.split(':').next().unwrap_or_default(),
-            device_id: self.device_id.as_deref(),
+impl Gated for MediaRoute {
+    async fn token(
+        st: &AppState,
+        target: &Target<Self>,
+        query: &[(String, String)],
+    ) -> Result<Option<Who>, Response> {
+        let Some(token) = query_first(query, "t").filter(|t| !t.is_empty()) else {
+            return Ok(None);
+        };
+        let rid = media_token::resource_id(target.capture("kind"), target.capture("id"));
+        match media_token::verify(
+            &st.config.auth.stream_token_secret,
+            token,
+            &[media_token::DIRECT],
+            Some(&rid),
+        ) {
+            Ok(sub) => gate::holder(st, sub).await.map(Some),
+            Err(r) => {
+                let refusal = err(StatusCode::UNAUTHORIZED, r.as_str());
+                Ok(Some(gate::invalid(refusal)))
+            }
         }
     }
-}
-
-async fn session(st: &AppState, headers: &HeaderMap) -> Result<Actor, Response> {
-    auth::authenticate(&st.auth, headers)
-        .await
-        .map(|p| Actor {
-            device_id: p.device.map(|d| d.device_id),
-            session: p.session,
-        })
-        .map_err(IntoResponse::into_response)
-}
-
-fn blocked() -> Response {
-    err(StatusCode::FORBIDDEN, "rating_blocked")
-}
-
-async fn gate_rating(st: &AppState, a: &Actor, kind: &str, id: &str) -> Result<(), Response> {
-    let Some(title) = Title::parse(kind) else {
-        return Ok(());
-    };
-    match rating_blocked(st, &a.session, title, js_str_number(id)).await {
-        Ok(false) => Ok(()),
-        Ok(true) => Err(blocked()),
-        Err(e) => Err(e.into_response()),
-    }
-}
-
-/// `^/<lead>/(<kind>)/([^/?]+)` on the decoded subpath.
-fn kind_id<'a>(subpath: &'a str, lead: &str, kinds: Option<&[&str]>) -> Option<(&'a str, &'a str)> {
-    let rest = subpath.strip_prefix(lead)?.strip_prefix('/')?;
-    let (kind, rest) = rest.split_once('/')?;
-    let id = rest.split(['/', '?']).next().unwrap_or_default();
-    let ok = !kind.is_empty() && !id.is_empty() && kinds.is_none_or(|k| k.contains(&kind));
-    ok.then_some((kind, id))
-}
-
-/// mediaAuth.
-async fn gate(
-    st: &AppState,
-    headers: &HeaderMap,
-    uri: &axum::http::Uri,
-) -> Result<Actor, Response> {
-    let Some(decoded) = super::decode_uri_component(uri.path()) else {
-        return Err(err(StatusCode::BAD_REQUEST, "bad_path"));
-    };
-    let subpath = match decoded.strip_prefix("/api/media") {
-        Some("") | None => "/",
-        Some(rest) => rest,
-    };
-    let pairs = query_pairs(uri);
-    let token = query_first(&pairs, "t").filter(|t| !t.is_empty());
-    if let Some((kind, id)) = kind_id(subpath, "/stream", None) {
-        if let Some(token) = token {
-            let rid = media_token::resource_id(kind, id);
-            let sub = media_token::verify(
-                &st.config.auth.stream_token_secret,
-                token,
-                &[media_token::DIRECT],
-                Some(&rid),
-            )
-            .map_err(|r| err(StatusCode::UNAUTHORIZED, r.as_str()))?;
-            super::require_member(st, &sub).await?;
-            return Ok(Actor {
-                session: auth::session::Session {
-                    auth_mode: auth::AuthMode::Local,
-                    username: String::new(),
-                    role: auth::Role::User,
-                    sub,
-                    plex_auth_token: None,
-                },
-                device_id: None,
-            });
-        }
-        let a = session(st, headers).await?;
-        gate_rating(st, &a, kind, id).await?;
-        return Ok(a);
-    }
-    let subs = kind_id(subpath, "/subtitles", Some(&["movie", "episode"]))
-        .or_else(|| kind_id(subpath, "/chapters", Some(&["movie", "episode", "video"])));
-    if let Some((kind, id)) = subs {
-        let a = session(st, headers).await?;
-        gate_rating(st, &a, kind, id).await?;
-        return Ok(a);
-    }
-    let a = session(st, headers).await?;
-    if subpath.starts_with("/youtube/") {
-        match st.stores.policies.cap_blocks_unrated(&a.session).await {
-            Ok(false) => {}
-            Ok(true) => return Err(blocked()),
-            Err(e) => return Err(e.into_response()),
-        }
-    }
-    Ok(a)
 }
 
 /// The catch-all: media-core's JSON routes and the `/stream` bytes.
 async fn proxy(State(st): State<AppState>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let actor = match gate(&st, &parts.headers, &parts.uri).await {
-        Ok(a) => a,
+    let (target, cleared) = match gate::gate::<MediaRoute>(&st, &parts).await {
+        Ok(ok) => ok,
         Err(res) => return res,
     };
-    let subpath = match parts.uri.path().strip_prefix("/api/media") {
-        Some("") | None => "/",
-        Some(rest) => rest,
-    };
-    let url = format!(
-        "{}/api/media{subpath}{}",
-        st.config.media_core_url,
-        query_without_token(&parts.uri)
-    );
-    let mut headers = HeaderMap::new();
-    match principal(&st, &actor.caller(), req_id(&parts.headers)).await {
-        Ok(Some(bearer)) => {
-            headers.insert(header::AUTHORIZATION, bearer);
-        }
-        Ok(None) => {}
+    let session = &cleared.actor().session;
+    let mut headers = match principal_headers(&st, &cleared, &parts.headers).await {
+        Ok(h) => h,
         Err(res) => return res,
-    }
+    };
     copy(&parts.headers, &mut headers, FORWARD_REQUEST);
 
     let has_body = !matches!(parts.method, Method::GET | Method::HEAD);
@@ -203,14 +105,13 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
             .await
             .unwrap_or_default();
         let ct = parts.headers.get(header::CONTENT_TYPE).cloned();
-        if parts.method == Method::POST
-            && subpath == "/watch"
+        if target.id() == MediaRoute::PostWatch
             && ct
                 .as_ref()
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|v| v.contains("application/json"))
         {
-            watched = watch_signal(&st, &actor.session.sub, &bytes).await;
+            watched = watch_signal(&st, &session.sub, &bytes).await;
         }
         if let Some(ct) = ct {
             headers.insert(header::CONTENT_TYPE, ct);
@@ -218,18 +119,11 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
         forwarded = Some(bytes);
     }
 
-    let res = match st
+    let query = query_without_token(&parts.uri);
+    let sent = st
         .proxy
-        .send(
-            "media-core",
-            parts.method,
-            &url,
-            headers,
-            forwarded,
-            MEDIA_TTFB,
-        )
-        .await
-    {
+        .send(&st, &cleared, &query, headers, forwarded, MEDIA_TTFB);
+    let res = match sent.await {
         Ok(res) => res,
         Err(res) => return res,
     };
@@ -242,13 +136,13 @@ async fn proxy(State(st): State<AppState>, req: Request) -> Response {
         && st.config.use_local_recommender
     {
         let principal = auth::Principal {
-            session: actor.session.clone(),
+            session: session.clone(),
             device: None,
         };
         let caller = crate::recommender::Caller::new(&principal, &parts.headers);
         crate::recommender::post_feedback(
             &st,
-            &actor.session.sub,
+            &session.sub,
             kind,
             tmdb_id,
             "watched",
@@ -489,28 +383,27 @@ fn text<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
 /// once and never retries its 503). Mirrors the IPTV grant shape.
 async fn playback(State(st): State<AppState>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let actor = match gate(&st, &parts.headers, &parts.uri).await {
-        Ok(a) => a,
+    let target = match gate::route::<PlaybackRoute>(&parts) {
+        Ok(t) => t,
         Err(res) => return res,
     };
-    // Hono's route params are decoded.
-    let mut segs = parts.uri.path().rsplit('/');
-    let raw_id = segs.next().unwrap_or_default();
-    let raw_kind = segs.next().unwrap_or_default();
-    let (Some(kind), Some(id)) = (
-        super::decode_uri_component(raw_kind),
-        super::decode_uri_component(raw_id),
-    ) else {
-        return err(StatusCode::BAD_REQUEST, "bad_path");
+    let who = match gate::identify(&st, &parts, &target).await {
+        Ok(who) => who,
+        Err(res) => return res,
     };
-    let Some(title) = Title::parse(&kind) else {
+    let title = Title::parse(target.capture("kind"));
+    if title.is_none() && matches!(who, Who::Member(_)) {
         return err(StatusCode::BAD_REQUEST, "unknown media kind");
-    };
-    match rating_blocked(&st, &actor.session, title, js_str_number(&id)).await {
-        Ok(false) => {}
-        Ok(true) => return blocked(),
-        Err(e) => return e.into_response(),
     }
+    let cleared = match gate::admit(&st, &target, who).await {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    let sub = &cleared.actor().session.sub;
+    let kind = target.capture("kind");
+    let id = target.capture("id");
+    // A title's place in a URL: the one encoding of the decoded captures.
+    let place = format!("{kind}/{}", encode_uri_component(id));
 
     let bytes = axum::body::to_bytes(body, usize::MAX)
         .await
@@ -526,16 +419,12 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         .filter(|n| n.is_finite() && *n > 0.0)
         .map(f64::floor);
     // Audio is always direct play, so HLS is never forced for a track.
-    let force_hls = title != Title::Track && request.get("force_hls").is_some_and(truthy);
+    let force_hls = title != Some(Title::Track) && request.get("force_hls").is_some_and(truthy);
 
-    let mut auth = HeaderMap::new();
-    match principal(&st, &actor.caller(), req_id(&parts.headers)).await {
-        Ok(Some(bearer)) => {
-            auth.insert(header::AUTHORIZATION, bearer);
-        }
-        Ok(None) => {}
+    let auth = match principal_headers(&st, &cleared, &parts.headers).await {
+        Ok(h) => h,
         Err(res) => return res,
-    }
+    };
 
     // 1. The capability decision (and the file's duration): a small JSON
     // control call with a whole-transfer deadline.
@@ -543,7 +432,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
     let req = st
         .upstream
         .client()
-        .post(format!("{mc}/api/media/play/{kind}/{id}/grant"))
+        .post(format!("{mc}/api/media/play/{place}/grant"))
         .headers(auth.clone())
         .header(header::CONTENT_TYPE, "application/json")
         .body(caps.grant_body().to_string());
@@ -567,11 +456,11 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
     // 2a. Direct play: a vod token on the proxied stream URL, unless the
     // client forced buffered delivery.
     if grant.get("directPlay").is_some_and(truthy) && !force_hls {
-        let rid = media_token::resource_id(&kind, &id);
-        let token = media_token::sign(secret, &actor.session.sub, &rid, media_token::DIRECT, ttl);
+        let rid = media_token::resource_id(kind, id);
+        let token = media_token::sign(secret, sub, &rid, media_token::DIRECT, ttl);
         return Json(json!({
             "delivery": "progressive",
-            "url": format!("/api/media/stream/{kind}/{id}?t={token}"),
+            "url": format!("/api/media/stream/{place}?t={token}"),
             "durationSecs": duration_secs,
         }))
         .into_response();
@@ -582,7 +471,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         .upstream
         .client()
         .get(format!(
-            "{mc}/api/media/stream/{kind}/{id}?{}",
+            "{mc}/api/media/stream/{place}?{}",
             caps.query(start_secs, force_hls)
         ))
         .headers(auth.clone());
@@ -612,7 +501,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
 
     let token = media_token::sign(
         secret,
-        &actor.session.sub,
+        sub,
         &media_token::session_resource_id(sid),
         media_token::HLS,
         ttl,

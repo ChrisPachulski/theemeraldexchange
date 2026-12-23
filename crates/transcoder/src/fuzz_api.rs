@@ -111,6 +111,10 @@ pub fn launch_sites(v: &str) -> Vec<Site> {
                 .collect(),
         ));
         out.push(ffprobe(
+            "transcoder dolby vision record probe",
+            crate::dovi::probe_args(&input),
+        ));
+        out.push(ffprobe(
             "transcoder dolby vision probe",
             routes::dolby_args(&input),
         ));
