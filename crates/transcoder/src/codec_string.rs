@@ -48,7 +48,7 @@ pub(crate) fn av1_main(output_height: Option<i64>) -> String {
 /// source codec of a COPIED track is not one we can name.
 fn audio_entry(op: &AudioOp, track: Option<&AudioTrack>) -> Option<&'static str> {
     match op {
-        AudioOp::EncodeAac { .. } => Some("mp4a.40.2"),
+        AudioOp::EncodeAac { .. } | AudioOp::EncodeAacPadded { .. } => Some("mp4a.40.2"),
         AudioOp::Copy => match track?
             .codec
             .as_deref()

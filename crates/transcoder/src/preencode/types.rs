@@ -114,6 +114,9 @@ pub struct CapsProfile {
     pub alt_audio: bool,
     #[serde(default)]
     pub dolby_vision: bool,
+    /// Omitted when false, as `hls_fmp4_av1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub original_file: bool,
     /// The grant's `force_transcode` (client asked for buffered HLS delivery
     /// even though the file could direct-play).
     #[serde(default)]
@@ -155,6 +158,7 @@ impl CapsProfile {
             native_hls: caps.native_hls,
             alt_audio: caps.alt_audio,
             dolby_vision: caps.dolby_vision,
+            original_file: caps.original_file,
             force_transcode,
         }
     }
@@ -185,6 +189,7 @@ impl CapsProfile {
             native_hls: self.native_hls,
             alt_audio: self.alt_audio,
             dolby_vision: self.dolby_vision,
+            original_file: self.original_file,
         }
     }
 
@@ -338,6 +343,7 @@ mod tests {
             native_hls: true,
             alt_audio: false,
             dolby_vision: true,
+            original_file: true,
         };
         let p = CapsProfile::from_request(&caps, true);
         let json = serde_json::to_string(&p).unwrap();
