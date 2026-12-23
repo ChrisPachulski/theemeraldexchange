@@ -40,12 +40,71 @@ full-disk tmpfs.
 
 ## Running on another commit
 
-Copy `sim/` into that checkout, build the four binaries there, point
-`CARGO_TARGET_DIR` (or `SIM_BIN_DIR`) at them and run the same commands.
-`SIM_REPO` overrides the repo root (default: the parent of `sim/`), `SIM_OUT`
-the output dir. What the simulator assumes about the commit:
+Copy `sim/` into that checkout, build what that commit has, and run the same
+commands. `SIM_REPO` overrides the repo root (default: the parent of `sim/`),
+`SIM_OUT` the output dir. `lib/era.js` reads the checkout (which crates and
+which server entry point exist; no git history) and `lib/stack.js` boots the
+stack of that era. Plans, steps, faults and invariants are the same in every
+era; the logical services stay `gateway` / `iptv` / `transcoder` / `mediacore`.
 
-- binaries named `eex-gateway`, `iptv`, `transcoder`, `media-core` (a few aliases are tried);
+| era (detected by) | commits | processes booted | kinds that end as `harness-error` |
+| --- | --- | --- | --- |
+| `rust` (no `server/index.ts`) | 2026-10-18 01:38 cutover -> today | `eex-gateway`, `iptv`, `transcoder`, `media-core` | none |
+| `node+iptv` (`server/index.ts` + `crates/iptv`, no `server/services/iptvRemux.ts`) | 2026-10-17 17:34 -> 10-18 01:38 | Node server as gateway; Rust `iptv`, `transcoder`, `media-core` | none |
+| `node` with DVR (`server/routes/dvr.ts`) | 2026-06-17 -> 10-17 | one Node process = gateway + live TV + DVR; Rust `transcoder`, `media-core` | none |
+| `node`, playback, no DVR | 2026-06-07 -> 06-17 | one Node process = gateway + live TV; Rust `transcoder`, `media-core` | `dvr`: no DVR code |
+| `node`, live only | 2026-05-25 -> 06-07 | one Node process = gateway + live TV (`transcoder`/`media-core` exist from 05-28, but no server route hands a title to the transcoder) | `dvr`; `vod`: no `POST /api/media/playback`, no `/api/transcode` |
+| older | before 2026-05-25 | nothing | all: no live remux, no transcoder path |
+
+Measured with commits picked by date (`git rev-list -1 --before=<date> origin/main`), `--seeds 1..20 --jobs 3`:
+
+| commit (date) | era | pass | violation | harness-error |
+| --- | --- | --- | --- | --- |
+| `6bdbd589` (2026-10-09) | node with DVR | 18 | 2 | 0 |
+| `e92805e3` (2026-07-29) | node with DVR | 14 | 6 | 0 |
+| `6461af0f` (2026-05-31) | node, live only | 2 | 11 | 7 (5 `vod`, 2 `dvr`: the kinds that era lacks) |
+
+Smaller checks: `f322e3fc` (2026-10-17, `node+iptv`) seeds 2, 3, 10, 11, 18 (one of each of vod, browser_live, dvr,
+zap, live_watch) all ran, 5 pass; `7743b79a` (2026-06-11, playback without DVR and without `force_hls`) seeds
+2, 15, 18 ran (2 pass, 1 violation).
+
+Violations on old commits are that commit's behaviour, not adapter noise; the recurring ones were read in the logs:
+`kill -9` of the Node server leaves its remux ffmpeg running under pid 1 and its remux dir on disk (the Rust `iptv`
+does not); on the May commit `DELETE /api/iptv/sessions/{id}` answers 200 and frees only the slot, the ffmpeg stays;
+on the July commit one clean upstream EOF marks the channel `channel_offline_upstream` for longer than the 90 s heal bound.
+
+What to build on a Node-era commit (node >= 22 was enough for every commit tried,
+whatever `engines` says; the boot error carries a note when it is not):
+
+```sh
+npm ci                                  # also builds crates/emerald-contracts-napi/*.node (else: npm run build:napi)
+cargo build -p transcoder -p media-core --bins
+```
+
+How the Node eras are driven:
+
+- **Process**: `node --import <repo>/node_modules/tsx/dist/loader.mjs <repo>/server/index.ts`, one process, cwd
+  = the throwaway state dir (so no `.env` of the checkout is read). Not the `tsx` CLI: that forks, and
+  `kill -9` / `SIGSTOP` would hit the wrapper. A missing `node_modules` or native addon is a `harness-error` naming the command.
+- **Faults**: a fault on `iptv` or on `gateway` hits the one Node process (the trace still names the logical
+  service); restarts of the same process are serialized. `transcoder` / `mediacore` faults are unchanged.
+- **ffmpeg**: the TS server had no ffmpeg override and spawns `ffmpeg` from `PATH`; the wrapper dir is first on
+  `PATH` (it is in every era), so `ff_*` faults and the ffmpeg census work. `TRANSCODER_FFMPEG_BIN` exists since May.
+- **Routes and cookie**: unchanged since May 2026 (the Rust services kept the TS routes), so the same requests are
+  sent. Two differences are adapted: before `force_hls` (2026-06-11) a client gets HLS by advertising no directly playable
+  container/codec; a VOD grant without `stopUrl` is judged by the idle-reaper bound, not the stop bound.
+- **`no-panic`** on the Node process means: it died of an uncaught error (node's version banner in the log) or a V8 fatal.
+- **Boot deadline**: commits from 2026-05-26 to 06-07 carry `if (Date.now() >= new Date('2026-06-25')) throw` in
+  `server/index.ts` and cannot start today. `lib/bootclock.cjs` is preloaded for exactly those commits: `Date.now()`
+  is held one day before the deadline until the HTTP listener opens, then it is the real clock again.
+- **`browser_live`**: the SPA is built at that commit with its own vite. Before `SERVE_SPA` (2026-07-04) the server did
+  not serve it, so `lib/spafront.js` serves `dist/` and pipes `/api` to the server (what vite dev did then). Old
+  SPAs have no "Watch <name> live" control; the channel card is clicked instead. When that commit's playwright
+  asks for a Chromium revision that is not installed, the newest installed build is used (`SIM_CHROMIUM` overrides).
+
+What the simulator assumes about a commit, in any era:
+
+- binaries named `eex-gateway`, `iptv`, `transcoder`, `media-core` (a few aliases are tried) under `CARGO_TARGET_DIR` or `SIM_BIN_DIR`;
 - health on one of `/api/health`, `/health`, `/healthz` (probed, first 200 wins);
 - config via the env names in `lib/stack.js` (unknown names are ignored by a binary that predates them);
 - routes: `POST /api/iptv/stream/live/{id}/grant?client=avplayer`, the manifest URL that grant returns,
@@ -57,8 +116,9 @@ the output dir. What the simulator assumes about the commit:
 When one of these does not hold (binary missing, service never healthy at
 boot, catalog never appears, a route answers in an unknown shape, the SPA has
 no channel tile) the run ends as **`harness-error`**, never as a violation. A
-commit where a whole feature does not exist yet shows up as harness errors for
-that scenario kind only.
+scenario kind whose feature does not exist at that commit ends as
+`harness-error` with the reason (which file or route is missing), and only
+that kind does.
 
 ## Workloads (chosen by the seed)
 
@@ -154,6 +214,7 @@ Not controlled in v1:
 - `lib/scenario.js` — seed -> plan (pure).
 - `lib/run.js` — executor and invariants.
 - `lib/stack.js` — process management, env, cookie, `/proc` scan for ffmpeg by run marker.
+- `lib/era.js` — which stack a checkout has and which kinds it can run; `lib/bootclock.cjs`, `lib/spafront.js` — helpers for the TypeScript-server eras.
 - `lib/provider.js` — fake provider and TS restamper.
 - `lib/ffwrap.sh` — ffmpeg fault wrapper.
 - `lib/fixtures.js` — clips and a two-movie library generated with real ffmpeg.

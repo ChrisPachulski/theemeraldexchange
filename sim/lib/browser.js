@@ -39,12 +39,37 @@ async function ensureSpa({ repo, outDir }) {
   } finally { try { fs.rmdirSync(lock) } catch {} }
 }
 
+/** A Chromium binary from the playwright browser store, newest revision first; SIM_CHROMIUM overrides. */
+function installedChromium() {
+  if (process.env.SIM_CHROMIUM) return process.env.SIM_CHROMIUM
+  const roots = [process.env.PLAYWRIGHT_BROWSERS_PATH, path.join(process.env.HOME || '', '.cache', 'ms-playwright')].filter(Boolean)
+  const rels = [['chromium_headless_shell-', ['chrome-headless-shell-linux64/chrome-headless-shell', 'chrome-headless-shell-linux/chrome-headless-shell', 'chrome-linux/headless_shell']],
+    ['chromium-', ['chrome-linux64/chrome', 'chrome-linux/chrome']]]
+  for (const root of roots) {
+    let ents
+    try { ents = fs.readdirSync(root) } catch { continue }
+    for (const [prefix, files] of rels) {
+      const dirs = ents.filter((d) => d.startsWith(prefix)).sort((a, b) => Number(b.slice(prefix.length)) - Number(a.slice(prefix.length)))
+      for (const d of dirs) for (const f of files) { const p = path.join(root, d, f); if (fs.existsSync(p)) return p }
+    }
+  }
+  return null
+}
+
 async function open({ stack, ctx, note }) {
   const { chromium } = require('playwright')
-  const browser = await chromium.launch({ headless: true, args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'] })
+  const launch = { headless: true, args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'] }
+  let browser
+  try { browser = await chromium.launch(launch) } catch (e) {
+    // An old checkout's playwright asks for the Chromium revision of its day; use whichever build is installed.
+    const exe = installedChromium()
+    if (!exe) throw new HarnessError('playwright could not launch Chromium and no installed build was found (set SIM_CHROMIUM to a chrome/headless-shell binary): ' + String(e && e.message).split('\n')[0])
+    note(`playwright's own Chromium revision is not installed; using ${exe}`)
+    try { browser = await chromium.launch({ ...launch, executablePath: exe }) } catch (e2) { throw new HarnessError(`Chromium at ${exe} did not launch under this commit's playwright: ` + String(e2 && e2.message).split('\n')[0]) }
+  }
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   const cookie = stack.cookie(0).split('=').slice(1).join('=')
-  await context.addCookies([{ name: 'eex.session', value: cookie, url: stack.gw, httpOnly: true, sameSite: 'Lax' }])
+  await context.addCookies([{ name: 'eex.session', value: cookie, url: stack.web, httpOnly: true, sameSite: 'Lax' }])
   const page = await context.newPage()
   const pageErrors = []; const reqs = { manifest: 0, seg: 0 }
   page.on('pageerror', (e) => pageErrors.push(e.message))
@@ -69,7 +94,7 @@ async function open({ stack, ctx, note }) {
     async step(step, c) {
       if (step.op === 'br_open') {
         ch = step.ch
-        await page.goto(stack.gw + '/#/live', { waitUntil: 'domcontentloaded', timeout: 30000 })
+        await page.goto(stack.web + '/#/live', { waitUntil: 'domcontentloaded', timeout: 30000 })
         const tile = page.getByTitle(`Watch ${NAMES[ch]} live`).first()
         // The guide opens on a per-user category selection; a fresh user has none, so walk to the plain channel list.
         const shown = async (ms) => tile.waitFor({ state: 'visible', timeout: ms }).then(() => true, () => false)
@@ -84,7 +109,13 @@ async function open({ stack, ctx, note }) {
         let target = tile
         if (!(await shown(3000))) {
           target = page.getByLabel(`Watch ${NAMES[ch]} live`).first()
-          if (!(await target.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false))) {
+          let found = await target.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false)
+          if (!found) {
+            // Older SPA: the channel card itself is the play control (no "Watch <name> live" label yet).
+            target = page.locator('.iptv-channel-card__name', { hasText: NAMES[ch] }).first()
+            found = await target.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)
+          }
+          if (!found) {
             const text = await page.evaluate(() => document.body.innerText.slice(0, 400)).catch(() => '')
             throw new HarnessError(`the SPA never showed channel ${NAMES[ch]} (UI drifted, or sign-in failed): ${text.replace(/\s+/g, ' ')}`)
           }
@@ -111,7 +142,7 @@ async function open({ stack, ctx, note }) {
       await c.liveStop(c.viewers[1])
     },
     /** Leave the Live tab inside the SPA so the player unmounts and releases its session, as a user would. */
-    async leave() { try { await page.goto(stack.gw + '/#/movies', { timeout: 10000 }); await sleep(1500) } catch {} },
+    async leave() { try { await page.goto(stack.web + '/#/movies', { timeout: 10000 }); await sleep(1500) } catch {} },
     async close() { try { await page.close() } catch {} try { await browser.close() } catch {} },
   }
   return api
