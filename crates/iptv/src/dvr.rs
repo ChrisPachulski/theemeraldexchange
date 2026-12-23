@@ -30,12 +30,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path as FsPath, PathBuf};
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
 use chrono::{DateTime, Utc};
 use emerald_contracts::stream_token::StreamKind;
 use serde::Serialize;
@@ -912,19 +910,6 @@ pub fn live_url(c: &Creds, stream_id: i64) -> String {
 
 // ---- routes -----------------------------------------------------------------------
 
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/dvr/recordings", get(list_route).post(schedule_route))
-        .route(
-            "/api/dvr/recordings/{id}",
-            get(get_route).patch(patch_route).delete(delete_route),
-        )
-        .route("/api/dvr/recordings/{id}/grant", post(grant_route))
-        .route("/api/dvr/recordings/{id}/play", get(play_route))
-        .route("/api/dvr/conflicts", get(conflicts_route))
-        .merge(rules::routes())
-}
-
 /// JS `String(v ?? '')` for the forms clients send.
 pub(crate) fn js_string(v: Option<&Value>) -> String {
     match v {
@@ -1057,7 +1042,11 @@ pub(crate) async fn reschedule(s: &AppState) {
 }
 
 /// Schedule a recording (admin; claims a provider connection and disk).
-async fn schedule_route(State(s): State<AppState>, claims: Claims, body: Bytes) -> ApiResult {
+pub(crate) async fn schedule_route(
+    State(s): State<AppState>,
+    claims: Claims,
+    body: Bytes,
+) -> ApiResult {
     require_admin(&s, &claims)?;
     if let Err(r) = s.dvr_limit.check(&crate::api::limit_key(&claims)) {
         return Ok(r);
@@ -1119,7 +1108,7 @@ async fn schedule_route(State(s): State<AppState>, claims: Claims, body: Bytes) 
         .into_response())
 }
 
-async fn list_route(State(s): State<AppState>) -> ApiResult {
+pub(crate) async fn list_route(State(s): State<AppState>) -> ApiResult {
     let rows = list(&s.pool).await.map_err(db)?;
     let (decided, titles) = decisions(&s).await.map_err(db)?;
     let recordings: Vec<Value> = rows
@@ -1129,7 +1118,7 @@ async fn list_route(State(s): State<AppState>) -> ApiResult {
     Ok(json_ok(&json!({ "recordings": recordings })))
 }
 
-async fn get_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
+pub(crate) async fn get_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let recording = get_recording(&s.pool, &id)
         .await
         .map_err(db)?
@@ -1141,7 +1130,7 @@ async fn get_route(State(s): State<AppState>, Path(id): Path<String>) -> ApiResu
 /// Recordings that will not record as scheduled: the ones with no tuner (and
 /// who has it), and the ones whose padding was trimmed. Computed over the
 /// whole future schedule, so a clash days ahead shows now.
-async fn conflicts_route(State(s): State<AppState>) -> ApiResult {
+pub(crate) async fn conflicts_route(State(s): State<AppState>) -> ApiResult {
     let rows = pending(&s.pool).await.map_err(db)?;
     let (decided, titles) = decisions(&s).await.map_err(db)?;
     let by_id: HashMap<&str, &Recording> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
@@ -1192,7 +1181,7 @@ async fn conflicts_route(State(s): State<AppState>) -> ApiResult {
 
 /// Edit a recording's padding, extension, priority or protection (admin).
 /// Padding and priority only while it has not finished.
-async fn patch_route(
+pub(crate) async fn patch_route(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,
@@ -1262,7 +1251,7 @@ async fn patch_route(
 /// exit removes the parts), a terminal delete removes the finished files.
 /// A cancelled episode of a series rule stays cancelled (the rule does not
 /// schedule it again) until that row is deleted too.
-async fn delete_route(
+pub(crate) async fn delete_route(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,
@@ -1295,7 +1284,7 @@ async fn delete_route(
 /// A playback grant for a completed recording: a `recording` token bound to
 /// this id and the caller, with the on-demand TTL (re-presented on every
 /// range GET, so it must outlive the playback).
-async fn grant_route(
+pub(crate) async fn grant_route(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,
@@ -1326,7 +1315,7 @@ async fn grant_route(
 /// Range-serve a completed recording as one resource, however many parts it
 /// was captured in. A `?t=` token must be a recording token for this id
 /// (membership is Hono's check); tokenless needs a principal.
-async fn play_route(
+pub(crate) async fn play_route(
     State(s): State<AppState>,
     claims: Claims,
     Path(id): Path<String>,

@@ -1,34 +1,15 @@
-//! `/api/iptv/tuners…`: the admin surface for network tuners. The gateway's
-//! `/api/iptv/*` wildcard forwards these with the caller's principal; every
-//! route here is admin-only (`require_admin`).
+//! `/api/iptv/tuners…`: the admin surface for network tuners. The gateway
+//! forwards them for admins only (its policy table), and every route here checks
+//! again (`require_admin`).
 
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
-use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use super::{TunerError, store};
 use crate::api::{ApiError, ApiResult, AppState, Claims, error, error_body, require_admin};
-
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/iptv/tuners", get(list).post(add))
-        .route("/api/iptv/tuners/discover", post(discover))
-        .route(
-            "/api/iptv/tuners/{device}/scan",
-            get(scan_status).post(scan),
-        )
-        .route(
-            "/api/iptv/tuners/{device}/lineup",
-            get(lineup).post(refresh_lineup),
-        )
-        .route(
-            "/api/iptv/tuners/{device}/channels/{stream_id}",
-            put(set_channel),
-        )
-}
 
 impl From<TunerError> for ApiError {
     fn from(e: TunerError) -> Self {
@@ -90,13 +71,17 @@ async fn devices_body(s: &AppState) -> Result<Value, ApiError> {
     }))
 }
 
-async fn list(State(s): State<AppState>, claims: Claims) -> ApiResult {
+pub(crate) async fn list(State(s): State<AppState>, claims: Claims) -> ApiResult {
     require_admin(&s, &claims)?;
     Ok(Json(devices_body(&s).await?).into_response())
 }
 
 /// `{"host": "host[:port]"}`: dial it, and keep it if it answers as a tuner.
-async fn add(State(s): State<AppState>, claims: Claims, Json(body): Json<Value>) -> ApiResult {
+pub(crate) async fn add(
+    State(s): State<AppState>,
+    claims: Claims,
+    Json(body): Json<Value>,
+) -> ApiResult {
     require_admin(&s, &claims)?;
     let host = body
         .get("host")
@@ -108,7 +93,7 @@ async fn add(State(s): State<AppState>, claims: Claims, Json(body): Json<Value>)
 
 /// Run one discovery pass now (configured hosts, known devices, the UDP
 /// broadcast when on) and refresh every lineup.
-async fn discover(State(s): State<AppState>, claims: Claims) -> ApiResult {
+pub(crate) async fn discover(State(s): State<AppState>, claims: Claims) -> ApiResult {
     require_admin(&s, &claims)?;
     let pass = s.streams.tuners.refresh(&s.pool).await;
     let mut body = devices_body(&s).await?;
@@ -126,7 +111,7 @@ async fn device_row(s: &AppState, device: &str) -> Result<store::DeviceRow, ApiE
 
 /// Start a channel scan (`{"source": "Antenna"}` optional; default the
 /// device's current source). 409 while anything is tuned on the device.
-async fn scan(
+pub(crate) async fn scan(
     State(s): State<AppState>,
     claims: Claims,
     Path(device): Path<String>,
@@ -147,7 +132,7 @@ async fn scan(
 }
 
 /// Scan progress, straight from the device's lineup_status.json.
-async fn scan_status(
+pub(crate) async fn scan_status(
     State(s): State<AppState>,
     claims: Claims,
     Path(device): Path<String>,
@@ -209,7 +194,7 @@ async fn lineup_body(s: &AppState, device: &str) -> Result<Response, ApiError> {
 }
 
 /// The stored (unprotected) lineup and how many protected entries were left out.
-async fn lineup(
+pub(crate) async fn lineup(
     State(s): State<AppState>,
     claims: Claims,
     Path(device): Path<String>,
@@ -219,7 +204,7 @@ async fn lineup(
 }
 
 /// Fetch the device's lineup again now.
-async fn refresh_lineup(
+pub(crate) async fn refresh_lineup(
     State(s): State<AppState>,
     claims: Claims,
     Path(device): Path<String>,
@@ -233,7 +218,7 @@ async fn refresh_lineup(
 /// `{"epgId": "wews-dt.us"}`: the guide channel it is on, set by hand (it
 /// wins over any automatic match and survives every sync); `null` clears it.
 /// Either or both.
-async fn set_channel(
+pub(crate) async fn set_channel(
     State(s): State<AppState>,
     claims: Claims,
     Path((device, stream_id)): Path<(String, String)>,

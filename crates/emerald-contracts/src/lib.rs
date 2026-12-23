@@ -13,6 +13,7 @@ pub mod device_token;
 pub mod hkdf;
 pub mod internal_principal;
 pub mod jwe;
+pub mod routes;
 pub mod stream_token;
 pub mod sub;
 pub mod telemetry;
