@@ -105,7 +105,7 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
         ("ingest", rest) => {
             let opts = recommender::ingest::Opts::parse(rest).map_err(|e| {
                 format!(
-                    "{e}; usage: eex-recommender ingest --mode bootstrap|changes|retry-errors \
+                    "{e}; usage: eex-recommender ingest --mode bootstrap|changes|retry-errors|certifications \
                      [--concurrency N] [--limit N] [--skip-enumerate] [--retry-errors] \
                      [--max-attempts N]"
                 )

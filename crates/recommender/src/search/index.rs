@@ -4,9 +4,10 @@
 //! (46 MB instead of 184), an inverted index over title / keywords /
 //! overview, people postings, and title-key tables kept as sorted hashes.
 //!
-//! Nothing is written back: no FTS table, no extra columns. A production
-//! migration is only needed if certifications should live in their own table
-//! (the dev catalog has `title_certifications`; otherwise `raw_json` is read).
+//! Nothing is written back: no FTS table, no extra columns. Certificates
+//! come from `title_certifications` (migration 0009, filled by the ingest);
+//! a snapshot without the table falls back to a `certification` in
+//! `raw_json`.
 
 use std::collections::HashMap;
 
@@ -131,8 +132,14 @@ const WATCHED_TABLES: &[(&str, Option<&str>)] = &[
 ];
 
 /// The catalog fingerprint [`Index::generation`] is compared with.
+/// Certificates count too (a backfill changes who may see what), where the
+/// table exists: a snapshot from before migration 0009 has none.
 pub async fn generation(pool: &SqlitePool) -> Result<Vec<TableGeneration>> {
-    table_generation(pool, WATCHED_TABLES).await
+    let mut tables = WATCHED_TABLES.to_vec();
+    if has_table(pool, "title_certifications").await? {
+        tables.push(("title_certifications", None));
+    }
+    table_generation(pool, &tables).await
 }
 
 async fn has_table(pool: &SqlitePool, name: &str) -> Result<bool> {
