@@ -16,7 +16,7 @@ const SERIES = {
   monitored: true, qualityProfileId: 1, rootFolderPath: '/tv', added: '2026-01-01T00:00:00Z',
 }
 const json = (body: unknown, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(body) })
-const ORIGIN = 'http://localhost:5173'
+const ORIGIN = `http://localhost:${process.env.E2E_PORT ?? 5173}`
 
 type Library = {
   /** Grants in order: `tv` for the Cast device, `here` for this browser. */
