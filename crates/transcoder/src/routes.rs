@@ -37,8 +37,8 @@ use serde_json::{Value, json};
 use crate::concurrency::Busy;
 use crate::langid::{LangId, LangIdRequest};
 use crate::plan::{
-    TranscodePlan, needs_audio_start_probe, plan_sidecar_subtitle, plan_transcode,
-    plan_transcode_forced, reencode_late_packet_configured_audio,
+    TranscodePlan, may_copy_dolby_vision, needs_audio_start_probe, plan_sidecar_subtitle,
+    plan_transcode, plan_transcode_forced, reencode_late_packet_configured_audio,
 };
 use crate::session::{SIDECAR_SUBTITLE_NAME, SessionManager, StartError, StartOpts, segment_index};
 
@@ -605,6 +605,14 @@ async fn grant(
     } else {
         plan_transcode(&row, &caps)
     };
+    // A profile 8 Dolby Vision title goes out untouched instead of as 1080p
+    // SDR. Not when forced: that is the app's Retry after the copy failed.
+    if !force_transcode
+        && may_copy_dolby_vision(&row, &caps)
+        && let Some(dv) = crate::dovi::probe_p8(state.sessions.ffmpeg_bin(), &input_path).await
+    {
+        plan.copy_dolby_vision(dv);
+    }
 
     // A copied AC-3/E-AC-3 track that starts late breaks the fMP4 init segment
     // (see reencode_late_packet_configured_audio). Only plans that copy one
@@ -1013,6 +1021,25 @@ async fn session_segment(
     } else {
         "video/mp2t"
     };
+    // A copied Dolby Vision title gets its record in the init segment here;
+    // ffmpeg leaves it out (see crate::dovi).
+    if segment == "init.mp4"
+        && let Some(dv) = state.sessions.copied_dolby_vision(&id).await
+        && let Ok(init) = tokio::fs::read(&path).await
+        && let Some(tagged) = crate::dovi::tag_init(&init, dv)
+    {
+        return (
+            [
+                (axum::http::header::CONTENT_TYPE, content_type),
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "public, max-age=31536000, immutable",
+                ),
+            ],
+            tagged,
+        )
+            .into_response();
+    }
     // STREAM the segment instead of buffering it whole: ffmpeg has finished
     // writing a segment before the playlist lists it, so the read is racing
     // nothing — but a 10-20 MB fMP4 copy segment buffered in memory is also
