@@ -111,6 +111,29 @@ impl Row {
         self
     }
 
+    /// The section an administrator can close to a member, taking this route
+    /// with it (docs/API.md, the access column). A stream token was judged
+    /// when it was minted, and admins are never closed out.
+    pub fn section(&self) -> Option<&'static str> {
+        let p = self.path;
+        if matches!(
+            self.access,
+            Access::Admin | Access::Token(..) | Access::Internal
+        ) {
+            return None;
+        }
+        let own_state = ["/api/iptv/sessions", "/api/iptv/playlist/tokens"];
+        if p.starts_with("/api/iptv/") || p.starts_with("/api/dvr/") {
+            let open = p.contains("{*") || own_state.iter().any(|o| p.starts_with(o));
+            return (!open).then_some("live");
+        }
+        if p.starts_with("/api/sab/") {
+            return Some("downloads");
+        }
+        let arr = p.starts_with("/api/sonarr/") || p.starts_with("/api/radarr/");
+        (arr && self.method != "GET").then_some("arr")
+    }
+
     pub fn key(&self) -> String {
         format!("{} {} {}", self.surface.name(), self.method, self.path)
     }
@@ -1526,7 +1549,7 @@ pub fn rows() -> Vec<Row> {
         )
         .at("/api/iptv/epg/channel/7"),
         i("GET", "/api/iptv/epg/grid", Member, "the guide grid"),
-        i("GET", "/api/iptv/epg/search", Member, "guide search").at("/api/iptv/epg/search?q=x"),
+        i("GET", "/api/iptv/epg/search", Member, "guide search").at("/api/iptv/epg/search?q=seven"),
         i(
             "GET",
             "/api/iptv/favorites",

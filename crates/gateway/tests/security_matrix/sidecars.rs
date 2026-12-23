@@ -8,8 +8,8 @@
 //! answers is not this suite's business; ffmpeg, whisper and every upstream
 //! are absent, and all addresses are the loopback discard port.
 //!
-//! `scripts/security-suite.sh` swaps this file for `sidecars_stub.rs` on a
-//! revision whose sidecars do not build this way.
+//! `scripts/security-suite.sh` swaps this file for `sidecars_process.rs` on a
+//! commit whose sidecars do not build this way.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -22,7 +22,10 @@ use tower::ServiceExt;
 
 use crate::inventory::Surface;
 
-pub const REAL: bool = true;
+/// These are the services' own handlers, not stand-ins.
+pub fn real() -> bool {
+    true
+}
 const DEAD: &str = "http://127.0.0.1:9";
 /// A handler still working after this long is past its checks.
 const PATIENCE: Duration = Duration::from_secs(2);

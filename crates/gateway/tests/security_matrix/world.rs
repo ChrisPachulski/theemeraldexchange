@@ -19,8 +19,8 @@ use crate::inventory::{Route, Surface};
 use crate::policy::Caller;
 use crate::sidecars::{self, Sidecars, Verdict};
 
-const SESSION: &str = "matrix-session-secret-0123456789abcdef0123";
-const STREAM: &str = "matrix-stream-secret-0123456789abcdef01234";
+pub const SESSION: &str = "matrix-session-secret-0123456789abcdef0123";
+pub const STREAM: &str = "matrix-stream-secret-0123456789abcdef01234";
 const DEVICE: &str = "matrix-device-secret-0123456789abcdef01234";
 const PRINCIPAL: &str = "matrix-principal-secret-0123456789abcdef01";
 
@@ -28,6 +28,39 @@ const PRINCIPAL: &str = "matrix-principal-secret-0123456789abcdef01";
 const OWNER: &str = "local:01ARZ3NDEKTSV4RRFFQ69G5FA0";
 /// The member the admin routes act on, and the maker of the shared fixtures.
 pub const OTHER: &str = "google:5550001";
+/// Written into everything that is only OTHER's; nobody else may be shown it.
+const MARK: &str = "MATRIX-OTHERS-PRIVATE";
+/// What the household's upstreams trust the gateway with.
+const KEYS: [&str; 4] = [
+    "matrix-sonarr-key-0123456789",
+    "matrix-radarr-key-0123456789",
+    "matrix-sab-key-0123456789",
+    "matrix-tmdb-key-0123456789",
+];
+
+/// How a request proves who sends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proof {
+    /// The caller's own current session or device.
+    Own,
+    /// Nothing but what is in the URL: a player.
+    UrlOnly,
+    /// The member's cookie from when they were an administrator.
+    StaleAdminCookie,
+    /// The caller's linked device: for a member, one since revoked.
+    OldDevice,
+    /// A bearer that does not verify, beside the caller's good cookie.
+    BadBearer,
+    /// The caller's cookie, sent by a page on another site.
+    OtherSite,
+    /// Another member, to whom every section is closed.
+    NoSections,
+    /// Another member, a kid's profile with no rating set: held to PG.
+    Kid,
+}
+
+const NO_SECTIONS: &str = "google:5550006";
+const KID: &str = "google:5550007";
 
 pub fn sub(c: Caller) -> Option<&'static str> {
     match c {
@@ -63,13 +96,39 @@ pub struct Reached {
     pub answered: u16,
 }
 
+type Climbed = Arc<Mutex<Vec<String>>>;
+
+/// A value that climbs out of whatever path it is put into undecorated, and
+/// ends at a path only it could have named.
+pub fn climb() -> (String, String) {
+    let name = uuid().replace("matrix-", "climbed-");
+    (
+        format!("zz{}{name}%3fx%3d", "%2f..".repeat(6) + "%2f"),
+        name,
+    )
+}
+
+/// Note a path that such a value reached by climbing.
+fn note_climb(climbed: &Climbed, path: &str) {
+    if let Some((before, name)) = path.rsplit_once('/')
+        && name.starts_with("climbed-")
+        && !before.contains("zz")
+    {
+        climbed.lock().unwrap().push(name.to_string());
+    }
+}
+
 /// Shared by every world: the listeners, the template database, the callers'
 /// credentials.
 pub struct Fixture {
     dir: tempfile::TempDir,
     urls: HashMap<&'static str, String>,
     reached: Arc<Mutex<HashMap<String, Vec<Reached>>>>,
+    /// Paths the gateway itself was steered to (see [`climb`]).
+    climbed: Climbed,
     devices: HashMap<Caller, (String, String)>,
+    /// A device the member linked and an administrator then revoked.
+    lost: String,
     invite: String,
 }
 
@@ -82,6 +141,8 @@ pub struct World {
 
 pub struct Reply {
     pub status: u16,
+    /// Secrets or another member's private data in the answer.
+    pub leaked: Vec<&'static str>,
     pub reached: Vec<Reached>,
 }
 
@@ -100,6 +161,7 @@ impl Fixture {
             sidecars::file_playlist_token(dir.path(), &playlist_jti(c), sub(c).unwrap()).await;
         }
         let reached: Arc<Mutex<HashMap<String, Vec<Reached>>>> = Arc::default();
+        let climbed = Climbed::default();
         let routes = Arc::new(routes);
         let mut urls = HashMap::new();
         for (name, surface) in [
@@ -108,21 +170,29 @@ impl Fixture {
             ("iptv", Surface::Iptv),
         ] {
             let (side, reached, routes) = (side.clone(), reached.clone(), routes.clone());
+            let climbed = climbed.clone();
             let app = Router::new().fallback(move |req: Request| {
+                note_climb(&climbed, req.uri().path());
                 let (side, reached, routes) = (side.clone(), reached.clone(), routes.clone());
                 async move { sidecar(surface, &side, &routes, &reached, req).await }
             });
             urls.insert(name, listen(app).await);
         }
-        urls.insert(
-            "third-party",
-            listen(Router::new().fallback(third_party)).await,
-        );
+        urls.insert("third-party", {
+            let climbed = climbed.clone();
+            let app = Router::new().fallback(move |req: Request| {
+                note_climb(&climbed, req.uri().path());
+                third_party(req)
+            });
+            listen(app).await
+        });
         let mut fx = Fixture {
             dir,
             urls,
             reached,
+            climbed,
             devices: HashMap::new(),
+            lost: String::new(),
             invite: String::new(),
         };
         fx.template().await;
@@ -140,6 +210,7 @@ impl Fixture {
                 "DEVICE_TOKEN_SECRET" => DEVICE.into(),
                 "INTERNAL_PRINCIPAL_SECRET" => PRINCIPAL.into(),
                 "SERVE_SPA" => "0".into(),
+                "ALLOWED_ORIGINS" => "http://gw.test".into(),
                 "ADMIN_SUBS" => OWNER.into(),
                 "SERVER_DB_PATH" => db.to_str().unwrap().into(),
                 "USER_FEEDBACK_PATH" => p("feedback.json"),
@@ -160,9 +231,10 @@ impl Fixture {
                 "SONARR_URL" => format!("{third}/sonarr"),
                 "RADARR_URL" => format!("{third}/radarr"),
                 "SAB_URL" => format!("{third}/sab"),
-                "SONARR_API_KEY" | "RADARR_API_KEY" | "SAB_API_KEY" | "TMDB_API_KEY" => {
-                    "fixture".into()
-                }
+                "SONARR_API_KEY" => KEYS[0].into(),
+                "RADARR_API_KEY" => KEYS[1].into(),
+                "SAB_API_KEY" => KEYS[2].into(),
+                "TMDB_API_KEY" => KEYS[3].into(),
                 "DEFAULT_ROOT_FOLDER_PATH" => "/lib".into(),
                 "DEFAULT_PROFILE_NAME" => "any".into(),
                 // No refusal here may be a rate limit's.
@@ -181,12 +253,14 @@ impl Fixture {
         c.ext.wikidata_sparql = format!("{third}/wikidata");
         c.ext.rt_base = format!("{third}/rt/");
         c.ext.anthropic_base = format!("{third}/anthropic");
-        for bin in [
+        // Typed, so it still builds on a commit that has none of them.
+        let bins: Vec<&mut String> = vec![
             &mut c.ext.ytresolve_bin,
             &mut c.ext.ytdlp_bin,
             &mut c.ext.ffmpeg_bin,
             &mut c.ext.ffprobe_bin,
-        ] {
+        ];
+        for bin in bins {
             *bin = format!("/nonexistent/eex-test/{bin}");
         }
         c.ext.mux_dir = self.dir.path().join("mux");
@@ -209,6 +283,8 @@ impl Fixture {
             (sub(Caller::Revoked).unwrap(), "user"),
             (sub(Caller::Admin).unwrap(), "admin"),
             (OTHER, "user"),
+            (NO_SECTIONS, "user"),
+            (KID, "user"),
         ] {
             sqlx::query(
                 "INSERT INTO members (sub, display_name, role, auth_mode, joined_at) \
@@ -223,7 +299,12 @@ impl Fixture {
         }
         std::fs::write(
             dir.join("policies.json"),
-            json!({ sub(Caller::Capped).unwrap(): { "maxContentRating": "PG" } }).to_string(),
+            json!({
+                sub(Caller::Capped).unwrap(): { "maxContentRating": "PG" },
+                NO_SECTIONS: { "allowedSections": { "live": false, "downloads": false, "arr": false } },
+                KID: { "kid": true },
+            })
+            .to_string(),
         )
         .unwrap();
         let router = gateway::router(gateway::AppState::new(pool.clone(), config));
@@ -238,52 +319,68 @@ impl Fixture {
             );
             body_json(res).await
         };
-        for c in [
-            Caller::Device,
-            Caller::Capped,
-            Caller::Revoked,
-            Caller::Admin,
-        ] {
-            // The device caller's approver is the member.
-            let by = if c == Caller::Device {
-                Caller::Member
-            } else {
-                c
-            };
-            let id = format!("tv-{}", c.name());
+        // Each device goes through the real link flow. The device caller's
+        // approver is the member; so is the lost device's.
+        let link = async |by: Caller, id: &str| -> (String, String) {
             let start = json!({"device_id": id, "device_name": "TV", "device_platform": "tvos"});
-            let code = call(
-                "POST",
-                "/api/auth/device/link/start",
-                Caller::Anonymous,
-                start,
-            )
-            .await["code"]
-                .clone();
-            call(
-                "POST",
-                "/api/auth/device/link/claim",
-                by,
-                json!({"code": code, "typed": true}),
-            )
-            .await;
+            let path = "/api/auth/device/link/start";
+            let code = call("POST", path, Caller::Anonymous, start).await["code"].clone();
+            let path = "/api/auth/device/link/claim";
+            call("POST", path, by, json!({"code": code, "typed": true})).await;
             let poll = json!({"code": code, "device_id": id});
-            let got = call(
-                "POST",
-                "/api/auth/device/link/poll",
-                Caller::Anonymous,
-                poll,
-            )
-            .await;
+            let path = "/api/auth/device/link/poll";
+            let got = call("POST", path, Caller::Anonymous, poll).await;
             let token = find_token(&got).unwrap_or_else(|| panic!("no device token in {got}"));
             let jti: String =
                 sqlx::query_scalar("SELECT jti FROM device_tokens WHERE device_id = ?")
-                    .bind(&id)
+                    .bind(id)
                     .fetch_one(&pool)
                     .await
                     .unwrap();
-            self.devices.insert(c, (token, jti));
+            (token, jti)
+        };
+        for (c, by) in [
+            (Caller::Device, Caller::Member),
+            (Caller::Capped, Caller::Capped),
+            (Caller::Revoked, Caller::Revoked),
+            (Caller::Admin, Caller::Admin),
+        ] {
+            self.devices
+                .insert(c, link(by, &format!("tv-{}", c.name())).await);
         }
+        let (token, jti) = link(Caller::Member, "tv-lost").await;
+        self.lost = token;
+        let path = format!("/api/admin/devices/{jti}");
+        call("DELETE", &path, Caller::Admin, json!({})).await;
+        // What is only OTHER's, by the routes that store it.
+        for (method, path, body) in [
+            ("PUT", "/api/watchlist/movie/77", json!({ "title": MARK })),
+            (
+                "POST",
+                "/api/feedback",
+                json!({"type": "movie", "tmdbId": 77, "signal": "like", "title": MARK}),
+            ),
+        ] {
+            let mut req = plain(method, path, Some(&body));
+            sign_in_as(&mut req, OTHER, "user");
+            let status = router.clone().oneshot(req).await.unwrap().status();
+            // (An older commit may not store such a thing at all.)
+            let absent = crate::report() && status == StatusCode::NOT_FOUND;
+            assert!(
+                status.is_success() || absent,
+                "fixture {method} {path}: {status}"
+            );
+        }
+        sqlx::query(
+            "INSERT INTO device_tokens (jti, sub, device_id, device_name, platform, server_id, \
+             kid, issued_at, expires_at) SELECT 'matrix-other', ?, 'tv-other', ?, platform, \
+             server_id, kid, issued_at, expires_at FROM device_tokens LIMIT 1",
+        )
+        .bind(OTHER)
+        .bind(MARK)
+        .execute(&pool)
+        .await
+        .unwrap();
         call("POST", "/api/admin/invites", Caller::Admin, json!({})).await;
         let hash: String = sqlx::query_scalar("SELECT code_hash FROM invites")
             .fetch_one(&pool)
@@ -308,6 +405,10 @@ impl Fixture {
         let from = self.dir.path().join("template");
         for f in ["server.db", "policies.json"] {
             std::fs::copy(from.join(f), dir.path().join(f)).unwrap();
+        }
+        for f in ["watchlist.json", "feedback.json"] {
+            // Kept beside server.db, or in it, depending on the commit.
+            let _ = std::fs::copy(from.join(f), dir.path().join(f));
         }
         let config = self.config(&dir.path().join("server.db"), media_core);
         let pool = auth::db::open(&config.auth.server_db_path).await.unwrap();
@@ -379,14 +480,19 @@ impl World {
         body_json(res).await
     }
 
-    /// Send as `c` (a session, unless `cookieless`) and report the status and
-    /// what ran behind the proxies.
+    /// Whether a request of the gateway's own went where `name` climbed to.
+    pub fn climbed(&self, name: &str) -> bool {
+        self.fx.climbed.lock().unwrap().iter().any(|n| n == name)
+    }
+
+    /// Send as `c`, proven by `proof`, and report the status and what ran
+    /// behind the proxies.
     pub async fn send(
         &self,
         method: &str,
         path: &str,
         c: Caller,
-        cookieless: bool,
+        proof: Proof,
         body: Option<&str>,
     ) -> Option<Reply> {
         let id = uuid();
@@ -395,7 +501,12 @@ impl World {
             .uri(path)
             .header("host", "gw.test")
             .header("x-request-id", &id);
-        if let Some(sub) = sub(c) {
+        let expected = match proof {
+            Proof::NoSections => Some(NO_SECTIONS),
+            Proof::Kid => Some(KID),
+            _ => sub(c),
+        };
+        if let Some(sub) = expected {
             req = req.header("x-eex-expected-sub", sub);
         }
         if body.is_some() {
@@ -405,21 +516,55 @@ impl World {
         let mut req = req
             .body(Body::from(body.unwrap_or_default().to_string()))
             .ok()?;
-        if cookieless {
-            // A player: no cookie, no Origin.
-        } else {
-            sign_in(
-                &mut req,
-                c,
-                self.fx.device(Caller::Device).map(|d| d.0.as_str()),
-            );
+        let bearer = |t: &str| format!("Bearer {t}").parse().unwrap();
+        let old = match c {
+            Caller::Member => Some(self.fx.lost.as_str()),
+            _ => self.fx.device(c).map(|d| d.0.as_str()),
+        };
+        match (proof, sub(c)) {
+            (Proof::UrlOnly, _) => {}
+            (Proof::NoSections, _) => sign_in_as(&mut req, NO_SECTIONS, "user"),
+            (Proof::Kid, _) => sign_in_as(&mut req, KID, "user"),
+            (Proof::StaleAdminCookie, Some(sub)) => sign_in_as(&mut req, sub, "admin"),
+            (Proof::OldDevice, _) => {
+                let t = old.expect("a linked device");
+                req.headers_mut().insert("authorization", bearer(t));
+            }
+            _ => {
+                let device = self.fx.device(Caller::Device).map(|d| d.0.as_str());
+                sign_in(&mut req, c, device);
+                if proof == Proof::BadBearer {
+                    req.headers_mut()
+                        .insert("authorization", bearer("a.b.c.d.e"));
+                }
+                if proof == Proof::OtherSite {
+                    let evil = "https://evil.example".parse().unwrap();
+                    req.headers_mut().insert("origin", evil);
+                }
+            }
         }
         let res = self.router.clone().oneshot(req).await.unwrap();
         let status = res.status().as_u16();
+        let mut text = format!("{:?}\n", res.headers());
         // The whole body, so a streamed forward has finished.
-        body_json(res).await;
+        let bytes = axum::body::to_bytes(res.into_body(), 32 << 20)
+            .await
+            .unwrap_or_default();
+        text.push_str(&String::from_utf8_lossy(&bytes));
+        let mut leaked = vec![];
+        if [SESSION, STREAM, DEVICE, PRINCIPAL]
+            .iter()
+            .chain(&KEYS)
+            .any(|k| text.contains(k))
+        {
+            leaked.push("a server secret");
+        }
+        if c != Caller::Admin && text.contains(MARK) {
+            leaked.push("another member's private data");
+        }
         let reached = self.fx.reached.lock().unwrap().remove(&id);
         Some(Reply {
+            leaked,
             status,
             reached: reached.unwrap_or_default(),
         })
@@ -428,7 +573,17 @@ impl World {
 
 /// A stream token for `c`, minted while they were a member.
 pub fn token(c: Caller, kind: StreamKind, rid: &str) -> Option<String> {
-    let now = now();
+    token_with(c, kind, rid, now(), STREAM)
+}
+
+/// The same, issued at `now` and signed with `secret`.
+pub fn token_with(
+    c: Caller,
+    kind: StreamKind,
+    rid: &str,
+    now: i64,
+    secret: &str,
+) -> Option<String> {
     let claims = StreamClaims {
         exp: now + 3600,
         iat: now,
@@ -444,7 +599,7 @@ pub fn token(c: Caller, kind: StreamKind, rid: &str) -> Option<String> {
         v: 1,
     };
     Some(emerald_contracts::stream_token::sign(
-        STREAM.as_bytes(),
+        secret.as_bytes(),
         &claims,
     ))
 }
@@ -458,7 +613,7 @@ fn playlist_jti(c: Caller) -> String {
     format!("playlist-{}", c.name())
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -491,18 +646,24 @@ fn sign_in(req: &mut Request, c: Caller, device: Option<&str>) {
     }
     h.insert("origin", "http://gw.test".parse().unwrap());
     if let Some(sub) = sub(c) {
-        let session = auth::session::Session {
-            sub: sub.into(),
-            username: "fixture".into(),
-            // The cookie's role is never trusted; the members row decides.
-            role: auth::Role::User,
-            auth_mode: auth::AuthMode::parse(sub.split(':').next().unwrap()).unwrap(),
-            plex_auth_token: None,
-        };
-        let key = auth::session::SessionKey::from_secret(SESSION);
-        let cookie = auth::session::mint(&key, &session, now());
-        h.insert("cookie", format!("eex.session={cookie}").parse().unwrap());
+        // The cookie's role is never trusted; the members row decides.
+        sign_in_as(req, sub, "user");
     }
+}
+
+/// The session cookie, by its wire format (HKDF, `eex/session/v1`, A256GCM)
+/// rather than by the auth crate's types, whose fields come and go.
+fn sign_in_as(req: &mut Request, sub: &str, role: &str) {
+    let claims = json!({
+        "sub": sub, "username": "fixture", "role": role,
+        "auth_mode": sub.split(':').next().unwrap(), "iat": now(), "exp": now() + 3600,
+    });
+    let key =
+        emerald_contracts::derive_key(SESSION.as_bytes(), emerald_contracts::hkdf::INFO_SESSION);
+    let jwe = emerald_contracts::jwe::encrypt(&key, "session-v1", claims.to_string().as_bytes());
+    let h = req.headers_mut();
+    h.insert("origin", "http://gw.test".parse().unwrap());
+    h.insert("cookie", format!("eex.session={jwe}").parse().unwrap());
 }
 
 async fn body_json(res: Response) -> Value {

@@ -1,44 +1,50 @@
 #!/usr/bin/env bash
-# security-suite.sh [git-rev]: run the security matrix (every route x caller x
-# path spelling, crates/gateway/tests/security_matrix) and print each failing
-# cell. With a revision, that commit is checked out into a temporary worktree
-# and this tree's suite is laid over it, so today's policy judges old code.
+# security-suite.sh [git-rev]: judge a commit by today's policy and print each
+# hole it has. Works on any commit since June 2026: the Node gateway
+# (server/), the Rust gateway (crates/gateway) or both.
 #
 #   scripts/security-suite.sh               # this working tree
-#   scripts/security-suite.sh HEAD~20       # an older commit
+#   scripts/security-suite.sh HEAD~200      # an older commit, in a temporary checkout
 #
-# Lines: FAIL <surface METHOD path> | <caller> | <spelling> | expected | got
-#        NO POLICY <route>    a route that revision has and the policy lacks
-#        ABSENT HERE <route>  a policy row for a route it does not have
-# On a revision whose sidecar crates cannot be driven by the suite, stubs
-# stand in for them, only the gateway's own verdicts are measured, and the
-# output says so.
+# Three parts, run side by side (scripts/security/suite):
+#   permissions  every route x caller x path spelling against the commit's own
+#                gateway, with its services' own binaries as the last word
+#   sidecars     what each service must refuse whatever it is sent
+#   outbound     the address table against the commit's guard, and every place
+#                it opens a connection: who can steer it, and is each hop checked
 #
-# Exit: 0 no failing cell, 1 failing cells, 2 the suite could not run there.
-# Everything runs in one process on 127.0.0.1; no live host is contacted.
-# SECURITY_MATRIX_OUT (default: a directory under the target dir) gets
-# summary.json, failures.json and route-table.json.
+# Lines: FINDING | part | route or file:line | what went wrong | proof
+#        NO POLICY | a route that commit has and today's policy lacks
+#        STRICTER | a caller today's policy lets in was turned away: no hole
+#        UNPROVEN | what the suite looked at and could not decide
+#        NOT RUN | a part, or some of one, with the reason
+#        NOTE    | context, not a finding
+#
+# Exit: 0 clean, 1 findings, 2 nothing could be run there.
+# Everything stays on 127.0.0.1; only npm and cargo use the network.
+# SECURITY_SUITE_OUT (default: a directory under the target dir) gets
+# summary.json, findings.txt, sites.json and each part's log.
+# A commit's cargo output goes to its own directory, deleted afterwards;
+# SECURITY_SUITE_KEEP=1 keeps it, and the node modules, for the next run.
 set -euo pipefail
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 suite=crates/gateway/tests/security_matrix
-export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target}
-export SECURITY_MATRIX_REPORT=1
-export SECURITY_MATRIX_OUT=${SECURITY_MATRIX_OUT:-$CARGO_TARGET_DIR/security-matrix}
-case $SECURITY_MATRIX_OUT in /*) ;; *) SECURITY_MATRIX_OUT=$PWD/$SECURITY_MATRIX_OUT ;; esac
-mkdir -p "$SECURITY_MATRIX_OUT"
-rm -f "$SECURITY_MATRIX_OUT"/{summary,failures,route-table}.json
-log=$(mktemp)
+base=${CARGO_TARGET_DIR:-$root/target}
+case $base in /*) ;; *) base=$PWD/$base ;; esac
+out=${SECURITY_SUITE_OUT:-${SECURITY_MATRIX_OUT:-$base/security-suite}}
+case $out in /*) ;; *) out=$PWD/$out ;; esac
+cache=${SECURITY_SUITE_CACHE:-$base/security-suite-cache}
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 tree=$root
 tmp=
 
 cleanup() {
-  rm -f "$log"
   if [ -n "$tmp" ]; then
     git -C "$root" worktree remove --force "$tmp/tree" 2>/dev/null || true
     rm -rf "$tmp"
     git -C "$root" worktree prune
-    [ "${SECURITY_SUITE_KEEP:-}" = 1 ] || rm -rf "${CARGO_TARGET_DIR:?}"
+    [ "${SECURITY_SUITE_KEEP:-}" = 1 ] || rm -rf "${CARGO_TARGET_DIR:?}" "${cache:?}"
   fi
 }
 trap cleanup EXIT
@@ -53,51 +59,30 @@ need() {
   rm -f "$toml.bak"
 }
 
-build() { (cd "$tree" && cargo test -p gateway --test security_matrix --no-run) >"$log" 2>&1; }
-
+label="working tree"
+export CARGO_TARGET_DIR=$base
 if [ $# -gt 0 ]; then
   rev=$(git -C "$root" rev-parse --verify --quiet "$1^{commit}") || {
     echo "security-suite: no such revision: $1" >&2
     exit 2
   }
+  label=$(git -C "$root" log -1 --format='%h %cs' "$rev")
   # Its own target directory: cargo names a crate's artifacts alike in every
   # checkout and trusts whichever is newest, so sharing one would let this
   # revision's code answer for the working tree's next test run.
-  # It is deleted afterwards; SECURITY_SUITE_KEEP=1 keeps it for the next run.
-  export CARGO_TARGET_DIR=$CARGO_TARGET_DIR/security-suite-rev
-  export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+  export CARGO_TARGET_DIR=$base/security-suite-rev
   tmp=$(mktemp -d)
   tree=$tmp/tree
   git -C "$root" worktree add --quiet --detach "$tree" "$rev"
-  if [ ! -f "$tree/crates/gateway/Cargo.toml" ]; then
-    echo "security-suite: ${rev:0:12} has no crates/gateway to test" >&2
-    exit 2
-  fi
-  rm -rf "${tree:?}/$suite"
-  mkdir -p "$tree/$suite"
-  cp "$root/$suite"/* "$tree/$suite/"
-  for c in emerald-contracts media-core transcoder iptv; do need "$c"; done
-  echo "security-suite: $(git -C "$root" log -1 --format='%h %s' "$rev")"
-fi
-
-if ! build; then
-  if [ $# -gt 0 ]; then
-    cp "$tree/$suite/sidecars_stub.rs" "$tree/$suite/sidecars.rs"
-  fi
-  if [ $# -eq 0 ] || ! build; then
-    echo "security-suite: the suite does not build here:" >&2
-    grep -E '^error' -A6 "$log" | head -40 >&2
-    exit 2
+  if [ -f "$tree/crates/gateway/Cargo.toml" ]; then
+    rm -rf "${tree:?}/$suite"
+    mkdir -p "$tree/$suite"
+    cp "$root/$suite"/* "$tree/$suite/"
+    for c in emerald-contracts media-core transcoder iptv; do need "$c"; done
+    export SUITE_OVERLAID=1
   fi
 fi
-
+mkdir -p "$CARGO_TARGET_DIR" "$cache" "$out"
 rc=0
-(cd "$tree" && cargo test -p gateway --test security_matrix -- --nocapture) >"$log" 2>&1 || rc=$?
-grep -E '^(security matrix|[0-9]+ open findings|FAIL|NO POLICY|ABSENT HERE|UNREADABLE|NOTE)' "$log" || true
-if [ "$rc" -ne 0 ] || [ ! -f "$SECURITY_MATRIX_OUT/summary.json" ]; then
-  echo "security-suite: the suite did not finish:" >&2
-  tail -30 "$log" >&2
-  exit 2
-fi
-echo "details: $SECURITY_MATRIX_OUT"
-if grep -qE '^(FAIL|NO POLICY|UNREADABLE)' "$log"; then exit 1; fi
+node --no-warnings "$root/scripts/security/suite/run.mjs" "$tree" "$out" "$cache" "$label" || rc=$?
+exit "$rc"
