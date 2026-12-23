@@ -507,7 +507,21 @@ export function createHlsStallWatchdog(opts: {
 // the picture runs a touch slower (the pitch is kept), which builds a cushion
 // instead of stopping to buffer. With more ahead than it needs (after a stop
 // the picture is that much older) it runs a touch faster, back to now.
-export const CUSHION = { low: 0.8, enough: 1.6, rate: 0.93, high: 4, highEnough: 3, highRate: 1.06 }
+//
+// With next to nothing ahead it runs slower still: a key picture takes long to
+// arrive, and the next one is at most a second away. The rate is left alone
+// until the picture moves; changing it while the sound starts holds both up.
+export const CUSHION = {
+  settle: 0.2,
+  least: 0.35,
+  slowest: 0.88,
+  low: 0.8,
+  enough: 1.6,
+  rate: 0.93,
+  high: 4,
+  highEnough: 3,
+  highRate: 1.06,
+}
 
 export function createLiveCushion(video: {
   currentTime: number
@@ -515,14 +529,18 @@ export function createLiveCushion(video: {
   buffered: { length: number; start: (i: number) => number; end: (i: number) => number }
 }): () => void {
   let rate = 1
+  let began: number | null = null
   return () => {
     const t = video.currentTime
+    began ??= t
+    if (Math.abs(t - began) < CUSHION.settle) return
     let ahead = 0
     for (let i = 0; i < video.buffered.length; i += 1) {
       if (video.buffered.start(i) <= t + 0.1 && video.buffered.end(i) > t) ahead = video.buffered.end(i) - t
     }
     const was = rate
-    if (ahead < CUSHION.low) rate = CUSHION.rate
+    if (ahead < CUSHION.least) rate = CUSHION.slowest
+    else if (ahead < CUSHION.low) rate = CUSHION.rate
     else if (ahead > CUSHION.high) rate = CUSHION.highRate
     else if (rate < 1 ? ahead >= CUSHION.enough : ahead <= CUSHION.highEnough) rate = 1
     if (rate !== was) video.playbackRate = rate

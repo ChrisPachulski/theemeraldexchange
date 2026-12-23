@@ -241,7 +241,7 @@ impl Tuners {
             let mut busy: Vec<i64> = Vec::new();
             let mut used = 0;
             for (channel, purpose) in self.leases.tuners_in_use(device) {
-                if purpose != Purpose::Warm {
+                if !purpose.is_idle() {
                     used += 1;
                     busy.push(channel);
                 }

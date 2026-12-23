@@ -16,18 +16,23 @@
 //!   that plays it ([`Audio::Ac3`]).
 //! - Captions: CEA-608/708 travels from the MPEG-2 user data into the H.264 SEI
 //!   (libx264 `a53cc`), and with a copied picture on its own.
-//! - Segments: 0.15 s, then growing slowly to one second ([`KEYFRAMES`]).
+//! - Segments: a tenth of a second at first, one second in the end
+//!   ([`KEYFRAMES`]).
 //! - Process start: for the formats on the warm channels and those watched last
 //!   an ffmpeg is started already and waits for input ([`Spare`]), which costs
 //!   its memory and no CPU.
 //!
 //! A change of picture format, or a sound layout with more channels than are
 //! being made, ends the input; ffmpeg finishes its last segment, and the next
-//! one appends to the same playlist after a discontinuity.
+//! one appends to the same playlist after a discontinuity. An encoder replaced
+//! by a cheaper one ends at a random access point too, so nothing is missing in
+//! between. Its last pictures get their sound, which the broadcast sends later
+//! ([`finish_sound`]): a player stands still at a hole in the sound.
 
+use std::collections::VecDeque;
 use std::process::Stdio;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -37,7 +42,9 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 use super::{Remux, SEG_OPEN_RE, Session, Sig, Started, history, safe_id_part, video_clock_filter};
 use crate::tuner::hub::{Event, Hub, Join, Reader};
-use crate::tuner::ts::{AudioCodec, AudioTrim, Key, StreamInfo, VideoCodec, VideoInfo, pair_sound};
+use crate::tuner::ts::{
+    AudioCodec, AudioTrim, Key, SoundTail, StreamInfo, VideoCodec, VideoInfo, pair_sound,
+};
 
 /// How far back a warm channel is joined: the player's cushion.
 const BACKLOG: Duration = Duration::from_secs(3);
@@ -57,6 +64,10 @@ const FIRST_SLACK: Duration = Duration::from_millis(1200);
 /// ...and from then on, when it has to be nearly live.
 const JUDGE_AFTER: Duration = Duration::from_secs(8);
 const TOO_FAR_BEHIND: Duration = Duration::from_secs(3);
+/// One that can still keep pace gets this long to reach a random access point.
+const CUT_WAIT: Duration = Duration::from_millis(1500);
+/// The sound of the last pictures before a seam comes within this.
+const SOUND_WAIT: Duration = Duration::from_millis(900);
 /// A rung that was too much is not tried again for this long.
 const SLOW_MEMORY: Duration = Duration::from_secs(10 * 60);
 /// Launches in a row that died young before the session is given up.
@@ -161,41 +172,132 @@ impl Rung {
         }
     }
 
-    /// The dearest rung that fits `cores` shared by `encoders` (this one
-    /// included), no dearer than `at_most`.
-    pub fn pick(cores: f64, encoders: usize, source_height: u32, at_most: Rung) -> Rung {
-        let share = cores / encoders.max(1) as f64;
+    /// The dearest rung that fits `cores`, no dearer than `at_most`.
+    pub fn pick(cores: f64, source_height: u32, at_most: Rung) -> Rung {
         [Rung::Full, Rung::Reduced, Rung::Least]
             .into_iter()
-            .find(|r| *r >= at_most && r.cores(source_height) <= share)
+            .find(|r| *r >= at_most && r.cores(source_height) <= cores)
             .unwrap_or(Rung::Least)
     }
 }
 
-/// Cores an encoder can count on now: this process's quota, or what the rest
-/// of the machine leaves free if that is less. `own`: encoders running here.
-pub(super) fn cpu_budget(own: usize) -> f64 {
+/// What the machine's CPU has been doing for the last seconds. The load
+/// average is no use here: it looks back a minute, and counts a waiting thread
+/// like a busy one.
+#[derive(Default)]
+pub(super) struct CpuMeter {
+    /// CPU time of the tuner encoders, in clock ticks.
+    own: AtomicU64,
+    /// (when, idle ticks of all cores, own ticks).
+    samples: Mutex<VecDeque<(Instant, u64, u64)>>,
+}
+
+/// Linux counts CPU time in hundredths of a second for user space.
+const TICKS: f64 = 100.0;
+const METER_WINDOW: Duration = Duration::from_secs(4);
+const METER_MIN: Duration = Duration::from_millis(900);
+
+impl CpuMeter {
+    /// Add what `pid` used since it had used `before`; returns its total.
+    fn child(&self, pid: u32, before: u64) -> u64 {
+        let used = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| process_ticks(&s))
+            .unwrap_or(before);
+        self.own
+            .fetch_add(used.saturating_sub(before), Ordering::Relaxed);
+        used
+    }
+
+    fn sample(&self) {
+        let Some(idle) = std::fs::read_to_string("/proc/stat")
+            .ok()
+            .and_then(|s| idle_ticks(&s))
+        else {
+            return;
+        };
+        let now = Instant::now();
+        let mut v = self.samples.lock().unwrap();
+        // The oldest one kept is the first that is a window old.
+        while v
+            .get(1)
+            .is_some_and(|s| now.duration_since(s.0) >= METER_WINDOW)
+        {
+            v.pop_front();
+        }
+        // Before a pause: says nothing about now.
+        while v
+            .front()
+            .is_some_and(|s| now.duration_since(s.0) > 3 * METER_WINDOW)
+        {
+            v.pop_front();
+        }
+        v.push_back((now, idle, self.own.load(Ordering::Relaxed)));
+    }
+
+    /// Cores idle and cores used by the tuner encoders, lately.
+    fn read(&self) -> Option<(f64, f64)> {
+        self.sample();
+        let v = self.samples.lock().unwrap();
+        let (a, b) = (v.front()?, v.back()?);
+        let secs = b.0.duration_since(a.0);
+        (secs >= METER_MIN).then(|| {
+            let per = |x: u64, y: u64| y.saturating_sub(x) as f64 / TICKS / secs.as_secs_f64();
+            (per(a.1, b.1), per(a.2, b.2))
+        })
+    }
+}
+
+/// utime + stime of a `/proc/<pid>/stat` line. The name in it can hold spaces.
+fn process_ticks(stat: &str) -> Option<u64> {
+    let mut f = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+    Some(f.next()?.parse::<u64>().ok()? + f.next()?.parse::<u64>().ok()?)
+}
+
+/// idle + iowait of the first line of `/proc/stat`.
+fn idle_ticks(stat: &str) -> Option<u64> {
+    let mut f = stat
+        .lines()
+        .next()?
+        .strip_prefix("cpu ")?
+        .split_whitespace();
+    Some(f.nth(3)?.parse::<u64>().ok()? + f.next()?.parse::<u64>().ok()?)
+}
+
+/// Cores one encoder can count on now, of `encoders` that will be running, it
+/// included: this container's quota, or what the machine has left if less.
+fn cpu_budget(meter: &CpuMeter, encoders: usize) -> f64 {
     let all = std::thread::available_parallelism().map_or(2.0, |n| n.get() as f64);
-    let load = std::fs::read_to_string("/proc/loadavg")
-        .ok()
-        .and_then(|s| s.split(' ').next()?.parse::<f64>().ok());
     let quota = std::fs::read_to_string("/sys/fs/cgroup/cpu.max")
         .ok()
         .and_then(|s| {
             let (q, p) = s.trim().split_once(' ')?;
             Some(q.parse::<f64>().ok()? / p.parse::<f64>().ok()?)
-        });
-    budget(all, quota, load, own)
+        })
+        .unwrap_or(all);
+    let load = || {
+        std::fs::read_to_string("/proc/loadavg")
+            .ok()
+            .and_then(|s| s.split(' ').next()?.parse::<f64>().ok())
+    };
+    match meter.read() {
+        Some((idle, own)) => measured_budget(quota, idle, own, encoders),
+        None => budget(all, quota, load(), encoders),
+    }
 }
 
-/// `load`: the last minute's run queue, which has this service's own encoders
-/// in it, at up to two each.
-fn budget(all: f64, quota: Option<f64>, load: Option<f64>, own: usize) -> f64 {
-    let others = (load.unwrap_or(0.0) - 2.0 * own as f64).max(0.0);
-    (all - others)
-        .max(all / 4.0)
-        .min(quota.unwrap_or(all))
-        .max(0.5)
+/// The encoder being started takes the place of one that ran in the measured
+/// time; the others go on using what they use.
+fn measured_budget(quota: f64, idle: f64, own: f64, encoders: usize) -> f64 {
+    let replaced = own / encoders.max(1) as f64;
+    (idle + replaced).min(quota - (own - replaced)).max(0.5)
+}
+
+/// Before anything was measured. `load`: the last minute's run queue, which has
+/// this service's own encoders in it, at up to two each.
+fn budget(all: f64, quota: f64, load: Option<f64>, encoders: usize) -> f64 {
+    let others = (load.unwrap_or(0.0) - 2.0 * encoders as f64).max(0.0);
+    (all - others).max(all / 4.0).min(quota).max(0.5) / encoders.max(1) as f64
 }
 
 /// What one launch encodes.
@@ -404,16 +506,16 @@ fn doubles_captions(version: &str) -> bool {
 }
 
 const RESYNC: &str = "aresample=async=1:min_hard_comp=0.020";
-/// Keyframe times, each the end of a segment: 0.15 s, then every 0.2 s to 3 s,
-/// 0.3 s to 7 s, 0.5 s to 12 s, and every second from there.
+/// Keyframe times, each the end of a segment: every 0.1 s to 2 s, 0.2 s to 5 s,
+/// 0.3 s to 8 s, 0.5 s to 13 s, and every second from there.
 ///
 /// The first is short because its length is part of every channel change. The
-/// next ones must not be much longer: on a channel tuned just now the media
-/// comes in real time, so a segment is ready only as long after the one before
-/// as it lasts, and the player has no more in hand than the first one and the
-/// time it took to show it (about 0.07 s). They may grow as its cushion does
-/// (the player runs 7% slow until it has one).
-const KEYFRAMES: &str = "expr:gte(t,if(lt(n_forced,1),0,if(lt(n_forced,17),0.15+(n_forced-1)*0.2,if(lt(n_forced,30),3.15+(n_forced-16)*0.3,if(lt(n_forced,40),7.05+(n_forced-29)*0.5,n_forced-26.95)))))";
+/// next ones must not be longer: on a channel tuned just now the media comes in
+/// real time, so a segment is ready only as long after the one before as it
+/// lasts, and the player has no more in hand than the first one and the time it
+/// took to show it (about 0.07 s). They may grow as its cushion does (the
+/// player runs 7% slow until it has one).
+const KEYFRAMES: &str = "expr:gte(t,if(lt(n_forced,21),n_forced*0.1,if(lt(n_forced,36),2+(n_forced-20)*0.2,if(lt(n_forced,46),5+(n_forced-35)*0.3,if(lt(n_forced,56),8+(n_forced-45)*0.5,n_forced-42)))))";
 
 /// An ffmpeg started ahead and blocked on its empty stdin, for whatever channel
 /// needs exactly these arguments next. Its files go to its working directory,
@@ -457,8 +559,9 @@ enum FeedEnd {
     Broken,
     /// The stream is something this launch does not cover, from here on.
     Format(Key),
-    /// Told to stop so a cheaper launch can take over.
-    Cheaper,
+    /// Told to stop so a cheaper launch can take over, which continues here;
+    /// None when this one was too slow to get to a good place.
+    Cheaper(Option<Key>),
 }
 
 /// How far behind the broadcast the input of an encoder is.
@@ -467,6 +570,38 @@ struct Lag {
     ms: AtomicU64,
     /// At its start.
     first_ms: AtomicU64,
+    /// [`STAY`], or how this encoder is to make way for a cheaper one.
+    way: AtomicU8,
+}
+
+const STAY: u8 = 0;
+/// At the next random access point.
+const NEXT_START: u8 = 1;
+/// At once: it does not even keep pace.
+const NOW: u8 = 2;
+
+/// Give the pictures before `to` the sound that is sent after them.
+async fn finish_sound(stdin: &mut ChildStdin, hub: &Arc<Hub>, to: &Key) {
+    let (Some(until), (Some(pid), _)) = (to.pts, hub.pids()) else {
+        return;
+    };
+    let tail = SoundTail::new(until, pid);
+    let mut rest = hub.reader(Join::From(to.offset), false);
+    let all = async {
+        loop {
+            match rest.next().await {
+                Some(Event::Data(d)) => {
+                    let (sound, done) = tail.take(&d.bytes);
+                    if stdin.write_all(&sound).await.is_err() || done {
+                        return;
+                    }
+                }
+                Some(Event::Format(_)) => {}
+                Some(Event::Gap(_)) | None => return,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(SOUND_WAIT, all).await;
 }
 
 /// Copy the hub into ffmpeg until something ends it. Dropping `stdin` at the
@@ -476,7 +611,6 @@ async fn feed(
     reader: &mut Reader,
     recipe: &Recipe,
     lag: &Lag,
-    stop: &tokio::sync::Notify,
     session_id: &str,
     sound_from: Option<u64>,
 ) -> FeedEnd {
@@ -487,7 +621,30 @@ async fn feed(
     let mut held = None;
     let mut behind = 0;
     let began = Instant::now();
+    // Told to make way: since when and from where, and where that will be.
+    let mut asked: Option<(Instant, u64)> = None;
+    let mut end: Option<Key> = None;
     loop {
+        let way = lag.way.load(Ordering::Relaxed);
+        if way != STAY && backlog.is_none() {
+            let at = reader.position().unwrap_or(0);
+            let (since, from) = *asked.get_or_insert((Instant::now(), at));
+            if way == NOW || (end.is_none() && since.elapsed() > CUT_WAIT) {
+                return FeedEnd::Cheaper(None);
+            }
+            if end.is_none() {
+                end = reader.hub().key_from(from);
+                if let Some(k) = &end {
+                    reader.stop_at(k.offset);
+                }
+            }
+        }
+        if let Some(k) = end
+            && reader.position().is_some_and(|p| p >= k.offset)
+        {
+            finish_sound(&mut stdin, reader.hub(), &k).await;
+            return FeedEnd::Cheaper(Some(k));
+        }
         let ev = match held.take() {
             Some(ev) => Some(ev),
             None => match reader.ready() {
@@ -501,9 +658,11 @@ async fn feed(
                         let slices = b.chunks(64 * 1024);
                         let n = slices.len() as u64;
                         for (i, part) in slices.enumerate() {
-                            tokio::select! {
-                                r = stdin.write_all(part) => if r.is_err() { return FeedEnd::Broken },
-                                () = stop.notified() => return FeedEnd::Cheaper,
+                            if stdin.write_all(part).await.is_err() {
+                                return FeedEnd::Broken;
+                            }
+                            if lag.way.load(Ordering::Relaxed) == NOW {
+                                return FeedEnd::Cheaper(None);
                             }
                             // Time passed since, minus what was worked off.
                             let now = began.elapsed().as_millis() as u64 + behind;
@@ -511,11 +670,10 @@ async fn feed(
                             lag.ms
                                 .store(now.saturating_sub(behind - left), Ordering::Relaxed);
                         }
+                        // It may have been told to make way meanwhile.
+                        continue;
                     }
-                    tokio::select! {
-                        ev = reader.next() => ev,
-                        () = stop.notified() => return FeedEnd::Cheaper,
-                    }
+                    reader.next().await
                 }
             },
         };
@@ -534,6 +692,7 @@ async fn feed(
             None => return FeedEnd::Closed,
             Some(Event::Format(key)) => {
                 if !recipe.covers(&key.info) {
+                    finish_sound(&mut stdin, reader.hub(), &key).await;
                     return FeedEnd::Format(key);
                 }
                 trim.get_or_insert_with(|| AudioTrim::new(key.pts, reader.hub().pids().0));
@@ -562,7 +721,7 @@ async fn feed(
                     b.extend_from_slice(&bytes);
                     continue;
                 }
-                if d.at.elapsed() > TOO_OLD && reader.newer_start() {
+                if d.at.elapsed() > TOO_OLD && end.is_none() && reader.newer_start() {
                     tracing::warn!(session_id, "the encoder is too far behind; skipping to now");
                     reader.rejoin(Join::Within(Duration::from_secs(1)));
                     trim = None;
@@ -570,9 +729,8 @@ async fn feed(
                 }
                 // A write blocks for as long as ffmpeg is busy; the
                 // hub does not wait for it.
-                tokio::select! {
-                    r = stdin.write_all(&bytes) => if r.is_err() { return FeedEnd::Broken },
-                    () = stop.notified() => return FeedEnd::Cheaper,
+                if stdin.write_all(&bytes).await.is_err() {
+                    return FeedEnd::Broken;
                 }
             }
         }
@@ -799,8 +957,7 @@ impl Remux {
 
     fn recipe(&self, info: StreamInfo, audio: Audio, encoders: usize) -> Recipe {
         let sh = &self.0;
-        // The one being started replaces one in the load average.
-        let cores = cpu_budget(encoders);
+        let cores = cpu_budget(&sh.cpu, encoders);
         let at_most = match *sh.too_dear.lock().unwrap() {
             Some((rung, until)) if until > Instant::now() => rung,
             _ => Rung::Full,
@@ -811,7 +968,7 @@ impl Remux {
             audio,
             doubles_captions: sh.doubles_captions.get().copied().unwrap_or(false),
             rung: match sh.tuner_height {
-                0 => Rung::pick(cores, encoders, height, at_most),
+                0 => Rung::pick(cores, height, at_most),
                 // Asked for: not second-guessed.
                 _ => Rung::Full,
             },
@@ -945,7 +1102,7 @@ async fn supervise(
         let mut lines = BufReader::new(child.stderr.take().expect("stderr piped")).split(b'\n');
         let stdin = child.stdin.take().expect("stdin piped");
         let lag = Lag::default();
-        let stop = tokio::sync::Notify::new();
+        let mut cpu_ticks = 0;
         let mut run = history::Run {
             resumed: resume,
             provider_sent: "video",
@@ -964,7 +1121,6 @@ async fn supervise(
                 &mut reader,
                 &recipe,
                 &lag,
-                &stop,
                 &plan.session_id,
                 start.pts,
             );
@@ -1005,6 +1161,10 @@ async fn supervise(
                         }
                     }
                     _ = check.tick() => {
+                        if let Some(pid) = child.id() {
+                            cpu_ticks = sh.cpu.child(pid, cpu_ticks);
+                            sh.cpu.sample();
+                        }
                         if stopping.is_some() {
                             continue;
                         }
@@ -1021,16 +1181,16 @@ async fn supervise(
                             let _ = child.start_kill();
                         } else if Instant::now() >= first_look.unwrap_or(judged) {
                             let behind = Duration::from_millis(lag.ms.load(Ordering::Relaxed));
+                            let first = Duration::from_millis(lag.first_ms.load(Ordering::Relaxed));
                             let limit = match first_look.take() {
-                                Some(_) => Duration::from_millis(lag.first_ms.load(Ordering::Relaxed))
-                                    .saturating_sub(FIRST_GAIN)
-                                    .max(FIRST_SLACK),
+                                Some(_) => first.saturating_sub(FIRST_GAIN).max(FIRST_SLACK),
                                 None => {
                                     judged = Instant::now() + Duration::from_secs(4);
                                     TOO_FAR_BEHIND
                                 }
                             };
                             if behind > limit
+                                && lag.way.load(Ordering::Relaxed) == STAY
                                 && !recipe.copies_video()
                                 && sh.tuner_height == 0
                                 && let Some(next) = recipe.rung.cheaper()
@@ -1043,7 +1203,8 @@ async fn supervise(
                                 );
                                 *sh.too_dear.lock().unwrap() = Some((next, Instant::now() + SLOW_MEMORY));
                                 run.outcome = "too_slow";
-                                stop.notify_one();
+                                let way = if behind > first { NOW } else { NEXT_START };
+                                lag.way.store(way, Ordering::Relaxed);
                             }
                         }
                     }
@@ -1074,7 +1235,7 @@ async fn supervise(
                 _ => "error",
             };
         }
-        let on_purpose = matches!(end, Some(FeedEnd::Format(_) | FeedEnd::Cheaper));
+        let on_purpose = matches!(end, Some(FeedEnd::Format(_) | FeedEnd::Cheaper(_)));
         if on_purpose || lived >= JUDGE_AFTER {
             young_deaths = 0;
         } else {
@@ -1100,7 +1261,7 @@ async fn supervise(
             break;
         }
         match end {
-            Some(FeedEnd::Format(key)) => reader.seek(key.offset),
+            Some(FeedEnd::Format(key) | FeedEnd::Cheaper(Some(key))) => reader.seek(key.offset),
             // What was fed is published, or lost with the process.
             _ => reader.next_start(),
         }

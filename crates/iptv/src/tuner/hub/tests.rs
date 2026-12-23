@@ -245,6 +245,32 @@ async fn a_lost_connection_is_a_gap_and_a_viewer_waits_for_the_next_picture() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_reader_can_be_stopped_at_a_picture_and_sent_on_from_there() {
+    let mut rig = Rig::new(Limits::default());
+    rig.push();
+    let mut r = rig.hub.reader(Join::Latest, false);
+    let first = drain(&mut r).0;
+    let from = r.position().unwrap();
+    assert_eq!(rig.hub.key_from(from), None, "none has come yet");
+    rig.push();
+    rig.push();
+    let key = rig.hub.key_from(from).unwrap();
+    r.stop_at(key.offset);
+    let before = drain(&mut r).0;
+    assert_eq!(r.position(), Some(key.offset));
+    assert!(r.ready().is_none());
+    // The next encoder continues at that very picture, tables first.
+    r.seek(key.offset);
+    let (after, events) = drain(&mut r);
+    assert_eq!(events[0], (0, Event::Format(key)));
+    let start = rig.sent.len() - (first.len() - TABLES + before.len() + after.len() - TABLES);
+    assert_eq!(
+        rig.sent[start..],
+        [&first[TABLES..], &before[..], &after[TABLES..]].concat()
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_new_format_is_announced_at_its_picture() {
     let mut rig = Rig::new(Limits::default());
     rig.push();

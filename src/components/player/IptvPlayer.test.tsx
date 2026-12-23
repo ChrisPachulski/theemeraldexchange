@@ -208,24 +208,33 @@ describe('tuner channels', () => {
     const video = { currentTime: 0, playbackRate: 1, buffered: { length: 1, start: () => 0, end: () => end } }
     const tick = createLiveCushion(video)
     tick()
-    expect(video.playbackRate).toBe(CUSHION.rate)
-    end = 1.2
+    video.currentTime = 0.1
+    tick()
+    expect(video.playbackRate).toBe(1) // not while it is still starting
+    video.currentTime = 0.3
+    tick()
+    expect(video.playbackRate).toBe(CUSHION.slowest)
+    video.currentTime = 0.2
+    end = 0.6
     tick()
     expect(video.playbackRate).toBe(CUSHION.rate)
-    end = 1.7
+    end = 1.4
+    tick()
+    expect(video.playbackRate).toBe(CUSHION.rate)
+    end = 1.9
     tick()
     expect(video.playbackRate).toBe(1)
-    end = 1.0
+    end = 1.2
     tick()
     expect(video.playbackRate).toBe(1)
     // Too much ahead is a picture too old: a little faster until it is not.
     end = 4.5
     tick()
     expect(video.playbackRate).toBe(CUSHION.highRate)
-    end = 3.5
+    end = 3.7
     tick()
     expect(video.playbackRate).toBe(CUSHION.highRate)
-    end = 2.9
+    end = 3.1
     tick()
     expect(video.playbackRate).toBe(1)
   })
