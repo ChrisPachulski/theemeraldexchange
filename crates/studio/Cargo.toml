@@ -45,7 +45,7 @@ thiserror = "2"
 studio-billing = { path = "../studio-billing" }
 studio-mover = { path = "../studio-mover" }
 chrono-tz = { version = "0.10", default-features = false }
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 transcoder = { path = "../transcoder", optional = true }
 media-core = { path = "../media-core", optional = true }
 

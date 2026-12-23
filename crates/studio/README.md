@@ -470,8 +470,10 @@ keys, plan name, and prices that occur nowhere else, so that they would show in
 an invoice, a total or a payout), and one pass carries out real billing in A
 from sign-up to payout while watching for B's.
 
-Last run: 69 routes; all 406 path and method pairs; 223,363 requests; 0
-leaks; 0 changes to B.
+Last run: 89 routes; all 532 path and method pairs; 329,460 requests; 0
+leaks; 0 changes to B; 219 s in a debug build together with the property test.
+The operator's copies of the move routes are tried with fewer path values than
+the owner's.
 
 To check that the sweep can fail, isolation was broken on purpose three
 times, one at a time, and the sweep run again. It failed each time: honouring
@@ -487,7 +489,7 @@ owner of each tenant) on both hosts, three at a time in parallel. After every
 response: nothing of the other tenant's on this host; staff-only data only to
 this tenant's owner; catalogue data only to this tenant's accounts unless it
 is public; a session from the other tenant is nobody. At the end: no write
-landed in the other tenant. Last run: 150 cases, 8,861 requests, 0 leaks.
+landed in the other tenant. Last run: 150 cases, 8,662 requests, 0 leaks.
 
 **Billing.** `tests/billing.rs`: every item of the Billing section over HTTP.
 `tests/billing_crash.rs`: seven commands stopped at six points each, with a
@@ -526,6 +528,40 @@ To check that these tests can fail, the crash handling was broken on purpose
 twice, one at a time: not recording the command before calling the provider,
 and treating a lost answer as a failed attempt. Both suites failed both times
 (charges at the provider that were not on the books). Reverted.
+
+**Moving over.** `tests/mover_e2e.rs`: the mover's generator makes a customer
+and damages the export, the export goes through the HTTP routes, and the
+mover's scorer compares the truth with what is read back from the database and
+the billing engine. Then every member gets a test card, the clock runs 13
+months, and each first charge must have the true instant and amount, with nobody
+else charged. `tests/mover_passes.rs`: a second export after changes made here,
+answers and decisions by hand, the operator's routes, and a server process
+killed during a move. Small versions run with the ordinary tests; the long ones:
+
+```
+cargo test -p studio --release --test mover_e2e --test mover_passes -- --ignored --nocapture --test-threads 1
+```
+
+Last runs (release build, 4-core cloud container):
+
+| | 1,200 bundles | one bundle |
+| --- | --- | --- |
+| Members | 39,039 | 50,000 |
+| Subscriptions and rentals: true, live and exact, held | 36,033, 21,104, 14,929 | 47,145, 35,190, 11,955 |
+| First charges checked | 3,953 | 5,652 |
+| Silently wrong | 0 | 0 |
+| Preview, apply | | 6.5 s, 10.1 s |
+| Peak memory (server and test together) | | 640 MB |
+
+Killed 61 times during a move of 3,000 members: 42 times nothing had happened,
+19 times everything, never a part. While a move is written, other studios can
+read but not write: at 50,000 members a write waited up to 6.1 s (the limit is
+30 s).
+
+To check that these tests can fail, the join was broken on purpose twice, one
+at a time: renewal instants cut to the minute (317 wrong in 25 bundles), and
+imports not held until the final export (caught as a charge while the old
+platform still charges). Reverted.
 
 **Other tests.** `tests/auth.rs` (cookie flags, tenant-bound sessions,
 enumeration, CSRF, rate limits, one-time links, roles, operator, host

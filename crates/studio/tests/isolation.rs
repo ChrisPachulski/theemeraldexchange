@@ -164,6 +164,19 @@ fn param_count(path: &str) -> usize {
     path.matches('{').count()
 }
 
+/// How many path values a route is tried with. The operator's copies of the
+/// move routes share their handlers with the owner's, which get every value;
+/// a tenant's caller is turned away before the path is even read.
+fn picks_for(route: &RouteInfo, values: usize) -> usize {
+    let copy =
+        route.area == Area::Platform && ["/move", "/held"].iter().any(|p| route.path.contains(p));
+    match (param_count(route.path), copy) {
+        (0, _) => 1,
+        (_, true) => values.min(4),
+        _ => values,
+    }
+}
+
 /// One body with every field name the API reads, all pointing at B.
 ///
 /// The email is the attacker's own: an attacker who types B's member's email
@@ -271,11 +284,7 @@ async fn attacker_sweep() {
         for method in METHODS {
             let (member, owner) = fresh_logins(&h, &a).await;
             let values = param_values(&a, &b, false);
-            let picks = if param_count(route.path) == 0 {
-                1
-            } else {
-                values.len()
-            };
+            let picks = picks_for(route, values.len());
             for host in [&a.host, &b.host] {
                 for login in [&member, &owner] {
                     for pick in 0..picks {
@@ -305,11 +314,7 @@ async fn attacker_sweep() {
     // path value, several bodies and query strings, plus an anonymous caller.
     for route in &routes {
         let values = param_values(&a, &b, true);
-        let picks = if param_count(route.path) == 0 {
-            1
-        } else {
-            values.len()
-        };
+        let picks = picks_for(route, values.len());
         let (member, owner) = fresh_logins(&h, &a).await;
         for host in &hosts_all {
             for (who, login) in [

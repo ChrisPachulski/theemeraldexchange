@@ -323,7 +323,7 @@ fn a_held_import_waits_for_its_release() {
     };
     let jan = ts(2025, 1, 20, 7, 0, 0);
     let feb = ts(2025, 2, 20, 7, 0, 0);
-    let mut held = |w: &mut World, key: &str| {
+    let held = |w: &mut World, key: &str| {
         let m = w.member(SimCard::good());
         let s =
             w.e.import_subscription(&mut w.p, m, plan, on(jan), t0, key)
