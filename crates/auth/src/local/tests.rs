@@ -400,3 +400,44 @@ async fn a_reset_never_creates_an_account() {
     assert_eq!(count(&i, "SELECT COUNT(*) FROM local_accounts").await, 0);
     assert_eq!(count(&i, "SELECT COUNT(*) FROM members").await, 0);
 }
+
+/// Signing in through Tailscale's https address keeps the cookie off plain
+/// http; signing in at http://nas:3001 must not, or it would not stick.
+#[tokio::test]
+async fn the_cookie_is_secure_exactly_when_the_visitor_came_over_https() {
+    use tower::ServiceExt;
+    let (i, _) = claimed_install().await;
+    let cookies = |proto: Option<&'static str>| {
+        let app = i.app();
+        async move {
+            let mut req = axum::http::Request::post("/api/auth/local/login")
+                .header("content-type", "application/json");
+            if let Some(p) = proto {
+                req = req.header("x-forwarded-proto", p);
+            }
+            let body = json!({ "username": "robin", "password": OWNER_PASSWORD }).to_string();
+            let req = req.body(axum::body::Body::from(body)).unwrap();
+            let res = app.oneshot(req).await.unwrap();
+            assert_eq!(res.status(), 200);
+            let all = res.headers().get_all("set-cookie");
+            all.iter()
+                .map(|v| v.to_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+    for (proto, secure) in [
+        (None, 0),
+        (Some("http"), 0),
+        (Some("https"), 1),
+        (Some("https, http"), 1),
+    ] {
+        let got = cookies(proto).await;
+        assert_eq!(got.len(), 1, "{proto:?}: {got:?}");
+        assert_eq!(
+            got[0].matches("Secure").count(),
+            secure,
+            "{proto:?}: {got:?}"
+        );
+        assert!(got[0].contains("HttpOnly"), "{got:?}");
+    }
+}
