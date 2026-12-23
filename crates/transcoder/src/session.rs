@@ -223,7 +223,10 @@ struct Session {
     tolerant: bool,
     /// Source position the next crash respawn resumes at, set by a damage
     /// repair; taken (cleared) by that respawn.
-    repair_resume_secs: Option<u64>,
+    repair_resume_secs: Option<f64>,
+    /// Milliseconds past `start_secs` the current child was started at; only a
+    /// damage repair starts off a whole second.
+    start_millis: u32,
     /// First segment number (`-start_number`) of the CURRENT ffmpeg child.
     /// 0 for the initial spawn; each respawn advances it past the furthest
     /// segment already written so numbering stays monotonic for the session's
@@ -721,6 +724,42 @@ fn crash_resume_secs(spawn_secs: u64, prev_number: u64, next_number: u64) -> u64
     spawn_secs + next_number.saturating_sub(prev_number) * u64::from(crate::args::HLS_SEGMENT_SECS)
 }
 
+/// Title time of the first picture a stream copy of `path` starts with when
+/// asked to start at `start_secs`: the keyframe before it. ffmpeg itself is
+/// asked, with the seek the session uses, so the two cannot disagree. Reads
+/// one packet; `None` on any failure or after two seconds.
+async fn copy_start_secs(ffmpeg_bin: &str, path: &str, start_secs: u64) -> Option<f64> {
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.args([
+        "-v",
+        "error",
+        "-nostdin",
+        "-copyts",
+        "-start_at_zero",
+        "-ss",
+    ])
+    .arg(start_secs.to_string())
+    .args(["-protocol_whitelist", "file", "-i", path])
+    .args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1"])
+    .args(["-f", "framecrc", "-"])
+    .stdin(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    let out = crate::keyframes::output_within(&mut cmd, Duration::from_secs(2)).await?;
+    first_packet_secs(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The first packet's time in ffmpeg's `framecrc` listing: a `#tb 0: 1/1000`
+/// header, then `stream, dts, pts, …` lines.
+fn first_packet_secs(listing: &str) -> Option<f64> {
+    let base = listing.lines().find_map(|l| l.strip_prefix("#tb 0:"))?;
+    let (num, den) = base.trim().split_once('/')?;
+    let (num, den): (f64, f64) = (num.parse().ok()?, den.parse().ok()?);
+    let packet = listing.lines().find(|l| !l.starts_with('#'))?;
+    let pts: f64 = packet.split(',').nth(2)?.trim().parse().ok()?;
+    let secs = pts * num / den;
+    (secs.is_finite() && secs >= 0.0).then_some(secs)
+}
+
 /// What a damage repair does to the on-disk playlist (see
 /// [`SessionManager::begin_damage_repair`]).
 #[derive(Debug, PartialEq)]
@@ -729,9 +768,9 @@ struct DamageCut {
     /// `#EXT-X-ENDLIST`. `None` when no entry stays (the file is removed and
     /// the tolerant child starts the playlist afresh).
     playlist: Option<String>,
-    /// Seconds of media the CURRENT child wrote that stay, rounded down: how
-    /// far past the child's own `-ss` the tolerant child resumes.
-    kept_secs: u64,
+    /// Seconds of media the CURRENT child wrote that stay: how far past the
+    /// child's first picture the tolerant child resumes.
+    kept_secs: f64,
 }
 
 /// Decide what survives of a playlist whose writer died on a damaged packet.
@@ -780,8 +819,7 @@ fn plan_damage_cut(playlist: &str, current_first: u64, max_served: Option<u64>) 
         .iter()
         .filter(|e| e.1 >= current_first)
         .map(|e| e.2)
-        .sum::<f64>()
-        .floor() as u64;
+        .sum::<f64>();
     let playlist = keep.checked_sub(1).map(|last| {
         let mut text = lines[..=entries[last].0].join("\n");
         text.push('\n');
@@ -1145,6 +1183,7 @@ impl SessionManager {
         source_codec: Option<&str>,
         source_profile: Option<&str>,
         source_odd_size: bool,
+        start_millis: u32,
         source_avg_kbps: Option<u32>,
         client_max_kbps: Option<u32>,
         media_kind: &str,
@@ -1173,6 +1212,7 @@ impl SessionManager {
             source_avg_kbps,
             client_max_kbps,
             source_odd_size,
+            start_millis,
         });
         let mut cmd = Command::new(&self.ffmpeg_bin);
         cmd.args(&args)
@@ -1545,6 +1585,7 @@ impl SessionManager {
                 opts.source_codec.as_deref(),
                 opts.source_profile.as_deref(),
                 opts.source_odd_size,
+                0,
                 opts.source_avg_kbps,
                 opts.client_max_kbps,
                 &opts.media_kind,
@@ -1586,6 +1627,7 @@ impl SessionManager {
             damage_seen: false,
             tolerant: false,
             repair_resume_secs: None,
+            start_millis: 0,
             on_grid: grid.is_some(),
             start_number: eff_start_number,
             restarts: 0,
@@ -2502,7 +2544,7 @@ impl SessionManager {
     /// the film for finished; and again from the respawn, for a stderr line
     /// that was read after the exit. The second call is a no-op.
     async fn begin_damage_repair(&self, id: &str, exit_code: Option<i32>) -> bool {
-        let (dir, current_first, start_secs, max_served) = {
+        let (dir, input, current_first, start_secs, max_served) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else {
                 return false;
@@ -2521,6 +2563,7 @@ impl SessionManager {
             }
             (
                 s.dir.clone(),
+                s.input_path.clone(),
                 s.start_number,
                 s.start_secs,
                 s.max_served_segment,
@@ -2548,13 +2591,24 @@ impl SessionManager {
             tracing::warn!(session = %id, error = %e, "damage repair could not rewrite the playlist");
             return false;
         }
+        // The dead copy began at the keyframe before the second it was asked
+        // for. Counting from the second instead would skip that much film and
+        // put every later subtitle out by it.
+        let began = if start_secs == 0 {
+            0.0
+        } else {
+            copy_start_secs(&self.ffmpeg_bin, &input, start_secs)
+                .await
+                .unwrap_or(start_secs as f64)
+        };
+        let resume = began + cut.kept_secs;
         let mut guard = self.sessions.lock().await;
         let Some(s) = guard.get_mut(id) else {
             return false;
         };
         s.tolerant = true;
         s.damage_seen = false;
-        s.repair_resume_secs = Some(start_secs + cut.kept_secs);
+        s.repair_resume_secs = Some(resume);
         // The re-encoded segments are cut every HLS_SEGMENT_SECS, not at the
         // source's keyframes: serve the on-disk playlist from here on.
         s.on_grid = false;
@@ -2575,7 +2629,7 @@ impl SessionManager {
         }
         tracing::warn!(
             session = %id,
-            resume_secs = start_secs + cut.kept_secs,
+            resume_secs = resume,
             "source is damaged; re-encoding from the damaged segment on"
         );
         // The session was admitted as a stream copy, which costs the CPU
@@ -2643,6 +2697,7 @@ impl SessionManager {
             prev_number,
             duration_secs,
             repair_resume_secs,
+            start_millis,
         ) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else {
@@ -2662,6 +2717,7 @@ impl SessionManager {
                 s.start_number,
                 s.duration_secs,
                 s.repair_resume_secs,
+                s.start_millis,
             )
         };
         let crash = matches!(mode, RespawnMode::Crash);
@@ -2672,8 +2728,10 @@ impl SessionManager {
                 next,
                 // A damage repair resumes where the playlist it cut ends;
                 // any other crash at the encoder frontier.
-                repair_resume_secs
-                    .unwrap_or_else(|| crash_resume_secs(start_secs, prev_number, next)),
+                repair_resume_secs.map_or_else(
+                    || crash_resume_secs(start_secs, prev_number, next),
+                    |at| at as u64,
+                ),
                 None,
             )
         } else if let Some((eff, n)) = self
@@ -2691,12 +2749,20 @@ impl SessionManager {
                 .map_or(prev_number, |m| m.saturating_add(1).max(prev_number));
             (next, next, start_secs, Some(false))
         };
+        // Whole milliseconds, rounded down so the frame at the join is kept. A
+        // later crash of the same child counts on from the same fraction.
+        let start_millis = match repair_resume_secs {
+            Some(at) if crash => (at.fract() * 1000.0) as u32,
+            _ if crash => start_millis,
+            _ => 0,
+        };
         {
             let mut guard = self.sessions.lock().await;
             let Some(s) = guard.get_mut(id) else {
                 return Respawn::Gone;
             };
             s.start_secs = spawn_secs;
+            s.start_millis = start_millis;
             s.start_number = next_number;
             s.repair_resume_secs = None;
             if crash {
@@ -2735,6 +2801,7 @@ impl SessionManager {
                 source_codec.as_deref(),
                 source_profile.as_deref(),
                 source_odd_size,
+                start_millis,
                 source_avg_kbps,
                 client_max_kbps,
                 &media_kind,
@@ -3009,6 +3076,7 @@ mod tests {
         let script = format!(
             "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
+             [ \"$last\" = - ] && exit 1\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
              printf '%s' \"$$\" > \"$d/pid.txt\"\n\
@@ -3590,6 +3658,7 @@ mod tests {
             &stub,
             "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
+             [ \"$last\" = - ] && exit 1\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
              case \"$last\" in *.partial)\n\
@@ -3691,6 +3760,7 @@ mod tests {
             &stub,
             "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
+             [ \"$last\" = - ] && exit 1\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
              case \"$last\" in *subtitles.vtt.partial)\n\
@@ -3840,6 +3910,15 @@ mod tests {
         mgr.stop(&second).await;
     }
 
+    #[test]
+    fn a_framecrc_listing_gives_the_first_packets_time() {
+        let listing = "#software: Lavf61.7.100\n#tb 0: 1/1000\n#media_type 0: video\n\
+                       0,       8250,       8333,       41,     1234, 0x1\n";
+        assert_eq!(first_packet_secs(listing), Some(8.333));
+        assert_eq!(first_packet_secs("#tb 0: 1/1000\n"), None);
+        assert_eq!(first_packet_secs(""), None);
+    }
+
     const DYING_PLAYLIST: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n\
         #EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n\
         #EXTINF:2.000000,\nseg_00000.ts\n#EXTINF:2.000000,\nseg_00001.ts\n\
@@ -3858,7 +3937,7 @@ mod tests {
         assert!(!kept.contains("seg_00002.ts"), "{kept}");
         assert!(!kept.contains("ENDLIST"), "{kept}");
         // Resume exactly where the kept media ends: nothing is skipped.
-        assert_eq!(cut.kept_secs, 4);
+        assert_eq!(cut.kept_secs, 4.0);
     }
 
     #[test]
@@ -3867,10 +3946,10 @@ mod tests {
         let cut = plan_damage_cut(DYING_PLAYLIST, 0, Some(2));
         let kept = cut.playlist.unwrap();
         assert!(kept.ends_with("seg_00002.ts\n"), "{kept}");
-        assert_eq!(cut.kept_secs, 6);
+        assert_eq!(cut.kept_secs, 6.0);
         // Even the dying segment was fetched: every entry stays as it is,
         // only ENDLIST goes, and the resume is the end of what was written
-        // (rounded down, so nothing after the damage is skipped).
+        // (to the millisecond, so nothing is skipped or repeated).
         let cut = plan_damage_cut(DYING_PLAYLIST, 0, Some(3));
         let kept = cut.playlist.unwrap();
         assert!(
@@ -3878,7 +3957,7 @@ mod tests {
             "{kept}"
         );
         assert!(!kept.contains("ENDLIST"), "{kept}");
-        assert_eq!(cut.kept_secs, 7);
+        assert!((cut.kept_secs - 7.107).abs() < 1e-9, "{}", cut.kept_secs);
     }
 
     #[test]
@@ -3887,10 +3966,10 @@ mod tests {
         // stops there, and only this child's media counts toward the resume.
         let cut = plan_damage_cut(DYING_PLAYLIST, 3, None);
         assert!(cut.playlist.unwrap().ends_with("seg_00002.ts\n"));
-        assert_eq!(cut.kept_secs, 0);
+        assert_eq!(cut.kept_secs, 0.0);
         let cut = plan_damage_cut(DYING_PLAYLIST, 1, None);
         assert!(cut.playlist.unwrap().ends_with("seg_00001.ts\n"));
-        assert_eq!(cut.kept_secs, 2);
+        assert_eq!(cut.kept_secs, 2.0);
     }
 
     #[test]
@@ -3903,7 +3982,7 @@ mod tests {
             plan_damage_cut(text, 0, None),
             DamageCut {
                 playlist: None,
-                kept_secs: 0
+                kept_secs: 0.0
             }
         );
         // No playlist at all (died before listing anything).
@@ -3911,7 +3990,7 @@ mod tests {
             plan_damage_cut("", 0, None),
             DamageCut {
                 playlist: None,
-                kept_secs: 0
+                kept_secs: 0.0
             }
         );
     }
@@ -3924,6 +4003,7 @@ mod tests {
         let path = dir.join("ffmpeg_damage_stub.sh");
         let script = "#!/bin/sh\n\
             for a in \"$@\"; do last=\"$a\"; done\n\
+            [ \"$last\" = - ] && exit 1\n\
             d=$(dirname \"$last\")\n\
             mkdir -p \"$d\"\n\
             case \"$last\" in */index.m3u8) ;; *) exit 0;; esac\n\
@@ -3977,6 +4057,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         });
         assert_eq!(args, expected);
         assert!(args.join(" ").contains("-c:v copy -c:a copy"));
@@ -4301,6 +4382,7 @@ mod tests {
         let script = format!(
             "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
+             [ \"$last\" = - ] && exit 1\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
              if [ ! -f \"{flag}\" ]; then\n\
