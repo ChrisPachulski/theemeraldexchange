@@ -108,6 +108,10 @@ const CLIP_SCORE_T: i32 = 5;
 const CLIP_MIN_SCORE: i32 = 28;
 /// Recap: clips further apart than this are not one recap.
 const RECAP_GAP_MS: u64 = 20_000;
+/// Recap: a last clip shorter than this, after a gap longer than that, does
+/// not extend the recap.
+const RECAP_LONE_CLIP_MS: u64 = 6_000;
+const RECAP_LONE_GAP_MS: u64 = 3_000;
 /// Recap: the first clip must start within this of the file's start; within
 /// `RECAP_LEAD_MS` the recap is taken to start at 0 (a "previously on" card).
 const RECAP_LATEST_START_MS: u64 = 30_000;
@@ -1140,6 +1144,15 @@ pub fn detect_recap(
     {
         last += 1;
     }
+    // One short clip on its own after the others is more likely the new
+    // episode quoting a line than the recap's last clip. Ending early costs a
+    // few seconds of recap; ending late skips programme.
+    if last > 0
+        && hop_ms(kept[last].end - kept[last].start) < RECAP_LONE_CLIP_MS
+        && hop_ms(kept[last].start.saturating_sub(kept[last - 1].end)) > RECAP_LONE_GAP_MS
+    {
+        last -= 1;
+    }
     let cluster = &kept[..=last];
     // A clip that sits where it sat in the earlier episode is a recurring
     // card or ident, not a replay: it is part of the span but not evidence.
@@ -1923,6 +1936,7 @@ mod tests {
         clips: usize,
         clip_secs: f64,
         bed: f64,
+        echo: bool,
     ) -> (Vec<EpisodeFp>, Vec<(f64, f64)>) {
         let theme = rng.words(30.0);
         let card = rng.words(3.5);
@@ -1941,6 +1955,12 @@ mod tests {
                 }
             }
             let recap_end = secs(hop_ms(words.len()));
+            if let (true, Some(previous)) = (echo, raw.last()) {
+                // The new episode has begun, and quotes one line of the last.
+                words.extend(rng.words(6.0));
+                let at = words_in(620_000);
+                words.extend(rng.noisy(&previous[at..at + words_in(4_000)], 0.1));
+            }
             words.extend(rng.words(20.0 + i as f64));
             truth.push((recap_end, secs(hop_ms(words.len()))));
             words.extend(rng.noisy(&theme, 0.1));
@@ -1953,7 +1973,7 @@ mod tests {
     #[test]
     fn a_recap_of_the_previous_episode_is_marked_from_the_start() {
         let mut rng = Rng(14);
-        let (season, truth) = recap_season(&mut rng, 6, 6.0, 1.0);
+        let (season, truth) = recap_season(&mut rng, 6, 6.0, 1.0, false);
         let verdicts = judge_season(&season);
         assert_eq!(verdicts[0].recap.reason(), Some("no_previous_episode"));
         for (verdict, (recap_end, intro_start)) in verdicts.iter().zip(&truth).skip(1) {
@@ -1965,15 +1985,25 @@ mod tests {
     }
 
     #[test]
+    fn one_line_quoted_after_the_recap_does_not_stretch_it() {
+        let mut rng = Rng(21);
+        let (season, truth) = recap_season(&mut rng, 6, 6.0, 1.0, true);
+        let verdicts = judge_season(&season);
+        for (verdict, (recap_end, _)) in verdicts.iter().zip(&truth).skip(1) {
+            assert_span(&verdict.recap, 0.0, *recap_end, 1.5, "recap");
+        }
+    }
+
+    #[test]
     fn two_replayed_clips_or_thin_coverage_are_not_a_recap() {
         let mut rng = Rng(15);
         // The card and two clips (a replayed cliffhanger): quiet.
-        let (season, _) = recap_season(&mut rng, 2, 6.0, 1.0);
+        let (season, _) = recap_season(&mut rng, 2, 6.0, 1.0, false);
         for verdict in judge_season(&season).iter().skip(1) {
             assert_eq!(verdict.recap.reason(), Some("too_few_clips"), "{verdict:?}");
         }
         // Four short clips 15 s apart: mostly new audio.
-        let (season, _) = recap_season(&mut rng, 4, 3.5, 15.0);
+        let (season, _) = recap_season(&mut rng, 4, 3.5, 15.0, false);
         for verdict in judge_season(&season).iter().skip(1) {
             assert_eq!(verdict.recap.reason(), Some("low_coverage"), "{verdict:?}");
         }
