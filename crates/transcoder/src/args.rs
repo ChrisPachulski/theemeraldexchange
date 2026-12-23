@@ -504,8 +504,18 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     // — not blindly `0:a:0`, which played a DEFAULT-flagged foreign track.
     push(&mut a, "-map");
     push(&mut a, "0:v:0");
-    push(&mut a, "-map");
-    a.push(format!("0:a:{audio_index}?"));
+    // A padded track (see `plan::pad_short_audio`) is left out entirely when
+    // the session starts at or after its last second: there is nothing left
+    // to decode, and an output that gains audio a segment late is worse than
+    // a video-only one. In-band extra tracks keep the map so their output
+    // stream numbers do not shift.
+    let audio_already_over = extra_audio.is_empty()
+        && matches!(audio, AudioOp::EncodeAacPadded { audio_end_secs, .. }
+            if start_secs >= u64::from(*audio_end_secs));
+    if !audio_already_over {
+        push(&mut a, "-map");
+        a.push(format!("0:a:{audio_index}?"));
+    }
     // Native (AVPlayer) clients also get the remaining audio tracks muxed in for
     // in-band language switching; the primary above stays first, so it's default.
     // Empty for browser/MSE (single track) — the single-audio path below is then
@@ -764,6 +774,22 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                 push(&mut a, "-af");
                 push(&mut a, AUDIO_START_PAD_FILTER);
             }
+            AudioOp::EncodeAacPadded { .. } if audio_already_over => {}
+            AudioOp::EncodeAacPadded {
+                bitrate_kbps,
+                channels,
+                pad_to_secs,
+                ..
+            } => {
+                push(&mut a, "-c:a");
+                push(&mut a, "aac");
+                push(&mut a, "-ac");
+                a.push(channels.to_string());
+                push(&mut a, "-b:a");
+                a.push(format!("{bitrate_kbps}k"));
+                push(&mut a, "-af");
+                a.push(padded_audio_filter(*pad_to_secs, start_secs));
+            }
         }
     } else {
         // Multiple audio tracks (native in-band switching): the primary is output
@@ -791,6 +817,21 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
                     a.push(format!("{bitrate_kbps}k"));
                     a.push(format!("-filter:a:{i}"));
                     push(&mut a, AUDIO_START_PAD_FILTER);
+                }
+                AudioOp::EncodeAacPadded {
+                    bitrate_kbps,
+                    channels,
+                    pad_to_secs,
+                    ..
+                } => {
+                    a.push(format!("-c:a:{i}"));
+                    push(&mut a, "aac");
+                    a.push(format!("-ac:a:{i}"));
+                    a.push(channels.to_string());
+                    a.push(format!("-b:a:{i}"));
+                    a.push(format!("{bitrate_kbps}k"));
+                    a.push(format!("-filter:a:{i}"));
+                    a.push(padded_audio_filter(*pad_to_secs, start_secs));
                 }
             }
         }
@@ -910,6 +951,21 @@ pub fn sidecar_vtt_args(input: &str, source_index: i64, out_path: &str) -> Vec<S
         out_path.to_string(),
     ]);
     a
+}
+
+/// Audio filter for a padded re-encode: the lead-in padding every AAC
+/// re-encode gets ([`AUDIO_START_PAD_FILTER`]), then `apad` extending the
+/// track with silence until `pad_to_secs` of SOURCE time. ffmpeg rebases
+/// timestamps to 0 after an input `-ss`, so `apad` gets what remains after
+/// `start_secs` (nothing when none remains). `whole_dur` is a minimum total
+/// length, so a track that is already long enough passes through untouched.
+fn padded_audio_filter(pad_to_secs: u32, start_secs: u64) -> String {
+    let remaining = u64::from(pad_to_secs).saturating_sub(start_secs);
+    if remaining > 0 {
+        format!("{AUDIO_START_PAD_FILTER},apad=whole_dur={remaining}")
+    } else {
+        AUDIO_START_PAD_FILTER.to_string()
+    }
 }
 
 /// Compose the `-vf` filtergraph from scale / tone-map / burn-in. Returns
@@ -1556,6 +1612,62 @@ mod tests {
             );
             // The keyframe cadence and the segment length must be the same value.
             assert!(j.contains(&format!("-hls_time {HLS_SEGMENT_SECS}")), "{j}");
+        }
+    }
+
+    fn padded_plan() -> TranscodePlan {
+        transcode(
+            VideoOp::Copy,
+            AudioOp::EncodeAacPadded {
+                bitrate_kbps: 192,
+                channels: 2,
+                audio_end_secs: 3,
+                pad_to_secs: 8,
+            },
+            SubtitleOp::None,
+        )
+    }
+
+    #[test]
+    fn short_audio_is_padded_with_silence_to_the_video_end() {
+        // Rig case a-audio-shorter-mkv (8 s video, 3 s audio).
+        let j = ffmpeg_args(&padded_plan(), "/in.mkv", "/tmp/s", 0, HwEncoder::Cpu).join(" ");
+        assert!(
+            j.contains(
+                "-map 0:v:0 -map 0:a:0? -c:v copy -c:a aac -ac 2 -b:a 192k -af aresample=first_pts=0,apad=whole_dur=8 "
+            ),
+            "{j}"
+        );
+        // A resume inside the track pads what is left of the video.
+        let j = ffmpeg_args(&padded_plan(), "/in.mkv", "/tmp/s", 2, HwEncoder::Cpu).join(" ");
+        assert!(
+            j.contains("-af aresample=first_pts=0,apad=whole_dur=6 "),
+            "{j}"
+        );
+        // A surround pad keeps the channel count the plan carries.
+        let six = transcode(
+            VideoOp::Copy,
+            AudioOp::EncodeAacPadded {
+                bitrate_kbps: 384,
+                channels: 6,
+                audio_end_secs: 3,
+                pad_to_secs: 8,
+            },
+            SubtitleOp::None,
+        );
+        let j = ffmpeg_args(&six, "/in.mkv", "/tmp/s", 0, HwEncoder::Cpu).join(" ");
+        assert!(j.contains("-c:a aac -ac 6 -b:a 384k -af "), "{j}");
+    }
+
+    #[test]
+    fn short_audio_is_dropped_when_the_session_starts_after_it_ended() {
+        // Nothing left to decode: a video-only output, as the copy gave before.
+        for start in [3, 5] {
+            let j =
+                ffmpeg_args(&padded_plan(), "/in.mkv", "/tmp/s", start, HwEncoder::Cpu).join(" ");
+            assert!(j.contains("-map 0:v:0 -c:v copy -f hls "), "{j}");
+            assert!(!j.contains("0:a:"), "{j}");
+            assert!(!j.contains("apad"), "{j}");
         }
     }
 

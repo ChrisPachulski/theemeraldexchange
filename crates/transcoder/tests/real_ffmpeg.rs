@@ -229,6 +229,107 @@ fn late_starting_audio_is_in_the_first_segment() {
     );
 }
 
+/// Rig case `a-audio-shorter-mkv`: the audio ends seconds before the video.
+/// A MediaSource plays only as far as its shortest track, so the browser froze
+/// where the audio stopped. The padded plan must put audio in EVERY segment.
+#[test]
+fn short_audio_is_padded_to_the_last_segment() {
+    let ffmpeg = ffmpeg_bin();
+    let ffprobe = ffprobe_bin();
+    if !runnable(&ffmpeg) || !runnable(&ffprobe) {
+        eprintln!("SKIP short_audio_is_padded_to_the_last_segment: ffmpeg/ffprobe not runnable");
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let fixture = tmp.path().join("short-audio.mkv");
+    // 6 s of video with a keyframe every second; 2 s of audio.
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=24:duration=6",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "24",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&fixture)
+        .status()
+        .expect("spawn ffmpeg to build the short-audio fixture");
+    assert!(status.success(), "ffmpeg failed to build the fixture");
+
+    let run = |audio: AudioOp, name: &str| -> Vec<usize> {
+        let session_dir = tmp.path().join(name);
+        std::fs::create_dir_all(&session_dir).expect("create session dir");
+        let plan = TranscodePlan::Transcode {
+            video: VideoOp::Copy,
+            audio,
+            subtitle: SubtitleOp::None,
+            segment_format: SegmentFormat::MpegTs,
+            audio_index: 0,
+            extra_audio: Vec::new(),
+            alt_audio: Vec::new(),
+            reason: "real-ffmpeg integration: short audio".into(),
+        };
+        let argv = ffmpeg_args(
+            &plan,
+            &fixture.to_string_lossy(),
+            &session_dir.to_string_lossy(),
+            0,
+            HwEncoder::Cpu,
+        );
+        let out = Command::new(&ffmpeg)
+            .args(&argv)
+            .output()
+            .expect("spawn real ffmpeg with production argv");
+        assert!(
+            out.status.success(),
+            "real ffmpeg rejected our production argv:\nargv={argv:?}\nstderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (0..3)
+            .map(|i| audio_packet_count(&ffprobe, &session_dir.join(format!("seg_{i:05}.ts"))))
+            .collect()
+    };
+
+    // The bug, as a control: a plain copy leaves the last segment silent.
+    let copied = run(AudioOp::Copy, "copy");
+    assert_eq!(
+        copied[2], 0,
+        "fixture should end its audio early: {copied:?}"
+    );
+
+    // 2 s of 48 kHz AAC is ~94 frames per segment; allow a wide margin.
+    let padded = run(
+        AudioOp::EncodeAacPadded {
+            bitrate_kbps: 128,
+            channels: 2,
+            audio_end_secs: 2,
+            pad_to_secs: 6,
+        },
+        "padded",
+    );
+    assert!(
+        padded.iter().all(|n| *n >= 60),
+        "every segment must carry audio, got packet counts {padded:?}"
+    );
+}
+
 #[test]
 fn production_argv_produces_playable_hls() {
     let ffmpeg = ffmpeg_bin();

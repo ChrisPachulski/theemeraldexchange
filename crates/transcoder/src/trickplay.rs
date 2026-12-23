@@ -454,7 +454,8 @@ pub(crate) fn audio_renditions_args(
                 a.push("-c:a".into());
                 a.push("copy".into());
             }
-            crate::plan::AudioOp::EncodeAac { bitrate_kbps } => {
+            crate::plan::AudioOp::EncodeAac { bitrate_kbps }
+            | crate::plan::AudioOp::EncodeAacPadded { bitrate_kbps, .. } => {
                 a.push("-c:a".into());
                 a.push("aac".into());
                 a.push("-ac".into());
