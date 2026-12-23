@@ -235,14 +235,23 @@ fn chrono_now() -> i64 {
 async fn health(State(state): State<AppState>) -> impl IntoResponse {
     let (total, cpu) = state.sessions.limiter().active();
     let caps = state.sessions.limiter().caps();
-    Json(json!({
+    let mut body = json!({
         "ok": true,
         "service": "transcoder",
         "active": total,
         "active_cpu": cpu,
         "max_total": caps.max_total,
         "max_cpu": caps.max_cpu,
-    }))
+    });
+    // Only with the pre-encode store on: its size and the play counters that
+    // say whether it is earning its disk.
+    if let Some(handle) = state.sessions.preencode() {
+        body["preencode"] = json!({
+            "store": handle.store.stats(),
+            "plays": state.sessions.play_metrics().json(),
+        });
+    }
+    Json(body)
 }
 
 async fn version() -> impl IntoResponse {
@@ -256,8 +265,12 @@ async fn version() -> impl IntoResponse {
 /// deserializable form. `MediaFileRow` is `Serialize`-only in media-core (it is
 /// a DB row, never deserialized there), so the wire body carries this DTO and
 /// we rebuild a `MediaFileRow` from it. Field names match media-core's JSON.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize, serde::Serialize)]
 pub struct GrantFile {
+    /// media-core's `media_files.id`, when the caller sends it. Not used for
+    /// planning; carried into the pre-encode play log and queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
     pub path: String,
     #[serde(default)]
     pub container: Option<String>,
@@ -293,7 +306,7 @@ fn empty_json_array() -> String {
 }
 
 impl GrantFile {
-    fn into_row(self) -> MediaFileRow {
+    pub(crate) fn into_row(self) -> MediaFileRow {
         MediaFileRow {
             id: 0,
             path: self.path,
@@ -493,33 +506,36 @@ fn parse_stream_start_secs(stdout: &[u8]) -> HashMap<i64, f64> {
         .collect()
 }
 
-/// `POST /api/transcode/grant` — plan + start. Direct-play files return a plan
-/// with no session (the caller streams directly from media-core); transcode
-/// files start a session and return its `index.m3u8` URL. A cap hit yields
-/// `503 transcoder_busy`.
-async fn grant(
-    State(state): State<AppState>,
-    claims: Option<Extension<InternalClaims>>,
-    Json(req): Json<GrantRequest>,
-) -> Response {
-    // Bind the session to the VERIFIED principal (not the body's free-text
-    // `sub`), so per-session ops can enforce owner-or-admin.
-    let owner = claims.as_ref().map(|Extension(c)| c.sub.clone());
-    let GrantRequest {
-        file,
-        caps,
-        media_kind,
-        media_id,
-        sub,
-        start_secs,
-        force_transcode,
-    } = req;
+/// Everything the grant resolves about HOW to transcode one file for one
+/// client: the plan plus the per-file inputs of the ffmpeg argv.
+pub(crate) struct ResolvedPlan {
+    pub row: MediaFileRow,
+    pub plan: TranscodePlan,
+    pub source_codec: Option<String>,
+    pub source_profile: Option<String>,
+    pub source_avg_kbps: Option<u32>,
+    pub client_max_kbps: Option<u32>,
+}
+
+/// Why [`resolve_plan`] produced no plan.
+pub(crate) enum PlanReject {
+    /// The file has no video stream; nothing can make such a grant playable.
+    NoVideoStream,
+}
+
+/// Resolve the transcode plan for `file` and `caps` — the planning half of
+/// [`grant`], shared with the pre-encode worker so a title encoded ahead of
+/// time is planned by the very code that plans it at Play. The caller has
+/// already confined `file.path` to the media roots.
+pub(crate) async fn resolve_plan(
+    sessions: &SessionManager,
+    file: GrantFile,
+    caps: &ClientCaps,
+    force_transcode: bool,
+    media_kind: &str,
+    media_id: i64,
+) -> Result<ResolvedPlan, PlanReject> {
     let input_path = file.path.clone();
-    // Confinement runs BEFORE anything touches the path (the Dolby Vision
-    // pre-probe below used to reach ffprobe first). start() re-checks.
-    if !state.sessions.is_source_path_allowed(&input_path) {
-        return source_path_forbidden();
-    }
     let mut row = file.into_row();
 
     // A file with NO video stream (audio-only, or a probe that found none —
@@ -536,11 +552,7 @@ async fn grant(
         .unwrap_or("")
         .is_empty()
     {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "error": "no_video_stream" })),
-        )
-            .into_response();
+        return Err(PlanReject::NoVideoStream);
     }
 
     // Back-fill Dolby Vision that media-core's scan-time probe missed. That probe
@@ -563,9 +575,7 @@ async fn grant(
         .as_deref()
         .map(|h| h.trim().is_empty())
         .unwrap_or(true);
-    if is_hevc_src
-        && hdr_unlabeled
-        && probe_dolby_vision(state.sessions.ffmpeg_bin(), &input_path).await
+    if is_hevc_src && hdr_unlabeled && probe_dolby_vision(sessions.ffmpeg_bin(), &input_path).await
     {
         row.hdr_format = Some("Dolby Vision".to_string());
     }
@@ -590,9 +600,9 @@ async fn grant(
         .filter(|bps| *bps > 0)
         .and_then(|bps| u32::try_from(bps / 1000).ok());
     let mut plan = if force_transcode {
-        plan_transcode_forced(&row, &caps)
+        plan_transcode_forced(&row, caps)
     } else {
-        plan_transcode(&row, &caps)
+        plan_transcode(&row, caps)
     };
 
     // A copied AC-3/E-AC-3 track that starts late breaks the fMP4 init segment
@@ -600,7 +610,7 @@ async fn grant(
     // into fMP4 pay for the start-time probe (~50 ms); a failed probe keeps
     // the plan as it was.
     if needs_audio_start_probe(&plan, &row) {
-        let starts = probe_audio_start_secs(state.sessions.ffmpeg_bin(), &input_path).await;
+        let starts = probe_audio_start_secs(sessions.ffmpeg_bin(), &input_path).await;
         let changed = reencode_late_packet_configured_audio(&mut plan, &row, &starts);
         if !changed.is_empty() {
             tracing::info!(
@@ -611,6 +621,83 @@ async fn grant(
             );
         }
     }
+
+    Ok(ResolvedPlan {
+        row,
+        plan,
+        source_codec,
+        source_profile,
+        source_avg_kbps,
+        client_max_kbps,
+    })
+}
+
+/// `POST /api/transcode/grant` — plan + start. Direct-play files return a plan
+/// with no session (the caller streams directly from media-core); transcode
+/// files start a session and return its `index.m3u8` URL. A cap hit yields
+/// `503 transcoder_busy`.
+async fn grant(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Json(req): Json<GrantRequest>,
+) -> Response {
+    let requested_at = std::time::Instant::now();
+    // Bind the session to the VERIFIED principal (not the body's free-text
+    // `sub`), so per-session ops can enforce owner-or-admin.
+    let owner = claims.as_ref().map(|Extension(c)| c.sub.clone());
+    let GrantRequest {
+        file,
+        caps,
+        media_kind,
+        media_id,
+        sub,
+        start_secs,
+        force_transcode,
+    } = req;
+    let input_path = file.path.clone();
+    // Confinement runs BEFORE anything touches the path (the Dolby Vision
+    // pre-probe below used to reach ffprobe first). start() re-checks.
+    if !state.sessions.is_source_path_allowed(&input_path) {
+        return source_path_forbidden();
+    }
+    // Only the pre-encode play log needs the request as sent; `None` (feature
+    // off) costs nothing.
+    let play = state.sessions.preencode().is_some().then(|| {
+        crate::preencode::telemetry::PlayRequest::new(
+            &file,
+            &caps,
+            force_transcode,
+            &media_kind,
+            media_id,
+            start_secs,
+        )
+    });
+    let ResolvedPlan {
+        row,
+        plan,
+        source_codec,
+        source_profile,
+        source_avg_kbps,
+        client_max_kbps,
+    } = match resolve_plan(
+        &state.sessions,
+        file,
+        &caps,
+        force_transcode,
+        &media_kind,
+        media_id,
+    )
+    .await
+    {
+        Ok(resolved) => resolved,
+        Err(PlanReject::NoVideoStream) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": "no_video_stream" })),
+            )
+                .into_response();
+        }
+    };
 
     if let TranscodePlan::DirectPlay { reason } = &plan {
         return Json(json!({
@@ -650,6 +737,16 @@ async fn grant(
 
     match state.sessions.start(opts).await {
         Ok(session_id) => {
+            // Served from the pre-encode store (no ffmpeg, no slot)? Counted
+            // either way so the share of pre-encoded plays is measurable.
+            let preencoded = state.sessions.is_preencoded(&session_id).await;
+            state
+                .sessions
+                .play_metrics()
+                .note_started(&session_id, requested_at, preencoded);
+            if let (Some(play), Some(handle)) = (play, state.sessions.preencode()) {
+                handle.play_log.append(&play.into_record(preencoded)).await;
+            }
             // Advertise the sidecar so the player can attach a <track>. The file
             // is written best-effort by the detached extraction; the URL is the
             // same asset route the segments use.
@@ -677,17 +774,21 @@ async fn grant(
                 "masterUrl": master_url,
                 "heartbeatUrl": format!("/api/transcode/session/{session_id}/heartbeat"),
                 "subtitle": subtitle,
+                "preencoded": preencoded,
             }))
             .into_response()
         }
-        Err(StartError::Busy(Busy { cpu_cap })) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "error": "transcoder_busy",
-                "cpuCap": cpu_cap,
-            })),
-        )
-            .into_response(),
+        Err(StartError::Busy(Busy { cpu_cap })) => {
+            state.sessions.play_metrics().note_busy(cpu_cap);
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "transcoder_busy",
+                    "cpuCap": cpu_cap,
+                })),
+            )
+                .into_response()
+        }
         // Source path outside the configured media root(s) — refuse without
         // echoing the attempted path back to the caller (§ audit 1-3).
         Err(StartError::Forbidden(_)) => source_path_forbidden(),
@@ -803,6 +904,12 @@ async fn session_manifest(
     if is_native_hls_client(&headers)
         && let Some(body) = state.sessions.vod_manifest(&id).await
     {
+        return m3u8_response(body);
+    }
+
+    // A pre-encoded session: its finished playlist, from the resume point for
+    // this (web) client. `None` for every other session.
+    if let Some(body) = state.sessions.preencoded_manifest(&id, false).await {
         return m3u8_response(body);
     }
 
@@ -979,7 +1086,13 @@ async fn session_segment(
     // immutable segment path below.
     if segment.ends_with(".m3u8") && crate::session::is_audio_rendition_asset(&segment) {
         return match tokio::fs::read_to_string(&path).await {
-            Ok(body) => m3u8_response(body),
+            // (A no-op unless this is a resumed pre-encoded web play.)
+            Ok(body) => m3u8_response(
+                state
+                    .sessions
+                    .preencoded_rendition_view(&id, is_native_hls_client(&headers), body)
+                    .await,
+            ),
             Err(_) => (
                 StatusCode::NOT_FOUND,
                 Json(json!({ "error": "segment not available" })),
@@ -1015,6 +1128,9 @@ async fn session_segment(
     // tunnel entirely.
     match tokio::fs::File::open(&path).await {
         Ok(file) => {
+            if segment_index(&segment).is_some() {
+                state.sessions.play_metrics().note_segment(&id);
+            }
             let stream = tokio_util::io::ReaderStream::new(file);
             (
                 StatusCode::OK,
@@ -1201,6 +1317,15 @@ mod tests {
 
     fn write_stub(dir: &std::path::Path) -> std::path::PathBuf {
         write_stub_with_sidecar_delay(dir, 0)
+    }
+
+    /// True once the MAIN stub has written its playlist and its segment's
+    /// bytes. Existence alone is not enough: the file exists (empty) between
+    /// the shell's open and its write, and the thumbnail pass — the same stub
+    /// — writes a `seg_00000.ts` of its own before the main playlist is there.
+    fn stub_wrote(seg: &std::path::Path) -> bool {
+        let non_empty = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.len() > 0);
+        non_empty(seg) && non_empty(&seg.with_file_name("index.m3u8"))
     }
 
     /// The route stub, with the sidecar subtitle extraction taking
@@ -2164,7 +2289,7 @@ mod tests {
             .await
             .unwrap();
         for _ in 0..1000 {
-            if seg.exists() {
+            if stub_wrote(&seg) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -2226,7 +2351,7 @@ mod tests {
             .await
             .unwrap();
         for _ in 0..1000 {
-            if seg.exists() {
+            if stub_wrote(&seg) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -2700,7 +2825,7 @@ mod tests {
         // Generous bound: under a full-workspace `cargo test` the stub shell can
         // take >2s to start, which used to surface as a spurious authz 404.
         for _ in 0..1000 {
-            if seg.exists() {
+            if stub_wrote(&seg) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;

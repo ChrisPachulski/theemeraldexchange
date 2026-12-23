@@ -43,6 +43,9 @@ serde_json.workspace = true
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
+# Stable content hash for the pre-encode store keys / argv fingerprint (a
+# `DefaultHasher` value may change between Rust releases; these live on disk).
+sha2.workspace = true
 # §15 telemetry: self-report crashes/errors to Glitchtip when a DSN is present.
 # rustls (not native-tls/OpenSSL) matches the repo's no-OpenSSL posture; the
 # tracing feature bridges existing tracing::error!/warn! into Glitchtip issues.
