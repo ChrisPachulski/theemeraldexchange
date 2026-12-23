@@ -31,6 +31,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       packages: write
+    outputs:
+      ref: ${{ steps.push.outputs.ref }}
 
     steps:
       # Public repo, so a plain https fetch of the exact commit needs no token
@@ -113,6 +115,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push the bench tag only, and print its digest
+        id: push
         run: |
           ref="${{ steps.img.outputs.ref }}"
           case "$ref" in *:bench-*) ;; *) echo "refusing to push $ref" >&2; exit 1 ;; esac
@@ -130,3 +133,75 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "$digest_ref"
+          echo "ref=$digest_ref" >> "$GITHUB_OUTPUT"
+
+  # The evening command itself, on a real Docker, on the image just pushed,
+  # against a made-up NAS: generated clips, a database built from the real
+  # migrations, a fake /health. The command is only handed over if this passes.
+  # Needs no token: the package is public.
+  rehearsal:
+    needs: bench-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: {}
+    env:
+      IMAGE: ${{ needs.bench-image.outputs.ref }}
+    steps:
+      - name: Fetch this commit
+        run: |
+          git init -q .
+          git fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+
+      - name: A made-up NAS
+        run: |
+          nas="$RUNNER_TEMP/nas"
+          mkdir -p "$nas/appdata/exchange-backend/media-core-db" "$nas/library/movies" "$nas/health"
+          docker run --rm --user 0 --entrypoint ffmpeg -v "$nas/library/movies:/o" "$IMAGE" \
+            -hide_banner -loglevel error -f lavfi -i testsrc2=s=640x360:r=24 \
+            -f lavfi -i sine=frequency=440 -t 620 -c:v mpeg2video -q:v 5 -c:a aac /o/secret-title-1.mkv
+          db="$nas/appdata/exchange-backend/media-core-db/media.db"
+          for m in crates/media-core/migrations/*.sql; do sqlite3 "$db" < "$m"; done
+          for i in 1 2 3 4; do
+            f="$nas/library/movies/secret-title-$i.mkv"
+            [ "$i" = 1 ] || cp "$nas/library/movies/secret-title-1.mkv" "$f"
+            sqlite3 "$db" "
+              INSERT INTO media_files (id,path,size_bytes,mtime,container,duration_secs,video_codec,video_height,video_profile,audio_tracks_json,subtitle_tracks_json,scanned_at)
+              VALUES ($i,'/media/movies/secret-title-$i.mkv',$(stat -c %s "$f"),'2026-10-01T00:00:00Z','matroska',620,'mpeg2video',360,'Main','[{\"index\":1,\"codec\":\"aac\",\"channels\":1}]','[]','2026-10-01T00:00:00Z');
+              INSERT INTO movies (id,title,added_at,file_id) VALUES ($i,'Secret Title $i','2026-10-01T00:00:00Z',$i);
+              INSERT INTO media_watch_state VALUES ('plex:secret-member','movie',$i,620,620,'2026-1$((i % 2 + 1))-0${i}T20:00:00Z',1);"
+          done
+          echo "MEDIA_LIBRARY_HOST_PATH=$nas/library" > "$nas/appdata/exchange-backend/.env"
+          echo '{"active":0}' > "$nas/health/health"
+          (cd "$nas/health" && nohup python3 -m http.server 8003 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          docker rmi "$IMAGE"
+          (cd "$nas" && find . -type f | sort) > "$RUNNER_TEMP/before"
+
+      - name: The evening command, as root, 12 minutes
+        run: |
+          app="$RUNNER_TEMP/nas/appdata/exchange-backend"
+          start=$(date +%s)
+          sudo docker run --rm --entrypoint cat "$IMAGE" /opt/encoder-bench/evening.sh \
+            | sudo bash -s -- --max-minutes 12 --appdata "$app"
+          echo "took $(( $(date +%s) - start )) s"
+          python3 - "$app/encoder-bench-results.json" <<'PY'
+          import json, sys
+          text = open(sys.argv[1]).read()
+          d = json.loads(text)
+          print(json.dumps(d["parts"], indent=1))
+          print("scored", d["summary"]["counts"], "predictor", d["predictor"] and d["predictor"]["status"])
+          assert d["parts"]["titles"] == "ok" and d["parts"]["predictor"] == "ok"
+          assert all(d["parts"][p] in ("ok", "stopped-early") for p in ("baseline", "sweep", "sealed"))
+          assert d["summary"]["counts"]["ok"] > 0, "nothing was measured"
+          assert d["grades"], "no sealed grade"
+          assert "secret" not in text.lower() and "/media" not in text
+          PY
+
+      - name: Only the results file is left
+        run: |
+          (cd "$RUNNER_TEMP/nas" && sudo find . -type f | sort) > "$RUNNER_TEMP/after"
+          diff "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" | tee "$RUNNER_TEMP/diff" || true
+          test "$(grep -c '^[<>]' "$RUNNER_TEMP/diff")" = 1
+          grep -q '^> ./appdata/exchange-backend/encoder-bench-results.json$' "$RUNNER_TEMP/diff"
+          test -z "$(docker ps -aq --filter name=encoder-bench --filter name=eex-preencode-grade)"
+          ! docker image inspect "$IMAGE" > /dev/null 2>&1
