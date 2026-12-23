@@ -134,7 +134,7 @@ numbers quoted come from `metrics.json` / `notes.log` of the named run.
 
 ## F7 — live: one member, two players on one channel: closing one kills the other, and two starting at once evict each other in a loop
 
-- **Seeds**: 199 (`ops`, sub `twin_tabs`) reproduces **3/3**; the same violation on @@F7SEEDS@@ (plans that contain a `twin` step).
+- **Seeds**: 199 (`ops`, sub `twin_tabs`) reproduces **3/3**; the same violation on 17 and 21 (`session-stable`) and 153 (`self-heal`: the main viewer's playlist answered 410 when its twin closed and it had no new segment 12.7 s later, a full channel start) (plans that contain a `twin` step).
 - **Invariant**: `session-stable` (a granted playlist is not refused three times while nothing is wrong).
 - **Schedule**: no fault at all. `--minimize` has nothing to drop: the plan is `attach v0 ch=102`, `twin v0 ch=102 secs=8`, `hold 4`, `twin v0 ch=102 secs=6`.
   "twin" = the same member (same session cookie) asks for the same channel from a second player, watches, and closes it
@@ -154,7 +154,7 @@ numbers quoted come from `metrics.json` / `notes.log` of the named run.
 
 ## F8 — live: a channel started while the feed has no audio stays silent for the rest of the session
 
-- **Seeds**: 41 (`live_watch`) reproduces **3/3** (batch, minimizer base run, confirm); also `--long --seed 6` and @@F8SEEDS@@.
+- **Seeds**: 41 (`live_watch`) reproduces **5/5** (two batch runs, minimizer base run, two replays); also `--long --seed 6` and 13 (`no_audio @zap`: the viewer changed TO a channel whose audio was missing).
 - **Invariant**: `audio-video-present` (strict: every segment has both streams; the source has both).
 - **Schedule from the seed**: `no_audio ch=102 @startup +second_viewer` held 30 s, `dup_pkts @steady`, `pts_back @recovery`.
 - **Minimal schedule** (`--minimize 41 --gen 2`): `no_audio ch=102 @startup`, one fault. Dropping it removes the violation; the other two were dropped.
@@ -166,11 +166,11 @@ numbers quoted come from `metrics.json` / `notes.log` of the named run.
   then `Stream mapping: Stream #0:0 -> #0:0 (copy)`: one stream. No later mapping line, no relaunch line for that session.
   `notes.log`: `first decoded frame after 8327 ms (h264 320x180, no audio)`; `VIOLATION audio-video-present: v0/main: segment #31 has video but no audio`.
 - The opposite order (audio present at start, missing later, back again) recovers: `no_audio @steady` clears with a
-  median recovery of @@NOAUDIO@@ ms in the batch.
+  median recovery of 0 (largest A/V offset afterwards 16-19 ms for holds of 4-5 s; see F10 for 30 s) ms in the batch.
 
 ## F9 — web player: every failed segment request throws an uncaught exception in the page
 
-- **Seeds**: 30 (`browser_live`): @@F9REPRO@@; also @@F9SEEDS@@.
+- **Seeds**: 30 (`browser_live`): the page error appeared in **1 of 4** runs of the seed (the other three ran the same schedule without a failed segment request); also none of the other `browser_live` seeds of the batch.
 - **Invariant**: `player-no-page-error`.
 - **Schedule from the seed**: `reset @startup`, `hls_upstream @steady`, restart of iptv, `degrade @recovery`. What matters is
   the `kill -9` + restart of iptv with the player open: the player's segment requests then answer 4xx/5xx for a while.
@@ -204,9 +204,12 @@ numbers quoted come from `metrics.json` / `notes.log` of the named run.
 
 ## Known findings seen again by generator 2
 
-- **F2** (`temp-dirs-cleaned` after `kill -9` of iptv): @@F2N@@ seeds. Every plan with the `after_restart` phase or an iptv
+- **F1 family** (DVR `completed` without the content): seed 59 (`dvr`: `stall @startup`, `redirect @steady`, `params_change @recovery`),
+  `dvr-complete-is-playable`: the row is `completed` with a file of 2.62 s for a 42 s window. Seen once, not replayed.
+
+- **F2** (`temp-dirs-cleaned` after `kill -9` of iptv): @@F2N@@ seeds (see the table above). Every plan with the `after_restart` phase or an iptv
   kill leaves the killed process's `remux_*` directories behind (2-5 MB each here).
-- **F4** (codec switch is stream-copied forever): @@F4SEEDS@@. The attached viewer now shows what that session serves after the
+- **F4** (codec switch is stream-copied forever): seeds 20 (`browser_live`) and 166 (`live_watch`). The attached viewer now shows what that session serves after the
   switch, with no fault active (seed 20 / seed 166): the playlist advances 1362.8 s of media in 71.1 s (rate 19.2) /
   586.6 s in 30.1 s (rate 19.5) in segments of 8-11 KB; a listed segment that does not decode; audio 414.2 s / 360.7 s
   away from video; video-only segments; 0.5 s timestamp jumps with no `EXT-X-DISCONTINUITY`

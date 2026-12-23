@@ -82,6 +82,18 @@ Measured with commits picked by date (`git rev-list -1 --before=<date> origin/ma
 | `e92805e3` (2026-07-29) | node with DVR | 14 | 6 | 0 |
 | `6461af0f` (2026-05-31) | node, live only | 2 | 11 | 7 (5 `vod`, 2 `dvr`: the kinds that era lacks) |
 
+Generator 2 on the same adapter: `9b0f1fea` (2026-10-08, node with DVR), `--gen 2 --seeds 1..20`: @@OLD@@.
+The violations are that commit's own: 8 of them are `kill -9` of the Node server leaving its remux ffmpeg and remux dirs
+behind (`tuners-bounded`, `no-ffmpeg-outlives-session`, `no-ffmpeg-after-shutdown`, `temp-dirs-cleaned`), 6 also show the
+orphans holding provider connections past the account's limit (`provider-cap-respected`).
+
+Browser seeds on commits picked by date across the Rust era (generator-1 seed 3, generator-2 seeds 5 and 10; binaries
+and SPA built at each commit): `bdc88448` (2026-10-19), `33e998cb` (2026-11-09), `ec8b67dd` (2026-12-01), `93198219`
+(2026-12-13) and `c1e8828d` (main, 2026-12-23): the player started in 15 of 15 runs, 0 harness-errors (seed 10 violates
+`temp-dirs-cleaned`, FINDINGS F2, on all five). On the four older commits the channel was started through the channel
+card after switching the Live tab to its "Channels" view; on main through the `Watch <name> live` control. The Live tab
+opens on a guide that shows "No live categories chosen" to a fresh member, with no channel in it.
+
 Smaller checks: `f322e3fc` (2026-10-17, `node+iptv`) seeds 2, 3, 10, 11, 18 (one of each of vod, browser_live, dvr,
 zap, live_watch) all ran, 5 pass; `7743b79a` (2026-06-11, playback without DVR and without `force_hls`) seeds
 2, 15, 18 ran (2 pass, 1 violation).
