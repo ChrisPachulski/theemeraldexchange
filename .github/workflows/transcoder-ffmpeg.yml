@@ -156,5 +156,9 @@ jobs:
       - name: Run the iptv live-remux real-ffmpeg test
         run: cargo test -p iptv --features requires-ffmpeg -- real_ffmpeg --nocapture
 
+      # One at a time: they encode in real time and check the timing.
+      - name: Run the antenna live-encoder real-ffmpeg tests
+        run: cargo test -p iptv --features requires-ffmpeg -- tuner::live_tests::encoder --test-threads=1 --nocapture
+
       - name: Run the skip-marker detection real-ffmpeg test
         run: cargo test -p media-core --features requires-ffmpeg --test marker_real_ffmpeg -- --nocapture
