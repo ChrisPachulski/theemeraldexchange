@@ -27,8 +27,16 @@ channel may use more than one speaker, below 150 Hz only. Rules that hold for ev
   and none below a speaker's own measured roll-off, so small speakers are never driven past what
   they can do. A few spots share the same room modes, which hide a roll-off, so it is guessed high.
 - Above 300 Hz only broad changes of at most +/-3 dB: phone microphones differ there.
-- The average level from 30 to 120 Hz stays within 1 dB of the untouched room's, against 300 Hz to
-  2 kHz. The measure below cannot see a level, so evenness must not be bought with less bass.
+- The average level from 30 to 120 Hz stays within 1 dB of the untouched room's at the measured
+  spots, against 300 Hz to 2 kHz. The measure below cannot see a level, so evenness must not be
+  bought with less bass.
+- The correction must not ring. For bass that all channels share, energy at the measured spots after
+  200 ms and after 400 ms may grow by at most 2 dB, unless it stays below -25 and -35 dB of the
+  whole; energy more than 20 ms before the first arrival stays below -30 dB, unless the untouched
+  sound has more. On average the same has to hold at spots left out of the design.
+- Below 150 Hz the speakers share the bass. The design aims to keep one channel alone within 1 dB of
+  its level, and sounds in opposite phase in a left and right pair within 3 dB above 80 Hz. Below 80
+  Hz opposite-phase bass may lose more: there, bass is treated as mono.
 - Overall level is lowered by the headroom a bass-heavy programme needs, at most 4 dB. Rarer peaks
   can still go past full scale, so a limiter must follow the filters; playback has one.
 - The answer must beat the untouched sound at spots left out of the design, both on the measure

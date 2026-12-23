@@ -17,7 +17,7 @@ const RATIO: usize = SAMPLE_RATE as usize / design::RATE;
 const MOST_QUIETER_DB: f64 = 4.0;
 /// Room for the crossover to ring on both sides.
 const MARGIN: usize = 2_400;
-const LATENCY: usize = design::CENTRE * RATIO + MARGIN;
+pub(crate) const LATENCY: usize = design::CENTRE * RATIO + MARGIN;
 const TAPER: usize = 480;
 const FFT: usize = 1 << 16;
 const BIN_HZ: f64 = SAMPLE_RATE as f64 / FFT as f64;

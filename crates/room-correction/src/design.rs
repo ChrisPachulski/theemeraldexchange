@@ -9,15 +9,17 @@ use std::{f64::consts::PI, ops::Range};
 
 use crate::{
     Layout,
+    capture::LEAD_SAMPLES,
     dsp::{Complex64, Transform, db, median, step},
     measure::{BASS_LEVEL_HZ, HIGH_HZ, LOW_HZ, Smoother, mean},
 };
 
 /// Sample rate the bass filters are designed at.
 pub(crate) const RATE: usize = 1_200;
-pub(crate) const TAPS: usize = 392;
-/// Tap that carries the undelayed sound; the filters may ring a little before it.
-pub(crate) const CENTRE: usize = 60;
+pub(crate) const TAPS: usize = 344;
+/// Tap that carries the undelayed sound. Only 10 ms lie before it, inside what the ear masks, and
+/// more would not make the bass any more even.
+pub(crate) const CENTRE: usize = 12;
 /// The design works on 1 Hz bins in this range.
 pub(crate) const FIRST_BIN: usize = 1;
 pub(crate) const BINS: usize = 400;
@@ -28,8 +30,12 @@ pub(crate) const ROOM_BINS: usize = 2_100;
 const SHARED_HZ: (f64, f64) = (115.0, 145.0);
 const HANDOVER_HZ: (f64, f64) = (302.0, 350.0);
 /// The measure cannot see a level, so a design could look better by playing less bass. It has to
-/// keep the average below [`BASS_LEVEL_HZ`] where it was.
-const BASS_LEVEL_SLACK_DB: f64 = 0.3;
+/// keep the average below [`BASS_LEVEL_HZ`] where it was. An input alone may lose a little, and so
+/// may opposite sounds in a left and right pair, above the range where bass is mono anyway.
+const BASS_LEVEL_SLACK_DB: f64 = 0.1;
+const ALONE_LOSS_DB: f64 = 0.3;
+const OPPOSITE_LOSS_DB: f64 = 2.0;
+const OPPOSITE_HZ: f64 = 80.0;
 
 /// Gain allowed in a speaker, a little inside +6 dB and 0 dB.
 const MOST_GAIN: f64 = 1.94;
@@ -40,20 +46,20 @@ const MID_GAIN: (f64, f64) = (0.56, 1.8);
 /// What a design weighs against evenness of the shared bass, in dB of unevenness.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Settings {
-    /// Weight of each input playing alone.
+    /// Weight of the evenness of each input playing alone.
     pub alone: f64,
     /// Cost of moving away from the untouched sound.
     pub hold: f64,
     /// Expected power error at unmeasured spots at 300 Hz, relative to a speaker's power.
     pub doubt: f64,
-    /// Cost of ringing early.
-    pub early: f64,
-    /// How far bass that differs between the inputs may fall.
-    pub differing_db: f64,
+    /// How far inside the limits on [`PARTS`] to aim, so that they hold at other spots too.
+    pub spare_db: [f64; PARTS.len()],
 }
 
 /// How hard the limits push, in rounds.
 const FIRMNESS: [f64; 3] = [0.3, 10.0, 300.0];
+const LEVEL_WEIGHT: f64 = 3.0;
+const PART_WEIGHT: f64 = 0.1;
 const DB_PER_LOG: f64 = 10.0 / std::f64::consts::LN_10;
 
 /// What reaches one spot: `[speaker][Hz]`, 0 to [`ROOM_BINS`] Hz.
@@ -141,6 +147,53 @@ fn mean_power(rooms: &[Room], speaker: usize) -> Vec<f64> {
     power
 }
 
+/// One way the inputs can play together, and what is asked of it.
+struct Voice {
+    /// Factor of each input.
+    mix: Vec<f64>,
+    /// Weight of its evenness, and the grid points that count.
+    weight: f64,
+    points: Range<usize>,
+    /// Mean level over some grid points, averaged over all spots, and how far it may move.
+    level_points: Range<usize>,
+    level_db: f64,
+    room_db: Range<f64>,
+    /// Most energy in each of [`PARTS`] at each spot, in dB of all of it.
+    most: Vec<[f64; PARTS.len()]>,
+}
+
+/// First arrival in what a seat hears.
+const ARRIVAL: usize = CENTRE + LEAD_SAMPLES * RATE / crate::SAMPLE_RATE as usize;
+/// The ear masks what comes at most some 20 ms before a louder sound (Fastl and Zwicker,
+/// Psychoacoustics), so energy earlier than that is held down, and so is what rings on 200 and
+/// 400 ms after the first arrival. The parts start a little sooner than that. The one at 100 ms
+/// keeps a design from piling up energy just before 200.
+pub(crate) const PARTS: [Range<usize>; 4] = [
+    0..ARRIVAL - RATE * 17 / 1_000,
+    ARRIVAL + RATE / 10..RATE,
+    ARRIVAL + RATE * 185 / 1_000..RATE,
+    ARRIVAL + RATE * 385 / 1_000..RATE,
+];
+/// Most early energy, unless the untouched sound has more.
+const EARLY_DB: f64 = -30.0;
+/// How much the late shares may grow.
+const LATE_GROWTH_DB: f64 = 2.0;
+/// Late energy below these shares is left alone.
+const LATE_FLOOR_DB: [f64; 3] = [-13.0, -25.0, -35.0];
+
+/// How much of the sound at a seat may fall in each of [`PARTS`], from the untouched shares.
+pub(crate) fn most_in_parts(untouched: [f64; PARTS.len()]) -> [f64; PARTS.len()] {
+    let late = |part: usize| (untouched[part] + LATE_GROWTH_DB).max(LATE_FLOOR_DB[part - 1]);
+    [untouched[0].max(EARLY_DB), late(1), late(2), late(3)]
+}
+
+/// Share of the energy in each of [`PARTS`] in dB, for a sound at a seat on 1 Hz bins that has
+/// its first arrival at [`ARRIVAL`].
+pub(crate) fn parts_db(transform: &Transform, heard: &[Complex64]) -> [f64; PARTS.len()] {
+    let wave = wave(transform, heard);
+    PARTS.map(|part| share_db(transform, &wave, &part, None))
+}
+
 pub(crate) struct Design<'a> {
     smoother: &'a Smoother,
     transform: Transform,
@@ -153,13 +206,7 @@ pub(crate) struct Design<'a> {
     doubt: Vec<Vec<f64>>,
     /// `[Hz][speaker]`
     most_gain: Vec<Vec<f64>>,
-    /// Grid points that count when all inputs play the same, and per input alone.
-    together: Range<usize>,
-    alone: Vec<Range<usize>>,
-    bass: Range<usize>,
-    /// Untouched bass level when all inputs play the same, and when they are unrelated.
-    same_db: f64,
-    unrelated_db: f64,
+    voices: Vec<Voice>,
     firmness: f64,
 }
 
@@ -179,18 +226,6 @@ impl<'a> Design<'a> {
             .map(|power| mean(&power[100..HIGH_HZ as usize]))
             .sum::<f64>()
             / speakers as f64;
-        let below = |hz: f64| smoother.hz.iter().filter(|x| **x <= hz).count();
-        let together = playable(edges, smoother);
-        let alone = (0..speakers)
-            .map(|input| {
-                if Some(input) == layout.lfe() {
-                    let end = below(110.0);
-                    together.start.min(end / 2)..end
-                } else {
-                    together.clone()
-                }
-            })
-            .collect();
         let per_bin = |value: &dyn Fn(usize, usize) -> f64| -> Vec<Vec<f64>> {
             (0..BINS)
                 .map(|bin| (0..speakers).map(|speaker| value(bin, speaker)).collect())
@@ -220,35 +255,90 @@ impl<'a> Design<'a> {
                     MOST_GAIN
                 }
             }),
-            together,
-            alone,
-            bass: 0..below(BASS_LEVEL_HZ),
-            same_db: 0.0,
-            unrelated_db: 0.0,
+            voices: Vec::new(),
             firmness: FIRMNESS[0],
         };
-        let level = |power: &dyn Fn(&[Complex64]) -> f64| -> f64 {
-            let spots: Vec<f64> = (0..design.spots)
-                .map(|spot| {
-                    let power: Vec<f64> = (0..BINS)
-                        .map(|bin| power(&design.rooms[bin][spot * speakers..][..speakers]))
-                        .collect();
-                    let smooth = smoother.smooth(&power);
-                    mean(
-                        &smooth[design.bass.clone()]
-                            .iter()
-                            .map(|x| db(*x))
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .collect();
-            mean(&spots)
-        };
-        let same_db = level(&|room| room.iter().sum::<Complex64>().norm_sqr()) + raise_db;
-        let unrelated_db = level(&|room| room.iter().map(|x| x.norm_sqr()).sum());
-        design.same_db = same_db;
-        design.unrelated_db = unrelated_db;
+        design.voices = design.voices(layout, playable(edges, smoother), raise_db);
         design
+    }
+
+    fn voices(&self, layout: Layout, playable: Range<usize>, raise_db: f64) -> Vec<Voice> {
+        let below = |hz: f64| self.smoother.hz.iter().filter(|x| **x <= hz).count();
+        let bass = 0..below(BASS_LEVEL_HZ);
+        let speakers = self.speakers;
+        let voice = |mix: Vec<f64>, weight, points, level_points: &Range<usize>, room_db| {
+            let mut voice = Voice {
+                mix,
+                weight,
+                points,
+                level_points: level_points.clone(),
+                level_db: 0.0,
+                room_db,
+                most: Vec::new(),
+            };
+            for spot in 0..self.spots {
+                let heard: Vec<Complex64> = (0..BINS)
+                    .map(|bin| {
+                        let room = &self.rooms[bin][spot * speakers..][..speakers];
+                        voice
+                            .mix
+                            .iter()
+                            .zip(room)
+                            .map(|(mix, x)| x * *mix)
+                            .sum::<Complex64>()
+                            * untouched(bin)
+                    })
+                    .collect();
+                let power: Vec<f64> = heard.iter().map(|x| x.norm_sqr()).collect();
+                voice.level_db += self.level(&power, level_points).0 / self.spots as f64;
+                let most = most_in_parts(parts_db(&self.transform, &heard));
+                voice.most.push(std::array::from_fn(|part| {
+                    most[part] - self.settings.spare_db[part]
+                }));
+            }
+            voice
+        };
+
+        let slack = BASS_LEVEL_SLACK_DB;
+        let mut voices = vec![voice(
+            vec![1.0; speakers],
+            1.0,
+            playable.clone(),
+            &bass,
+            raise_db - slack..raise_db + slack,
+        )];
+        for input in 0..speakers {
+            let mut mix = vec![0.0; speakers];
+            mix[input] = 1.0;
+            let points = if Some(input) == layout.lfe() {
+                let end = below(110.0);
+                playable.start.min(end / 2)..end
+            } else {
+                playable.clone()
+            };
+            let weight = self.settings.alone / speakers as f64;
+            voices.push(voice(
+                mix,
+                weight,
+                points,
+                &bass,
+                -ALONE_LOSS_DB..f64::INFINITY,
+            ));
+        }
+        for &(left, right) in layout.pairs() {
+            let mut mix = vec![0.0; speakers];
+            mix[left] = 1.0;
+            mix[right] = -1.0;
+            let points = below(OPPOSITE_HZ)..self.smoother.hz.len();
+            voices.push(voice(
+                mix,
+                0.0,
+                playable.clone(),
+                &points,
+                -OPPOSITE_LOSS_DB..f64::INFINITY,
+            ));
+        }
+        voices
     }
 
     /// `[input][output][tap]`, flattened, at [`RATE`].
@@ -262,20 +352,19 @@ impl<'a> Design<'a> {
             }
             shared[pair * TAPS + CENTRE] = 1.0 / speakers as f64;
         }
-        [own, shared]
-            .into_iter()
-            .map(|mut taps| {
-                let mut cost = 0.0;
-                for (round, firmness) in FIRMNESS.into_iter().enumerate() {
-                    self.firmness = firmness;
-                    let steps = if round == 0 { steps } else { steps / 2 };
-                    cost = minimise(&mut taps, steps, |x, slope| self.cost(x, slope));
-                }
-                (cost, taps)
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, taps)| taps)
-            .unwrap_or_default()
+        // The rounds after the first only firm up the limits, so the better start goes on alone.
+        self.firmness = FIRMNESS[0];
+        let starts = [own, shared].map(|mut taps| {
+            let cost = minimise(&mut taps, steps, |x, slope| self.cost(x, slope));
+            (cost, taps)
+        });
+        let [own, shared] = starts;
+        let (_, mut taps) = if own.0 < shared.0 { own } else { shared };
+        for firmness in &FIRMNESS[1..] {
+            self.firmness = *firmness;
+            minimise(&mut taps, steps / 2, |x, slope| self.cost(x, slope));
+        }
+        taps
     }
 
     fn outputs(&self, input: usize, bin: usize) -> Range<usize> {
@@ -337,53 +426,82 @@ impl<'a> Design<'a> {
             heard[bin] = at;
         }
 
-        // Slopes over the power of all inputs together and of each alone, at each spot.
+        // Slope over what each input sounds like at each spot, `[Hz][spot * speakers + input]`,
+        // and over the power all inputs add up to.
         let spots = self.spots as f64;
-        let mut pull_same = vec![vec![0.0; BINS]; self.spots];
-        let mut pull_alone = vec![vec![0.0; BINS]; self.spots * speakers];
-        let mut same_db = 0.0;
-        let mut unrelated_db = 0.0;
-        let mut levels = Vec::with_capacity(self.spots);
-        for spot in 0..self.spots {
-            let at = |bin: usize| &heard[bin][spot * speakers..][..speakers];
-            let mut same = vec![0.0; BINS];
-            let mut unrelated = vec![0.0; BINS];
-            for bin in FIRST_BIN..BINS {
-                same[bin] = at(bin).iter().sum::<Complex64>().norm_sqr() + spread[bin];
-                unrelated[bin] = at(bin).iter().map(|x| x.norm_sqr()).sum();
-            }
-            cost += self.unevenness(&same, &self.together, 1.0 / spots, &mut pull_same[spot]);
-            for input in 0..speakers {
-                let power: Vec<f64> = (0..BINS)
-                    .map(|bin| {
-                        if bin < FIRST_BIN {
-                            0.0
-                        } else {
-                            at(bin)[input].norm_sqr()
-                        }
-                    })
-                    .collect();
-                let share = self.settings.alone / (self.spots * speakers) as f64;
-                let pull = &mut pull_alone[spot * speakers + input];
-                cost += self.unevenness(&power, &self.alone[input], share, pull);
-            }
-            let same = self.level(&same);
-            let unrelated = self.level(&unrelated);
-            same_db += same.0 / spots;
-            unrelated_db += unrelated.0 / spots;
-            levels.push((same.1, unrelated.1));
-        }
-        let moved = same_db - self.same_db;
-        let over = moved - moved.clamp(-BASS_LEVEL_SLACK_DB, BASS_LEVEL_SLACK_DB);
-        let lost = (unrelated_db - self.unrelated_db + self.settings.differing_db).min(0.0);
-        let weight = 3.0 * self.firmness;
-        cost += weight * (over * over + lost * lost);
-        for (spot, (same, unrelated)) in levels.iter().enumerate() {
-            for bin in FIRST_BIN..BINS {
-                pull_same[spot][bin] += 2.0 * weight * over * same[bin] / spots;
-                for input in 0..speakers {
-                    pull_alone[spot * speakers + input][bin] +=
-                        2.0 * weight * lost * unrelated[bin] / spots;
+        let mut pull = vec![vec![Complex64::default(); self.spots * speakers]; BINS];
+        let mut pulls = vec![0.0; BINS];
+        for (number, voice) in self.voices.iter().enumerate() {
+            let together = number == 0;
+            let sounds: Vec<Vec<Complex64>> = (0..self.spots)
+                .map(|spot| {
+                    heard
+                        .iter()
+                        .map(|at| {
+                            let inputs = at.iter().skip(spot * speakers);
+                            voice.mix.iter().zip(inputs).map(|(mix, x)| x * *mix).sum()
+                        })
+                        .collect()
+                })
+                .collect();
+            let powers: Vec<Vec<f64>> = sounds
+                .iter()
+                .map(|sound| {
+                    let extra = if together { 1.0 } else { 0.0 };
+                    sound
+                        .iter()
+                        .zip(&spread)
+                        .map(|(x, spread)| x.norm_sqr() + extra * spread)
+                        .collect()
+                })
+                .collect();
+            let levels: Vec<(f64, Vec<f64>)> = powers
+                .iter()
+                .map(|power| self.level(power, &voice.level_points))
+                .collect();
+            let moved = levels.iter().map(|level| level.0).sum::<f64>() / spots - voice.level_db;
+            let over = moved - moved.max(voice.room_db.start).min(voice.room_db.end);
+            let firm = LEVEL_WEIGHT * self.firmness;
+            cost += firm * over * over;
+
+            for (spot, sound) in sounds.iter().enumerate() {
+                let mut push = vec![0.0; BINS];
+                if voice.weight > 0.0 {
+                    cost += self.unevenness(
+                        &powers[spot],
+                        &voice.points,
+                        voice.weight / spots,
+                        &mut push,
+                    );
+                }
+                if over != 0.0 {
+                    for (push, slope) in push.iter_mut().zip(&levels[spot].1) {
+                        *push += 2.0 * firm * over * slope / spots;
+                    }
+                }
+                let mut turn = vec![Complex64::default(); BINS];
+                let wave = wave(&self.transform, sound);
+                for (part, most) in PARTS.iter().zip(voice.most[spot]) {
+                    let over = (share_db(&self.transform, &wave, part, None) - most).max(0.0);
+                    if over > 0.0 {
+                        let firm = PART_WEIGHT * self.firmness / spots;
+                        cost += firm * over * over;
+                        share_db(
+                            &self.transform,
+                            &wave,
+                            part,
+                            Some((&mut turn, 2.0 * firm * over)),
+                        );
+                    }
+                }
+                for bin in FIRST_BIN..BINS {
+                    let slope = sound[bin] * push[bin] + turn[bin];
+                    for (input, mix) in voice.mix.iter().enumerate() {
+                        pull[bin][spot * speakers + input] += slope * *mix;
+                    }
+                    if together {
+                        pulls[bin] += push[bin];
+                    }
                 }
             }
         }
@@ -392,21 +510,18 @@ impl<'a> Design<'a> {
         for bin in FIRST_BIN..BINS {
             let row = &gains[bin];
             for spot in 0..self.spots {
-                let at = &heard[bin][spot * speakers..][..speakers];
                 let room = &self.rooms[bin][spot * speakers..][..speakers];
-                let same = at.iter().sum::<Complex64>() * pull_same[spot][bin];
                 for input in 0..speakers {
-                    let pull = same + at[input] * pull_alone[spot * speakers + input][bin];
+                    let pull = pull[bin][spot * speakers + input];
                     for output in self.outputs(input, bin) {
                         slope[bin][input * speakers + output] += pull * room[output].conj();
                     }
                 }
             }
-            let pulls: f64 = pull_same.iter().map(|pull| pull[bin]).sum();
             for input in 0..speakers {
                 for output in self.outputs(input, bin) {
                     let pair = input * speakers + output;
-                    slope[bin][pair] += into[bin][output] * (pulls * self.doubt[bin][output]);
+                    slope[bin][pair] += into[bin][output] * (pulls[bin] * self.doubt[bin][output]);
                     if input == output && bin as f64 > HIGH_HZ {
                         let gain = row[pair].norm_sqr();
                         let over = (gain - MID_GAIN.1).max(0.0) - (MID_GAIN.0 - gain).max(0.0);
@@ -478,34 +593,28 @@ impl<'a> Design<'a> {
         share * deviation
     }
 
-    /// Mean bass level in dB and its slope over the power.
-    fn level(&self, power: &[f64]) -> (f64, Vec<f64>) {
+    /// Mean level over some grid points in dB, and its slope over the power.
+    fn level(&self, power: &[f64], points: &Range<usize>) -> (f64, Vec<f64>) {
         let mut slope = vec![0.0; BINS];
         let mut level = 0.0;
-        let points = self.bass.len() as f64;
+        let count = points.len() as f64;
         let smooth = self.smoother.smooth(power);
-        for (smooth, (first, weights)) in
-            smooth[self.bass.clone()].iter().zip(&self.smoother.weights)
-        {
-            level += db(*smooth) / points;
+        for point in points.clone() {
+            let (first, weights) = &self.smoother.weights[point];
+            level += db(smooth[point]) / count;
             for (slope, weight) in slope[*first..].iter_mut().zip(weights) {
-                *slope += DB_PER_LOG / smooth.max(1e-30) / points * weight;
+                *slope += DB_PER_LOG / smooth[point].max(1e-30) / count * weight;
             }
         }
         (level, slope)
     }
 
-    /// Ringing before the sound is easier to hear than after it.
+    /// Keeps the filters short where nothing else decides.
     fn ringing(&self, taps: &[f64], gradient: &mut [f64]) -> f64 {
-        const NEAR: usize = RATE / 100;
         let mut cost = 0.0;
         for (taps, gradient) in taps.chunks(TAPS).zip(gradient.chunks_mut(TAPS)) {
             for (n, (x, slope)) in taps.iter().zip(gradient).enumerate() {
-                let weight = if n + NEAR < CENTRE {
-                    self.settings.early
-                } else {
-                    0.02 * (n.saturating_sub(CENTRE) as f64 / TAPS as f64).powi(2)
-                };
+                let weight = 0.02 * (n.abs_diff(CENTRE) as f64 / TAPS as f64).powi(2);
                 cost += weight * x * x;
                 *slope += 2.0 * weight * x;
             }
@@ -514,19 +623,61 @@ impl<'a> Design<'a> {
     }
 }
 
+/// What a seat hears over one second, within the corrected band.
+fn wave(transform: &Transform, heard: &[Complex64]) -> Vec<f64> {
+    let mut buffer = vec![Complex64::default(); RATE];
+    for (bin, x) in heard.iter().enumerate() {
+        buffer[bin] = x * band(bin);
+    }
+    transform.inverse_in_place(&mut buffer);
+    buffer.iter().map(|x| 2.0 * x.re).collect()
+}
+
+/// Share of the energy in a part of the wave, in dB. Adds a weight times its slope over the
+/// spectrum to `push`.
+fn share_db(
+    transform: &Transform,
+    wave: &[f64],
+    part: &Range<usize>,
+    push: Option<(&mut [Complex64], f64)>,
+) -> f64 {
+    let energy = |wave: &[f64]| wave.iter().map(|x| x * x).sum::<f64>().max(1e-30);
+    let (some, all) = (energy(&wave[part.clone()]), energy(wave));
+    if let Some((push, weight)) = push {
+        let mut buffer: Vec<Complex64> = wave
+            .iter()
+            .enumerate()
+            .map(|(n, x)| {
+                let inside = if part.contains(&n) { 1.0 / some } else { 0.0 };
+                Complex64::from(x * (inside - 1.0 / all))
+            })
+            .collect();
+        transform.forward_in_place(&mut buffer);
+        for (bin, push) in push.iter_mut().enumerate() {
+            *push += buffer[bin] * (2.0 * DB_PER_LOG * weight * band(bin));
+        }
+    }
+    db(some / all)
+}
+
+/// Weight of a bin in the wave a seat hears.
+fn band(bin: usize) -> f64 {
+    step(bin as f64, 25.0, 35.0) * (1.0 - step(bin as f64, 290.0, 310.0))
+}
+
 /// The untouched sound, delayed to the centre tap.
-fn untouched(bin: usize) -> Complex64 {
+pub(crate) fn untouched(bin: usize) -> Complex64 {
     Complex64::cis(-2.0 * PI * (bin * CENTRE) as f64 / RATE as f64)
 }
 
-/// Power at one spot when all inputs play the same, through the filters or untouched: `[Hz]`, 0
-/// to [`BINS`] Hz.
-pub(crate) fn played(room: &[Vec<Complex64>], taps: Option<&[f64]>) -> Vec<f64> {
+/// Sound at one spot when all inputs play the same, through the filters or untouched and
+/// delayed alike: `[Hz]`, 0 to [`BINS`] Hz.
+pub(crate) fn played(room: &[Vec<Complex64>], taps: Option<&[f64]>) -> Vec<Complex64> {
     let speakers = room.len();
     let mut heard = vec![Complex64::default(); BINS];
     let transform = Transform::new(RATE);
     for (output, speaker) in room.iter().enumerate() {
-        let mut gain = vec![Complex64::from(1.0); BINS];
+        let mut gain: Vec<Complex64> = (0..BINS).map(untouched).collect();
         if let Some(taps) = taps {
             for (bin, gain) in gain.iter_mut().enumerate() {
                 *gain = untouched(bin) * (1.0 - blend(bin as f64, true));
@@ -543,7 +694,7 @@ pub(crate) fn played(room: &[Vec<Complex64>], taps: Option<&[f64]>) -> Vec<f64> 
             *sum += x * gain;
         }
     }
-    heard.iter().map(|x| x.norm_sqr()).collect()
+    heard
 }
 
 /// Limited-memory BFGS with a backtracking line search.
@@ -651,8 +802,7 @@ mod tests {
             alone: 0.5,
             hold: 0.3,
             doubt: 0.3,
-            early: 0.5,
-            differing_db: -20.0,
+            spare_db: [10.0; 4],
         };
         let smoother = Smoother::new();
         let edge = |hz: f64| Edge {
@@ -668,6 +818,9 @@ mod tests {
             &smoother,
         );
         design.firmness = 1.0;
+        for voice in &mut design.voices {
+            voice.room_db = 3.0..4.0;
+        }
         let mut taps = vec![0.0; 4 * TAPS];
         taps.iter_mut().for_each(|x| *x = 0.2 * random());
         taps[CENTRE] += 1.5;

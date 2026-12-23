@@ -1,12 +1,15 @@
 //! Designs the correction.
 
-use std::{fmt, ops::Range};
+use std::{f64::consts::TAU, fmt, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Layout, MIN_SPOTS, Responses, SAMPLE_RATE,
-    design::{BINS, Design, Edge, ROOM_BINS, Room, Settings, low_edges, playable, played},
+    design::{
+        self, BINS, Design, Edge, PARTS, ROOM_BINS, Room, Settings, low_edges, most_in_parts,
+        parts_db, playable, played,
+    },
     dsp::{Complex64, Transform, db},
     limits,
     measure::{Smoother, bass_level, mean, per_seat, spectra},
@@ -15,27 +18,32 @@ use crate::{
 /// From free to cautious. Which one a room gets is decided at spots left out of the design.
 const SETTINGS: [Settings; 2] = [
     Settings {
-        alone: 0.3,
-        hold: 0.1,
-        doubt: 0.03,
-        early: 0.3,
-        differing_db: 6.0,
+        alone: 0.5,
+        hold: 0.3,
+        doubt: 0.1,
+        spare_db: SPARE_DB,
     },
     Settings {
-        alone: 0.3,
-        hold: 2.0,
-        doubt: 0.3,
-        early: 0.3,
-        differing_db: 6.0,
+        alone: 0.5,
+        hold: 4.0,
+        doubt: 0.1,
+        spare_db: SPARE_DB,
     },
 ];
+const SPARE_DB: [f64; PARTS.len()] = [4.0, 2.0, 2.0, 2.0];
 const TRIAL_STEPS: usize = 80;
 const FINAL_STEPS: usize = 300;
 /// The README allows 1 dB; seats nearby need some of it.
-const BASS_LEVEL_ROOM_DB: f64 = 0.6;
-const LEVEL_ROUNDS: usize = 4;
-/// Unevenness must fall at least this much at left-out spots; less could be chance.
-const SMALLEST_GAIN: f64 = 0.1;
+const BASS_LEVEL_ROOM_DB: f64 = 0.3;
+/// How far any measured spot may be over the limits on early and late energy.
+const PART_ROOM_DB: f64 = 0.0;
+const ROUNDS: usize = 4;
+/// Unevenness must fall at least this much at left-out spots. Those designs work from one spot or
+/// one seat less, so they do worse than the final one.
+const SMALLEST_GAIN: f64 = 0.03;
+/// How much more uneven one seat may come out if the others gain. A seat's figure comes from a few
+/// spots and moves by about this much by chance.
+const SEAT_CHANCE: f64 = 0.05;
 
 /// One accepted recording.
 #[derive(Clone, Debug, PartialEq)]
@@ -161,6 +169,8 @@ struct Trial {
     /// Mean after over before in the playable part when a whole seat is left out, if there are
     /// seats to spare.
     new_seat: Option<f64>,
+    /// How far early and late energy is over its limits, on average over the spots.
+    over_parts: [f64; PARTS.len()],
 }
 
 impl Trial {
@@ -171,15 +181,19 @@ impl Trial {
     }
 
     fn helps(&self, before: &Judged, seats: &[u32]) -> bool {
-        self.new_seat.is_none_or(|ratio| ratio < 1.0) && improves(&self.after, before, seats)
+        self.new_seat.is_none_or(|ratio| ratio < 1.0 + SEAT_CHANCE)
+            && self.over_parts.iter().all(|over| *over <= 0.0)
+            && improves(&self.after, before, seats)
     }
 }
 
 /// The README's measure alone can be won by tilting the sound towards bass that no speaker
-/// plays, so every seat must gain in the playable part as well.
+/// plays, so the playable part must gain as well, and no seat may
+/// lose noticeably.
 fn improves(after: &Judged, before: &Judged, seats: &[u32]) -> bool {
     let by_seat = |values: &[f64]| per_seat(seats.iter().copied().zip(values.iter().copied()));
     mean_ratio(&after.playable, &before.playable) <= 1.0 - SMALLEST_GAIN
+        && mean_ratio(&after.whole, &before.whole) < 1.0
         && [
             (&after.playable, &before.playable),
             (&after.whole, &before.whole),
@@ -189,7 +203,7 @@ fn improves(after: &Judged, before: &Judged, seats: &[u32]) -> bool {
             by_seat(after)
                 .iter()
                 .zip(by_seat(before))
-                .all(|((_, after), (_, before))| *after < before)
+                .all(|((_, after), (_, before))| *after < before * (1.0 + SEAT_CHANCE))
         })
 }
 
@@ -201,6 +215,31 @@ fn mean_ratio(after: &[f64], before: &[f64]) -> f64 {
             .map(|(a, b)| a / b)
             .collect::<Vec<_>>(),
     )
+}
+
+/// How far a sound at a spot is over the limits on early and late energy.
+fn over_parts(transform: &Transform, room: &Room, after: &[Complex64]) -> [f64; PARTS.len()] {
+    let most = most_in_parts(parts_db(transform, &played(room, None)));
+    let after = parts_db(transform, after);
+    std::array::from_fn(|part| after[part] - most[part])
+}
+
+fn power(sound: &[Complex64]) -> Vec<f64> {
+    sound.iter().map(|x| x.norm_sqr()).collect()
+}
+
+/// `[pair][Hz]`
+fn spectra_of(filters: &FilterMatrix) -> Vec<Vec<Complex64>> {
+    let transform = Transform::new(SAMPLE_RATE as usize);
+    filters
+        .data
+        .chunks(filters.taps)
+        .map(|filter| {
+            let mut spectrum = transform.spectrum(filter);
+            spectrum.truncate(ROOM_BINS);
+            spectrum
+        })
+        .collect()
 }
 
 struct Bench {
@@ -245,71 +284,99 @@ impl Bench {
         .run(steps)
     }
 
-    /// The filters for all spots, or `None` if they cannot keep the limits and the bass level.
-    fn finish(&self, settings: Settings, edges: &[Edge]) -> Option<FilterMatrix> {
+    /// The filters for all spots, or `None` if they cannot keep the limits.
+    fn finish(&self, mut settings: Settings, edges: &[Edge]) -> Option<FilterMatrix> {
         let boost: Vec<f64> = edges.iter().map(|edge| edge.boost_hz).collect();
         let mut raise_db = 0.0;
-        for _ in 0..LEVEL_ROUNDS {
+        for _ in 0..ROUNDS {
             let design = self.design(|_| true, settings, raise_db, FINAL_STEPS);
             let filters = limits::finish(&design, &boost)?;
-            let moved = self.bass_moved(&filters);
-            if moved.abs() <= BASS_LEVEL_ROOM_DB {
+            let gains = spectra_of(&filters);
+            let moved = self.bass_moved(&gains);
+            let over = self.over_parts(&gains);
+            if moved.abs() <= BASS_LEVEL_ROOM_DB && over.iter().all(|over| *over <= PART_ROOM_DB) {
                 return Some(filters);
             }
             raise_db -= moved;
+            for (spare, over) in settings.spare_db.iter_mut().zip(over) {
+                *spare += over.max(0.0);
+            }
         }
         None
     }
 
-    /// How far the filters move the bass level against the midrange, averaged over all spots.
-    fn bass_moved(&self, filters: &FilterMatrix) -> f64 {
-        let transform = Transform::new(SAMPLE_RATE as usize);
-        let gains: Vec<Vec<Complex64>> = filters
-            .data
-            .chunks(filters.taps)
-            .map(|filter| {
-                let mut spectrum = transform.spectrum(filter);
-                spectrum.truncate(ROOM_BINS);
-                spectrum
+    /// Sound at one spot on 1 Hz bins when all inputs play the same.
+    fn heard(room: &Room, gains: &[Vec<Complex64>]) -> Vec<Complex64> {
+        let speakers = room.len();
+        (0..ROOM_BINS)
+            .map(|bin| {
+                let played = gains.iter().enumerate();
+                played
+                    .map(|(pair, gain)| gain[bin] * room[pair % speakers][bin])
+                    .sum()
             })
-            .collect();
-        let sum = |values: &mut dyn Iterator<Item = Complex64>| -> f64 {
-            values.sum::<Complex64>().norm_sqr()
+            .collect()
+    }
+
+    /// How far the filters move the bass level against the midrange, averaged over all spots.
+    fn bass_moved(&self, gains: &[Vec<Complex64>]) -> f64 {
+        let level = |heard: &mut dyn Iterator<Item = Complex64>| {
+            bass_level(&heard.map(|x| x.norm_sqr()).collect::<Vec<_>>())
         };
         let moved: Vec<f64> = self
             .rooms
             .iter()
             .map(|room| {
-                let before: Vec<f64> = (0..ROOM_BINS)
-                    .map(|bin| sum(&mut room.iter().map(|x| x[bin])))
-                    .collect();
-                let after: Vec<f64> = (0..ROOM_BINS)
-                    .map(|bin| {
-                        sum(&mut gains
-                            .iter()
-                            .enumerate()
-                            .map(|(pair, gain)| gain[bin] * room[pair % filters.outputs][bin]))
-                    })
-                    .collect();
-                bass_level(&after) - bass_level(&before)
+                let before = &mut (0..ROOM_BINS).map(|bin| room.iter().map(|x| x[bin]).sum());
+                level(&mut Self::heard(room, gains).into_iter()) - level(before)
             })
             .collect();
         mean(&moved)
     }
 
+    /// The most any spot is over the limits on early and late energy.
+    fn over_parts(&self, gains: &[Vec<Complex64>]) -> [f64; PARTS.len()] {
+        let transform = Transform::new(design::RATE);
+        let early = limits::LATENCY as f64 / f64::from(SAMPLE_RATE)
+            - design::CENTRE as f64 / design::RATE as f64;
+        let mut worst = [f64::NEG_INFINITY; PARTS.len()];
+        for room in &self.rooms {
+            let after: Vec<Complex64> = Self::heard(room, gains)[..BINS]
+                .iter()
+                .enumerate()
+                .map(|(bin, x)| x * Complex64::cis(TAU * bin as f64 * early))
+                .collect();
+            let over = over_parts(&transform, room, &after);
+            for (worst, over) in worst.iter_mut().zip(over) {
+                *worst = worst.max(over);
+            }
+        }
+        worst
+    }
+
     fn trial(&self, settings: Settings) -> Trial {
-        let powers: Vec<Vec<f64>> = (0..self.rooms.len())
+        let sounds: Vec<Vec<Complex64>> = (0..self.rooms.len())
             .map(|out| {
                 let taps = self.design(|spot| spot != out, settings, 0.0, TRIAL_STEPS);
                 played(&self.rooms[out], Some(&taps))
             })
             .collect();
+        let transform = Transform::new(design::RATE);
+        let over: Vec<[f64; PARTS.len()]> = sounds
+            .iter()
+            .zip(&self.rooms)
+            .map(|(sound, room)| over_parts(&transform, room, sound))
+            .collect();
+        let powers: Vec<Vec<f64>> = sounds.iter().map(|sound| power(sound)).collect();
         let after = judge(&self.smoother, &self.playable, &powers);
         Trial {
             settings,
             powers,
             after,
             new_seat: self.leave_seats_out(settings),
+            over_parts: std::array::from_fn(|part| {
+                mean(&over.iter().map(|over| over[part]).collect::<Vec<_>>())
+            }),
         }
     }
 
@@ -328,7 +395,7 @@ impl Bench {
                 (0..self.rooms.len())
                     .filter(|spot| self.seats[*spot] == *seat)
                     .map(|spot| {
-                        let power = played(&self.rooms[spot], Some(&taps));
+                        let power = power(&played(&self.rooms[spot], Some(&taps)));
                         self.smoother.unevenness_in(&power, &self.playable)
                             / self.before.playable[spot]
                     })
@@ -346,7 +413,11 @@ impl Bench {
                 .collect();
             self.smoother.smooth(&sum).iter().map(|x| db(*x)).collect()
         };
-        let untouched: Vec<Vec<f64>> = self.rooms.iter().map(|room| played(room, None)).collect();
+        let untouched: Vec<Vec<f64>> = self
+            .rooms
+            .iter()
+            .map(|room| power(&played(room, None)))
+            .collect();
         let before = average(&untouched);
         let level = mean(&before);
         let round = |values: Vec<f64>| -> Vec<f64> {
@@ -388,7 +459,10 @@ pub fn solve(layout: Layout, measurements: &[Measurement]) -> Result<Solution, S
         .collect();
     let edges = low_edges(&rooms, layout.lfe());
     let playable = playable(&edges, &smoother);
-    let untouched: Vec<Vec<f64>> = rooms.iter().map(|room| played(room, None)).collect();
+    let untouched: Vec<Vec<f64>> = rooms
+        .iter()
+        .map(|room| power(&played(room, None)))
+        .collect();
     let bench = Bench {
         layout,
         seats: measurements.iter().map(|m| m.seat).collect(),
@@ -465,12 +539,33 @@ mod tests {
         assert!(!improves(&judged(14.0, [7.7; 3]), &before, &[1, 2, 3]));
         // One seat that loses is enough, and so is a loss on the README's measure.
         assert!(!improves(
-            &judged(14.0, [2.0, 2.0, 4.6]),
+            &judged(14.0, [2.0, 2.0, 4.8]),
             &before,
             &[1, 2, 3]
         ));
         assert!(!improves(&judged(18.1, [2.0; 3]), &before, &[1, 2, 3]));
         assert!(improves(&judged(17.9, [2.0; 3]), &before, &[1, 2, 3]));
+    }
+
+    #[test]
+    fn a_design_that_rings_at_left_out_spots_is_refused() {
+        let judged = |unevenness: f64| Judged {
+            whole: vec![unevenness; 3],
+            playable: vec![unevenness; 3],
+        };
+        let mut trial = Trial {
+            settings: SETTINGS[0],
+            powers: Vec::new(),
+            after: judged(2.0),
+            new_seat: Some(0.5),
+            over_parts: [-1.0; PARTS.len()],
+        };
+        assert!(trial.helps(&judged(6.0), &[1, 2, 3]));
+        for part in 0..PARTS.len() {
+            trial.over_parts = [-1.0; PARTS.len()];
+            trial.over_parts[part] = 0.5;
+            assert!(!trial.helps(&judged(6.0), &[1, 2, 3]));
+        }
     }
 
     #[test]
