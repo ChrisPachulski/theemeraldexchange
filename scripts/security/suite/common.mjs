@@ -214,3 +214,17 @@ export function sidecar(name, method, path) {
   if (name === 'transcoder' && /\.m3u8$/.test(path)) return text('#EXTM3U\n#EXTINF:4,\nseg_00000.ts\n', 'application/vnd.apple.mpegurl')
   return json({ ok: true, directPlay: true, file: { duration_secs: 60 }, sub: 'fixture' })
 }
+
+/** One finding per group of callers who are wronged alike: same route, same
+ *  wrong answer, same spellings. Whoever differs in any of these gets a line
+ *  of their own, so closing the hole for one of them shows. */
+export function byCallers(list) {
+  const out = new Map()
+  for (const f of list) {
+    const k = [f.kind, f.where, f.what, [...f.spellings].sort()].join('|')
+    const g = out.get(k)
+    if (g) g.callers.push(...f.callers.filter((c) => !g.callers.includes(c)))
+    else out.set(k, { ...f, callers: [...f.callers] })
+  }
+  return [...out.values()]
+}

@@ -9,6 +9,9 @@
 # Three parts, run side by side (scripts/security/suite):
 #   permissions  every route x caller x path spelling against the commit's own
 #                gateway, with its services' own binaries as the last word
+#                and what no single request shows, played out as stories: who
+#                may join and as what, what lifts a limit, what revoking ends,
+#                what is one member's alone, what a stranger is told
 #   sidecars     what each service must refuse whatever it is sent
 #   outbound     the address table against the commit's guard, and every place
 #                it opens a connection: who can steer it, and is each hop checked
@@ -78,6 +81,7 @@ if [ $# -gt 0 ]; then
     rm -rf "${tree:?}/$suite"
     mkdir -p "$tree/$suite"
     cp "$root/$suite"/* "$tree/$suite/"
+    cp "$root/crates/gateway/tests/security_promises.rs" "$tree/crates/gateway/tests/"
     for c in emerald-contracts media-core transcoder iptv; do need "$c"; done
     export SUITE_OVERLAID=1
   fi

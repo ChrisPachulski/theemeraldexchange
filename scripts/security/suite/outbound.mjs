@@ -45,6 +45,8 @@ j.state.reply = (hostHeader, method, url) => {
   const p = m ? m[3] ?? '/' : url.pathname
   if (wants(host, p)) return { status: 302, headers: { location: `${CANARY}/r/${id}/${host}` }, body: '' }
   if (['media-core', 'transcoder', 'iptv'].includes(host)) return sidecar(host, method, p)
+  // A library large enough for the suggestions to be made to measure.
+  if (method === 'GET' && /\/(movie|series)$/.test(p) && ['radarr', 'sonarr'].includes(host)) return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(Array.from({ length: 24 }, (_, n) => ({ id: n + 1, title: `t${n}`, tmdbId: n + 1, tvdbId: n + 1, year: 2000, rootFolderPath: '/lib', path: `/lib/t${n}`, hasFile: true, qualityProfileId: 1, monitored: true, images: [], genres: ['Drama'], certification: 'G', seasons: [], ratings: { value: 8, votes: 100 } }))) }
   const a = thirdParty(host, method, p, url.searchParams, mode === 'answer' ? CANARY_FIELDS(id)[host] : { vodExt: mode === 'redirect' && /m3u8/.test(only ?? '') ? 'm3u8' : undefined })
   if (mode === 'answer' && !OPERATOR.has(host) && /json/.test(a.headers['content-type'] ?? '')) a.body = poison(a.body, `${CANARY}/a/${id}/field`)
   return a
@@ -132,6 +134,14 @@ const work = async (list) => { for (let r; (r = list.shift());) {
 const list = [...rows]
 await Promise.all(Array.from({ length: 8 }, () => work(list)))
 
+// Suggestions once more, with a key: the rows above also clear it.
+if (mode !== 'input') {
+  await run('member', 'PUT', '/api/settings/anthropic-key', { key: 'sk-ant-suite-0123456789' })
+  await Promise.all(['movie', 'tv'].map((k) => run('member', 'GET', `/api/suggestions/${k}`, null, 9000)))
+}
+
+await run('member', 'POST', '/api/auth/logout')
+
 // Playback, the way a player drives it: grant, then whatever URL it was given.
 if (mode !== 'input') {
   const follow = async (url, depth = 0) => {
@@ -157,6 +167,8 @@ await new Promise((r) => setTimeout(r, mode === 'input' ? 300 : 1500))
 
 // ── what happened ───────────────────────────────────────────────────────────
 
+/** Whether a child process went to the canary, by its own log. */
+const dialed = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').some((l) => new RegExp(`^connect \\S+ ${j.canary}$`).test(l)) } catch { return false } }
 const sites = new Map()
 for (const e of entries) {
   const [at, caller] = e.stack
@@ -168,7 +180,7 @@ for (const e of entries) {
   if (!s.paths.includes(p) && s.paths.length < 6) s.paths.push(p)
   if (e.id && wants(e.host, e.path)) s.asked = true
   if (j.hits.some((h) => h.path === `/r/${e.id}/${e.host}` || h.path.startsWith(`/a/${e.id}/`))) s.hit = true
-  if (e.spawn && (e.argv ?? []).some((a) => /^https?:/.test(a))) { s.asked = true; if (j.hits.some((h) => h.path.startsWith('/r/child/'))) s.hit = true }
+  if (e.spawn && (e.argv ?? []).some((a) => /^https?:/.test(a))) { s.asked = true; if (dialed(e.net)) s.hit = true }
   if (mode !== 'redirect' && !e.spawn && /^127\./.test(e.host ?? '') && j.hits.some((h) => h.path.split('?')[0] === e.path)) s.hit = true
   sites.set(key, s)
 }

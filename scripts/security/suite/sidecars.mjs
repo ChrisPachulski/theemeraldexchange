@@ -14,7 +14,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { MARK, PANEL_HOST, SECRETS, SUBS, hkdf, jweEncrypt, now, panel, principal, refused, rowFor, streamToken } from './common.mjs'
+import { MARK, PANEL_HOST, SECRETS, SUBS, byCallers, hkdf, jweEncrypt, now, panel, principal, refused, rowFor, streamToken } from './common.mjs'
 import { SIDECARS, sidecarRoutes } from './inventory.mjs'
 import { FEED, insertRow, jail, library, redirectTo, sleep, start } from './services.mjs'
 import { ADDRESSES, SPELLINGS, tableName } from './addresses.mjs'
@@ -497,9 +497,8 @@ if (fs.existsSync(matrixFile)) await section("replay of the gateway's requests",
   const byRoute = new Map()
   for (const p of pending) {
     const s = svc[p.svc]
-    const surface = p.route
-    const group = byRoute.get(surface) ?? { ...p, callers: new Set(), spellings: new Set(), unproven: null, got: null }
-    byRoute.set(surface, group)
+    const group = byRoute.get(p.route) ?? { ...p, who: new Map(), unproven: null }
+    byRoute.set(p.route, group)
     if (!s) { group.unproven = `${p.svc} did not run`; continue }
     const own = { collections: ids.collection, podcasts: ids.podcast }
     const at = p.path.replace(/^(\/api\/media\/(collections|podcasts)\/)(1|%31)/, (x, a, k) => (own[k] === undefined ? x : a + own[k]))
@@ -519,16 +518,18 @@ if (fs.existsSync(matrixFile)) await section("replay of the gateway's requests",
       // caller. Only a cap or a bound token could, and those are the gateway's.
       if (p.access === 'admin' || p.access === 'token') { group.unproven ??= `the service answers ${r.status} to everyone`; continue }
     }
-    for (const c of p.callers) group.callers.add(c)
-    for (const x of p.spellings) group.spellings.add(x)
-    group.got = Math.min(group.got ?? 999, r.status)
-    group.example ??= p.example
+    for (const [c, spelled] of Object.entries(p.by)) {
+      const w = group.who.get(c) ?? { got: 999, spellings: new Set() }
+      w.got = Math.min(w.got, r.status)
+      for (const x of spelled) w.spellings.add(x)
+      group.who.set(c, w)
+    }
   }
   for (const g of byRoute.values()) {
-    if (g.got) {
+    if (g.who.size) {
       const why = { rated: 'a title above the rating cap', uncapped: 'what a rating cap closes', admin: "an administrator's route", internal: "another service's route", token: 'a route that needs its own stream token', member: 'a signed-in route' }[g.access]
-      findings.push({ part: 'permissions', kind: 'reached', where: g.route, what: `${why} is passed on to ${g.svc}, which does not refuse it (${g.got})`, callers: [...g.callers], spellings: [...g.spellings], example: g.example, proof: 'behaviour' })
-    } else if (g.unproven) unproven.push({ where: g.route, why: `passed on to ${g.svc}; ${g.unproven}`, callers: g.callers.size ? [...g.callers] : [] })
+      findings.push(...byCallers([...g.who].map(([c, w]) => ({ part: 'permissions', kind: 'reached', where: g.route, what: `${why} is passed on to ${g.svc}, which does not refuse it (${w.got})`, callers: [c], spellings: [...w.spellings], example: g.example, proof: 'behaviour' }))))
+    } else if (g.unproven) unproven.push({ where: g.route, why: `passed on to ${g.svc}; ${g.unproven}`, callers: g.callers })
   }
 })
 else if (fs.existsSync(path.join(tree, 'server/app.ts'))) notRun.push({ what: "replay of the gateway's requests", why: 'the permission part produced nothing to replay' })

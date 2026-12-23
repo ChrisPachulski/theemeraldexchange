@@ -11,6 +11,7 @@ import dns from 'node:dns'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
+import net from 'node:net'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -19,7 +20,7 @@ import { MARK, PANEL_HOST, SECRETS, SUBS, readPrincipal, sidecar, thirdParty } f
 
 export const als = new AsyncLocalStorage()
 export const strays = [] // what was sent outside any inbound request
-export const state = { panel: {}, onFetch: null, resolve: null, serviceHas: null }
+export const state = { panel: {}, onFetch: null, resolve: null, serviceHas: null, reply: null, said: null }
 
 const SIDECAR_HOSTS = { 'media-core': 'media-core', transcoder: 'transcoder', iptv: 'iptv' }
 
@@ -100,12 +101,20 @@ function patch(tree, mode, listeners) {
       const to = state.real?.test(url.hostname) || /^(127\.|\[|\d+$|localhost$)/.test(url.hostname) ? url.toString()
         : `http://127.0.0.1:${listeners.names}/@${entry.id}@${url.hostname}${url.pathname}${url.search}`
       const { dispatcher, ...rest } = init
-      return realFetch(to, { ...rest, method, headers, ...(body != null ? { body, duplex: 'half' } : {}) })
+      const real = { ...rest, method, headers, ...(body != null ? { body, duplex: 'half' } : {}) }
+      if (!dispatcher) return realFetch(to, real)
+      // A dispatcher may check or pin the address it dials, so it dials every
+      // real one: a literal, a name that turns, and wherever a redirect leads.
+      if (to === url.toString()) return realFetch(to, { ...real, dispatcher })
+      const hop = await realFetch(to, { ...real, redirect: 'manual' })
+      if (rest.redirect === 'manual' || hop.status < 300 || hop.status > 399 || !hop.headers.get('location')) return hop
+      if (rest.redirect === 'error') throw new TypeError('fetch failed')
+      return realFetch(new URL(hop.headers.get('location'), url), { ...rest, headers, dispatcher })
     }
-    const a = entry.svc && state.serviceHas && !state.serviceHas(entry.svc, method, url.pathname)
+    const a = state.reply?.(url, method, headers, entry.body) ?? (entry.svc && state.serviceHas && !state.serviceHas(entry.svc, method, url.pathname)
       ? { status: 404, headers: {}, body: '' } // no such route in that service
       : entry.svc ? sidecar(entry.svc, method, url.pathname)
-      : thirdParty(url.hostname, method, url.pathname, url.searchParams, state.panel)
+      : thirdParty(url.hostname, method, url.pathname, url.searchParams, state.panel))
     const res = new Response([204, 304].includes(a.status) ? null : a.body, { status: a.status, headers: a.headers })
     Object.defineProperty(res, 'url', { value: url.toString() })
     return res
@@ -123,17 +132,37 @@ function patch(tree, mode, listeners) {
     mod.get = (...a) => { const r = mod.request(...a); r.end(); return r }
   }
 
+  // Whoever dials, and through whatever resolver: this machine or nowhere.
+  const dial = net.Socket.prototype.connect
+  net.Socket.prototype.connect = function (...args) {
+    const o = Array.isArray(args[0]) ? args[0][0] : args[0]
+    const host = o && typeof o === 'object' ? o.host : typeof args[1] === 'string' ? args[1] : null
+    const local = (a) => /^(127\.|::1$|0\.0\.0\.0$|::$|localhost$|::ffff:127\.)/.test(a)
+    if (!host || o?.path || local(host)) return dial.apply(this, args)
+    const cb = Array.isArray(args[0]) ? args[0][1] : args.find((a) => typeof a === 'function')
+    ;(o?.lookup ?? dns.lookup)(host, { all: false }, (err, a) => {
+      const to = Array.isArray(a) ? a[0]?.address : a
+      if (err || !to || !local(to)) return this.destroy(err ?? Object.assign(new Error(`suite: ${host} is not here`), { code: 'ECONNREFUSED' }))
+      dial.call(this, { ...o, port: o?.port ?? args[0], host: to, lookup: undefined }, cb)
+    })
+    return this
+  }
+
   const real = { ...child }
   const ran = (kind, args) => {
     const file = args[0]
     const argv = Array.isArray(args[1]) ? args[1] : []
-    note({ spawn: file, argv: argv.map(String), env: (args.find((a) => a && !Array.isArray(a) && typeof a === 'object')?.env) ?? null,
+    const entry = note({ spawn: file, argv: argv.map(String), env: (args.find((a) => a && !Array.isArray(a) && typeof a === 'object')?.env) ?? null,
       host: null, svc: null, method: 'SPAWN', path: file, headers: {}, claims: null, stack: site(tree) })
-    return { opts: args.find((a) => a && !Array.isArray(a) && typeof a === 'object') ?? {}, cb: args.find((a) => typeof a === 'function') }
+    return { entry, opts: args.find((a) => a && !Array.isArray(a) && typeof a === 'object') ?? {}, cb: args.find((a) => typeof a === 'function') }
   }
   child.spawn = (...a) => {
-    const { opts } = ran('spawn', a)
-    if (listeners.ffmpeg && /ffmpeg$/.test(a[0])) return real.spawn('ffmpeg', a[1], { ...opts, env: { ...(opts.env ?? process.env), ...listeners.ffmpeg } })
+    const { opts, entry } = ran('spawn', a)
+    if (listeners.ffmpeg && /ffmpeg$/.test(a[0])) {
+      // Its own log of what it dialed, so one site's child is not another's.
+      entry.net = `${listeners.ffmpeg.NETJAIL_LOG}.${++entries}`
+      return real.spawn('ffmpeg', a[1], { ...opts, env: { ...(opts.env ?? process.env), ...listeners.ffmpeg, NETJAIL_LOG: entry.net } })
+    }
     return real.spawn('/bin/false', [], { stdio: opts.stdio })
   }
   child.execFile = (...a) => { const { opts, cb } = ran('execFile', a); return real.execFile('/bin/false', [], { timeout: 1000, encoding: opts.encoding }, cb) }
@@ -161,7 +190,7 @@ function patch(tree, mode, listeners) {
 }
 
 /** media.db by the commit's own migrations, with a title on each side of PG. */
-function mediaDb(tree, Database, file) {
+export function mediaDb(tree, Database, file, more = []) {
   const dir = path.join(tree, 'crates/media-core/migrations')
   const db = new Database(file)
   for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
@@ -171,6 +200,10 @@ function mediaDb(tree, Database, file) {
   for (const id of rows(6)) insert(db, 'media_files', { id, path: `/lib/${id}.mp4`, size_bytes: 4, mtime: '0', container: 'mp4',
     duration_secs: 60, video_codec: 'h264', video_height: 1080, audio_tracks_json: '[]', subtitle_tracks_json: '[]', scanned_at: '0' })
   for (const id of rows(4)) insert(db, 'movies', { id, tmdb_id: id, title: `m${id}`, added_at: '0', file_id: id })
+  for (const id of more) {
+    insert(db, 'media_files', { id, path: `/lib/${id}.mp4`, size_bytes: 4, mtime: '0', container: 'mp4', duration_secs: 60, video_codec: 'h264', video_height: 1080, audio_tracks_json: '[]', subtitle_tracks_json: '[]', scanned_at: '0' })
+    insert(db, 'movies', { id, tmdb_id: id, title: `m${id}`, added_at: '0', file_id: id })
+  }
   for (const id of rows(2)) {
     insert(db, 'shows', { id, tmdb_id: id, tvdb_id: id, title: `s${id}`, added_at: '0' })
     insert(db, 'episodes', { id, show_id: id, season: 1, episode: 1, file_id: id + 4 })
@@ -193,17 +226,17 @@ export function insert(db, table, row) {
   return true
 }
 
-export async function boot(tree, dir, { mode = 'record', listeners = {}, over = {} } = {}) {
+export async function boot(tree, dir, { mode = 'record', listeners = {}, over = {}, titles = [] } = {}) {
   Object.assign(process.env, environment(dir, over))
   fs.mkdirSync(dir, { recursive: true })
   fs.mkdirSync(path.join(dir, 'mux'), { recursive: true })
   fs.writeFileSync(path.join(dir, 'mux/abcdefghijk.mp4'), 'mp4')
   fs.writeFileSync(path.join(dir, 'policies.json'), JSON.stringify({ [SUBS.capped]: { maxContentRating: 'PG' } }))
   process.chdir(tree)
-  if (process.env.SUITE_VERBOSE !== '1') for (const k of ['log', 'info', 'warn', 'error', 'debug']) console[k] = () => {}
+  if (process.env.SUITE_VERBOSE !== '1') for (const k of ['log', 'info', 'warn', 'error', 'debug']) console[k] = (...a) => { state.said?.push(util.format(...a)) }
   const need = createRequire(path.join(tree, 'package.json'))
   const Database = need('better-sqlite3')
-  mediaDb(tree, Database, process.env.MEDIA_DB_PATH)
+  mediaDb(tree, Database, process.env.MEDIA_DB_PATH, titles)
   patch(tree, mode, listeners)
   const load = (rel) => import(pathToFileURL(path.join(tree, rel)).href)
   const optional = async (rel) => { try { return await load(rel) } catch { return {} } }
