@@ -190,7 +190,7 @@ pub(crate) const ALT_AUDIO_TS_OFFSET_SECS: u32 = 30;
 /// correct live semantics; anything unrecognized is treated as FINITE — the
 /// failure mode of a mislabeled live stream (premature ENDLIST on upstream
 /// death) is more recoverable than every movie ending in a livelocked player.
-fn is_live_media_kind(kind: &str) -> bool {
+pub(crate) fn is_live_media_kind(kind: &str) -> bool {
     matches!(
         kind.trim().to_ascii_lowercase().as_str(),
         "live" | "iptv" | "channel"
@@ -210,6 +210,20 @@ fn is_live_media_kind(kind: &str) -> bool {
 /// an input `-ss` ffmpeg rebases timestamps to 0, so a resume needs no other
 /// value. Stream copies cannot be padded and are not covered.
 pub const AUDIO_START_PAD_FILTER: &str = "aresample=first_pts=0";
+
+/// True for the ffmpeg stderr lines that mean the SOURCE is damaged (as
+/// opposed to a bad argv or a dead disk): the copy-remux child prints one
+/// and exits at the first packet its bitstream filter cannot parse.
+pub fn is_damage_stderr_line(line: &str) -> bool {
+    line.contains("Invalid data found when processing input")
+        || line.contains("Error applying bitstream filters")
+}
+
+/// ffmpeg's exit status for `AVERROR_INVALIDDATA` (its low byte): how a
+/// copy-remux child that died on a damaged packet exits on ffmpeg 6.x.
+/// ffmpeg 5.1 exits 1 for every error, so the stderr line
+/// ([`is_damage_stderr_line`]) is the signal that works on both.
+pub const FFMPEG_EXIT_INVALID_DATA: i32 = 183;
 
 /// Everything [`ffmpeg_args_for`] needs to assemble one ffmpeg invocation.
 #[derive(Clone, Copy)]
@@ -259,6 +273,10 @@ pub struct ArgSpec<'a> {
     /// the even-dimension handling (see [`EVEN_CROP_FILTER`]); `false`, which
     /// includes "not probed", leaves every argv exactly as it was.
     pub source_odd_size: bool,
+    /// Milliseconds added to `start_secs`. Only a damage repair sets it: the
+    /// re-encode must pick the film up exactly where the kept segments end, or
+    /// everything timed against the playlist (subtitles) is off after it.
+    pub start_millis: u32,
 }
 
 /// Build the ffmpeg argument vector for a transcode plan (software-decode path).
@@ -310,6 +328,7 @@ pub fn ffmpeg_args_hw(
         source_avg_kbps: None,
         client_max_kbps: None,
         source_odd_size: false,
+        start_millis: 0,
     })
 }
 
@@ -332,6 +351,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         source_avg_kbps,
         client_max_kbps,
         source_odd_size,
+        start_millis,
     } = *spec;
     let (video, audio, subtitle, segment_format, audio_index, extra_audio, alt_audio) = match plan {
         TranscodePlan::DirectPlay { .. } => return Vec::new(),
@@ -479,9 +499,13 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     }
 
     // Seek BEFORE input for fast keyframe seek (§4.2). Omit at 0.
-    if start_secs > 0 {
+    if start_secs > 0 || start_millis > 0 {
         push(&mut a, "-ss");
-        a.push(start_secs.to_string());
+        a.push(if start_millis == 0 {
+            start_secs.to_string()
+        } else {
+            format!("{start_secs}.{start_millis:03}")
+        });
     }
 
     // Real-time input pacing (`-re`) is for LIVE sources ONLY. A live remux
@@ -1366,6 +1390,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         })
     }
 
@@ -1516,6 +1541,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
@@ -1730,6 +1756,27 @@ mod tests {
     }
 
     #[test]
+    fn damage_is_recognised_from_ffmpeg_stderr() {
+        // Lines captured from ffmpeg 6.1.1 and 5.1.9 on the rig's corrupt
+        // fixtures. 5.1 prints the muxer's line too, then the last one, and
+        // exits 1 instead of 183.
+        for line in [
+            "av_interleaved_write_frame(): Invalid data found when processing input",
+            "[mpegts @ 0x56431312ef00] Error applying bitstream filters to an output packet for stream #0: Invalid data found when processing input",
+            "[aost#0:1/copy @ 0x56431312e880] Error submitting a packet to the muxer: Invalid data found when processing input",
+        ] {
+            assert!(is_damage_stderr_line(line), "{line}");
+        }
+        for line in [
+            "[libx264 @ 0x1] width not divisible by 2 (853x479)",
+            "/lib/a.mkv: No such file or directory",
+            "[hls @ 0x1] Non-monotonic DTS in output stream 0:0",
+        ] {
+            assert!(!is_damage_stderr_line(line), "{line}");
+        }
+    }
+
+    #[test]
     fn copy_remux_does_not_force_keyframes() {
         // A copy-remux has no encoder to force keyframes on; it cuts at the
         // source's own keyframes. Forcing here would be a no-op flag at best.
@@ -1895,6 +1942,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size,
+            start_millis: 0,
         })
     }
 
@@ -2534,6 +2582,7 @@ mod tests {
             source_avg_kbps: Some(4_000),
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         })
         .join(" ");
         assert!(j.contains("-b:v 3600k"), "source cap must apply: {j}");
@@ -2552,6 +2601,7 @@ mod tests {
             source_avg_kbps: Some(40_000),
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         })
         .join(" ");
         assert!(j.contains("-b:v 10000k"), "rich source keeps ladder: {j}");
@@ -2617,6 +2667,7 @@ mod tests {
                 source_avg_kbps: None,
                 client_max_kbps: Some(4_000),
                 source_odd_size: false,
+                start_millis: 0,
             })
             .join(" ");
             assert!(
@@ -2748,6 +2799,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
@@ -2767,6 +2819,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
@@ -2952,6 +3005,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         });
         let j = args.join(" ");
         let vf_idx = args.iter().position(|s| s == "-vf").expect("missing -vf");
@@ -2989,6 +3043,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         });
         let joined = args.join(" ");
         let vf = args
@@ -3030,6 +3085,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         });
         let j = args.join(" ");
         assert!(j.contains("-hwaccel vaapi"), "hevc keeps VAAPI decode: {j}");

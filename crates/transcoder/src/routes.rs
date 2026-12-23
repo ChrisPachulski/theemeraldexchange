@@ -1004,10 +1004,12 @@ async fn session_manifest(
         return m3u8_response(body);
     }
 
-    let Some(path) = state.sessions.manifest_path(&id).await else {
+    // The on-disk playlist, with #EXT-X-ENDLIST only once the title has
+    // really finished (a dying ffmpeg writes one too; see media_playlist).
+    let Some(playlist) = state.sessions.media_playlist(&id).await else {
         return session_not_found(); // reaped between the owner check and here
     };
-    match tokio::fs::read(&path).await {
+    match playlist {
         // The manifest is a small, live document (EVENT playlist grows until
         // ENDLIST): never cache it, and never let the tunnel edge hold it.
         Ok(bytes) => (
@@ -1232,6 +1234,9 @@ async fn session_segment(
     // tunnel entirely.
     match tokio::fs::File::open(&path).await {
         Ok(file) => {
+            // From here the client holds these bytes (and may cache them for
+            // good): a damage repair must not put other media under the name.
+            state.sessions.note_segment_served(&id, &segment).await;
             let stream = tokio_util::io::ReaderStream::new(file);
             (
                 StatusCode::OK,

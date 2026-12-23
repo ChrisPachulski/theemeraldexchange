@@ -211,6 +211,29 @@ struct Session {
     /// a keyframe map is numbered from its resume point, so it keeps serving
     /// its on-disk playlist even after the cache warms.
     on_grid: bool,
+    /// A client was handed the synthesized WHOLE-TITLE playlist (native
+    /// clients, see [`SessionManager::vod_manifest`]). It lists every segment
+    /// of the film up front on the source's keyframe grid and is not read
+    /// again, so the session's segments must stay on that grid: a damage
+    /// repair, which cuts every 2 s, is not done for such a session.
+    whole_title_playlist_served: bool,
+    /// The main ffmpeg child reached the end of the title and exited cleanly.
+    /// Only then is `#EXT-X-ENDLIST` on the on-disk playlist true (see
+    /// [`SessionManager::media_playlist`]). Cleared by every respawn.
+    finished: bool,
+    /// Highest main-pipeline segment a client has fetched. A damage repair
+    /// never replaces a segment at or below it.
+    max_served_segment: Option<u64>,
+    /// The source has been seen to be damaged and the session's plan was
+    /// switched from a stream copy to a re-encode (see
+    /// [`SessionManager::begin_damage_repair`]); set once.
+    tolerant: bool,
+    /// Source position the next crash respawn resumes at, set by a damage
+    /// repair; taken (cleared) by that respawn.
+    repair_resume_secs: Option<f64>,
+    /// Milliseconds past `start_secs` the current child was started at; only a
+    /// damage repair starts off a whole second.
+    start_millis: u32,
     /// First segment number (`-start_number`) of the CURRENT ffmpeg child.
     /// 0 for the initial spawn; each respawn advances it past the furthest
     /// segment already written so numbering stays monotonic for the session's
@@ -708,6 +731,179 @@ fn crash_resume_secs(spawn_secs: u64, prev_number: u64, next_number: u64) -> u64
     spawn_secs + next_number.saturating_sub(prev_number) * u64::from(crate::args::HLS_SEGMENT_SECS)
 }
 
+/// What ONE ffmpeg child printed on stderr, as far as source damage goes.
+/// Each spawn gets its own, so nothing an earlier child (or a reader that
+/// outlived its child) printed can count for a later one.
+#[derive(Default)]
+struct StderrTail {
+    /// Non-empty lines read so far.
+    lines: std::sync::atomic::AtomicU64,
+    /// Number (1-based) of the last line that named source damage; 0 = none.
+    last_damage: std::sync::atomic::AtomicU64,
+}
+
+/// A damage line counts only among a child's LAST lines. ffmpeg prints the
+/// error that ends the run at the very end (two or three lines); the same
+/// words in a warning long before an unrelated death (a kill, a full disk)
+/// must not turn a healthy copy into a re-encode.
+const DAMAGE_TAIL_LINES: u64 = 8;
+
+impl StderrTail {
+    fn note(&self, line: &str) {
+        let n = self.lines.fetch_add(1, Ordering::SeqCst) + 1;
+        if crate::args::is_damage_stderr_line(line) {
+            self.last_damage.store(n, Ordering::SeqCst);
+        }
+    }
+
+    /// True when the child's closing lines named source damage. Meaningful
+    /// once the stderr has been read to its end.
+    fn died_of_damage(&self) -> bool {
+        let last = self.last_damage.load(Ordering::SeqCst);
+        last > 0 && self.lines.load(Ordering::SeqCst) - last < DAMAGE_TAIL_LINES
+    }
+}
+
+/// The stderr of a session's CURRENT child (see `SessionManager::stderr_watch`).
+struct StderrWatch {
+    /// The reader task; finishes at the child's stderr EOF.
+    reader: tokio::task::JoinHandle<()>,
+    tail: Arc<StderrTail>,
+}
+
+/// How long the supervisor waits for a dead child's stderr to be read to the
+/// end before it decides whether the child died of the source.
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How long [`copy_start_secs`] may take. Its answer decides where a damaged
+/// film resumes, the film is already interrupted, and the box is at its
+/// busiest exactly when several titles play: waiting is right, a wrong
+/// position is not. (It was 2 s, which a loaded machine can exceed.)
+const COPY_START_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Title time of the first picture a stream copy of `path` starts with when
+/// asked to start at `start_secs`: the keyframe before it. ffmpeg itself is
+/// asked, with the seek the session uses, so the two cannot disagree. Reads
+/// one packet; `None` on any failure or after [`COPY_START_PROBE_TIMEOUT`].
+async fn copy_start_secs(ffmpeg_bin: &str, path: &str, start_secs: u64) -> Option<f64> {
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.args([
+        "-v",
+        "error",
+        "-nostdin",
+        "-copyts",
+        "-start_at_zero",
+        "-ss",
+    ])
+    .arg(start_secs.to_string())
+    .args(["-protocol_whitelist", "file", "-i", path])
+    .args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1"])
+    .args(["-f", "framecrc", "-"])
+    .stdin(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    let out = crate::keyframes::output_within(&mut cmd, COPY_START_PROBE_TIMEOUT).await?;
+    first_packet_secs(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The first packet's time in ffmpeg's `framecrc` listing: a `#tb 0: 1/1000`
+/// header, then `stream, dts, pts, …` lines.
+fn first_packet_secs(listing: &str) -> Option<f64> {
+    let base = listing.lines().find_map(|l| l.strip_prefix("#tb 0:"))?;
+    let (num, den) = base.trim().split_once('/')?;
+    let (num, den): (f64, f64) = (num.parse().ok()?, den.parse().ok()?);
+    let packet = listing.lines().find(|l| !l.starts_with('#'))?;
+    let pts: f64 = packet.split(',').nth(2)?.trim().parse().ok()?;
+    let secs = pts * num / den;
+    (secs.is_finite() && secs >= 0.0).then_some(secs)
+}
+
+/// `playlist` without its `#EXT-X-ENDLIST` line (see
+/// [`SessionManager::media_playlist`]). Returned untouched when there is none.
+fn without_endlist(playlist: Vec<u8>) -> Vec<u8> {
+    const TAG: &[u8] = b"#EXT-X-ENDLIST";
+    if !playlist.windows(TAG.len()).any(|w| w == TAG) {
+        return playlist;
+    }
+    let mut out = Vec::with_capacity(playlist.len());
+    for line in playlist.split_inclusive(|b| *b == b'\n') {
+        if !line.starts_with(TAG) {
+            out.extend_from_slice(line);
+        }
+    }
+    out
+}
+
+/// What a damage repair does to the on-disk playlist (see
+/// [`SessionManager::begin_damage_repair`]).
+#[derive(Debug, PartialEq)]
+struct DamageCut {
+    /// The playlist to leave on disk: the entries that stay, without
+    /// `#EXT-X-ENDLIST`. `None` when no entry stays (the file is removed and
+    /// the tolerant child starts the playlist afresh).
+    playlist: Option<String>,
+    /// Seconds of media the CURRENT child wrote that stay: how far past the
+    /// child's first picture the tolerant child resumes.
+    kept_secs: f64,
+}
+
+/// Decide what survives of a playlist whose writer died on a damaged packet.
+///
+/// The LAST listed segment is the one it died in: ffmpeg lists it, truncated,
+/// together with `#EXT-X-ENDLIST`, on its way out. The muxer only stops at a
+/// packet it cannot parse at all; packets damaged less badly pass into the
+/// segments before that one (a decoder still chokes on them), so the segment
+/// BEFORE the last is suspect too. Both are cut and written again by the
+/// tolerant child, except:
+/// * a segment a client already fetched (`max_served`) is never replaced, and
+/// * a segment of an EARLIER child (`index < current_first`) is never
+///   replaced: its timeline is not this child's to rewrite.
+///
+/// Nothing ahead of the damage is skipped: the resume point is the end of
+/// what stays, so the tolerant child at worst writes again what was cut.
+fn plan_damage_cut(playlist: &str, current_first: u64, max_served: Option<u64>) -> DamageCut {
+    let lines: Vec<&str> = playlist.lines().collect();
+    // (line of the URI, segment index, EXTINF seconds), in playlist order.
+    let mut entries: Vec<(usize, u64, f64)> = Vec::new();
+    let mut extinf = 0.0;
+    for (n, line) in lines.iter().enumerate() {
+        if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            extinf = rest
+                .split(',')
+                .next()
+                .and_then(|d| d.trim().parse::<f64>().ok())
+                .unwrap_or(0.0);
+        } else if let Some(idx) = segment_index(line.trim()) {
+            entries.push((n, idx, extinf));
+            extinf = 0.0;
+        }
+    }
+    let earlier = entries.iter().filter(|e| e.1 < current_first).count();
+    let served = entries
+        .iter()
+        .filter(|e| max_served.is_some_and(|m| e.1 <= m))
+        .count();
+    let keep = entries
+        .len()
+        .saturating_sub(2)
+        .max(earlier)
+        .max(served)
+        .min(entries.len());
+    let kept_secs = entries[..keep]
+        .iter()
+        .filter(|e| e.1 >= current_first)
+        .map(|e| e.2)
+        .sum::<f64>();
+    let playlist = keep.checked_sub(1).map(|last| {
+        let mut text = lines[..=entries[last].0].join("\n");
+        text.push('\n');
+        text
+    });
+    DamageCut {
+        playlist,
+        kept_secs,
+    }
+}
+
 /// Where a crash respawn resumes: `(start_number argument, first new segment)`.
 /// What the dead child finished is the timeline the new child continues, and
 /// a player behind the encoder frontier still needs it, so it stays and the
@@ -792,6 +988,11 @@ pub struct SessionManager {
     /// trick-play thumbs, alt audio). stop() aborts them: dropping a task's
     /// future drops its Child, and kill_on_drop kills the ffmpeg.
     sidecar_tasks: Arc<std::sync::Mutex<HashMap<SessionId, Vec<tokio::task::AbortHandle>>>>,
+    /// What each session's CURRENT ffmpeg child said on stderr about the
+    /// source: the reader task, and whether it saw a damage line. Kept here
+    /// rather than on the session because a child can print and die before
+    /// its session is in the map. See [`SessionManager::begin_damage_repair`].
+    stderr_watch: Arc<std::sync::Mutex<HashMap<SessionId, StderrWatch>>>,
     /// Sessions with a backfill seek in flight: AVPlayer asks for several
     /// segments at once, and each must not start its own respawn.
     backfilling: Arc<Mutex<std::collections::HashSet<SessionId>>>,
@@ -820,6 +1021,7 @@ impl SessionManager {
             warming: Arc::new(Mutex::new(std::collections::HashSet::new())),
             hot_dirs: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             sidecar_tasks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            stderr_watch: Arc::new(std::sync::Mutex::new(HashMap::new())),
             backfilling: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
     }
@@ -1060,6 +1262,7 @@ impl SessionManager {
         source_codec: Option<&str>,
         source_profile: Option<&str>,
         source_odd_size: bool,
+        start_millis: u32,
         source_avg_kbps: Option<u32>,
         client_max_kbps: Option<u32>,
         media_kind: &str,
@@ -1088,6 +1291,7 @@ impl SessionManager {
             source_avg_kbps,
             client_max_kbps,
             source_odd_size,
+            start_millis,
         });
         let mut cmd = Command::new(&self.ffmpeg_bin);
         cmd.args(&args)
@@ -1102,7 +1306,9 @@ impl SessionManager {
 
         if let Some(stderr) = child.stderr.take() {
             let id = session_id.to_string();
-            tokio::spawn(async move {
+            let tail = Arc::new(StderrTail::default());
+            let child_tail = tail.clone();
+            let reader = tokio::spawn(async move {
                 use tokio::io::{AsyncBufReadExt, BufReader};
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -1110,8 +1316,17 @@ impl SessionManager {
                     if !trimmed.is_empty() {
                         tracing::warn!(session = %id, "ffmpeg: {trimmed}");
                     }
+                    if !trimmed.is_empty() {
+                        child_tail.note(trimmed);
+                    }
                 }
             });
+            // Replaces the previous child's entry: the verdict the supervisor
+            // reads belongs to this child alone.
+            self.stderr_watch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(session_id.to_string(), StderrWatch { reader, tail });
         }
         Ok(child)
     }
@@ -1452,6 +1667,7 @@ impl SessionManager {
                 opts.source_codec.as_deref(),
                 opts.source_profile.as_deref(),
                 opts.source_odd_size,
+                0,
                 opts.source_avg_kbps,
                 opts.client_max_kbps,
                 &opts.media_kind,
@@ -1489,6 +1705,12 @@ impl SessionManager {
             start_secs: eff_start,
             requested_start_secs: opts.start_secs,
             crash_junctions: Vec::new(),
+            whole_title_playlist_served: false,
+            finished: false,
+            max_served_segment: None,
+            tolerant: false,
+            repair_resume_secs: None,
+            start_millis: 0,
             on_grid: grid.is_some(),
             start_number: eff_start_number,
             restarts: 0,
@@ -1685,7 +1907,30 @@ impl SessionManager {
             .push(task.abort_handle());
     }
 
+    /// Whether the child of `id` that just exited closed its stderr with a
+    /// source-damage line. Waits (bounded) for that child's stderr to be read
+    /// to its end first, so the answer is final; if it cannot be read to the
+    /// end in time the answer is `false`. The child's entry is consumed.
+    async fn child_died_of_damage(&self, id: &str) -> bool {
+        let watch = self
+            .stderr_watch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        let Some(StderrWatch { reader, tail }) = watch else {
+            return false;
+        };
+        match tokio::time::timeout(STDERR_DRAIN_TIMEOUT, reader).await {
+            Ok(_) => tail.died_of_damage(),
+            Err(_) => false,
+        }
+    }
+
     fn abort_sidecars(&self, session_id: &str) {
+        self.stderr_watch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
         let tasks = self
             .sidecar_tasks
             .lock()
@@ -1723,6 +1968,34 @@ impl SessionManager {
             .iter()
             .map(|(id, s)| s.info(id))
             .collect()
+    }
+
+    /// The session's on-disk media playlist as it may be SERVED: with
+    /// `#EXT-X-ENDLIST` only once the main child has finished the title.
+    ///
+    /// An ffmpeg that dies mid-title (a damaged packet, any crash) still
+    /// closes its playlist with `#EXT-X-ENDLIST` on the way out. Until the
+    /// supervisor has seen the exit and repaired or respawned, that is what
+    /// is on disk, and a client that reads it takes the film for finished at
+    /// the point of the crash: hls.js stops re-reading the playlist for good.
+    /// The window is short on an idle box and seconds long on a loaded one.
+    /// So the end marker is withheld until the title really has ended; a
+    /// client that reads the playlist a moment too early just reads it again.
+    ///
+    /// `None` = unknown session; `Some(Err)` = the playlist is not written yet.
+    pub async fn media_playlist(&self, id: &str) -> Option<std::io::Result<Vec<u8>>> {
+        let (path, finished) = {
+            let guard = self.sessions.lock().await;
+            let s = guard.get(id)?;
+            (s.manifest_path(), s.finished)
+        };
+        Some(tokio::fs::read(&path).await.map(|bytes| {
+            if finished {
+                bytes
+            } else {
+                without_endlist(bytes)
+            }
+        }))
     }
 
     /// Path to a session's playlist, if it exists in the map.
@@ -1800,9 +2073,17 @@ impl SessionManager {
         // episode on detail open), using the seconds the user spends on the detail
         // page so the cache is hot by the time Play is pressed.
         match crate::keyframes::load(&self.cache_root, std::path::Path::new(&input_path)).await {
-            Some(kf) => mark(crate::vod_manifest::synthesize_copy(
-                &kf, duration, start_secs, fmp4,
-            )),
+            Some(kf) => {
+                let list = mark(crate::vod_manifest::synthesize_copy(
+                    &kf, duration, start_secs, fmp4,
+                ));
+                if list.is_some()
+                    && let Some(s) = self.sessions.lock().await.get_mut(id)
+                {
+                    s.whole_title_playlist_served = true;
+                }
+                list
+            }
             None => {
                 self.spawn_keyframe_warm(input_path);
                 None
@@ -2362,6 +2643,192 @@ impl SessionManager {
         })
     }
 
+    /// Record that a client fetched main-pipeline segment `name` (anything
+    /// else is ignored). A damage repair never replaces a fetched segment.
+    pub async fn note_segment_served(&self, id: &str, name: &str) {
+        let Some(idx) = segment_index(name) else {
+            return;
+        };
+        if let Some(s) = self.sessions.lock().await.get_mut(id) {
+            s.max_served_segment = Some(s.max_served_segment.map_or(idx, |m| m.max(idx)));
+        }
+    }
+
+    /// A copy-remux child died on a DAMAGED source packet: switch the session
+    /// from copying to re-encoding and cut the damaged tail off its playlist,
+    /// so the crash respawn that follows writes that stretch again, cleanly,
+    /// instead of skipping it. Returns true when it did.
+    ///
+    /// One damaged packet used to end the film. ffmpeg exits at the first
+    /// packet its bitstream filter rejects, listing the truncated segment and
+    /// `#EXT-X-ENDLIST`; the respawn then resumed a whole segment later with
+    /// the same argv and died the same way, while the damaged packets that
+    /// had passed sat in the listed segments and stopped the browser with
+    /// MEDIA_ERR_DECODE.
+    ///
+    /// A copy cannot be made safe: Chrome's decoders treat a damaged packet
+    /// as fatal, and dropping the packets ffmpeg's bitstream filters can
+    /// recognise (`h264_mp4toannexb,h264_metadata`) still left some that
+    /// Chrome refused (tried on the rig). ffmpeg's own decoders conceal the
+    /// damage, so the repair DECODES: from the damaged segment on, the
+    /// session re-encodes video and audio and the output is clean. A healthy
+    /// title never gets here and keeps its pure stream copy.
+    ///
+    /// Damage is taken from the child itself: a stderr line
+    /// [`crate::args::is_damage_stderr_line`] recognises, or exit status
+    /// [`crate::args::FFMPEG_EXIT_INVALID_DATA`]. The stderr line is what
+    /// works everywhere: ffmpeg 5.1 (Debian bookworm, production) exits 1 for
+    /// every error and only 6.x exits 183. Only a finite
+    /// stream copy into MPEG-TS is repaired (an fMP4 playlist cannot change
+    /// to MPEG-TS segments mid-way); everything else keeps the plain crash
+    /// respawn.
+    ///
+    /// `damage_line` is [`Self::child_died_of_damage`] for the child that
+    /// exited: its own stderr, read to the end, closing with a damage line.
+    ///
+    /// Called once, when the exit is seen, BEFORE the restart backoff, so a
+    /// client polling the playlist meanwhile does not read `#EXT-X-ENDLIST`
+    /// and take the film for finished.
+    async fn begin_damage_repair(
+        &self,
+        id: &str,
+        exit_code: Option<i32>,
+        damage_line: bool,
+    ) -> bool {
+        // A child killed by a signal (no exit status) did not die of what it
+        // read, whatever it printed earlier.
+        if exit_code.is_none() {
+            return false;
+        }
+        let (dir, input, current_first, start_secs, max_served) = {
+            let guard = self.sessions.lock().await;
+            let Some(s) = guard.get(id) else {
+                return false;
+            };
+            let damaged = damage_line || exit_code == Some(crate::args::FFMPEG_EXIT_INVALID_DATA);
+            let ts_copy = matches!(
+                &s.plan,
+                TranscodePlan::Transcode {
+                    video: crate::plan::VideoOp::Copy,
+                    segment_format: SegmentFormat::MpegTs,
+                    ..
+                }
+            );
+            if s.tolerant || !damaged || !ts_copy || crate::args::is_live_media_kind(&s.info_kind) {
+                return false;
+            }
+            if s.whole_title_playlist_served {
+                // The client's playlist announces the rest of the film on the
+                // keyframe grid; 2 s re-encoded segments under those names
+                // would play at the wrong positions. Plain crash respawn.
+                tracing::warn!(
+                    session = %id,
+                    "source is damaged, but a client holds this session's whole-title playlist; not repairing"
+                );
+                return false;
+            }
+            (
+                s.dir.clone(),
+                s.input_path.clone(),
+                s.start_number,
+                s.start_secs,
+                s.max_served_segment,
+            )
+        };
+        let playlist_path = dir.join("index.m3u8");
+        let text = tokio::fs::read_to_string(&playlist_path)
+            .await
+            .unwrap_or_default();
+        let cut = plan_damage_cut(&text, current_first, max_served);
+        let written = match &cut.playlist {
+            Some(kept) => {
+                let partial = dir.join("index.m3u8.repair");
+                match tokio::fs::write(&partial, kept).await {
+                    Ok(()) => tokio::fs::rename(&partial, &playlist_path).await,
+                    Err(e) => Err(e),
+                }
+            }
+            None => match tokio::fs::remove_file(&playlist_path).await {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        };
+        if let Err(e) = written {
+            tracing::warn!(session = %id, error = %e, "damage repair could not rewrite the playlist");
+            return false;
+        }
+        // The dead copy began at the keyframe before the second it was asked
+        // for. Counting from the second instead would skip that much film and
+        // put every later subtitle out by it.
+        let began = if start_secs == 0 {
+            0.0
+        } else {
+            match copy_start_secs(&self.ffmpeg_bin, &input, start_secs).await {
+                Some(began) => began,
+                None => {
+                    // Not silent: from here the join may be off by up to one
+                    // keyframe interval (the copy began before `start_secs`).
+                    tracing::warn!(
+                        session = %id,
+                        start_secs,
+                        "could not read where the damaged copy began; resuming from the second it was asked for"
+                    );
+                    start_secs as f64
+                }
+            }
+        };
+        let resume = began + cut.kept_secs;
+        let mut guard = self.sessions.lock().await;
+        let Some(s) = guard.get_mut(id) else {
+            return false;
+        };
+        s.tolerant = true;
+        s.repair_resume_secs = Some(resume);
+        // The re-encoded segments are cut every HLS_SEGMENT_SECS, not at the
+        // source's keyframes: serve the on-disk playlist from here on.
+        s.on_grid = false;
+        if let TranscodePlan::Transcode { video, audio, .. } = &mut s.plan {
+            // No scale and no tone-map: a browser-safe copy needed neither.
+            // The source's average bitrate still caps the ladder.
+            *video = crate::plan::VideoOp::EncodeH264 {
+                scale_to_height: None,
+                tone_map: false,
+                burn_subtitle_index: None,
+                source_height: None,
+            };
+            if *audio == crate::plan::AudioOp::Copy {
+                *audio = crate::plan::AudioOp::EncodeAac {
+                    bitrate_kbps: crate::plan::DOWNMIX_AAC_BITRATE_KBPS,
+                };
+            }
+        }
+        tracing::warn!(
+            session = %id,
+            resume_secs = resume,
+            "source is damaged; re-encoding from the damaged segment on"
+        );
+        // The session was admitted as a stream copy, which costs the CPU
+        // nothing. From here it re-encodes: count it against the CPU cap by
+        // the same rule a start uses (see `start`), so the cap that keeps
+        // the box usable for everything else it runs sees the load. Never
+        // refused: the film is already playing.
+        let cpu = !self.uses_full_hw_pipeline(
+            &s.plan,
+            s.source_codec.as_deref(),
+            s.source_profile.as_deref(),
+        );
+        if cpu && !s._permit.charge_cpu() {
+            let (_, cpu_active) = self.limiter.active();
+            tracing::warn!(
+                session = %id,
+                cpu_active,
+                max_cpu = self.limiter.caps().max_cpu,
+                "no CPU transcode slot free for a damaged title's re-encode; it keeps playing over the cap"
+            );
+        }
+        true
+    }
+
     /// Kill the current ffmpeg (if any) and respawn a fresh one for `id`.
     /// Used by the supervisor for both crash recovery and seek restarts; it is
     /// the ONLY respawn path, keeping the supervisor the sole Child owner.
@@ -2400,6 +2867,8 @@ impl SessionManager {
             media_kind,
             prev_number,
             duration_secs,
+            repair_resume_secs,
+            start_millis,
         ) = {
             let guard = self.sessions.lock().await;
             let Some(s) = guard.get(id) else {
@@ -2418,6 +2887,8 @@ impl SessionManager {
                 s.info_kind.clone(),
                 s.start_number,
                 s.duration_secs,
+                s.repair_resume_secs,
+                s.start_millis,
             )
         };
         let crash = matches!(mode, RespawnMode::Crash);
@@ -2426,7 +2897,12 @@ impl SessionManager {
             (
                 start_arg,
                 next,
-                crash_resume_secs(start_secs, prev_number, next),
+                // A damage repair resumes where the playlist it cut ends;
+                // any other crash at the encoder frontier.
+                repair_resume_secs.map_or_else(
+                    || crash_resume_secs(start_secs, prev_number, next),
+                    |at| at as u64,
+                ),
                 None,
             )
         } else if let Some((eff, n)) = self
@@ -2444,13 +2920,23 @@ impl SessionManager {
                 .map_or(prev_number, |m| m.saturating_add(1).max(prev_number));
             (next, next, start_secs, Some(false))
         };
+        // Whole milliseconds, rounded down so the frame at the join is kept. A
+        // later crash of the same child counts on from the same fraction.
+        let start_millis = match repair_resume_secs {
+            Some(at) if crash => (at.fract() * 1000.0) as u32,
+            _ if crash => start_millis,
+            _ => 0,
+        };
         {
             let mut guard = self.sessions.lock().await;
             let Some(s) = guard.get_mut(id) else {
                 return Respawn::Gone;
             };
             s.start_secs = spawn_secs;
+            s.start_millis = start_millis;
             s.start_number = next_number;
+            s.repair_resume_secs = None;
+            s.finished = false;
             if crash {
                 s.crash_junctions.push(next_number);
             } else {
@@ -2487,6 +2973,7 @@ impl SessionManager {
                 source_codec.as_deref(),
                 source_profile.as_deref(),
                 source_odd_size,
+                start_millis,
                 source_avg_kbps,
                 client_max_kbps,
                 &media_kind,
@@ -2549,10 +3036,16 @@ impl SessionManager {
                                         session = %id,
                                         "ffmpeg completed (clean exit); keeping segments for drain"
                                     );
+                                    if let Some(s) = this.sessions.lock().await.get_mut(&id) {
+                                        s.finished = true;
+                                    }
                                     ChildSlot::Completed
                                 } else {
                                     let code = status.as_ref().ok().and_then(|st| st.code());
                                     tracing::warn!(session = %id, ?code, "ffmpeg exited unexpectedly");
+                                    // Before the backoff: see begin_damage_repair.
+                                    let damage_line = this.child_died_of_damage(&id).await;
+                                    this.begin_damage_repair(&id, code, damage_line).await;
                                     last_run = spawned_at.elapsed();
                                     ChildSlot::Crashed
                                 }
@@ -2763,6 +3256,7 @@ mod tests {
         let script = format!(
             "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
+             [ \"$last\" = - ] && exit 1\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
              main=no; case \"$last\" in */index.m3u8) main=yes;; esac\n\
@@ -3345,6 +3839,7 @@ mod tests {
             &stub,
             "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
+             [ \"$last\" = - ] && exit 1\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
              case \"$last\" in *.partial)\n\
@@ -3446,6 +3941,7 @@ mod tests {
             &stub,
             "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
+             [ \"$last\" = - ] && exit 1\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
              case \"$last\" in *subtitles.vtt.partial)\n\
@@ -3593,6 +4089,461 @@ mod tests {
             "exactly one CPU slot held after supersede"
         );
         mgr.stop(&second).await;
+    }
+
+    #[test]
+    fn a_framecrc_listing_gives_the_first_packets_time() {
+        let listing = "#software: Lavf61.7.100\n#tb 0: 1/1000\n#media_type 0: video\n\
+                       0,       8250,       8333,       41,     1234, 0x1\n";
+        assert_eq!(first_packet_secs(listing), Some(8.333));
+        assert_eq!(first_packet_secs("#tb 0: 1/1000\n"), None);
+        assert_eq!(first_packet_secs(""), None);
+    }
+
+    const DYING_PLAYLIST: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n\
+        #EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n\
+        #EXTINF:2.000000,\nseg_00000.ts\n#EXTINF:2.000000,\nseg_00001.ts\n\
+        #EXTINF:2.000000,\nseg_00002.ts\n#EXTINF:1.107000,\nseg_00003.ts\n#EXT-X-ENDLIST\n";
+
+    #[test]
+    fn damage_cut_drops_the_dying_segment_and_the_one_before_it() {
+        // What ffmpeg leaves when it dies on a damaged packet 1.1 s into
+        // segment 3 (shape captured from rig case t-corrupt-packets-mkv).
+        let cut = plan_damage_cut(DYING_PLAYLIST, 0, None);
+        let kept = cut.playlist.expect("segments 0 and 1 stay");
+        assert!(
+            kept.ends_with("#EXTINF:2.000000,\nseg_00001.ts\n"),
+            "{kept}"
+        );
+        assert!(!kept.contains("seg_00002.ts"), "{kept}");
+        assert!(!kept.contains("ENDLIST"), "{kept}");
+        // Resume exactly where the kept media ends: nothing is skipped.
+        assert_eq!(cut.kept_secs, 4.0);
+    }
+
+    #[test]
+    fn damage_cut_never_replaces_a_segment_a_client_fetched() {
+        // Segment 2 was fetched: only the dying segment 3 is written again.
+        let cut = plan_damage_cut(DYING_PLAYLIST, 0, Some(2));
+        let kept = cut.playlist.unwrap();
+        assert!(kept.ends_with("seg_00002.ts\n"), "{kept}");
+        assert_eq!(cut.kept_secs, 6.0);
+        // Even the dying segment was fetched: every entry stays as it is,
+        // only ENDLIST goes, and the resume is the end of what was written
+        // (to the millisecond, so nothing is skipped or repeated).
+        let cut = plan_damage_cut(DYING_PLAYLIST, 0, Some(3));
+        let kept = cut.playlist.unwrap();
+        assert!(
+            kept.ends_with("#EXTINF:1.107000,\nseg_00003.ts\n"),
+            "{kept}"
+        );
+        assert!(!kept.contains("ENDLIST"), "{kept}");
+        assert!((cut.kept_secs - 7.107).abs() < 1e-9, "{}", cut.kept_secs);
+    }
+
+    #[test]
+    fn damage_cut_leaves_an_earlier_childs_segments_alone() {
+        // The current child began at segment 3 (an earlier respawn): the cut
+        // stops there, and only this child's media counts toward the resume.
+        let cut = plan_damage_cut(DYING_PLAYLIST, 3, None);
+        assert!(cut.playlist.unwrap().ends_with("seg_00002.ts\n"));
+        assert_eq!(cut.kept_secs, 0.0);
+        let cut = plan_damage_cut(DYING_PLAYLIST, 1, None);
+        assert!(cut.playlist.unwrap().ends_with("seg_00001.ts\n"));
+        assert_eq!(cut.kept_secs, 2.0);
+    }
+
+    #[test]
+    fn damage_cut_of_a_first_segment_death_starts_over() {
+        // Rig case t-corrupt-keyframe-mkv: the child dies 0.12 s into
+        // segment 1, and the damage began in segment 0.
+        let text = "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:2.000000,\nseg_00000.ts\n\
+                    #EXTINF:0.123000,\nseg_00001.ts\n#EXT-X-ENDLIST\n";
+        assert_eq!(
+            plan_damage_cut(text, 0, None),
+            DamageCut {
+                playlist: None,
+                kept_secs: 0.0
+            }
+        );
+        // No playlist at all (died before listing anything).
+        assert_eq!(
+            plan_damage_cut("", 0, None),
+            DamageCut {
+                playlist: None,
+                kept_secs: 0.0
+            }
+        );
+    }
+
+    /// Stub ffmpeg for the damage tests: its FIRST run leaves what a
+    /// copy-remux leaves when it dies on a damaged packet (four listed
+    /// segments, the last truncated, ENDLIST, the stderr line, exit 183);
+    /// every later run records its argv in `args2.txt` and stays up.
+    fn write_damage_stub(dir: &std::path::Path) -> PathBuf {
+        // ffmpeg 6.1: the muxer's line, exit 183 (AVERROR_INVALIDDATA).
+        write_damage_stub_as(
+            dir,
+            "echo '[mpegts @ 0x1] Error applying bitstream filters to an output packet for stream #0: Invalid data found when processing input' >&2",
+            183,
+        )
+    }
+
+    /// `on_death` is shell run by the first child just before it exits with
+    /// `exit` (what it prints on stderr).
+    fn write_damage_stub_as(dir: &std::path::Path, on_death: &str, exit: i32) -> PathBuf {
+        let path = dir.join("ffmpeg_damage_stub.sh");
+        let script = "#!/bin/sh\n\
+            for a in \"$@\"; do last=\"$a\"; done\n\
+            [ \"$last\" = - ] && exit 1\n\
+            d=$(dirname \"$last\")\n\
+            mkdir -p \"$d\"\n\
+            case \"$last\" in */index.m3u8) ;; *) exit 0;; esac\n\
+            if [ -f \"$d/ran_once\" ]; then\n\
+              { printf '%s\\n' \"$@\"; echo --argv-end--; } > \"$d/args2.txt\"\n\
+              sleep 30\n\
+              exit 0\n\
+            fi\n\
+            for i in 0 1 2 3; do printf 'seg' > \"$d/seg_0000$i.ts\"; done\n\
+            printf '#EXTM3U\\n#EXT-X-PLAYLIST-TYPE:EVENT\\n#EXTINF:2.000000,\\nseg_00000.ts\\n#EXTINF:2.000000,\\nseg_00001.ts\\n#EXTINF:2.000000,\\nseg_00002.ts\\n#EXTINF:1.107000,\\nseg_00003.ts\\n#EXT-X-ENDLIST\\n' > \"$last\"\n\
+            if [ -f \"$d/../hold\" ]; then while [ -f \"$d/../hold\" ]; do sleep 0.02; done; fi\n\
+            touch \"$d/ran_once\"\n\
+            ON_DEATH\n\
+            exit EXIT_CODE\n"
+            .replace("ON_DEATH", on_death)
+            .replace("EXIT_CODE", &exit.to_string());
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(script.as_bytes()).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    fn h264_remux_opts(input: &str) -> StartOpts {
+        StartOpts {
+            source_codec: Some("h264".into()),
+            ..remux_opts_id(input, 7)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_healthy_copy_remux_argv_is_what_it_always_was() {
+        // The damage handling must cost an undamaged title nothing: same
+        // argv as `ffmpeg_args_for` builds, stream copy both ways.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_stub(tmp.path(), "run"));
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        let args = wait_for_args(&dir.join("args.txt"), |a| a.iter().any(|s| s == "-i")).await;
+        let expected = ffmpeg_args_for(&ArgSpec {
+            plan: &remux_plan(),
+            input: "/lib/a.mkv",
+            session_dir: &dir.to_string_lossy(),
+            start_secs: 0,
+            encoder: HwEncoder::VideoToolbox,
+            hw_decode: false,
+            source_codec: Some("h264"),
+            media_kind: "movie",
+            start_number: 0,
+            source_avg_kbps: None,
+            client_max_kbps: None,
+            source_odd_size: false,
+            start_millis: 0,
+        });
+        assert_eq!(args, expected);
+        assert!(args.join(" ").contains("-c:v copy -c:a copy"));
+        mgr.stop(&id).await;
+    }
+
+    async fn session_dir(mgr: &SessionManager, id: &str) -> PathBuf {
+        mgr.manifest_path(id)
+            .await
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    }
+
+    #[tokio::test]
+    async fn damaged_copy_is_respawned_tolerant_from_the_damaged_segment() {
+        // Rig cases t-corrupt-packets-mkv / t-corrupt-keyframe-mkv. Before:
+        // the respawn kept the truncated segment, skipped to the next 2 s
+        // boundary with the SAME argv, and died again.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_damage_stub(tmp.path()));
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i"))
+            .await
+            .join("\n");
+        // Resumes where the kept segments (0 and 1) end, not a segment later.
+        assert!(args.contains("-ss\n4\n"), "{args}");
+        // Video and audio are decoded and re-encoded (the stub manager's
+        // encoder is VideoToolbox), appending to the playlist.
+        assert!(args.contains("-c:v\nh264_videotoolbox\n"), "{args}");
+        assert!(!args.contains("-c:v\ncopy"), "{args}");
+        assert!(args.contains("-c:a\naac\n"), "{args}");
+        assert!(args.contains("append_list"), "{args}");
+        // The damaged tail is off the playlist and off the disk.
+        let playlist = std::fs::read_to_string(dir.join("index.m3u8")).unwrap();
+        assert!(playlist.ends_with("seg_00001.ts\n"), "{playlist}");
+        assert!(!playlist.contains("ENDLIST"), "{playlist}");
+        assert!(dir.join("seg_00001.ts").exists());
+        assert!(!dir.join("seg_00002.ts").exists());
+        assert!(!dir.join("seg_00003.ts").exists());
+        // Admitted as a copy (no CPU slot), it now counts as a CPU transcode
+        // (VideoToolbox is not the full-HW pipeline), and frees both on stop.
+        assert_eq!(mgr.limiter.active(), (1, 1));
+        mgr.stop(&id).await;
+        assert_eq!(mgr.limiter.active(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn damage_is_recognised_when_ffmpeg_5_1_exits_1() {
+        // ffmpeg 5.1.9 (Debian bookworm, what production runs) exits 1 on the
+        // rig's damaged fixtures, not 183, and ends with this line. Without
+        // the stderr check the repair would never run there.
+        let tmp = tempfile::tempdir().unwrap();
+        let stub = write_damage_stub_as(
+            tmp.path(),
+            "echo 'av_interleaved_write_frame(): Invalid data found when processing input' >&2",
+            1,
+        );
+        let mgr = manager_with_stub(&tmp, stub);
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i"))
+            .await
+            .join("\n");
+        assert!(args.contains("-ss\n4\n"), "{args}");
+        assert!(args.contains("-c:v\nh264_videotoolbox\n"), "{args}");
+        assert!(args.contains("-c:a\naac\n"), "{args}");
+        let playlist = std::fs::read_to_string(dir.join("index.m3u8")).unwrap();
+        assert!(playlist.ends_with("seg_00001.ts\n"), "{playlist}");
+        mgr.stop(&id).await;
+        assert!(mgr.stderr_watch.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn damage_is_not_repaired_under_a_whole_title_playlist() {
+        // A native client that already holds the synthesized whole-title
+        // playlist (keyframe grid, never re-read) must not get 2 s re-encoded
+        // segments under the names it was promised: the session keeps the
+        // plain crash respawn, a stream copy.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("sessions")).unwrap();
+        let hold = tmp.path().join("sessions").join("hold");
+        std::fs::write(&hold, b"").unwrap();
+        let mgr = manager_with_stub(&tmp, write_damage_stub(tmp.path()));
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        wait_for(|| dir.join("index.m3u8").exists()).await;
+        mgr.sessions
+            .lock()
+            .await
+            .get_mut(&id)
+            .unwrap()
+            .whole_title_playlist_served = true;
+        std::fs::remove_file(&hold).unwrap();
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i"))
+            .await
+            .join("\n");
+        assert!(args.contains("-c:v\ncopy\n-c:a\ncopy\n"), "{args}");
+        let guard = mgr.sessions.lock().await;
+        let s = guard.get(&id).expect("session still there");
+        assert!(!s.tolerant);
+        assert!(!s._permit.is_cpu());
+        drop(guard);
+        mgr.stop(&id).await;
+    }
+
+    #[test]
+    fn endlist_is_removed_and_nothing_else() {
+        let live = b"#EXTM3U\n#EXTINF:2.0,\nseg_00000.ts\n".to_vec();
+        assert_eq!(without_endlist(live.clone()), live);
+        let mut ended = live.clone();
+        ended.extend_from_slice(b"#EXT-X-ENDLIST\n");
+        assert_eq!(without_endlist(ended), live);
+    }
+
+    #[tokio::test]
+    async fn a_dying_childs_endlist_is_never_served() {
+        // The race a loaded box makes wide: ffmpeg has written the truncated
+        // segment and #EXT-X-ENDLIST and is on its way out, the supervisor
+        // has not acted yet. The stub is held exactly there. A client reading
+        // the playlist now must not be told the film is over.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("sessions")).unwrap();
+        let hold = tmp.path().join("sessions").join("hold");
+        std::fs::write(&hold, b"").unwrap();
+        let mgr = manager_with_stub(&tmp, write_damage_stub(tmp.path()));
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        wait_for(|| {
+            std::fs::read_to_string(dir.join("index.m3u8"))
+                .is_ok_and(|t| t.contains("#EXT-X-ENDLIST"))
+        })
+        .await;
+        let served = String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
+        assert!(served.contains("seg_00003.ts"), "{served}");
+        assert!(!served.contains("#EXT-X-ENDLIST"), "{served}");
+        // Released: the child dies, the session is repaired and goes on. Still
+        // no end marker, and the damaged tail is gone.
+        std::fs::remove_file(&hold).unwrap();
+        wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i")).await;
+        let served = String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
+        assert!(!served.contains("#EXT-X-ENDLIST"), "{served}");
+        assert!(!served.contains("seg_00003.ts"), "{served}");
+        mgr.stop(&id).await;
+        assert!(mgr.media_playlist(&id).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_finished_titles_endlist_is_served() {
+        // A clean exit is the end of the film: the marker goes out.
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_damage_stub_as(tmp.path(), "true", 0));
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        for _ in 0..1000 {
+            if let Some(Ok(bytes)) = mgr.media_playlist(&id).await
+                && String::from_utf8_lossy(&bytes).contains("#EXT-X-ENDLIST")
+            {
+                mgr.stop(&id).await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("a cleanly finished title never served #EXT-X-ENDLIST");
+    }
+
+    #[tokio::test]
+    async fn damage_repair_without_the_copy_start_falls_back_to_the_asked_second() {
+        // The stub answers the "where did the copy begin" read with nothing
+        // (as a failed or timed-out ffmpeg would): the repair still happens,
+        // counted from the second the copy was asked for (10 + the 4 s kept).
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_damage_stub(tmp.path()));
+        let opts = StartOpts {
+            start_secs: 10,
+            ..h264_remux_opts("/lib/a.mkv")
+        };
+        let id = mgr.start(opts).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i"))
+            .await
+            .join("\n");
+        assert!(args.contains("-ss\n14\n"), "{args}");
+        assert!(args.contains("-c:v\nh264_videotoolbox\n"), "{args}");
+        mgr.stop(&id).await;
+    }
+
+    #[tokio::test]
+    async fn damage_repair_keeps_every_segment_a_client_already_fetched() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Hold the stub after it listed its segments, so the "client" can
+        // fetch segment 2 before the child dies.
+        std::fs::create_dir_all(tmp.path().join("sessions")).unwrap();
+        let hold = tmp.path().join("sessions").join("hold");
+        std::fs::write(&hold, b"").unwrap();
+        let mgr = manager_with_stub(&tmp, write_damage_stub(tmp.path()));
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        wait_for(|| dir.join("index.m3u8").exists()).await;
+        mgr.note_segment_served(&id, "seg_00002.ts").await;
+        mgr.note_segment_served(&id, "audio_1_00009.ts").await; // not a main segment
+        std::fs::remove_file(&hold).unwrap();
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i"))
+            .await
+            .join("\n");
+        assert!(args.contains("-ss\n6\n"), "{args}");
+        let playlist = std::fs::read_to_string(dir.join("index.m3u8")).unwrap();
+        assert!(playlist.ends_with("seg_00002.ts\n"), "{playlist}");
+        assert!(dir.join("seg_00002.ts").exists(), "a fetched segment stays");
+        assert!(!dir.join("seg_00003.ts").exists());
+        mgr.stop(&id).await;
+    }
+
+    /// Start a copy session on a stub whose first child dies as `on_death`
+    /// / `exit` say, wait for the respawned child, and return its argv plus
+    /// whether the session was switched to the repair.
+    async fn respawn_after(on_death: &str, exit: i32) -> (String, bool) {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager_with_stub(&tmp, write_damage_stub_as(tmp.path(), on_death, exit));
+        let id = mgr.start(h264_remux_opts("/lib/a.mkv")).await.unwrap();
+        let dir = session_dir(&mgr, &id).await;
+        // The second child stays up, so the session is there to look at: no
+        // sleep, and no race with the restart cap tearing it down.
+        let args = wait_for_args(&dir.join("args2.txt"), |a| a.iter().any(|s| s == "-i"))
+            .await
+            .join("\n");
+        let guard = mgr.sessions.lock().await;
+        let s = guard.get(&id).expect("session is still running");
+        let repaired = s.tolerant;
+        assert_eq!(repaired, s._permit.is_cpu());
+        assert_eq!(repaired, audio_op_of(&s.plan) != AudioOp::Copy);
+        drop(guard);
+        mgr.stop(&id).await;
+        (args, repaired)
+    }
+
+    #[tokio::test]
+    async fn a_crash_that_is_not_damage_keeps_the_plain_copy() {
+        // An ordinary death (exit 1, an unrelated last word): the respawn
+        // carries the healthy argv, still a pure stream copy on a copy slot.
+        for on_death in ["true", "echo 'Conversion failed!' >&2"] {
+            let (args, repaired) = respawn_after(on_death, 1).await;
+            assert!(!repaired, "{on_death}");
+            assert!(args.contains("-c:v\ncopy\n-c:a\ncopy\n"), "{args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_damage_warning_does_not_make_a_later_crash_damage() {
+        // The damage words early in a child's output, then plenty of other
+        // lines, then an unrelated death: not damage. Only the lines a child
+        // closes with count.
+        let on_death = "echo '[matroska @ 0x1] Invalid data found when processing input' >&2\n\
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo \"frame= $i fps=0\" >&2; done\n\
+            echo 'No space left on device' >&2";
+        let (args, repaired) = respawn_after(on_death, 1).await;
+        assert!(!repaired);
+        assert!(args.contains("-c:v\ncopy\n-c:a\ncopy\n"), "{args}");
+        // The same words as the child's last lines are damage.
+        let on_death = "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo \"frame= $i fps=0\" >&2; done\n\
+            echo 'av_interleaved_write_frame(): Invalid data found when processing input' >&2\n\
+            echo 'Conversion failed!' >&2";
+        let (args, repaired) = respawn_after(on_death, 1).await;
+        assert!(repaired);
+        assert!(!args.contains("-c:v\ncopy"), "{args}");
+    }
+
+    #[test]
+    fn stderr_tail_counts_only_closing_damage_lines() {
+        let fatal = "av_interleaved_write_frame(): Invalid data found when processing input";
+        let tail = StderrTail::default();
+        assert!(!tail.died_of_damage(), "nothing printed");
+        tail.note("[hls @ 0x1] Non-monotonic DTS in output stream 0:0");
+        assert!(!tail.died_of_damage());
+        tail.note(fatal);
+        tail.note("Conversion failed!");
+        assert!(tail.died_of_damage(), "the run's closing lines");
+        // The same line followed by a screenful of others is history.
+        for _ in 0..DAMAGE_TAIL_LINES {
+            tail.note("frame= 1 fps=0");
+        }
+        assert!(!tail.died_of_damage());
+        // A fresh child starts clean whatever the last one said.
+        assert!(!StderrTail::default().died_of_damage());
+    }
+
+    fn audio_op_of(plan: &TranscodePlan) -> AudioOp {
+        match plan {
+            TranscodePlan::Transcode { audio, .. } => audio.clone(),
+            other => panic!("expected transcode, got {other:?}"),
+        }
     }
 
     #[test]
@@ -3816,6 +4767,7 @@ mod tests {
         let script = format!(
             "#!/bin/sh\n\
              for a in \"$@\"; do last=\"$a\"; done\n\
+             [ \"$last\" = - ] && exit 1\n\
              d=$(dirname \"$last\")\n\
              mkdir -p \"$d\"\n\
              if [ ! -f \"{flag}\" ]; then\n\
