@@ -46,7 +46,7 @@ COPY --chmod=0755 prebuilt/iptv /usr/local/bin/iptv-bin
 FROM ${BIN_SOURCE} AS bin
 
 # ---------------------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:96e378d7e6531ac9a15ad505478fcc2e69f371b10f5cdf87857c4b8188404716 AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 WORKDIR /srv
 
