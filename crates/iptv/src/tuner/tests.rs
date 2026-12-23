@@ -1145,8 +1145,10 @@ async fn an_xtream_channel_without_credentials_is_still_an_error() {
     );
 }
 
+/// The hub reads the device; ffmpeg is fed through a pipe, so its proxy has no
+/// exception for a tuner.
 #[tokio::test]
-async fn ffmpeg_reaches_the_device_and_nothing_else_on_its_network() {
+async fn ffmpeg_never_reaches_the_home_network_not_even_a_tuner() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let (t, dev) = with_device(2, &[]).await;
@@ -1154,13 +1156,6 @@ async fn ffmpeg_reaches_the_device_and_nothing_else_on_its_network() {
     want.sort();
     assert_eq!(t.tuners().trusted(), want);
 
-    let neighbour = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let neighbour_host = format!("127.0.0.1:{}", neighbour.local_addr().unwrap().port());
-    tokio::spawn(async move {
-        axum::serve(neighbour, Router::new().fallback(|| async { "secret" }))
-            .await
-            .unwrap()
-    });
     let proxy = t.state.streams.live.remux.proxy_args().unwrap()[1]
         .trim_start_matches("http://")
         .to_string();
@@ -1171,25 +1166,17 @@ async fn ffmpeg_reaches_the_device_and_nothing_else_on_its_network() {
         s.read_exact(&mut head).await.unwrap();
         String::from_utf8_lossy(&head).into_owned()
     };
-    let get = |host: &str, path: &str| {
-        format!("GET http://{host}{path} HTTP/1.1\r\nHost: {host}\r\n\r\n")
-    };
-    assert_eq!(
-        via(get(&dev.stream_host, "/auto/v5.1")).await,
-        "HTTP/1.1 200"
-    );
-    assert_eq!(via(get(&dev.host, "/lineup.json")).await, "HTTP/1.1 200");
-    assert_eq!(via(get(&neighbour_host, "/")).await, "HTTP/1.1 403");
-    assert_eq!(via(get("127.0.0.1", "/")).await, "HTTP/1.1 403");
-    assert_eq!(
-        via(format!(
-            "CONNECT {0} HTTP/1.1\r\nHost: {0}\r\n\r\n",
-            dev.stream_host
-        ))
-        .await,
-        "HTTP/1.1 403"
-    );
-    assert_eq!(dev.stream_hits(), ["v5.1"]);
+    for (host, path) in [
+        (dev.stream_host.as_str(), "/auto/v5.1"),
+        (dev.host.as_str(), "/lineup.json"),
+        ("127.0.0.1", "/"),
+    ] {
+        let get = format!("GET http://{host}{path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        assert_eq!(via(get).await, "HTTP/1.1 403", "{host}");
+        let connect = format!("CONNECT {host} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        assert_eq!(via(connect).await, "HTTP/1.1 403", "{host}");
+    }
+    assert!(dev.stream_hits().is_empty());
 }
 
 // ---- the tuner budget -----------------------------------------------------------------

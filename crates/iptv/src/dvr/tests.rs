@@ -1949,8 +1949,8 @@ async fn an_antenna_recording_is_played_through_a_playlist_a_browser_can_play() 
     assert_eq!(g.status, StatusCode::OK);
     assert_eq!(g.json()["delivery"], "hls");
     let url = g.json()["url"].as_str().unwrap().to_string();
-    // The grant's URL alone is enough.
-    let list = a.call(Method::GET, &url, None, &[], "").await;
+    // As the gateway forwards it: the member is the token's.
+    let list = a.call(Method::GET, &url, who, &[], "").await;
     assert_eq!(list.status, StatusCode::OK);
     assert_eq!(list.header("content-type"), "application/vnd.apple.mpegurl");
     let text = String::from_utf8(list.body.to_vec()).unwrap();
@@ -1969,8 +1969,11 @@ async fn an_antenna_recording_is_played_through_a_playlist_a_browser_can_play() 
 
     let bare = format!("/api/dvr/recordings/{id}/hls/index.m3u8");
     let other = format!("{bare}?t={}", mint(StreamKind::Recording, "other"));
-    let refused = a.call(Method::GET, &other, None, &[], "").await;
+    let refused = a.call(Method::GET, &other, who, &[], "").await;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(refused.json()["error"], "token_mismatch");
+    let not_theirs = a.call(Method::GET, &url, Some(("plex:7", "user")), &[], "");
+    assert_eq!(not_theirs.await.status, StatusCode::UNAUTHORIZED);
     let nobody = a.call(Method::GET, &bare, None, &[], "").await;
     assert_eq!(nobody.status, StatusCode::UNAUTHORIZED);
     for bad in ["99.ts", "..%2Fa.ts", "a.ts", "made.m3u8"] {
