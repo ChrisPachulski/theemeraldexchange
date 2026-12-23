@@ -266,6 +266,11 @@
   gap: var(--s-3);
   font-size: var(--t-sm);
 }
+/* The player bar's phone layout moves its scrubber to a row of its own. */
+.cast-panel__row .media-controls__scrubber {
+  order: 0;
+  flex-basis: auto;
+}
 .cast-panel__row select {
   max-width: 65%;
   min-height: 44px;
