@@ -27,7 +27,7 @@
 //! one appends to the same playlist after a discontinuity. An encoder replaced
 //! by a cheaper one ends at a random access point too, so nothing is missing in
 //! between. Its last pictures get their sound, which the broadcast sends later
-//! ([`finish_sound`]): a player stands still at a hole in the sound.
+//! ([`finish_sound`]).
 
 use std::collections::VecDeque;
 use std::process::Stdio;

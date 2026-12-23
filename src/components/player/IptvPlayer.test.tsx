@@ -18,8 +18,11 @@ import IptvPlayer, {
   buildHlsConfig,
   CAPTIONS_ID,
   CUSHION,
+  UNSTICK,
   captionOptionsFromVideo,
+  attachHlsSource,
   createLiveCushion,
+  createUnstick,
   setCaptionTrack,
   HLS_PLAYLIST_LOAD_POLICY,
   ESCALATE_CONFIRM_MS,
@@ -194,6 +197,48 @@ describe('buildHlsConfig', () => {
 })
 
 describe('tuner channels', () => {
+  it('starts at the first picture itself, before hls.js jumps past it', () => {
+    let buffered: (() => void) | undefined
+    const hls = { on: (_e: string, f: () => void) => (buffered = f), off: vi.fn(), loadSource: vi.fn(), attachMedia: vi.fn() }
+    const video = { currentTime: 0, seeking: false, buffered: { length: 1, start: () => 0.018, end: () => 0.12 } }
+    attachHlsSource(hls as never, { FRAG_BUFFERED: 'b' } as never, video as never, 'u', true)
+    buffered?.()
+    expect(video.currentTime).toBe(0.018)
+  })
+
+  it('moves a player on that stands with enough ahead, and leaves one alone that has nothing', () => {
+    vi.useFakeTimers()
+    let end = 5.1
+    const video = { currentTime: 5, paused: false, seeking: false, buffered: { length: 1, start: () => 0, end: () => end } }
+    const u = createUnstick(video)
+    u.onWaiting()
+    vi.advanceTimersByTime(500)
+    expect(video.currentTime).toBe(5)
+    end = 5.35
+    vi.advanceTimersByTime(50)
+    expect(video.currentTime).toBe(5 + UNSTICK.hair)
+    // The next stop asks for more.
+    video.currentTime = 6
+    end = 6.4
+    u.onWaiting()
+    vi.advanceTimersByTime(500)
+    expect(video.currentTime).toBe(6)
+    end = 6.6
+    vi.advanceTimersByTime(50)
+    expect(video.currentTime).toBe(6 + UNSTICK.hair)
+    // It went on by itself, or was paused or closed: nothing to do.
+    u.onWaiting()
+    video.currentTime = 7
+    end = 9
+    vi.advanceTimersByTime(500)
+    expect(video.currentTime).toBe(7)
+    u.onWaiting()
+    u.stop()
+    vi.advanceTimersByTime(500)
+    expect(video.currentTime).toBe(7)
+    vi.useRealTimers()
+  })
+
   it('has its own live config, accepted by hls.js, with blocking reloads used at once', async () => {
     const Hls = (await import('hls.js')).default
     const cfg = buildHlsConfig(false, true)
