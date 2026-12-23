@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-23T02:01:27.438Z",
+  "generatedAt": "2026-12-23T02:52:59.035Z",
   "verdict": "static check only: unproven on a real Chromium 85/87 engine",
   "buildTarget": "chrome 85",
   "syntax": {
@@ -66,12 +66,12 @@
         "title": "CSS3 Multiple column layout",
         "count": 1
       },
-      "css-clip-path": {
-        "title": "CSS clip-path property (for HTML)",
-        "count": 1
-      },
       "css-display-contents": {
         "title": "CSS display: contents",
+        "count": 1
+      },
+      "css-clip-path": {
+        "title": "CSS clip-path property (for HTML)",
         "count": 1
       }
     },
@@ -112,12 +112,12 @@
         "title": "CSS3 Multiple column layout",
         "count": 1
       },
-      "css-clip-path": {
-        "title": "CSS clip-path property (for HTML)",
-        "count": 1
-      },
       "css-display-contents": {
         "title": "CSS display: contents",
+        "count": 1
+      },
+      "css-clip-path": {
+        "title": "CSS clip-path property (for HTML)",
         "count": 1
       }
     }
