@@ -575,7 +575,7 @@ jobs:
         # remote shell runs), so info stays advisory.
         run: |
           shellcheck --version
-          shellcheck --severity=warning scripts/*.sh
+          shellcheck --severity=warning scripts/*.sh scripts/encoder-bench/*.sh
 
       - name: Guard canonical deploy against raw NAS builds
         run: |
@@ -620,5 +620,17 @@ jobs:
       - name: Matcher export and score test
         run: scripts/test-matcher-export.sh
 
+      - name: Watch-history export test
+        run: scripts/test-export-watch-history.sh
+
+      - name: Pre-encode queue refresh test
+        run: scripts/test-preencode-refresh.sh
+
+      - name: Pre-encode grading script test
+        run: scripts/test-grade-preencode.sh
+
       - name: Exposure monitor test
         run: scripts/test-exposure-monitor.sh
+
+      - name: Encoder bench evening script test (docker stubbed)
+        run: scripts/test-encoder-bench-evening.sh
