@@ -190,7 +190,7 @@ pub(crate) const ALT_AUDIO_TS_OFFSET_SECS: u32 = 30;
 /// correct live semantics; anything unrecognized is treated as FINITE — the
 /// failure mode of a mislabeled live stream (premature ENDLIST on upstream
 /// death) is more recoverable than every movie ending in a livelocked player.
-fn is_live_media_kind(kind: &str) -> bool {
+pub(crate) fn is_live_media_kind(kind: &str) -> bool {
     matches!(
         kind.trim().to_ascii_lowercase().as_str(),
         "live" | "iptv" | "channel"
@@ -210,6 +210,18 @@ fn is_live_media_kind(kind: &str) -> bool {
 /// an input `-ss` ffmpeg rebases timestamps to 0, so a resume needs no other
 /// value. Stream copies cannot be padded and are not covered.
 pub const AUDIO_START_PAD_FILTER: &str = "aresample=first_pts=0";
+
+/// True for the ffmpeg stderr lines that mean the SOURCE is damaged (as
+/// opposed to a bad argv or a dead disk): the copy-remux child prints one
+/// and exits at the first packet its bitstream filter cannot parse.
+pub fn is_damage_stderr_line(line: &str) -> bool {
+    line.contains("Invalid data found when processing input")
+        || line.contains("Error applying bitstream filters")
+}
+
+/// ffmpeg's exit status for `AVERROR_INVALIDDATA` (its low byte): how a
+/// copy-remux child that died on a damaged packet exits.
+pub const FFMPEG_EXIT_INVALID_DATA: i32 = 183;
 
 /// Everything [`ffmpeg_args_for`] needs to assemble one ffmpeg invocation.
 #[derive(Clone, Copy)]
@@ -1723,6 +1735,24 @@ mod tests {
             assert!(j.contains("-map 0:v:0 -c:v copy -f hls "), "{j}");
             assert!(!j.contains("0:a:"), "{j}");
             assert!(!j.contains("apad"), "{j}");
+        }
+    }
+
+    #[test]
+    fn damage_is_recognised_from_ffmpeg_stderr() {
+        // Lines captured from ffmpeg 6.1 on the rig's corrupt fixtures.
+        for line in [
+            "[mpegts @ 0x56431312ef00] Error applying bitstream filters to an output packet for stream #0: Invalid data found when processing input",
+            "[aost#0:1/copy @ 0x56431312e880] Error submitting a packet to the muxer: Invalid data found when processing input",
+        ] {
+            assert!(is_damage_stderr_line(line), "{line}");
+        }
+        for line in [
+            "[libx264 @ 0x1] width not divisible by 2 (853x479)",
+            "/lib/a.mkv: No such file or directory",
+            "[hls @ 0x1] Non-monotonic DTS in output stream 0:0",
+        ] {
+            assert!(!is_damage_stderr_line(line), "{line}");
         }
     }
 

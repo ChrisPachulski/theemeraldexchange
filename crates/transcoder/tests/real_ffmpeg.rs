@@ -451,6 +451,151 @@ fn odd_sized_source_reencodes_to_even_dimensions() {
     );
 }
 
+/// Rig cases `t-corrupt-packets-mkv` / `t-corrupt-keyframe-mkv`: one second
+/// of damaged packets (the rig's own recipe: the `noise` bitstream filter).
+/// The copy-remux dies at the first packet it cannot parse; the plan the
+/// session switches to on that signal (re-encode video and audio) must run to
+/// the end of the file and leave nothing a decoder refuses.
+#[test]
+fn damaged_packets_are_survived_by_the_repair_plan() {
+    use transcoder::args::{FFMPEG_EXIT_INVALID_DATA, is_damage_stderr_line};
+    let ffmpeg = ffmpeg_bin();
+    let ffprobe = ffprobe_bin();
+    if !runnable(&ffmpeg) || !runnable(&ffprobe) {
+        eprintln!(
+            "SKIP damaged_packets_are_survived_by_the_repair_plan: ffmpeg/ffprobe not runnable"
+        );
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let clean = tmp.path().join("clean.mkv");
+    let damaged = tmp.path().join("damaged.mkv");
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg("testsrc=size=320x240:rate=24:duration=6")
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=6"])
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .args(["-g", "24", "-c:a", "aac"])
+        .arg(&clean)
+        .status()
+        .expect("spawn ffmpeg to build the clean fixture");
+    assert!(status.success(), "ffmpeg failed to build the fixture");
+    let status = Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(&clean)
+        .args(["-c", "copy", "-bsf:v"])
+        .arg("noise=amount='if(between(pts*tb\\,3\\,4)*not(key)\\,40\\,0)'")
+        .arg("-bsf:a")
+        .arg("noise=amount='if(between(pts*tb\\,3\\,4)\\,40\\,0)'")
+        .arg(&damaged)
+        .status()
+        .expect("spawn ffmpeg to damage the fixture");
+    if !status.success() {
+        eprintln!(
+            "SKIP damaged_packets_are_survived_by_the_repair_plan: this ffmpeg's noise filter takes no expression"
+        );
+        return;
+    }
+
+    let plan_of = |video: VideoOp, audio: AudioOp| TranscodePlan::Transcode {
+        video,
+        audio,
+        subtitle: SubtitleOp::None,
+        segment_format: SegmentFormat::MpegTs,
+        audio_index: 0,
+        extra_audio: Vec::new(),
+        alt_audio: Vec::new(),
+        reason: "real-ffmpeg integration: damaged packets".into(),
+    };
+    let run = |plan: &TranscodePlan, name: &str| {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir_all(&dir).expect("create session dir");
+        let argv = ffmpeg_args(
+            plan,
+            &damaged.to_string_lossy(),
+            &dir.to_string_lossy(),
+            0,
+            HwEncoder::Cpu,
+        );
+        let out = Command::new(&ffmpeg)
+            .args(&argv)
+            .output()
+            .expect("spawn real ffmpeg with production argv");
+        (dir, out)
+    };
+
+    // The signal the supervisor acts on. The noise is random, so a run in
+    // which the copy happens to survive proves nothing either way; when it
+    // dies, it must die the way the session recognises.
+    let (_, copy) = run(&plan_of(VideoOp::Copy, AudioOp::Copy), "copy");
+    if !copy.status.success() {
+        let stderr = String::from_utf8_lossy(&copy.stderr);
+        assert_eq!(
+            copy.status.code(),
+            Some(FFMPEG_EXIT_INVALID_DATA),
+            "{stderr}"
+        );
+        assert!(stderr.lines().any(is_damage_stderr_line), "{stderr}");
+    }
+
+    // The plan begin_damage_repair switches the session to.
+    let repair = plan_of(
+        VideoOp::EncodeH264 {
+            scale_to_height: None,
+            tone_map: false,
+            burn_subtitle_index: None,
+            source_height: None,
+        },
+        AudioOp::EncodeAac { bitrate_kbps: 256 },
+    );
+    let (dir, out) = run(&repair, "repair");
+    assert!(
+        out.status.success(),
+        "the repair plan must run through the damage:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let playlist = std::fs::read_to_string(dir.join("index.m3u8")).expect("read index.m3u8");
+    let listed_secs: f64 = playlist
+        .lines()
+        .filter_map(|l| l.strip_prefix("#EXTINF:"))
+        .filter_map(|d| d.trim_end_matches(',').parse::<f64>().ok())
+        .sum();
+    assert!(
+        listed_secs > 5.5,
+        "all 6 s must be there, got {listed_secs}: {playlist}"
+    );
+    assert!(playlist.contains("#EXT-X-ENDLIST"), "{playlist}");
+
+    // What a strict decoder (Chrome's treats any packet error as fatal) sees.
+    let check = Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-xerror"])
+        .args(["-err_detect", "explode", "-i"])
+        .arg(dir.join("index.m3u8"))
+        .args(["-f", "null", "-"])
+        .output()
+        .expect("spawn ffmpeg to decode the output");
+    assert!(
+        check.status.success(),
+        "the repaired output does not decode cleanly:\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
 #[test]
 fn production_argv_produces_playable_hls() {
     let ffmpeg = ffmpeg_bin();

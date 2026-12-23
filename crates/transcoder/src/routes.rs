@@ -1232,6 +1232,9 @@ async fn session_segment(
     // tunnel entirely.
     match tokio::fs::File::open(&path).await {
         Ok(file) => {
+            // From here the client holds these bytes (and may cache them for
+            // good): a damage repair must not put other media under the name.
+            state.sessions.note_segment_served(&id, &segment).await;
             let stream = tokio_util::io::ReaderStream::new(file);
             (
                 StatusCode::OK,
