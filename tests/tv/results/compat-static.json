@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-23T05:05:49.758Z",
+  "generatedAt": "2026-12-23T05:40:21.940Z",
   "verdict": "static check only: unproven on a real Chromium 85/87 engine",
   "buildTarget": "chrome 85",
   "syntax": {

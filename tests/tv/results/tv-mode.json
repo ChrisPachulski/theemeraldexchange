@@ -5,35 +5,24 @@
     "height": 1080
   },
   "url": "/?tv=1#/<route>",
-  "generatedAt": "2026-12-23T05:19:52.067Z",
+  "generatedAt": "2026-12-23T05:55:14.688Z",
   "routes": {
     "home": {
       "landed": "home",
       "tvMode": true,
-      "controls": 39,
-      "reachable": 29,
-      "reachablePct": 74.4,
+      "controls": 38,
+      "reachable": 38,
+      "reachablePct": 100,
       "walk": {
-        "statesVisited": 30,
-        "presses": 120,
+        "statesVisited": 40,
+        "presses": 160,
         "truncated": false,
         "remounted": 0
       },
-      "unreached": [
-        "button.home-nav__brand:Emerald Exchange home",
-        "button.user-menu__trigger:Account: Admin",
-        "button.home__entry:Search",
-        "button.home__entry:TV Shows",
-        "button.home__entry:Movies",
-        "button.home__entry:YouTube",
-        "button.home__entry:Music",
-        "button.home__entry:Live",
-        "button.home__entry:Downloader",
-        "button.home__entry:Users"
-      ],
+      "unreached": [],
       "views": {},
       "viewsAllReachable": true,
-      "textNodes": 120,
+      "textNodes": 118,
       "textUnder24": 0,
       "textUnder24BySize": {},
       "textUnder24Samples": [],
@@ -242,29 +231,22 @@
       "landed": "live",
       "tvMode": true,
       "controls": 79,
-      "reachable": 71,
-      "reachablePct": 89.9,
+      "reachable": 79,
+      "reachablePct": 100,
       "walk": {
-        "statesVisited": 72,
-        "presses": 288,
+        "statesVisited": 80,
+        "presses": 320,
         "truncated": false,
         "remounted": 0
       },
-      "unreached": [
-        "button.top-nav__brand:Emerald Exchange home",
-        "button.top-nav__tab:Search",
-        "button.top-nav__tab:TV Shows",
-        "button.top-nav__tab:Movies",
-        "button.top-nav__tab:YouTube",
-        "button.top-nav__tab:Music",
-        "button.top-nav__tab:Downloads",
-        "button.top-nav__tab:Users"
-      ],
+      "unreached": [],
       "views": {
         "switch: Guide": {
           "controls": 79,
-          "reachable": 79,
-          "unreached": []
+          "reachable": 78,
+          "unreached": [
+            "button.epg-guide__chan-play:108US PBS"
+          ]
         },
         "switch: Channels": {
           "controls": 52,
@@ -277,7 +259,7 @@
           "unreached": []
         }
       },
-      "viewsAllReachable": true,
+      "viewsAllReachable": false,
       "textNodes": 121,
       "textUnder24": 0,
       "textUnder24BySize": {},

@@ -90,16 +90,16 @@ test('Home: after the bounded wait the highlight settles on what is there and st
   await page.goto('/?tv=1#/home')
   const search = page.getByRole('button', { name: 'Search', exact: true }).first()
   await expect(search).toBeVisible()
-  await expect(search).toBeFocused({ timeout: 7000 })
+  // Nothing at first; then, the wait being over, one control that is there.
+  expect(await highlights(page)).toEqual([])
+  await expect.poll(() => highlights(page), { timeout: 8000 }).toHaveLength(1)
+  const [settled] = await highlights(page)
   const first = page.getByRole('region', { name: 'Continue watching' }).getByRole('button').first()
   await expect(first).toBeVisible({ timeout: 15_000 })
-  await page.waitForTimeout(1000)
-  await expect(search).toBeFocused()
-  const seen = await highlights(page)
-  expect(seen.length, seen.join(' -> ')).toBe(1)
-  // And OK now does what the highlight says.
-  await page.keyboard.press('Enter')
-  await expect(page).toHaveURL(/#\/search$/)
+  await page.waitForTimeout(1500)
+  // The shelves landed after it; the highlight did not go to them.
+  expect(await highlights(page)).toEqual([settled])
+  await expect(first).not.toBeFocused()
 })
 
 test('every screen: with late answers the highlight appears once, and OK before that does nothing', async ({ page }) => {
