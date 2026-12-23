@@ -14,8 +14,9 @@
 #        after  = ../../docker-compose.yml               (the working tree)
 #   3. For each scenario: fresh stack, check the public path answers, inject
 #      the fault, then sample the public path 4 times a second. The public
-#      path is edge -> tunnel sidecar -> gateway -> all four sibling services,
-#      resolved by name on every request.
+#      path is edge -> tunnel sidecar -> gateway -> all four sibling services
+#      and one service outside the stack, each resolved by name on every
+#      request.
 #   4. Prints one table. "recovered in N s" is the start of the first run of
 #      correct answers that lasted RIG_STABLE seconds, counted from the fault.
 #      Sampling starts 1.5 s before the fault, so the outage itself is seen.
@@ -28,7 +29,8 @@
 #   s5  the backend's process killed; the restart policy acts
 #   s6  the backend recreated by compose, outside a deploy
 #   s7  everything stopped, then started tunnel-first          (2026-12-22)
-#   s8  a namespace child races its parent after a daemon restart (2026-12-05/06)
+#   s8  a namespace child started while its parent is not yet healthy (2026-12-05/06)
+#   s8b the same pair left to its restart policy across a daemon restart
 #   s9  the namespace parent restarted under its child
 #   s1L, s2L  (after only) s1 and s2 on a daemon with live-restore
 #   r1, r2, r4, r6  the same faults with the built eex-gateway as backend
@@ -72,6 +74,8 @@ RIG_MIN_WATCH="${RIG_MIN_WATCH:-20}"
 RIG_HEALTH_SCALE="${RIG_HEALTH_SCALE:-10}"
 EDGE_PORT=18080
 PROJECT=eex
+# The default bridge's address: the rig's host side as containers see it.
+HOST_SIDE=172.17.0.1
 
 MODES="before after"
 ONLY=""
@@ -106,6 +110,7 @@ STANDIN="$RIG/standin"
 RESULTS="$RIG/results.tsv"
 NSPID=""
 EDGEPID=""
+DNSPID=""
 : > "$RESULTS"
 # The containerd socket lives under the exec root; unix socket paths stop at 107 bytes.
 [ "${#RIG}" -le 74 ] || die "TMPDIR is too deep for a unix socket path: $RIG"
@@ -126,8 +131,10 @@ daemon_pids() {
 daemon_start() {
   # $@: extra dockerd flags (e.g. --live-restore)
   rm -f "$RIG/dockerd.pid"
+  # --dns: the upstream the embedded DNS forwards outside names to, as the
+  # NAS's daemon forwards to the NAS's resolvers. Here it is the rig's own.
   nsenter -t "$NSPID" -n dockerd --data-root "$RIG/data" --exec-root "$RIG/exec" --pidfile "$RIG/dockerd.pid" \
-    --host "unix://$SOCK" "$@" >>"$RIG/dockerd.log" 2>&1 &
+    --host "unix://$SOCK" --dns "$HOST_SIDE" "$@" >>"$RIG/dockerd.log" 2>&1 &
   local i
   for i in $(seq 1 120); do
     dk info >/dev/null 2>&1 && return 0
@@ -166,7 +173,8 @@ rig_processes() {
 
 cleanup() {
   local rc=$?
-  trap - EXIT INT TERM
+  trap - EXIT
+  trap '' INT TERM
   if [ "$KEEP" = "1" ]; then
     say "kept: DOCKER_HOST=unix://$SOCK  netns pid $NSPID  dir $RIG"
     exit "$rc"
@@ -177,6 +185,7 @@ cleanup() {
   fi
   daemon_stop
   [ -n "$EDGEPID" ] && kill "$EDGEPID" 2>/dev/null
+  [ -n "$DNSPID" ] && kill "$DNSPID" 2>/dev/null
   # Shims and container processes a killed daemon left behind.
   local pids i
   for i in 1 2 3; do
@@ -260,7 +269,13 @@ nsenter -t "$NSPID" -n "$STANDIN" edge -listen "0.0.0.0:$EDGE_PORT" >"$RIG/edge.
 EDGEPID=$!
 # Containers reach the edge the way cloudflared reaches Cloudflare: out
 # through their default route. The default bridge's address is on that path.
-EDGE_URL="http://172.17.0.1:$EDGE_PORT"
+EDGE_URL="http://$HOST_SIDE:$EDGE_PORT"
+# The host's resolver for names outside the stack, and the resolv.conf a
+# host with that resolver has (docker-compose.yml mounts it into containers).
+nsenter -t "$NSPID" -n "$STANDIN" dns -listen "$HOST_SIDE:53" -answer "$HOST_SIDE" >"$RIG/dns.log" 2>&1 &
+DNSPID=$!
+printf 'nameserver %s\n' "$HOST_SIDE" > "$RIG/resolv.conf"
+export EEX_RESOLV_CONF="$RIG/resolv.conf"
 PROBE="http://127.0.0.1:$EDGE_PORT/probe?path="
 
 # ---------------------------------------------------------------------------
@@ -340,7 +355,7 @@ stack_reset() {
     daemon_kill9
   fi
   local pids
-  pids="$(rig_processes | grep -vx -e "$NSPID" -e "$EDGEPID" || true)"
+  pids="$(rig_processes | grep -vx -e "$NSPID" -e "$EDGEPID" -e "$DNSPID" || true)"
   # shellcheck disable=SC2086
   [ -n "$pids" ] && kill -9 $pids 2>/dev/null || true
   daemon_start "${DAEMON_FLAGS[@]}"
@@ -429,6 +444,16 @@ vpn_status_url() {
   echo "http://$(dk inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' vpn 2>/dev/null):8080/status"
 }
 
+# The race as recorded: both are down, then started back to back, parent
+# first, the way an autostart list or an operator does it. The parent RUNS at
+# once and is healthy only seconds later.
+fault_vpn_started_back_to_back() {
+  dk stop -t 2 torrent vpn >/dev/null
+  dk start vpn >/dev/null
+  dk start torrent >/dev/null
+}
+# Nobody starts anything: the daemon dies and comes back, the pair has only
+# its restart policy.
 fault_vpn_daemon_restart() { daemon_kill9; sleep 2; daemon_start "${DAEMON_FLAGS[@]}"; }
 fault_vpn_parent_restart() { dk restart -t 2 vpn >/dev/null; }
 
@@ -487,7 +512,8 @@ for mode in $MODES; do
   run_compose_scenario "$mode" s5 "backend process killed, restart policy acts" fault_backend_crash
   run_compose_scenario "$mode" s6 "backend recreated outside a deploy" fault_backend_recreate
   run_compose_scenario "$mode" s7 "all stopped, started in arbitrary order" fault_stop_start_any_order
-  run_vpn_scenario "$mode" s8 "netns child races its parent after a daemon restart (2026-12-05/06)" fault_vpn_daemon_restart
+  run_vpn_scenario "$mode" s8 "netns child started before its parent is healthy (2026-12-05/06)" fault_vpn_started_back_to_back
+  run_vpn_scenario "$mode" s8b "netns pair after the daemon dies and is started again" fault_vpn_daemon_restart
   run_vpn_scenario "$mode" s9 "netns parent restarted under its child" fault_vpn_parent_restart
   if [ "$mode" = "after" ]; then
     DAEMON_FLAGS=(--live-restore)

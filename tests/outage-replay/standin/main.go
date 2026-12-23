@@ -16,6 +16,7 @@
 //	curl      `curl -fsS [--unix-socket P] URL`, so compose healthchecks run verbatim
 //	ffmpeg    answers -version, for the real gateway's boot check
 //	loup      brings the loopback interface up in the rig's network namespace
+//	dns       the host's upstream resolver, for names outside the stack
 package main
 
 import (
@@ -60,6 +61,8 @@ func main() {
 		gateway()
 	case "loup":
 		loopbackUp()
+	case "dns":
+		dnsServer(args)
 	case "rm-socket":
 		p := os.Getenv("TUNNEL_SOCKET_PATH")
 		if p == "" || os.Remove(p) != nil {
@@ -155,6 +158,17 @@ func gateway() {
 		for name := range siblingEnv {
 			if err := one(name); err != nil {
 				failed = append(failed, err.Error())
+			}
+		}
+		// And one name outside the stack, as a provider or TMDB lookup is.
+		if ext := os.Getenv("RIG_EXTERNAL_URL"); ext != "" {
+			if resp, err := client.Get(ext); err != nil {
+				failed = append(failed, "external: "+err.Error())
+			} else {
+				resp.Body.Close()
+				if resp.StatusCode != 200 {
+					failed = append(failed, fmt.Sprintf("external: status %d", resp.StatusCode))
+				}
 			}
 		}
 		if len(failed) > 0 {
@@ -305,6 +319,8 @@ func edge(args []string) {
 			}
 		}
 	})
+	// The outside service the gateway calls by name (see dnsServer).
+	mux.HandleFunc("/upstream", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "upstream-ok\n") })
 	// The public side. No tunnel answering in time is Cloudflare's 530.
 	mux.HandleFunc("/probe", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -479,6 +495,50 @@ func vpnchild() {
 	})
 	go func() { waitForSignal(); os.Exit(0) }()
 	panic(http.ListenAndServe(":8080", mux))
+}
+
+// dnsServer is the host's upstream resolver: every A query is answered with
+// one address (where the edge and its /upstream listen), everything else
+// with an empty answer. It must listen ON the address it is asked at: a
+// reply from another source address is dropped by the asker. Docker's embedded DNS forwards outside names to it;
+// a container with the host's resolv.conf mounted asks it directly.
+func dnsServer(args []string) {
+	fs := flag.NewFlagSet("dns", flag.ExitOnError)
+	listen := fs.String("listen", "0.0.0.0:53", "UDP address")
+	answer := fs.String("answer", "172.17.0.1", "the A record for every name")
+	fs.Parse(args)
+	ip := net.ParseIP(*answer).To4()
+	pc, err := net.ListenPacket("udp", *listen)
+	if err != nil {
+		panic(err)
+	}
+	buf := make([]byte, 1500)
+	for {
+		n, addr, err := pc.ReadFrom(buf)
+		if err != nil || n < 12 {
+			continue
+		}
+		q := buf[:n]
+		// The question: labels up to a zero byte, then type and class.
+		end := 12
+		for end < n && q[end] != 0 {
+			end += int(q[end]) + 1
+		}
+		end += 5
+		if end > n {
+			continue
+		}
+		qtype := uint16(q[end-4])<<8 | uint16(q[end-3])
+		resp := append([]byte{}, q[:end]...)
+		resp[2], resp[3] = 0x84|q[2]&0x01, 0x80 // response, authoritative, RD copied, RA
+		resp[6], resp[7], resp[8], resp[9], resp[10], resp[11] = 0, 0, 0, 0, 0, 0
+		if qtype == 1 {
+			resp[7] = 1
+			resp = append(resp, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4)
+			resp = append(resp, ip...)
+		}
+		pc.WriteTo(resp, addr)
+	}
 }
 
 // loopbackUp brings lo up in a fresh network namespace (hosts without iproute2).

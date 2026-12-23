@@ -4,8 +4,8 @@
 Everything that decides how the deployment behaves under a fault is copied
 unchanged: which services exist, restart policies, network_mode, networks and
 their addresses, extra_hosts, depends_on, healthcheck commands, published
-ports, named volumes, profiles, container names, hardening flags and the
-gateway's sibling URLs. What is replaced is what the faults do not touch:
+ports, named volumes, the resolv.conf mount, profiles, container names, users,
+hardening flags and the gateway's sibling URLs. What is replaced is what the faults do not touch:
 images (a stand-in binary), secrets and feature settings, host bind mounts and
 resource limits. Healthcheck timings are divided by --health-scale so a run
 fits in CI; the scale is printed with the results.
@@ -44,11 +44,14 @@ def scale(value, by):
     return f"{max(ms // by, 500)}ms"
 
 
-def named_volumes(service, top_volumes):
+def kept_volumes(service, top_volumes):
+    """Named volumes, and the one host bind that is topology: resolv.conf."""
     keep = []
     for v in service.get("volumes", []):
-        source = v.split(":", 1)[0] if isinstance(v, str) else v.get("source", "")
-        if source in top_volumes:
+        if not isinstance(v, str):
+            sys.exit(f"long-form volume entries are not handled: {v!r}")
+        source = v.split(":", 1)[0]
+        if source in top_volumes or ":/etc/resolv.conf" in v:
             keep.append(v)
     return keep
 
@@ -79,6 +82,7 @@ def main():
     ap.add_argument("--edge-url", default="http://172.17.0.1:18080")
     ap.add_argument("--health-scale", type=int, default=10)
     ap.add_argument("--real-gateway", default="")
+    ap.add_argument("--external-url", default="http://provider.rig.test:18080/upstream")
     a = ap.parse_args()
 
     real = yaml.safe_load(open(a.real))
@@ -96,7 +100,7 @@ def main():
                 if k in hc:
                     hc[k] = scale(hc[k], a.health_scale)
             svc["healthcheck"] = hc
-        vols = named_volumes(src, top_volumes)
+        vols = kept_volumes(src, top_volumes)
         if vols:
             svc["volumes"] = vols
         env = src.get("environment") or {}
@@ -106,6 +110,9 @@ def main():
             # directory it does not own, such as the tunnel socket's volume.
             svc.setdefault("user", "10001:10001")
             svc["environment"] = {k: env[k] for k in GATEWAY_ENV if k in env}
+            # A name outside the stack (the provider, TMDB): the stand-in
+            # gateway looks it up and fetches it on every request.
+            svc["environment"]["RIG_EXTERNAL_URL"] = a.external_url
             if a.real_gateway:
                 svc["image"] = a.real_gateway
                 svc["environment"].update({
@@ -140,10 +147,7 @@ def main():
             svc["command"] = ["sibling"]
         out["services"][name] = svc
 
-    used = {
-        (v.split(":", 1)[0] if isinstance(v, str) else v.get("source"))
-        for s in out["services"].values() for v in s.get("volumes", [])
-    }
+    used = {v.split(":", 1)[0] for s in out["services"].values() for v in s.get("volumes", [])} & top_volumes
     if used:
         out["volumes"] = {k: v for k, v in real["volumes"].items() if k in used}
     if "networks" in real:
