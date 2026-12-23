@@ -96,6 +96,8 @@ pub struct LibItem {
     pub title: Option<String>,
     pub year: Option<f64>,
     pub tmdb_id: Option<i64>,
+    /// When Sonarr or Radarr added it (RFC 3339).
+    pub added: Option<String>,
     pub genres: Vec<String>,
 }
 
@@ -105,6 +107,7 @@ impl LibItem {
             title: v.get("title").and_then(Value::as_str).map(String::from),
             year: v.get("year").and_then(Value::as_f64),
             tmdb_id: v.get("tmdbId").and_then(Value::as_i64),
+            added: v.get("added").and_then(Value::as_str).map(String::from),
             genres: v
                 .get("genres")
                 .and_then(Value::as_array)
@@ -714,6 +717,10 @@ async fn recommender_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
             }
             if let Some(t) = &it.title {
                 m.insert("title".into(), t.clone().into());
+            }
+            // Dates the household's history for the recommender's tuner.
+            if let Some(a) = &it.added {
+                m.insert("added".into(), a.clone().into());
             }
             m.insert("source".into(), source.into());
             Value::Object(m)

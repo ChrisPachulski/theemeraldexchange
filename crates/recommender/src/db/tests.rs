@@ -17,11 +17,12 @@ const PROD_LEDGER: [&str; 8] = [
 type SchemaRow = (String, String, String, Option<String>);
 
 /// The Python-era schema (migrations 1 to 8), which the goldens pin. Tables
-/// added since (0011's title_prior*) have their own tests beside their code.
+/// added since (0010's title_prior*, 0011's) have their own tests beside their code.
 async fn schema(pool: &SqlitePool) -> Vec<SchemaRow> {
     sqlx::query_as(
         "SELECT type, name, tbl_name, sql FROM sqlite_master
-         WHERE tbl_name NOT LIKE 'title_prior%' ORDER BY type, name",
+         WHERE tbl_name NOT LIKE 'title_prior%'
+           AND tbl_name NOT IN ('household_lists', 'tuner_report') ORDER BY type, name",
     )
     .fetch_all(pool)
     .await

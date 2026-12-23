@@ -9,6 +9,7 @@ pub mod embed;
 mod fake_tmdb;
 pub mod featurize;
 pub mod holdout;
+pub mod household;
 pub mod http;
 pub mod ingest;
 pub mod interleave;
