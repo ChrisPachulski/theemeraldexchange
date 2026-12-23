@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Shot-level fusion of picture and sound evidence into violence and sex marks.
+
+For every shot a short list of named features (see FEATURES) goes into two
+logistic regressions per category: "any" (is there something here at all) and
+"strong" (is it level 3). The weights are in fusion_weights.json, a few dozen
+readable numbers, fitted by fit_fusion.py on labelled development films.
+
+Shots then vote with their neighbours, runs of flagged shots become one mark,
+and every mark starts and ends on a shot boundary.
+"""
+from __future__ import annotations
+
+import json
+import os
+from typing import Optional, Sequence
+
+import numpy as np
+
+import picture
+import sound
+import spans
+
+WEIGHTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fusion_weights.json")
+DETECTOR = "fusion-v2"
+
+# Related prompt groups and sounds are pooled: a shot counts by its strongest
+# member. The development films hold much war and accident footage and little of
+# some other kinds (fist fights, say); pooling lets every kind use the same weight.
+POOLS = {
+    "see:action": ("fight", "shooting", "threat", "war", "explosion"),
+    "see:harm": ("gore", "corpse", "injured", "crash"),
+    "see:nudity": ("nude", "sex"),
+    "see:skimpy": ("skimpy",),
+}
+SOUND_POOLS = {
+    "hear:gunfire": ("gun", "explosion"),
+    "hear:struggle": ("scream", "impact", "shout"),
+}
+FEATURES = {
+    "violence": ("see:action", "see:harm", "hear:gunfire", "hear:struggle"),
+    "sex": ("see:nudity", "see:skimpy", "nsfw"),
+}
+
+
+def shot_features(shots: Sequence[tuple[int, int]], shot_of: np.ndarray, groups: np.ndarray,
+                  nsfw: np.ndarray, sounds: Optional[np.ndarray], usual: dict) -> dict:
+    """One value per shot for every feature name.
+
+    usual: {prompt group: [mean, spread]} on shots with nothing to report. Some
+    prompts match everything a little; each group is measured against its own usual.
+
+    shot_of: shot index of each scored crop. A shot's picture value is the mean
+    of its two best crops, so one odd frame does not decide a long shot.
+    sounds: (seconds, sound.KEYS), or None for a film without a soundtrack.
+    """
+    n = len(shots)
+    out = {}
+
+    def best(values):
+        v = np.full(n, np.nan, dtype=np.float32)
+        for i in range(n):
+            x = values[shot_of == i]
+            x = np.sort(x[np.isfinite(x)])[-2:]
+            if len(x):
+                v[i] = x.mean()
+        ok = np.isfinite(v)
+        if not ok.all():
+            v[~ok] = v[ok].min() if ok.any() else 0.0
+        return v
+
+    seen = {g: (best(groups[:, k]) - usual[g][0]) / usual[g][1]
+            for k, g in enumerate(picture.GROUPS) if g != "neutral"}
+    for name, members in POOLS.items():
+        out[name] = np.max([seen[g] for g in members], axis=0)
+    out["nsfw"] = best(np.clip(nsfw, -8, 8))
+    for name, members in SOUND_POOLS.items():
+        v = np.zeros(n, dtype=np.float32)
+        if sounds is not None and len(sounds):
+            level = sounds[:, [sound.KEYS.index(m) for m in members]].max(axis=1)
+            for i, (s, e) in enumerate(shots):
+                a, b = int(s // 1000), max(int(s // 1000) + 1, int(np.ceil(e / 1000)))
+                if a < len(level):
+                    v[i] = level[a:b].max()
+        out[name] = np.sqrt(v)                  # small probabilities matter most
+    return out
+
+
+def matrix(features: dict, category: str) -> np.ndarray:
+    return np.stack([features[f] for f in FEATURES[category]], axis=1).astype(np.float64)
+
+
+def probability(model: dict, x: np.ndarray) -> np.ndarray:
+    z = (x - np.array(model["mean"])) / np.array(model["scale"])
+    return 1.0 / (1.0 + np.exp(-np.clip(z @ np.array(model["weights"]) + model["bias"], -30, 30)))
+
+
+def with_neighbours(p: np.ndarray, shots: Sequence[tuple[int, int]], share: float,
+                    reach_ms: int = 4000) -> np.ndarray:
+    """Blend each shot's log-odds with those of the shots either side of it."""
+    z = np.log(np.clip(p, 1e-6, 1 - 1e-6) / (1 - np.clip(p, 1e-6, 1 - 1e-6)))
+    out = z.copy()
+    for i in range(len(z)):
+        near = [z[j] for j in (i - 1, i + 1) if 0 <= j < len(z)
+                and shots[j][1] - shots[j][0] < 15000 and
+                (shots[i][0] - shots[j][1] < reach_ms if j < i else shots[j][0] - shots[i][1] < reach_ms)]
+        if near:
+            out[i] = (1 - share) * z[i] + share * float(np.mean(near))
+    return 1.0 / (1.0 + np.exp(-out))
+
+
+def load_weights(path: str = WEIGHTS) -> dict:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def runs(p: np.ndarray, enter: float, stay: float, bridge: int = 1) -> list[tuple[int, int]]:
+    """[first, last] shot runs that reach `enter`; shots at `stay` or more extend
+    them, and up to `bridge` weaker shots between two runs are taken along."""
+    out: list[list[int]] = []
+    i, n = 0, len(p)
+    while i < n:
+        if p[i] < stay:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and p[j + 1] >= stay:
+            j += 1
+        if p[i:j + 1].max() >= enter:
+            if out and i - out[-1][1] - 1 <= bridge:
+                out[-1][1] = j
+            else:
+                out.append([i, j])
+        i = j + 1
+    return [(a, b) for a, b in out]
+
+
+def marks(features: dict, shots: Sequence[tuple[int, int]], model: dict, duration_ms: int = 0,
+          categories: Sequence[str] = ("violence", "sex")) -> list[dict]:
+    out = []
+    for cat in categories:
+        m = model[cat]
+        x = matrix(features, cat)
+        p = with_neighbours(probability(m["any"], x), shots, m["neighbour_share"])
+        strong = with_neighbours(probability(m["strong"], x), shots, m["neighbour_share"])
+        for a, b in runs(p, m["enter"], m["stay"], m["bridge"]):
+            s, e = shots[a][0], shots[b][1]
+            if duration_ms:
+                e = min(e, duration_ms)
+            if e <= s:
+                continue
+            peak, top = float(p[a:b + 1].max()), float(strong[a:b + 1].max())
+            level = 3 if top >= m["level3"] else 2 if peak >= m["level2"] else 1
+            why = _why(m["any"], x[a:b + 1], FEATURES[cat])
+            out.append(spans.make_mark(cat, level, s, e, "skip", peak, DETECTOR,
+                                       f"{b - a + 1} shots, strong {top:.2f}: {why}"))
+    return sorted(out, key=lambda k: (k["start_ms"], k["end_ms"]))
+
+
+def _why(model: dict, x: np.ndarray, names: Sequence[str]) -> str:
+    """The two features that pushed this run up the most."""
+    push = ((x - np.array(model["mean"])) / np.array(model["scale"]) * np.array(model["weights"])).max(axis=0)
+    return ", ".join(names[i] for i in np.argsort(-push)[:2] if push[i] > 0)
