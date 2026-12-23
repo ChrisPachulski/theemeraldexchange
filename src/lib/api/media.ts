@@ -333,10 +333,17 @@ export type PlaybackGrant = {
   trickplayUrl?: string | null
 }
 
-/** An intro/credits window (media-core markers, title-scoped). */
-export type MediaMarker = { type: 'intro' | 'credits'; startSecs: number; endSecs: number }
+/** An intro/credits/recap window (media-core markers, title-scoped). */
+export type MediaMarker = { type: 'intro' | 'credits' | 'recap'; startSecs: number; endSecs: number }
 
-type RawMarkerRow = { marker_type: 'intro' | 'credits'; start_secs: number; end_secs: number }
+/** The `_ms` edges are absent from a media-core that predates them. */
+type RawMarkerRow = {
+  marker_type: MediaMarker['type']
+  start_secs: number
+  end_secs: number
+  start_ms?: number | null
+  end_ms?: number | null
+}
 
 /** A chapter embedded in the title's file (media-core reads it with ffprobe). */
 export type MediaChapter = { title: string | null; startSecs: number; endSecs: number }
@@ -950,10 +957,14 @@ export const mediaApi = {
     return post<RawPlaybackGrant, PlaybackRequest>(`/playback/${kind}/${id}`, body).then(absolutizeGrant)
   },
 
-  /** Skip Intro / Skip Credits windows for one title (empty when none set). */
+  /** Skip Intro / Recap / Credits windows for one title (empty when none set). */
   markers: (kind: PlayableKind, id: number, req?: RequestOpts): Promise<MediaMarker[]> =>
     get<{ items?: RawMarkerRow[] }>('/markers', { media_kind: kind, media_id: id }, req).then((r) =>
-      (r.items ?? []).map((m) => ({ type: m.marker_type, startSecs: m.start_secs, endSecs: m.end_secs })),
+      (r.items ?? []).map((m) => ({
+        type: m.marker_type,
+        startSecs: m.start_ms != null ? m.start_ms / 1000 : m.start_secs,
+        endSecs: m.end_ms != null ? m.end_ms / 1000 : m.end_secs,
+      })),
     ),
 
   /** The file's embedded chapters (empty when it carries none). */

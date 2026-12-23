@@ -6,7 +6,9 @@ use std::future::Future;
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 use std::sync::Arc;
 
-use crate::{api, backup, config::Config, db, dvr, feed_sweep, scheduler, sync::CatalogSync};
+use crate::{
+    ad_detect, api, backup, config::Config, db, dvr, feed_sweep, scheduler, sync::CatalogSync,
+};
 
 /// Open iptv.db, start the schedulers and serve until `shutdown` resolves,
 /// then stop every remux and recording. `listener`: an already-bound socket;
@@ -32,6 +34,9 @@ pub async fn serve(
         .dvr
         .clone()
         .map(|r| dvr::spawn_scheduler(pool.clone(), r, dvr::TICK_EVERY));
+    // Ad breaks in finished recordings: a catch-up pass now, then every
+    // five minutes (DVR on and AD_DETECT=1; None otherwise).
+    let ads = ad_detect::spawn(&state);
     let _backup = backup::spawn(pool.clone(), config.clone());
 
     let _jobs = if config.sync_enabled() {
@@ -66,6 +71,9 @@ pub async fn serve(
     // window stays 'recording' and resumes on the next boot.
     if let Some(job) = dvr_job {
         job.abort();
+    }
+    if let Some(ads) = ads {
+        ads.stop().await;
     }
     if let Some(r) = recorder {
         r.stop_all(std::time::Duration::from_secs(6)).await;

@@ -3753,6 +3753,84 @@
     },
     {
       "access": "member",
+      "at": "/api/dvr/recordings/rec1/markers",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": true,
+      "or_token": null,
+      "path": "/api/dvr/recordings/{id}/markers",
+      "purpose": "where a recording's ad breaks are",
+      "rid": null,
+      "section": "live",
+      "send": "GET",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/dvr/recordings/rec1/markers",
+      "body": {
+        "end_ms": 9000,
+        "start_ms": 1000
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "PUT",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": true,
+      "or_token": null,
+      "path": "/api/dvr/recordings/{id}/markers",
+      "purpose": "edits a recording's marks",
+      "rid": null,
+      "section": null,
+      "send": "PUT",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/dvr/recordings/rec1/markers/1",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "DELETE",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": true,
+      "or_token": null,
+      "path": "/api/dvr/recordings/{id}/markers/{marker_id}",
+      "purpose": "deletes one of a recording's marks",
+      "rid": null,
+      "section": null,
+      "send": "DELETE",
+      "surface": "edge",
+      "token": null
+    },
+    {
+      "access": "member",
       "at": "/api/dvr/recordings",
       "body": null,
       "capped": null,
@@ -3901,6 +3979,84 @@
       "rid": null,
       "section": "live",
       "send": "GET",
+      "surface": "iptv",
+      "token": null
+    },
+    {
+      "access": "member",
+      "at": "/api/dvr/recordings/rec1/markers",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/dvr/recordings/{id}/markers",
+      "purpose": "where a recording's ad breaks are",
+      "rid": null,
+      "section": "live",
+      "send": "GET",
+      "surface": "iptv",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/dvr/recordings/rec1/markers",
+      "body": {
+        "end_ms": 9000,
+        "start_ms": 1000
+      },
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "PUT",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/dvr/recordings/{id}/markers",
+      "purpose": "edits a recording's marks",
+      "rid": null,
+      "section": null,
+      "send": "PUT",
+      "surface": "iptv",
+      "token": null
+    },
+    {
+      "access": "admin",
+      "at": "/api/dvr/recordings/rec1/markers/1",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "DELETE",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/dvr/recordings/{id}/markers/{marker_id}",
+      "purpose": "deletes one of a recording's marks",
+      "rid": null,
+      "section": null,
+      "send": "DELETE",
       "surface": "iptv",
       "token": null
     },
@@ -5441,6 +5597,31 @@
     },
     {
       "access": "admin",
+      "at": "/api/media/markers/coverage",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/api/media/markers/coverage",
+      "purpose": "how far marker detection has got",
+      "rid": null,
+      "section": null,
+      "send": "GET",
+      "surface": "media-core",
+      "token": null
+    },
+    {
+      "access": "admin",
       "at": "/api/media/subtitles/movie/1/download",
       "body": {
         "language": "en"
@@ -6232,6 +6413,31 @@
       "rid": null,
       "section": null,
       "send": "POST",
+      "surface": "iptv",
+      "token": null
+    },
+    {
+      "access": "internal",
+      "at": "/internal/activity",
+      "body": null,
+      "capped": null,
+      "fresh": false,
+      "kinds": [
+        "movie",
+        "episode",
+        "video",
+        "track"
+      ],
+      "method": "GET",
+      "no_media_core": false,
+      "ok": 200,
+      "optional": false,
+      "or_token": null,
+      "path": "/internal/activity",
+      "purpose": "media-core asks whether anything is streaming or recording",
+      "rid": null,
+      "section": null,
+      "send": "GET",
       "surface": "iptv",
       "token": null
     },

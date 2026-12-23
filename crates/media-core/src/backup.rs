@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions, SqliteConnection};
+use sqlx::{ConnectOptions, Connection, SqliteConnection};
 
 /// `toISOString()` with ':' and '.' made filesystem-safe, so names sort by time.
 pub fn stamp(now: DateTime<Utc>) -> String {
@@ -40,9 +40,56 @@ pub async fn snapshot(
         .execute(&mut *conn)
         .await
         .map_err(|e| format!("VACUUM INTO: {e}"))?;
+    strip_rebuildable(&dest).await?;
     verify(&dest).await?;
     prune(dir, prefix, keep).await;
     Ok(dest)
+}
+
+/// Empty the copy's audio fingerprints: media-core computes them again from
+/// the files, and at 50 to 90 KB an episode they would be most of every
+/// snapshot. The markers found with them stay. A DB without the table is left
+/// alone.
+async fn strip_rebuildable(path: &Path) -> Result<(), String> {
+    let mut copy = SqliteConnectOptions::new()
+        .filename(path)
+        .connect()
+        .await
+        .map_err(|e| format!("open snapshot: {e}"))?;
+    let has: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'marker_fingerprints'",
+    )
+    .fetch_one(&mut copy)
+    .await
+    .map_err(|e| format!("read snapshot: {e}"))?;
+    if has == 0 {
+        return Ok(());
+    }
+    let deleted = sqlx::query("DELETE FROM marker_fingerprints")
+        .execute(&mut copy)
+        .await
+        .map_err(|e| format!("strip snapshot: {e}"))?;
+    if deleted.rows_affected() == 0 {
+        return Ok(());
+    }
+    // Into a second file, not a plain VACUUM: that one builds the whole copy
+    // in the temp directory, which in the container is memory.
+    let slim = path.with_extension("slim");
+    let _ = tokio::fs::remove_file(&slim).await;
+    let shrunk = sqlx::query("VACUUM INTO ?")
+        .bind(slim.to_string_lossy().into_owned())
+        .execute(&mut copy)
+        .await;
+    copy.close()
+        .await
+        .map_err(|e| format!("close snapshot: {e}"))?;
+    if let Err(e) = shrunk {
+        let _ = tokio::fs::remove_file(&slim).await;
+        return Err(format!("strip snapshot: {e}"));
+    }
+    tokio::fs::rename(&slim, path)
+        .await
+        .map_err(|e| format!("replace snapshot: {e}"))
 }
 
 /// `PRAGMA integrity_check` must answer exactly `ok`: a copy of a subtly
@@ -92,7 +139,6 @@ async fn prune(dir: &Path, prefix: &str, keep: usize) {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use sqlx::Connection;
 
     async fn db(path: &Path) -> SqliteConnection {
         let mut c = SqliteConnectOptions::new()
@@ -106,6 +152,34 @@ mod tests {
             .await
             .unwrap();
         c
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_leaves_the_audio_fingerprints_out_and_the_live_db_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut conn = db(&tmp.path().join("live.db")).await;
+        for sql in [
+            "INSERT INTO t VALUES ('kept')",
+            "CREATE TABLE marker_fingerprints (file_id INTEGER PRIMARY KEY, head_fp BLOB)",
+            "INSERT INTO marker_fingerprints VALUES (1, zeroblob(2000000))",
+        ] {
+            sqlx::query(sql).execute(&mut conn).await.unwrap();
+        }
+        let at = Utc.with_ymd_and_hms(2026, 10, 1, 3, 30, 0).unwrap();
+        let dest = snapshot(&mut conn, &tmp.path().join("backups"), "svc", 2, at)
+            .await
+            .unwrap();
+        assert!(std::fs::metadata(&dest).unwrap().len() < 100_000);
+        assert!(!dest.with_extension("slim").exists());
+        let mut copy = db(&dest).await;
+        for (conn, prints) in [(&mut copy, 0i64), (&mut conn, 1)] {
+            let row: (i64, String) =
+                sqlx::query_as("SELECT (SELECT COUNT(*) FROM marker_fingerprints), v FROM t")
+                    .fetch_one(conn)
+                    .await
+                    .unwrap();
+            assert_eq!(row, (prints, "kept".to_string()));
+        }
     }
 
     #[tokio::test]

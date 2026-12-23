@@ -157,6 +157,7 @@ const AUTHED: &[(&str, &str)] = &[
     ("POST", "/internal/members/plex:9/revoke-playlist-tokens"),
     ("DELETE", "/internal/members/plex:9"),
     ("POST", "/internal/availability"),
+    ("GET", "/internal/activity"),
 ];
 
 #[tokio::test]

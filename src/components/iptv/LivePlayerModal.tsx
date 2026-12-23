@@ -4,6 +4,7 @@ import { iptvApi, type StreamGrant } from '../../lib/api/iptv'
 import { ApiError } from '../../lib/api/errors'
 import { useModalA11y } from '../../lib/hooks/useModalA11y'
 import { MiniGuide } from './MiniGuide'
+import { RecordingSkip } from './RecordingSkip'
 import { OFFLINE_REPROBE_MS, RECONNECT_ATTEMPTS, reconnectWaitMs } from './liveReconnect'
 
 // `recording`: a DVR recording (a finite .ts, played like catch-up).
@@ -56,6 +57,7 @@ export function LivePlayerModal({
   const live = !!playing.live
   const { itemId } = playing
   const [guideOpen, setGuideOpen] = useState(false)
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null)
   const [cover, setCover] = useState<Cover | null>(null)
   const attempt = useRef(0)
   const busy = useRef(false)
@@ -195,7 +197,9 @@ export function LivePlayerModal({
           onLiveLost={live ? onLiveLost : undefined}
           onPositionUpdate={onPositionUpdate}
           onDeliveryStruggling={onEscalate}
+          onVideoElement={playing.recording ? setVideo : undefined}
         />
+        {playing.recording && <RecordingSkip video={video} recordingId={itemId} />}
         {cover && (
           <div className="iptv-live-cover" role={cover.kind === 'reconnecting' ? 'status' : 'alert'}>
             {cover.kind === 'reconnecting' ? (
