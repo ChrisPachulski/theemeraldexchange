@@ -60,15 +60,11 @@ pub struct AppState {
 impl AppState {
     pub fn new(pool: SqlitePool, config: Arc<Config>) -> Self {
         let streams = Arc::new(crate::streams::Streams::new(&config));
+        streams.wire_tuner_evictions();
         streams.live.remux.keep_history(&pool);
         streams.live.remux.keep_delivery(&pool);
         let dvr = (config.dvr_enabled && !config.iptv_disabled).then(|| {
-            crate::dvr::FfmpegRecorder::new(
-                pool.clone(),
-                &config,
-                streams.tracker.clone(),
-                streams.live.remux.clone(),
-            )
+            crate::dvr::FfmpegRecorder::new(pool.clone(), config.clone(), streams.clone())
         });
         AppState {
             http: emerald_fetch::InternalFetcher::builder()
@@ -159,6 +155,26 @@ fn handler(id: IptvRoute, m: MethodFilter) -> MethodRouter<AppState> {
         IptvRoute::DvrDelete => on(m, dvr::delete_route),
         IptvRoute::DvrGrant => on(m, dvr::grant_route),
         IptvRoute::DvrPlay => on(m, dvr::play_route),
+        IptvRoute::DvrWatch => on(m, dvr::hls_route),
+        IptvRoute::ListTuners => on(m, crate::tuner::api::list),
+        IptvRoute::AddTuner => on(m, crate::tuner::api::add),
+        IptvRoute::RemoveTuner => on(m, crate::tuner::api::remove),
+        IptvRoute::DiscoverTuners => on(m, crate::tuner::api::discover),
+        IptvRoute::TunerScanStatus => on(m, crate::tuner::api::scan_status),
+        IptvRoute::TunerScan => on(m, crate::tuner::api::scan),
+        IptvRoute::TunerLineup => on(m, crate::tuner::api::lineup),
+        IptvRoute::RefreshTunerLineup => on(m, crate::tuner::api::refresh_lineup),
+        IptvRoute::SetTunerChannel => on(m, crate::tuner::api::set_channel),
+        IptvRoute::DvrEdit => on(m, dvr::patch_route),
+        IptvRoute::DvrConflicts => on(m, dvr::conflicts_route),
+        IptvRoute::DvrRules => on(m, dvr::rules::list_route),
+        IptvRoute::DvrCreateRule => on(m, dvr::rules::create_route),
+        IptvRoute::DvrPreviewRule => on(m, dvr::rules::preview_route),
+        IptvRoute::DvrRuleFromProgramme => on(m, dvr::rules::from_programme_route),
+        IptvRoute::DvrRule => on(m, dvr::rules::get_route),
+        IptvRoute::DvrEditRule => on(m, dvr::rules::patch_route),
+        IptvRoute::DvrDeleteRule => on(m, dvr::rules::delete_route),
+        IptvRoute::DvrRuleUpcoming => on(m, dvr::rules::upcoming_route),
     }
 }
 
@@ -178,6 +194,11 @@ impl IntoResponse for ApiError {
 
 pub(crate) fn error(status: StatusCode, code: &str) -> ApiError {
     ApiError(status, json!({ "error": code }))
+}
+
+/// An error status with a body that says more than `{"error": code}`.
+pub(crate) fn error_body(status: StatusCode, body: Value) -> ApiError {
+    ApiError(status, body)
 }
 
 pub(crate) fn bad(code: &str) -> ApiError {

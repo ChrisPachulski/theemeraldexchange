@@ -34,8 +34,12 @@ use crate::hls::{self, Owner, Rewrite, internal, is_word_id, json_error, upstrea
 use crate::playlist;
 use crate::provider_check::{self, Check};
 use crate::remux::Remux;
+use crate::remux::tuner::Audio;
 use crate::remux_map::{self, EnsureOpts, LiveMap};
 use crate::siblings::sibling_feeds;
+use crate::tuner::device::StreamRefusal;
+use crate::tuner::hub::{self, Event};
+use crate::tuner::{self, Hub, Purpose, TunerChannel, Tuners};
 use crate::xtream::{self, Creds, Upstream, fetch_guarded};
 
 /// The User-Agent every provider dial sends; the provider 503s ffmpeg's
@@ -72,6 +76,8 @@ pub struct Streams {
     /// The panel and whatever its playlists and redirects name, with the
     /// provider UA.
     pub http: Upstream,
+    /// Network tuners: devices, lineups and the per-device tuner budget.
+    pub tuners: Arc<Tuners>,
     leases: Mutex<HashMap<String, Lease>>,
     lease_ids: AtomicU64,
     probe_ok_until: Mutex<Option<Instant>>,
@@ -95,8 +101,11 @@ impl Streams {
         ));
         let dead = Arc::new(DeadFeeds::default());
         let egress = Egress::start(&config.xtream_host);
+        // The registry owns which tuner authorities the egress proxy trusts.
+        let tuners = Arc::new(Tuners::new(config, egress.devices(), tracker.clone()));
         let remux = Remux::new(config, tracker.clone(), dead.clone(), egress);
         Streams {
+            tuners,
             live: LiveMap::new(remux, config),
             feed: Arc::default(),
             tracker,
@@ -107,6 +116,45 @@ impl Streams {
             lease_ids: AtomicU64::new(0),
             probe_ok_until: Mutex::new(None),
             probe_flight: Mutex::new(None),
+        }
+    }
+
+    /// Let the tuner pool end a live session it pre-empts for a recording
+    /// (needs the `Arc`, so it is a step after `new`).
+    pub fn wire_tuner_evictions(self: &Arc<Self>) {
+        let remux = self.live.remux.clone();
+        self.tuners.on_warm(move |hubs| remux.prepare(hubs));
+        let weak = Arc::downgrade(self);
+        self.tuners.leases.set_evictor(move |lease| {
+            let Some(streams) = weak.upgrade() else {
+                return;
+            };
+            let target = streams
+                .tracker
+                .list()
+                .into_iter()
+                .find(|x| x.session_id == lease.holder);
+            if let Some(t) = target {
+                streams.end_session(&t);
+            }
+        });
+    }
+
+    /// Release a session's slot and stop what it was playing through: the raw
+    /// byte proxy, or the remux child (which holds an upstream connection).
+    pub fn end_session(&self, target: &Session) {
+        self.tracker.release(&target.session_id);
+        match target.kind {
+            Kind::Live => self.stop_raw_live(&target.sub, &target.resource_id),
+            // The remux child holds a provider connection: stop it now, not at
+            // the idle reap.
+            Kind::Remux => {
+                if let Some(e) = self.live.get_active(&target.resource_id, &target.sub) {
+                    self.live
+                        .forget(&target.resource_id, &target.sub, &e.session_id);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -745,19 +793,7 @@ pub(crate) async fn release_session(
             }),
         );
     }
-    s.streams.tracker.release(&id);
-    match target.kind {
-        Kind::Live => s.streams.stop_raw_live(&target.sub, &target.resource_id),
-        // The remux child holds a provider connection: stop it now, not at
-        // the idle reap.
-        Kind::Remux => {
-            let live = &s.streams.live;
-            if let Some(e) = live.get_active(&target.resource_id, &target.sub) {
-                live.forget(&target.resource_id, &target.sub, &e.session_id);
-            }
-        }
-        _ => {}
-    }
+    s.streams.end_session(&target);
     axum::Json(json!({ "ok": true, "released": id })).into_response()
 }
 
@@ -773,21 +809,49 @@ pub(crate) async fn live_grant(
     if !is_digits(&id) {
         return json_error(StatusCode::BAD_REQUEST, "invalid_id");
     }
-    if !s.streams.panel_allows(&s.config, &s.pool).await {
+    // A tuner channel needs a free tuner, not the provider panel.
+    let tuner_id = tuner::tuner_id(&id);
+    let hint_only = param(&q, "intent") == Some("warm");
+    if tuner_id.is_none() && !hint_only && !s.streams.panel_allows(&s.config, &s.pool).await {
         return source_unavailable();
     }
     let (sub, admin) = match caller(&claims) {
         Ok(c) => c,
         Err(r) => return r,
     };
-    let remux = param(&q, "client") == Some("avplayer");
+    if hint_only {
+        return warm_intent(&s, tuner_id).await;
+    }
+    // `web`: hls.js in a browser. `avplayer`: Apple's player, which also plays
+    // AC-3. Provider channels are served the same to both.
+    let client = param(&q, "client");
+    let remux = matches!(client, Some("avplayer" | "web"));
     // A guide preview is not a watch: it must not tear down this account's
     // other tuners, or a guide focus on one device evicts a watch on another.
     let preview = param(&q, "intent") == Some("preview");
     let tracker = &s.streams.tracker;
     let borrowed = preview && remux && tracker.find(&sub, Kind::Remux, &id).is_some();
     let session_id = (!borrowed).then(|| format!("live:{id}:{sub}:{}", uuid::Uuid::new_v4()));
-    if let Some(sid) = &session_id {
+    if let Some(tid) = tuner_id {
+        let kind = if remux { Kind::Remux } else { Kind::Live };
+        if let Err(r) = tuner_admit(
+            &s,
+            &headers,
+            TunerAdmit {
+                tid,
+                id: &id,
+                sub: &sub,
+                admin,
+                kind,
+                preview,
+                session_id: session_id.as_deref(),
+            },
+        )
+        .await
+        {
+            return r;
+        }
+    } else if let Some(sid) = &session_id {
         let acquired = tracker.try_acquire(Acquire {
             sub: sub.clone(),
             session_id: sid.clone(),
@@ -811,12 +875,28 @@ pub(crate) async fn live_grant(
             .live
             .drop_others(&sub, if remux { id.as_str() } else { "" });
     }
+    let audio = match client {
+        Some("avplayer") => Audio::Ac3,
+        _ => Audio::Aac,
+    };
+    if tuner_id.is_some() {
+        if remux {
+            // The picture is on its way before the player asks for it.
+            start_tuner_encoder(&s, &id, &sub, audio);
+        }
+        warm_soon(&s);
+    }
     let ttl = s.config.iptv_live_token_ttl_secs as i64;
     let secret = &s.config.stream_token_secret;
     let (url, delivery) = if remux {
         let t = playlist::sign(secret, StreamKind::Remux, &id, &sub, ttl, None);
+        let how = match (tuner_id, audio) {
+            (None, _) => "",
+            (Some(_), Audio::Aac) => "&start=1",
+            (Some(_), Audio::Ac3) => "&ac3=1&master=1",
+        };
         (
-            format!("/api/iptv/stream/live/{id}/remux/index.m3u8?t={t}"),
+            format!("/api/iptv/stream/live/{id}/remux/index.m3u8?t={t}{how}"),
             "hls",
         )
     } else {
@@ -827,11 +907,553 @@ pub(crate) async fn live_grant(
     if let Some(sid) = session_id {
         body["sessionId"] = json!(sid);
     }
+    if tuner_id.is_some() {
+        body["source"] = json!("tuner");
+    }
     // The web player may ask for one segment, and must then hold the picture.
-    if remux && s.config.iptv_early_start {
+    // Not on a tuner channel, whose player has its own way of starting.
+    if remux && s.config.iptv_early_start && tuner_id.is_none() {
         body["earlyStart"] = json!(true);
     }
     axum::Json(body).into_response()
+}
+
+// ---- tuner admission -------------------------------------------------------------
+
+/// 503 `tuner_busy`: every tuner that could carry the channel is taken. Says
+/// which devices, and what holds them (channels being watched, recordings),
+/// without naming who: a holder's session id carries a member's sub.
+/// `external` marks the device itself answering 805 while this service
+/// thought a tuner was free (another app is using the device).
+async fn tuner_busy(s: &AppState, device_ids: &[String], external: bool) -> Response {
+    let pool = &s.streams.tuners.leases;
+    let mut devices = Vec::new();
+    let mut holders = Vec::new();
+    let mut seen: Vec<&String> = Vec::new();
+    for id in device_ids {
+        if seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        let name = tuner::store::device(&s.pool, id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|d| d.name);
+        // An idle use would have given way: it is never the reason.
+        let in_use = pool.tuners_in_use(id);
+        devices.push(json!({
+            "deviceId": id,
+            "name": name,
+            "tunerCount": pool.capacity(id),
+            "inUse": in_use.iter().filter(|(_, p)| !p.is_idle()).count(),
+        }));
+        for l in pool
+            .leases(Some(id))
+            .into_iter()
+            .filter(|l| !l.purpose.is_idle())
+        {
+            let title = match l.title {
+                Some(t) => Some(t),
+                None => session_title(s, Kind::Live, &l.channel.to_string()).await,
+            };
+            holders.push(json!({
+                "deviceId": l.device_id,
+                "channel": l.channel,
+                "purpose": l.purpose,
+                "title": title,
+                "sinceMs": l.since_ms,
+                "idle": l.idle,
+            }));
+        }
+    }
+    status_json(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({
+            "ok": false,
+            "error": "tuner_busy",
+            "reason": "tuner_busy",
+            "message": "All tuners are in use",
+            "external": external,
+            "devices": devices,
+            "holders": holders,
+        }),
+    )
+}
+
+fn device_ids(candidates: &[TunerChannel]) -> Vec<String> {
+    candidates.iter().map(|c| c.device_id.clone()).collect()
+}
+
+fn lease_title(c: &TunerChannel) -> Option<String> {
+    Some(format!("{} {}", c.guide_number, c.name))
+}
+
+/// The devices that can carry tuner channel `tid`, or the 404 for a channel
+/// that is unknown, disabled or protected (a protected one is never stored).
+async fn tuner_candidates(s: &AppState, tid: i64) -> Result<Vec<TunerChannel>, Response> {
+    match s.streams.tuners.candidates(&s.pool, tid).await {
+        Ok(c) if !c.is_empty() => Ok(c),
+        Ok(_) => Err(json_error(StatusCode::NOT_FOUND, "not_found")),
+        Err(e) => Err(internal(&e.to_string())),
+    }
+}
+
+/// Lease a tuner for tracker session `session_id` on the first candidate
+/// device with one free; the lease then lives as long as that session.
+fn lease_any(
+    s: &AppState,
+    candidates: &[TunerChannel],
+    purpose: Purpose,
+    session_id: &str,
+) -> Option<Arc<Hub>> {
+    let tuners = &s.streams.tuners;
+    let pool = &tuners.leases;
+    let mut order: Vec<&TunerChannel> = candidates.iter().collect();
+    // Tuned already (watched or warm), then a free tuner, then a warm one.
+    order.sort_by_key(|c| {
+        if pool.is_held(&c.device_id, c.stream_id) {
+            0
+        } else if pool.free(&c.device_id) > 0 {
+            1
+        } else {
+            2
+        }
+    });
+    order.into_iter().find_map(|c| {
+        let lease = pool
+            .join(&c.device_id, c.stream_id, purpose, session_id)
+            .ok()?;
+        lease.set_title(lease_title(c));
+        lease.detach();
+        // Tuning starts here, not when the player comes for the stream.
+        Some(tuners.hubs.open(c))
+    })
+}
+
+/// Hold the channels likely to be opened next; never waited for.
+fn warm_soon(s: &AppState) {
+    let (tuners, db) = (s.streams.tuners.clone(), s.pool.clone());
+    tokio::spawn(async move {
+        if let Err(e) = tuners.warm(&db).await {
+            tracing::warn!("warming tuners failed: {e}");
+        }
+    });
+}
+
+/// A client says it may open this channel next (the pointer rests on it). A
+/// hint: it takes no slot, evicts nobody and is never an error. `warm` says
+/// whether it means anything for this channel.
+async fn warm_intent(s: &AppState, tuner_id: Option<i64>) -> Response {
+    let tuners = &s.streams.tuners;
+    let known = match tuner_id {
+        Some(tid) => tuners.channel(&s.pool, tid).await.ok().flatten().is_some(),
+        None => false,
+    };
+    let warm = known && tuners.warmer.policy.max > 0;
+    if warm {
+        tuners.warmer.intent(tuner_id.unwrap_or_default());
+        warm_soon(s);
+    }
+    axum::Json(json!({ "ok": true, "warm": warm })).into_response()
+}
+
+/// The hub tracker session `session_id` holds a lease on.
+fn leased_hub(s: &AppState, session_id: &str) -> Option<Arc<Hub>> {
+    let tuners = &s.streams.tuners;
+    let lease = tuners.leases.lease_of(session_id)?;
+    tuners.hubs.get(&lease.device_id, lease.channel)
+}
+
+/// A player asks for its playlist at least this often.
+const STILL_WATCHED: Duration = Duration::from_secs(3);
+
+/// Get the viewer's encoder going, as part of the grant.
+fn start_tuner_encoder(s: &AppState, id: &str, sub: &str, audio: Audio) {
+    let live = &s.streams.live;
+    let Some(hub) = s
+        .streams
+        .tracker
+        .find(sub, Kind::Remux, id)
+        .and_then(|r| leased_hub(s, &r.session_id))
+    else {
+        return;
+    };
+    // Two devices of one member share a session. It has to suit both, and one
+    // nobody reads any more is not taken up again: its picture is old.
+    if let Some(e) = live.get_active(id, sub)
+        && ((audio == Audio::Aac && e.audio == Some(Audio::Ac3))
+            || !live.remux.polled_within(&e.session_id, STILL_WATCHED))
+    {
+        live.forget(id, sub, &e.session_id);
+    }
+    if let Err(e) = live.ensure_tuner(id, sub, &hub, audio, Instant::now()) {
+        tracing::warn!("tuner encoder: {e}");
+    }
+}
+
+struct TunerAdmit<'a> {
+    tid: i64,
+    id: &'a str,
+    sub: &'a str,
+    admin: bool,
+    kind: Kind,
+    preview: bool,
+    /// None when a preview borrows the viewer's running session (and tuner).
+    session_id: Option<&'a str>,
+}
+
+/// Admission for a tuner channel: a household slot and one of the device's
+/// tuners. The Xtream connection cap is not consulted.
+async fn tuner_admit(s: &AppState, headers: &HeaderMap, a: TunerAdmit<'_>) -> Result<(), Response> {
+    let candidates = tuner_candidates(s, a.tid).await?;
+    let Some(sid) = a.session_id else {
+        return Ok(());
+    };
+    let tracker = &s.streams.tracker;
+    let pool = &s.streams.tuners.leases;
+    // What this admission would replace gives its tuner back first. Checked
+    // before anything is replaced, so a refusal keeps existing playback.
+    let leaving: Vec<String> = tracker
+        .list()
+        .into_iter()
+        .filter(|x| {
+            x.sub == a.sub
+                && ((x.kind == a.kind && x.resource_id == a.id) || (!a.preview && x.kind.is_live()))
+        })
+        .map(|x| x.session_id)
+        .collect();
+    if !candidates
+        .iter()
+        .any(|c| pool.would_join(&c.device_id, c.stream_id, &leaving))
+    {
+        return Err(tuner_busy(s, &device_ids(&candidates), false).await);
+    }
+    let acquired = tracker.try_acquire(Acquire {
+        sub: a.sub.into(),
+        session_id: sid.into(),
+        kind: a.kind,
+        resource_id: a.id.into(),
+        ip: client_ip(headers),
+        title: session_title(s, Kind::Live, a.id).await,
+        kind_cap: None,
+        replace_live: !a.preview,
+    });
+    if let Err(l) = acquired {
+        return Err(limit_429(s, l, a.sub, a.admin).await);
+    }
+    let purpose = if a.preview {
+        Purpose::Preview
+    } else {
+        Purpose::Live
+    };
+    let Some(hub) = lease_any(s, &candidates, purpose, sid) else {
+        // Lost a race for the last tuner.
+        tracker.release(sid);
+        return Err(tuner_busy(s, &device_ids(&candidates), false).await);
+    };
+    if !a.preview {
+        (s.streams.tuners.warmer).watching(a.sub, hub.channel.stream_id);
+    }
+    Ok(())
+}
+
+/// The hub of the channel (on whichever device) tracker session `session_id`
+/// holds a tuner for, leasing one now when it has none: a playlist URL reaches
+/// the byte route without a grant. On a refusal the session is released.
+async fn tuner_dial(s: &AppState, session_id: &str, tid: i64) -> Result<Arc<Hub>, Response> {
+    let tuners = &s.streams.tuners;
+    let release = |r: Response| {
+        s.streams.tracker.release(session_id);
+        r
+    };
+    if let Some(l) = tuners.leases.lease_of(session_id) {
+        tuners.leases.touch(session_id);
+        if let Some(hub) = tuners.hubs.get(&l.device_id, l.channel) {
+            return Ok(hub);
+        }
+        return match tuners.channel(&s.pool, l.channel).await {
+            Ok(Some(ch)) => Ok(tuners.hubs.open(&ch)),
+            Ok(None) => Err(release(json_error(StatusCode::NOT_FOUND, "not_found"))),
+            Err(e) => Err(release(internal(&e.to_string()))),
+        };
+    }
+    let candidates = tuner_candidates(s, tid).await.map_err(release)?;
+    match lease_any(s, &candidates, Purpose::Live, session_id) {
+        Some(hub) => Ok(hub),
+        None => {
+            s.streams.tracker.release(session_id);
+            Err(tuner_busy(s, &device_ids(&candidates), false).await)
+        }
+    }
+}
+
+/// The device will not give this channel. The caller releases its session
+/// first when it is giving up, so that `holders` is what is left.
+async fn tuner_refused(s: &AppState, ch: &TunerChannel, why: StreamRefusal) -> Response {
+    match why {
+        StreamRefusal::AllTunersInUse => {
+            tuner_busy(s, std::slice::from_ref(&ch.device_id), true).await
+        }
+        StreamRefusal::Protected => json_error(StatusCode::FORBIDDEN, "content_protected"),
+        _ => json_error(StatusCode::SERVICE_UNAVAILABLE, "channel_offline_upstream"),
+    }
+}
+
+/// Raw MPEG-TS from a tuner: the hub's bytes, from the latest picture a
+/// decoder can start at. No sibling walk and no dead-feed memory (those
+/// describe provider feeds).
+async fn tuner_live_ts(
+    s: &AppState,
+    headers: &HeaderMap,
+    sub: &str,
+    id: &str,
+    tid: i64,
+) -> Response {
+    let streams = &s.streams;
+    let tracker = &streams.tracker;
+    let session_id = match tracker.find(sub, Kind::Live, id) {
+        Some(r) => r.session_id,
+        None => {
+            let sid = format!("live:{id}:{sub}:{}", uuid::Uuid::new_v4());
+            let acquired = tracker.try_acquire(Acquire {
+                sub: sub.into(),
+                session_id: sid.clone(),
+                kind: Kind::Live,
+                resource_id: id.into(),
+                ip: client_ip(headers),
+                title: session_title(s, Kind::Live, id).await,
+                kind_cap: None,
+                replace_live: false,
+            });
+            if let Err(l) = acquired {
+                return limit_429(s, l, sub, false).await;
+            }
+            sid
+        }
+    };
+    tracker.heartbeat_by_resource(sub, Kind::Live, id);
+    let hub = match tuner_dial(s, &session_id, tid).await {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    let lease = Arc::new(streams.begin_raw_live(sub, id));
+    let mut watch = Watch::default();
+    watch.on_abort = Some(Box::new({
+        let (lease, streams, session_id) = (lease.clone(), streams.clone(), session_id.clone());
+        move || {
+            if lease.dispose() {
+                streams.tracker.release(&session_id);
+            }
+        }
+    }));
+    let mut reader = hub.reader(hub::Join::Latest, false);
+    let deadline = Instant::now() + MANIFEST_WAIT;
+    let first = loop {
+        if let Some(why) = hub.refusal() {
+            // Frees the slot and the tuner before the holders are listed.
+            drop(watch);
+            return tuner_refused(s, &hub.channel, why).await;
+        }
+        tokio::select! {
+            biased;
+            () = lease.stop.cancelled() => {
+                return json_error(StatusCode::GONE, "session_gone");
+            }
+            ev = reader.next() => match ev {
+                Some(Event::Data(d)) => break d.bytes,
+                Some(_) => {}
+                None => return json_error(StatusCode::GONE, "session_gone"),
+            },
+            () = hub.stirred(Duration::from_millis(250)) => {}
+        }
+        if Instant::now() >= deadline {
+            return json_error(StatusCode::SERVICE_UNAVAILABLE, "tuner_unreachable");
+        }
+    };
+    let beat = {
+        let (lease, streams, sub, id) = (
+            lease.clone(),
+            streams.clone(),
+            sub.to_string(),
+            id.to_string(),
+        );
+        move || {
+            if !lease.is_current() || !streams.tracker.has(&session_id) {
+                return false;
+            }
+            streams.tracker.heartbeat_by_resource(&sub, Kind::Live, &id);
+            streams.tuners.leases.touch(&session_id);
+            true
+        }
+    };
+    struct St<B> {
+        first: Option<Bytes>,
+        reader: hub::Reader,
+        beat: B,
+        last_beat: Option<Instant>,
+        stop: CancellationToken,
+        /// Releases the session when the body is dropped or ends.
+        _watch: Watch,
+    }
+    let st = St {
+        first: Some(first),
+        reader,
+        beat,
+        last_beat: None,
+        stop: lease.stop.clone(),
+        _watch: watch,
+    };
+    // The hub reads the device, not this body: a client that stops reading
+    // costs nobody else anything and is moved forward when it returns.
+    let body = futures_util::stream::unfold(st, |mut st| async move {
+        if st
+            .last_beat
+            .is_none_or(|t| t.elapsed() >= HEARTBEAT_THROTTLE)
+        {
+            st.last_beat = Some(Instant::now());
+            if !(st.beat)() {
+                return None;
+            }
+        }
+        if let Some(b) = st.first.take() {
+            return Some((Ok::<_, std::io::Error>(b), st));
+        }
+        loop {
+            let ev = tokio::select! {
+                biased;
+                () = st.stop.cancelled() => return None,
+                ev = st.reader.next() => ev?,
+            };
+            if let Event::Data(d) = ev {
+                return Some((Ok(d.bytes), st));
+            }
+        }
+    });
+    with_headers(
+        Response::new(Body::from_stream(body)),
+        &[
+            (header::CONTENT_TYPE, "video/mp2t"),
+            (header::CACHE_CONTROL, "no-store, no-transform"),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+    )
+}
+
+/// How long a playlist request that asks for a segment not made yet
+/// (`_HLS_msn`) is held.
+const BLOCK_LIMIT: Duration = Duration::from_secs(6);
+
+/// The playlist of a tuner channel's encoder session. Query flags the grant
+/// put into the URL: `start=1` answer at the first segment and offer blocking
+/// reloads (hls.js); `ac3=1` the client plays AC-3; `master=1` a one-line
+/// master playlist that announces the captions, whose variant is this URL
+/// without the flag.
+async fn tuner_manifest(
+    s: &AppState,
+    claims: &Claims,
+    id: &str,
+    tid: i64,
+    sub: &str,
+    q: &[(String, String)],
+) -> Response {
+    let token = param(q, "t").unwrap_or("");
+    let tracker = &s.streams.tracker;
+    if !tracker.heartbeat_by_resource(sub, Kind::Remux, id) {
+        return json_error(StatusCode::GONE, "session_gone");
+    }
+    let Some(reservation) = tracker.find(sub, Kind::Remux, id) else {
+        return json_error(StatusCode::GONE, "session_gone");
+    };
+    let playlist = |body: String| {
+        with_headers(
+            Response::new(Body::from(body)),
+            &[
+                (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+        )
+    };
+    let ac3 = param(q, "ac3") == Some("1");
+    if param(q, "master") == Some("1") {
+        return playlist(format!(
+            "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-INDEPENDENT-SEGMENTS\n\
+             #EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID=\"cc\",NAME=\"English\",LANGUAGE=\"en\",\
+             AUTOSELECT=YES,DEFAULT=NO,INSTREAM-ID=\"CC1\"\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=13000000,CLOSED-CAPTIONS=\"cc\"\n\
+             index.m3u8?t={}{}\n",
+            encode_uri_component(token),
+            if ac3 { "&ac3=1" } else { "" }
+        ));
+    }
+    let web = param(q, "start") == Some("1");
+    let hub = match tuner_dial(s, &reservation.session_id, tid).await {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
+    let live = &s.streams.live;
+    let audio = if ac3 { Audio::Ac3 } else { Audio::Aac };
+    // A running session keeps the sound it has (see start_tuner_encoder).
+    let ensure = || live.ensure_tuner(id, sub, &hub, audio, Instant::now());
+    let msn: Option<i64> = param(q, "_HLS_msn").and_then(|v| v.parse().ok());
+    let wanted = if web { 1 } else { START_SEGMENTS };
+    let started = Instant::now();
+    let (text, session) = loop {
+        let entry = match ensure() {
+            Ok(Some(e)) => e,
+            Ok(None) => return remux_unavailable(live, &[]),
+            Err(e) => return internal(&e),
+        };
+        // The viewer left at this very moment, and what `ensure` started would
+        // run on for nobody.
+        if tracker.find(sub, Kind::Remux, id).is_none() {
+            live.forget(id, sub, &entry.session_id);
+            return json_error(StatusCode::GONE, "session_gone");
+        }
+        live.remux.heartbeat(&entry.session_id);
+        let text = tokio::fs::read_to_string(&entry.manifest_path)
+            .await
+            .unwrap_or_default();
+        let n = text
+            .lines()
+            .filter(|l| remux_map::is_seg_file(l.trim()))
+            .count();
+        let waited = started.elapsed();
+        let new = msn.is_none_or(|m| live.newest_sequence(&text, id, sub, &entry.session_id) >= m)
+            || waited >= BLOCK_LIMIT;
+        if n >= wanted && new {
+            break (text, entry.session_id);
+        }
+        // Nothing to show and the device says why.
+        if n == 0
+            && let Some(why) = hub.refusal()
+        {
+            return tuner_refused(s, &hub.channel, why).await;
+        }
+        if waited >= MANIFEST_WAIT {
+            if n > 0 {
+                break (text, entry.session_id);
+            }
+            return remux_unavailable(live, &[]);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if !tracker.has(&reservation.session_id) {
+            return json_error(StatusCode::GONE, "session_gone");
+        }
+    };
+    // The wait may have outlived the token.
+    if let Err(r) = check_token(s, claims, token, StreamKind::Remux, Some(id)) {
+        return r;
+    }
+    let mut body = live.rewrite(&text, id, &session, sub);
+    if web {
+        body = body.replacen(
+            "#EXTM3U\n",
+            "#EXTM3U\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n",
+            1,
+        );
+    }
+    playlist(body)
 }
 
 pub(crate) async fn catchup_grant(
@@ -1069,6 +1691,9 @@ pub(crate) async fn live_ts(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Some(tid) = tuner::tuner_id(id) {
+        return tuner_live_ts(&s, &headers, &sub, id, tid).await;
+    }
     let streams = &s.streams;
     let tracker = &streams.tracker;
     let session_id = match tracker.find(&sub, Kind::Live, id) {
@@ -1116,9 +1741,9 @@ pub(crate) async fn live_ts(
             }),
         );
     }
-    let creds = match creds(&s) {
-        Ok(c) => c,
-        Err(r) => return r,
+    let upstream = match streams.upstream_for(&s.pool, &s.config, id).await {
+        Ok(u) => u,
+        Err(e) => return e.response(),
     };
     let candidates = match sibling_feeds(&s.pool, id).await {
         Ok(c) => c,
@@ -1150,12 +1775,7 @@ pub(crate) async fn live_ts(
         if streams.dead.is_dead(&feed) {
             continue;
         }
-        let target = match Url::parse(&format!(
-            "{}/live/{}/{}/{feed}.ts",
-            creds.host,
-            encode_uri_component(&creds.username),
-            encode_uri_component(&creds.password)
-        )) {
+        let target = match Url::parse(&upstream.feed_url(&feed)) {
             Ok(u) => u,
             Err(_) => return internal("xtream_bad_host"),
         };
@@ -1495,6 +2115,9 @@ pub(crate) async fn remux_manifest(
         Ok(v) => v,
         Err(r) => return r,
     };
+    if let Some(tid) = tuner::tuner_id(&id) {
+        return tuner_manifest(&s, &claims, &id, tid, &sub, &q).await;
+    }
     let tracker = &s.streams.tracker;
     // Every poll keeps the grant's slot alive; a released slot never reopens.
     if !tracker.heartbeat_by_resource(&sub, Kind::Remux, &id) {
@@ -1504,26 +2127,24 @@ pub(crate) async fn remux_manifest(
         return json_error(StatusCode::GONE, "session_gone");
     };
     let owns = || tracker.has(&reservation.session_id);
-    let creds = match creds(&s) {
-        Ok(c) => c,
-        Err(r) => return r,
+    let upstream = match s.streams.upstream_for(&s.pool, &s.config, &id).await {
+        Ok(u) => u,
+        Err(e) => return e.response(),
     };
-    let url_for = |sid: &str| {
-        format!(
-            "{}/live/{}/{}/{sid}.ts",
-            creds.host,
-            encode_uri_component(&creds.username),
-            encode_uri_component(&creds.password)
-        )
-    };
+    let url_for = |sid: &str| upstream.feed_url(sid);
     let live = &s.streams.live;
+    let feeds_of = async || -> Result<Vec<String>, Response> {
+        sibling_feeds(&s.pool, &id)
+            .await
+            .map_err(|e| internal(&e.to_string()))
+    };
     let dialing = live.get_active(&id, &sub).is_none();
     // Itself first, then siblings; dead placeholders are skipped. Resolved
     // only for a dial: the scan walks every channel, too slow for each poll.
     let mut candidates = if dialing {
-        match sibling_feeds(&s.pool, &id).await {
+        match feeds_of().await {
             Ok(c) => c,
-            Err(e) => return internal(&e.to_string()),
+            Err(r) => return r,
         }
     } else {
         Vec::new()
@@ -1551,8 +2172,10 @@ pub(crate) async fn remux_manifest(
         Err(e) => return internal(&e),
     };
     live.remux.heartbeat(&entry.session_id);
-    if s.config.iptv_feed_check {
-        start_feed_check(&s, &creds, &entry);
+    if s.config.iptv_feed_check
+        && let Some(creds) = upstream.creds()
+    {
+        start_feed_check(&s, creds, &entry);
     }
     // The web player asks with `start=1`: it plays a single segment, and holds
     // the picture itself until it can go on. A native player starts on whatever
@@ -1591,9 +2214,9 @@ pub(crate) async fn remux_manifest(
         // A poll that joined a running session resolved no siblings: do it now
         // that the session is gone, or the redial goes back to the same feed.
         if candidates.is_empty() && live.get_active(&id, &sub).is_none() {
-            candidates = match sibling_feeds(&s.pool, &id).await {
+            candidates = match feeds_of().await {
                 Ok(c) => c,
-                Err(e) => return internal(&e.to_string()),
+                Err(r) => return r,
             };
         }
         match ensure(&candidates) {

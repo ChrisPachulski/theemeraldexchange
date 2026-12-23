@@ -59,3 +59,6 @@ tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 sha2.workspace = true
 proptest.workspace = true
+# The software tuner: the DVR's antenna fault tests record from it and read
+# its ground-truth log (src/dvr/tests/antenna.rs, requires-ffmpeg).
+softtuner = { path = "../softtuner" }

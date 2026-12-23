@@ -30,8 +30,10 @@ pub fn launch_sites(v: &str) -> Vec<media_core::launch::Site> {
     let raw = v.to_string();
     let mut out = crate::remux::fuzz::launch_sites(v);
     for u in [&url, &raw] {
-        let record = crate::dvr::build_record_args(u, "/dvr/01J.ts", 60.0, &proxy);
-        out.push(Site::new("iptv dvr", Some(Tool::Ffmpeg), &record));
+        for resume_at in [None, Some(12.5)] {
+            let record = crate::dvr::build_record_args(u, "/dvr/01J.ts", 60.0, resume_at, &proxy);
+            out.push(Site::new("iptv dvr", Some(Tool::Ffmpeg), &record));
+        }
         let live = crate::fingerprint::live_capture_args(u, 15, "ua", &proxy);
         out.push(Site::new(
             "iptv feed check (live)",
@@ -39,6 +41,11 @@ pub fn launch_sites(v: &str) -> Vec<media_core::launch::Site> {
             &live,
         ));
     }
+    // Nothing from outside is in these: the broadcast comes through a pipe.
+    let antenna = crate::dvr::build_hub_record_args("/dvr/01J.ts", 60.0);
+    out.push(Site::new("iptv dvr (tuner)", Some(Tool::Ffmpeg), &antenna));
+    let watch = crate::dvr::watch::fuzz_args();
+    out.push(Site::new("iptv recording play", Some(Tool::Ffmpeg), &watch));
     let segs = crate::fingerprint::segment_capture_args(&["/tmp/a/seg_00001.ts".into()]);
     out.push(Site::new(
         "iptv feed check (segments)",

@@ -223,12 +223,20 @@ impl Guarded for IptvRoute {
                 policy(Access::Token)
             }
 
+            // The household's tuner box: its address, scans and channel list.
+            ListTuners | AddTuner | DiscoverTuners | TunerScanStatus | TunerScan | TunerLineup
+            | RefreshTunerLineup | SetTunerChannel | RemoveTuner => ADMIN,
+
             // Recordings are live TV; scheduling takes a provider connection
             // and disk from everyone.
             DvrList | DvrGet => LIVE,
-            DvrSchedule | DvrDelete => ADMIN,
+            DvrConflicts | DvrRules | DvrRule | DvrRuleUpcoming => LIVE,
+            DvrSchedule | DvrEdit | DvrDelete => ADMIN,
+            DvrCreateRule | DvrEditRule | DvrDeleteRule | DvrPreviewRule | DvrRuleFromProgramme => {
+                ADMIN
+            }
             DvrGrant => LIVE_PLAYBACK,
-            DvrPlay => policy(Access::TokenOrMember).live().cap(Cap::Unrated),
+            DvrPlay | DvrWatch => policy(Access::TokenOrMember).live().cap(Cap::Unrated),
         }
     }
 }

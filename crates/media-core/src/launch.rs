@@ -10,6 +10,7 @@
 //!
 //! - an absolute path, or one [`file_operand`] made inert with `file:`;
 //! - an `http(s)://` URL, through the egress proxy;
+//! - `pipe:0`, a broadcast this process feeds, read as MPEG-TS and nothing else;
 //! - `concat:` of absolute paths, built by [`concat_operand`];
 //! - the fixed lavfi test pattern the encoder probes use.
 //!
@@ -87,12 +88,15 @@ const FLAGS: &[&str] = &[
     "show_frames",
     "copyts",
     "start_at_zero",
+    "copyinkf",
+    "n",
 ];
 
 /// Options followed by one value, without their `:stream` suffix. None of
 /// them makes ffmpeg read a file or run a script named by the value, except
 /// `vf`, whose only caller-influenced part is escaped by the transcoder.
 const VALUED: &[&str] = &[
+    "a53cc",
     "ac",
     "af",
     "analyzeduration",
@@ -106,15 +110,18 @@ const VALUED: &[&str] = &[
     "compression_level",
     "copypriorss",
     "copytb",
+    "crf",
     "dts_delta_threshold",
     "f",
     "fflags",
     "filter",
     "filter_hw_device",
     "filter_threads",
+    "flush_packets",
     "force_key_frames",
     "format_whitelist",
     "fps_mode",
+    "fpsprobesize",
     "frames",
     "g",
     "global_quality",
@@ -131,12 +138,16 @@ const VALUED: &[&str] = &[
     "hwaccel_device",
     "hwaccel_output_format",
     "init_hw_device",
+    "itsoffset",
     "loglevel",
     "low_power",
     "map",
     "max_muxing_queue_size",
     "maxrate",
     "movflags",
+    "mpegts_flags",
+    "muxdelay",
+    "muxpreload",
     "of",
     "output_ts_offset",
     "pix_fmt",
@@ -149,6 +160,7 @@ const VALUED: &[&str] = &[
     "rc_mode",
     "read_intervals",
     "rw_timeout",
+    "sc_threshold",
     "select_streams",
     "show_entries",
     "skip_frame",
@@ -159,6 +171,7 @@ const VALUED: &[&str] = &[
     "t",
     "tag",
     "threads",
+    "tune",
     "user_agent",
     "v",
     "vaapi_device",
@@ -183,6 +196,12 @@ fn check_input(
         return Err("an input without -protocol_whitelist".into());
     };
     let allows = |p: &str| list.split(',').any(|l| l == p);
+    if value == "pipe:0" {
+        // The whitelist holds for whatever the demuxer opens next: no network.
+        return (format == Some("mpegts") && list.split(',').all(|p| p == "file" || p == "pipe"))
+            .then_some(())
+            .ok_or_else(|| "a piped input that is not plain MPEG-TS".into());
+    }
     if value.starts_with('/') || value.starts_with("file:") {
         if containers != Some(LOCAL_INPUT[3]) {
             return Err("a file input without local_input::LOCAL_INPUT".into());
@@ -439,6 +458,20 @@ mod tests {
             "no proxy"
         );
         assert!(ffmpeg(&["-f", "lavfi", "-i", "movie=/etc/passwd", "-"]).is_err());
+    }
+
+    #[test]
+    fn a_pipe_is_read_as_mpegts_without_a_network_or_not_at_all() {
+        let pipe = |list: &str, f: &[&str]| {
+            let mut a = vec![P, list];
+            a.extend_from_slice(f);
+            a.extend(["-i", "pipe:0", "/o"]);
+            ffmpeg(&a)
+        };
+        pipe("file,pipe", &["-f", "mpegts"]).unwrap();
+        assert!(pipe("file,pipe", &[]).is_err(), "any container");
+        assert!(pipe("file,pipe", &["-f", "hls"]).is_err());
+        assert!(pipe("pipe,http,tcp", &["-f", "mpegts"]).is_err());
     }
 
     #[test]

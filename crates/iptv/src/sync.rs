@@ -119,7 +119,7 @@ impl CatalogSync {
         {
             resume_guide = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM channels \
-                 WHERE julianday(fetched_at) > julianday(?) AND julianday(fetched_at) <= julianday(?))",
+                 WHERE source = 'xtream' AND julianday(fetched_at) > julianday(?) AND julianday(fetched_at) <= julianday(?))",
             )
             .bind(ts)
             .bind(iso(now))
@@ -203,10 +203,11 @@ impl CatalogSync {
         // Read once, before any fetch. Confirm empty lists only where the
         // reconcile would actually prune a previously populated catalog.
         x.populated_lists = sqlx::query_scalar(
-            "SELECT 'get_live_streams' WHERE EXISTS (SELECT 1 FROM channels) \
+            "SELECT 'get_live_streams' WHERE EXISTS (SELECT 1 FROM channels WHERE source = 'xtream') \
              UNION ALL SELECT 'get_vod_streams' WHERE EXISTS (SELECT 1 FROM vod) \
              UNION ALL SELECT 'get_series' WHERE EXISTS (SELECT 1 FROM series) \
-             UNION ALL SELECT 'get_' || kind || '_categories' FROM categories GROUP BY kind",
+             UNION ALL SELECT 'get_' || kind || '_categories' FROM categories \
+               WHERE category_id < 9000000000000 GROUP BY kind",
         )
         .fetch_all(&self.pool)
         .await
@@ -293,10 +294,15 @@ impl CatalogSync {
         // Reconcile: what this run did not see is gone. Episodes of a de-listed
         // series go with it (ON DELETE CASCADE). Title links are soft-deleted;
         // the nightly sweep hard-deletes them after 14 days.
-        for table in ["channels", "vod", "series"] {
+        // Tuner channels are not the provider's to de-list (tuner::store).
+        for (table, own) in [
+            ("channels", " AND source = 'xtream'"),
+            ("vod", ""),
+            ("series", ""),
+        ] {
             exec(
                 &mut tx,
-                &format!("DELETE FROM {table} WHERE fetched_at != ?1"),
+                &format!("DELETE FROM {table} WHERE fetched_at != ?1{own}"),
                 &[fetched_at.into()],
             )
             .await?;
@@ -427,9 +433,13 @@ fn episode_json(r: &xtream::EpisodeRow) -> serde_json::Value {
 }
 
 // `WHERE true` keeps SQLite from reading the upsert's ON as a join constraint.
+// Ids from 9000000000000 up are the tuner source's (tuner::TUNER_ID_BASE): a
+// provider row there is dropped rather than allowed to overwrite a tuner's,
+// and the reconcile below never prunes them.
 const UPSERT_CATEGORIES: &str = "
 INSERT INTO categories (category_id, kind, name, parent_id)
-SELECT value->>'category_id', ?2, value->>'name', value->>'parent_id' FROM json_each(?1) WHERE true
+SELECT value->>'category_id', ?2, value->>'name', value->>'parent_id' FROM json_each(?1)
+WHERE CAST(value->>'category_id' AS INTEGER) < 9000000000000
 ON CONFLICT(kind, category_id) DO UPDATE SET name=excluded.name, parent_id=excluded.parent_id";
 
 const UPSERT_CHANNELS: &str = "
@@ -438,13 +448,14 @@ INSERT INTO channels (stream_id, num, name, stream_icon, epg_channel_id, categor
 SELECT value->>'stream_id', value->>'num', value->>'name', value->>'stream_icon', value->>'epg_channel_id',
   value->>'category_id', value->>'is_adult', value->>'tv_archive', value->>'tv_archive_duration',
   value->>'added_ts', value->>'fetched_at'
-FROM json_each(?1) WHERE true
+FROM json_each(?1) WHERE CAST(value->>'stream_id' AS INTEGER) < 9000000000000
 ON CONFLICT(stream_id) DO UPDATE SET
   num=excluded.num, name=excluded.name, stream_icon=excluded.stream_icon,
   epg_channel_id=excluded.epg_channel_id, category_id=excluded.category_id,
   is_adult=excluded.is_adult, tv_archive=excluded.tv_archive,
   tv_archive_duration=excluded.tv_archive_duration, added_ts=excluded.added_ts,
-  fetched_at=excluded.fetched_at";
+  fetched_at=excluded.fetched_at
+WHERE channels.source = 'xtream'";
 
 const UPSERT_VOD: &str = "
 INSERT INTO vod (stream_id, name, stream_icon, rating, category_id, container_extension,
@@ -487,7 +498,8 @@ WHERE removed_at IS NULL AND (
   (iptv_kind = 'vod' AND iptv_id NOT IN (SELECT stream_id FROM vod)) OR
   (iptv_kind = 'series' AND iptv_id NOT IN (SELECT series_id FROM series)))";
 
-const PRUNE_CATEGORIES: &str = "DELETE FROM categories WHERE kind = ?1 AND category_id NOT IN (SELECT value FROM json_each(?2))";
+const PRUNE_CATEGORIES: &str = "DELETE FROM categories WHERE kind = ?1 AND category_id < 9000000000000 \
+     AND category_id NOT IN (SELECT value FROM json_each(?2))";
 
 const LINK_TITLES: &str = "
 INSERT INTO iptv_title_link (iptv_kind, iptv_id, tmdb_kind, tmdb_id)

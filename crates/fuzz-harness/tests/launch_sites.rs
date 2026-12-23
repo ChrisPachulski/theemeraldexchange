@@ -150,7 +150,7 @@ fn hostile_values_stay_inert_operands_at_every_launch_site() {
             list.push(s);
         }
     }
-    assert_eq!(benign.len(), 30, "{:?}", benign.keys());
+    assert_eq!(benign.len(), 33, "{:?}", benign.keys());
     let mut refused = 0;
     for v in HOSTILE {
         check(v, &benign, &mut refused);
@@ -215,7 +215,11 @@ fn scan(dir: &Path, found: &mut BTreeMap<String, usize>, root: &Path) {
             continue;
         }
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.ends_with(".rs") || name == "tests.rs" || name.ends_with("_test.rs") {
+        if !name.ends_with(".rs")
+            || name == "tests.rs"
+            || name.ends_with("_test.rs")
+            || name.ends_with("_tests.rs")
+        {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();

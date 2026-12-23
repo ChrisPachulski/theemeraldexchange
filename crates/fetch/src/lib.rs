@@ -42,6 +42,7 @@ pub mod tcp;
 pub mod test_seams;
 #[cfg(test)]
 mod tests;
+pub mod udp;
 
 use std::net::IpAddr;
 use std::sync::Arc;

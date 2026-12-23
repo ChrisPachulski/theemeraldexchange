@@ -74,8 +74,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::spawn(async move { telemetry::self_check(&config, &upstream).await });
     }
 
-    let port = config.port;
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
+    let (host, port) = (config.host, config.port);
+    let listener = tokio::net::TcpListener::bind((host, port)).await?;
     tracing::info!("backend listening on http://localhost:{port}");
     axum::serve(
         listener,

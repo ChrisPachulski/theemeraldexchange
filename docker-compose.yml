@@ -419,8 +419,8 @@ services:
     tmpfs:
       - /tmp
     # The same ceiling the backend had while it ran this stack in-process.
-    mem_limit: 768m
-    cpus: 1.5
+    mem_limit: "${IPTV_MEM_LIMIT:-768m}"
+    cpus: "${IPTV_CPUS:-1.5}"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8004/healthz"]
       interval: 30s
@@ -438,6 +438,20 @@ services:
       XTREAM_HOST: "${XTREAM_HOST:-}"
       XTREAM_USERNAME: "${XTREAM_USERNAME:-}"
       XTREAM_PASSWORD: "${XTREAM_PASSWORD:-}"
+      # Antenna TV from an HDHomeRun-class network tuner. HDHOMERUN_HOSTS is a
+      # comma list of host[:port]; set it here, because the UDP discovery
+      # broadcast (HDHOMERUN_DISCOVER=1) does not leave a bridged container
+      # network. With neither set antenna TV is off.
+      HDHOMERUN_HOSTS: "${HDHOMERUN_HOSTS:-}"
+      HDHOMERUN_DISCOVER: "${HDHOMERUN_DISCOVER:-0}"
+      # Warm tuners, stream rings and the tuner encoder: see .env.example.
+      IPTV_TUNER_WARM: "${IPTV_TUNER_WARM:-3}"
+      IPTV_TUNER_WARM_SPARE: "${IPTV_TUNER_WARM_SPARE:-0}"
+      IPTV_TUNER_WHOLE: "${IPTV_TUNER_WHOLE:-0}"
+      IPTV_TUNER_RING_SECS: "${IPTV_TUNER_RING_SECS:-10}"
+      IPTV_TUNER_RING_MB: "${IPTV_TUNER_RING_MB:-32}"
+      IPTV_TUNER_RING_RECORDING_MB: "${IPTV_TUNER_RING_RECORDING_MB:-96}"
+      IPTV_TUNER_MAX_HEIGHT: "${IPTV_TUNER_MAX_HEIGHT:-0}"
       IPTV_MAX_CONCURRENT_STREAMS: "${IPTV_MAX_CONCURRENT_STREAMS:-4}"
       IPTV_STREAM_TOKEN_TTL_SECS: "${IPTV_STREAM_TOKEN_TTL_SECS:-300}"
       IPTV_LIST_TIMEOUT_MS: "${IPTV_LIST_TIMEOUT_MS:-30000}"

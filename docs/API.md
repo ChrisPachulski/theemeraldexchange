@@ -238,7 +238,7 @@ and on-demand surfaces are absent when IPTV is disabled.
 | GET | `/api/iptv/sessions` | session | Caller's own active stream sessions (admin sees everyone's). |
 | DELETE | `/api/iptv/sessions/:sessionId` | session, self or admin | Force-release a stream session; also tears down its live remux ffmpeg if applicable. |
 | GET | `/api/iptv/categories` | session + section(live) | Category list for `live`/`vod`/`series`. |
-| GET | `/api/iptv/live` | session + section(live) | Live channel listing. |
+| GET | `/api/iptv/live` | session + section(live) | Live channel listing. A network-tuner (antenna) channel additionally carries `source: "tuner"`, `guide_number` ("5.1"), `video_codec` and `audio_codec` (e.g. `HEVC`/`AC4` for an unencrypted ATSC 3.0 service); Xtream rows are unchanged. Tuner channels sit in the `Antenna` live category. |
 | GET | `/api/iptv/vod` | session + section(live) | VOD listing. |
 | GET | `/api/iptv/series` | session + section(live) | Series listing. |
 | GET | `/api/iptv/epg/now` | session + section(live) | Now-playing EPG entries for a channel id list. |
@@ -256,7 +256,7 @@ and on-demand surfaces are absent when IPTV is disabled.
 | DELETE | `/api/iptv/favorites/:kind/:itemId` | session + section(live) | Remove a favorite. |
 | GET | `/api/iptv/history` | session + section(live) | Caller's watch history. |
 | POST | `/api/iptv/history` | session + section(live) | Upsert a watch-position row; mirrors a `watched` signal to the recommender once per qualifying transition. |
-| POST | `/api/iptv/stream/live/:streamId/grant` | session + section(live) + rating cap | Acquire a concurrency slot and mint a stream token for live playback (mpegts or, for AVPlayer, an HLS remux). |
+| POST | `/api/iptv/stream/live/:streamId/grant` | session + section(live) + rating cap | Acquire a concurrency slot and mint a stream token for live playback (mpegts or, for AVPlayer, an HLS remux). A tuner channel needs no provider panel: it takes one of its device's tuners instead of an Xtream connection, the response adds `source: "tuner"`, and when no tuner is free the answer is `503 {"error": "tuner_busy", "reason": "tuner_busy", "devices": [...], "holders": [{purpose: live\|preview\|record, channel, title, sinceMs, idle}], "external": bool}` (`external` = the device itself reported all tuners in use). The byte routes answer the same body when the device refuses the dial. Viewers and recordings of one tuner channel share one tuner. `client=web` (hls.js: AAC sound, blocking playlist reloads) and `client=avplayer` (Apple: AC-3 as broadcast, a master playlist announcing CEA-608 captions) both give HLS. `intent=warm` is a hint that a tuner channel may be opened next: it takes no slot, evicts nobody and answers `{"ok": true, "warm": bool}`. |
 | POST | `/api/iptv/stream/catchup/:streamId/grant` | session + section(live) + rating cap | Same, for a time-shifted catch-up window within the channel's archive retention. |
 | GET | `/api/iptv/stream/live/:streamId.ts` | stream token (`?t=`, kind `live`) | Raw MPEG-TS byte proxy with dead-feed sibling failover. |
 | GET | `/api/iptv/stream/live/:streamId/remux/index.m3u8` | stream token (`?t=`, kind `remux`) | HLS manifest for the ffmpeg remux session, with sibling failover and a startup-window wait. |
@@ -268,6 +268,15 @@ and on-demand surfaces are absent when IPTV is disabled.
 | GET | `/api/iptv/stream/series/:episodeId/:ext` | stream token (`?t=`, kind `series`) | Series-episode byte proxy or HLS playlist rewrite. |
 | GET | `/api/iptv/stream/segment` | stream token (`?u=`, kind `segment`) | Generic HLS sub-resource proxy (variant playlists / media segments) with SSRF containment on the resolved upstream URL. |
 | GET | `/api/iptv/export/recommender` | shared secret (`x-iptv-export-secret` header) | Dump the VOD/series catalog for the recommender sidecar's offline ingest. |
+| GET | `/api/iptv/tuners` | admin | Network tuners (HDHomeRun-class): each device with its tuner count, lineup counts (`channels`, `enabledChannels`, `skippedProtected`, `skippedInvalid`), `online`, per-tuner status from the device's `status.json` (`tuners[]`: `resource`, `channel`, `name`, `signalStrength`, `signalQuality`, `symbolQuality`, `inUse`) and the tuner leases this service holds (`leases[]`, purpose `background` \| `warm` \| `preview` \| `live` \| `record`). `streams[]` is each open tuner connection (`channel`, `guideNumber`, `phase` = `tuning` \| `live` \| `reconnecting`, `purpose`, `readers`, `bufferedMs`, `bufferedBytes`, `lockMs`, `reconnects`, `continuityErrors`, and `wholeFrequency` in Hz when it comes from a connection to everything on that frequency), `pictures[]` what each viewer is getting (`channel`, `sourceHeight`, `height`, and `reducedForCpu` with the settings that change it in `changeWith[]` when there is not enough CPU for the broadcast's own size), and `warm` the warming policy and what it holds (`max`, `spare`, `held[]`). `discover` says whether UDP discovery is on. |
+| POST | `/api/iptv/tuners` | admin | Add a tuner by address: body `{"host": "host[:port]"}`. The host must answer `discover.json` as a tuner; `400 bad_host`, `502 tuner_unreachable` / `not_a_tuner` otherwise. `201` with the device. |
+| DELETE | `/api/iptv/tuners/:deviceId` | admin | Forget a tuner and its channels. It is not taken up again when it merely answers discovery, only when named (this `POST`, or `HDHOMERUN_HOSTS`), and then gets its old channel ids back. Recordings scheduled on it stay, and fail. `409 tuner_in_use` while somebody watches or records with it, `409 tuner_configured` while `HDHOMERUN_HOSTS` names it, `404 unknown_device`. |
+| POST | `/api/iptv/tuners/discover` | admin | Run a discovery pass now (configured hosts, known devices, UDP broadcast when enabled) and refresh every lineup. Returns the device list plus `found` and `failed`. |
+| POST | `/api/iptv/tuners/:deviceId/scan` | admin | Start a channel scan (optional body `{"source": "Antenna"}`; must be one the device offers). `202` with the scan status; `409 tuner_in_use` while anything is tuned on the device, `409 scan_not_possible`. The lineup is re-imported when the device reports the scan finished. |
+| GET | `/api/iptv/tuners/:deviceId/scan` | admin | Scan progress from the device: `{inProgress, possible, progress, found, source, sourceList}`. |
+| GET | `/api/iptv/tuners/:deviceId/lineup` | admin | The stored lineup (`channels[]`: `streamId`, `guideNumber`, `name`, `videoCodec`, `audioCodec`, `hd`, `atsc3`, `enabled`, and the channel's guide: `epgId`, `epgSource` = `manual` \| `auto` \| `unmatched`, `epgMatchedBy` = `number+callsign` \| `number+name` \| `number+affiliation` \| `callsign` \| `psip`), `unmatched` (enabled channels with no guide) and `skippedProtected`: how many lineup entries were left out because they are content-protected (those are never stored, listed or tuned). |
+| POST | `/api/iptv/tuners/:deviceId/lineup` | admin | Fetch the device's lineup again now; same body as the GET. |
+| PUT | `/api/iptv/tuners/:deviceId/channels/:streamId` | admin | Body `{"enabled": bool}`: list a tuner channel in the guide or take it out. And/or `{"epgId": "wews-dt.us"}`: the XMLTV channel it is on, set by hand (wins over any automatic match and survives every sync); `null` clears it. Answers `{ok, streamId, enabled?, epgId?, epgProgrammes?}` (`epgProgrammes` is 0 until a configured feed delivers that id). `400 invalid_body` / `invalid_epg_id`, `404 unknown_device` / `unknown_channel`, `409 channel_disabled`. |
 | POST | `/api/iptv/admin/sync` | admin | Kick off a background Xtream catalog sync job. |
 | GET | `/api/iptv/admin/sync/:id` | admin | Poll a sync job's status. |
 
@@ -282,7 +291,124 @@ and on-demand surfaces are absent when IPTV is disabled.
 | GET | `/api/dvr/recordings/:id` | session + section(live) | One recording's detail. |
 | DELETE | `/api/dvr/recordings/:id` | admin | Cancel an in-flight recording (stops ffmpeg) or delete a terminal one (removes the file). |
 | POST | `/api/dvr/recordings/:id/grant` | session + section(live) + rating cap | Mint a playback stream token for a completed recording. |
-| GET | `/api/dvr/recordings/:id/play` | stream token (`?t=`, kind `recording`) or session + section(live) + rating cap | Range-serve the recorded `.ts` file. |
+| PATCH | `/api/dvr/recordings/:id` | admin | Edit `pad_start_secs`, `pad_stop_secs`, `extend_secs`, `priority` (while scheduled or recording) or `protected`. |
+| GET | `/api/dvr/recordings/:id/play` | stream token (`?t=`, kind `recording`) or session + section(live) + rating cap | Range-serve the recording as one resource, however many parts it was captured in. |
+| GET | `/api/dvr/recordings/:id/hls/:file` | stream token (`?t=`, kind `recording`) or session + section(live) + rating cap | An antenna recording encoded for the viewer: `index.m3u8` lists all of it, `N.ts` is made when asked for (H.264 + AAC, at most 720 lines). Two at a time; 503 `recording_players_busy` past that, and from the grant. |
+| GET | `/api/dvr/conflicts` | session + section(live) | Pending recordings with no tuner and those whose padding was trimmed (`trimmed`), over the whole future schedule. Each of `conflicts[]`: `recording`, `lost_to` (the winning recording), `reason`, `source_group` (`provider`, or `tuner:<n>` for a device), `tuner_count` (how many the group has in all; null = unlimited) `reason` is `no_tuner`, or `tuner_removed` when the tuner device its channel is on is no longer set up (`lost_to` is then null, `tuner_count` 0; a recording left like that ends as `missed` with an `error` starting `tuner removed`). Limited to 60 requests a minute per caller (429 past that). `airings[]`: the other showings of the same episode in the guide now (`channel_stream_id`, `channel_name`, `start_utc`, `stop_utc`, `title`, `sub_title`, `season`, `episode`, `is_new`, `is_repeat`), matched the way rules dedupe, soonest first, at most 12. |
+| GET | `/api/dvr/rules` | session + section(live) | List series rules, each with `scheduled` and `recorded` counts. |
+| POST | `/api/dvr/rules` | admin | Create a series rule and schedule what the guide shows of it. `409 rule_exists` (with `rule_id`) for the same series on the same channel scope. |
+| POST | `/api/dvr/rules/preview` | admin | Which airings a rule would record now; nothing is saved. Body as in create; or `channel_stream_id` + `start_utc` of a guide entry (seeded from it exactly as `from-programme` would, so it matches by the feed's series id; `404 programme_not_found`); or `id` of a saved rule with changes on top, in which case what the rule already has scheduled is listed too with `scheduled: true`, `recording_id` and `status`. Each of `airings[]`: `scheduled`, `channel_stream_id`, `channel_name`, `title`, `sub_title`, `season`, `episode`, `start_utc`, `stop_utc`, `is_new`, `is_repeat`, `is_live`, `program_key`, `extend_secs`, `airings` (showings of the episode), `would_record`, `moved_to_repeat`, `conflict`. Rate limited on its own (60 a minute per caller), apart from changes. |
+| POST | `/api/dvr/rules/from-programme` | admin | "Record series": create a rule from the guide entry at `channel_stream_id` + `start_utc` (other rule fields optional). `404 programme_not_found`. |
+| GET | `/api/dvr/rules/:id` | session + section(live) | One rule. |
+| PATCH | `/api/dvr/rules/:id` | admin | Update a rule; absent fields keep their value. |
+| DELETE | `/api/dvr/rules/:id` | admin | Delete a rule and the recordings it scheduled that have not started. |
+| GET | `/api/dvr/rules/:id/upcoming` | session + section(live) | What the rule has scheduled or is recording, soonest first. |
+
+### Recording fields
+
+`POST /api/dvr/recordings` takes `channel_stream_id`, `channel_name`, `title`, `start_utc`, `stop_utc` and optionally `pad_start_secs`, `pad_stop_secs`, `extend_secs` (at most 10800). When they are not sent, a recording on a tuner (antenna) channel gets 60 s before, 180 s after, and 3600 s of extension when the guide marks the programme live or sports; a recording on a provider channel gets none (0 / 0 / 0), because every extra minute there holds one of the account's connections. Send them to pad a provider recording. and `priority` (-100..100, default 0). `start_utc`/`stop_utc` are the hard programme time; padding and extension are extra capture time that yields to another recording's programme time when tuners are short.
+
+A recording carries, in addition to its original fields:
+
+| Field | Meaning |
+|---|---|
+| `pad_start_secs`, `pad_stop_secs`, `extend_secs`, `priority`, `protected` | As set. `protected` exempts it from keep-last-N. |
+| `rule_id`, `program_key`, `sub_title`, `season`, `episode`, `original_air_date`, `is_live` | The series rule that scheduled it and the episode it is (null for a one-off with no guide entry). |
+| `captured_secs`, `gap_secs`, `bytes` | Wall-clock seconds on disk (padding included), seconds of the programme window that are not, and size. Null until it starts. |
+| `partial` | `completed`, but with more than 2 s of the programme missing. |
+| `parts` | `[{part, start_utc, stop_utc, bytes}]`: each capture attempt's interval. |
+| `gaps` | `[{start_utc, stop_utc, secs, reason}]`: each stretch of the programme not captured and why (`not_started`, `interrupted`, `stall: ...`, `ffmpeg exited ...`, `stop`). |
+| `conflict` | `null`, or `{lost_to, lost_to_title, reason}` when it has no tuner as scheduled. |
+| `record_start_utc`, `record_stop_utc`, `padding_trimmed_secs`, `padding_trimmed_by` | For a pending recording with a tuner: the window it will really capture, and how much padding yielded to which recording. |
+
+`status` is unchanged (`scheduled`, `recording`, `completed`, `failed`, `missed`, `cancelled`). A recording interrupted inside its window stays `recording` and resumes; it is `failed` only when its window closed with nothing captured, and `missed` carries `error: "conflict: no_tuner, lost to <id>"` when it lost its tuner. Cancelling an episode a rule scheduled keeps the row as `cancelled` so the rule does not schedule that episode again; deleting the cancelled row forgets that.
+
+### Rule fields
+
+`title` (required unless created from a programme), `series_id` (the feed's series id; matched instead of the title when the guide row has one), `channel_stream_id` + `channel_name`, `any_channel` (record from any channel carrying it, preferring `channel_stream_id`), `new_only`, `keep_last` (null keeps all), `priority`, `pad_start_secs`, `pad_stop_secs`, `extend_mode` (`auto` | `always` | `never`), `extend_secs`, `enabled`. A new rule on a tuner channel defaults to 60 / 180 and `auto`; a new rule on a provider channel (or with no channel) defaults to 0 / 0 and `never` unless those are sent.
+
+## Antenna and recording for native clients
+
+Everything a native app needs to show antenna channels, record them and play recordings back. All bodies are JSON; times are ISO-8601 UTC with milliseconds (`2026-10-15T03:00:00.000Z`); recording and rule fields are snake_case, tuner fields camelCase (as the tables above). Additive fields may appear: decode leniently. Admin routes answer `403 {"error":"forbidden","reason":"admin_only"}` to anyone else; every route answers `401 {"error":"unauthorized"}` without a session, and `404` when the feature is off (`dvrEnabled` in `/api/health` is false, or IPTV is disabled).
+
+### Routes
+
+| Purpose | Route | Who |
+|---|---|---|
+| Antenna channels in the channel list (`source: "tuner"`, `guide_number`, in the `Antenna` category) | `GET /api/iptv/live` | member |
+| Guide for a channel / the grid | `GET /api/iptv/epg/channel/:id`, `GET /api/iptv/epg/grid` | member |
+| Watch a channel | `POST /api/iptv/stream/live/:streamId/grant`, then the returned URL | member |
+| Tuners, their status and who holds them | `GET /api/iptv/tuners` | admin |
+| Add a tuner by address | `POST /api/iptv/tuners` `{host}` | admin |
+| Remove a tuner | `DELETE /api/iptv/tuners/:deviceId` | admin |
+| Look for tuners now | `POST /api/iptv/tuners/discover` | admin |
+| Channel scan: start / progress | `POST` / `GET /api/iptv/tuners/:deviceId/scan` | admin |
+| A tuner's channels and their guide match | `GET /api/iptv/tuners/:deviceId/lineup` (`POST` re-reads the device) | admin |
+| Show or hide a channel; set its guide by hand | `PUT /api/iptv/tuners/:deviceId/channels/:streamId` `{enabled}` / `{epgId}` | admin |
+| Recordings: list / one | `GET /api/dvr/recordings`, `GET /api/dvr/recordings/:id` | member |
+| Record one programme | `POST /api/dvr/recordings` | admin |
+| Change padding, priority, protection | `PATCH /api/dvr/recordings/:id` | admin |
+| Cancel (scheduled or recording) or delete (finished) | `DELETE /api/dvr/recordings/:id` | admin |
+| Play a finished recording | `POST /api/dvr/recordings/:id/grant`, then play the returned `url` as its `delivery` says: `progressive` (the .ts, with `Range`) for a provider channel, `hls` for an antenna channel | member |
+| What will not record, and why | `GET /api/dvr/conflicts` | member |
+| Series rules: list / one / what it has scheduled | `GET /api/dvr/rules`, `/api/dvr/rules/:id`, `/api/dvr/rules/:id/upcoming` | member |
+| "Record series" from a guide entry | `POST /api/dvr/rules/from-programme` `{channel_stream_id, start_utc, ...}` | admin |
+| Create / change / delete a rule | `POST /api/dvr/rules`, `PATCH` / `DELETE /api/dvr/rules/:id` | admin |
+| What a rule would record | `POST /api/dvr/rules/preview` | admin |
+
+### Recording states
+
+| `status` | Meaning | Show |
+|---|---|---|
+| `scheduled` | Waiting for its start. `conflict` is non-null when it has no tuner as things stand (`lost_to_title` names the winner); `padding_trimmed_secs` > 0 when it will start late or end early by that much. | "Scheduled", or "Conflict: <winner> is recording then" with the `airings` from `/api/dvr/conflicts` as alternatives. |
+| `recording` | Being captured, or interrupted inside its window and about to resume (a restart, a lost signal). `parts`, `gaps`, `captured_secs` update as it goes. Not playable yet. | "Recording". If `gaps` is growing, "Recording (signal interrupted)". |
+| `completed` | Finished with something on disk. `partial: true` when more than 2 s of the programme is missing; `gap_secs` says how much and `gaps[].reason` why. Playable. | "Recorded", or "Recorded, N min missing" when `partial`. |
+| `failed` | Its window closed with nothing captured; `error` says why (`no data captured: ...`, or the spawn error). | "Failed", with `error`. |
+| `missed` | Never started: the service was down for the whole programme, or it lost its tuner (`error: "conflict: no_tuner, lost to <id>"`). | "Missed", or "Missed: no tuner was free". |
+| `cancelled` | Cancelled by an admin. For a rule's episode this also tells the rule not to schedule that episode again; deleting the row forgets that. | "Cancelled". |
+
+`gaps[].reason` values: `not_started` (the recording began after the programme did: scheduled while on air, or the service was down), `interrupted` (the service or host stopped mid-capture), `stall: no data for Ns` (the signal went silent), `ffmpeg exited ...` (the connection dropped or the tuner refused), `handover to <id>` (never a real gap: the capture carried on into the next recording), `stop`.
+
+A programme that is already on air can be scheduled: it records from now and ends up `completed` with `partial: true` and a first gap of `not_started`. One that has ended is refused (`already_ended`).
+
+### Tuner states
+
+From `GET /api/iptv/tuners`, per device:
+
+| Field | Meaning | Show |
+|---|---|---|
+| `online: false` | The device did not answer its status. Its channels stay listed; watching or recording them will fail until it is back. | "Offline". |
+| `scanning: true` | A channel scan is running; `GET .../scan` gives `progress` and `found`. Tuning is refused by the device meanwhile. | "Scanning, N%". |
+| `tuners[]` | One entry per physical tuner: idle (only `resource`), or tuned (`channel`, `name`, signal percentages). `inUse` counts the ones this service holds. | Signal bars per tuner. |
+| `leases[]` | What this service is using each held tuner for: `purpose` = `live` (someone watching), `preview` (a guide preview; gives way to a recording), `record`, `warm` (kept ready) or `background` (reading the broadcast's guide), which both give way to anything; with `title`, `channel`, `sinceMs`, `idle`. | "Tuner 1: recording <title>". |
+| lineup `epgSource` | `auto`, `manual`, or `unmatched`: the channel has no guide and an admin can pick one (`PUT ... {"epgId"}`). | A "no guide" marker with a picker. |
+
+### Error codes
+
+| HTTP | `error` | When | Show |
+|---|---|---|---|
+| 503 | `tuner_busy` | Watching a tuner channel and every tuner that carries it is taken. Body also has `holders[]` (`purpose`, `title`, `channel`, `sinceMs`, `idle`), `devices[]` and `external` (true when the device itself said so, i.e. something outside this service holds a tuner). | "All tuners are in use" and who has them: "Recording <title>", "<n> watching". Offer to retry. If a holder is `idle`, an admin can end that session. Never retry in a loop: each try can pre-empt nothing. |
+| 409 | `tuner_in_use` | Starting a channel scan while anything is tuned on the device. | "Stop watching and recording on this tuner first." |
+| 409 | `scan_not_possible` | The device says it cannot scan now. | "The tuner cannot scan right now." |
+| 400 | `bad_host` | Adding a tuner: not a `host[:port]`. | Inline field error. |
+| 502 | `tuner_unreachable`, `not_a_tuner` | Adding a tuner: nothing answered there, or it is not a tuner (`detail` says more). | "No tuner answered at that address." |
+| 404 | `unknown_device`, `unknown_channel` | The device or channel id is not known (removed, or a stale list). | Refresh the list. |
+| 409 | `channel_disabled` | Setting a guide on a channel that is hidden. | "Show the channel first." |
+| 400 | `invalid_body`, `invalid_epg_id` | Malformed tuner channel update. | Client bug. |
+| 400 | `invalid_json`, `invalid_channel`, `missing_channel_name`, `missing_title`, `invalid_time`, `stop_before_start`, `invalid_padding`, `invalid_priority`, `invalid_protected` | Malformed recording request. | Client bug, except `invalid_time` / `stop_before_start` when the user typed the times. |
+| 400 | `already_ended` | Recording a programme that is over. | "That programme has already ended." |
+| 400 | `channel_overlap` | A second recording of the same channel over the same time. | "This is already being recorded." |
+| 409 | `already_finished` | Changing the padding or priority of a recording that is over (`protected` can still change). | Disable those controls for finished recordings. |
+| 400 | `missing_title`, `missing_channel`, `unknown_channel`, `invalid_keep_last`, `invalid_extend_mode`, `invalid_flag` | Malformed rule. | Inline field errors. |
+| 409 | `rule_exists` (with `rule_id`) | A rule for that series on that channel scope exists. | Open the existing rule. |
+| 404 | `programme_not_found` | "Record series" or a preview from a guide entry the guide no longer has (it changed under the user). | Refresh the guide. |
+| 404 | `not_found` | Unknown recording or rule id. | Refresh the list. |
+| 404 | `not_ready` | Playing a recording that is not `completed`. | Disable play until it is. |
+| 404 | `file_missing` | The recording's files are gone from disk. | "This recording is no longer available." |
+| 416 | (none; `Content-Range: bytes */<size>`) | A `Range` past the end of the recording. | Seek within the size. |
+| 429 | `rate_limited` (with `retry_after_ms`, `Retry-After`) | Too many changes, or too many previews (separate budgets). | Wait and retry once after `retry_after_ms`. |
+
+A recording that cannot get a tuner is never an HTTP error: it is accepted, shown with a `conflict`, moved to a repeat when it belongs to a rule and one fits, and ends as `missed` if nothing frees up.
 
 ## /api/users, /api/users/policies, /api/users/:sub/policy
 
