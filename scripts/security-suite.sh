@@ -15,6 +15,7 @@
 #
 # Lines: FINDING | part | route or file:line | what went wrong | proof
 #        NO POLICY | a route that commit has and today's policy lacks
+#        STRICTER | a caller today's policy lets in was turned away: no hole
 #        UNPROVEN | what the suite looked at and could not decide
 #        NOT RUN | a part, or some of one, with the reason
 #        NOTE    | context, not a finding

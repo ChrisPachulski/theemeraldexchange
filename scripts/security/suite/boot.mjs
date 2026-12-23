@@ -32,6 +32,7 @@ export function environment(dir, over = {}) {
     TRUST_CLIENT_IP_HEADERS: '1',
     SERVE_SPA: '0',
     ADMIN_SUBS: SUBS.owner,
+    ADMINS: 'suite-admin', // before roles were kept with the members, admins were named here
     PLEX_CLIENT_ID: '00000000-0000-4000-a000-000000000000',
     ALLOW_UNSCOPED_PLEX_LOGIN: '1',
     PLEX_SERVER_URL: 'http://plex-server:32400',
@@ -223,7 +224,7 @@ let ids = 0
 const agent = new http.Agent({ keepAlive: true, maxSockets: 64 })
 
 /** Send `raw` exactly as spelled; resolves to the reply and what it reached. */
-export function send(port, method, raw, headers = {}, body = null, limit = 5000) {
+export function send(port, method, raw, headers = {}, body = null, limit = 3000) {
   const id = String(++ids)
   const rec = { reached: [], status: 0, headers: {}, body: '' }
   pending.set(id, rec)

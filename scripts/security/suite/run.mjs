@@ -12,7 +12,7 @@ const [tree, out, cache, label] = process.argv.slice(2)
 const here = path.dirname(new URL(import.meta.url).pathname)
 const has = (p) => fs.existsSync(path.join(tree, p))
 const t0 = Date.now()
-const report = { revision: label, findings: [], no_policy: [], unproven: [], notes: [], not_run: [], parts: {} }
+const report = { revision: label, findings: [], no_policy: [], stricter: [], unproven: [], notes: [], not_run: [], parts: {} }
 const skip = (what, why) => { report.not_run.push({ what, why: String(why).replace(/\s+/g, ' ').trim().slice(0, 500) }) }
 const read = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return null } }
 const say = (s) => process.stderr.write(`security-suite: ${s} [${((Date.now() - t0) / 1000).toFixed(0)}s]\n`)
@@ -108,13 +108,16 @@ async function services() {
 /** The Python recommender of older commits, started by a script of its name. */
 async function recommender() {
   if (!parts.includes('services') || !has('recommender/app/main.py') || has('crates/recommender/Cargo.toml')) return
-  const venv = path.join(cache, 'python')
+  // What the commit asks for, but for the embedding model only its jobs load.
+  const toml = has('recommender/pyproject.toml') ? fs.readFileSync(path.join(tree, 'recommender/pyproject.toml'), 'utf8') : ''
+  const wants = [...(toml.match(/^dependencies\s*=\s*\[([\s\S]*?)\n\]/m)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((m) => m[1]).filter((d) => !/^(sentence-transformers|torch|emerald)/.test(d))
+  if (!wants.length) return skip('the Python recommender', 'its dependencies could not be read')
+  const venv = path.join(cache, `python-${crypto.createHash('sha256').update(wants.join()).digest('hex').slice(0, 12)}`)
   const py = path.join(venv, 'bin/python')
   if (!fs.existsSync(path.join(venv, 'ok'))) {
     say('installing the Python service')
     let r = await run('python3', ['-m', 'venv', venv], { log: 'python' })
-    // What scoring imports at start; the embedding model is only for its jobs.
-    if (r.code === 0) r = await run(py, ['-m', 'pip', 'install', '-q', 'fastapi', 'uvicorn', 'pydantic', 'sqlite-vec', 'numpy', 'scipy', 'httpx', 'anyio', 'tenacity', 'python-dateutil', 'anthropic'], { log: 'python' })
+    if (r.code === 0) r = await run(py, ['-m', 'pip', 'install', '-q', ...wants], { log: 'python' })
     if (r.code !== 0) return skip('the Python recommender', `its packages did not install: ${tail(r)}`)
     fs.writeFileSync(path.join(venv, 'ok'), '')
   }
@@ -285,6 +288,10 @@ for (const x of [ts, rs, py]) for (const f of x?.findings ?? []) add(f)
 if (ts?.unused.length) report.notes.push(`nothing calls ${ts.unused.join(', ')} at this commit, so its gaps are not counted`)
 else if (ts && !ts.guards && passes.length) report.notes.push('the Node gateway has no address guard at this commit: the address table had nothing to run against')
 for (const f of compose(tree)) add(f)
+// Turning away someone today's policy lets in is a promise broken, not a hole.
+const strict = (f) => f.kind === 'refused' || (f.gateway === 'rust' && /^expected 2\d\d.*, got 40[13]$/.test(f.what))
+report.stricter = report.findings.filter(strict)
+report.findings = report.findings.filter((f) => !strict(f))
 const count = (v) => sites.filter((s) => s.verdict === v).length
 report.parts.outbound = { sites: sites.length, open: count('open'), checked: count('checked'), operator: count('operator'), wrapper: count('wrapper'), unjudged: count('unjudged'),
   by_behaviour: sites.filter((s) => s.proof === 'behaviour').length, passes: passes.map((p) => p.pass) }
@@ -308,15 +315,16 @@ report.findings.sort((a, b) => rank[a.part] - rank[b.part] || a.where.localeComp
 const nothing = !nodeSide && !matrix && !svc
 const line = (f) => ['FINDING', f.part + (both && f.gateway ? `/${f.gateway}` : ''), f.where, [f.what, f.callers?.length ? `callers: ${f.callers.join(', ')}` : '', f.spellings?.some((s) => s !== 'plain') ? `spelled: ${f.spellings.join(', ')}` : ''].filter(Boolean).join('; '), f.proof].join(' | ')
 const lines = [...new Set(report.findings.map(line))]
-report.counts = { findings: lines.length, no_policy: report.no_policy.length, unproven: report.unproven.length, not_run: report.not_run.length }
+report.counts = { findings: lines.length, no_policy: report.no_policy.length, stricter: report.stricter.length, unproven: report.unproven.length, not_run: report.not_run.length }
 const text = [
   `security-suite: ${label}`, ...lines,
   ...report.no_policy.map((f) => `NO POLICY | ${f.where} | ${f.what}`),
+  ...report.stricter.map((f) => `STRICTER | ${f.where} | ${f.what} (${f.callers.join(', ')})`),
   ...report.unproven.map((u) => `UNPROVEN | ${u.where} | ${u.why}${u.callers?.length ? ` (${u.callers.join(', ')})` : ''}`),
   ...report.notes.map((n) => `NOTE | ${n}`),
   ...report.not_run.map((n) => `NOT RUN | ${n.what} | ${n.why}`),
   `${report.absent?.length ?? 0} policy rows name routes this commit does not have (summary.json lists them)`,
-  `${lines.length} findings, ${report.no_policy.length} routes without a policy, ${report.unproven.length} unproven, ${report.not_run.length} not run; ${report.seconds} s; ${out}`,
+  `${lines.length} findings, ${report.no_policy.length} routes without a policy, ${report.stricter.length} stricter than today, ${report.unproven.length} unproven, ${report.not_run.length} not run; ${report.seconds} s; ${out}`,
 ].join('\n')
 fs.writeFileSync(path.join(out, 'findings.txt'), `${text}\n`)
 fs.writeFileSync(path.join(out, 'summary.json'), `${JSON.stringify(report, null, 1)}\n`)

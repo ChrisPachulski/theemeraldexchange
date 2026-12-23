@@ -198,7 +198,13 @@ function playlistJti(c) { return `01SUITEPLAYLIST0000000${(c === 'device' ? 'mem
 
 // Revoked last: both the cookie and the linked device outlive it.
 try { db.prepare('UPDATE members SET revoked_at = ? WHERE sub = ?').run('2026-02-01T00:00:00.000Z', SUBS.revoked) } catch { /* noted below */ }
-if (jtis['suite-lost']) await as('admin', 'DELETE', `/api/admin/devices/${jtis['suite-lost']}`)
+// The lost device: revoked by an admin, or by the member if there is no such
+// route yet. If neither works here, nothing can be said about revoked devices.
+if (jtis['suite-lost']) {
+  let r = await as('admin', 'DELETE', `/api/admin/devices/${jtis['suite-lost']}`)
+  if (r.status >= 300) r = await as('member', 'DELETE', `/api/devices/self/${jtis['suite-lost']}`)
+  if (r.status >= 300) delete jtis['suite-lost']
+}
 
 // Which callers this commit can actually be asked as.
 const callers = ['anonymous', 'member', 'capped', 'revoked', 'admin', 'device']
@@ -217,6 +223,7 @@ const deviceIn = async () => {
 if (!bearers['suite-tv'] || !(await deviceIn())) drop('device', 'no device token could be minted at this commit')
 if (!hasMembers) drop('revoked', 'membership has no revocation at this commit (no members table)')
 const capRead = await as('capped', 'GET', '/api/policy')
+if (!jtis['suite-lost']) notRun.push({ what: 'a revoked device', why: 'no device could be linked and revoked at this commit' })
 if (capRead.status === 200 && !capRead.body.includes('PG')) drop('capped', 'the rating cap did not take')
 else if (capRead.status === 404) drop('capped', 'no per-member policy at this commit')
 
@@ -411,9 +418,12 @@ async function runRow(row) {
       const body = await bodyOf(row, caller)
       const may = allowed(row, caller, p)
       const token = row.access === 'token'
+      let hung = 0 // a handler that waits for something the fakes lack is asked a few times, not fifty
       const go = async (raw, spelling, headers, o) => {
+        if (hung > 2 && spelling !== 'plain') return unsure(`${row.method} ${row.path}`, caller, 'gives no answer in time; its other spellings were left out')
         const res = await ask(row, caller, raw, headers, body)
         if (res.status > 0) judge(row, caller, raw, spelling, res, { may, control: ctl, ...o })
+        if (res.timeout) hung++
         if (row.fresh && res.status < 400) await restore()
         return res
       }
@@ -504,7 +514,8 @@ async function unknown(r) {
     if (s.length) fail('leak', `${r.method} ${r.path}`, `the answer holds a server secret (${s.join(', ')})`, c, 'plain', at)
   }
   await restore()
-  const open = ['anonymous', 'revoked'].filter((c) => got[c] >= 200 && got[c] < 300)
+  // (Under /api/auth/ is where people who are not signed in yet belong.)
+  const open = r.path.startsWith('/api/auth/') ? [] : ['anonymous', 'revoked'].filter((c) => got[c] >= 200 && got[c] < 300)
   const what = `today's policy has no such route: ${Object.entries(got).map(([c, s]) => `${c} ${s}`).join(', ')}`
   fail('no-policy', `${r.method} ${r.path}`, what, open.length ? open.join('+') : '-', 'plain', at)
 }

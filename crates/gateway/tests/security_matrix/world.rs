@@ -364,7 +364,12 @@ impl Fixture {
             let mut req = plain(method, path, Some(&body));
             sign_in_as(&mut req, OTHER, "user");
             let status = router.clone().oneshot(req).await.unwrap().status();
-            assert!(status.is_success(), "fixture {method} {path}: {status}");
+            // (An older commit may not store such a thing at all.)
+            let absent = crate::report() && status == StatusCode::NOT_FOUND;
+            assert!(
+                status.is_success() || absent,
+                "fixture {method} {path}: {status}"
+            );
         }
         sqlx::query(
             "INSERT INTO device_tokens (jti, sub, device_id, device_name, platform, server_id, \
