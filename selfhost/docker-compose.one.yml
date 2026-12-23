@@ -45,6 +45,9 @@ services:
       # Databases, the generated secrets.env (0600), caches, transcode scratch.
       - emerald-data:/data
       - "${MEDIA_PATH:?set MEDIA_PATH to your media folder}:/media:ro"
+      # What the updater (docker-compose.updater.yml) last did; it writes, the
+      # server only reads. Empty without it.
+      - ./updates:/updates:ro
     environment:
       # ── everything below is OPTIONAL — leave blank to skip ──
       # The five boot secrets are NOT listed: emerald generates them into

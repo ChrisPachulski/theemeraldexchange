@@ -9,6 +9,7 @@ not digest-pinned, and writes the release's checksum manifest and the
 
   bundle.py --version vX.Y.Z --images images.json --out DIR
             [--tree DIR] [--binary TARGET=PATH ...] [--released-at EPOCH]
+  bundle.py --renew release-manifest.json --out DIR [--released-at EPOCH]
 
 images.json: {"backend": "ghcr.io/…/theemeraldexchange-backend@sha256:…", …}
              (optionally {"backend": {"ref": "...", "platforms": [...]}})
@@ -38,6 +39,11 @@ import sys
 import tarfile
 import time
 from pathlib import Path
+
+# How long an install believes a release manifest (updater: freeze protection).
+# The scheduled workflow renews it every two weeks, so this leaves six for
+# someone to notice that the renewal broke.
+VALID_FOR = 60 * 24 * 3600
 
 FIRST_PARTY = re.compile(r"^(\s*image:\s*)([\"']?)(\S*?/theemeraldexchange-([a-z0-9-]+))(?::[^\s\"'@]+)?(?:@sha256:[0-9a-f]{64})?\2\s*(#.*)?$")
 IMAGE_LINE = re.compile(r"^\s*image:\s*[\"']?([^\s\"'#]+)")
@@ -98,16 +104,34 @@ def reproducible_tar(src_dir: Path, dest: Path, mtime: int) -> None:
         gz.write(buf.getvalue())
 
 
+def renew(manifest: Path, out: Path, released_at: int) -> int:
+    """The same release, valid for longer: only the two dates change."""
+    m = json.loads(manifest.read_text())
+    if released_at <= m["released_at"]:
+        print("bundle.py: a renewed manifest must be dated later than the one it renews", file=sys.stderr)
+        return 1
+    m["released_at"], m["expires_at"] = released_at, released_at + VALID_FOR
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "release-manifest.json").write_text(json.dumps(m, indent=2) + "\n")
+    print(f"[bundle] {m['version']}: manifest valid until {time.strftime('%Y-%m-%d', time.gmtime(m['expires_at']))}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--version", required=True)
-    ap.add_argument("--images", required=True)
+    ap.add_argument("--version")
+    ap.add_argument("--images")
+    ap.add_argument("--renew", metavar="MANIFEST")
     ap.add_argument("--out", required=True)
     ap.add_argument("--tree", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--binary", action="append", default=[], metavar="TARGET=PATH")
     ap.add_argument("--released-at", type=int, default=None)
     args = ap.parse_args()
 
+    if args.renew:
+        return renew(Path(args.renew), Path(args.out), args.released_at or int(time.time()))
+    if not args.version or not args.images:
+        ap.error("--version and --images are required")
     version = args.version
     if not re.fullmatch(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", version):
         print(f"bundle.py: bad version {version!r}", file=sys.stderr)
@@ -169,6 +193,10 @@ def main() -> int:
     add(out / "tailscale-serve.json", "config")
     shutil.copy(bdir / ".env.example", out / "env.example")  # release assets cannot start with a dot
     add(out / "env.example", "config")
+    # Its presence is what tells install.sh that this release can update itself.
+    if pub.is_file():
+        shutil.copy(pub, out / "release-signing.pub")
+        add(out / "release-signing.pub", "config")
     shutil.copy(bdir / "install.sh", out / "install.sh")
     add(out / "install.sh", "installer")
 
@@ -200,6 +228,7 @@ def main() -> int:
         "product": "emerald",
         "version": version.lstrip("v"),
         "released_at": released_at,
+        "expires_at": released_at + VALID_FOR,
         "git_sha": git_sha,
         "artifacts": artifacts,
         "images": [{"name": n, "ref": images[n], "platforms": platforms.get(n) or ["linux/amd64", "linux/arm64"]} for n in sorted(set(used))],
