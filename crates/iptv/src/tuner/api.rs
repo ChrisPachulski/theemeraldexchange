@@ -157,9 +157,41 @@ async fn lineup_body(s: &AppState, device: &str) -> Result<Response, ApiError> {
     let channels = store::lineup(&s.pool, device)
         .await
         .map_err(TunerError::from)?;
+    // Each channel's guide: the id in force (`epgId`), whether an admin set
+    // it (`manual`) or the sync matched it (`auto`, with how), or `unmatched`
+    // when nothing could place it without guessing.
+    let guides: std::collections::HashMap<i64, crate::tuner_epg::TunerGuide> =
+        crate::tuner_epg::channels(&s.pool)
+            .await
+            .map_err(TunerError::from)?
+            .into_iter()
+            .map(|g| (g.stream_id, g))
+            .collect();
+    let mut unmatched = 0;
+    let channels: Vec<Value> = channels
+        .iter()
+        .map(|c| {
+            let mut v = serde_json::to_value(c).unwrap_or_default();
+            let g = guides.get(&c.stream_id);
+            let id = g.and_then(|g| g.epg_id());
+            let source = match g {
+                Some(g) if g.manual_epg_id.is_some() => "manual",
+                Some(g) if g.matched_epg_id.is_some() => "auto",
+                _ => "unmatched",
+            };
+            if c.enabled && id.is_none() {
+                unmatched += 1;
+            }
+            v["epgId"] = json!(id);
+            v["epgSource"] = json!(source);
+            v["epgMatchedBy"] = json!(g.and_then(|g| g.matched_by.as_deref()).filter(|_| source == "auto"));
+            v
+        })
+        .collect();
     Ok(Json(json!({
         "deviceId": d.device_id,
         "channels": channels,
+        "unmatched": unmatched,
         "skippedProtected": d.skipped_protected,
         "skippedInvalid": d.skipped_invalid,
         "lastLineupAt": d.last_lineup_at,
@@ -189,6 +221,9 @@ async fn refresh_lineup(
 }
 
 /// `{"enabled": bool}`: list the channel in the guide, or take it out.
+/// `{"epgId": "wews-dt.us"}`: the guide channel it is on, set by hand (it
+/// wins over any automatic match and survives every sync); `null` clears it.
+/// Either or both.
 async fn set_channel(
     State(s): State<AppState>,
     claims: Claims,
@@ -196,13 +231,62 @@ async fn set_channel(
     Json(body): Json<Value>,
 ) -> ApiResult {
     require_admin(&s, &claims)?;
-    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
-        return Err(error(StatusCode::BAD_REQUEST, "invalid_body"));
+    let enabled = body.get("enabled").and_then(Value::as_bool);
+    let epg = match body.get("epgId") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(id)) => {
+            let id = crate::xmltv::normalize_epg_channel_id(id);
+            if id.is_empty() || id.len() > 200 {
+                return Err(error(StatusCode::BAD_REQUEST, "invalid_epg_id"));
+            }
+            Some(Some(id))
+        }
+        Some(_) => return Err(error(StatusCode::BAD_REQUEST, "invalid_epg_id")),
     };
+    if (enabled.is_none() && epg.is_none()) || body.get("enabled").is_some() != enabled.is_some() {
+        return Err(error(StatusCode::BAD_REQUEST, "invalid_body"));
+    }
     let id = super::tuner_id(&stream_id).ok_or(TunerError::UnknownChannel)?;
-    s.streams
-        .tuners
-        .set_enabled(&s.pool, &device, id, enabled)
-        .await?;
-    Ok(Json(json!({ "ok": true, "streamId": id, "enabled": enabled })).into_response())
+    // The channel must be this device's.
+    let on_device = store::lineup(&s.pool, &device)
+        .await
+        .map_err(TunerError::from)?
+        .iter()
+        .any(|c| c.stream_id == id);
+    if !on_device {
+        device_row(&s, &device).await?;
+        return Err(TunerError::UnknownChannel.into());
+    }
+    if let Some(enabled) = enabled {
+        s.streams
+            .tuners
+            .set_enabled(&s.pool, &device, id, enabled)
+            .await?;
+    }
+    let mut out = json!({ "ok": true, "streamId": id });
+    if let Some(enabled) = enabled {
+        out["enabled"] = json!(enabled);
+    }
+    if let Some(epg) = epg {
+        let set = crate::tuner_epg::set_manual(&s.pool, id, epg.as_deref(), &super::now_iso())
+            .await
+            .map_err(TunerError::from)?;
+        if !set {
+            // Disabled channels are not in the guide: nothing to put it on.
+            return Err(error(StatusCode::CONFLICT, "channel_disabled"));
+        }
+        let programmes: i64 = match &epg {
+            Some(e) => sqlx::query_scalar("SELECT COUNT(*) FROM epg_programs WHERE channel_id = ?")
+                .bind(e)
+                .fetch_one(&s.pool)
+                .await
+                .map_err(TunerError::from)?,
+            None => 0,
+        };
+        out["epgId"] = json!(epg);
+        // 0 until a configured feed delivers that id (at the next sync).
+        out["epgProgrammes"] = json!(programmes);
+    }
+    Ok(Json(out).into_response())
 }

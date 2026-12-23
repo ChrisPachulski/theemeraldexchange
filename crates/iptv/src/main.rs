@@ -54,6 +54,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let _jobs = if config.sync_enabled() {
         scheduler::spawn(sync, &config.iptv_sync_cron)
+    } else if config.tuners_enabled() {
+        // Antenna only: no catalog to sync, but the guide still needs its feeds.
+        tracing::info!("iptv catalog sync off (no Xtream creds); antenna guide refresh on");
+        vec![iptv::epg::spawn_guide_only(pool.clone(), config.clone())]
     } else {
         tracing::info!("iptv catalog sync off (IPTV_DISABLED or Xtream creds unset)");
         Vec::new()

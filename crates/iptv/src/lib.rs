@@ -27,6 +27,7 @@ pub mod siblings;
 pub mod streams;
 pub mod sync;
 pub mod tuner;
+pub mod tuner_epg;
 pub mod upstream;
 pub mod xmltv;
 pub mod xtream;
