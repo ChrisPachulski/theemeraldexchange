@@ -37,8 +37,6 @@ mod history;
 pub(crate) mod memory;
 mod picture;
 
-/// How long an exited ffmpeg's unread stderr is waited for.
-const STDERR_DRAIN: Duration = Duration::from_millis(250);
 /// A channel seen serving non-H.264 video is re-encoded this long.
 const REENCODE_MEMORY: Duration = Duration::from_secs(6 * 3600);
 /// A channel seen padding film to 30 fps is decimated back to 24 this long.
@@ -1182,22 +1180,6 @@ async fn supervise(
                 }
             }
         };
-        // The exit can be seen before the last stderr lines are read, and those
-        // say why the provider refused. Bounded: a grandchild may hold the pipe.
-        if stderr_open && !killed {
-            let _ = tokio::time::timeout(STDERR_DRAIN, async {
-                while let Ok(Some(raw)) = lines.next_segment().await {
-                    let text = String::from_utf8_lossy(&raw);
-                    let line = text.trim();
-                    if !line.is_empty()
-                        && let Verdict::Log { .. } = probe.line(line, Instant::now())
-                    {
-                        tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
-                    }
-                }
-            })
-            .await;
-        }
         if film_found {
             plan.film = true;
             plan.reencode = true;
