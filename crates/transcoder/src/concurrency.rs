@@ -154,6 +154,31 @@ pub struct Permit {
     is_cpu: bool,
 }
 
+impl Permit {
+    /// Whether this permit holds a CPU slot.
+    pub fn is_cpu(&self) -> bool {
+        self.is_cpu
+    }
+
+    /// Start counting a RUNNING session against the CPU cap: a stream copy
+    /// that had to become a re-encode mid-title (a damaged source). Returns
+    /// whether a CPU slot was free.
+    ///
+    /// The slot is taken EITHER WAY. Refusing would mean killing a film that
+    /// is already playing, so when the cap is full the counter goes over it:
+    /// the session's load is then on the books, and no NEW CPU transcode is
+    /// admitted until the counter is back under the cap. Idempotent; the slot
+    /// is released with the permit, like one acquired at start.
+    pub fn charge_cpu(&mut self) -> bool {
+        if self.is_cpu {
+            return true;
+        }
+        self.is_cpu = true;
+        let before = self.inner.cpu.fetch_add(1, Ordering::SeqCst);
+        before < self.inner.caps.max_cpu
+    }
+}
+
 impl Drop for Permit {
     fn drop(&mut self) {
         self.inner.total.fetch_sub(1, Ordering::SeqCst);
@@ -172,6 +197,39 @@ mod tests {
         let c = Caps::default();
         assert_eq!(c.max_total, 4);
         assert_eq!(c.max_cpu, 1);
+    }
+
+    #[test]
+    fn a_running_copy_can_be_charged_as_a_cpu_transcode() {
+        let l = Limiter::new(Caps {
+            max_total: 4,
+            max_cpu: 1,
+        });
+        let mut repaired = l.try_acquire(false).unwrap();
+        assert_eq!(l.active(), (1, 0));
+        // A free CPU slot: taken, and the global count does not move.
+        assert!(repaired.charge_cpu());
+        assert!(repaired.is_cpu());
+        assert_eq!(l.active(), (1, 1));
+        // Idempotent.
+        assert!(repaired.charge_cpu());
+        assert_eq!(l.active(), (1, 1));
+        // It now holds the one CPU slot: a new CPU transcode is refused, a
+        // new copy is not.
+        assert!(l.try_acquire(true).unwrap_err().cpu_cap);
+        let mut second = l.try_acquire(false).unwrap();
+        // No slot free: the running film is charged all the same (over the
+        // cap) and told so.
+        assert!(!second.charge_cpu());
+        assert_eq!(l.active(), (2, 2));
+        // Both slots come back with the permits; while the counter is over
+        // the cap nothing new is admitted on the CPU.
+        drop(repaired);
+        assert_eq!(l.active(), (1, 1));
+        assert!(l.try_acquire(true).is_err());
+        drop(second);
+        assert_eq!(l.active(), (0, 0));
+        assert!(l.try_acquire(true).is_ok());
     }
 
     #[test]

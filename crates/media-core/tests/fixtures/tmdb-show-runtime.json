@@ -1,0 +1,33 @@
+{
+ "_comment": "Hand-written in the shape of /tv/{id}?append_to_response=external_ids, trimmed to the fields media-core reads, for same-name series told apart by episode runtime. Not fetched: ids and season counts are the real series' as best recalled, runtimes are representative. TMDB fills episode_run_time for older series and often leaves it empty for newer ones, where last_episode_to_air.runtime is the only one listed.",
+ "tv": {
+  "246": {
+   "id": 246, "name": "Avatar: The Last Airbender", "original_name": "Avatar: The Last Airbender",
+   "first_air_date": "2005-02-21", "episode_run_time": [24],
+   "seasons": [
+    {"season_number": 0, "episode_count": 24},
+    {"season_number": 1, "episode_count": 20},
+    {"season_number": 2, "episode_count": 20},
+    {"season_number": 3, "episode_count": 21}
+   ],
+   "external_ids": {"tvdb_id": 74852}
+  },
+  "82452": {
+   "id": 82452, "name": "Avatar: The Last Airbender", "original_name": "Avatar: The Last Airbender",
+   "first_air_date": "2024-02-22", "episode_run_time": [],
+   "last_episode_to_air": {"season_number": 1, "episode_number": 8, "runtime": 62},
+   "seasons": [
+    {"season_number": 1, "episode_count": 8}
+   ],
+   "external_ids": {"tvdb_id": 385925}
+  },
+  "900001": {
+   "id": 900001, "name": "Avatar: The Last Airbender", "original_name": "Avatar: The Last Airbender",
+   "first_air_date": "2030-01-01", "episode_run_time": [],
+   "seasons": [
+    {"season_number": 1, "episode_count": 10}
+   ],
+   "external_ids": {"tvdb_id": null}
+  }
+ }
+}

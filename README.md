@@ -98,6 +98,16 @@ new titles.
 </details>
 
 <details>
+<summary><strong>Second reading</strong>: file names the scanner could not place are listed before anything changes</summary>
+
+**Second reading.** `MEDIA_SECOND_READING` is `off`, `dry-run` (the default) or `on`. media-core
+reads a file name a second way to number episodes it had filed without a number and to search
+TMDB once more for films and shows it could not match. With `dry-run` nothing changes and an
+admin can read what would change at `GET /api/media/second-reading`; `on` applies it; `off`
+skips it. A title an admin fixed by hand is never touched.
+</details>
+
+<details>
 <summary><strong>Platforms</strong>: Linux, macOS and Windows, amd64 and arm64</summary>
 
 **Platforms.** Images are multi-arch (linux/amd64 + linux/arm64) and boot-verified on both
@@ -327,6 +337,22 @@ cargo build --locked -p gateway -p media-core -p transcoder --bins
 python3 -B tests/playback_probe_test.py -v
 cargo test --locked -p gateway --lib playback_probe_decodes -- --ignored
 ```
+
+To time a live channel start (first playlist request to a complete first
+segment, cold and warm, plus stalls in a player model), run the start
+benchmark. It drives the real live-TV routes and FFmpeg against a paced
+synthetic source on loopback and takes about 25 minutes. The definitions and
+every setting are in `crates/iptv/src/livestart_bench.rs`.
+
+```bash
+LIVESTART_BENCH=1 LIVESTART_OUT=/tmp/livestart.json \
+  cargo test -p iptv --lib livestart_bench::bench -- --ignored --exact --nocapture
+```
+
+`python3 scripts/live_timeline.py --remux-runs export.csv` scores an export of
+the production launch summaries (`remux_runs`) the same way off the NAS.
+`python3 scripts/early_start_worth.py export.csv` answers from the same export
+whether `IPTV_EARLY_START=1` is worth it for the household.
 
 See [Playback check](DEPLOY.md#playback-check) for the NAS watchdog.
 

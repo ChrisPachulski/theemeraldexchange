@@ -165,7 +165,7 @@ impl Guarded for MediaRoute {
             // reports that name files on the server.
             TriggerScan | ScanStatus | RefreshTitle => ADMIN,
             MatchCandidates | FixMatch => ADMIN,
-            ListDuplicates | ListLanguageChecks => ADMIN,
+            ListDuplicates | ListLanguageChecks | ListSecondReading => ADMIN,
             DownloadSubtitle | TranscribeSubtitle => ADMIN,
             PutMarker | DeleteMarker => ADMIN,
         }

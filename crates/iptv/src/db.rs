@@ -31,6 +31,8 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(13, "0013_remux_runs"),
     migration!(14, "0014_provider_checks"),
     migration!(15, "0015_remux_run_provider"),
+    migration!(16, "0016_remux_run_start"),
+    migration!(17, "0017_feed_delivery"),
 ];
 
 /// Open (creating if needed) and migrate. Same pragmas as the Node opener:
@@ -52,6 +54,9 @@ pub async fn open(path: &str) -> Result<SqlitePool, sqlx::Error> {
         .foreign_keys(true);
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
+        // No ping per acquire: a local file has no peer that can hang up, and the
+        // pool still pings each connection when it is handed back.
+        .test_before_acquire(false)
         .connect_with(opts)
         .await?;
     media_core::db::migrate(
@@ -81,7 +86,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             rows.iter().map(|r| r.0).collect::<Vec<_>>(),
-            (1..=15).collect::<Vec<_>>()
+            (1..=17).collect::<Vec<_>>()
         );
 
         // Read the files themselves (not the embedded copies), LF-normalize, hash.

@@ -33,6 +33,9 @@ pub(crate) const KFCACHE_DIRNAME: &str = "kfcache";
 /// to the on-disk EVENT fallback rather than hang a warmer slot forever.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Ceiling on reading a container's start time from its header.
+const START_TIME_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CacheEntry {
     /// Absolute source path — verified on read so a hash collision can never
@@ -41,9 +44,47 @@ struct CacheEntry {
     mtime_secs: u64,
     mtime_nanos: u32,
     size: u64,
-    /// Source video keyframe presentation times (seconds), ascending. Empty when
-    /// the probe got nothing usable from this file: tried, not worth retrying.
+    /// Source video keyframe presentation times (seconds), ascending, as the
+    /// container stamps them. Empty when the probe got nothing usable from this
+    /// file: tried, not worth retrying.
     keyframes: Vec<f64>,
+    /// The container's start time (seconds): what its timestamps read at the
+    /// position a player, the title's duration and ffmpeg's `-ss` all call 0.
+    /// A transport stream rarely starts at 0 (1.4 s from ffmpeg's muxer, hours
+    /// from a broadcast), so resume offsets only line up with `keyframes` once
+    /// this is taken off (see [`on_title_timeline`]). `None` in an entry
+    /// written before this was recorded; [`ensure`] fills it in.
+    #[serde(default)]
+    start_time: Option<f64>,
+}
+
+impl CacheEntry {
+    /// An entry with keyframes but no recorded start time: usable as it is,
+    /// and completed by the next [`ensure`] without another full-file demux.
+    fn lacks_start_time(&self) -> bool {
+        self.start_time.is_none() && !self.keyframes.is_empty()
+    }
+
+    /// The keyframes on the title's own timeline (see [`on_title_timeline`]).
+    fn into_title_keyframes(self) -> Vec<f64> {
+        on_title_timeline(self.keyframes, self.start_time)
+    }
+}
+
+/// Move container keyframe times onto the title's timeline, where the file
+/// starts at 0: the timeline of a resume offset, the duration, the synthesized
+/// manifest and ffmpeg's `-ss`. Without this a file whose first PTS is 86400 s
+/// has no keyframe at or before any resume offset, so a resume was planned as a
+/// start from 0. An unknown start time leaves the times as they are.
+fn on_title_timeline(mut keyframes: Vec<f64>, start_time: Option<f64>) -> Vec<f64> {
+    if let Some(start) = start_time.filter(|s| s.is_finite() && *s != 0.0) {
+        for k in &mut keyframes {
+            // ffprobe prints microseconds; the subtraction must not leave a
+            // keyframe a rounding error short of the cut it falls on.
+            *k = ((*k - start) * 1e6).round() / 1e6;
+        }
+    }
+    keyframes
 }
 
 /// `(mtime_secs, mtime_nanos, size)` identity used to invalidate the cache when
@@ -80,19 +121,23 @@ async fn cached(cache_root: &Path, path: &Path) -> Option<CacheEntry> {
     fresh.then_some(entry)
 }
 
-/// Return the cached keyframe list for `path` if present, still valid, and
-/// non-empty. `None` on any miss/mismatch/IO error or a file that had none.
+/// Return the cached keyframe list for `path`, on the title's timeline (the
+/// file starts at 0), if present, still valid, and non-empty. `None` on any
+/// miss/mismatch/IO error or a file that had none.
 pub(crate) async fn load(cache_root: &Path, path: &Path) -> Option<Vec<f64>> {
     cached(cache_root, path)
         .await
-        .map(|e| e.keyframes)
+        .map(CacheEntry::into_title_keyframes)
         .filter(|kf| !kf.is_empty())
 }
 
 /// True when this version of `path` was already probed, whether or not it gave
-/// keyframes, so the warmer never reads it end to end again.
+/// keyframes, so the warmer never reads it end to end again. An entry that
+/// still lacks its start time is not done: [`ensure`] completes it cheaply.
 pub(crate) async fn tried(cache_root: &Path, path: &Path) -> bool {
-    cached(cache_root, path).await.is_some()
+    cached(cache_root, path)
+        .await
+        .is_some_and(|e| !e.lacks_start_time())
 }
 
 /// Probe `path`'s keyframes and cache them, returning the list. Skips the probe
@@ -101,21 +146,35 @@ pub(crate) async fn tried(cache_root: &Path, path: &Path) -> bool {
 /// cheap on a warm cache. A probe that timed out or never started is not
 /// cached: that says nothing about the file.
 pub(crate) async fn ensure(cache_root: &Path, ffmpeg_bin: &str, path: &Path) -> Option<Vec<f64>> {
-    if let Some(entry) = cached(cache_root, path).await {
-        return (!entry.keyframes.is_empty()).then_some(entry.keyframes);
+    if let Some(mut entry) = cached(cache_root, path).await {
+        if entry.lacks_start_time() {
+            // Written before the start time was recorded: read it from the
+            // header (no demux) and keep the keyframes. A probe that did not
+            // run leaves the entry for the next call.
+            if let Some(start) = probe_start_time(ffmpeg_bin, path).await {
+                entry.start_time = Some(start);
+                if let Ok(json) = serde_json::to_vec(&entry) {
+                    write_atomic(cache_root, &cache_file(cache_root, path), &json).await;
+                }
+            }
+        }
+        let keyframes = entry.into_title_keyframes();
+        return (!keyframes.is_empty()).then_some(keyframes);
     }
     let (mtime_secs, mtime_nanos, size) = file_identity(path).await?;
-    let keyframes = probe(ffmpeg_bin, path).await?;
+    let (keyframes, start_time) = probe(ffmpeg_bin, path).await?;
     let entry = CacheEntry {
         path: path.to_string_lossy().into_owned(),
         mtime_secs,
         mtime_nanos,
         size,
-        keyframes: keyframes.clone(),
+        keyframes,
+        start_time: Some(start_time),
     };
     if let Ok(json) = serde_json::to_vec(&entry) {
         write_atomic(cache_root, &cache_file(cache_root, path), &json).await;
     }
+    let keyframes = entry.into_title_keyframes();
     (!keyframes.is_empty()).then_some(keyframes)
 }
 
@@ -131,6 +190,35 @@ pub(crate) async fn write_atomic(cache_root: &Path, dest: &Path, bytes: &[u8]) {
     }
 }
 
+/// Whether a stream copy of `path` can be started exactly on one of its cached
+/// keyframes (`-ss` just short of it with `-copypriorss 0`, see
+/// `args::COPY_SEEK_BACKOFF_SECS`): only when none of them is stamped before
+/// zero.
+///
+/// A transport stream whose 33-bit PTS wraps soon after it starts is read with
+/// the part before the wrap below zero. For such a file ffmpeg 6.1 gets its
+/// timestamp offset wrong when the streams it maps start later than the
+/// container does (a second audio track played, the first one starting
+/// earliest): every packet after the seek then sits before the seek point,
+/// and `-copypriorss 0` copies none of them: no video, no audio, no error.
+/// The whole-second seek copies from the keyframe it lands on whatever the
+/// offset, so such a file keeps it. A wrap later in the file is read as one
+/// rising timeline and is not affected.
+///
+/// ffmpeg 5.1.9, which production runs, does not have the fault: there the
+/// exact seek copies from the intended keyframe on the same file. The guard
+/// is kept for both, since the whole-second seek is what such a file gets on
+/// main and costs it nothing it had.
+///
+/// Nor for an entry without a recorded start time: its times are the
+/// container's own, ffmpeg adds the start to `-ss` once more, and the seek
+/// would land past the keyframe and copy from the next one.
+pub(crate) async fn exact_seek_trusted(cache_root: &Path, path: &Path) -> bool {
+    cached(cache_root, path)
+        .await
+        .is_some_and(|e| !e.lacks_start_time() && e.keyframes.first().is_some_and(|k| *k >= 0.0))
+}
+
 /// Run a probe to completion within `limit`; `None` on timeout or spawn
 /// failure. `kill_on_drop` makes a timeout kill the child: dropping the
 /// `output()` future alone leaves ffprobe running (and holding its file).
@@ -142,13 +230,15 @@ pub(crate) async fn output_within(
     tokio::time::timeout(limit, cmd.output()).await.ok()?.ok()
 }
 
-/// Extract video keyframe PTS (seconds, ascending) via a full-file packet demux.
-/// `ffprobe ... -show_entries packet=pts_time,flags` emits one CSV line per
-/// video packet (`<pts>,<flags>`); a keyframe's flags begin with `K`. Bounded by
+/// Extract video keyframe PTS (seconds, ascending) and the container's start
+/// time via a full-file packet demux.
+/// `ffprobe ... -show_entries packet=pts_time,flags:format=start_time` emits
+/// one CSV line per video packet (`<pts>,<flags>`); a keyframe's flags begin
+/// with `K`. The format's start time follows on a line of its own. Bounded by
 /// [`PROBE_TIMEOUT`]. A file ffprobe rejects, or one with no timed keyframes,
 /// gives an empty list; a timeout or spawn failure gives `None`, so it is tried
 /// again later. Either way the caller falls back to EVENT.
-async fn probe(ffmpeg_bin: &str, path: &Path) -> Option<Vec<f64>> {
+async fn probe(ffmpeg_bin: &str, path: &Path) -> Option<(Vec<f64>, f64)> {
     let mut cmd = Command::new(ffprobe_bin(ffmpeg_bin));
     cmd.args([
         "-v",
@@ -156,11 +246,11 @@ async fn probe(ffmpeg_bin: &str, path: &Path) -> Option<Vec<f64>> {
         "-select_streams",
         "v:0",
         "-show_entries",
-        "packet=pts_time,flags",
+        "packet=pts_time,flags:format=start_time",
         "-of",
         "csv=p=0",
     ]);
-    cmd.arg(path);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
 
@@ -174,7 +264,7 @@ async fn probe(ffmpeg_bin: &str, path: &Path) -> Option<Vec<f64>> {
                 code = ?o.status.code(),
                 "keyframe probe exited non-zero"
             );
-            return Some(Vec::new());
+            return Some((Vec::new(), 0.0));
         }
         Ok(Err(e)) => {
             tracing::warn!(path = %path.display(), error = %e, "keyframe probe spawn failed");
@@ -186,12 +276,47 @@ async fn probe(ffmpeg_bin: &str, path: &Path) -> Option<Vec<f64>> {
         }
     };
 
-    let mut kf = parse_keyframes(&String::from_utf8_lossy(&output.stdout));
+    let csv = String::from_utf8_lossy(&output.stdout);
+    let mut kf = parse_keyframes(&csv);
     // Packets arrive in DECODE order; presentation times reorder around
     // B-frames, so sort to get a clean ascending timeline.
     kf.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     kf.dedup();
-    Some(kf)
+    Some((kf, parse_start_time(&csv)))
+}
+
+/// The container start time alone, from the header: for a cache entry that
+/// predates it. `None` when ffprobe did not run to a clean exit, so it is
+/// asked again later; a file that states none starts at 0.
+async fn probe_start_time(ffmpeg_bin: &str, path: &Path) -> Option<f64> {
+    let mut cmd = Command::new(ffprobe_bin(ffmpeg_bin));
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "format=start_time",
+        "-of",
+        "csv=p=0",
+    ]);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::null());
+    let output = output_within(&mut cmd, START_TIME_PROBE_TIMEOUT).await?;
+    output
+        .status
+        .success()
+        .then(|| parse_start_time(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The format's `start_time` in the probe's CSV: the one line that is a bare
+/// number (packet lines are `<pts>,<flags>`). 0 when absent or `N/A`.
+fn parse_start_time(csv: &str) -> f64 {
+    csv.lines()
+        .rev()
+        .filter(|line| !line.contains(','))
+        .find_map(|line| line.trim().parse::<f64>().ok())
+        .filter(|s| s.is_finite())
+        .unwrap_or(0.0)
 }
 
 /// Parse `pts_time,flags` CSV lines, keeping the pts of keyframe packets
@@ -220,6 +345,18 @@ fn ffprobe_bin(ffmpeg_bin: &str) -> String {
 /// `load` hit can be exercised without running a real `ffprobe`.
 #[cfg(test)]
 pub(crate) async fn seed_for_test(cache_root: &Path, path: &Path, keyframes: Vec<f64>) {
+    seed_with_start_for_test(cache_root, path, keyframes, 0.0).await;
+}
+
+/// Test-only: [`seed_for_test`] for a file whose timestamps start at
+/// `start_time`; `keyframes` are container times, as the probe reads them.
+#[cfg(test)]
+pub(crate) async fn seed_with_start_for_test(
+    cache_root: &Path,
+    path: &Path,
+    keyframes: Vec<f64>,
+    start_time: f64,
+) {
     let (mtime_secs, mtime_nanos, size) = file_identity(path).await.expect("seed: file must exist");
     let entry = CacheEntry {
         path: path.to_string_lossy().into_owned(),
@@ -227,6 +364,7 @@ pub(crate) async fn seed_for_test(cache_root: &Path, path: &Path, keyframes: Vec
         mtime_nanos,
         size,
         keyframes,
+        start_time: Some(start_time),
     };
     let json = serde_json::to_vec(&entry).unwrap();
     write_atomic(cache_root, &cache_file(cache_root, path), &json).await;
@@ -240,34 +378,31 @@ mod tests {
     // timeout but left the ffprobe running (no kill_on_drop).
     #[tokio::test]
     async fn a_timed_out_probe_is_killed() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("pid");
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg(format!("echo $$ > {}; exec sleep 30", pid_file.display()));
+        use std::io::Write;
+
+        // The child's stdin is the read end of a pipe, so a write to the other
+        // end fails with EPIPE exactly when the child is gone. (The test used
+        // to have `sh` write its pid to a file and read it back after the
+        // timeout; on a loaded machine the kill landed before `sh` had run.)
+        let (stdin, mut probe_alive) = std::io::pipe().unwrap();
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30").stdin(stdin);
         assert!(
             output_within(&mut cmd, Duration::from_millis(300))
                 .await
                 .is_none()
         );
-        let pid = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let alive = || {
-            std::process::Command::new("kill")
-                .args(["-0", &pid])
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-        };
-        for _ in 0..50 {
-            if !alive() {
+        drop(cmd); // our own copy of the read end
+        for _ in 0..200 {
+            if probe_alive
+                .write(b"x")
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+            {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("timed-out probe {pid} is still running");
+        panic!("timed-out probe is still running");
     }
 
     #[test]
@@ -367,6 +502,105 @@ mod tests {
                 .is_none()
         );
         assert!(!tried(&cache, &video).await);
+    }
+
+    fn millis(times: &[f64]) -> Vec<i64> {
+        times.iter().map(|t| (t * 1000.0).round() as i64).collect()
+    }
+
+    #[test]
+    fn start_time_is_the_bare_number_line() {
+        // A TS packet line can end in a comma; the format line never has one.
+        assert_eq!(
+            parse_start_time("86400.000000,K__,\n86400.125000,___,\n86399.978667\n"),
+            86399.978667
+        );
+        assert_eq!(parse_start_time("0.000000,K_\n-0.021000\n"), -0.021);
+        assert_eq!(parse_start_time("0.000000,K_\nN/A\n"), 0.0);
+        assert_eq!(parse_start_time("0.000000,K_\n"), 0.0);
+        assert_eq!(parse_start_time(""), 0.0);
+        // The format line is not mistaken for a packet.
+        assert_eq!(parse_keyframes("2.000000,K_\n86399.978667\n"), [2.0]);
+    }
+
+    // Rig finding 4 (seek-large-start-ts-at-5): an MPEG-TS whose first PTS is
+    // 86400 s cached keyframes at 86400, 86402, ... A resume at 5 s found none
+    // at or before it and was spawned with no `-ss`: playback from 0.
+    #[tokio::test]
+    async fn cached_keyframes_are_on_the_title_timeline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ffmpeg, _) = fake_ffmpeg(
+            tmp.path(),
+            "echo '86400.000000,K__,'; echo '86400.125000,___,'; echo '86402.000000,K__,'; \
+             echo '86404.000000,K__,'; echo '86399.978667'",
+        );
+        let video = tmp.path().join("broadcast.ts");
+        std::fs::write(&video, b"ts").unwrap();
+        let cache = tmp.path().join(KFCACHE_DIRNAME);
+
+        let probed = ensure(&cache, &ffmpeg, &video).await.unwrap();
+        assert_eq!(millis(&probed), [21, 2021, 4021]);
+        let loaded = load(&cache, &video).await.unwrap();
+        assert_eq!(millis(&loaded), [21, 2021, 4021]);
+        // The same list the warm path hands the resume: 5 s is in segment 2,
+        // which starts on the keyframe 4.021 s into the title.
+        let (index, base) = crate::vod_manifest::copy_resume_base(&loaded, 12.0, 5);
+        assert_eq!((index, (base * 1000.0).round() as i64), (2, 4021));
+    }
+
+    // Entries written before the start time was recorded (every title already
+    // on disk) must not need a second full-file demux to get one.
+    #[tokio::test]
+    async fn an_entry_without_a_start_time_is_completed_from_the_header() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Only the header question is answered: a packet demux would print
+        // packet lines and the list would change.
+        let (ffmpeg, count) = fake_ffmpeg(tmp.path(), "echo '1.400000'");
+        let video = tmp.path().join("old.ts");
+        std::fs::write(&video, b"ts").unwrap();
+        let cache = tmp.path().join(KFCACHE_DIRNAME);
+        seed_for_test(&cache, &video, vec![1.5, 3.5, 5.5]).await;
+        let file = cache_file(&cache, &video);
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("start_time");
+        std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        // Until it is completed the entry reads as it always did, and a resume
+        // keeps the whole-second seek.
+        assert!(!exact_seek_trusted(&cache, &video).await);
+        assert_eq!(load(&cache, &video).await.unwrap(), [1.5, 3.5, 5.5]);
+        assert!(!tried(&cache, &video).await, "the warmer must visit it");
+
+        let completed = ensure(&cache, &ffmpeg, &video).await.unwrap();
+        assert_eq!(millis(&completed), [100, 2100, 4100]);
+        assert_eq!(
+            millis(&load(&cache, &video).await.unwrap()),
+            [100, 2100, 4100]
+        );
+        assert!(tried(&cache, &video).await);
+        assert!(exact_seek_trusted(&cache, &video).await);
+        ensure(&cache, &ffmpeg, &video).await;
+        assert_eq!(runs(&count), 1, "the start time is asked for once");
+    }
+
+    #[tokio::test]
+    async fn an_exact_seek_is_trusted_only_without_keyframes_before_zero() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join(KFCACHE_DIRNAME);
+        let video = tmp.path().join("a.ts");
+        std::fs::write(&video, b"ts").unwrap();
+        assert!(!exact_seek_trusted(&cache, &video).await, "no entry");
+        seed_for_test(&cache, &video, vec![0.0, 2.0, 4.0]).await;
+        assert!(exact_seek_trusted(&cache, &video).await);
+        // A PTS wrap 4.7 s into the file.
+        seed_for_test(
+            &cache,
+            &video,
+            vec![-4.717689, -2.717689, -0.717689, 1.282311],
+        )
+        .await;
+        assert!(!exact_seek_trusted(&cache, &video).await);
     }
 
     #[tokio::test]

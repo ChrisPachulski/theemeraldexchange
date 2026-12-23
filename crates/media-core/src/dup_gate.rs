@@ -386,6 +386,7 @@ pub async fn decode_window(
     cmd.arg("-nostdin")
         .args(["-v", "error"])
         .args(["-ss", &format!("{:.3}", window.start_ms as f64 / 1000.0)])
+        .args(crate::local_input::LOCAL_INPUT)
         .arg("-i")
         .arg(path)
         .args(["-t", &format!("{:.3}", window.len_ms as f64 / 1000.0)])

@@ -182,8 +182,11 @@ GlitchTip is optional and reported separately from the core health gate. An
 unset DSN never excuses an unhealthy backend or sidecar; every failed core
 release is rolled back.
 
-The deploy itself is a pull + recreate; the wait is CI (npm ci + two Rust
-release builds) before `ci-gate.sh` lets it proceed.
+The deploy itself is a pull + recreate; the wait is CI before `ci-gate.sh`
+lets it proceed. CI compiles the five service binaries side by side from a
+cache that rolls forward with main, so the wait follows what the commit
+touched: nothing to compile when it touched no Rust, one service when it
+touched one.
 
 ### 6. Verify gateway connectivity and release
 
@@ -358,9 +361,17 @@ reason).
 `deploy-image.sh` call `scripts/ci-gate.sh`, which refuses an unpushed HEAD
 and waits (up to 25 min, polling GitHub once a minute) for every Actions
 check on HEAD to finish; a red or cancelled check aborts the deploy naming the
-job. On main the CI `docker-build` job pushes the five images to GHCR as
-`:main` and `:sha-<commit>`, and `deploy-nas.sh` pulls the `:sha-` images for
-HEAD and retags them to the compose names — the NAS never compiles. So the
+job. Only checks started by the push itself count (and a manual run of
+`ci.yml`): the daily advisory audit and the outside reachability check attach
+to whatever commit is main's head when they fire, and no longer turn an
+already-green commit red. On main the CI `docker-build` job pushes the five
+images to GHCR as `:main` and `:sha-<commit>`, and `deploy-nas.sh` pulls the
+`:sha-` images for HEAD and retags them to the compose names — the NAS never
+compiles. That job compiles the binaries once with
+`scripts/ci-build-binaries.sh` (the same cargo commands and compiler image as
+the Dockerfiles, so the bytes are the same) and the images copy them in
+(`BIN_SOURCE=prebuilt`, `docker-bake.hcl`); the Dockerfiles' own compile stage
+is unchanged and is what `--build-on-nas` and tagged releases still use. So the
 working loop is `git push && ./scripts/deploy-nas.sh`: the script idles until
 CI is green, then pulls, rolls, and health-gates. `--skip-ci-gate` (or
 `SKIP_CI_GATE=1` for either script) ships anyway, with a warning; use it for
@@ -417,6 +428,12 @@ playlist response alone cannot establish that a picture was moving.
   agree. The session then restarts in place as a re-encode with `decimate`
   (back to 24 fps), and the channel starts that way for three hours.
   `IPTV_FEED_CHECK=0` turns this off with the other picture checks.
+- `IPTV_EARLY_START=1` lets a live channel start early once it has delivered
+  for ten minutes without a pause. It is off by default, and every channel then
+  starts on the long probe and four segments. A channel loses its early start
+  at its first pause or failure, until the end of the next day (UTC). To see whether it
+  is worth it here, export the launch summaries and run
+  `python3 scripts/early_start_worth.py remux-runs.csv`.
 
 - `provider_sent` on a saved launch is what the provider answered: `video`,
   `unreadable` (bytes that never opened as a picture), `refused` with its

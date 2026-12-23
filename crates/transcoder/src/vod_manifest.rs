@@ -27,6 +27,15 @@
 
 use crate::args::HLS_SEGMENT_SECS;
 
+/// The longest title a playlist is made for: 100 hours. The length is read from
+/// the file's own header, which can be wrong.
+const MAX_TITLE_SECS: f64 = 360_000.0;
+
+/// A length a playlist can be made for.
+pub(crate) fn usable_duration(secs: f64) -> bool {
+    secs > 0.0 && secs <= MAX_TITLE_SECS
+}
+
 /// Build a complete VOD playlist covering `[start_secs, total_duration_secs)`.
 ///
 /// - `total_duration_secs` — full media duration (from the file probe).
@@ -39,7 +48,7 @@ use crate::args::HLS_SEGMENT_SECS;
 /// span is empty — callers then fall back to the on-disk (`EVENT`) playlist.
 pub(crate) fn synthesize(total_duration_secs: f64, start_secs: u64, fmp4: bool) -> Option<String> {
     let seg = f64::from(HLS_SEGMENT_SECS);
-    if !total_duration_secs.is_finite() || total_duration_secs <= 0.0 {
+    if !usable_duration(total_duration_secs) {
         return None;
     }
     // FULL [0, total] timeline, numbered by ABSOLUTE index. The transcode is
@@ -117,6 +126,11 @@ pub(crate) fn mark_discontinuities(manifest: String, junctions: &[u64]) -> Strin
     out
 }
 
+/// Rounding allowed between a keyframe and the boundary it falls on: ffmpeg
+/// compares whole timestamp ticks (11 us at their finest here), this compares
+/// decimal seconds.
+const CUT_TOLERANCE_SECS: f64 = 5e-6;
+
 /// Compute the copy-remux segment CUT POINTS from the source video keyframe PTS
 /// list, reproducing ffmpeg's `hlsenc` stream-copy segmenter EXACTLY.
 ///
@@ -147,7 +161,7 @@ fn copy_cut_points(keyframes: &[f64], base: f64, total_abs: f64, hls_time: f64) 
         if p >= total_abs {
             break; // a keyframe at/after EOF never opens another segment
         }
-        if p >= end {
+        if p >= end - CUT_TOLERANCE_SECS {
             cuts.push(p);
             end += hls_time; // advance ONE step; no catch-up (matches hlsenc)
         }
@@ -252,7 +266,7 @@ pub(crate) fn synthesize_copy(
     start_secs: u64,
     fmp4: bool,
 ) -> Option<String> {
-    if !total_duration_secs.is_finite() || total_duration_secs <= 0.0 || keyframes.is_empty() {
+    if !usable_duration(total_duration_secs) || keyframes.is_empty() {
         return None;
     }
     let hls = f64::from(HLS_SEGMENT_SECS);
@@ -625,5 +639,30 @@ mod tests {
         );
         assert_eq!(marked.matches("#EXT-X-DISCONTINUITY").count(), 1);
         assert_eq!(mark_discontinuities(m.clone(), &[]), m);
+    }
+
+    #[test]
+    fn a_keyframe_on_the_boundary_is_a_cut_whatever_the_base() {
+        // Bases whose sums are not exact in binary, as a file starting at 1.4 s
+        // gives: one missed cut puts every later segment one number out.
+        for base in [0.0, 0.012, 0.015, 0.024, 0.027] {
+            let kf: Vec<f64> = (0..10)
+                .map(|i| ((base + f64::from(i) * 2.0) * 1e6).round() / 1e6)
+                .collect();
+            assert_eq!(copy_cut_points(&kf, base, base + 20.0, 2.0), kf[1..]);
+        }
+        // A keyframe one 90 kHz tick short of it is not.
+        assert!(copy_cut_points(&[0.0, 1.999989], 0.0, 20.0, 2.0).is_empty());
+    }
+
+    #[test]
+    fn a_title_longer_than_the_limit_gets_no_playlist() {
+        for total in [MAX_TITLE_SECS + 1.0, f64::NAN, 0.0] {
+            assert!(synthesize(total, 0, false).is_none());
+            assert!(synthesize_copy(&[0.0, 5.0], total, 0, true).is_none());
+            assert!(crate::trickplay::iframe_playlist(total).is_none());
+            assert!(crate::subs_manifest::subs_playlist(total).is_none());
+        }
+        assert!(synthesize(48.0 * 3600.0, 0, false).is_some());
     }
 }

@@ -154,6 +154,7 @@ impl LangId {
         decode.args(["-nostdin", "-v", "error", "-y", "-ss"]);
         decode.arg(secs(start_ms));
         decode.arg("-t").arg(secs(len_ms));
+        decode.args(media_core::local_input::LOCAL_INPUT);
         decode.arg("-i").arg(path);
         decode.arg("-map").arg(format!("0:a:{stream}"));
         decode.args([
@@ -250,7 +251,7 @@ async fn probe_audio(ffmpeg_bin: &str, path: &str) -> Result<AudioProbe, String>
         "-of",
         "json",
     ]);
-    cmd.arg(path);
+    cmd.args(media_core::local_input::LOCAL_INPUT).arg(path);
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
     let out = output_within(&mut cmd, PROBE_TIMEOUT)

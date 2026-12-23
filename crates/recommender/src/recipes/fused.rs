@@ -252,6 +252,45 @@ pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
     (acc.iter().sum::<f64>() + tail) as f32
 }
 
+/// Every row's dot product with every one of `others`: `dots(..)[i][j]` is `dot(rows[i], others[j])`
+/// to the bit. Each row is widened to f64 once instead of once per pair, which leaves plain f64
+/// arithmetic in the loop. `rows` stay widened meanwhile, so pass at most [`TILE`] of many.
+pub(super) fn dots<'a>(rows: &[&[f32]], others: impl Iterator<Item = &'a [f32]>) -> Vec<Vec<f32>> {
+    let rows: Vec<Vec<f64>> = rows.iter().map(|r| widened(r)).collect();
+    let mut out = vec![Vec::with_capacity(others.size_hint().0); rows.len()];
+    let mut wide: Vec<f64> = Vec::new();
+    for other in others {
+        wide.resize(other.len(), 0.0);
+        for (w, x) in wide.iter_mut().zip(other) {
+            *w = f64::from(*x);
+        }
+        for (sims, row) in out.iter_mut().zip(&rows) {
+            sims.push(dot_wide(row, &wide));
+        }
+    }
+    out
+}
+
+/// 16 rows of 384 as f64 take 48 KiB, which stays in the cache.
+pub(super) const TILE: usize = 16;
+
+pub(super) fn widened(row: &[f32]) -> Vec<f64> {
+    row.iter().map(|x| f64::from(*x)).collect()
+}
+
+/// `dot` of rows that are widened already.
+pub(super) fn dot_wide(a: &[f64], b: &[f64]) -> f32 {
+    let mut acc = [0f64; 8];
+    let ((ca, ra), (cb, rb)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let tail: f64 = ra.iter().zip(rb).map(|(x, y)| x * y).sum();
+    for (x, y) in ca.iter().zip(cb) {
+        for (s, (x, y)) in acc.iter_mut().zip(x.iter().zip(y)) {
+            *s += x * y;
+        }
+    }
+    (acc.iter().sum::<f64>() + tail) as f32
+}
+
 /// `pinned` replaces retrieval with exactly these candidates (replay-eval's
 /// score_ids); None retrieves as /score does.
 pub(super) async fn score(
@@ -411,6 +450,28 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn dots_are_the_dot_of_each_pair_to_the_bit() {
+        // 387 leaves a tail of three; the last row is shorter than the others.
+        let mut rng = crate::rng::Generator::new(3);
+        let mut row = |n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|_| ((rng.next_u64() >> 40) as f32) / 16_777_216.0 - 0.5)
+                .collect()
+        };
+        for n in [384, 387, 5] {
+            let mut rows: Vec<Vec<f32>> = (0..7).map(|_| row(n)).collect();
+            rows.push(row(n - 2));
+            let slices: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
+            let all = dots(&slices, slices.iter().copied());
+            for (a, sims) in slices.iter().zip(&all) {
+                let one_by_one: Vec<u32> = slices.iter().map(|b| dot(a, b).to_bits()).collect();
+                let got: Vec<u32> = sims.iter().map(|s| s.to_bits()).collect();
+                assert_eq!(got, one_by_one, "width {n}");
+            }
+        }
+    }
 
     // test_scoring_path.py's _cap_kids_share cases.
     #[test]
