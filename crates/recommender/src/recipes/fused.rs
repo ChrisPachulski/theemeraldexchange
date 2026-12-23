@@ -16,6 +16,7 @@ use std::sync::Arc;
 use serde_json::json;
 use sqlx::SqlitePool;
 
+pub(super) use super::vecmath::dot;
 use super::{Caches, Def, EMBED_EPS, P, RecipeResult, ScoredItem, cold_start_result, diag, extend};
 use crate::Result;
 use crate::context::{Candidate, UserContext, normalize};
@@ -230,26 +231,6 @@ pub(super) fn unit_rows(rows: &[Vec<f32>]) -> Vec<Vec<f32>> {
             r.iter().map(|x| x / n).collect()
         })
         .collect()
-}
-
-/// A float32 dot product, accumulated wide (BLAS-grade rounding).
-// ponytail: no BLAS; a cold ranker fit for a ~3000-judgment household is a
-// few seconds of these on the NAS (cached 12 h). f32 SIMD lanes if it matters.
-pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
-    let mut acc = [0f64; 8];
-    let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
-    let tail: f64 = ca
-        .remainder()
-        .iter()
-        .zip(cb.remainder())
-        .map(|(x, y)| f64::from(*x) * f64::from(*y))
-        .sum();
-    for (x, y) in ca.zip(cb) {
-        for i in 0..8 {
-            acc[i] += f64::from(x[i]) * f64::from(y[i]);
-        }
-    }
-    (acc.iter().sum::<f64>() + tail) as f32
 }
 
 /// `pinned` replaces retrieval with exactly these candidates (replay-eval's

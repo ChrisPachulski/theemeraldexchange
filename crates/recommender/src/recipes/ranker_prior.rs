@@ -50,7 +50,7 @@ use super::ranker::{
 use super::{Caches, Def, P, RecipeResult, cold_start_result, diag};
 use crate::config::Config;
 use crate::context::{UserContext, get_active_model_config};
-use crate::prior::index::{FEATURES as PRIOR_FEATURES, Household, NP, Own, PriorIndex, dot};
+use crate::prior::index::{FEATURES as PRIOR_FEATURES, Household, Lanes, NP, Own, PriorIndex, dot};
 use crate::prior::logit::{fit_logistic, standardize, zscore};
 use crate::rng::Generator;
 use crate::{Error, Result};
@@ -119,9 +119,10 @@ fn state_key(index: &PriorIndex, pos: &[usize], neg: &[usize], k_max: usize) -> 
     h.finish()
 }
 
-/// The `k` best index rows by `score`, best first (ties to the lower row).
-fn top_rows(n: usize, k: usize, score: impl Fn(usize) -> f32) -> Vec<usize> {
-    let s: Vec<f32> = (0..n).map(score).collect();
+/// The `k` best index rows by their score `s`, best first (ties to the lower
+/// row).
+fn top_rows(s: &[f32], k: usize) -> Vec<usize> {
+    let n = s.len();
     let mut idx: Vec<usize> = (0..n).collect();
     let by = |a: &usize, b: &usize| s[*b].total_cmp(&s[*a]).then(a.cmp(b));
     let k = k.min(n);
@@ -140,18 +141,25 @@ fn interests(index: &PriorIndex, pos: &[usize], k: usize) -> Vec<(Vec<f32>, usiz
     let mut cent: Vec<Vec<f32>> = (0..k)
         .map(|c| index.unit(pos[c * pos.len() / k]).to_vec())
         .collect();
-    let mut assign = vec![0usize; pos.len()];
+    let mut assign = vec![usize::MAX; pos.len()];
+    let mut sims = Vec::new();
     for _ in 0..15 {
+        let lanes = Lanes::new(index.dim, cent.iter().map(Vec::as_slice));
+        let mut moved = false;
         for (a, &r) in assign.iter_mut().zip(pos) {
-            let u = index.unit(r);
+            lanes.dots(index.unit(r), &mut sims);
             let mut best = (0, f32::NEG_INFINITY);
-            for (c, centre) in cent.iter().enumerate() {
-                let s = dot(u, centre);
+            for (c, &s) in sims.iter().enumerate() {
                 if s > best.1 {
                     best = (c, s);
                 }
             }
+            moved |= *a != best.0;
             *a = best.0;
+        }
+        if !moved {
+            // The same clusters give the same centres from here on.
+            break;
         }
         for (c, centre) in cent.iter_mut().enumerate() {
             let mut sum = vec![0f32; index.dim];
@@ -202,14 +210,21 @@ fn build_state(
         (Vec::new(), Vec::new())
     } else {
         let k = k_max.min((hh.pos.len() / 25).max(1));
+        let affinity: Vec<f32> = (0..n).map(|r| index.score(&hh, r)).collect();
+        let clusters = interests(index, &hh.pos, k);
+        let lanes = Lanes::new(index.dim, clusters.iter().map(|c| c.0.as_slice()));
+        let mut near = vec![Vec::with_capacity(n); clusters.len()];
+        let mut sims = Vec::new();
+        for r in 0..n {
+            lanes.dots(index.unit(r), &mut sims);
+            near.iter_mut().zip(&sims).for_each(|(v, s)| v.push(*s));
+        }
         (
-            ids(top_rows(n, AFFINITY_KEEP, |r| index.score(&hh, r))),
-            interests(index, &hh.pos, k)
-                .into_iter()
-                .map(|(centre, size)| {
-                    let near = top_rows(n, INTEREST_KEEP, |r| dot(index.unit(r), &centre));
-                    (size, ids(near))
-                })
+            ids(top_rows(&affinity, AFFINITY_KEEP)),
+            clusters
+                .iter()
+                .zip(&near)
+                .map(|((_, size), s)| (*size, ids(top_rows(s, INTEREST_KEEP))))
                 .collect(),
         )
     };
@@ -235,6 +250,7 @@ pub fn features(
     rows: &[usize],
 ) -> (Vec<[f64; NX]>, Vec<Vec<f32>>) {
     let (base, mut affinity) = ranker::features(cat, refs, rows);
+    let lanes = index.lanes(&st.hh);
     let mut cos = Vec::new();
     let xs = rows
         .iter()
@@ -248,7 +264,7 @@ pub fn features(
             } else {
                 Own::No
             };
-            let pf = index.features_cos(&st.hh, cat.ids[r], own, Some(&mut cos));
+            let pf = index.features_lanes(&st.hh, &lanes, cat.ids[r], own, &mut cos);
             for (c, &col) in cos.iter().zip(&st.pos_col) {
                 if aff[col].is_finite() {
                     aff[col] = aff[col].max(*c);
@@ -528,7 +544,18 @@ pub fn candidates(
     st: &State,
     extra: usize,
 ) -> (Vec<usize>, Map<String, Value>) {
-    let (rows, mut src) = ranker::candidates(cat, refs, &model.base(), ok, pool, k_max);
+    let base = ranker::candidates(cat, refs, &model.base(), ok, pool, k_max);
+    fuse(cat, ok, st, extra, base)
+}
+
+/// The ranker's candidates (`rows` and their source counts) plus the prior's.
+fn fuse(
+    cat: &Catalog,
+    ok: &[bool],
+    st: &State,
+    extra: usize,
+    (rows, mut src): (Vec<usize>, Map<String, Value>),
+) -> (Vec<usize>, Map<String, Value>) {
     if rows.is_empty() {
         return (rows, src);
     }
@@ -671,7 +698,9 @@ pub(super) async fn score(
             ridge,
             prior_ridge,
         );
-        let (rows, src) = candidates(&cat, &refs, &model, &ok, pool_size, k_max, &st, extra);
+        let near = caches2.near(&sig.sub, sig.kind, &cat, &refs, k_max, pool_size);
+        let base = ranker::candidates_near(&cat, &refs, &model.base(), &ok, pool_size, &near);
+        let (rows, src) = fuse(&cat, &ok, &st, extra, base);
         if rows.is_empty() {
             return Stage::EmptyPool;
         }
@@ -802,5 +831,9 @@ pub async fn score_ids(
     .map_err(|e| Error::Invalid(format!("ranker_prior panicked: {e}")))
 }
 
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod speed_tests;
 #[cfg(test)]
 mod tests;
