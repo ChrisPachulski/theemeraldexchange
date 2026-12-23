@@ -8,12 +8,11 @@ pub mod embed;
 #[cfg(test)]
 mod fake_tmdb;
 pub mod featurize;
-pub mod holdout;
+pub mod household;
 pub mod http;
 pub mod ingest;
 pub mod interleave;
 pub mod metrics;
-pub mod optimizer;
 pub mod prior;
 pub mod reasons;
 pub mod recipes;
@@ -23,6 +22,7 @@ pub mod rng;
 pub mod rolling_eval;
 pub mod schedule;
 pub mod tmdb;
+pub mod tuner;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

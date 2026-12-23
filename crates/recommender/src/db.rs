@@ -33,6 +33,7 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
     migration!(8, "0008_user_feedback_watched"),
     migration!(9, "0009_impression_id"),
     migration!(10, "0010_title_prior"),
+    migration!(11, "0011_tuner"),
 ];
 
 /// MiniLM-L6 output width.
@@ -144,6 +145,20 @@ pub async fn open_snapshot(path: &std::path::Path) -> Result<SqlitePool> {
         .immutable(true);
     Ok(SqlitePoolOptions::new()
         .max_connections(2)
+        .connect_with(opts)
+        .await?)
+}
+
+/// The live database, read-only: the tuner replays through it, so nothing it
+/// runs there can write. WAL readers neither block the service nor wait for it.
+pub async fn open_live_read_only(path: &std::path::Path) -> Result<SqlitePool> {
+    register_sqlite_vec();
+    let opts = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .busy_timeout(std::time::Duration::from_secs(5));
+    Ok(SqlitePoolOptions::new()
+        .max_connections(1)
         .connect_with(opts)
         .await?)
 }

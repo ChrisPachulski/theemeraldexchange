@@ -872,6 +872,41 @@ fn pick(id: i64, extra: Value) -> Value {
     v
 }
 
+// The recommender's tuner replays the household by date, so /score carries the
+// date Radarr or Sonarr gives each library title.
+#[tokio::test]
+async fn the_library_goes_to_the_recommender_with_its_added_dates() {
+    let owned = json!([
+        { "title": "Dated", "year": 2010, "tmdbId": 7100, "added": "2030-01-02T03:04:05Z", "genres": [] },
+        { "title": "Undated", "year": 2011, "tmdbId": 7101, "genres": [] },
+    ]);
+    let t = setup(
+        vec![
+            Route::json("GET", "/radarr/api/v3/movie", 200, &owned),
+            scored(
+                json!(IMP),
+                json!([pick(501, json!({ "impression_id": IMP }))]),
+            ),
+        ],
+        &[
+            ("USE_LOCAL_RECOMMENDER", "1"),
+            ("RECOMMENDER_EVENT_SECRET", "rec-secret"),
+        ],
+        fast(),
+        false,
+    )
+    .await;
+    assert_eq!(t.get("/api/suggestions/movie", &[]).await.0, 200);
+    let calls = t.calls("/rec/score").await;
+    assert_eq!(
+        calls[0].body["library"],
+        json!([
+            { "tmdb_id": 7100, "title": "Dated", "added": "2030-01-02T03:04:05Z", "source": "radarr" },
+            { "tmdb_id": 7101, "title": "Undated", "source": "radarr" },
+        ])
+    );
+}
+
 async fn recommender_strip(score: Route) -> (Value, Vec<Call>) {
     let t = setup(
         vec![radarr_eleven(), score],

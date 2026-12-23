@@ -67,6 +67,12 @@ per-feature release; the current package version is 0.9.0.
 
 ### Changed
 
+- The recommender's nightly optimizer no longer sends anything to Claude. A
+  tuner replays the household's own history on the box and at most recommends a
+  config (`eex-recommender tuner-report`); only the owner activates one.
+  `ANTHROPIC_OPTIMIZER_KEY`, `RECOMMENDER_HOLDOUT_PATH` and
+  `RECOMMENDER_OPTIMIZER_*` are gone. Migration 0011 adds `tuner_report` and
+  `household_lists`.
 - Search matches by words, so punctuation never decides a hit: live channel
   and VOD/series names, the guide filter and programme search (iptv), the
   Discover search (gateway) and the web library filters find "Scooby-Doo!"
@@ -94,7 +100,6 @@ per-feature release; the current package version is 0.9.0.
   nothing falls back to TMDB's CDN (Sonarr's TVDB images and YouTube thumbnails
   still load from their sources). Without media-core, TMDB posters show the
   letter tiles.
-
 ## 2026-09
 
 Two commits landed in September before this document was written; see

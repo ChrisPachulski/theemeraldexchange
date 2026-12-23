@@ -90,15 +90,28 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
             pool.close().await;
             Ok(res?)
         }
-        ("optimize", []) => {
+        // The nightly tuner, now. `optimize` is its old name.
+        ("tune" | "optimize", []) => {
+            if cmd == "optimize" {
+                eprintln!(
+                    "optimize is now `tune`: it runs on this machine only and recommends, \
+                     it never activates anything"
+                );
+            }
             let config = Config::from_env()?;
             let pool = db::open(&config.db_path).await?;
-            let res =
-                recommender::optimizer::run(&pool, &config, recommender::optimizer::ANTHROPIC_URL)
-                    .await;
+            let caches = recommender::recipes::Caches::default();
+            let res = recommender::tuner::run(&pool, &config, &caches).await;
             pool.close().await;
-            let report = res?;
-            println!("{report:?}");
+            println!("{}", res?);
+            Ok(())
+        }
+        ("tuner-report", []) => {
+            let config = Config::from_env()?;
+            let pool = db::open(&config.db_path).await?;
+            let res = recommender::tuner::report(&pool, &config).await;
+            pool.close().await;
+            print!("{}", res?);
             Ok(())
         }
         ("replay-eval", rest) => {
@@ -180,7 +193,7 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
         }
         _ => Err(format!(
             "unknown command {cmd:?}; usage: eex-recommender [featurize [--limit N] | \
-             ingest --mode M ... | optimize | replay-eval ... | rolling-eval ... | \
+             ingest --mode M ... | tune | tuner-report | replay-eval ... | rolling-eval ... | \
              verify-embedding <baseline.json> | build-prior ... | prior-eval ... | \
              load-prior FILE [--db PATH] | unload-prior]"
         )

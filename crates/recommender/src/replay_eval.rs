@@ -250,8 +250,8 @@ async fn candidate_batch(
     })
 }
 
-/// Scores for arbitrary ids: the ranker's own hook, or fused with its
-/// candidate pool pinned to the ids.
+/// Scores for arbitrary ids: the ranker's own hook, fused with its
+/// candidate pool pinned to the ids, or the cosine recipes' relevance.
 pub(crate) async fn score_ids(
     pool: &SqlitePool,
     caches: &Arc<Caches>,
@@ -267,8 +267,13 @@ pub(crate) async fn score_ids(
             let batch = candidate_batch(pool, ctx.kind, ids).await?;
             recipes::fused_score_batch(pool, caches, ctx, batch, params).await
         }
+        "baseline_cosine" | "mmr_diverse" => {
+            let batch = candidate_batch(pool, ctx.kind, ids).await?;
+            let r = recipes::get(recipe).expect("a registered recipe");
+            Ok(recipes::cosine_score_batch(ctx, &batch, r, params))
+        }
         other => Err(Error::Invalid(format!(
-            "replay-eval scores ranker, ranker_prior or fused, not {other:?}"
+            "replay-eval cannot score {other:?}"
         ))),
     }
 }
@@ -299,6 +304,33 @@ fn auc(scores: &HashMap<i64, f64>, pos: &HashSet<i64>, neg: &HashSet<i64>) -> (f
     let np = p.len() as f64;
     let u = ranks[..p.len()].iter().sum::<f64>() - np * (np + 1.0) / 2.0;
     (u / (np * n.len() as f64), p.len(), n.len())
+}
+
+/// Python repr() of a float (shortest round trip, `.0` on integers, exponent
+/// form below 1e-4 and from 1e16).
+fn py_float(f: f64) -> String {
+    if !f.is_finite() {
+        return if f.is_nan() {
+            "NaN"
+        } else if f > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .into();
+    }
+    let a = f.abs();
+    if a != 0.0 && !(1e-4..1e16).contains(&a) {
+        let s = format!("{f:e}");
+        let (m, e) = s.split_once('e').expect("LowerExp has an exponent");
+        let e: i32 = e.parse().expect("exponent is an integer");
+        return format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs());
+    }
+    if f.fract() == 0.0 {
+        format!("{f:.1}")
+    } else {
+        format!("{f}")
+    }
 }
 
 /// Hanley-McNeil standard error.
@@ -518,10 +550,7 @@ pub async fn evaluate(
             let none = |o: Option<String>| o.unwrap_or_else(|| "None".into());
             let year = none(it.year.map(|y| y.to_string()));
             let (va, g) = match m {
-                Some(m) => (
-                    none(m.vote_average.map(crate::optimizer::py_float)),
-                    none(m.genres.clone()),
-                ),
+                Some(m) => (none(m.vote_average.map(py_float)), none(m.genres.clone())),
                 None => ("?".into(), "?".into()),
             };
             format!(

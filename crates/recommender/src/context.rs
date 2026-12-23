@@ -21,7 +21,7 @@ pub use crate::http::events::RECENTLY_SHOWN_RETENTION_DAYS;
 pub const ENGAGEMENT_FEEDBACK_SIGNALS: &[&str] = &["clicked", "added", "watched"];
 pub const POSITIVE_FEEDBACK_SIGNALS: &[&str] = &["like", "clicked", "added", "watched"];
 
-/// Clamp ranges for optimizer-written params, by key.
+/// Clamp ranges for model_config params, by key.
 pub const MODEL_PARAM_BOUNDS: &[(&str, f64, f64)] = &[
     ("pool_size", 1.0, 5000.0),
     ("mmr_input_k", 1.0, 1000.0),

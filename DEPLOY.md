@@ -85,9 +85,8 @@ Open it and fill the required rows plus whichever optional integrations you use:
 
 `.env.production.example` carries an annotated list of the common keys, but it is
 **not** complete — the backend reads a number of keys that never appear in it,
-including `USE_MEDIA_CORE`, `USE_LOCAL_RECOMMENDER`, `MEDIA_LIBRARY_HOST_PATH`,
-and `ANTHROPIC_OPTIMIZER_KEY`, all four of which the procedures below tell you to
-set. `crates/auth/src/config.rs` and `crates/gateway/src/config.rs` are the
+including `USE_MEDIA_CORE`, `USE_LOCAL_RECOMMENDER` and `MEDIA_LIBRARY_HOST_PATH`,
+all three of which the procedures below tell you to set. `crates/auth/src/config.rs` and `crates/gateway/src/config.rs` are the
 authoritative list. The deploy script validates all required keys (and the
 `SESSION_SECRET` strength gate) before anything ships.
 
@@ -535,10 +534,9 @@ in at the pinned revision; `deploy-nas.sh` pulls it like the other images.
   refresh. No Claude call, no per-request cost.
 * **Scheduled jobs (in process)** — the container runs its own jobs, in the
   container's local time (UTC unless `TZ` is set on the service): the
-  optimizer at 03:30 (one Claude call reviews the day's outcomes and proposes
-  config patches; auto-promotes only if the patch beats the held-out eval set;
-  weight changes clamped to ±20% per night), TMDB changes then featurize at
-  04:00, and the rec_log retention sweep plus ranker warm every hour and once
+  tuner at 03:30 (replays the household's own history on the box and at most
+  recommends a config; see "The nightly tuner" below), TMDB changes then
+  featurize at 04:00, and the rec_log retention sweep plus ranker warm every hour and once
   at boot. There is no host cron.
 
 ### Bootstrap (one-time, multi-hour)
@@ -563,7 +561,6 @@ non-zero `titles` and `title_vectors`, edit `.env.production`:
 
 ```
 USE_LOCAL_RECOMMENDER=1
-ANTHROPIC_OPTIMIZER_KEY=sk-ant-...
 ```
 
 then redeploy with `scripts/deploy-nas.sh`. The backend will now skip
@@ -584,8 +581,6 @@ rm -f /etc/cron.d/exchange-recommender /boot/config/exchange-recommender.cron
 
 `/data/hf-cache` (the Python image's model download) and the old
 `recommender/` build-context dir under the appdata root are no longer read.
-Move any operator `recommender/eval/holdout.jsonl` to
-`recommender-db/holdout.jsonl` (see below) before deleting that dir.
 
 Then confirm the first boot: `docker logs exchange-recommender` shows the
 migrations (none on the existing DB) and the ranker warm, and
@@ -612,21 +607,66 @@ docker exec exchange-recommender eex-recommender ingest \
 `--retry-errors` is also available on `--mode bootstrap` and
 `--mode changes` for a one-off run that sweeps errors as well.
 
-### Wiring up the optimizer's eval gate
+### The nightly tuner
 
-The optimizer's auto-promotion path is gated by an evaluation set. It reads
-`RECOMMENDER_HOLDOUT_PATH` inside the container (default
-`/data/holdout.jsonl`, i.e. `recommender-db/holdout.jsonl` on the NAS); when
-that file is absent it uses the vetted seed compiled into the binary
-(`crates/recommender/holdout.seed.jsonl`). The optimizer stays record-only
-until the set has **at least 30 usable rows** (`MIN_HOLDOUT_SIZE`,
-`crates/recommender/src/holdout.rs`). The set is one JSON object per line,
-in the seed's shape (`sub`, `kind`, `library`, `positives`, `negatives`).
-`/health` with the event secret reports its mode and row count.
+At 03:30 the recommender asks whether another ranking config would have suited
+this household better than the active one, using only `exchange.db`. It calls no
+other service, and it cannot change what is served: its whole output is a
+report and, at most, an inactive `model_config` row. Read it with:
 
-The image does NOT bake an operator holdout in — it's household history,
-not source code. Grow it as `rec_log` + `rec_outcomes` accumulate; the
-optimizer's evaluation only gets sharper as the set grows.
+```bash
+ssh theemeraldexchange 'docker exec exchange-recommender eex-recommender tuner-report'
+```
+
+What to expect:
+
+* **"cannot tell yet: N judged titles, about 140 needed"**: too little history.
+  A judged title is one a member added, clicked, watched or disliked; at least
+  20 dislikes are needed as well. The tuner replays the member who has judged
+  most, and needs one strip load after the upgrade (the gateway sends the
+  library and its dates with it).
+* **"... is being checked on titles from DATE on: N judged titles, about M
+  needed"**: a candidate looked better on older titles. It is tested once, on
+  M titles the search never saw. Nights until then only count.
+* **"candidate `X` beats the active config by +0.04 AUC [low, high]"**: a
+  recommendation. The report prints the command that starts it as the
+  interleaving challenger, and the one that turns it down. It stands, and the
+  tuner rests, until you activate something or delete the row.
+
+The candidates are a short fixed list of single moves from the active config
+(the regularization looser or firmer, a more varied strip, `ranker_prior`
+when a prior is loaded). Trying several and looking every night would crown a
+lucky one sooner or later, so the search and the confirmation never share a
+judgment, each confirmation is looked at once, and its error budget shrinks:
+over the whole life of an active config the chance of recommending something no
+better is at most 5%. The design is in `crates/recommender/src/tuner.rs`.
+"Cannot tell" is the normal answer for one household; only large gains show.
+
+With a challenger running, `tuner-report` also shows how the household votes:
+the challenger's share of the strips where one arm drew more engagement. That
+interval is anytime-valid (a 95% confidence sequence), so read it as often as
+you like and stop the trial the day it leaves 0.5. To activate a config (this
+is the only way one goes live):
+
+```bash
+sqlite3 /mnt/user/appdata/exchange-backend/recommender-db/exchange.db \
+  "BEGIN; UPDATE model_config SET active = 0, challenger = 0;
+   UPDATE model_config SET active = 1 WHERE version = '<version>'; COMMIT"
+```
+
+A night with nothing newly judged is skipped. A scoring night uses one thread,
+idles a third of the time and gives up after 20 minutes. `docker exec
+exchange-recommender eex-recommender tune` runs it now; as a second process it
+loads its own copy of the catalog, so prefer the scheduled run on a box short of
+memory. (`optimize`, the old name, still works.) `/health` with the event
+secret shows the last status under `tuner`.
+
+This replaces the optimizer that asked Claude for config patches. After
+upgrading, delete `ANTHROPIC_OPTIMIZER_KEY`, `RECOMMENDER_HOLDOUT_PATH`,
+`RECOMMENDER_OPTIMIZER_MODEL`, `RECOMMENDER_OPTIMIZER_MAX_DRIFT_PCT` and
+`RECOMMENDER_OPTIMIZER_MAX_TOKENS` from `.env.production` and revoke that API
+key; `recommender-db/holdout.jsonl` is no longer read. The active
+`model_config` row is kept as it is, whoever activated it.
 
 ### Impression ids and the funnel
 
@@ -643,7 +683,7 @@ caveat only while such rows are inside the window.
 
 ### Interleaving a challenger (owner opt-in)
 
-Off by default, and nothing in the service turns it on: the optimizer never
+Off by default, and nothing in the service turns it on: the tuner never
 sets the flag, and flagging a challenger does not change which config is
 active. To let a second, inactive `model_config` share the strip with the
 active one (team-draft: the arms alternate picks, each credited to the arm
@@ -663,6 +703,8 @@ While a challenger is flagged `/score` runs both rankers (roughly twice the
 scoring time) and the funnel adds `by_arm` and `arm_comparison`: arm `b`
 minus arm `a` in add, click and veto rate with a 95% interval, and how many
 interleaved strips each arm won. Cold-start households are never interleaved.
+`eex-recommender tuner-report` reads the same trial with a rule that says when
+to stop (see "The nightly tuner": do not stop on the funnel's plain intervals).
 
 ### Public-ratings prior (optional, owner-run, off until activated)
 
@@ -674,8 +716,9 @@ popularity / quality scalars learned from a MovieLens-format dataset
 **Nothing here happens by itself.** The dataset is not downloaded by any
 script, image or CI job; migration `0010_title_prior` creates two empty
 tables; with no prior loaded `ranker_prior` is the ranker, call for call; and
-`ranker_prior` is never the default and never proposed by the optimizer.
-Loading a prior changes nothing that is served until you make `ranker_prior`
+`ranker_prior` is never the default and never switched on by the service.
+Loading a prior changes nothing that is served (the tuner may recommend
+`ranker_prior` once one is loaded) until you make `ranker_prior`
 the active recipe.
 
 **Licence.** GroupLens publishes the MovieLens datasets for non-commercial

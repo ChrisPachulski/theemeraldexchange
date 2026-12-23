@@ -79,6 +79,16 @@ pub async fn score(
     let t0 = Instant::now();
     // Per-user reads are as spoofable as writes: bind the verified principal.
     req.sub = authoritative_sub(&st.config, principal.as_ref(), &req.sub)?;
+    if let validate::Body::Json(raw) = &body {
+        // The tuner's copy of the lists; never on the request's clock.
+        let lists = crate::household::Lists::from_score(&req.sub, req.kind, raw);
+        let pool = st.pool.clone();
+        tokio::spawn(async move {
+            if let Err(e) = lists.remember(&pool).await {
+                tracing::warn!("household lists not kept for the tuner: {e}");
+            }
+        });
+    }
     let ctx = load_user_context(&st.pool, &req, true).await?;
     let (model_version, recipe, params) =
         select_model_config_for_context(&st.pool, &st.config, &ctx, None).await?;

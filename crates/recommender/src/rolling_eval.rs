@@ -193,10 +193,24 @@ impl Timeline {
         snap: &Snapshot,
         seal: Option<&str>,
     ) -> Result<Timeline> {
-        let bound = seal.unwrap_or(OPEN);
         let lib = replay_eval::read_json(snap, "library.json")?;
         let fb = replay_eval::read_json(snap, "user-feedback.json")?;
         let rej = replay_eval::read_json(snap, "rejections.json")?;
+        Self::from_lists(pool, &snap.owner, &lib, &fb[&snap.owner], &rej, seal).await
+    }
+
+    /// `load` with the lists already in hand: `lib` and `rej` shaped as
+    /// library.json and rejections.json, `fb` as the owner's entry of
+    /// user-feedback.json (the tuner reads them from the live database).
+    pub(crate) async fn from_lists(
+        pool: &SqlitePool,
+        owner: &str,
+        lib: &Value,
+        fb: &Value,
+        rej: &Value,
+        seal: Option<&str>,
+    ) -> Result<Timeline> {
+        let bound = seal.unwrap_or(OPEN);
 
         let mut library = HashMap::new();
         let mut lists = HashMap::new();
@@ -218,7 +232,7 @@ impl Timeline {
                 }
             }
             library.insert(kind, rows);
-            let mine = &fb[&snap.owner][kind];
+            let mine = &fb[kind];
             lists.insert(
                 kind,
                 Lists {
@@ -245,7 +259,7 @@ impl Timeline {
         let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
             "SELECT kind, tmdb_id, signal, ts FROM user_feedback WHERE sub = ? AND ts < ?",
         )
-        .bind(&snap.owner)
+        .bind(owner)
         .bind(bound)
         .fetch_all(pool)
         .await?;
@@ -281,7 +295,7 @@ impl Timeline {
                JOIN rec_outcomes o ON o.rec_id = l.id
               WHERE l.sub = ? AND o.outcome IN ('added', 'clicked', 'disliked') AND o.ts < ?",
         )
-        .bind(&snap.owner)
+        .bind(owner)
         .bind(bound)
         .fetch_all(pool)
         .await?;
@@ -343,7 +357,7 @@ impl Timeline {
     }
 
     /// First and last day with a judgment dated on or after `from`.
-    fn span(&self, from: Option<&str>) -> Option<(NaiveDate, NaiveDate)> {
+    pub(crate) fn span(&self, from: Option<&str>) -> Option<(NaiveDate, NaiveDate)> {
         let days: Vec<NaiveDate> = self
             .judgments
             .iter()
@@ -449,6 +463,9 @@ pub(crate) trait Engine {
 /// The real recipes over the snapshot's exchange.db.
 pub(crate) struct RecipeEngine<'a> {
     pub pool: &'a SqlitePool,
+    /// Catalogs and priors to share between cells (the tuner's); None builds
+    /// them afresh per cell, dated by its cutoff.
+    pub shared: Option<&'a Caches>,
 }
 
 impl Engine for RecipeEngine<'_> {
@@ -456,9 +473,14 @@ impl Engine for RecipeEngine<'_> {
         // Fresh caches per cell and recipe: the ranker caches its fitted
         // model per household, and one fitted at another cutoff would leak.
         // The catalog's "this year" is the cutoff's.
-        let mut caches = Caches::default();
-        caches.this_year = cell.cutoff.get(..4).and_then(|y| y.parse().ok());
-        let caches = Arc::new(caches);
+        let caches = Arc::new(match self.shared {
+            Some(shared) => shared.fork(),
+            None => {
+                let mut caches = Caches::default();
+                caches.this_year = cell.cutoff.get(..4).and_then(|y| y.parse().ok());
+                caches
+            }
+        });
         let ctx = replay_eval::context(self.pool, &cell.hh, cell.kind).await?;
         let judged: Vec<i64> = cell
             .hh
@@ -1348,7 +1370,11 @@ impl Opts {
 pub async fn run(opts: &Opts, owner: String) -> Result<()> {
     let pool = crate::db::open_snapshot(&opts.snap.join("exchange.db")).await?;
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let res = run_with(&RecipeEngine { pool: &pool }, &pool, opts, owner, &now).await;
+    let engine = RecipeEngine {
+        pool: &pool,
+        shared: None,
+    };
+    let res = run_with(&engine, &pool, opts, owner, &now).await;
     pool.close().await;
     let out = res?;
     let table = human(&out);

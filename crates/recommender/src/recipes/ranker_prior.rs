@@ -31,8 +31,9 @@
 //! With no prior loaded for the kind this is the ranker, call for call: same
 //! candidates, scores, slate and fallbacks (the diag gains one
 //! `"prior": "not_loaded"` entry). It is registered but never selected by
-//! itself: the default recipe stays what it was and the optimizer may not
-//! propose it; only the owner activating it in model_config turns it on.
+//! itself: the default recipe stays what it was, and the nightly tuner may
+//! recommend it but never switches it on; only the owner activating it in
+//! model_config does.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};

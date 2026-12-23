@@ -256,7 +256,7 @@ export function TvTab() {
   const suggested = strip.suggested
   const handleTrendingPick = async (tmdbId: number) => {
     // See MoviesTab.handleTrendingPick — mirror the click to the
-    // recommender so the optimizer sees real engagement, not just dot
+    // recommender so it sees real engagement, not just dot
     // feedback. Pure-trending picks with no matching rec_log row are
     // silently dropped sidecar-side.
     postClickEvent('tv', tmdbId)

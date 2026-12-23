@@ -150,14 +150,9 @@ async fn it_is_registered_but_nothing_selects_it() {
         assert_eq!(format!("{:?}", mine.1), format!("{v:?}"), "{k}");
     }
     assert_eq!(DEFAULTS.len(), ranker::DEFAULTS.len() + 2);
-    // Not the default, not the optimizer's to propose.
+    // Not the default.
     let config = Config::from_lookup(|_| None).unwrap();
     assert_ne!(config.default_recipe, NAME);
-    assert!(!crate::optimizer::eligible_recipes().contains(&NAME));
-    let proposal = serde_json::json!({ "recipe": NAME, "params": {} });
-    assert!(
-        crate::optimizer::validate_proposal(&proposal, "ranker", &Params::new(), 0.2).is_none()
-    );
     // Loading a prior activates nothing: the served recipe is unchanged.
     let f = fixture().await;
     let c = ctx_with(
