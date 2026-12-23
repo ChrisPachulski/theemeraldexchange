@@ -3,6 +3,7 @@ package exchange.emerald.phone.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,7 +22,7 @@ import exchange.emerald.phone.BuildConfig
 fun SettingsScreen(model: AppModel) {
     var asking by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(20.dp)) {
-        BackButton { model.back() }
+        BackButton(Modifier.offset(x = (-12).dp)) { model.back() }
         Heading("Settings")
         Fact("Signed in as", model.data?.access?.member?.username.orEmpty())
         Fact("Server", model.server?.origin?.toString().orEmpty().removeSuffix("/"))

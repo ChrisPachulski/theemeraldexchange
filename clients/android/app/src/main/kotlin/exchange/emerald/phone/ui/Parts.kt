@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -78,9 +79,9 @@ fun Label(text: String, modifier: Modifier = Modifier, color: androidx.compose.u
 fun PillButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, danger: Boolean = false, enabled: Boolean = true) {
     val fill = when { danger -> Emerald.danger; primary -> Emerald.emerald; else -> Emerald.surface2 }
     Button(
-        onClick, modifier.heightIn(min = 48.dp).semantics { contentDescription = text }, enabled,
+        onClick, modifier.heightIn(min = 48.dp).alpha(if (enabled) 1f else 0.6f).semantics { contentDescription = text }, enabled,
         shape = Pill,
-        colors = ButtonDefaults.buttonColors(fill, Emerald.text, fill.copy(alpha = 0.6f), Emerald.text.copy(alpha = 0.6f)),
+        colors = ButtonDefaults.buttonColors(fill, Emerald.text, fill, Emerald.text),
         border = if (primary || danger) null else androidx.compose.foundation.BorderStroke(1.dp, Emerald.border),
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
     ) {
@@ -90,7 +91,7 @@ fun PillButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
 }
 
 @Composable
-fun BackButton(onClick: () -> Unit) = IconButton(onClick, Modifier.defaultMinSize(48.dp, 48.dp)) {
+fun BackButton(modifier: Modifier = Modifier, onClick: () -> Unit) = IconButton(onClick, modifier.defaultMinSize(48.dp, 48.dp)) {
     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Emerald.text)
 }
 
@@ -160,7 +161,7 @@ fun <T> Loaded(load: Load<T>, retry: () -> Unit, content: @Composable (T) -> Uni
 @Composable
 fun Panel(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) = Dialog(onDismiss) {
     Column(
-        Modifier.widthIn(max = 480.dp).clip(PanelShape).background(Emerald.surface).border(1.dp, Emerald.border, PanelShape)
+        Modifier.padding(16.dp).widthIn(max = 480.dp).clip(PanelShape).background(Emerald.surface).border(1.dp, Emerald.border, PanelShape)
             .verticalScroll(rememberScrollState()).padding(24.dp),
         Arrangement.spacedBy(16.dp),
     ) {

@@ -17,6 +17,8 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistTracker
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import exchange.emerald.core.ApiRequest
@@ -49,12 +51,21 @@ class ExoPort(private val context: Context, http: OkHttpClient) : VideoPort {
 
     // The app's own HTTP client: no redirects, cleartext only to the typed
     // origin, and no bearer (stream URLs carry their token).
+    private val data = OkHttpDataSource.Factory(http)
     private val exo = ExoPlayer.Builder(context)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(http)))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(data))
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         .setHandleAudioBecomingNoisy(true)
         .build()
     override val player: Player get() = exo
+
+    /** For transcode sessions. ExoPlayer calls a playlist stuck after 3.5 target
+     *  durations without news, 7 s here; a busy server can take longer over a
+     *  segment, so wait a minute. (Channels keep the default: 7 s of nothing is
+     *  a lost channel.) */
+    private val sessions = HlsMediaSource.Factory(data).setPlaylistTrackerFactory { source, errors, parsers, cmcd ->
+        DefaultHlsPlaylistTracker(source, errors, parsers, cmcd, 30.0)
+    }
 
     private var controller: PlaybackController? = null
     private var title: () -> Pair<String, String> = { "" to "" }
@@ -112,7 +123,12 @@ class ExoPort(private val context: Context, http: OkHttpClient) : VideoPort {
             }
             .build()
         // And start it where asked, not at that "live" edge.
-        if (live) exo.setMediaItem(item) else exo.setMediaItem(item, (startSecs * 1000).toLong())
+        val startMs = (startSecs * 1000).toLong()
+        when {
+            live -> exo.setMediaItem(item)
+            isHls -> exo.setMediaSource(sessions.createMediaSource(item), startMs)
+            else -> exo.setMediaItem(item, startMs)
+        }
         exo.playWhenReady = play
         exo.prepare()
     }

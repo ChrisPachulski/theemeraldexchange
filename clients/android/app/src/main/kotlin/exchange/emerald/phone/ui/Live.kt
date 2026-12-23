@@ -93,7 +93,7 @@ fun LiveScreen(model: AppModel) {
     val (guide, retry) = load(model, window to category) { r -> call<List<Channel>>(r.guide(window.fromIso, window.toIso, category)) }
     val (recordings, reload) = load(model, "recordings") { r -> if (access.recordings) call<RecordingList>(r.recordings()).recordings else emptyList() }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize(), Arrangement.spacedBy(4.dp)) {
         Heading("Live TV", Modifier.padding(16.dp, 16.dp, 16.dp, 4.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(LiveView.entries.filter { it != LiveView.RECORDINGS || access.recordings }) { v -> Chip(v.label, v == view) { view = v } }
@@ -150,15 +150,16 @@ fun ChannelRow(c: Channel, now: Long, onClick: () -> Unit) {
     }
 }
 
-private val MINUTE = 4.dp
-
 @Composable
 private fun Guide(channels: List<Channel>, w: GuideWindow, now: Long, shift: Int, setShift: (Int) -> Unit, pick: (Channel, Programme?) -> Unit) {
     // One scroll position for the hours and every row.
     val hours: ScrollState = rememberScrollState()
     val clock = clock()
-    val rowHeight = 64.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val nameWidth = 104.dp
+    // Large text needs taller rows and longer hours.
+    val scale = LocalDensity.current.fontScale
+    val rowHeight = 64.dp * scale.coerceAtLeast(1f)
+    val minute = 4.dp * scale.coerceIn(1f, 1.6f)
+    val nameWidth = 104.dp * scale.coerceIn(1f, 1.3f)
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(16.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             PillButton("Earlier", { setShift(shift - 3) }, enabled = shift > 0)
@@ -167,7 +168,7 @@ private fun Guide(channels: List<Channel>, w: GuideWindow, now: Long, shift: Int
         Row(Modifier.fillMaxWidth()) {
             Box(Modifier.width(nameWidth))
             Row(Modifier.horizontalScroll(hours)) {
-                w.halfHours.forEach { Text(clock(it), Modifier.width(MINUTE * 30).padding(start = 8.dp, bottom = 4.dp), style = Type.mono, maxLines = 1) }
+                w.halfHours.forEach { Text(clock(it), Modifier.width(minute * 30).padding(start = 8.dp, bottom = 4.dp), style = Type.mono, maxLines = 1) }
             }
         }
         LazyColumn(Modifier.fillMaxSize()) {
@@ -184,7 +185,7 @@ private fun Guide(channels: List<Channel>, w: GuideWindow, now: Long, shift: Int
                             val onNow = cell.isOn(now)
                             val spoken = "${cell.title}, ${clock(cell.startSecs)} to ${clock(cell.stopSecs)}, ${c.name}" + if (onNow) ", on now" else ""
                             Box(
-                                Modifier.width(MINUTE * cell.minutes).fillMaxHeight().padding(1.dp).background(if (onNow) Emerald.emeraldBg else Emerald.surface, FieldShape)
+                                Modifier.width(minute * cell.minutes).fillMaxHeight().padding(1.dp).background(if (onNow) Emerald.emeraldBg else Emerald.surface, FieldShape)
                                     .border(1.dp, if (onNow) Emerald.hairline else Emerald.border, FieldShape)
                                     .clickable(role = Role.Button) { pick(c, cell.programme) }.padding(8.dp, 6.dp).semantics(mergeDescendants = true) { contentDescription = spoken },
                             ) { Text(cell.title, Modifier.clearAndSetSemantics {}, style = Type.small.copy(color = if (cell.programme == null) Emerald.subtle else Emerald.text), maxLines = 2, overflow = TextOverflow.Ellipsis) }

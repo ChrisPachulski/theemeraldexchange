@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -161,7 +162,7 @@ private fun Title(model: AppModel, id: Long, isShow: Boolean, content: @Composab
 
 @Composable
 private fun Hero(row: LibraryRow, onBack: () -> Unit, actions: @Composable () -> Unit) = Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(16.dp)) {
-    BackButton(onBack)
+    BackButton(Modifier.offset(x = (-12).dp), onBack)
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Poster(row.posterPath, row.title, Modifier.width(116.dp))
         Column(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {

@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -148,7 +149,7 @@ private fun Controls(state: PlayState, playing: Boolean, progress: Playback.Prog
     val c = p.controller
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.align(Alignment.TopStart).fillMaxWidth().background(Emerald.scrim).safeDrawingPadding().padding(8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            BackButton(onClose)
+            BackButton(onClick = onClose)
             Column(Modifier.weight(1f)) {
                 Heading(state.title, style = Type.title)
                 val live = state.item as? Playable.Live
@@ -187,11 +188,10 @@ private fun Scrubber(progress: Playback.Progress, seek: (Double) -> Unit) {
     // While a finger is down the bar follows it; the seek happens on release.
     var held by remember { mutableStateOf<Float?>(null) }
     val at = held?.toDouble() ?: progress.positionSecs
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Text(Playback.clock(at), style = Type.mono.copy(color = Emerald.text))
+    Column(Modifier.fillMaxWidth()) {
         Slider(
             at.toFloat().coerceIn(0f, (duration ?: 1.0).toFloat()), { held = it },
-            Modifier.weight(1f).semantics {
+            Modifier.fillMaxWidth().semantics {
                 contentDescription = "Position"
                 stateDescription = Playback.clock(at) + (duration?.let { " of " + Playback.clock(it) } ?: "")
             },
@@ -199,6 +199,10 @@ private fun Scrubber(progress: Playback.Progress, seek: (Double) -> Unit) {
             onValueChangeFinished = { held?.let { seek(it.toDouble()) }; held = null },
             colors = SliderDefaults.colors(Emerald.emerald, Emerald.emerald, inactiveTrackColor = Emerald.surface2),
         )
-        Text(duration?.let { Playback.clock(it) } ?: "--:--", style = Type.mono)
+        // The slider already says both.
+        Row(Modifier.fillMaxWidth().clearAndSetSemantics {}, Arrangement.SpaceBetween) {
+            Text(Playback.clock(at), style = Type.mono.copy(color = Emerald.text))
+            Text(duration?.let { Playback.clock(it) } ?: "--:--", style = Type.mono)
+        }
     }
 }

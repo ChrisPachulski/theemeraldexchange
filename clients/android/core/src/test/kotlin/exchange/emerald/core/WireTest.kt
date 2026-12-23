@@ -322,11 +322,17 @@ class ConformanceRecordingTest {
 }
 
 /** Pair, browse, play, tune, record, sign out: through the client's own code. */
-class Evening(private val origin: okhttp3.HttpUrl, private val approve: suspend (String) -> Unit) {
+class Evening(
+    private val origin: okhttp3.HttpUrl,
+    private val http: okhttp3.OkHttpClient = emeraldHttp(origin),
+    /** Against a real gateway stream tokens are real: no made-up ones. */
+    private val real: Boolean = false,
+    private val approve: suspend (String) -> Unit,
+) {
     var token: String? = null
 
     suspend fun pair(): Member? {
-        val api = Api(Requests(origin))
+        val api = Api(Requests(origin), http)
         api.call<ServerVersion>(api.requests.version())
         val (starting, _) = LinkFlow.reduce(LinkState(), LinkEvent.Begin)
         val started = runCatching { api.call<LinkStarted>(api.requests.linkStart(LinkStartBody("phone-1", "Test phone", "android"))) }
@@ -344,12 +350,13 @@ class Evening(private val origin: okhttp3.HttpUrl, private val approve: suspend 
     suspend fun run() {
         check(pair() != null)
         val r = Requests(origin)
-        val api = Api(r, token = { token })
+        val api = Api(r, http, token = { token })
         api.call<Me>(r.me()); api.call<Policy>(r.policy()); api.call<Limits>(r.limits())
         val movies = api.all { r.movies(offset = it) }
         val shows = api.all { r.shows(offset = it) }
         api.call<WatchList>(r.watch()); api.call<WatchList>(r.nextUp())
-        api.call<Suggestions>(r.suggestions(true)); api.call<Suggestions>(r.suggestions(false))
+        // 502 or 503 on a server without Radarr or a TMDB key: the shelf is just left out.
+        for (tv in listOf(true, false)) try { api.call<Suggestions>(r.suggestions(tv)) } catch (e: ApiException) { if (e.status !in 502..503) throw e }
         // No art on the stub upstream: a 404 there is an answer, not a failure.
         runCatching { api.text(r.poster("/abc.jpg", 342)!!) }
         api.call<LibraryRow>(r.movie(movies[0].id))
@@ -367,17 +374,18 @@ class Evening(private val origin: okhttp3.HttpUrl, private val approve: suspend 
             api.text(r.saveWatch(Playback.watchBody(kind, id, Playback.Progress(90.0, g.durationSecs))))
             g.stopUrl?.let { api.text(r.stop(it)!!) }
         }
-        api.text(r.media("/api/media/stream/movie/1?t=stream")!!)
+        if (!real) api.text(r.media("/api/media/stream/movie/1?t=stream")!!)
         val categories = api.call<List<IptvCategory>>(r.categories())
         val w = Epg.window(java.time.Instant.now().epochSecond)
         val channels = api.call<List<Channel>>(r.guide(w.fromIso, w.toIso, categories[0].categoryId))
         val live = api.call<StreamGrant>(r.liveGrant(channels[0].streamId))
-        api.text(r.media(live.url)!!)
+        if (!real) api.text(r.media(live.url)!!)
         api.text(r.releaseLive(live.sessionId!!))
         val input = Epg.recordingInput(channels[0], channels[0].programmes[0])
         api.call<RecordingOne>(r.schedule(input))
         val rec = api.call<RecordingList>(r.recordings()).recordings.first { it.isPlayable }
-        api.text(r.media(api.call<StreamGrant>(r.recordingGrant(rec.id)).url)!!)
+        val recorded = api.call<StreamGrant>(r.recordingGrant(rec.id))
+        if (!real) api.text(r.media(recorded.url)!!)
         api.text(r.removeRecording(rec.id))
         check(api.revokeSelf())
     }

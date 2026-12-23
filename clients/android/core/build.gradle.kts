@@ -30,8 +30,9 @@ tasks.test {
     val recording = layout.buildDirectory.file("conformance/android-phone.jsonl")
     systemProperty("conformance.recording", recording.get().asFile.path)
     outputs.file(recording)
-    // Set by integration.sh: replay the same client against a real gateway.
-    systemProperty("gateway.url", providers.environmentVariable("EMERALD_GATEWAY_URL").getOrElse(""))
-    systemProperty("gateway.cookie", providers.environmentVariable("EMERALD_GATEWAY_COOKIE").getOrElse(""))
+    // Set by gateway-check.ts: run the same client against a real gateway.
+    for (name in listOf("url", "cookie", "upstream")) {
+        systemProperty("gateway.$name", providers.environmentVariable("EMERALD_GATEWAY_${name.uppercase()}").getOrElse(""))
+    }
     testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
