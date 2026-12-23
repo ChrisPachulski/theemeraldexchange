@@ -479,7 +479,7 @@ same directory. Existing channel numbers and playback routes stay intact.
 ### Rolling back the antenna and recording release
 
 This is for going back to an iptv image from before antenna tuners, their
-recordings and series rules (schema 18 to 23). The old binary starts on the
+recordings and series rules (schema 19 to 24). The old binary starts on the
 newer database as it is: it ignores ledger versions and columns it does not
 know. What it gets wrong, unless the steps below are done first:
 

@@ -567,6 +567,13 @@ div.iptv-tab__status p { margin: 0 0 .5rem; }
 .iptv-player-modal__guide[aria-expanded="true"] { background:rgba(35,112,73,.75); color:#fff; }
 .iptv-player-modal__stage { position:relative; width:min(100%,960px); }
 .iptv-player-modal:has(.iptv-mini-guide) .iptv-player__video { max-height:calc(72vh - 9rem); }
+.iptv-player-modal__skip {
+  position:absolute; right:1rem; bottom:4.5rem; z-index:1; padding:var(--s-2) var(--s-4);
+  font-weight:600; color:var(--text); cursor:pointer;
+  background:color-mix(in oklch, var(--surface) 90%, transparent);
+  border:1px solid var(--emerald); border-radius:var(--r-pod); box-shadow:var(--elev-card);
+}
+.iptv-player-modal__skip:hover { color:var(--emerald-hover); background:var(--emerald-ghost); }
 .iptv-live-cover {
   position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; align-items:center; justify-content:center;
   gap:.6rem; padding:1rem; text-align:center; background:rgba(0,0,0,.78); color:#f5f5f5;

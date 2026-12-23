@@ -7,7 +7,7 @@
 //! # What lives where
 //!
 //! - [`device`]: the HTTP client and the UDP discovery packet.
-//! - [`store`]: `tuner_devices` / `tuner_lineup` (migration 0018) and the
+//! - [`store`]: `tuner_devices` / `tuner_lineup` (migration 0019) and the
 //!   projection of the enabled lineup into `channels` (`source = 'tuner'`).
 //! - [`pool`]: [`TunerPool`], the per-device connection budget (see below).
 //! - [`hub`]: the one upstream connection per tuner channel, its in-memory ring

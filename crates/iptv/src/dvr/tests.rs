@@ -703,7 +703,7 @@ async fn scheduler_ticks_now_and_on_the_interval_until_aborted() {
     assert!(job.await.unwrap_err().is_cancelled());
 }
 
-pub(super) async fn wait_for(mut f: impl FnMut() -> bool) {
+pub(crate) async fn wait_for(mut f: impl FnMut() -> bool) {
     for _ in 0..250 {
         if f() {
             return;
@@ -731,7 +731,7 @@ const HELD_TERM: &str = "echo x > \"$out\"\ntrap 'kill $! 2>/dev/null; touch \"$
     while [ ! -e \"$c/flushed\" ] && [ -d \"$c\" ]; do sleep 0.05; done; exit 0' TERM\n\
     touch \"$c/ready\"\nsleep 30 &\nwait\n";
 
-struct Stub {
+pub(crate) struct Stub {
     dir: tempfile::TempDir,
 }
 
@@ -740,7 +740,7 @@ impl Stub {
     /// The argv file is renamed into place: the shell writes it one argument
     /// at a time, and a test that read it mid-write saw a non-empty list
     /// without the upstream URL or `-t` (CI, 2026-10).
-    fn new(run: &str) -> Stub {
+    pub(crate) fn new(run: &str) -> Stub {
         let dir = tempfile::tempdir().unwrap();
         let ctl = dir.path().join("ctl");
         std::fs::create_dir_all(&ctl).unwrap();
@@ -775,7 +775,7 @@ impl Stub {
         Stub { dir }
     }
 
-    fn bin(&self) -> String {
+    pub(crate) fn bin(&self) -> String {
         self.dir
             .path()
             .join("ffmpeg")
@@ -787,7 +787,12 @@ impl Stub {
         self.dir.path().join("rec").to_string_lossy().into_owned()
     }
 
-    fn argv(&self) -> Vec<String> {
+    /// A file the script wrote into `$c`.
+    pub(crate) fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.dir.path().join("ctl").join(name)).unwrap_or_default()
+    }
+
+    pub(crate) fn argv(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.path().join("ctl/argv"))
             .unwrap_or_default()
             .lines()
@@ -1343,22 +1348,22 @@ async fn the_slot_is_released_when_ffmpeg_exits_and_heartbeats_while_it_runs() {
 
 // ---- routes -------------------------------------------------------------------------
 
-struct App {
-    app: Router,
-    pool: SqlitePool,
-    state: AppState,
-    dir: tempfile::TempDir,
-    stub: Stub,
+pub(crate) struct App {
+    pub(crate) app: Router,
+    pub(crate) pool: SqlitePool,
+    pub(crate) state: AppState,
+    pub(crate) dir: tempfile::TempDir,
+    pub(crate) stub: Stub,
 }
 
-struct Res {
-    status: StatusCode,
+pub(crate) struct Res {
+    pub(crate) status: StatusCode,
     headers: HeaderMap,
     body: Bytes,
 }
 
 impl Res {
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap()
     }
     fn header(&self, k: &str) -> &str {
@@ -1385,7 +1390,7 @@ fn bearer(sub: &str, role: &str) -> String {
     )
 }
 
-async fn app_with(mode: &str, dvr: &str) -> App {
+pub(crate) async fn app_with(mode: &str, dvr: &str) -> App {
     app_cfg(mode, dvr, &[]).await
 }
 
@@ -1415,7 +1420,7 @@ async fn app_cfg(mode: &str, dvr: &str, extra: &[(&str, &str)]) -> App {
     }
 }
 
-async fn app() -> App {
+pub(crate) async fn app() -> App {
     app_with("enforce", "1").await
 }
 
@@ -1438,7 +1443,7 @@ fn valid_body() -> String {
 }
 
 impl App {
-    async fn call(
+    pub(crate) async fn call(
         &self,
         method: Method,
         uri: &str,
@@ -1469,7 +1474,7 @@ impl App {
     }
 
     /// As the admin `plex:42`.
-    async fn admin(&self, method: Method, uri: &str, body: &str) -> Res {
+    pub(crate) async fn admin(&self, method: Method, uri: &str, body: &str) -> Res {
         self.call(method, uri, Some(("plex:42", "admin")), &[], body)
             .await
     }
@@ -1478,7 +1483,7 @@ impl App {
         self.admin(Method::POST, "/api/dvr/recordings", body).await
     }
 
-    async fn get(&self, uri: &str) -> Res {
+    pub(crate) async fn get(&self, uri: &str) -> Res {
         self.call(Method::GET, uri, Some(("plex:42", "user")), &[], "")
             .await
     }
@@ -1496,7 +1501,7 @@ impl App {
     }
 
     /// A completed recording over a real file of `bytes` bytes.
-    async fn completed(&self, bytes: usize) -> (String, PathBuf) {
+    pub(crate) async fn completed(&self, bytes: usize) -> (String, PathBuf) {
         let file = self
             .dir
             .path()
@@ -1640,6 +1645,37 @@ async fn delete_cancels_scheduled_and_404s_unknown() {
         .admin(Method::DELETE, "/api/dvr/recordings/nope", "")
         .await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn activity_counts_a_running_recording_and_needs_a_principal() {
+    let a = app().await;
+    let ask = || {
+        a.call(
+            Method::GET,
+            "/internal/activity",
+            Some(("service:x", "service")),
+            &[],
+            "",
+        )
+    };
+    let anon = a
+        .call(Method::GET, "/internal/activity", None, &[], "")
+        .await;
+    assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(ask().await.json(), json!({ "active": 0 }));
+    let rec = a.state.dvr.clone().unwrap();
+    let row = sched(
+        &a.pool,
+        42,
+        "2000-01-01T00:00:00.000Z",
+        "2099-01-01T00:00:00.000Z",
+    )
+    .await;
+    tick(&a.pool, &rec, Utc::now()).await.unwrap();
+    assert_eq!(ask().await.json(), json!({ "active": 1 }));
+    rec.stop(&row.id).await;
+    assert_eq!(ask().await.json(), json!({ "active": 0 }));
 }
 
 #[tokio::test]

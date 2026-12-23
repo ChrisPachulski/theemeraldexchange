@@ -5,6 +5,11 @@ import { apiUrl } from './base'
 import { errorCode, errorStatus, throwApiError } from './errors'
 import type { StreamGrant } from './iptv'
 
+/** A span of a recording that offers a Skip button (found by iptv's ad detector). */
+export type RecordingMarker = { type: 'ad' | 'intro' | 'credits' | 'recap'; startSecs: number; endSecs: number }
+
+type RawRecordingMarker = { marker_type: RecordingMarker['type']; start_ms: number; end_ms: number }
+
 export type DvrRecording = {
   id: string
   channel_stream_id: number
@@ -140,6 +145,10 @@ export const dvrApi = {
   updateRule: async (id: string, patch: Partial<DvrRuleOptions> & { enabled?: boolean }) =>
     (await call<{ rule: DvrRule }>('PATCH', `/rules/${encodeURIComponent(id)}`, patch)).rule,
   removeRule: (id: string) => call<{ status: string }>('DELETE', `/rules/${encodeURIComponent(id)}`),
+  markers: async (id: string): Promise<RecordingMarker[]> =>
+    (await call<{ items: RawRecordingMarker[] }>('GET', `/recordings/${encodeURIComponent(id)}/markers`)).items.map(
+      (m) => ({ type: m.marker_type, startSecs: m.start_ms / 1000, endSecs: m.end_ms / 1000 }),
+    ),
   // An antenna recording comes as HLS, encoded for this viewer. A provider's is
   // granted as progressive video/mp2t, but browsers can't play a raw .ts
   // natively, so it goes through the mpegts.js branch (finite, like catch-up).

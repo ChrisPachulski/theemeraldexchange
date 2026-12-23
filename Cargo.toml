@@ -52,6 +52,13 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# argon2 unoptimized takes seconds per hash; the local-account tests (and a
+# dev server's sign-in) hash for real.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
 # `fuzz-stable` (scripts/fuzz.sh): optimised, with every overflow and
 # assertion check a release build leaves out.
 [profile.fuzz]

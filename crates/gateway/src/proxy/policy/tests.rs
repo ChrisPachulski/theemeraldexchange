@@ -192,6 +192,7 @@ const MEDIA: &[(&str, &str, For)] = &[
     ("GET", "/api/media/markers", For::Members),
     ("PUT", "/api/media/markers", For::Admins),
     ("DELETE", "/api/media/markers", For::Admins),
+    ("GET", "/api/media/markers/coverage", For::Admins),
     ("GET", "/api/media/chapters/{kind}/{id}", For::RatedTitle),
     ("POST", "/api/media/scan", For::Admins),
     ("GET", "/api/media/scan/status", For::Admins),
@@ -260,6 +261,7 @@ const IPTV: &[(&str, &str, For)] = &[
     ),
     ("DELETE", "/internal/members/{sub}", For::Servers),
     ("POST", "/internal/availability", For::Servers),
+    ("GET", "/internal/activity", For::Servers),
     ("GET", "/api/iptv/categories", For::LiveBrowse),
     ("GET", "/api/iptv/live", For::LiveBrowse),
     ("GET", "/api/iptv/vod", For::LiveBrowse),
@@ -342,6 +344,13 @@ const IPTV: &[(&str, &str, For)] = &[
     ("PATCH", "/api/dvr/rules/{id}", For::Admins),
     ("DELETE", "/api/dvr/rules/{id}", For::Admins),
     ("GET", "/api/dvr/rules/{id}/upcoming", For::LiveBrowse),
+    ("GET", "/api/dvr/recordings/{id}/markers", For::LiveBrowse),
+    ("PUT", "/api/dvr/recordings/{id}/markers", For::Admins),
+    (
+        "DELETE",
+        "/api/dvr/recordings/{id}/markers/{marker_id}",
+        For::Admins,
+    ),
 ];
 
 /// A path of the pattern: each capture filled with its name.

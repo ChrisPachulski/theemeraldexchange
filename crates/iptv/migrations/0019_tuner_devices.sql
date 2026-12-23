@@ -1,4 +1,4 @@
--- 0018_tuner_devices.sql — HDHomeRun-class network tuners as a second live source.
+-- 0019_tuner_devices.sql — HDHomeRun-class network tuners as a second live source.
 --
 -- tuner_devices: one row per device (DeviceID from discover.json). `slot` is the
 -- device's block in the reserved channel-id range and is never reassigned, so a

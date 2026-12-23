@@ -24,6 +24,9 @@ const WINDOW: Duration = Duration::from_secs(60);
 /// Polls of one Plex PIN per minute: two normal sign-ins from one household
 /// fit, a stuffing run against one PIN does not.
 const PIN_LIMIT: u32 = 60;
+/// Password tries per minute. Not a setting: a password is guessable where an
+/// identity token is not.
+const LOCAL_LIMIT: u32 = 5;
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// Buckets held at once. Past it the ones closest to expiry go first; the
 /// global ceilings stay.
@@ -60,6 +63,7 @@ impl Limits {
             Kind::Pin => self.pin,
             Kind::Check => self.check,
             Kind::Apple | Kind::Google | Kind::Workos => self.oauth,
+            Kind::Local => LOCAL_LIMIT,
         }
     }
 
@@ -78,6 +82,8 @@ pub enum Kind {
     Apple,
     Google,
     Workos,
+    /// Password sign-in and invite sign-up ([`crate::local`]).
+    Local,
 }
 
 impl Kind {
@@ -88,6 +94,7 @@ impl Kind {
             Kind::Apple => "apple",
             Kind::Google => "google",
             Kind::Workos => "workos",
+            Kind::Local => "local",
         }
     }
 }
