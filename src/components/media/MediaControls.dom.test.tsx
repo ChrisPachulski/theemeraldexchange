@@ -325,6 +325,25 @@ describe('MediaControls parity controls', () => {
     expect(screen.getByRole('button', { name: 'Skip Credits' })).toBeInTheDocument()
   })
 
+  it('offers Skip Recap, and hands over to Skip Intro where the two meet', () => {
+    const video = makeVideo()
+    video.currentTime = 3
+    render(
+      <MediaControls
+        video={video}
+        offsetSecs={0}
+        totalDurationSecs={1500}
+        onSeekBelowOffset={() => undefined}
+        markers={[{ type: 'intro', startSecs: 41.5, endSecs: 80 }, { type: 'recap', startSecs: 0, endSecs: 41.5 }]}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Skip Recap' }))
+    expect(video.currentTime).toBe(41.5)
+    fireEvent(video, new Event('timeupdate'))
+    expect(screen.getByRole('button', { name: 'Skip Intro' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Skip Recap' })).toBeNull()
+  })
+
   it('previous/next episode buttons follow the queue ends', () => {
     const onPick = vi.fn()
     const episodes = [ep(1, 1), ep(2, 2)]
