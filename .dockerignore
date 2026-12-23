@@ -88,6 +88,10 @@ crates/*/.venv
 # ---- Deploy scripts (not run inside the image) ------------------------------
 scripts
 
+# ---- Developer test tools, with gigabytes of generated clips when used -------
+/rig
+/sim
+
 # ---- Misc Docker artifacts ---------------------------------------------------
 Dockerfile.*
 docker-compose.override.yml
