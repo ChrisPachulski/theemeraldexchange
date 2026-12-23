@@ -317,6 +317,14 @@ fn main() {
             "wall_secs_per_hour": per_hour(wall_total),
         },
     });
+    let text = serde_json::to_string_pretty(&report).expect("report serializes");
+    // The file first: a closed pipe on stdout must not lose it.
+    if let Some(path) = &args.json
+        && let Err(e) = std::fs::write(path, &text)
+    {
+        eprintln!("ad-eval: {}: {e}", path.display());
+        failed = true;
+    }
     if !args.json_only {
         println!(
             "{:<28} {:<14} {:>5} {:>7} {:>9} {:>7} {:>7} {:>7} {:>7} {:>4} {:>5} {:>7} {:>7}",
@@ -352,14 +360,7 @@ fn main() {
         }
         println!();
     }
-    let text = serde_json::to_string_pretty(&report).expect("report serializes");
     println!("{text}");
-    if let Some(path) = &args.json
-        && let Err(e) = std::fs::write(path, &text)
-    {
-        eprintln!("ad-eval: {}: {e}", path.display());
-        failed = true;
-    }
     if failed {
         std::process::exit(1);
     }

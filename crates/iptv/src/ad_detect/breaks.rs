@@ -78,8 +78,31 @@ impl CutKind {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CutPoint {
+    /// The best estimate, used to measure segment lengths.
     pub secs: f64,
+    /// The cut is somewhere in `lo..=hi` (a picture cut is only known to
+    /// the analysis frame, 0.2 s). A break starts at the `hi` of its first
+    /// cut point and ends at the `lo` of its last, so that uncertainty costs
+    /// a sliver of advertising, never programme.
+    pub lo: f64,
+    pub hi: f64,
     pub kind: CutKind,
+}
+
+/// Half an analysis frame: how far either side of its estimate a picture
+/// cut may really be.
+const HALF_FRAME: f64 = 0.5 / FPS as f64;
+
+impl CutPoint {
+    /// A cut point placed exactly (or as well as it can be).
+    pub fn at(secs: f64, kind: CutKind) -> CutPoint {
+        CutPoint {
+            secs,
+            lo: secs,
+            hi: secs,
+            kind,
+        }
+    }
 }
 
 /// Runs of `true`, as half-open index ranges.
@@ -209,10 +232,8 @@ pub fn cut_points(black: &[(f64, f64)], silence: &[(f64, f64)], cuts: &[HardCut]
         } else {
             (b0 + b1) / 2.0
         };
-        out.push(CutPoint {
-            secs,
-            kind: CutKind::BlackSilence,
-        });
+        // Anywhere in the black is neither programme nor advertising.
+        out.push(CutPoint::at(secs, CutKind::BlackSilence));
     }
     for (i, &(s0, s1)) in silence.iter().enumerate() {
         if used[i] {
@@ -225,8 +246,13 @@ pub fn cut_points(black: &[(f64, f64)], silence: &[(f64, f64)], cuts: &[HardCut]
             .filter(|c| c.secs >= s0 - 0.15 && c.secs <= s1 + 0.15)
             .max_by_key(|c| c.strength);
         if let Some(c) = cut {
+            // The cut is within half a frame of its estimate, and inside
+            // the silence.
+            let secs = c.secs.clamp(s0, s1);
             out.push(CutPoint {
-                secs: c.secs.clamp(s0, s1),
+                secs,
+                lo: (c.secs - HALF_FRAME).max(s0).min(secs),
+                hi: (c.secs + HALF_FRAME).min(s1).max(secs),
                 kind: CutKind::SilenceCut,
             });
         }
@@ -338,10 +364,7 @@ fn logo_gaps(presence: &[f32]) -> Vec<(usize, usize)> {
 /// within 2.5 s as its place; failing that the strongest hard cut within
 /// 1.2 s; failing that it stays where the logo changed, unplaced.
 pub fn boundaries(t: &Timeline) -> Vec<CutPoint> {
-    let mut out = vec![CutPoint {
-        secs: 0.0,
-        kind: CutKind::Edge,
-    }];
+    let mut out = vec![CutPoint::at(0.0, CutKind::Edge)];
     out.extend(
         t.cuts
             .iter()
@@ -364,19 +387,15 @@ pub fn boundaries(t: &Timeline) -> Vec<CutPoint> {
             out.push(match cut {
                 Some(c) => CutPoint {
                     secs: c.secs,
+                    lo: c.secs - HALF_FRAME,
+                    hi: c.secs + HALF_FRAME,
                     kind: CutKind::LogoCut,
                 },
-                None => CutPoint {
-                    secs: s,
-                    kind: CutKind::LogoOnly,
-                },
+                None => CutPoint::at(s, CutKind::LogoOnly),
             });
         }
     }
-    out.push(CutPoint {
-        secs: t.duration,
-        kind: CutKind::Edge,
-    });
+    out.push(CutPoint::at(t.duration, CutKind::Edge));
     out.sort_by(|a, b| a.secs.total_cmp(&b.secs));
     out.dedup_by(|b, a| b.secs - a.secs < 0.5 && b.kind != CutKind::Edge);
     out
@@ -394,6 +413,9 @@ pub fn spot_length(secs: f64, tolerance: f64) -> Option<f64> {
 struct Segment {
     start: f64,
     end: f64,
+    /// Where a break that starts / ends with this segment is marked from / to.
+    mark_from: f64,
+    mark_to: f64,
     left: CutKind,
     right: CutKind,
     spot: bool,
@@ -432,6 +454,8 @@ fn segments(t: &Timeline, bounds: &[CutPoint], p: &Params) -> Vec<Segment> {
             Segment {
                 start,
                 end,
+                mark_from: w[0].hi,
+                mark_to: w[1].lo,
                 left,
                 right,
                 spot,
@@ -678,8 +702,8 @@ pub fn assemble(t: &Timeline, p: &Params) -> Detection {
             None
         };
         let found = Break {
-            start_secs: start,
-            end_secs: stop,
+            start_secs: run[0].mark_from,
+            end_secs: run[run.len() - 1].mark_to,
             confidence,
             evidence: Evidence {
                 spots,
@@ -722,17 +746,11 @@ mod tests {
     use super::*;
 
     fn bs(secs: f64) -> CutPoint {
-        CutPoint {
-            secs,
-            kind: CutKind::BlackSilence,
-        }
+        CutPoint::at(secs, CutKind::BlackSilence)
     }
 
     fn sc(secs: f64) -> CutPoint {
-        CutPoint {
-            secs,
-            kind: CutKind::SilenceCut,
-        }
+        CutPoint::at(secs, CutKind::SilenceCut)
     }
 
     /// A timeline of `secs` with these strong cut points and nothing else.
@@ -842,8 +860,17 @@ mod tests {
         let cuts = [cut(20.3, 50), cut(20.5, 20), cut(44.0, 60)];
         let got = cut_points(&[], &[(20.2, 20.6), (30.0, 30.4)], &cuts);
         // The strongest cut inside the first silence; the second silence has
-        // no cut (a pause in speech) and the cut at 44 s has no silence.
-        assert_eq!(got, vec![sc(20.3)]);
+        // no cut (a pause in speech) and the cut at 44 s has no silence. The
+        // cut is within half a frame of 20.3 s, and not before the silence.
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].secs, got[0].kind), (20.3, CutKind::SilenceCut));
+        assert!((got[0].lo - 20.2).abs() < 1e-9 && (got[0].hi - 20.4).abs() < 1e-9);
+        // A silence shorter than the frame pins it down further.
+        let tight = cut_points(&[], &[(20.25, 20.33)], &cuts[..1]);
+        assert_eq!(
+            (tight[0].lo, tight[0].secs, tight[0].hi),
+            (20.25, 20.3, 20.33)
+        );
     }
 
     #[test]
@@ -952,6 +979,26 @@ mod tests {
             (240.1, 330.1)
         );
         assert_eq!(d.breaks[0].evidence.start_kind, CutKind::SilenceCut);
+    }
+
+    #[test]
+    fn a_break_is_marked_from_the_latest_start_to_the_earliest_end_its_cuts_allow() {
+        // Picture cuts are known to 0.2 s: the marker keeps inside that
+        // doubt at both ends, while spot lengths use the best estimates.
+        let cut = |secs: f64| CutPoint {
+            secs,
+            lo: secs - 0.1,
+            hi: secs + 0.1,
+            kind: CutKind::SilenceCut,
+        };
+        let cuts = [240.0, 255.0, 285.0, 315.0, 330.0].map(cut).to_vec();
+        let mut t = timeline(900.0, cuts);
+        t.logo = logo(900, &[(240, 330)]);
+        let d = assemble(&t, &Params::default());
+        assert_eq!(d.breaks.len(), 1);
+        assert!((d.breaks[0].start_secs - 240.1).abs() < 1e-9);
+        assert!((d.breaks[0].end_secs - 329.9).abs() < 1e-9);
+        assert_eq!(d.breaks[0].inner, vec![255.0, 285.0, 315.0]);
     }
 
     #[test]

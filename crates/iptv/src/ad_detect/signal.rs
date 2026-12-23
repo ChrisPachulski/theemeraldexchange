@@ -757,6 +757,26 @@ mod tests {
         assert_eq!(bars(&lit(90)), (0, 0));
     }
 
+    #[test]
+    fn a_three_hour_recording_is_held_in_about_twenty_megabytes() {
+        // One minute through both analyzers, then the same rate for 3 h.
+        let mut video = VideoAnalyzer::default();
+        for i in 0..60 * FPS {
+            video.push(&lit(60 + (i % 100) as u8));
+        }
+        let mut f = video.finish();
+        let mut audio = AudioAnalyzer::default();
+        audio.push(&tone(440.0, 60.0, 0.3));
+        audio.finish(&mut f);
+        assert_eq!(
+            (f.video_secs(), f.bars.len(), f.edge_info.len()),
+            (60.0, 60, 60)
+        );
+        let per_sec = f.heap_bytes() as f64 / 60.0;
+        let three_hours_mb = per_sec * 3.0 * 3600.0 / 1048576.0;
+        assert!((15.0..24.0).contains(&three_hours_mb), "{three_hours_mb}");
+    }
+
     fn tone(hz: f64, secs: f64, amp: f64) -> Vec<i16> {
         (0..(secs * SAMPLE_RATE as f64) as usize)
             .map(|i| {
