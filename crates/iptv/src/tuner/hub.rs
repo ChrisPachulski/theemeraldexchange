@@ -486,6 +486,11 @@ impl Reader {
         &self.hub
     }
 
+    /// It has found its place in the stream.
+    pub fn started(&self) -> bool {
+        self.pos.is_some()
+    }
+
     /// Tie a tuner lease to this reader's life.
     pub(crate) fn holding(mut self, lease: Lease) -> Self {
         self.lease = Some(lease);

@@ -25,6 +25,7 @@ use sqlx::SqlitePool;
 use crate::psip::{Guide, Psip, Tables};
 use crate::streams::Streams;
 use crate::tuner::Purpose;
+use crate::tuner::hub::{Event, Join};
 use crate::xtream::iso;
 
 /// How it was matched, in `tuner_epg.matched_by`.
@@ -63,25 +64,29 @@ pub async fn capture(
     let _lease = streams
         .tuners
         .leases
-        .try_lease(&ch.device_id, ch.stream_id, Purpose::Preview, &holder)
+        .join(&ch.device_id, ch.stream_id, Purpose::Preview, &holder)
         .map_err(|_| "tuner_busy".to_string())?;
-    let mut res = streams
-        .tuners
-        .client
-        .open_stream(&ch.url)
-        .await
-        .map_err(|e| e.without_url().to_string())?;
-    if !res.status().is_success() {
-        return Err(format!("http_{}", res.status().as_u16()));
-    }
+    // Every byte in turn, like a recording: tables have no pictures to skip to.
+    let hub = streams.tuners.hubs.open(&ch);
+    let mut reader = hub.reader(Join::Oldest, true);
     let mut psip = Psip::new(Tables::default());
     let started = tokio::time::Instant::now();
     let mut deadline = started + max;
     let mut complete = false;
     loop {
-        let chunk = match tokio::time::timeout_at(deadline, res.chunk()).await {
-            Ok(Ok(Some(c))) => c,
-            _ => break,
+        let chunk = tokio::select! {
+            ev = tokio::time::timeout_at(deadline, reader.next()) => match ev {
+                Ok(Some(Event::Data(d))) => d.bytes,
+                Ok(Some(_)) => continue,
+                _ => break,
+            },
+            // A device that refuses says so without sending anything.
+            () = hub.stirred(Duration::from_millis(250)), if !reader.started() => {
+                if let Some(why) = hub.refusal() {
+                    return Err(format!("tuner refused: {why:?}"));
+                }
+                continue;
+            }
         };
         psip.push(&chunk);
         // Pre-empted for a recording: let go at once.

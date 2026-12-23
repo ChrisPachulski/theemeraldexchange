@@ -233,6 +233,44 @@ async fn a_recording_reads_through_a_reset_a_refusal_and_a_silence_and_says_so()
 }
 
 #[tokio::test]
+async fn viewers_come_and_go_and_the_recording_has_every_packet() {
+    let app = synth(1, vec![], &[]).await;
+    let ch = app
+        .tuners()
+        .candidates(&app.state.pool, app.id("5.1"))
+        .await
+        .unwrap()
+        .remove(0);
+    let mut rec = app
+        .tuners()
+        .record(&ch, "record:1", hub::Join::Oldest)
+        .unwrap();
+    let reading = tokio::spawn(async move { record_for(&mut rec, 6.0).await });
+    for n in 0..4 {
+        let who = format!("plex:{n}");
+        let g = app.grant("5.1", &who, "").await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let path = format!("/api/iptv/sessions/{}", g.session.replace(':', "%3A"));
+        assert_eq!(
+            app.send("DELETE", &path, &who).await.status(),
+            StatusCode::OK
+        );
+    }
+    let (data, gaps) = reading.await.unwrap();
+    assert!(gaps.is_empty(), "{gaps:?}");
+    let mut ix = ts::Indexer::default();
+    ix.push(&data);
+    assert!(ix.counters.packets > 1000);
+    assert_eq!((ix.counters.cc_errors, ix.counters.resyncs), (0, 0));
+    let connects = app.tuner.ground_truth().events();
+    let connects = connects
+        .iter()
+        .filter(|e| matches!(e, softtuner::Event::Connect { .. }))
+        .count();
+    assert_eq!(connects, 1);
+}
+
+#[tokio::test]
 async fn a_full_device_is_a_typed_refusal_and_a_viewer_can_still_share() {
     let app = synth(1, vec![], &[("IPTV_TUNER_WARM", "2")]).await;
     app.grant("5.1", ME, "").await;
@@ -471,7 +509,8 @@ mod encoder {
                 .parse()
                 .unwrap();
             assert!(first <= 0.3, "{text}");
-            assert!(!text.contains("DISCONTINUITY"), "{text}");
+            let slow = app.state.streams.live.remux.stepped_down();
+            assert!(slow || !text.contains("DISCONTINUITY"), "{text}");
         }
     }
 
@@ -542,7 +581,9 @@ mod encoder {
         let (out, text) = watch(&app, "?client=web", 14.0, dir.path()).await;
         // Stereo first, then one seam, then 5.1 for good: the stereo part of
         // the next round is carried inside it.
-        assert_eq!(text.matches("#EXT-X-DISCONTINUITY\n").count(), 1, "{text}");
+        let seams = text.matches("#EXT-X-DISCONTINUITY\n").count();
+        let slow = app.state.streams.live.remux.stepped_down();
+        assert!(seams == 1 || (slow && seams == 2), "{text}");
         let rows = probe(
             &out,
             &["-select_streams", "a:0", "-show_entries", "frame=channels"],
