@@ -21,6 +21,7 @@ pub mod keyframes;
 pub mod langid;
 pub mod plan;
 pub mod preencode;
+pub mod print_args;
 pub mod routes;
 pub mod session;
 mod subcache;

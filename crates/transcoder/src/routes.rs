@@ -306,7 +306,7 @@ fn empty_json_array() -> String {
 }
 
 impl GrantFile {
-    pub(crate) fn into_row(self) -> MediaFileRow {
+    pub fn into_row(self) -> MediaFileRow {
         MediaFileRow {
             id: 0,
             path: self.path,
