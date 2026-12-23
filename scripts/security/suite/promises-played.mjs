@@ -681,17 +681,20 @@ async function strict({ as, ask, idToken, join, need, ok, owner, story, link }) 
     }
   })
   await story('sign-in attempts are rationed, whatever address is claimed', async (fail) => {
-    const claim = (i) => ({ 'x-forwarded-for': `10.1.1.${i}`, 'cf-connecting-ip': `10.1.1.${i}`, 'x-real-ip': `10.1.1.${i}`, 'true-client-ip': `10.1.1.${i}`, forwarded: `for=10.1.1.${i}` })
+    const claim = (i) => { const a = `10.1.${i >> 8}.${i & 255}`; return { 'x-forwarded-for': a, 'cf-connecting-ip': a, 'x-real-ip': a, 'true-client-ip': a, forwarded: `for=${a}` } }
     for (const [route, body, n] of [
       ['POST /api/auth/google', () => ({ identityToken: idToken('google', '4242424242', {}, { alg: 'none' }), nonce: 'x' }), 40],
       ['POST /api/auth/apple', () => ({ identityToken: idToken('apple', '000001.00000000000000000000000000000001.0001', {}, { alg: 'none' }), nonce: 'x' }), 40],
       ['POST /api/auth/plex/check', () => ({ pinId: 777 }), 80],
+      // Nor by being somebody else each time: past every allowance is a ceiling.
+      ['POST /api/auth/device/link/start', (i) => ({ device_id: `s${i}`, device_name: 'TV', device_platform: 'tvos' }), 700],
+      ['POST /api/auth/google', (i) => ({ identityToken: idToken('google', String(7e9 + i), {}, { alg: 'none' }), nonce: 'x' }), 1300],
     ]) {
       const p = route.split(' ')[1]
       const one = await ask('POST', p, { body: body(0) })
       if (one.status === 404 || one.status === 503) continue
       let stopped = one.status === 429
-      for (let i = 0; i < n && !stopped; i += 25) stopped = (await Promise.all(Array.from({ length: 25 }, (_, j) => ask('POST', p, { body: body(i + j), headers: claim((i + j) % 250) })))).some((r) => r.status === 429)
+      for (let i = 0; i < n && !stopped; i += 25) stopped = (await Promise.all(Array.from({ length: 25 }, (_, j) => ask('POST', p, { body: body(i + j), headers: claim(i + j) })))).some((r) => r.status === 429)
       if (!stopped) fail(route, `${n} attempts in a row are all heard, each claiming another address`, 'stranger')
     }
   })
