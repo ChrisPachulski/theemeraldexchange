@@ -480,11 +480,11 @@ impl Caps {
             max_bitrate: number("max_bitrate")
                 .filter(|n| n.is_finite() && *n > 0.0)
                 .map(f64::floor),
+            // Any id media-core does not know is answered as unknown.
             room_profile: r
                 .get("room_profile")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .map(str::to_string),
+                .filter(|v| !v.is_null())
+                .map(crate::tmdb::js_string),
         }
     }
 
@@ -654,12 +654,15 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
     if grant.get("directPlay").is_some_and(truthy) && !force_hls {
         let rid = media_token::resource_id(&kind, &id);
         let token = media_token::sign(secret, &actor.session.sub, &rid, media_token::DIRECT, ttl);
-        return Json(json!({
-            "delivery": "progressive",
-            "url": format!("/api/media/stream/{kind}/{id}?t={token}"),
-            "durationSecs": duration_secs,
-        }))
-        .into_response();
+        return played(
+            &caps,
+            &grant,
+            json!({
+                "delivery": "progressive",
+                "url": format!("/api/media/stream/{kind}/{id}?t={token}"),
+                "durationSecs": duration_secs,
+            }),
+        );
     }
 
     // 2b. A transcoder session, started by media-core's handoff.
@@ -748,7 +751,7 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         }
     }
 
-    Json(json!({
+    let answer = json!({
         "delivery": "hls",
         "url": with_token(text(&handoff, "masterUrl").unwrap_or(manifest)),
         "heartbeatUrl": text(&handoff, "heartbeatUrl").map_or(Value::Null, |h| Value::String(with_token(h))),
@@ -757,8 +760,20 @@ async fn playback(State(st): State<AppState>, req: Request) -> Response {
         "durationSecs": duration_secs,
         "subtitle": subtitle,
         "trickplayUrl": trickplay,
-    }))
-    .into_response()
+    });
+    played(&caps, &handoff, answer)
+}
+
+/// The playback answer. A client that named a room profile also learns what
+/// became of it, from the media-core reply that decided the delivery.
+fn played(caps: &Caps, decided: &Value, mut answer: Value) -> Response {
+    if caps.room_profile.is_some() {
+        answer["room_correction"] = decided
+            .get("room_correction")
+            .cloned()
+            .unwrap_or_else(|| json!("unavailable"));
+    }
+    Json(answer).into_response()
 }
 
 /// Poll the manifest until it lists a segment (`.ts` or fMP4 `.m4s`), within

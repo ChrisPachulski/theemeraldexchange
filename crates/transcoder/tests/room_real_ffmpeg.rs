@@ -244,10 +244,10 @@ fn a_known_matrix_gives_its_response_in_every_speaker() {
     );
     let out = decode(&list, 0, 6);
     let mut worst: f64 = 0.0;
-    for i in 0..6 {
+    for (i, hz) in TONES.into_iter().enumerate() {
         for (o, speaker) in out.iter().enumerate() {
-            let want = db(response(m.filter(i, o), TONES[i]));
-            let got = db(tone(speaker, TONES[i], 3) / 0.1);
+            let want = db(response(m.filter(i, o), hz));
+            let got = db(tone(speaker, hz, 3) / 0.1);
             if want > -40.0 {
                 worst = worst.max((got - want).abs());
                 assert!((got - want).abs() < 0.3, "{i}->{o}: {got:.2} for {want:.2}");

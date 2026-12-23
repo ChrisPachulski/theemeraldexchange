@@ -602,6 +602,7 @@ async fn grant(
         .max_bitrate
         .filter(|bps| *bps > 0)
         .and_then(|bps| u32::try_from(bps / 1000).ok());
+    let room_requested = room.is_some();
     let mut plan = if force_transcode {
         plan_transcode_forced(&row, &caps)
     } else {
@@ -689,7 +690,7 @@ async fn grant(
                     crate::trickplay::AUDIO_MASTER_NAME
                 )
             });
-            Json(json!({
+            let mut answer = json!({
                 "directPlay": false,
                 "transcode": true,
                 "sessionId": session_id,
@@ -698,8 +699,11 @@ async fn grant(
                 "masterUrl": master_url,
                 "heartbeatUrl": format!("/api/transcode/session/{session_id}/heartbeat"),
                 "subtitle": subtitle,
-            }))
-            .into_response()
+            });
+            if room_requested {
+                answer["roomCorrected"] = json!(plan.plays_corrected());
+            }
+            Json(answer).into_response()
         }
         Err(StartError::Busy(Busy { cpu_cap })) => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2943,6 +2947,8 @@ mod tests {
         let corrected = grant_json(&app, body(Some(&room))).await;
         assert_ne!(plain["sessionId"], corrected["sessionId"]);
         assert!(corrected["plan"]["audio"]["RoomCorrected"].is_object());
+        assert_eq!(corrected["roomCorrected"], true);
+        assert!(plain.get("roomCorrected").is_none());
         let wav = std::fs::metadata(dir(&corrected).join("room.wav")).unwrap();
         assert_eq!(wav.len(), 58 + 64 * taps as u64 * 4);
         // The same request again is the same playback; without the profile it
@@ -2958,6 +2964,7 @@ mod tests {
         bad["filters"] = json!("AAAA");
         let v = grant_json(&app, body(Some(&bad))).await;
         assert_eq!(v["plan"], plain["plan"]);
+        assert_eq!(v["roomCorrected"], false);
     }
 
     fn dir_name(id: &str) -> String {

@@ -17,6 +17,7 @@ use room_correction::{
 use serde::Serialize;
 
 use super::*;
+use crate::models::preferred_audio_index;
 use crate::room::{RoomMatrix, RoomWire, aac_kbps, client_fits, track_fits};
 
 /// Largest recording accepted. The longest programme asks for about 60 s of
@@ -188,6 +189,23 @@ pub(super) async fn create_room_session(
         });
     }
     Ok(Json(session.to_json()?))
+}
+
+pub(super) async fn delete_room_session(
+    State(state): State<AppState>,
+    claims: Option<Extension<InternalClaims>>,
+    Path(id): Path<String>,
+    Query(q): Query<WatchQuery>,
+) -> AppResult<StatusCode> {
+    let claims = claims.map(|Extension(c)| c);
+    let sub = acting_sub(&claims, q.sub, &state.config.principal_mode)?;
+    let session = load_session(&state, parse_id(&id)?).await?;
+    may_change(&session.sub, &sub, &claims)?;
+    sqlx::query("DELETE FROM room_sessions WHERE id = ?")
+        .bind(session.id)
+        .execute(&state.db.pool)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Delete sessions past their day (captures go with them) and the encoded
@@ -768,42 +786,57 @@ fn to_wire((layout, taps, latency, pairs, filters): FilterRow) -> Result<RoomWir
 
 // ── Playback ────────────────────────────────────────────────────────────
 
-/// The profile a play request asked for, when it changes what is played: it
-/// exists, corrects something, fits the client and at least one audio track,
-/// and there is a transcoder to apply it. Anything else is `None`, the
-/// original sound; a playback request never fails over its profile.
-pub(super) async fn playable_profile(
-    state: &AppState,
-    requested: Option<&str>,
-    file: &MediaFileRow,
-    caps: &ClientCaps,
-) -> Option<i64> {
-    let id: i64 = requested?.parse().ok()?;
-    state.config.transcoder_url.as_ref()?;
-    let row: Option<(String, bool)> = sqlx::query_as(
-        "SELECT layout, corrects FROM room_profiles WHERE id = ?",
-    )
-    .bind(id)
-    .fetch_optional(&state.db.pool)
-    .await
-    .unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "room profile lookup failed; playing the original sound");
-        None
-    });
-    let (layout, corrects) = row?;
-    let layout: Layout = layout.parse().ok()?;
-    (corrects && client_fits(layout, caps) && file.audio_tracks().iter().any(track_fits))
-        .then_some(id)
+/// What becomes of the room profile a play request named: the
+/// `room_correction` of its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RoomStatus {
+    /// The sound plays through the profile.
+    Applied,
+    UnknownProfile,
+    /// The track that would play has no usable channel count, or the client
+    /// cannot play every speaker of the profile.
+    UnsuitableTrack,
+    /// The profile corrects nothing, or this server cannot apply it now.
+    Unavailable,
 }
 
-/// The filters for the transcoder grant; `None` plays the original sound.
-pub(super) async fn profile_wire(state: &AppState, id: i64) -> Option<RoomWire> {
-    let wire = match profile_filters(state, id).await {
-        Ok(row) => to_wire(row?),
-        Err(e) => Err(e.to_string()),
+/// The filters to play `file` through, or why it plays the original sound. A
+/// playback request never fails over its profile. The filters are checked as
+/// the transcoder checks them, so `Ok` is what it will play.
+pub(super) async fn playable_room(
+    state: &AppState,
+    requested: &str,
+    file: &MediaFileRow,
+    caps: &ClientCaps,
+) -> Result<RoomWire, RoomStatus> {
+    let unavailable = |e: &dyn std::fmt::Display| {
+        tracing::warn!(profile = %requested, error = %e, "room profile unusable; playing the original sound");
+        RoomStatus::Unavailable
     };
-    wire.map_err(|e| tracing::warn!(profile = id, error = %e, "room profile unusable; playing the original sound"))
-        .ok()
+    let id = parse_id(requested).map_err(|_| RoomStatus::UnknownProfile)?;
+    let profile = load_profile(state, id).await.map_err(|e| match e {
+        AppError::NotFound => RoomStatus::UnknownProfile,
+        e => unavailable(&e),
+    })?;
+    if !profile.corrects || state.config.transcoder_url.is_none() {
+        return Err(RoomStatus::Unavailable);
+    }
+    let layout = parse_layout(&profile.layout).map_err(|e| unavailable(&e))?;
+    let track = file
+        .audio_tracks()
+        .into_iter()
+        .nth(preferred_audio_index(file));
+    if !client_fits(layout, caps) || !track.is_some_and(|t| track_fits(&t)) {
+        return Err(RoomStatus::UnsuitableTrack);
+    }
+    let filters = profile_filters(state, id)
+        .await
+        .map_err(|e| unavailable(&e))?
+        .ok_or(RoomStatus::Unavailable)?;
+    let wire = to_wire(filters).map_err(|e| unavailable(&e))?;
+    RoomMatrix::from_wire(&wire).map_err(|e| unavailable(&e))?;
+    Ok(wire)
 }
 
 #[cfg(test)]
@@ -933,6 +966,13 @@ mod tests {
         let solve = format!("/room/sessions/{id}/solve");
         let (status, _) = call(&m.app, "POST", &solve, &m.other, "").await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+        let gone = format!("/room/sessions/{}", second["id"].as_str().unwrap());
+        let (status, _) = call(&m.app, "DELETE", &gone, &m.maker, "").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(&m.app, "DELETE", &gone, &m.other, "").await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call(&m.app, "DELETE", &gone, &m.admin, "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
         let captures = format!("/room/sessions/{id}/captures?seat=1&spot=1");
         let (status, _) = call(&m.app, "POST", &captures, &m.other, "RIFF").await;
         assert_eq!(status, StatusCode::FORBIDDEN);
@@ -1088,24 +1128,46 @@ mod tests {
             native_hls: true,
             ..ClientCaps::default()
         };
-        let ask = async |id: &str, file: &MediaFileRow, caps: &ClientCaps| {
-            playable_profile(&state, Some(id), file, caps).await
+        let ask = async |id: String, file: &MediaFileRow, caps: &ClientCaps| {
+            playable_room(&state, &id, file, caps)
+                .await
+                .map(|w| w.layout)
         };
-        assert_eq!(ask(&stereo.to_string(), &file, &web).await, Some(stereo));
-        assert_eq!(
-            ask(&surround.to_string(), &file, &native).await,
-            Some(surround)
-        );
-        assert_eq!(ask(&surround.to_string(), &file, &web).await, None);
-        assert_eq!(ask(&nothing.to_string(), &file, &web).await, None);
-        assert_eq!(ask("9999", &file, &web).await, None);
-        assert_eq!(ask("no-such", &file, &web).await, None);
-        assert_eq!(playable_profile(&state, None, &file, &web).await, None);
-        file.audio_tracks_json = "[]".into();
-        assert_eq!(ask(&stereo.to_string(), &file, &web).await, None);
-        let wire = profile_wire(&state, stereo).await.unwrap();
+        use RoomStatus::*;
+        for (id, caps, want) in [
+            (stereo.to_string(), &web, Ok(Layout::Stereo)),
+            (surround.to_string(), &native, Ok(Layout::Surround51)),
+            (surround.to_string(), &web, Err(UnsuitableTrack)),
+            (nothing.to_string(), &web, Err(Unavailable)),
+            ("9999".into(), &web, Err(UnknownProfile)),
+            ("no-such".into(), &web, Err(UnknownProfile)),
+        ] {
+            assert_eq!(ask(id.clone(), &file, caps).await, want, "{id}");
+        }
+        let wire = playable_room(&state, &stereo.to_string(), &file, &web)
+            .await
+            .unwrap();
         assert_eq!(wire.pairs, [[0, 0], [1, 1]], "silent pairs are not sent");
-        RoomMatrix::from_wire(&wire).unwrap();
-        assert!(profile_wire(&state, nothing).await.is_none());
+
+        // English plays first, so its unknown shape decides, not the other's.
+        file.audio_tracks_json = r#"[{"index":1,"codec":"ac3","channels":6},
+            {"index":2,"codec":"ac3","language":"eng"}]"#
+            .into();
+        assert_eq!(
+            ask(stereo.to_string(), &file, &web).await,
+            Err(UnsuitableTrack)
+        );
+        file.audio_tracks_json = "[]".into();
+        assert_eq!(
+            ask(stereo.to_string(), &file, &web).await,
+            Err(UnsuitableTrack)
+        );
+
+        file.audio_tracks_json = r#"[{"index":1,"codec":"ac3","channels":6}]"#.into();
+        sqlx::query("UPDATE room_profiles SET filters = x'00'")
+            .execute(&state.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(ask(stereo.to_string(), &file, &web).await, Err(Unavailable));
     }
 }

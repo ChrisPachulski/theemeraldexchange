@@ -151,16 +151,28 @@ async fn measuring_works_through_the_gateway() {
     )
     .await;
     assert_eq!(json(&r), json!({ "profiles": [] }));
+    for (path, status) in [
+        ("/api/media/room/profiles/1".to_string(), 404),
+        (format!("/api/media/room/sessions/{id}"), 403),
+    ] {
+        let r = send(&app, json_req("DELETE", &path, Some(&bob), None)).await;
+        assert_eq!(r.status, status, "{path}");
+    }
     let r = send(
         &app,
-        json_req("DELETE", "/api/media/room/profiles/1", Some(&bob), None),
+        json_req(
+            "DELETE",
+            &format!("/api/media/room/sessions/{id}"),
+            Some(&alice),
+            None,
+        ),
     )
     .await;
-    assert_eq!(r.status, 404);
+    assert_eq!(r.status, 204);
 }
 
 #[tokio::test]
-async fn the_test_programme_is_served_in_ranges() {
+async fn a_recording_of_the_served_programme_is_measured_and_solved() {
     if std::process::Command::new("ffmpeg")
         .arg("-version")
         .output()
@@ -194,6 +206,43 @@ async fn the_test_programme_is_served_in_ranges() {
     assert_eq!(r.status, 206, "{}", r.body);
     assert_eq!(r.headers["content-type"], "audio/mp4");
     assert!(r.body.ends_with("ftyp"), "{:?}", r.body);
+
+    // What a phone hears of it: both speakers, a few milliseconds apart, from
+    // somewhere in the middle of the programme.
+    let file = dir.path().join("room/programme_2.0.m4a");
+    let seconds = session["record_seconds"].as_f64().unwrap() as usize;
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-ss", "7", "-i"])
+        .arg(file)
+        .args(["-t", &seconds.to_string(), "-f", "f32le", "-"])
+        .output()
+        .unwrap();
+    let played: Vec<f32> = out
+        .stdout
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    let id = session["id"].as_str().unwrap();
+    for spot in 1..=3usize {
+        let heard: Vec<f32> = (1000..seconds * 48_000)
+            .map(|n| 0.4 * played[(n - 400) * 2] + 0.3 * played[(n - 400 - 40 * spot) * 2 + 1])
+            .collect();
+        let uri = format!("/api/media/room/sessions/{id}/captures?seat=1&spot={spot}");
+        let r = send(&app, recording(&uri, Some(&alice), wav(&heard).into())).await;
+        let answer: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(answer["accepted"], true, "{answer}");
+        assert_eq!(answer["speakers"][1]["channel"], "FR");
+    }
+    let solve = format!("/api/media/room/sessions/{id}/solve");
+    let r = send(
+        &app,
+        json_req("POST", &solve, Some(&alice), Some(&json!({}))),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let profile: Value = serde_json::from_str(&r.body).unwrap();
+    assert!(profile["id"].is_string() && profile["corrects"].is_boolean());
+    assert_eq!(profile["seats"][0]["seat"], 1);
 }
 
 #[tokio::test]
@@ -260,7 +309,8 @@ async fn playback_forwards_the_room_profile_and_nothing_when_there_is_none() {
             "GET",
             "/mc/api/media/stream/movie/7",
             200,
-            json!({ "sessionId": "s9", "manifestUrl": "/api/transcode/session/s9/index.m3u8" }),
+            json!({ "sessionId": "s9", "manifestUrl": "/api/transcode/session/s9/index.m3u8",
+                    "room_correction": "applied" }),
         ),
         Route {
             body: "#EXTM3U\n#EXTINF:3,\nseg_00000.ts\n".into(),
@@ -300,6 +350,9 @@ async fn playback_forwards_the_room_profile_and_nothing_when_there_is_none() {
         )
         .await;
         assert_eq!(r.status, 200, "{}", r.body);
+        let answer: Value = serde_json::from_str(&r.body).unwrap();
+        let want = body["room_profile"].is_string().then(|| json!("applied"));
+        assert_eq!(answer.get("room_correction"), want.as_ref());
     }
     let calls = fake.settle().await;
     let grants: Vec<Value> = calls
@@ -328,4 +381,55 @@ async fn playback_forwards_the_room_profile_and_nothing_when_there_is_none() {
         queries,
         [base, base, format!("{base}&room_profile=3").as_str()]
     );
+}
+
+#[tokio::test]
+async fn direct_play_says_why_a_profile_was_not_applied() {
+    let fake = Fake::start(SECRET).await;
+    let dir = tempfile::tempdir().unwrap();
+    let st = state_in(
+        &dir,
+        &[
+            ("USE_MEDIA_CORE", "1"),
+            ("MEDIA_CORE_URL", &format!("{}/mc", fake.url)),
+        ],
+    )
+    .await;
+    let alice = member(&st, ALICE, "alice", "user").await;
+    let app = crate::router(st);
+    for (grant, profile, want) in [
+        (json!({ "directPlay": true }), Value::Null, None),
+        (
+            json!({ "directPlay": true, "room_correction": "unknown_profile" }),
+            json!("99"),
+            Some("unknown_profile"),
+        ),
+        // A media-core from before room correction.
+        (
+            json!({ "directPlay": true }),
+            json!(99),
+            Some("unavailable"),
+        ),
+    ] {
+        fake.set_routes(vec![Route::json(
+            "POST",
+            "/mc/api/media/play/movie/7/grant",
+            200,
+            grant,
+        )]);
+        let body = json!({ "room_profile": profile });
+        let r = send(
+            &app,
+            json_req(
+                "POST",
+                "/api/media/playback/movie/7",
+                Some(&alice),
+                Some(&body),
+            ),
+        )
+        .await;
+        let answer: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(answer["delivery"], "progressive");
+        assert_eq!(answer.get("room_correction").and_then(Value::as_str), want);
+    }
 }

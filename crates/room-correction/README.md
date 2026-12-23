@@ -39,6 +39,7 @@ own room correction must be off.
 |---|---|---|
 | `POST /room/sessions` | `{"name", "layout": "2.0"\|"5.1"\|"7.1", "verify_profile"?: id}` | a session |
 | `GET /room/sessions` | | `{"sessions": [session]}`, newest first, unexpired only |
+| `DELETE /room/sessions/{id}` | | 204 |
 | `GET /room/sessions/{id}/signal.m4a` | | the test programme, with byte ranges; run through the profile when `verify_profile` was given |
 | `POST /room/sessions/{id}/captures?seat=1&spot=1` | `audio/wav`, 48 kHz mono, up to 24 MiB | `{"seat", "spot", "accepted", "problem"?: "clipped"\|"too_quiet"\|"too_short"\|"no_test_sound"\|"missing_speaker", "speakers": [{"channel", "snr_db"}]}` |
 | `POST /room/sessions/{id}/solve` | | a profile (or, for a verify session, the profile with `measured_after_db` filled in) |
@@ -63,13 +64,21 @@ A profile: `{"id", "name", "layout", "created_at", "corrects": bool, "seats": [{
 
 Playback: add `"room_profile": id` to the body of the gateway's `POST /playback/{kind}/{id}`, or in
 media-core `room_profile=<id>` to `GET /stream/{kind}/{id}` and `"room_profile": id` to the
-`/play/{kind}/{id}/grant` body. Absent means the original sound, with a request identical to
-today's. The original also plays when the profile is unknown or corrects nothing, when the film has
-no audio track with a known channel count, when there is no transcoder, or when the client cannot
-play every speaker of the profile: a 5.1 or 7.1 profile needs `native_hls`, or `aac_max_channels`
-of at least 6 or 8. A profile's speakers are designed together, so its outputs are never folded
-down. Tracks with other layouts than the profile's are mapped to it, with the fold-down gains
-playback has without correction.
+`/play/{kind}/{id}/grant` body. Absent means the original sound, with a request and an answer
+identical to today's. When a request names a profile, its answer says what plays, in
+`"room_correction"`:
+
+| Value | Meaning |
+|---|---|
+| `applied` | the sound plays through the profile |
+| `unknown_profile` | no such profile; the original plays |
+| `unsuitable_track` | the track that plays has no known channel count, or the client cannot play every speaker of the profile; the original plays |
+| `unavailable` | the profile corrects nothing, or this server cannot apply it now; the original plays |
+
+A 5.1 or 7.1 profile needs `native_hls`, or `aac_max_channels` of at least 6 or 8. A profile's
+speakers are designed together, so its outputs are never folded down. Tracks with other layouts
+than the profile's are mapped to it, with the fold-down gains playback has without correction.
+Every language of the film that can be corrected is.
 
 Servers that support this add `"roomCorrection": true` to `/api/limits`.
 

@@ -4,7 +4,7 @@
 //!/ open — on timeout we fall back to the `503 transcoder required` path.
 
 use super::library::prewarm_next_episode;
-use super::room::{playable_profile, profile_wire};
+use super::room::{RoomStatus, playable_room};
 use super::*;
 use crate::room::RoomWire;
 
@@ -103,12 +103,17 @@ pub(super) async fn play_grant(
         (decision.direct_play, decision.reason)
     };
     let mut stream_url = format!("/api/media/stream/{kind}/{id}");
-    if can_transcode(&kind)
-        && let Some(profile) = playable_profile(&state, room_profile.as_deref(), &file, &caps).await
-    {
-        (direct_play, reason) = (false, ROOM_REASON.to_string());
-        stream_url.push_str(&format!("?room_profile={profile}"));
-    }
+    let room_status = match &room_profile {
+        Some(profile) => {
+            let room = request_room(&state, &kind, profile, &file, &caps).await;
+            if room.is_ok() {
+                (direct_play, reason) = (false, ROOM_REASON.to_string());
+                stream_url.push_str(&format!("?room_profile={profile}"));
+            }
+            Some(room.err().unwrap_or(RoomStatus::Applied))
+        }
+        None => None,
+    };
 
     // Autoplay-next: warm the next episode's keyframes now so its first play scrubs
     // too (best-effort, fire-and-forget; no-op for movies / the last episode).
@@ -120,7 +125,7 @@ pub(super) async fn play_grant(
         ));
     }
 
-    Ok(Json(json!({
+    let mut answer = json!({
         "directPlay": direct_play,
         "transcoderRequired": !direct_play,
         "reason": reason,
@@ -135,7 +140,25 @@ pub(super) async fn play_grant(
             "subtitle_tracks": file.subtitle_tracks(),
         },
         "streamUrl": stream_url,
-    })))
+    });
+    if let Some(status) = room_status {
+        answer["room_correction"] = json!(status);
+    }
+    Ok(Json(answer))
+}
+
+/// [`playable_room`] for a title of any kind; music has no correction.
+async fn request_room(
+    state: &AppState,
+    kind: &str,
+    profile: &str,
+    file: &MediaFileRow,
+    caps: &ClientCaps,
+) -> Result<RoomWire, RoomStatus> {
+    if !can_transcode(kind) {
+        return Err(RoomStatus::UnsuitableTrack);
+    }
+    playable_room(state, profile, file, caps).await
 }
 
 /// Optional client capabilities advertised on the stream request as query
@@ -176,7 +199,7 @@ pub(super) struct StreamCapsQuery {
     /// direct-play-eligible file to a lossless copy-remux session.
     #[serde(default)]
     force_transcode: bool,
-    /// Play through this room-correction profile (see `room::playable_profile`
+    /// Play through this room-correction profile (see `room::playable_room`
     /// for when it is ignored).
     room_profile: Option<String>,
 }
@@ -275,8 +298,9 @@ pub(super) struct TranscodeHandoff<'a> {
     /// Forward the client's explicit buffered-delivery request so the
     /// transcoder skips its own DirectPlay short-circuit.
     force_transcode: bool,
-    /// Room-correction filters to play the sound through.
-    room: Option<RoomWire>,
+    /// Room-correction filters to play the sound through, or why the profile
+    /// the client named is not applied. `None` when it named none.
+    room: Option<Result<RoomWire, RoomStatus>>,
 }
 
 impl TranscodeHandoff<'_> {
@@ -329,7 +353,7 @@ impl TranscodeHandoff<'_> {
             "start_secs": self.start_secs,
             "force_transcode": self.force_transcode,
         });
-        if let Some(room) = &self.room {
+        if let Some(Ok(room)) = &self.room {
             body["room"] = json!(room);
         }
         body
@@ -401,7 +425,7 @@ pub(super) async fn handoff_to_transcoder(
         // title), forwarded verbatim; null otherwise.
         let master_url = payload.get("masterUrl").cloned().unwrap_or(Value::Null);
 
-        return Ok(Json(json!({
+        let mut answer = json!({
             "transcode": true,
             "directPlay": false,
             "sessionId": session_id,
@@ -410,8 +434,17 @@ pub(super) async fn handoff_to_transcoder(
             "heartbeatUrl": heartbeat_url,
             "subtitle": subtitle,
             "reason": reason,
-        }))
-        .into_response());
+        });
+        if let Some(room) = &handoff.room {
+            // The transcoder has the last word on what it plays.
+            let status = match room {
+                Err(status) => *status,
+                Ok(_) if payload.get("roomCorrected") == Some(&json!(true)) => RoomStatus::Applied,
+                Ok(_) => RoomStatus::Unavailable,
+            };
+            answer["room_correction"] = json!(status);
+        }
+        return Ok(Json(answer).into_response());
     }
 
     // Surface a genuine "all transcode slots busy" as a 503 the client can
@@ -458,22 +491,12 @@ pub(super) async fn stream_file(
     // M3-only posture, so return 503 rather than shipping undecodable bytes.
     // Audio (`track`/`audiobook`) is ALWAYS direct play — never engage the
     // transcoder — so the capability/handoff branch is skipped entirely for it.
-    let room_profile = if can_transcode(&kind) {
-        playable_profile(
-            &state,
-            caps_q.room_profile.as_deref(),
-            &file,
-            &caps_q.to_caps(),
-        )
-        .await
-    } else {
-        None
-    };
-    let room = match room_profile {
-        Some(id) => profile_wire(&state, id).await,
+    let room = match &caps_q.room_profile {
+        Some(profile) => Some(request_room(&state, &kind, profile, &file, &caps_q.to_caps()).await),
         None => None,
     };
-    if can_transcode(&kind) && (caps_q.advertised() || room.is_some()) {
+    let corrected = matches!(room, Some(Ok(_)));
+    if can_transcode(&kind) && (caps_q.advertised() || corrected) {
         let mut caps = caps_q.to_caps();
         if !caps_q.advertised() {
             // A client with no constraints takes the video as it is.
@@ -486,8 +509,8 @@ pub(super) async fn stream_file(
         // `force_transcode` bypasses the decision: decide() WILL say
         // direct_play for these files, but the client has asked for buffered
         // (HLS) delivery, so the handoff must be explicit.
-        if caps_q.force_transcode || room.is_some() || !decision.direct_play {
-            let reason = if room.is_some() {
+        if caps_q.force_transcode || corrected || !decision.direct_play {
+            let reason = if corrected {
                 ROOM_REASON.to_string()
             } else if caps_q.force_transcode {
                 "client requested buffered delivery".to_string()
@@ -506,7 +529,7 @@ pub(super) async fn stream_file(
                         claims: &claims,
                         start_secs: caps_q.start_secs.unwrap_or(0),
                         reason: &reason,
-                        force_transcode: caps_q.force_transcode || room.is_some(),
+                        force_transcode: caps_q.force_transcode || corrected,
                         room,
                     };
                     return handoff_to_transcoder(&state, transcoder_url, &handoff).await;
@@ -1234,7 +1257,7 @@ mod tests {
     async fn a_room_profile_forces_the_transcoder_and_its_absence_changes_nothing() {
         let seen = Arc::new(tokio::sync::Mutex::new(None));
         let (base, handle) = spawn_mock_transcoder_capture(
-            json!({ "directPlay": false, "sessionId": "s1" }),
+            json!({ "directPlay": false, "sessionId": "s1", "roomCorrected": true }),
             StatusCode::OK,
             seen.clone(),
         )
@@ -1294,15 +1317,19 @@ mod tests {
         }
         assert!(seen.lock().await.is_none());
         let plain = grant(json!({"containers": ["mp4"], "video_codecs": ["h264"]})).await;
-        let unknown =
+        assert!(plain.get("room_correction").is_none());
+        let mut unknown =
             grant(json!({"containers": ["mp4"], "video_codecs": ["h264"], "room_profile": "77"}))
                 .await;
         assert_eq!(plain["directPlay"], true);
+        assert_eq!(unknown["room_correction"], "unknown_profile");
+        unknown.as_object_mut().unwrap().remove("room_correction");
         assert_eq!(plain, unknown);
 
         for query in [format!("?{caps}&room_profile=5"), "?room_profile=5".into()] {
             let v: Value = serde_json::from_slice(&get(&query).await).unwrap();
             assert_eq!(v["sessionId"], "s1");
+            assert_eq!(v["room_correction"], "applied");
             let sent = seen.lock().await.take().unwrap();
             assert_eq!(sent["force_transcode"], true);
             assert_eq!(sent["caps"]["video_codecs"], json!(["h264"]));
@@ -1314,13 +1341,21 @@ mod tests {
                 .await;
         assert_eq!(v["directPlay"], false);
         assert_eq!(v["transcoderRequired"], true);
+        assert_eq!(v["room_correction"], "applied");
         assert_eq!(
             v["streamUrl"],
             format!("/api/media/stream/movie/{movie}?room_profile=5")
         );
 
         // A transcode without a profile sends the grant it always sent.
-        get("?containers=mp4&video_codecs=av1&start_secs=60").await;
+        let v: Value =
+            serde_json::from_slice(&get("?containers=mp4&video_codecs=av1&room_profile=77").await)
+                .unwrap();
+        assert_eq!(v["room_correction"], "unknown_profile");
+        let v: Value =
+            serde_json::from_slice(&get("?containers=mp4&video_codecs=av1&start_secs=60").await)
+                .unwrap();
+        assert!(v.get("room_correction").is_none());
         let sent = seen.lock().await.take().unwrap();
         let mut keys: Vec<&str> = sent
             .as_object()

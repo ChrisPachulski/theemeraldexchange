@@ -89,8 +89,8 @@ use self::podcasts::{
 };
 use self::refresh::refresh_title;
 use self::room::{
-    create_room_session, delete_room_profile, list_room_profiles, list_room_sessions,
-    post_room_capture, room_signal, solve_room_session,
+    create_room_session, delete_room_profile, delete_room_session, list_room_profiles,
+    list_room_sessions, post_room_capture, room_signal, solve_room_session,
 };
 use self::scan::{scan_status, trigger_scan};
 use self::stream::{play_grant, stream_file};
@@ -202,6 +202,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/room/sessions",
             get(list_room_sessions).post(create_room_session),
+        )
+        .route(
+            "/room/sessions/{id}",
+            axum::routing::delete(delete_room_session),
         )
         .route("/room/profiles", get(list_room_profiles))
         .route(
