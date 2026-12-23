@@ -1,17 +1,12 @@
-// Web sender for The Emerald Exchange Cast receiver.
+// The protocol half of casting: Google's sender SDK bootstrap, and the
+// messages and LOAD request the Emerald receiver understands
+// (clients/chromecast/receiver/receiver-core.js, clients/chromecast/README.md).
+// What to play, when, and what happens after is castController.ts.
 //
-// Self-contained on purpose: no imports from src/, so it can be dropped into
-// the web client (or copied to src/lib/cast/) without touching anything else.
-// The integration points are spelled out in ../README.md ("Web sender hook").
-//
-// Flow, grant mode (what the cookie-authenticated web client uses):
-//   1. loadCastSdk() + initCast(receiverApplicationId)
-//   2. the user picks a device (<google-cast-launcher> or requestSession())
-//   3. castTitle(): ask the receiver what it can decode, mint a playback
-//      grant for THOSE capabilities with the page's own session, and LOAD it.
-//      Only the grant's token-bound URLs travel to the device.
-//   4. reportProgress(): the receiver has no session to save watch progress
-//      with in this mode, so the sender does it from media status updates.
+// The browser signs in with a cookie, which never leaves it. For each title
+// the page mints a playback grant for the RECEIVER's capabilities and sends
+// that: URLs bound by their `?t=` stream token to one title, expiring. This
+// module has no way to send anything longer lived.
 
 export const CAST_NAMESPACE = 'urn:x-cast:emerald.exchange'
 export const CAST_SENDER_SDK_URL = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1'
@@ -50,7 +45,6 @@ export type CastGrant = {
   durationSecs?: number | null
   heartbeatUrl?: string | null
   stopUrl?: string | null
-  sessionId?: string
   mime?: string
   subtitle?: { url: string; language: string | null; forced: boolean } | null
 }
@@ -75,10 +69,7 @@ export type CastMetadata = {
 
 export type CastCustomData = {
   serverUrl: string
-  grant?: CastGrant
-  /** Bearer mode only: a device token. Prefer grant mode from a browser. */
-  bearer?: string
-  attachBearerToSegments?: boolean
+  grant: CastGrant
   item?: CastItem
   startSecs?: number
   prefs?: CastPrefs
@@ -96,10 +87,31 @@ export type ReceiverMessage =
   | ({ type: 'tracks' } & CastTracks)
   | { type: 'error'; code: string }
   | { type: 'session_lost' }
+  | { type: 'edge'; secs: number | null }
+
+/** What the receiver leaves in the media status it reports to senders. */
+export type StatusCustomData = {
+  item?: { source?: string; kind?: string; id?: string | number } | null
+  delivery?: 'progressive' | 'hls'
+  startSecs?: number
+  durationSecs?: number | null
+}
+
+/** A cast that did not start. `code` is one of the receiver's error codes
+ *  (README), `load_failed`, or `superseded` when a newer request replaced it. */
+export class CastError extends Error {
+  code: string
+  constructor(code: string) {
+    super(code)
+    this.name = 'CastError'
+    this.code = code
+  }
+}
 
 // --- the slice of the Cast sender SDK this module touches -------------------
 
 type MediaInfoLike = {
+  contentId?: string
   contentType: string
   streamType?: string
   metadata?: unknown
@@ -107,17 +119,55 @@ type MediaInfoLike = {
   duration?: number
 }
 type LoadRequestLike = { currentTime?: number; autoplay?: boolean; customData?: unknown }
-type CastSessionLike = {
+export type MediaSessionLike = {
+  playerState?: string
+  idleReason?: string | null
+  media?: { customData?: StatusCustomData | null; metadata?: { title?: string } | null; duration?: number | null } | null
+  addUpdateListener(listener: (alive: boolean) => void): void
+  removeUpdateListener?(listener: (alive: boolean) => void): void
+  editTracksInfo(request: unknown, ok: () => void, err: (e: unknown) => void): void
+}
+export type CastSessionLike = {
   loadMedia(request: LoadRequestLike): Promise<unknown>
   sendMessage(namespace: string, message: unknown): Promise<unknown>
   addMessageListener(namespace: string, listener: (namespace: string, message: string) => void): void
   removeMessageListener(namespace: string, listener: (namespace: string, message: string) => void): void
-  getMediaSession?(): { editTracksInfo(request: unknown, ok: () => void, err: (e: unknown) => void): void } | null
+  getMediaSession?(): MediaSessionLike | null
+  getCastDevice?(): { friendlyName?: string } | null
 }
-type CastContextLike = {
-  setOptions(options: { receiverApplicationId: string; autoJoinPolicy: string }): void
+export type CastContextLike = {
+  setOptions(options: { receiverApplicationId: string; autoJoinPolicy: string; resumeSavedSession?: boolean }): void
   getCurrentSession(): CastSessionLike | null
   requestSession(): Promise<unknown>
+  endCurrentSession(stopCasting: boolean): void
+  getCastState(): string
+  addEventListener(type: string, listener: (event: { castState?: string; sessionState?: string }) => void): void
+}
+/** cast.framework.RemotePlayer: the media status as the SDK keeps it. */
+export type RemotePlayerLike = {
+  isConnected: boolean
+  isMediaLoaded: boolean
+  isPaused: boolean
+  isMuted: boolean
+  canControlVolume: boolean
+  volumeLevel: number
+  currentTime: number
+  playerState: string | null
+}
+export type RemotePlayerControllerLike = {
+  addEventListener(type: string, listener: () => void): void
+  playOrPause(): void
+  seek(): void
+  setVolumeLevel(): void
+  muteOrUnmute(): void
+  stop(): void
+}
+type CastFrameworkLike = {
+  CastContext: { getInstance(): CastContextLike }
+  RemotePlayer: new () => RemotePlayerLike
+  RemotePlayerController: new (player: RemotePlayerLike) => RemotePlayerControllerLike
+  RemotePlayerEventType: { ANY_CHANGE: string }
+  CastContextEventType: { CAST_STATE_CHANGED: string; SESSION_STATE_CHANGED: string }
 }
 type ChromeCastLike = {
   AutoJoinPolicy: { ORIGIN_SCOPED: string }
@@ -131,7 +181,7 @@ type ChromeCastLike = {
 }
 type CastGlobals = {
   chrome?: { cast?: ChromeCastLike }
-  cast?: { framework?: { CastContext: { getInstance(): CastContextLike } } }
+  cast?: { framework?: CastFrameworkLike }
   __onGCastApiAvailable?: (available: boolean) => void
 }
 
@@ -139,12 +189,12 @@ function globals(): CastGlobals {
   return globalThis as unknown as CastGlobals
 }
 
-function sdk(): { chromeCast: ChromeCastLike; context: CastContextLike } {
+export function castSdk(): { chromeCast: ChromeCastLike; framework: CastFrameworkLike; context: CastContextLike } {
   const g = globals()
   const chromeCast = g.chrome?.cast
   const framework = g.cast?.framework
   if (!chromeCast || !framework) throw new Error('Cast SDK is not loaded')
-  return { chromeCast, context: framework.CastContext.getInstance() }
+  return { chromeCast, framework, context: framework.CastContext.getInstance() }
 }
 
 // --- SDK bootstrap ----------------------------------------------------------
@@ -165,7 +215,12 @@ export function loadCastSdk(doc: Document = document): Promise<boolean> {
     const script = doc.createElement('script')
     script.src = CAST_SENDER_SDK_URL
     script.async = true
-    script.onerror = () => resolve(false)
+    script.onerror = () => {
+      // Offline or blocked now is not for ever: the next player asks again.
+      sdkPromise = null
+      script.remove()
+      resolve(false)
+    }
     doc.head.appendChild(script)
   })
   return sdkPromise
@@ -183,26 +238,41 @@ export function initCast(receiverApplicationId: string): void {
   if (!/^[0-9A-F]{8}$/.test(receiverApplicationId)) {
     throw new Error('Cast application id must be 8 hex characters (Cast Developer Console)')
   }
-  const { chromeCast, context } = sdk()
-  context.setOptions({ receiverApplicationId, autoJoinPolicy: chromeCast.AutoJoinPolicy.ORIGIN_SCOPED })
+  const { chromeCast, context } = castSdk()
+  context.setOptions({
+    receiverApplicationId,
+    // A reload, or another tab of this site, finds the running session again.
+    autoJoinPolicy: chromeCast.AutoJoinPolicy.ORIGIN_SCOPED,
+    resumeSavedSession: true,
+  })
 }
 
 // --- pure builders ----------------------------------------------------------
+
+/** The receiver's part of a grant, and nothing else: an IPTV grant's
+ *  sessionId, for one, spells out the member's id. */
+export function grantForReceiver(grant: CastGrant): CastGrant {
+  if (grant.delivery === 'mpegts') {
+    throw new Error('raw MPEG-TS cannot be cast; request the HLS remux grant instead')
+  }
+  const { delivery, url, durationSecs, heartbeatUrl, stopUrl, mime, subtitle } = grant
+  return {
+    delivery,
+    url,
+    durationSecs: durationSecs ?? null,
+    heartbeatUrl: heartbeatUrl ?? null,
+    stopUrl: stopUrl ?? null,
+    ...(mime ? { mime } : {}),
+    subtitle: subtitle ? { url: subtitle.url, language: subtitle.language, forced: subtitle.forced } : null,
+  }
+}
 
 /** customData for a LOAD. Throws on the combinations the receiver refuses. */
 export function buildCustomData(input: CastCustomData): CastCustomData {
   const serverUrl = input.serverUrl.replace(/\/+$/, '')
   if (!/^https?:\/\/[^/\s]+/.test(serverUrl)) throw new Error('serverUrl must be an absolute http(s) URL')
-  if (!input.grant && !(input.bearer && input.item)) {
-    throw new Error('castTitle needs a grant, or a bearer plus an item')
-  }
-  if (input.grant?.delivery === 'mpegts') {
-    throw new Error('raw MPEG-TS cannot be cast; request the HLS remux grant instead')
-  }
-  const out: CastCustomData = { serverUrl }
-  if (input.grant) out.grant = input.grant
-  if (input.bearer) out.bearer = input.bearer
-  if (input.bearer && input.attachBearerToSegments) out.attachBearerToSegments = true
+  if (!input.grant) throw new Error('castTitle needs a grant')
+  const out: CastCustomData = { serverUrl, grant: grantForReceiver(input.grant) }
   if (input.item) out.item = input.item
   if (input.startSecs && input.startSecs > 0) out.startSecs = Math.floor(input.startSecs)
   if (input.prefs) out.prefs = input.prefs
@@ -257,24 +327,45 @@ export function onReceiverMessage(session: CastSessionLike, handler: (msg: Recei
   return () => session.removeMessageListener(CAST_NAMESPACE, listener)
 }
 
-/** Ask the connected receiver what it can decode. Falls back to the
- *  conservative profile after `timeoutMs`. */
-export function requestReceiverCaps(session: CastSessionLike, timeoutMs = 2000): Promise<CastCaps> {
-  return new Promise<CastCaps>((resolve) => {
+/** Ask the receiver one question; null when it does not answer in time. */
+function ask<T extends ReceiverMessage['type']>(
+  session: CastSessionLike,
+  question: 'caps?' | 'edge?',
+  answer: T,
+  timeoutMs: number,
+): Promise<Extract<ReceiverMessage, { type: T }> | null> {
+  return new Promise((resolve) => {
     let settled = false
-    const finish = (caps: CastCaps) => {
+    const finish = (msg: Extract<ReceiverMessage, { type: T }> | null) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       off()
-      resolve(caps)
+      resolve(msg)
     }
     const off = onReceiverMessage(session, (msg) => {
-      if (msg.type === 'caps') finish(msg.caps)
+      if (msg.type === answer) finish(msg as Extract<ReceiverMessage, { type: T }>)
     })
-    const timer = setTimeout(() => finish(CAST_FALLBACK_CAPS), timeoutMs)
-    session.sendMessage(CAST_NAMESPACE, { type: 'caps?' }).catch(() => finish(CAST_FALLBACK_CAPS))
+    const timer = setTimeout(() => finish(null), timeoutMs)
+    session.sendMessage(CAST_NAMESPACE, { type: question }).catch(() => finish(null))
   })
+}
+
+/** Ask the connected receiver what it can decode. Falls back to the
+ *  conservative profile after `timeoutMs`. */
+export async function requestReceiverCaps(session: CastSessionLike, timeoutMs = 2000): Promise<CastCaps> {
+  return (await ask(session, 'caps?', 'caps', timeoutMs))?.caps ?? CAST_FALLBACK_CAPS
+}
+
+/** How much of the running HLS session the transcoder has produced, in
+ *  seconds of that session's timeline. Null when unknown. */
+export async function requestProducedEdge(session: CastSessionLike, timeoutMs = 2000): Promise<number | null> {
+  return (await ask(session, 'edge?', 'edge', timeoutMs))?.secs ?? null
+}
+
+/** Have the receiver send its `tracks` message (to whoever listens). */
+export function requestTracks(session: CastSessionLike): void {
+  session.sendMessage(CAST_NAMESPACE, { type: 'tracks?' }).catch(() => undefined)
 }
 
 export type CastTitleOptions = {
@@ -288,15 +379,25 @@ export type CastTitleOptions = {
   mintGrant: (caps: CastCaps, startSecs?: number) => Promise<CastGrant>
   /** Live TV: no seeking, no duration. */
   live?: boolean
+  /** Free a grant that was minted but never reached the device. */
+  release?: (grant: CastGrant) => void
+  /** True once a newer request replaced this one. */
+  superseded?: () => boolean
 }
 
 /** Load a title on the connected Cast device (grant mode). */
 export async function castTitle(opts: CastTitleOptions): Promise<{ grant: CastGrant; customData: CastCustomData }> {
-  const { chromeCast, context } = sdk()
+  const { chromeCast, context } = castSdk()
   const session = context.getCurrentSession()
-  if (!session) throw new Error('no Cast session: call requestSession() first')
+  if (!session) throw new CastError('no_session')
   const caps = await requestReceiverCaps(session)
+  if (opts.superseded?.()) throw new CastError('superseded')
   const grant = await opts.mintGrant(caps, opts.startSecs)
+  const giveUp = (code: string): never => {
+    opts.release?.(grant)
+    throw new CastError(code)
+  }
+  if (opts.superseded?.()) giveUp('superseded')
   const customData = buildCustomData({
     serverUrl: opts.serverUrl,
     grant,
@@ -315,14 +416,28 @@ export async function castTitle(opts: CastTitleOptions): Promise<{ grant: CastGr
   mediaInfo.customData = customData
   const request = new chromeCast.media.LoadRequest(mediaInfo)
   request.autoplay = true
-  await session.loadMedia(request)
+  // The receiver names its reason on the custom namespace just before the SDK
+  // reports a bare "load failed".
+  let reason = 'load_failed'
+  const off = onReceiverMessage(session, (msg) => {
+    if (msg.type === 'error') reason = msg.code
+  })
+  try {
+    // Resolves with an error code in some SDK versions, rejects in others.
+    if (await session.loadMedia(request)) giveUp(reason)
+  } catch (e) {
+    if (e instanceof CastError) throw e
+    giveUp(reason)
+  } finally {
+    off()
+  }
   return { grant, customData }
 }
 
 /** Switch audio / subtitle tracks: the ids come from the receiver's `tracks`
  *  message. One audio id at most; any number of text ids (usually 0 or 1). */
 export function setActiveTracks(trackIds: number[]): Promise<void> {
-  const { chromeCast, context } = sdk()
+  const { chromeCast, context } = castSdk()
   const media = context.getCurrentSession()?.getMediaSession?.()
   if (!media) return Promise.reject(new Error('nothing is playing on the Cast device'))
   return new Promise<void>((resolve, reject) => {

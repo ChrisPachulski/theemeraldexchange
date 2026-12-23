@@ -17,6 +17,7 @@ import { useRatingGate, useSectionAccess } from './lib/hooks/usePolicy'
 import { apiBaseConfigured } from './lib/api/base'
 import { isTvMode } from './tv/mode'
 import { packagedSignedOut } from './tv/packaged'
+import { castAppId } from './lib/cast/castConfig'
 // View Transitions cross-fade + persistent-shell view-transition-names.
 // Imported here (always-mounted root) so the ::view-transition rules and
 // the nav/dock view-transition-names are available no matter which tab is
@@ -60,6 +61,10 @@ const SearchTab = lazy(() =>
 // path) never see it, so keep it out of the initial chunk. Unauthed users
 // hit it during the brief /api/me flight + first network paint for the
 // chunk; the kraken atmosphere is already rendering in the meantime.
+// The "now casting" bar and panel; rendered only where casting is configured.
+const CastLayer = lazy(() =>
+  import('./components/cast/CastLayer').then((m) => ({ default: m.CastLayer })),
+)
 // The signed-out screen of TV mode: pairing by link code (no keyboard).
 const TvPairing = lazy(() => import('./tv/TvPairing'))
 
@@ -155,6 +160,11 @@ function Shell() {
         </Suspense>
       </main>
       {effectiveRoute !== 'live' && <ReplayButton />}
+      {user && castAppId() && (
+        <Suspense fallback={null}>
+          <CastLayer sub={user.sub} />
+        </Suspense>
+      )}
       {linkCode !== null && (
         <LinkDeviceModal
           initialCode={linkCode}
@@ -177,6 +187,9 @@ function Shell() {
 // instead of flashing the logged-out walkthrough.
 function AuthGate({ initialInviteCode }: { initialInviteCode: string }) {
   const { sessionState, sessionError, retrySession, user } = useAuth()
+  useEffect(() => {
+    if (sessionState === 'anonymous' && castAppId()) void import('./lib/cast/cast').then((m) => m.cast.signedOut())
+  }, [sessionState])
   // A packaged TV app that has not been told where its server is cannot
   // read a session at all: ask for the address first.
   if (isTvMode() && !apiBaseConfigured()) {

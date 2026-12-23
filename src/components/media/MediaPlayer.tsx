@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from 'react'
 import IptvPlayer from '../player/IptvPlayer'
-import { MediaControls, type EpisodeNav } from './MediaControls'
+import { MediaControls, showingSubtitleIndex, type EpisodeNav } from './MediaControls'
+import { CastButton } from '../cast/CastButton'
+import { cast } from '../../lib/cast/cast'
 import { episodeCode } from './EpisodePicker'
 import type { StreamGrant } from '../../lib/api/iptv'
 import {
@@ -79,6 +81,8 @@ export type MediaPlayerViewProps = {
   /** The grant's trick-play playlist: seek-preview thumbnails on the scrubber. */
   trickplayUrl?: string | null
   containerRef?: Ref<HTMLDivElement>
+  /** A Cast device was picked: move this title there. Omit for no button. */
+  onCast?: () => void
   onClose: () => void
   onRetry: () => void
   onResume?: () => void
@@ -141,6 +145,7 @@ export function MediaPlayerView({
   titleDurationSecs,
   trickplayUrl,
   containerRef,
+  onCast,
   onClose,
   onRetry,
   onResume,
@@ -182,6 +187,7 @@ export function MediaPlayerView({
     >
       <div className="iptv-player-modal__header">
         <h2>{title}</h2>
+        {onCast && <CastButton onConnected={onCast} />}
         <button
           className="iptv-player-modal__close"
           type="button"
@@ -304,6 +310,13 @@ export function MediaPlayerView({
   )
 }
 
+/** Whether subtitles are showing, for the Cast device to match. Undefined when
+ *  the title offers none here. */
+function showingSubtitles(video: HTMLVideoElement | null): boolean | undefined {
+  if (!video?.textTracks?.length) return undefined
+  return showingSubtitleIndex(video.textTracks) !== -1
+}
+
 /**
  * Local-media player modal. With a saved resume point it first asks
  * resume-or-start-over (nothing plays until the user picks); then fetches a
@@ -423,6 +436,23 @@ export function MediaPlayer({
     if (modal && !modal.contains(document.activeElement)) modal.focus()
   }, [id, modalRef])
 
+  // Casting: the player closes and the title goes on at the same point on the
+  // device, from the "now casting" panel (CastLayer). Music stays here: the
+  // receiver page is a video player.
+  const castable = kind !== 'track'
+  const sendToCast = (startSecs: number, subtitles?: boolean) => {
+    const after = sessionRef.current?.stop()
+    onClose()
+    void cast.play({ source: 'media', kind, id, title, episodes }, startSecs, { after, subtitles, openPanel: true })
+  }
+  // Latest-ref twin, so the session effect can use it without restarting the
+  // session on every owner re-render.
+  const sendToCastRef = useRef(sendToCast)
+  useEffect(() => {
+    sendToCastRef.current = sendToCast
+  })
+  const playedHereRef = useRef(false)
+
   // One playback session per (title, chosen start, retry attempt). A new id
   // (episode swap) starts a fresh session; the resume prompt gates the first
   // session (null = still asking); "Play again" bumps sessionKey to re-grant
@@ -430,6 +460,12 @@ export function MediaPlayer({
   useEffect(() => {
     void sessionKey
     if (effectiveStartSecs == null) return undefined
+    // Already casting: a title picked while browsing plays on the device.
+    if (castable && !playedHereRef.current && cast.connected()) {
+      sendToCastRef.current(effectiveStartSecs)
+      return undefined
+    }
+    playedHereRef.current = true
     const session = startPlaybackSession({
       kind,
       id,
@@ -455,7 +491,7 @@ export function MediaPlayer({
       sessionRef.current = null
       session.dispose()
     }
-  }, [kind, id, effectiveStartSecs, sessionKey])
+  }, [kind, id, castable, effectiveStartSecs, sessionKey])
 
   // Skip Intro / Skip Credits windows, once per title. Missing markers (or an
   // older media-core without the route) just mean no Skip button.
@@ -515,7 +551,7 @@ export function MediaPlayer({
         now: Date.now(),
       })
       if (!stalled) return
-      sessionRef.current?.stop()
+      void sessionRef.current?.stop()
       setGrant(null)
       setSessionLost(true)
       setError('Playback stalled; the stream stopped delivering video.')
@@ -607,7 +643,7 @@ export function MediaPlayer({
     }
     const onPageHide = () => {
       flushProgress()
-      sessionRef.current?.stop()
+      void sessionRef.current?.stop()
     }
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') flushProgress()
@@ -688,7 +724,7 @@ export function MediaPlayer({
     const dur = latest.current.dur ?? grant?.durationSecs ?? null
     report(latest.current.pos, dur, true, true)
     // Free the transcoder slot immediately (also stops the heartbeat).
-    sessionRef.current?.stop()
+    void sessionRef.current?.stop()
     setEnded(true)
   }, [id, report, grant?.durationSecs])
 
@@ -793,6 +829,7 @@ export function MediaPlayer({
       titleDurationSecs={grant?.durationSecs ?? null}
       trickplayUrl={grant?.trickplayUrl ?? null}
       containerRef={modalRef}
+      onCast={castable ? () => sendToCast(latest.current.pos, showingSubtitles(videoEl)) : undefined}
       onClose={onClose}
       onRetry={retry}
       onResume={onResume}

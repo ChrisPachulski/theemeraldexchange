@@ -1,13 +1,13 @@
 # TV, phone and Cast clients
 
-The Android phone app is native ([android/](android/README.md)); so is [roku/](roku/). The rest is packaging that turns the web client into installable TV apps, plus a Chromecast receiver. Every such package
+The Android phone app is native ([android/](android/README.md)); so is [roku/](roku/). The rest is packaging that turns the web client into installable TV apps, plus the Chromecast receiver (the sender is part of the web client). Every such package
 consumes **a directory of static web assets** (an `index.html` and what it references):
 
 ```sh
 npm run build:tv                       # the TV-mode bundle -> dist-tv/   (lands with the TV-mode work)
 scripts/build-clients.sh dist-tv       # everything that can be built on this machine
 node clients/test/verify-packages.mjs  # load the results in headless Chromium
-npx vitest run tests/contracts/clients-packaging.test.ts tests/contracts/clients-chromecast.test.ts
+npx vitest run tests/contracts/clients-packaging.test.ts tests/contracts/clients-chromecast.test.ts tests/contracts/cast-sender-receiver.test.ts
 ```
 
 Until `build:tv` exists, `scripts/build-clients.sh dist` (the normal `npm run build`) exercises the same
@@ -24,7 +24,7 @@ video, which dominates them.
 | LG webOS ([webos/](webos/README.md)) | `clients/build/com.example.emerald.tv_0.9.0_all.ipk` (19.1 MB) | `clients/webos/package.sh <assets>` | `appinfo.json` rules, icon sizes, `ar` layout (vitest); built with both `ares-package` (@webos-tools/cli 3.2.6 from npm) and the direct `ar`+`tar` builder, same file list; page loads, keys 13 / 37-40 / 461 reach the page, Back falls back to history then `platformBack` (`verify-packages.mjs`) | LG developer account + Developer Mode app on a TV to install; Seller Lounge for the store |
 | Android TV + Fire TV on Fire OS ([androidtv/](androidtv/README.md)) | `clients/build/emerald-androidtv-debug.apk` (20.2 MB), debug-signed | `ANDROID_HOME=… scripts/build-clients.sh <assets>` | **Compiled** with AGP 8.13.0 / SDK 35; `aapt2 dump badging` shows the leanback launcher activity and banner; lint 0 errors; address validation run with the JDK (`check-java.sh`); staged assets + Back bridge in Chromium (`verify-packages.mjs`) | **Not run** (no KVM for an emulator, no device). Release keystore, Play Console and/or Amazon Appstore accounts. Fire TV sticks on **Vega OS** are not covered: [FIRE-TV.md](androidtv/FIRE-TV.md) |
 | Android phone ([android/](android/README.md)), native, no web assets | `clients/build/emerald-android-debug.apk` (15.6 MB), debug-signed | `ANDROID_HOME=… scripts/build-clients.sh <assets>` or `clients/android/check.sh apk` | **Compiled** with AGP 8.13.0 / SDK 35, lint 0 errors; client logic, API vectors and contract conformance on the JVM, also against the real gateway; UI journeys and ExoPlayer's HLS loading under Robolectric (`clients/android/check.sh`) | **Not run on a phone** ([DEVICE-TEST.md](android/DEVICE-TEST.md)). Decoding, Keystore, picture-in-picture, TalkBack; release keystore and Play Console account |
-| Chromecast ([chromecast/](chromecast/README.md)) | `clients/build/emerald-chromecast-receiver.tar.gz` (0.2 MB; four static files) | `scripts/build-clients.sh <assets>` | Receiver logic against a mocked `cast.framework` (52 vitest tests); page loads and intercepts a LOAD in Chromium with the SDK URL stubbed | Google Cast Developer Console account to register the receiver URL and get an app id; a Chromecast; https hosting; the sender hook wired into `src/` |
+| Chromecast ([chromecast/](chromecast/README.md)) | the receiver page, published by the web client itself at `/cast/` (also `clients/build/emerald-chromecast-receiver.tar.gz`, 0.2 MB); the Cast button is in the web client | `VITE_CAST_APP_ID=<id> npm run build:spa` | The real receiver and the real web sender against each other with both Google SDKs faked (vitest and Chromium); which origins may host the receiver, asked of the real gateway (`clients/test/cast-origin.ts`) | Google Cast Developer Console account to register the receiver and get the id; a Chromecast; a public https address |
 
 Nothing here has run on a television, a streaming stick or a Chromecast. Playback quality questions
 (codecs, 4K, HDR, surround, memory limits on low-end devices) are all open.
@@ -69,7 +69,7 @@ The gateway authenticates browsers with a cookie and answers cross-origin reques
 |---|---|---|
 | Android TV | `https://appassets.androidplatform.net` | add that origin to `ALLOWED_ORIGINS`; third-party cookies are enabled in the WebView for the session cookie. (Any Android app can serve pages at that origin inside its own WebView; it is not a secret, only a name.) |
 | Tizen, webOS | `file://` (Origin `null`) | cannot be allow-listed. Both runtimes are documented or reported to exempt packaged apps from the same-origin policy (Tizen through `<access origin>`), but that is **unproven here**. |
-| Chromecast receiver | wherever it is hosted | host it on the server's own origin, or allow-list its origin |
+| Chromecast receiver | the web client's address (`/cast/`) | nothing: it is the server's own origin, or the site already in `ALLOWED_ORIGINS`. Hosted anywhere else it needs its origin listed ([why](chromecast/README.md#hosting-which-origins-work)) |
 
 Two ways out if the `file://` platforms turn out to enforce CORS: sign the TV in with the device-link
 flow and use the Bearer (the gateway's Origin gate already passes Bearer-only requests; only the CORS
@@ -103,5 +103,4 @@ Steps for one sitting with every device: [DEVICE-DAY.md](DEVICE-DAY.md).
   (all placeholders today), plus a release keystore for Android.
 - Devices: at least one Samsung TV, one LG TV, one Android TV or Fire OS device, one Chromecast.
 - Decisions: oldest supported TV model year per brand (sets Tizen `required_version` and the legacy
-  bundle's targets); whether to build a Vega OS app for newer Fire TV sticks; where the Cast receiver is
-  hosted; how packaged apps authenticate (see "Origin and CORS"); real launcher artwork.
+  bundle's targets); whether to build a Vega OS app for newer Fire TV sticks; how packaged apps authenticate (see "Origin and CORS"); real launcher artwork.

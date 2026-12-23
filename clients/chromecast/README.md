@@ -1,17 +1,73 @@
-# Chromecast (Cast Web Receiver)
+# Chromecast
 
-A custom Cast Application Framework (CAF) receiver page that plays the server's HLS and direct-play
-streams, and the web sender module that drives it.
+Casting has two halves:
 
 ```
 receiver/index.html        the page a Cast device loads (<cast-media-player> + Google's SDK)
 receiver/receiver.js       wiring: hands window.cast to the logic
-receiver/receiver-core.js  all logic, framework passed in as an argument (unit-tested with a mock)
-sender/castSender.ts       self-contained web sender module (not yet imported by src/)
+receiver/receiver-core.js  all logic, framework passed in as an argument
+../../src/lib/cast/        the sender, part of the web client:
+  castConfig.ts              is casting configured?
+  castSender.ts              the protocol: Google's sender SDK, the LOAD request, messages
+  castController.ts          what is casting: progress, seeking, next episode, errors, reload
+../../src/components/cast/  the Cast button, the "now casting" panel and bar
 ```
 
-`scripts/build-clients.sh` collects the receiver into `clients/build/chromecast-receiver/` and a
-`.tar.gz`. There is nothing to compile: host the four files over https.
+Casting is off until the web client is given a Cast application id. Off means off: no Cast button, no
+script from Google, no request, no receiver page.
+
+## Owner steps
+
+You need a web client on a public **https** address (Chrome refuses to cast from anything else, and the
+Cast device fetches everything itself), a Google account, and a Chromecast on the same network as the
+computer you cast from.
+
+1. **Work out the receiver's address.** The web client publishes the receiver page itself, at `/cast/`:
+
+   `https://<the address you open the web client at>/cast/index.html`
+
+   With a split setup (site on one host, API on another) use the **site's** address. It does not have to
+   answer yet.
+2. **Register it.** Sign in at <https://cast.google.com/publish> and pay the one-time registration fee if
+   asked. *Add new application*, *Custom Receiver*, any name, and the address from step 1 as the *Receiver
+   Application URL*. Copy the **Application ID** (8 characters, digits and A to F).
+3. **Register the Chromecast.** On the same site, *Add new device*, and enter its serial number (printed on
+   the device or its box). Wait until it is listed as *Ready For Testing* (about 15 minutes), then unplug
+   the Chromecast and plug it back in. Without this only a *published* receiver runs. Do it for each
+   Chromecast, or publish the application later to cover all of them.
+4. **Give the id to the web client** and rebuild it:
+   - Netlify: Site settings, Environment variables, `VITE_CAST_APP_ID` = the id. Trigger a deploy.
+   - Self-hosted image: `docker build --build-arg BUNDLE_SPA=on --build-arg VITE_CAST_APP_ID=<id> .`
+     (the published image is built without an id).
+   - Any other build: `VITE_CAST_APP_ID=<id> npm run build:spa`.
+5. **Check the page.** `https://<address>/cast/index.html` must show a dark page with the logo's background,
+   not the web client. The web client here means the build ran without the id.
+6. **Cast.** Open the web client in Chrome or Edge, play a film, and press the Cast button at the top right
+   of the player. Then follow the Chromecast steps in [DEVICE-DAY.md](../DEVICE-DAY.md).
+
+To turn casting off again, remove the variable and rebuild.
+
+**Without a rebuild:** the id is also read at runtime from `window.__EXCHANGE_CONFIG__.castAppId`, which
+wins over the built-in one (the same object as the telemetry DSN, `src/lib/telemetry.ts`). A host that
+already edits `index.html` can add `<script>window.__EXCHANGE_CONFIG__ = { castAppId: "<id>" }</script>`
+before the app's script and copy `receiver/` to `cast/` next to it. No server route sets it today.
+
+With an id configured, Chrome loads `cast_sender.js` from `www.gstatic.com` when a player first opens.
+That tells Google the visitor's address, which your privacy policy may need to say.
+
+## What a person sees
+
+- A Cast button in the header of the film/episode player and of the live player, once Chrome has found a
+  device. Never in TV mode, for music, catch-up or recordings.
+- Picking a device closes the player and opens a panel: "Playing on Living Room TV", play/pause, skip,
+  seek, previous/next episode, audio and subtitles, volume, Stop casting; for a channel, Change channel.
+- Closing the panel leaves a bar at the bottom while browsing. A title or channel picked now plays on the TV.
+- Stop casting plays on in the browser from the same point. If the TV drops the connection, the bar offers
+  "Play here".
+- The page can be reloaded; another tab shows the same cast. The next episode follows by itself, with the
+  player's autoplay setting and its "still watching" limit of three.
+- One page of the web client has to stay open for that: it saves the resume point, starts the next episode
+  and replaces an expired stream. With every page closed the TV plays the current title to its end.
 
 ## How playback is authorized in this codebase, and what the receiver does about it
 
@@ -27,19 +83,20 @@ Read from `crates/gateway/src/proxy/media.rs`, `proxy/transcode.rs`, `media_toke
   **Segment requests therefore need no header**; the token in the URL is the authorization.
 - An HLS session starts at the resume offset on the server (`start_secs`), so its timeline begins at 0.
   It must be heartbeated (`POST heartbeatUrl`, 10 s) or the transcoder reaps it, and stopped
-  (`POST stopUrl`) to free the slot.
+  (`POST stopUrl`) to free the slot. It grows while it is encoded, so a seek before its start or past what
+  exists needs a new grant; the sender asks the receiver how far it has got (`edge?`).
 - Live TV: `POST /api/iptv/stream/live/:id/grant?client=avplayer` returns an HLS remux. The raw
   `mpegts` delivery has no Cast player and is refused.
 
 So the receiver supports two ways to get a grant, selected by the LOAD request's `customData`:
 
-| | Grant mode (default for the web client) | Bearer mode |
+| | Grant mode (the web client, always) | Bearer mode |
 |---|---|---|
 | `customData` | `{ serverUrl, grant, item?, startSecs?, prefs? }` | `{ serverUrl, bearer, item: { kind, id }, startSecs?, prefs? }` |
 | Who calls the grant endpoint | the sender, with the caps the receiver reported | the receiver, `Authorization: Bearer <device token>` |
 | What reaches the Cast device | token-bound URLs for one title, expiring | a long-lived device token |
-| Watch progress | sender saves it from media status (`progressFromStatus`) | receiver saves it (`POST /api/media/watch`, 10 s) |
-| For | the browser, which has a cookie and no Bearer | native senders that hold a device token |
+| Watch progress | sender saves it (`castController.ts`) | receiver saves it (`POST /api/media/watch`, 10 s) |
+| For | the browser, whose cookie never leaves it | native senders that hold a device token |
 
 The Bearer is attached by the `manifestRequestHandler` / `segmentRequestHandler` /
 `captionsRequestHandler` hooks **only to the configured server's origin**, and by default only to URLs
@@ -76,87 +133,71 @@ stereo; `alt_audio: true` so the transcoder emits a master playlist with one ren
 
 | Direction | Message |
 |---|---|
-| sender to receiver | `{ type: 'caps?' }`, `{ type: 'tracks?' }` |
-| receiver to sender | `{ type: 'caps', caps }`, `{ type: 'tracks', audio, text, activeAudio, activeText }`, `{ type: 'error', code }`, `{ type: 'session_lost' }` |
+| sender to receiver | `{ type: 'caps?' }`, `{ type: 'tracks?' }`, `{ type: 'edge?' }` |
+| receiver to sender | `{ type: 'caps', caps }`, `{ type: 'tracks', audio, text, activeAudio, activeText }`, `{ type: 'edge', secs }`, `{ type: 'error', code }`, `{ type: 'session_lost' }` |
 
 Error codes: `no_custom_data`, `bad_server_url`, `bad_bearer`, `bad_item`, `bad_grant`,
 `nothing_to_play`, `unsupported_delivery`, `grant_foreign_origin`, `server_unreachable`, `unauthorized`,
 `forbidden`, `not_found`, `grant_failed`.
 
-The media object the receiver reports in status keeps only `{ serverUrl, item, delivery, startSecs }` in
-`customData`: status is broadcast to every sender connected to the device, so the Bearer and the grant
-are removed. The content URL itself (with its stream token) is still part of the standard media status.
+### Who gets to see what
 
-## Hosting: the receiver's origin matters
+- **The receiver** gets the grant's own fields and nothing else (`grantForReceiver`): URLs with a stream
+  token for one title, expiring. No cookie, no Bearer, no member id; an IPTV grant's `sessionId` spells out
+  the member, so it stays in the browser.
+- **Other senders** on the network read the device's media status. The receiver reports only
+  `{ serverUrl, item, delivery, startSecs, durationSecs }` in `customData` and takes the stream URLs out of
+  the status (`withoutStreamUrls`), because they carry the token.
+- **The browser** remembers what it is casting in `localStorage` (`eex.cast`: the member, the title, its
+  episodes, the start offset; no URL, no token) to survive a reload. Another member signing in on the same
+  browser does not inherit it. Signing out leaves the TV playing and disconnects the browser.
 
-The Cast device loads the receiver page itself, so the URL must be https and reachable from the device.
-The player fetches manifests and segments with XHR, which is subject to CORS, and the gateway only answers
-CORS for origins in `ALLOWED_ORIGINS` (`crates/gateway/src/app.rs`). Two ways to satisfy that:
+## Hosting: which origins work
 
-1. **Serve the receiver from the server's own origin** (recommended): copy
-   `clients/build/chromecast-receiver/` into the SPA directory the gateway serves, e.g. `dist/cast/`, and
-   register `https://<server>/cast/index.html`. Same origin: no CORS, no configuration.
-2. Host it elsewhere and add that origin to `ALLOWED_ORIGINS`.
+The receiver's origin is wherever its page was loaded from. The player fetches playlists, segments and
+subtitles by script from there, so the API must answer CORS for that origin. Read from
+`crates/gateway/src/app.rs` (`cors`) and `crates/auth/src/csrf.rs`, and asked of the real gateway by
+`clients/test/cast-origin.ts`, which loads the receiver page in Chromium from each place and gives it only
+a grant that a cookie session minted:
 
-With neither, the grant call and every manifest request fail, and the receiver reports
-`server_unreachable`.
+| Receiver page on | Playlists, segments, subtitles, live, by `?t=` alone | Heartbeat and stop |
+|---|---|---|
+| the API's own origin (one-host setup) | 200: same origin, no CORS needed | 200 |
+| an origin in `ALLOWED_ORIGINS` (the site of a split setup) | 200, `Access-Control-Allow-Origin` is that site | 200 |
+| any other origin | the server answers, the browser withholds it ("blocked") | they reach the transcoder, the answer is withheld |
 
-## Web sender hook (what to add to the web client)
+In the first two an expired token, or one for another title, gets 401, and the token opens nothing else
+(`/api/me` is 401). The grant itself is made by the browser, not the receiver: 200 with the session cookie
+from the API's origin or an allow-listed one, 403 from elsewhere, 401 without a session.
 
-Nothing under `src/` was edited. To wire it in:
+So hosting the receiver with the web client needs **no server change and no configuration** in either
+setup. Hosting it anywhere else needs that origin in `ALLOWED_ORIGINS`, which also lets it make
+credentialed requests: do not list a host you do not control. The packaged TV apps' exception
+(`packaged_app_access`) is for `null` and the Android WebView host only and does not apply here.
 
-1. Copy or import `clients/chromecast/sender/castSender.ts` (e.g. as `src/lib/cast/castSender.ts`).
-2. Configuration: `VITE_CAST_APP_ID` (the id Google issues, 8 hex characters). No id, no Cast button.
-3. On app start, where Cast should be offered:
-   ```ts
-   if (import.meta.env.VITE_CAST_APP_ID && (await loadCastSdk())) initCast(import.meta.env.VITE_CAST_APP_ID)
-   ```
-   and render Google's `<google-cast-launcher>` element in the player chrome
-   (`src/components/media/MediaControls.tsx`).
-4. In `src/components/media/MediaPlayer.tsx`, when a Cast session is active, start the title on the
-   device instead of locally:
-   ```ts
-   const { grant } = await castTitle({
-     serverUrl: new URL(apiUrl('/')).origin,
-     item: { kind, id },
-     metadata: { title, imageUrl },
-     startSecs: startPositionSecs,
-     prefs: { subtitles: subtitlesOn, audioLanguage },
-     // the same call the local player makes, with the receiver's caps instead of the browser's
-     mintGrant: (caps, start) => mediaApi.playback(kind, id, caps, start),
-   })
-   ```
-5. Progress: on the SDK's `RemotePlayerController` time updates, call
-   `mediaApi.saveWatch({ kind, id, ...progressFromStatus({ delivery: grant.delivery, startSecs,
-   currentTime, grantDurationSecs: grant.durationSecs }) })` on the same 10 s cadence the local player uses.
-6. `onReceiverMessage(session, …)`: fill the Audio / Subtitles menus from `tracks`; on `session_lost`
-   or `error`, show the same re-grant-able error the local player shows.
-
-The sender must **not** start its own heartbeat or stop for a cast grant: the receiver owns the
-transcoder session once it has loaded it.
-
-## Needed from the owner
-
-- A **Google Cast SDK Developer Console** account (one-time registration fee) to register the receiver
-  URL as a *Custom Receiver* and obtain the application id.
-- The serial number of each Chromecast used for testing, registered in the console, until the receiver is
-  published.
-- The decision where the receiver is hosted (see above).
+Two limits: the Cast device must reach both addresses itself, so a name that only resolves on a private
+network or VPN will probably not work; and all pages answer `X-Frame-Options: DENY`, which is fine for a
+page the device opens directly.
 
 ## Verified here / not verified
 
-- Verified: `npx vitest run tests/contracts/clients-chromecast.test.ts` (52 tests): customData
-  validation, capability mapping, the grant request (URL, Bearer, body, no cookie), HLS segment-format
-  detection, Bearer scoping, LOAD rewriting for HLS/fMP4/TS/direct play, sidecar subtitle track, heartbeat
-  and stop lifecycle, a second LOAD replacing the first, progress math, sender/receiver round trip.
-- Verified: `node clients/test/verify-packages.mjs --cast clients/chromecast/receiver`: the page loads in
-  headless Chromium, requests the official SDK URL (answered by a stub), starts the receiver context and
-  rewrites a LOAD in the page.
-- **Not verified**: anything on a Cast device or against Google's real SDK. In particular: which HLS
-  player the SDK uses (Google's migration page says Shaka became the default for HLS on 2026-05-18 and
-  that `useShakaForHls` can opt out; untested which one this server's playlists need), fMP4 + HEVC,
-  E-AC-3 passthrough, 4K/HDR, alternate-audio switching, the sidecar WebVTT, memory behaviour on older
-  Chromecasts, and the request handlers' exact `requestInfo` shape under Shaka.
+- `npx vitest run tests/contracts/clients-chromecast.test.ts`: the receiver's logic against a mocked
+  `cast.framework`, and the sender's message building.
+- `npx vitest run tests/contracts/cast-sender-receiver.test.ts`: the web client's real controller and the
+  real receiver against each other, with stand-ins for both SDKs (`clients/test/fake-cast.js`): start,
+  controls, tracks, seeking, progress, stop and return, reload, next episode, live, and every failure path.
+- `npx playwright test --project=chromium cast.spec.ts`: the same in Chromium, the app in one page and the
+  real receiver page in another.
+- `EEX_GATEWAY_BIN=<binary> npx tsx clients/test/cast-origin.ts`: the hosting table above.
+- `node clients/test/verify-packages.mjs --cast clients/chromecast/receiver`: the page loads, requests the
+  official SDK URL, starts and rewrites a LOAD.
+- **Not verified**: anything on a Cast device or against Google's real SDKs; the stand-ins follow Google's
+  reference. In particular: how long a cast takes to start; which HLS player the SDK uses (Google's
+  migration page says Shaka became the default for HLS on 2026-05-18 and that `useShakaForHls` can opt out);
+  whether it treats a still-growing playlist as seekable; live channels; fMP4 + HEVC, E-AC-3 passthrough,
+  4K/HDR; alternate-audio switching and the sidecar WebVTT; the exact order of status messages when a title
+  ends or is stopped; rejoining after a reload; memory behaviour on older Chromecasts; and the request
+  handlers' exact `requestInfo` shape under Shaka.
 
 ## Sources
 
@@ -166,4 +207,5 @@ transcoder session once it has loaded it.
 - HLS on Shaka Player migration: <https://developers.google.com/cast/docs/web_receiver/shaka_migration>
 - Registration (Cast Developer Console): <https://developers.google.com/cast/docs/registration>
 
-The first four were read as web-search excerpts; the registration URL and the fee are cited from memory.
+The first four were read as web-search excerpts; the registration steps, their wording and the fee are
+cited from memory and may have moved.
