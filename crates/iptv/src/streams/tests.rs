@@ -1886,6 +1886,15 @@ impl T {
         assert_eq!(g.status, StatusCode::OK, "{}", g.text());
         self.get(&manifest_uri(id, "plex:42")).await
     }
+    /// As the web player asks: it holds the picture itself.
+    async fn watch_web(&self, id: &str) -> Res {
+        let g = self
+            .post(&format!("/api/iptv/stream/live/{id}/grant?client=avplayer"))
+            .await;
+        assert_eq!(g.status, StatusCode::OK, "{}", g.text());
+        let uri = manifest_uri(id, "plex:42");
+        self.get(&format!("{uri}&start=1")).await
+    }
     fn remux_session(&self, id: &str) -> Option<String> {
         self.state
             .streams
@@ -1925,20 +1934,28 @@ fn slow_window() -> String {
 }
 
 #[tokio::test]
-async fn only_a_proven_channel_starts_with_little_in_reserve() {
+async fn only_the_web_player_on_a_proven_channel_starts_with_little_in_reserve() {
     let listed = |r: &Res| r.text().matches("#EXTINF").count();
     let (t, _fake) = remux_setup(&slow_window()).await;
-    assert_eq!(listed(&t.watch("10").await), 4, "unproven: four segments");
+    assert_eq!(listed(&t.watch_web("10").await), 4, "unproven");
 
     let (t, _fake) = remux_setup(&slow_window()).await;
     t.state.streams.live.remux.earn("10");
-    assert_eq!(listed(&t.watch("10").await), 2, "proven");
+    assert_eq!(listed(&t.watch_web("10").await), 2, "proven");
+
+    let (t, _fake) = remux_setup(&slow_window()).await;
+    t.state.streams.live.remux.earn("10");
+    assert_eq!(listed(&t.watch("10").await), 4, "proven, but cannot hold");
 
     let (t, _fake) = remux_setup(&slow_window()).await;
     t.state.streams.live.remux.earn("10");
     let remux = &t.state.streams.live.remux;
     remux.note_gap("10", Duration::from_secs(7));
-    assert_eq!(listed(&t.watch("10").await), 4, "eight seconds cover seven");
+    assert_eq!(
+        listed(&t.watch_web("10").await),
+        4,
+        "eight seconds cover seven"
+    );
 }
 
 #[tokio::test]
@@ -1948,7 +1965,7 @@ async fn a_pause_seen_mid_watch_does_not_hold_back_the_playlist() {
     ))
     .await;
     t.state.streams.live.remux.earn("10");
-    assert_eq!(t.watch("10").await.status, StatusCode::OK);
+    assert_eq!(t.watch_web("10").await.status, StatusCode::OK);
     let remux = &t.state.streams.live.remux;
     remux.note_gap("10", Duration::from_secs(7));
     let asked = Instant::now();

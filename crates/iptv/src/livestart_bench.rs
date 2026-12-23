@@ -55,6 +55,7 @@
 //! - `LIVESTART_PROVEN=1`: the engine has already watched the channel deliver
 //!   evenly for ten minutes, so it starts early. Unset, every run is
 //!   an unproven channel (until a run sees it pause: that is remembered).
+//!   `serve` honours it too.
 //! - `LIVESTART_FEED_CHECK=0` turns the engine's picture checks off (the
 //!   production default, on, is the bench default).
 //! - `LIVESTART_CATALOG` (5000): filler channels, so the sibling scan a dial
@@ -296,6 +297,16 @@ impl Engine {
         json!(rows)
     }
 
+    /// `LIVESTART_PROVEN`: the channel has delivered steadily for long enough.
+    fn prove(&self, id: &str) {
+        if env("LIVESTART_PROVEN").is_some() {
+            let remux = &self.state.streams.live.remux;
+            for _ in 0..200 {
+                remux.note_gap(id, Duration::from_secs(4));
+            }
+        }
+    }
+
     async fn last_run_id(&self) -> i64 {
         sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM remux_runs")
             .fetch_one(&self.state.pool)
@@ -401,12 +412,7 @@ struct Plan<'a> {
 
 /// One cold start and the watch that follows it.
 async fn cold(e: &Engine, plan: &Plan<'_>) -> Value {
-    if env("LIVESTART_PROVEN").is_some() {
-        for _ in 0..200 {
-            let remux = &e.state.streams.live.remux;
-            remux.note_gap(plan.id, Duration::from_secs(4));
-        }
-    }
+    e.prove(plan.id);
     let rows_before = e.last_run_id().await;
     if let Some(o) = &e.origin {
         o.arm(plan.id, plan.phase_ms);

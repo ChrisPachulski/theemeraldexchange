@@ -47,6 +47,7 @@ async fn grant(State(e): State<Arc<Engine>>, Query(q): Params) -> Response {
     if let Some(o) = &e.origin {
         o.arm(&id, phase);
     }
+    e.prove(&id);
     let rows = e.last_run_id().await;
     let (url, slot, _) = e.grant(&id).await;
     axum::Json(json!({"url": url, "sessionId": slot, "rows": rows})).into_response()
