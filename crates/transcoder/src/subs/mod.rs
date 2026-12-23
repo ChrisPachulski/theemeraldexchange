@@ -16,6 +16,7 @@ pub mod ocr;
 pub mod offer;
 pub mod pgs;
 pub mod prepare;
+pub mod sync;
 pub mod vobsub;
 pub mod vtt;
 

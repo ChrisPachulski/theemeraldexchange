@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ocr::{self, ImageCodec, OcrTools};
 use super::offer::{is_valid_key, source_label};
+use super::sync::{self, SpeechActivity};
 use super::{Manifest, PreparedTrack, SyncVerdict, TrackSource, embedded, vtt};
 
 /// `POST /api/transcode/subtitles/prepare` body.
@@ -135,15 +136,15 @@ pub async fn prepare(
     let mut tracks = stage_embedded(env, req).await?;
     tracks.extend(stage_external(env, req).await);
     tracks.extend(stage_ocr(env, req, &cached).await);
-    for track in &mut tracks {
-        stage_sync(env, req, track).await;
-    }
+    let mut audio = Audio::NotHeard;
+    stage_sync(env, req, &mut audio, &mut tracks).await;
     if req.generate
         && !tracks.iter().any(PreparedTrack::offered)
-        && let Some(mut generated) = stage_generate(env, req).await
+        && let Some(generated) = stage_generate(env, req).await
     {
-        stage_sync(env, req, &mut generated).await;
-        tracks.push(generated);
+        let mut generated = [generated];
+        stage_sync(env, req, &mut audio, &mut generated).await;
+        tracks.extend(generated);
     }
     unique_keys(&mut tracks);
 
@@ -299,15 +300,57 @@ async fn stage_ocr(
     tracks
 }
 
+/// The file's speech activity, decoded at most once per preparation.
+enum Audio {
+    NotHeard,
+    Heard(SpeechActivity),
+    Unreadable(String),
+}
+
 // stage: sync
-/// Check one track against the audio and correct or reject it
-/// (`subs::sync`), updating `track.sync` (and its cues when shifted). Not
-/// wired yet: the verdict stays `Unchecked`, which offers container-timed
-/// tracks and withholds external files.
-async fn stage_sync(_env: PrepareEnv<'_>, _req: &PrepareRequest, track: &mut PreparedTrack) {
-    if !matches!(track.sync, SyncVerdict::Rejected { .. }) {
-        track.sync = SyncVerdict::Unchecked {
-            reason: "sync check not available".into(),
+/// Check each track not yet judged against the audio ([`super::sync`]): one
+/// that is confidently off is stored corrected, one that cannot be placed is
+/// rejected. Tracks kept from an earlier preparation keep their verdict.
+async fn stage_sync(
+    env: PrepareEnv<'_>,
+    req: &PrepareRequest,
+    audio: &mut Audio,
+    tracks: &mut [PreparedTrack],
+) {
+    for track in tracks {
+        if track.cues == 0 || !matches!(track.sync, SyncVerdict::Unchecked { .. }) {
+            continue;
+        }
+        // Too short to judge whatever the audio says: not worth hearing it.
+        if track.cues < sync::MIN_CUES {
+            track.sync = SyncVerdict::Unchecked {
+                reason: "too_few_cues".into(),
+            };
+            continue;
+        }
+        if matches!(audio, Audio::NotHeard) {
+            let input = Path::new(&req.path);
+            *audio = match SpeechActivity::decode(env.ffmpeg_bin, input, req.audio_index).await {
+                Ok(activity) => Audio::Heard(activity),
+                Err(e) => {
+                    tracing::warn!(path = %req.path, error = %e, "audio not decoded; subtitle timing unchecked");
+                    Audio::Unreadable(e.to_string())
+                }
+            };
+        }
+        track.sync = match audio {
+            Audio::Heard(activity) => {
+                let (verdict, cues) = sync::check(activity, &vtt::parse(&track.vtt));
+                if matches!(verdict, SyncVerdict::Shifted { .. }) {
+                    track.cues = cues.len();
+                    track.vtt = vtt::write(&cues);
+                }
+                verdict
+            }
+            Audio::Unreadable(reason) => SyncVerdict::Unchecked {
+                reason: format!("audio not decoded: {reason}"),
+            },
+            Audio::NotHeard => unreachable!("set above"),
         };
     }
 }
