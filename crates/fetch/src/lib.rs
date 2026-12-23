@@ -174,6 +174,7 @@ struct Core {
 struct Options {
     timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
+    unread_timeout: Option<Duration>,
     user_agent: Option<String>,
     default_headers: Option<HeaderMap>,
     no_redirects: bool,
@@ -189,6 +190,10 @@ impl Options {
         }
         if let Some(t) = self.connect_timeout {
             b = b.connect_timeout(t);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(t) = self.unread_timeout {
+            b = b.tcp_user_timeout(t);
         }
         if let Some(ua) = &self.user_agent {
             b = b.user_agent(ua);
@@ -218,6 +223,13 @@ macro_rules! builder_options {
             }
             pub fn connect_timeout(mut self, t: Duration) -> Self {
                 self.opts.connect_timeout = Some(t);
+                self
+            }
+            /// How long the peer may leave sent bytes unread before Linux drops
+            /// the connection (reqwest's default: 30 seconds). Raise it for a
+            /// body the peer reads only when its turn comes.
+            pub fn unread_timeout(mut self, t: Duration) -> Self {
+                self.opts.unread_timeout = Some(t);
                 self
             }
             pub fn user_agent(mut self, ua: impl Into<String>) -> Self {
