@@ -624,17 +624,30 @@ impl Loaded {
     }
 }
 
-/// Judge every file of the `seasons` of one show.
-async fn judge_show(
-    db: &Db,
-    show_id: i64,
-    seasons: &BTreeSet<i64>,
-    scanning: &AtomicBool,
+/// What every step of one pass works with.
+#[derive(Clone, Copy)]
+struct Run<'a> {
+    db: &'a Db,
+    scanning: &'a AtomicBool,
     pacing: Pacing,
     settings: Settings,
-    gate: &Gate,
+    gate: &'a Gate,
+}
+
+/// Judge every file of the `seasons` of one show.
+async fn judge_show(
+    run: Run<'_>,
+    show_id: i64,
+    seasons: &BTreeSet<i64>,
     report: &mut PassReport,
 ) -> Result<(), sqlx::Error> {
+    let Run {
+        db,
+        scanning,
+        pacing,
+        settings,
+        gate,
+    } = run;
     let slots = show_slots(db, show_id).await?;
     let mut loaded = Loaded::default();
     let mut detector = Detector::default();
@@ -717,23 +730,15 @@ async fn collect_unjudged(db: &Db, touched: &mut HashMap<i64, BTreeSet<i64>>) {
 
 /// Judge what is waiting for one show, if anything.
 async fn judge_touched(
-    db: &Db,
+    run: Run<'_>,
     show_id: i64,
     touched: &mut HashMap<i64, BTreeSet<i64>>,
-    scanning: &AtomicBool,
-    pacing: Pacing,
-    settings: Settings,
-    gate: &Gate,
     report: &mut PassReport,
 ) {
     let Some(seasons) = touched.remove(&show_id) else {
         return;
     };
-    if let Err(e) = judge_show(
-        db, show_id, &seasons, scanning, pacing, settings, gate, report,
-    )
-    .await
-    {
+    if let Err(e) = judge_show(run, show_id, &seasons, report).await {
         tracing::warn!(show_id, error = %e, "marker detection: judging failed");
     }
 }
@@ -752,6 +757,13 @@ pub async fn run_pass(
     settings: Settings,
     gate: &Gate,
 ) -> PassReport {
+    let run = Run {
+        db,
+        scanning,
+        pacing,
+        settings,
+        gate,
+    };
     let mut report = PassReport::default();
     // What an older recipe concluded says nothing under this one.
     if let Err(e) = sqlx::query("DELETE FROM marker_detections WHERE rule <> ?")
@@ -790,17 +802,7 @@ pub async fn run_pass(
     ready.retain(|show| !waiting.contains(show));
     ready.sort_unstable();
     for show_id in ready {
-        judge_touched(
-            db,
-            show_id,
-            &mut touched,
-            scanning,
-            pacing,
-            settings,
-            gate,
-            &mut report,
-        )
-        .await;
+        judge_touched(run, show_id, &mut touched, &mut report).await;
     }
     for (at, (show_id, file_id, path, size_bytes, mtime, duration_secs)) in rows.iter().enumerate()
     {
@@ -808,17 +810,7 @@ pub async fn run_pass(
         if at > 0 && rows[at - 1].0 != *show_id {
             let show = rows[at - 1].0;
             collect_unjudged(db, &mut touched).await;
-            judge_touched(
-                db,
-                show,
-                &mut touched,
-                scanning,
-                pacing,
-                settings,
-                gate,
-                &mut report,
-            )
-            .await;
+            judge_touched(run, show, &mut touched, &mut report).await;
         }
         if !done.insert(*file_id) {
             continue;
@@ -897,17 +889,7 @@ pub async fn run_pass(
     let mut left: Vec<i64> = touched.keys().copied().collect();
     left.sort_unstable();
     for show_id in left {
-        judge_touched(
-            db,
-            show_id,
-            &mut touched,
-            scanning,
-            pacing,
-            settings,
-            gate,
-            &mut report,
-        )
-        .await;
+        judge_touched(run, show_id, &mut touched, &mut report).await;
     }
 
     tracing::info!(
