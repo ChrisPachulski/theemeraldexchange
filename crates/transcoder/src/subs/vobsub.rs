@@ -392,13 +392,24 @@ pub fn decode_spu(d: &[u8], palette: Option<&[[u8; 3]; 16]>) -> Option<Spu> {
     })
 }
 
-/// Turn the remuxed file's blocks into cues, in stream order. The end of a cue
-/// is the SPU's own stop time, else the block duration, else the next cue's
+/// When one block's picture shows, before its pixels are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// Index into [`Mkv::blocks`].
+    pub block: usize,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// Work out every cue's times, ordered by start. The end of a cue is the
+/// SPU's own stop time or the block duration (see below), else the next cue's
 /// start, else [`OPEN_CUE_MS`]; it never runs past the next cue's start.
-pub fn decode_blocks(mkv: &Mkv<'_>) -> Vec<ImageCue> {
+/// Pictures are decoded only to see that they show something, then dropped,
+/// so a whole film's worth never sits in memory at once.
+pub fn cue_times(mkv: &Mkv<'_>) -> Vec<Timing> {
     let header = parse_idx(&mkv.codec_private);
-    let mut cues: Vec<(ImageCue, bool)> = Vec::new();
-    for block in &mkv.blocks {
+    let mut cues: Vec<(Timing, bool)> = Vec::new();
+    for (index, block) in mkv.blocks.iter().enumerate() {
         let Some(spu) = decode_spu(block.data, header.palette.as_ref()) else {
             continue;
         };
@@ -414,15 +425,10 @@ pub fn decode_blocks(mkv: &Mkv<'_>) -> Vec<ImageCue> {
             (None, b) => b,
         };
         cues.push((
-            ImageCue {
+            Timing {
+                block: index,
                 start_ms,
                 end_ms: end.unwrap_or(start_ms + OPEN_CUE_MS),
-                forced: spu.forced,
-                regions: vec![Region {
-                    x: spu.x,
-                    y: spu.y,
-                    bitmap: spu.bitmap,
-                }],
             },
             end.is_some(),
         ));
@@ -439,6 +445,31 @@ pub fn decode_blocks(mkv: &Mkv<'_>) -> Vec<ImageCue> {
         cue.end_ms = end.max(cue.start_ms);
     }
     cues.into_iter().map(|(c, _)| c).collect()
+}
+
+/// Decode the picture of one timed cue.
+pub fn decode_cue(mkv: &Mkv<'_>, header: &IdxHeader, timing: &Timing) -> Option<ImageCue> {
+    let spu = decode_spu(mkv.blocks.get(timing.block)?.data, header.palette.as_ref())?;
+    Some(ImageCue {
+        start_ms: timing.start_ms,
+        end_ms: timing.end_ms,
+        forced: spu.forced,
+        regions: vec![Region {
+            x: spu.x,
+            y: spu.y,
+            bitmap: spu.bitmap,
+        }],
+    })
+}
+
+/// Every cue with its picture, in start order. Convenient for small inputs;
+/// a long track should walk [`cue_times`] and [`decode_cue`] one at a time.
+pub fn decode_blocks(mkv: &Mkv<'_>) -> Vec<ImageCue> {
+    let header = parse_idx(&mkv.codec_private);
+    cue_times(mkv)
+        .iter()
+        .filter_map(|t| decode_cue(mkv, &header, t))
+        .collect()
 }
 
 #[cfg(test)]

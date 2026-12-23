@@ -1126,8 +1126,12 @@ fn render_pages(
         }
         ImageCodec::VobSub | ImageCodec::Dvb => {
             let bytes = std::fs::read(extracted)?;
-            for cue in vobsub::decode_blocks(&vobsub::parse_mkv(&bytes)) {
-                add(cue)?;
+            let mkv = vobsub::parse_mkv(&bytes);
+            let header = vobsub::parse_idx(&mkv.codec_private);
+            for timing in vobsub::cue_times(&mkv) {
+                if let Some(cue) = vobsub::decode_cue(&mkv, &header, &timing) {
+                    add(cue)?;
+                }
             }
         }
     }
