@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The bg token, oklch(0.16 0.012 158), as sRGB: the window before Compose draws. -->
+    <color name="abyssal">#090F0B</color>
+    <style name="Theme.Emerald" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/abyssal</item>
+        <item name="android:colorBackground">@color/abyssal</item>
+    </style>
+</resources>

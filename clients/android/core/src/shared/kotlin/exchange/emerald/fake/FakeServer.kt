@@ -69,7 +69,7 @@ class FakeServer(private val nowSecs: Long = Instant.now().epochSecond) {
 
     /** One JSON object per call, as contract/tools/conformance.ts reads them. */
     fun writeRecording(file: File) {
-        file.parentFile.mkdirs()
+        file.absoluteFile.parentFile!!.mkdirs()
         file.writeText(synchronized(hits) { hits.toList() }.joinToString("") { h ->
             buildJsonObject {
                 put("method", JsonPrimitive(h.method))

@@ -63,12 +63,16 @@ android {
         // Version bumps are a decision (compileSdk, AGP and Gradle move together).
         disable += listOf("GradleDependency", "AndroidGradlePluginVersion", "OldTargetApi")
     }
+    // The fake server lives in :core so both modules test against one.
+    sourceSets["test"].kotlin.srcDir("../core/src/shared/kotlin")
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
             all {
                 it.maxHeapSize = "1536m"
                 it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+                it.systemProperty("roborazzi.test.record", "true")
+                it.systemProperty("shots.dir", rootDir.resolve("screenshots").path)
                 it.systemProperty("repo.root", rootDir.resolve("../..").canonicalPath)
             }
         }
