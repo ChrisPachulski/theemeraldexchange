@@ -294,6 +294,14 @@ impl LiveMap {
 
     /// The on-disk manifest rewritten for the client, with this entry's
     /// stable segment URLs.
+    /// True once this session's playlist has listed a segment to its viewer.
+    pub fn has_served(&self, stream_id: &str, sub: &str, session_id: &str) -> bool {
+        let st = self.st.lock().unwrap();
+        st.cont
+            .get(&key(stream_id, sub))
+            .is_some_and(|c| c.session_id == session_id && c.last_served_max >= 0)
+    }
+
     pub fn rewrite(&self, text: &str, stream_id: &str, session_id: &str, sub: &str) -> String {
         let mut guard = self.st.lock().unwrap();
         let st = &mut *guard;

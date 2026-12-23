@@ -666,6 +666,40 @@ async fn a_late_track_costs_one_longer_probe_and_is_remembered() {
     assert_eq!(probes(&r.fake.argvs()[2]), "10M");
 }
 
+#[tokio::test]
+async fn a_channel_that_paused_starts_deep_and_the_rest_start_early() {
+    let r = r(LIVE);
+    let secs = Duration::from_secs;
+    r.remux.note_gap("1", secs(4)); // keyframe spacing
+    assert_eq!(r.remux.start_seconds("1"), 0.0);
+    r.remux.note_gap("1", secs(7));
+    r.remux.note_gap("1", secs(6)); // the longest one counts
+    assert_eq!(r.remux.start_seconds("1"), 8.0);
+    r.remux.note_gap("2", secs(60)); // never past the playlist wait
+    assert_eq!(r.remux.start_seconds("2"), DEEP_START_SECONDS);
+    assert_eq!(r.remux.start_seconds("3"), 0.0);
+}
+
+#[tokio::test]
+async fn a_stalled_feed_is_remembered_as_pausing() {
+    let fake = Fake::new(&format!(
+        "{OUTPUT}echo \"Opening 'seg_00000.ts' for writing\" >&2\n{LIVE}"
+    ));
+    let r = remux_with(fake, &[], Timings::default());
+    let s = r.start("79", "plex:test").unwrap();
+    r.launched(1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(r.remux.start_seconds("79"), 0.0);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(13)).await;
+    tokio::time::resume();
+    until("the stall ends the session", || {
+        !r.remux.is_active(&s.session_id)
+    })
+    .await;
+    assert_eq!(r.remux.start_seconds("79"), DEEP_START_SECONDS);
+}
+
 /// A dead channel's placeholder is often a short clip without sound. When it
 /// has ended by the time its missing track is read, it is not redialed.
 #[tokio::test]

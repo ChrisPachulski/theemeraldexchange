@@ -1581,7 +1581,17 @@ async fn remux_manifest(
         START_SEGMENTS
     };
     let deadline = Instant::now() + MANIFEST_WAIT;
-    while !remux_map::manifest_ready(&entry.manifest_path, wanted) && Instant::now() < deadline {
+    // A channel known to pause waits for a window that covers it, but only
+    // before this session's first answer: a player that has started would be
+    // starved by the wait. Asked anew each time round, as a sibling feed may
+    // have taken over.
+    let ready = |e: &remux_map::Entry| {
+        remux_map::manifest_ready(&e.manifest_path, wanted)
+            && (live.has_served(&id, &sub, &e.session_id)
+                || remux_map::listed_seconds(&e.manifest_path)
+                    >= live.remux.start_seconds(&e.dialed_stream_id))
+    };
+    while !ready(&entry) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
         if !owns() {
             return json_error(StatusCode::GONE, "session_gone");

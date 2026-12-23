@@ -53,6 +53,12 @@ const PROBE_FAST: &str = "1M";
 /// For feeds that declare a track late. Mapping is fixed once the probe ends:
 /// a track it could not describe stays missing for the whole launch.
 const PROBE_PATIENT: &str = "10M";
+/// Longer than any keyframe spacing seen on these feeds: the source paused.
+const PAUSE_GAP: Duration = Duration::from_secs(5);
+/// A channel seen pausing starts on a deep window again for this long.
+const PAUSE_MEMORY: Duration = Duration::from_secs(24 * 3600);
+/// The most media a start waits for, inside the 15 s playlist wait.
+const DEEP_START_SECONDS: f64 = 10.0;
 /// Media a feed must have published for an early stall to earn a retry.
 const EARLY_RETRY_SECONDS: f64 = 8.0;
 /// A provider can send keepalives forever without a single playable frame.
@@ -404,6 +410,8 @@ struct Shared {
     inner: Mutex<Inner>,
     reencode: Mutex<HashMap<String, Instant>>,
     film: Mutex<HashMap<String, Instant>>,
+    /// Feeds that paused: the longest gap between segments, and its expiry.
+    pauses: Mutex<HashMap<String, (Duration, Instant)>>,
     /// Feeds that declare a track after the short probe has ended.
     patient: Mutex<HashMap<String, Instant>>,
     activity: Mutex<Instant>,
@@ -491,6 +499,7 @@ impl Remux {
             inner: Mutex::default(),
             reencode: Mutex::default(),
             film: Mutex::default(),
+            pauses: Mutex::default(),
             patient: Mutex::default(),
             // A restart can land mid-evening: boot counts as viewer activity.
             activity: Mutex::new(Instant::now()),
@@ -670,6 +679,29 @@ impl Remux {
     /// True while this channel was recently seen padding film to 30 fps.
     pub fn is_film(&self, stream_id: &str) -> bool {
         remembered(&self.0.film, stream_id)
+    }
+
+    /// Remember a gap between two segments long enough to empty a player that
+    /// started early. Gaps inside the usual keyframe spacing are not pauses.
+    pub(crate) fn note_gap(&self, stream_id: &str, gap: Duration) {
+        if gap <= PAUSE_GAP {
+            return;
+        }
+        let now = Instant::now();
+        let mut pauses = self.0.pauses.lock().unwrap();
+        let known = pauses.get(stream_id).filter(|p| p.1 > now).map(|p| p.0);
+        let longest = known.map_or(gap, |k| k.max(gap));
+        pauses.insert(stream_id.into(), (longest, now + PAUSE_MEMORY));
+    }
+
+    /// Seconds of media a viewer of this channel should start with: none, or
+    /// enough to play through the longest pause it was lately seen to make.
+    pub fn start_seconds(&self, stream_id: &str) -> f64 {
+        let pauses = self.0.pauses.lock().unwrap();
+        pauses
+            .get(stream_id)
+            .filter(|p| p.1 > Instant::now())
+            .map_or(0.0, |p| (p.0.as_secs_f64() + 1.0).min(DEEP_START_SECONDS))
     }
 
     pub fn is_dead(&self, stream_id: &str) -> bool {
@@ -1107,6 +1139,7 @@ async fn supervise(
         let mut probe = Probe::new(plan.reencode, plan.patient, t.storm_window);
         let first_segment_deadline = spawned + FIRST_SEGMENT_LIMIT;
         let mut stall: Option<Instant> = None;
+        let mut last_segment: Option<Instant> = None;
         let mut term_kill: Option<Instant> = None;
         let mut stderr_open = true;
         let mut killed = false;
@@ -1226,6 +1259,9 @@ async fn supervise(
                                 if arm_stall {
                                     run.first_segment_ms.get_or_insert_with(|| spawned.elapsed().as_millis() as i64);
                                     run.segments += 1;
+                                    if let Some(at) = last_segment.replace(Instant::now()) {
+                                        remux.note_gap(&plan.stream_id, at.elapsed());
+                                    }
                                     // Opening the second file lists the first.
                                     if run.segments == 2 {
                                         run.first_listed_ms = Some(spawned.elapsed().as_millis() as i64);
@@ -1238,6 +1274,9 @@ async fn supervise(
                     }
                     _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if !killed && term_kill.is_none() && exited.is_none() => {
                         run.outcome = if run.segments == 0 { "startup_timeout" } else { "stall" };
+                        if let Some(at) = last_segment {
+                            remux.note_gap(&plan.stream_id, at.elapsed());
+                        }
                         let reason = if stall.is_none() {
                             format!("no first segment (startupMs={})", FIRST_SEGMENT_LIMIT.as_millis())
                         } else {

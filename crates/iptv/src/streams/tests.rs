@@ -1914,6 +1914,43 @@ async fn the_manifest_refuses_a_bad_id_or_token() {
     assert!(fake.pids().is_empty());
 }
 
+/// Two seconds of media at once, eight seconds half a second later.
+fn slow_window() -> String {
+    format!(
+        "printf '#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\nseg_00000.ts\n#EXTINF:1.0,\nseg_00001.ts\n' > index.m3u8\n\
+         sleep 0.5\n{SEGS}{LIVE}"
+    )
+}
+
+#[tokio::test]
+async fn a_channel_known_to_pause_starts_on_a_window_that_covers_it() {
+    let listed = |r: &Res| r.text().matches("#EXTINF").count();
+    let (t, _fake) = remux_setup(&slow_window()).await;
+    assert_eq!(listed(&t.watch("10").await), 2, "a clean channel");
+
+    let (t, _fake) = remux_setup(&slow_window()).await;
+    let remux = &t.state.streams.live.remux;
+    remux.note_gap("10", Duration::from_secs(7));
+    assert_eq!(listed(&t.watch("10").await), 4, "eight seconds cover seven");
+}
+
+#[tokio::test]
+async fn a_pause_seen_mid_watch_does_not_hold_back_the_playlist() {
+    let (t, _fake) = remux_setup(&format!(
+        "printf '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\nseg_00000.ts\n#EXTINF:1.0,\nseg_00001.ts\n' > index.m3u8\n{LIVE}"
+    ))
+    .await;
+    assert_eq!(t.watch("10").await.status, StatusCode::OK);
+    let remux = &t.state.streams.live.remux;
+    remux.note_gap("10", Duration::from_secs(7));
+    let asked = Instant::now();
+    assert_eq!(
+        t.get(&manifest_uri("10", "plex:42")).await.status,
+        StatusCode::OK
+    );
+    assert!(asked.elapsed() < Duration::from_secs(2));
+}
+
 #[tokio::test]
 async fn the_manifest_starts_a_remux_and_serves_stable_signed_segment_urls() {
     let (t, fake) = remux_setup(&format!("{SEGS}{LIVE}")).await;
