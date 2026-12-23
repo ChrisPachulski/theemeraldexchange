@@ -291,7 +291,7 @@ pub fn gate(
 }
 
 /// Liveness, unauthenticated (the compose healthcheck sends no header). The
-/// db path, principal mode and optimizer status need the event secret.
+/// db path, principal mode and tuner status need the event secret.
 async fn health(State(st): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let titles: i64 = sqlx::query_scalar("SELECT COUNT(*) AS c FROM titles")
         .fetch_one(&st.pool)
@@ -304,11 +304,8 @@ async fn health(State(st): State<AppState>, headers: HeaderMap) -> Result<Json<V
             .fetch_optional(&st.pool)
             .await?;
     let auth = secret_matches(&st.config, &headers);
-    let optimizer = if auth {
-        let path = st.config.holdout_path.clone();
-        tokio::task::spawn_blocking(move || crate::holdout::holdout_status(path.as_deref()))
-            .await
-            .unwrap_or_else(|_| json!({ "mode": "unknown" }))
+    let tuner = if auth {
+        crate::tuner::status(&st.pool).await?
     } else {
         Value::Null
     };
@@ -319,7 +316,7 @@ async fn health(State(st): State<AppState>, headers: HeaderMap) -> Result<Json<V
         "title_vectors": vecs,
         "active_model_version": version,
         "internal_principal_mode": auth.then(|| mode_name(&st.config.principal_mode)),
-        "optimizer": optimizer,
+        "tuner": tuner,
     })))
 }
 

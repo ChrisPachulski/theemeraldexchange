@@ -41,7 +41,6 @@ async fn fresh_dir_boots_migrates_and_serves_health() {
                 "INTERNAL_PRINCIPAL_SECRET",
                 "fresh-boot-principal-secret-zzzzzzzzzzzzzzzz",
             )
-            .env("RECOMMENDER_HOLDOUT_PATH", tmp.path().join("absent.jsonl"))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()

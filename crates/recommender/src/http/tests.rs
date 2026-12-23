@@ -200,12 +200,8 @@ struct App {
 async fn app(pairs: &[(&str, &str)]) -> App {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("exchange.db");
-    let absent = dir.path().join("absent-holdout.jsonl");
-    let (db_s, absent_s) = (db.display().to_string(), absent.display().to_string());
-    let mut all = vec![
-        ("RECOMMENDER_DB_PATH", db_s.as_str()),
-        ("RECOMMENDER_HOLDOUT_PATH", absent_s.as_str()),
-    ];
+    let db_s = db.display().to_string();
+    let mut all = vec![("RECOMMENDER_DB_PATH", db_s.as_str())];
     all.extend_from_slice(pairs);
     let config = config(&all);
     let pool = crate::db::open(&config.db_path).await.unwrap();
@@ -412,14 +408,12 @@ async fn health_gates_the_internal_fields() {
         assert_eq!(status, 200);
         assert_eq!(body["ok"], true);
         assert!(body["db_path"].is_null() && body["internal_principal_mode"].is_null());
-        assert!(body["optimizer"].is_null());
+        assert!(body["tuner"].is_null());
     }
     let (_, body) = a.send(get(Some(&"s".repeat(32)))).await;
     assert_eq!(body["db_path"], "<DB_PATH>");
     assert_eq!(body["internal_principal_mode"], "off");
-    assert!(
-        ["active", "record-only", "unknown"].contains(&body["optimizer"]["mode"].as_str().unwrap())
-    );
+    assert_eq!(body["tuner"], json!({"status": "never_ran", "at": null}));
 }
 
 #[tokio::test]
@@ -1248,6 +1242,34 @@ async fn score_mints_one_impression_id_per_response() {
     let (_, second) = a.post("/score", body).await;
     assert_ne!(second["impression_id"], first["impression_id"]);
     assert_eq!(ids_of(&second["items"]), ids_of(&first["items"]));
+}
+
+// /score is how the tuner learns the household's lists; the picks do not
+// depend on the date it now accepts.
+#[tokio::test]
+async fn score_keeps_the_lists_for_the_tuner() {
+    let (a, mut body) = scored_app().await;
+    let (_, plain) = a.post("/score", body.clone()).await;
+    let library = body["library"].as_array_mut().unwrap();
+    for item in library.iter_mut() {
+        item["added"] = json!("2030-01-02T03:04:05Z");
+    }
+    let id = library[0]["tmdb_id"].as_i64().unwrap();
+    let sub = body["sub"].as_str().unwrap().to_string();
+    let (status, dated) = a.post("/score", body).await;
+    assert_eq!(status, 200, "{dated}");
+    assert_eq!(ids_of(&dated["items"]), ids_of(&plain["items"]));
+    // Written beside the request, not on it.
+    for _ in 0..200 {
+        if let Some(h) = crate::household::load(&a.pool, &sub).await.unwrap() {
+            let mut rows = h.library["movie"].as_array().unwrap().iter();
+            if rows.any(|r| r["tmdbId"] == id && r["added"] == "2030-01-02T03:04:05Z") {
+                return;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the library was not kept");
 }
 
 #[tokio::test]
