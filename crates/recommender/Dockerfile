@@ -6,6 +6,13 @@
 # full workspace: the recommender depends on media-core and emerald-contracts.
 # CI builds this image; the NAS never compiles it.
 
+# BIN_SOURCE: 'builder' (default) compiles the binary in this Dockerfile, the
+# NAS fallback and tagged-release path. CI passes 'prebuilt': it compiles all
+# five service binaries once in one shared target directory
+# (scripts/ci-build-binaries.sh) and stages them in prebuilt/, so BuildKit
+# skips the builder stage here.
+ARG BIN_SOURCE=builder
+
 FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS builder
 
 WORKDIR /build
@@ -28,6 +35,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     if [ -z "${CARGO_BUILD_JOBS:-}" ]; then unset CARGO_BUILD_JOBS; fi \
  && cargo build --release -p recommender --bin eex-recommender \
  && cp /build/target/release/eex-recommender /usr/local/bin/eex-recommender
+
+# Prebuilt binary from the build context (see BIN_SOURCE above). The same cargo
+# command, compiler image and profile produce it, so the bytes match.
+FROM scratch AS prebuilt
+COPY --chmod=0755 prebuilt/eex-recommender /usr/local/bin/eex-recommender
+
+FROM ${BIN_SOURCE} AS bin
 
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
@@ -55,7 +69,7 @@ ADD --chown=10001:10001 --chmod=644 --checksum=sha256:953f9c0d463486b10a6871cc2f
 ADD --chown=10001:10001 --chmod=644 --checksum=sha256:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037 ${MINILM}/tokenizer.json /srv/minilm/tokenizer.json
 ADD --chown=10001:10001 --chmod=644 --checksum=sha256:53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db ${MINILM}/model.safetensors /srv/minilm/model.safetensors
 
-COPY --from=builder /usr/local/bin/eex-recommender /usr/local/bin/eex-recommender
+COPY --from=bin /usr/local/bin/eex-recommender /usr/local/bin/eex-recommender
 COPY --chmod=755 crates/recommender/docker-entrypoint.sh /usr/local/bin/recommender-entrypoint
 
 ENV RECOMMENDER_DB_PATH=/data/exchange.db

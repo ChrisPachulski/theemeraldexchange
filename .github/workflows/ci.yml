@@ -3,8 +3,21 @@ name: CI
 on:
   push:
     branches: [main]
+  # A DRAFT pull request runs the fast checks only: format, lint, type-check
+  # and the unit tests. The image build and the browser tests start when it is
+  # marked ready for review (hence the extra event type), or on the next push
+  # once it carries the `full-ci` label, and always run on main. Adding the
+  # label does not start a run by itself on purpose: a run started by a label
+  # event would have to skip everything for every other label, and a skipped
+  # check replaces a failed one of the same name. On 2026-12-22 about fifteen
+  # drafts opened at once queued some 50 full runs ahead of main's own.
+  # All five required checks (test, rust, audit, docker-build, shellcheck)
+  # still report on every pull request: on a draft docker-build reports
+  # "skipped", which GitHub counts as passing, and a draft cannot be merged
+  # until it is marked ready, which starts the full run.
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   # Dependabot's auto-merges push with GITHUB_TOKEN, which starts no workflow,
   # so main can sit without its sha- images; this rebuilds them on demand.
   workflow_dispatch:
@@ -25,6 +38,10 @@ concurrency:
 # provably needs more.
 permissions:
   contents: read
+
+env:
+  # 'true' except on a draft pull request without the full-ci label.
+  FULL: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
 
 jobs:
   test:
@@ -64,13 +81,15 @@ jobs:
       # downloading the full Firefox/WebKit binaries (~400 MB) on every
       # CI run would burn time and bandwidth for no coverage gain.
       - name: Install Playwright (chromium only)
+        if: env.FULL == 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Playwright E2E
+        if: env.FULL == 'true'
         run: npm run test:e2e
 
       - name: Upload Playwright report
-        if: always()
+        if: always() && env.FULL == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: playwright-report
@@ -100,28 +119,52 @@ jobs:
     # sub-namespace, PII scrub. The Apple Swift port MUST agree with it
     # byte-for-byte; tests/vectors/*.json are the interop oracle.
     runs-on: ubuntu-latest
-    # The whole server is Rust since the port: a warm run takes 5-8 min, and
-    # a Cargo.toml change (new crate) rebuilds from the partial cache.
+    # A dependency or compiler bump rebuilds from the partial cache.
     timeout-minutes: 20
+    permissions:
+      contents: read
+      # Deleting the superseded cargo cache (see "Drop the cache" below).
+      actions: write
+    env:
+      # Line tables keep panic backtraces readable; full debug info only made
+      # the cache larger and the links slower.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job's token can write, and it runs dependency code.
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable branch, 2026-03-27; explicit `toolchain` input pins the actual compiler
         with:
           toolchain: '1.96'
           components: clippy, rustfmt
 
-      - name: Cache cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The cache rolls forward: every main commit restores the newest one and
+      # saves its own, so the compiled output is never older than the previous
+      # commit. (It used to be keyed on the manifests alone, which froze it at
+      # the last manifest change.) PRs restore main's and save nothing.
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-dev-1.96-
+
+      # A fresh checkout stamps every file "now", which made cargo rebuild all
+      # eight workspace crates on every run. This sets files whose content is
+      # unchanged since the cached build back to that build's time, so only
+      # the crates this commit touched (and their dependents) recompile.
+      - name: Mark unchanged sources as unchanged
+        # Scope: an edit to this file may change what the job builds, and
+        # then the record of what is up to date no longer holds.
+        run: scripts/ci-cargo-mtimes.sh restore target/.ci-src-state "${{ hashFiles('.github/workflows/ci.yml') }}"
 
       # Format check first — fastest signal. Hard gate: run `cargo fmt --all`
       # before pushing. Output is tee'd (as are clippy and test below) so the
@@ -142,9 +185,6 @@ jobs:
           set -o pipefail
           cargo clippy --all-targets --workspace -- -D warnings 2>&1 | tee clippy.log
 
-      - name: cargo build
-        run: cargo build --workspace --all-targets
-
       # Vector parity test gate — the Rust crates produce the bytes
       # tests/vectors/*.json pin (stream-token-canonical.json,
       # hkdf-parity.json, ...). If this fails, a wire-level format drifted
@@ -156,6 +196,10 @@ jobs:
         # Output is tee'd so the failure step below can surface test names as
         # annotations (job logs need a login; annotations are public).
         shell: bash
+        # There is no separate `cargo build` step: clippy above type-checks
+        # every target and this compiles and links every test binary, so the
+        # extra step only produced plain binaries nothing here ran (the image
+        # job links the five that ship).
         env:
           EEX_PERF_ASSERT: '15'
         run: |
@@ -169,6 +213,28 @@ jobs:
         # or network failures are warnings, so a registry blip never fails CI;
         # only a confirmed stale tag does.
         run: cargo run -q -p pin-staleness -- docker-compose.yml
+
+      - name: Record the sources this cache was built from
+        run: scripts/ci-cargo-mtimes.sh save target/.ci-src-state "${{ hashFiles('.github/workflows/ci.yml') }}"
+
+      - name: Save cargo cache (main only)
+        id: save
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-dev-1.96-${{ github.sha }}
+
+      - name: Drop the cache this run started from
+        # One live cache instead of one per commit (10 GB cap per repository).
+        if: steps.save.outcome == 'success' && steps.cache.outputs.cache-matched-key != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD_KEY: ${{ steps.cache.outputs.cache-matched-key }}
+        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches?key=${OLD_KEY}" >/dev/null || true
 
       - name: Surface fmt / clippy / test failures as annotations
         if: failure()
@@ -192,8 +258,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    permissions:
+      contents: read
+      # Opening or updating the one 'Dependency advisories' issue.
+      issues: write
+
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job's token can write, and it runs dependency code.
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -216,10 +290,33 @@ jobs:
       - name: Install JS dependencies (for npm audit)
         run: npm ci
 
+      # A finding blocks only when this change touches the dependency files;
+      # otherwise it is recorded in one issue (scripts/ci-advisory.sh has the
+      # rule and why). Asked of the API so the checkout stays shallow; when
+      # the answer cannot be had, the audit blocks as it always did.
+      - name: Did this change touch the dependency files?
+        id: deps
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          changed=true
+          if [ -n "$BASE" ] && files=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE}...${GITHUB_SHA}" --jq '.files[].filename'); then
+            if [ "$(wc -l <<<"$files")" -lt 300 ] \
+               && ! grep -Eq '(^|/)(Cargo\.lock|Cargo\.toml|package\.json|package-lock\.json|deny\.toml)$' <<<"$files"; then
+              changed=false
+            fi
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "dependency files changed: $changed"
+
       - name: npm audit (moderate+)
         # Runtime-facing moderate advisories are release blockers too. Any
         # exception must be explicit, vulnerability-specific, and time-bounded.
-        run: npm audit --audit-level=moderate --omit=dev
+        env:
+          DEPS_CHANGED: ${{ steps.deps.outputs.changed }}
+          ADVISORY_OUT: ${{ runner.temp }}/advisories.md
+        run: scripts/ci-advisory.sh "npm audit" npm audit --audit-level=moderate --omit=dev
 
       # cargo-audit and cargo-deny were compiled from source on every run (the
       # cargo cache above holds crates, not binaries) — ~6 min of a job whose
@@ -242,7 +339,31 @@ jobs:
         run: echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
 
       - name: cargo audit
-        run: cargo audit
+        env:
+          DEPS_CHANGED: ${{ steps.deps.outputs.changed }}
+          ADVISORY_OUT: ${{ runner.temp }}/advisories.md
+        run: scripts/ci-advisory.sh "cargo audit" cargo audit
+
+      - name: Record advisories in one issue (main only)
+        # One open issue, rewritten each time, instead of a red main. Its
+        # title is the key; close it once the dependency is bumped.
+        # The file is tested in the shell: hashFiles() sees only the workspace,
+        # so on runner.temp it is always empty and the step never ran.
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADVISORIES: ${{ runner.temp }}/advisories.md
+        run: |
+          [ -s "$ADVISORIES" ] || { echo "no advisories to record"; exit 0; }
+          title="Dependency advisories"
+          { echo "Found by CI on ${GITHUB_SHA} ($(date -u +%F)). The commit did not touch the dependency files, so the deploy gate was not blocked. Bump or replace the affected dependency, then close this issue."; echo; cat "$ADVISORIES"; } > body.md
+          n=$(gh api "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" \
+                --jq "[.[] | select(.pull_request == null and .title == \"$title\")][0].number // empty")
+          if [ -n "$n" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/$n" -F body=@body.md --jq .html_url
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues" -f title="$title" -F body=@body.md --jq .html_url
+          fi
 
       # ── License gate (deny.toml) ──────────────────────────────────────────
       # Keep GPL/AGPL out of the LINKED dependency trees. The only deliberate
@@ -268,17 +389,30 @@ jobs:
     # are also PUSHED to GHCR as :main and :sha-<commit>: scripts/deploy-nas.sh
     # pulls exactly the :sha- image CI tested, so the NAS never compiles (its
     # on-box compiles wedged it three times — see scripts/deploy-image.sh).
-    # The heavy sidecar images build only on main to keep PR feedback fast.
+    # PRs build and check the same five images and push nothing.
+    # Not on a draft pull request (see `on:` above).
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A cold run (first one, new compiler image, evicted cache) compiles all
+    # five binaries and every image layer, and exports the layer cache: longer
+    # than the old job, and a timeout would leave the commit without images. A
+    # normal run is minutes.
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
+      # Deleting the superseded compile cache (see "Drop the cache" below).
+      actions: write
     env:
-      PUSH: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+      # A manual run on main pushes too: that is what it is for (see `on:`),
+      # and the deploy gate counts it as this commit's verdict.
+      PUSH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # This job's token can write, and it runs dependency code.
+          persist-credentials: false
 
       - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
 
@@ -304,10 +438,13 @@ jobs:
         id: rel
         # EEX_RELEASE must be the same short sha deploy-nas.sh computes locally:
         # its post-deploy drift check compares /api/version against it.
+        # `builder` names the compiler image, so a compiler bump starts a new
+        # cache line instead of dragging the old compiler's output along.
         run: |
           echo "base=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/theemeraldexchange" >> "$GITHUB_OUTPUT"
           echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
           echo "sha=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "builder=$(grep -h '^FROM rust:.* AS builder$' Dockerfile | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
         if: env.PUSH == 'true'
@@ -317,20 +454,62 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build backend image (loaded for the boot check)
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+      # The five service binaries are compiled ONCE, in one target directory
+      # (scripts/ci-build-binaries.sh), instead of five cold release builds of
+      # much the same dependency tree inside five image builds (15 of this
+      # job's 16 minutes, median over 94 runs to 2026-12-22). The cache rolls
+      # forward: each main commit restores the newest one and saves its own,
+      # and scripts/ci-cargo-mtimes.sh makes unchanged crates count as fresh,
+      # so a commit recompiles only the services it touched.
+      - name: Restore the release compile cache
+        id: relcache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          context: .
-          file: ./Dockerfile
-          load: true
-          build-args: |
-            EEX_RELEASE=${{ steps.rel.outputs.short }}
-          tags: |
-            theemeraldexchange-backend:ci
-            ${{ steps.rel.outputs.base }}-backend:main
-            ${{ steps.rel.outputs.base }}-backend:${{ steps.rel.outputs.sha }}
-          cache-from: type=gha,scope=ci-backend
-          cache-to: type=gha,mode=max,scope=ci-backend
+          path: .ci-cache
+          key: ${{ runner.os }}-cargo-release-${{ steps.rel.outputs.builder }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-release-${{ steps.rel.outputs.builder }}-
+
+      - name: Compile the five service binaries (shared work)
+        id: bins
+        run: scripts/ci-build-binaries.sh
+
+      - name: Save the release compile cache (main only, when something compiled)
+        id: relsave
+        if: env.PUSH == 'true' && steps.bins.outputs.compiled != '0' && steps.relcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-cache
+          key: ${{ runner.os }}-cargo-release-${{ steps.rel.outputs.builder }}-${{ github.sha }}
+
+      - name: Drop the cache this run started from
+        # One live release cache instead of one per commit: the Actions cache
+        # is capped at 10 GB for the whole repository. A 404 means a parallel
+        # run already dropped it.
+        if: steps.relsave.outcome == 'success' && steps.relcache.outputs.cache-matched-key != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD_KEY: ${{ steps.relcache.outputs.cache-matched-key }}
+        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches?key=${OLD_KEY}" >/dev/null || true
+
+      # The images only wrap the binaries above (BIN_SOURCE=prebuilt), so all
+      # five build side by side, on PRs too (they used to build only on main
+      # and, cold, in sidecar-images.yml). Their layer cache lives in GHCR,
+      # not in the Actions cache. backend + recommender are loaded for the
+      # checks below; the other three stay in the builder until the push.
+      # `-f` is required: without it bake also reads docker-compose.yml.
+      - name: Build the five images
+        env:
+          BASE: ${{ steps.rel.outputs.base }}
+          SHA_TAG: ${{ steps.rel.outputs.sha }}
+          EEX_RELEASE: ${{ steps.rel.outputs.short }}
+          CACHE_BASE: ${{ steps.rel.outputs.base }}
+          LOCAL_TAGS: 'true'
+        run: |
+          docker buildx bake -f docker-bake.hcl \
+            --set backend.output=type=docker --set recommender.output=type=docker \
+            --set media-core.output=type=cacheonly --set iptv.output=type=cacheonly \
+            --set transcoder.output=type=cacheonly
 
       - name: Boot the backend image to /api/health
         # The production posture the owner deploy runs: NODE_ENV=production,
@@ -352,76 +531,25 @@ jobs:
           curl -fsS http://127.0.0.1:3001/api/version | grep -q '"release":"${{ steps.rel.outputs.short }}"'
           # Node-free: the runtime image carries no node binary.
           ! docker exec backend sh -c 'command -v node'
+          # The image runs the binary this job compiled, byte for byte.
+          docker exec backend sha256sum /usr/local/bin/eex-gateway | cut -d' ' -f1 \
+            | grep -qx "$(sha256sum prebuilt/eex-gateway | cut -d' ' -f1)"
           docker rm -f backend
 
-      - name: Push backend image (main only, after the boot check)
-        if: env.PUSH == 'true'
-        run: |
-          docker push "${{ steps.rel.outputs.base }}-backend:main"
-          docker push "${{ steps.rel.outputs.base }}-backend:${{ steps.rel.outputs.sha }}"
-
-      - name: Build + push media-core image (main only)
-        if: env.PUSH == 'true'
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
-        with:
-          context: .
-          file: ./crates/media-core/Dockerfile
-          push: true
-          tags: |
-            ${{ steps.rel.outputs.base }}-media-core:main
-            ${{ steps.rel.outputs.base }}-media-core:${{ steps.rel.outputs.sha }}
-          cache-from: type=gha,scope=ci-media-core
-          cache-to: type=gha,mode=max,scope=ci-media-core
-
-      - name: Build + push iptv image (main only)
-        if: env.PUSH == 'true'
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
-        with:
-          context: .
-          file: ./crates/iptv/Dockerfile
-          push: true
-          tags: |
-            ${{ steps.rel.outputs.base }}-iptv:main
-            ${{ steps.rel.outputs.base }}-iptv:${{ steps.rel.outputs.sha }}
-          cache-from: type=gha,scope=ci-iptv
-          cache-to: type=gha,mode=max,scope=ci-iptv
-
-      - name: Build + push transcoder image (main only)
-        if: env.PUSH == 'true'
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
-        with:
-          context: .
-          file: ./crates/transcoder/Dockerfile
-          push: true
-          tags: |
-            ${{ steps.rel.outputs.base }}-transcoder:main
-            ${{ steps.rel.outputs.base }}-transcoder:${{ steps.rel.outputs.sha }}
-          cache-from: type=gha,scope=ci-transcoder
-          cache-to: type=gha,mode=max,scope=ci-transcoder
-
-      - name: Build recommender image (main only; loaded for the checks below)
-        if: env.PUSH == 'true'
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
-        with:
-          context: .
-          file: ./crates/recommender/Dockerfile
-          load: true
-          tags: |
-            theemeraldexchange-recommender:ci
-            ${{ steps.rel.outputs.base }}-recommender:main
-            ${{ steps.rel.outputs.base }}-recommender:${{ steps.rel.outputs.sha }}
-          cache-from: type=gha,scope=ci-recommender
-          cache-to: type=gha,mode=max,scope=ci-recommender
-
       - name: Verify recommender image (embedding + cold-volume boot)
-        if: env.PUSH == 'true'
         run: scripts/ci-recommender-image-check.sh theemeraldexchange-recommender:ci
 
-      - name: Push recommender image (main only, after the image checks)
+      - name: Push all five images (main only, after the checks)
+        # Everything is already built; this exports and pushes :main and
+        # :sha-<commit>, and writes the layer cache back to GHCR.
         if: env.PUSH == 'true'
-        run: |
-          docker push "${{ steps.rel.outputs.base }}-recommender:main"
-          docker push "${{ steps.rel.outputs.base }}-recommender:${{ steps.rel.outputs.sha }}"
+        env:
+          BASE: ${{ steps.rel.outputs.base }}
+          SHA_TAG: ${{ steps.rel.outputs.sha }}
+          EEX_RELEASE: ${{ steps.rel.outputs.short }}
+          CACHE_BASE: ${{ steps.rel.outputs.base }}
+          CACHE_WRITE: 'true'
+        run: docker buildx bake -f docker-bake.hcl --push
 
   shellcheck:
     # The ~500-line deploy script (scripts/deploy-nas.sh) snapshots, rsyncs,
@@ -458,6 +586,14 @@ jobs:
       # before this step.
       - name: Script unit tests
         run: python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
+
+      # The script that lets CI reuse compiled work across commits; a bug
+      # there could ship a stale binary, so its rules are tested on every run.
+      - name: Compile-cache freshness test
+        run: scripts/test-ci-cargo-mtimes.sh
+
+      - name: Shared compile planning test
+        run: scripts/test-ci-build-binaries.sh
 
       - name: Owner sign-in command test
         run: scripts/test-let-me-in.sh

@@ -76,19 +76,21 @@ fn over_release_floors_at_zero_and_partial_release_trims_the_oldest() {
     assert_eq!(l.pending_bytes(&f), 2.5 * GB);
 }
 
-#[tokio::test]
+// On the paused clock (the ledger reads tokio's): with real sleeps, "50 ms
+// into a 150 ms TTL" was past the TTL whenever the runner stalled the test.
+#[tokio::test(start_paused = true)]
 async fn a_leaked_reservation_self_heals_after_the_ttl() {
     capture_logs();
-    let l = Ledger::with_ttl("sonarr", MIN_FREE, Duration::from_millis(150));
+    let l = Ledger::with_ttl("sonarr", MIN_FREE, RESERVATION_TTL);
     let f = folder(MIN_FREE + 10.0 * GB);
     assert!(l.reserve(&f, 5.0 * GB));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::advance(RESERVATION_TTL - Duration::from_millis(1)).await;
     assert_eq!(
         l.pending_bytes(&f),
         5.0 * GB,
         "a live grab is never expired early"
     );
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    tokio::time::advance(Duration::from_millis(1)).await;
     assert_eq!(l.pending_bytes(&f), 0.0);
     assert_eq!(l.available_bytes(&f), f.free_space);
     assert!(l.reserve(&f, 5.0 * GB));
