@@ -142,6 +142,9 @@ type Props = {
    *  primary "Play Direct here" button that streams it in-browser (direct-play
    *  or transcoded HLS) instead of bouncing to Plex. */
   onPlayDirect?: () => void
+  /** Why there is no onPlayDirect yet: the local library has not answered
+   *  ('pending') or its answer failed ('failed'). Unset once it has answered. */
+  playCheck?: 'pending' | 'failed'
   /** Label for the direct-play button (e.g. "Resume · 42 min left" for a
    *  movie, "Resume S1E2" for a show). Defaults to "Play Direct here". */
   playDirectLabel?: string
@@ -201,6 +204,7 @@ export function DetailModal({
   upgrading,
   playUrl,
   onPlayDirect,
+  playCheck,
   playDirectLabel,
   unavailableNote,
   advanced,
@@ -397,9 +401,16 @@ export function DetailModal({
                 {/* A TV cannot follow a link into another app. When Plex is the
                     only way to play this title, say so rather than show a
                     button that goes nowhere. */}
-                {inLibrary && playUrl && isTvMode() && !onPlayDirect && (
+                {inLibrary && playUrl && isTvMode() && !onPlayDirect && !playCheck && (
                   <span className="detail__btn detail__btn--note" role="status">
                     Plays in Plex only. Open the Plex app on this TV to watch it.
+                  </span>
+                )}
+                {/* Only the library can say a title is Plex-only. If it did
+                    not answer, say that instead of guessing. */}
+                {inLibrary && !onPlayDirect && playCheck === 'failed' && (
+                  <span className="detail__btn detail__btn--note" role="alert">
+                    Couldn’t check what can be played here.
                   </span>
                 )}
               </div>

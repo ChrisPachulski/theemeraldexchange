@@ -194,3 +194,130 @@ test('sheets and dialogs: nothing is highlighted until the sheet has its content
   seen = (await highlights(page)).filter((n) => !/^BUTTON:Account/.test(n))
   expect(seen.length, seen.join(' -> ')).toBe(1)
 })
+
+test('Live, Channels view: the guide button and the star drawn on a channel card are reachable, and the row still runs card to card', async ({ page }) => {
+  await installTvMocks(page)
+  await page.goto('/?tv=1#/live')
+  const remote = new Remote(page)
+  await remote.goTo(page.getByRole('button', { name: 'Channels', exact: true }))
+  await remote.ok()
+  const cards = page.locator('button[aria-label^="Watch "][aria-label$=" live"]')
+  await expect(cards.first()).toBeVisible()
+  await remote.goTo(cards.first())
+  const name = ((await cards.first().getAttribute('aria-label')) ?? '').replace(/^Watch | live$/g, '')
+  // Right runs along the row of cards, not into the first card's corners.
+  await page.keyboard.press('ArrowRight')
+  await expect(cards.nth(1)).toBeFocused()
+  await page.keyboard.press('ArrowLeft')
+  await expect(cards.first()).toBeFocused()
+  await remote.goTo(page.getByRole('button', { name: `Open guide for ${name}` }))
+  await remote.goTo(cards.first())
+  await remote.goTo(page.getByRole('button', { name: new RegExp(`^(Favorite|Unfavorite) ${name}$`) }))
+  await remote.goTo(cards.first())
+})
+
+// ── Failed answers are said out loud, with Retry ──────────────────────────
+
+/** `path` answers 500 until the returned function is called. */
+async function failing(page: Page, path: string | RegExp) {
+  let broken = true
+  await page.route('**/api/**', (route) => {
+    const p = new URL(route.request().url()).pathname
+    const hit = typeof path === 'string' ? p === path : path.test(p)
+    if (broken && hit && route.request().method() === 'GET') return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' })
+    return route.fallback()
+  })
+  return () => {
+    broken = false
+  }
+}
+
+test('a show whose episodes fail to load says so with Retry, and never claims Plex-only', async ({ page }) => {
+  await installTvMocks(page)
+  const mend = await failing(page, /^\/api\/media\/shows\/\d+\/episodes$/)
+  await page.goto('/?tv=1#/tv/2')
+  const sheet = page.getByRole('dialog').filter({ hasText: 'Breaking Bad' }).first()
+  await expect(sheet).toBeVisible()
+  const notice = sheet.getByRole('alert').filter({ hasText: 'couldn’t be loaded' })
+  await expect(notice).toBeVisible({ timeout: 15_000 })
+  await expect(sheet.getByText(/Plays in Plex only/)).toHaveCount(0)
+  await expect(sheet.getByText('Couldn’t check what can be played here.')).toBeVisible()
+  await expect(sheet.getByRole('button', { name: /^(Play|Resume) S\d+E\d+/ })).toHaveCount(0)
+  // The server recovers; Retry, by remote, brings the play action.
+  mend()
+  await new Remote(page).goTo(notice.getByRole('button', { name: 'Retry' }))
+  await page.keyboard.press('Enter')
+  await expect(sheet.getByRole('button', { name: /^(Play|Resume) S\d+E\d+/ })).toBeVisible({ timeout: 15_000 })
+  await expect(notice).toHaveCount(0)
+  await expect(sheet.getByText('Couldn’t check what can be played here.')).toHaveCount(0)
+})
+
+test('a film whose library check fails does not claim Plex-only either', async ({ page }) => {
+  await installTvMocks(page)
+  await page.route('**/api/plex/library-links', (r) =>
+    r.fulfill({ contentType: 'application/json', body: JSON.stringify({ movie: { byTmdb: { '604': '40004' }, byTvdb: {}, byImdb: {} }, tv: { byTmdb: {}, byTvdb: {}, byImdb: {} } }) }),
+  )
+  await page.route('**/api/plex/server-id', (r) => r.fulfill({ contentType: 'application/json', body: '{"serverId":"srv-1"}' }))
+  const mend = await failing(page, '/api/media/movies')
+  await page.goto('/?tv=1#/movies/4')
+  const sheet = page.getByRole('dialog').first()
+  await expect(sheet).toBeVisible()
+  const notice = sheet.getByRole('alert').filter({ hasText: 'couldn’t be loaded' })
+  await expect(notice).toBeVisible({ timeout: 15_000 })
+  await expect(sheet.getByText(/Plays in Plex only/)).toHaveCount(0)
+  mend()
+  await new Remote(page).goTo(notice.getByRole('button', { name: 'Retry' }))
+  await page.keyboard.press('Enter')
+  await expect(sheet.getByRole('button', { name: /Play Direct here|^Resume/ })).toBeVisible({ timeout: 15_000 })
+  await expect(notice).toHaveCount(0)
+})
+
+const SECTIONS: Array<[string, string]> = [
+  ['home', '/api/iptv/favorites'],
+  ['home', '/api/suggestions/tv'],
+  ['home', '/api/radarr/api/v3/movie'],
+  ['home', '/api/sonarr/api/v3/series'],
+  ['home', '/api/watchlist'],
+  ['home', '/api/iptv/epg/now'],
+  ['search', '/api/radarr/api/v3/movie'],
+  ['tv', '/api/sonarr/api/v3/series'],
+  ['tv', '/api/media/shows'],
+  ['tv', '/api/media/watch'],
+  ['movies', '/api/radarr/api/v3/movie'],
+  ['movies', '/api/media/movies'],
+  ['movies', '/api/suggestions/movie'],
+  ['live', '/api/iptv/live'],
+  ['live', '/api/iptv/categories'],
+  ['live', '/api/iptv/favorites'],
+  ['live', '/api/iptv/epg/grid'],
+  ['downloads', '/api/sab/api'],
+  ['downloads', '/api/sonarr/api/v3/queue'],
+  ['downloads', '/api/radarr/api/v3/queue'],
+  ['downloads', '/api/grabs/recent'],
+  ['users', '/api/users'],
+  ['youtube', '/api/media/youtube/videos'],
+  ['music', '/api/media/music/artists'],
+  ['tv/2', '/api/sonarr/api/v3/episode'],
+  ['tv/2', '/api/tmdb/credits'],
+  ['tv/2', '/api/tmdb/related'],
+  ['movies/4', '/api/tmdb/credits'],
+  ['movies/4', '/api/tmdb/videos'],
+]
+
+for (const [screen, path] of SECTIONS) {
+  test(`failed answer is said with Retry: ${screen} ${path}`, async ({ page }) => {
+    await installTvMocks(page)
+    const mend = await failing(page, path)
+    await page.goto(`/?tv=1#/${screen}`)
+    const notice = page.getByRole('alert').filter({ hasText: 'couldn’t be loaded' })
+    await expect(notice).toBeVisible({ timeout: 15_000 })
+    const retry = notice.getByRole('button', { name: 'Retry' })
+    // The notice sits under the account control (under Close in a sheet).
+    await expect(page.locator(':focus')).toHaveCount(1)
+    await new Remote(page).goTo(retry)
+    // The server recovers; Retry asks again.
+    mend()
+    await page.keyboard.press('Enter')
+    await expect(notice).toHaveCount(0, { timeout: 15_000 })
+  })
+}

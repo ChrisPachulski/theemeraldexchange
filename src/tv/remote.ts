@@ -25,6 +25,7 @@ const CONTROL_SEL =
   '[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=checkbox],[role=switch],[role=slider],[role=radio],[tabindex]'
 const OVERLAY_SEL = '[data-tv-layer],dialog[open],[role=dialog],[role=menu],[popover]'
 const PLAYER_SEL = '.iptv-player-modal'
+const NOTICE_SEL = '.tv-failed'
 const TEXT_TYPES = /^(text|search|email|url|tel|password|number|)$/
 
 let nativeIme = false
@@ -140,7 +141,7 @@ function firstByPosition(root: ParentNode): HTMLElement | null {
     let s = r.top + r.left * 0.3
     // The screen's own content comes before chrome pinned over it (a bar of
     // section buttons), as long as that content is on screen.
-    if (fixedLayer(el) || r.top >= window.innerHeight || r.bottom <= 0) s += 100_000
+    if (fixedLayer(el) || el.closest(NOTICE_SEL) || r.top >= window.innerHeight || r.bottom <= 0) s += 100_000
     if (s < bestScore) {
       bestScore = s
       best = el
@@ -168,7 +169,7 @@ function initialTarget(scope: HTMLElement | null): HTMLElement | null {
     if (primary) return primary
     const preferred = scope.querySelector<HTMLElement>('[autofocus]')
     if (preferred && shown(preferred)) return preferred
-    const all = controlsIn(scope)
+    const all = controlsIn(scope).filter((el) => !el.closest(NOTICE_SEL))
     return all.filter((el) => !isCloseButton(el))[0] ?? all[0] ?? scope
   }
   const place = lastFocus.get(routeKey())
@@ -217,6 +218,10 @@ function scrollParent(el: Element, horizontal: boolean): Element | null {
  *  entry bar, a dock), or null for page content. Walks offsetParent, which
  *  ends at a fixed box, so it costs a handful of steps. */
 function fixedLayer(el: HTMLElement): Element | null {
+  // The "couldn't be loaded" notice floats, but belongs to the screen or
+  // sheet it is in: arrows treat it as part of that content.
+  const notice = el.closest<HTMLElement>(NOTICE_SEL)
+  if (notice) return notice.parentElement && notice.parentElement !== document.body ? fixedLayer(notice.parentElement) : null
   let node: HTMLElement | null = el
   let last: HTMLElement = el
   while (node) {
@@ -231,14 +236,17 @@ function fixedLayer(el: HTMLElement): Element | null {
  *  layer only wins when nothing on the origin's own layer lies that way. */
 const OTHER_LAYER = 1_000_000
 
-function tryMove(from: Box, origin: HTMLElement | null, scope: ParentNode, dir: Direction, layer: Element | null): boolean {
+function tryMove(from: Box, origin: HTMLElement | null, scope: ParentNode, dir: Direction, layer: Element | null, sameLayerOnly = false): boolean {
   let best: HTMLElement | null = null
   let bestScore = Infinity
   for (const el of controlsIn(scope)) {
     if (el === origin) continue
     let s = score(from, box(el), dir)
     if (s === Infinity) continue
-    if (fixedLayer(el) !== layer) s += OTHER_LAYER
+    if (fixedLayer(el) !== layer) {
+      if (sameLayerOnly) continue
+      s += OTHER_LAYER
+    }
     if (s < bestScore) {
       bestScore = s
       best = el
@@ -263,23 +271,31 @@ function move(dir: Direction): boolean {
   }
   const from = box(active)
   const layer = fixedLayer(active)
-  if (tryMove(from, active, root, dir, layer)) return true
+  // The screen's own content first; more of it may only exist once scrolled
+  // to (a virtualised list). Chrome pinned over the page (a bar, a notice)
+  // is where an arrow goes when the content has nothing more that way.
+  if (tryMove(from, active, root, dir, layer, true)) return true
+  // From pinned chrome there is nothing to scroll into view: straight on to
+  // whatever lies that way.
+  if (layer) return tryMove(from, active, root, dir, layer)
   const horizontal = dir === 'left' || dir === 'right'
   const scroller = scrollParent(active, horizontal)
-  if (!scroller) return false
+  if (!scroller) return tryMove(from, active, root, dir, layer)
   const before = horizontal ? scroller.scrollLeft : scroller.scrollTop
   const sign = dir === 'right' || dir === 'down' ? 1 : -1
   const step = sign * Math.round((horizontal ? scroller.clientWidth : scroller.clientHeight) * 0.6)
   if (horizontal) scroller.scrollLeft = before + step
   else scroller.scrollTop = before + step
   const moved = (horizontal ? scroller.scrollLeft : scroller.scrollTop) - before
-  if (moved === 0) return false
+  if (moved === 0) return tryMove(from, active, root, dir, layer)
   const shifted: Box = horizontal
     ? { ...from, left: from.left - moved, right: from.right - moved }
     : { ...from, top: from.top - moved, bottom: from.bottom - moved }
   window.setTimeout(() => {
     const still = document.activeElement === active && active.isConnected ? active : null
-    tryMove(shifted, still, root, dir, layer)
+    // Fixed chrome did not move with the scroll: measure it from where the
+    // origin is now, not from the shifted box.
+    if (!tryMove(shifted, still, root, dir, layer, true) && still) tryMove(box(still), still, root, dir, layer)
   }, 60)
   return true
 }
@@ -714,7 +730,7 @@ function contentTarget(): HTMLElement | null {
   const preferred = main.querySelector<HTMLElement>('[data-tv-autofocus]')
   if (preferred && shown(preferred)) return preferred
   const first = firstByPosition(main)
-  return first && !fixedLayer(first) ? first : null
+  return first && !fixedLayer(first) && !first.closest(NOTICE_SEL) ? first : null
 }
 
 /** Place the opening highlight if the scope is ready for it. True when

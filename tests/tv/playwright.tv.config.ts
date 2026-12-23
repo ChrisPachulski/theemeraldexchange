@@ -17,7 +17,7 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   reporter: 'list',
-  timeout: 15 * 60_000,
+  timeout: 45 * 60_000,
   use: {
     ...devices['Desktop Chrome'],
     viewport: { width: 1920, height: 1080 },

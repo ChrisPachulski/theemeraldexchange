@@ -11,7 +11,8 @@ import { TvPairing } from './TvPairing'
 const world = vi.hoisted(() => ({ configured: true, packaged: false, signedOut: false, retrySession: vi.fn(), setBase: vi.fn() }))
 vi.mock('../lib/auth', () => ({ useAuth: () => ({ retrySession: world.retrySession }) }))
 vi.mock('./packaged', () => ({ isPackagedClient: () => world.packaged, takeSignedOutNotice: () => world.signedOut }))
-vi.mock('../lib/api/base', () => ({
+vi.mock('../lib/api/base', async (original) => ({
+  serverCandidates: (await original<typeof import('../lib/api/base')>()).serverCandidates,
   apiUrl: (path: string) => `https://api.example.test${path}`,
   apiBaseConfigured: () => world.configured,
   setRuntimeApiBase: world.setBase,
@@ -151,7 +152,7 @@ describe('a TV that has no server yet', () => {
     const connect = screen.getByRole('button', { name: 'Connect' })
     fireEvent.change(field, { target: { value: 'ftp://home.example.test' } })
     fireEvent.click(connect)
-    expect(screen.getByRole('alert')).toHaveTextContent('starting with https://')
+    expect(screen.getByRole('alert')).toHaveTextContent('That is not a server address')
     expect(reload).not.toHaveBeenCalled()
     fireEvent.change(field, { target: { value: 'https://home.example.test' } })
     fireEvent.click(connect)

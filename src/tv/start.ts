@@ -1,3 +1,5 @@
+import { queryClient } from '../lib/queryClient'
+import { installFailureNotice } from './failures'
 import { installFontFloor } from './fontFloor'
 import { installRemote } from './remote'
 
@@ -5,4 +7,5 @@ import { installRemote } from './remote'
 export function startTv() {
   installFontFloor()
   installRemote()
+  installFailureNotice(queryClient)
 }

@@ -55,6 +55,20 @@ const OVERLAY_STEPS: Record<RouteName, string[][]> = {
   music: [['.user-menu__trigger']],
 }
 
+/** A screen's other views: every switch found by VIEW_SWITCH (a segmented
+ *  control, a tab strip other than the letter index) is clicked in turn by
+ *  script, and the walk is repeated in the view it leads to. EXTRA_VIEWS adds
+ *  the drill-downs a switch does not reach. The default view is the route's
+ *  own entry. */
+const VIEW_SWITCH = 'main [role=tablist]:not(.alpha) [role=tab], main [role=group] > button[aria-pressed]'
+const MAX_VIEWS = 8
+const EXTRA_VIEWS: Partial<Record<RouteName, Array<{ name: string; steps: string[] }>>> = {
+  music: [
+    { name: 'albums of the first artist', steps: ['[aria-label="Artists"] button'] },
+    { name: 'tracks of the first album', steps: ['[aria-label="Artists"] button', '[aria-label="Albums"] button'] },
+  ],
+}
+
 const BACK_INPUTS = ['Escape', 'BrowserBack', 'Backspace', 'tizen10009', 'webos461', 'history.back'] as const
 type BackInput = (typeof BACK_INPUTS)[number]
 
@@ -342,6 +356,53 @@ test('measure the 9 routes with a 5-key remote', async ({ page }) => {
     const tvMode = await page.evaluate(() => document.documentElement.classList.contains('tv'))
     const text = await page.evaluate(() => (window as unknown as { __tvm: Probe }).__tvm.text())
     const nav = await walk(page)
+    // The other views of the same screen.
+    const views: Record<string, { controls: number; reachable: number; unreached: string[] }> = {}
+    const switches = await page.evaluate(
+      (sel) => Array.from(document.querySelectorAll<HTMLElement>(sel)).map((el) => (el.getAttribute('aria-label') ?? el.textContent ?? '').trim()),
+      VIEW_SWITCH,
+    )
+    const plans: Array<{ name: string; run: () => Promise<boolean> }> = switches.slice(0, MAX_VIEWS).map((name, i) => ({
+      name: `switch: ${name}`,
+      run: () =>
+        page.evaluate(
+          ([sel, index]) => {
+            const el = document.querySelectorAll<HTMLElement>(sel as string)[index as number]
+            if (!el) return false
+            el.click()
+            return true
+          },
+          [VIEW_SWITCH, i] as const,
+        ),
+    }))
+    for (const extra of EXTRA_VIEWS[route] ?? []) {
+      plans.push({
+        name: extra.name,
+        run: async () => {
+          for (const step of extra.steps) {
+            const ok = await page.evaluate((sel) => {
+              const el = document.querySelector<HTMLElement>(sel)
+              if (!el) return false
+              el.click()
+              return true
+            }, step)
+            if (!ok) return false
+            await page.waitForTimeout(900)
+          }
+          return true
+        },
+      })
+    }
+    for (const plan of plans) {
+      await page.goto(`/?tv=1#/${route}`)
+      await settle(page, route)
+      await installProbe(page)
+      if (!(await plan.run())) continue
+      await settle(page, route)
+      const v = await walk(page)
+      views[plan.name] = { controls: v.controls, reachable: v.reachable, unreached: v.unreached }
+      console.log(`${route} / ${plan.name}: controls=${v.controls} reachable=${v.reachable}`)
+    }
     const back: Record<string, { previousScreen: boolean; closesOverlay: boolean | 'no-overlay' }> = {}
     for (const input of BACK_INPUTS) {
       back[input] = {
@@ -357,6 +418,8 @@ test('measure the 9 routes with a 5-key remote', async ({ page }) => {
       reachablePct: nav.controls ? Math.round((nav.reachable / nav.controls) * 1000) / 10 : 0,
       walk: { statesVisited: nav.statesVisited, presses: nav.presses, truncated: nav.truncated, remounted: nav.remounted },
       unreached: nav.unreached,
+      views,
+      viewsAllReachable: Object.values(views).every((v) => v.reachable === v.controls),
       textNodes: text.total,
       textUnder24: text.under,
       textUnder24BySize: text.small,

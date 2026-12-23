@@ -123,3 +123,41 @@ describe('typed server address', () => {
       expect(serverCandidates(bad), bad).toEqual([])
   })
 })
+
+describe('a control drawn inside another control', () => {
+  const card = box(0, 0, 300, 200)
+  const star = box(250, 10, 40, 40) // top-right corner
+  const guide = box(20, 150, 100, 40) // bottom-left
+  const side = box(240, 80, 50, 40) // middle of the right edge
+  const next = box(320, 0, 300, 200)
+  const above = box(0, -220, 300, 200)
+
+  it('is entered up or down from a corner, sideways from the middle of an edge', () => {
+    expect(score(card, star, 'up')).toBeLessThan(score(card, above, 'up'))
+    expect(score(card, star, 'right')).toBe(Infinity)
+    expect(score(card, guide, 'down')).toBeLessThan(Infinity)
+    expect(score(card, guide, 'left')).toBe(Infinity)
+    expect(score(card, side, 'right')).toBeLessThan(score(card, next, 'right'))
+    expect(score(card, side, 'up')).toBe(Infinity)
+    // The row still runs card to card.
+    expect(pick(card, [star, guide, next], 'right')).toBe(2)
+  })
+
+  it('leads back out to the card it sits on, before anything beyond the card', () => {
+    expect(pick(star, [card, next, above], 'down')).toBe(0)
+    expect(pick(star, [card, next, above], 'left')).toBe(0)
+    expect(pick(guide, [card, above, star], 'up')).toBe(0)
+    // Away from the card's centre the card is not that way: on to a neighbour.
+    expect(score(star, card, 'up')).toBe(Infinity)
+    expect(pick(star, [card, next], 'right')).toBe(1)
+  })
+
+  it('prefers a sibling on the same card that lies that way', () => {
+    const lower = box(250, 100, 40, 40)
+    expect(pick(star, [card, lower], 'down')).toBe(1)
+  })
+
+  it('two boxes of the same size are not nested', () => {
+    expect(score(card, box(0, 0, 300, 200), 'right')).toBe(Infinity)
+  })
+})

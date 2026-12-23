@@ -722,6 +722,15 @@ export function TvTab() {
           // Apple's series play: resume the latest unfinished episode, else S1E1.
           playTarget ? () => playEpisode(playTarget) : undefined
         }
+        playCheck={
+          !mediaEnabled || playTarget
+            ? undefined
+            : localShowIdx.isError || (localShowId != null && viewingEpisodes.isError)
+              ? 'failed'
+              : localShowIdx.isPending || (localShowId != null && viewingEpisodes.isPending)
+                ? 'pending'
+                : undefined
+        }
         playDirectLabel={
           playTarget ? `${playback.isResume ? 'Resume' : 'Play'} S${playTarget.season}E${playTarget.episode}` : undefined
         }
