@@ -26,6 +26,10 @@ from math import ceil, floor
 
 DAY = 86400
 
+# The least Stripe charges a card, in minor units
+# (https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts).
+SMALLEST_CHARGE = {"usd": 50, "eur": 50, "gbp": 30, "cad": 50, "aud": 50, "jpy": 50}
+
 
 # --------------------------------------------------------------------------
 # Arithmetic
@@ -198,12 +202,23 @@ class Account:
                     d["used"] = True
             total += price - off
         if total < 0:
+            # A credit note in all but name: nothing to collect.
             self.credit += -total
-            applied = 0
+            applied = due = 0
         else:
-            applied = min(self.credit, total)
-            self.credit -= applied
-        due = max(total, 0) - applied
+            # self.credit is what the studio owes the member; below zero it is
+            # what the member still owes from invoices too small to charge.
+            owed = total - self.credit
+            if owed <= 0:
+                due = 0
+                self.credit = -owed
+            elif owed < SMALLEST_CHARGE[self.tenant["currency"]]:
+                due = 0
+                self.credit = -owed  # carried to the next invoice
+            else:
+                due = owed
+                self.credit = 0
+            applied = total - due
         inv = {
             "sub": self.subs.index(sub), "reason": reason, "created_at": at,
             "period": [recurring[1], recurring[2]] if recurring else None,
@@ -423,6 +438,26 @@ class Account:
                 anchor = anchor_of(renew, a["anchor_day"])
             price = self.list_price(self.plan(a["plan"])["prices"], at)
             sub = self.new_sub(a["plan"], at, "active", anchor, 0, price, None, "imported")
+            sub["next"] = (renew, "boundary")
+
+        elif kind == "reimport":
+            renew = a["next_renewal_at"]
+            if not alive or sub["status"] != "active" or not sub["imported_pending"] \
+                    or renew <= at:
+                return
+            anchor = anchor_of(renew)
+            if a["anchor_day"] is not None:
+                y, m, d, _ = ymd_hms(renew)
+                if d != min(a["anchor_day"], calendar.monthrange(y, m)[1]):
+                    return
+                anchor = anchor_of(renew, a["anchor_day"])
+            if sub["plan"] != a["plan"]:
+                sub["plan"] = a["plan"]
+                sub["plan_history"].append((at, a["plan"]))
+                sub["locked_at"] = at
+                sub["price"] = self.list_price(self.plan(a["plan"])["prices"], at)
+            sub["anchor"], sub["end_months"] = anchor, 0
+            sub["end"] = sub["periods"][-1]["end"] = renew
             sub["next"] = (renew, "boundary")
 
         elif kind == "change_plan":

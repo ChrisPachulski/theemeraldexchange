@@ -29,6 +29,33 @@ impl Currency {
         }
     }
 
+    /// The currency for an ISO code in any case, if the platform bills in it.
+    pub fn from_code(code: &str) -> Option<Self> {
+        [
+            Currency::Usd,
+            Currency::Eur,
+            Currency::Gbp,
+            Currency::Cad,
+            Currency::Aud,
+            Currency::Jpy,
+        ]
+        .into_iter()
+        .find(|c| c.code().eq_ignore_ascii_case(code.trim()))
+    }
+
+    /// The smallest amount Stripe will charge a card, in minor units, for an
+    /// account that settles in this currency
+    /// (<https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts>,
+    /// read 2026-12-23: 0.50 USD, EUR, CAD and AUD, 0.30 GBP, 50 JPY). An
+    /// account that settles in another currency has that currency's minimum,
+    /// converted, which can be higher; that is not modelled.
+    pub fn minimum_charge(self) -> i64 {
+        match self {
+            Currency::Gbp => 30,
+            _ => 50,
+        }
+    }
+
     /// Decimal places of the minor unit.
     pub fn minor_units(self) -> u32 {
         match self {

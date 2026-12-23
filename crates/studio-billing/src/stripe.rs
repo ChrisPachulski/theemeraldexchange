@@ -64,7 +64,10 @@ impl StripeRequest {
 
 /// Sends a request and returns the decoded JSON body. For HTTP 402 (card
 /// errors) return the body (`{"error": {...}}`) as `Ok`; use `Err` only for
-/// transport or auth failures.
+/// transport or auth failures. No answer, a timeout, 409, 429 and any 5xx
+/// must be [`ProviderError::unknown`]: the charge may have happened. Stripe
+/// replays a 500 under the same key for good, so an outcome that stays unknown
+/// has to be looked up (the key is also sent as `metadata[charge_key]`).
 pub trait StripeTransport {
     fn send(&mut self, req: &StripeRequest) -> Result<Value, ProviderError>;
 }
@@ -102,7 +105,7 @@ fn id_of(v: &Value) -> Result<String, ProviderError> {
     v.get("id")
         .and_then(Value::as_str)
         .map(str::to_string)
-        .ok_or_else(|| ProviderError::new("bad_response", "response has no id"))
+        .ok_or_else(|| ProviderError::unknown("bad_response", "response has no id"))
 }
 
 /// `POST /v1/test_helpers/test_clocks` — create a test clock frozen at `at`.
@@ -227,6 +230,7 @@ impl<T: StripeTransport> StripeProvider<T> {
             .field("confirm", "true")
             .field("off_session", "true")
             .field("description", &req.description)
+            .field("metadata[charge_key]", &req.idempotency_key)
             .field("expand[]", "latest_charge.balance_transaction")
             .key(&req.idempotency_key)
     }
@@ -241,7 +245,7 @@ impl<T: StripeTransport> PaymentProvider for StripeProvider<T> {
     fn create_customer(&mut self, req: &CreateCustomer) -> Result<CustomerRef, ProviderError> {
         let mut r = StripeRequest::post("/v1/customers")
             .field("metadata[member_ref]", &req.reference)
-            .key(&format!("customer-{}", req.reference));
+            .key(&req.idempotency_key);
         if let Some(clock) = &self.test_clock {
             r = r.field("test_clock", clock);
         }
@@ -290,14 +294,16 @@ impl<T: StripeTransport> PaymentProvider for StripeProvider<T> {
         }
         let charge = v
             .get("latest_charge")
-            .ok_or_else(|| ProviderError::new("bad_response", "no latest_charge"))?;
+            .ok_or_else(|| ProviderError::unknown("bad_response", "no latest_charge"))?;
         Ok(ChargeOutcome::Succeeded {
             charge: id_of(charge)?,
             fee: charge
                 .get("balance_transaction")
                 .and_then(|b| b.get("fee"))
                 .and_then(Value::as_i64)
-                .ok_or_else(|| ProviderError::new("bad_response", "no balance transaction fee"))?,
+                .ok_or_else(|| {
+                    ProviderError::unknown("bad_response", "no balance transaction fee")
+                })?,
         })
     }
 

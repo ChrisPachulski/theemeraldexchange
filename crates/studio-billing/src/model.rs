@@ -2,7 +2,7 @@
 
 use crate::ids::*;
 use crate::money::{BPS, Currency, Rounding, mul_div};
-use crate::provider::CustomerRef;
+use crate::provider::{CustomerRef, PaymentMethodRef};
 use crate::time::{Anchor, Timestamp, add_months};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -263,13 +263,26 @@ impl Discount {
 pub struct Member {
     pub id: MemberId,
     pub tenant: TenantId,
-    pub customer: CustomerRef,
-    /// Credit owed to the member (>= 0), applied to their next invoices.
+    /// The opaque reference the member was registered under.
+    pub reference: String,
+    /// The provider's customer; created when the first payment method is
+    /// attached, so registering or importing members calls nobody.
+    pub customer: Option<CustomerRef>,
+    /// The default payment method. Without one nothing can be collected:
+    /// attempts fail with [`NO_PAYMENT_METHOD`] and never reach the provider.
+    pub payment_method: Option<PaymentMethodRef>,
+    /// Positive: credit owed to the member, applied to their next invoices.
+    /// Negative: invoices that were too small to charge, added to the next
+    /// one. Never as low as `-Currency::minimum_charge()`.
     pub credit_balance: i64,
     pub subscriptions: Vec<SubscriptionId>,
     pub purchases: Vec<PurchaseId>,
     pub charges: Vec<ChargeId>,
 }
+
+/// The code of a payment attempt that failed because the member has no
+/// payment method on file.
+pub const NO_PAYMENT_METHOD: &str = "no_payment_method";
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -430,7 +443,10 @@ pub struct Invoice {
     pub lines: Vec<InvoiceLine>,
     /// Sum of line amounts minus line discounts. May be negative.
     pub total: i64,
-    /// Member credit applied (>= 0).
+    /// Taken from the member's balance: positive is credit used up, negative
+    /// is an earlier small amount collected with this invoice. When what is
+    /// left would be too small to charge, this is the whole total and the
+    /// difference stays on the balance for the next invoice.
     pub credit_applied: i64,
     /// `max(total, 0) - credit_applied`: what the card is asked for.
     pub amount_due: i64,

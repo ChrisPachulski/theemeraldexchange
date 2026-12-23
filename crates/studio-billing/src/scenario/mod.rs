@@ -113,6 +113,13 @@ pub enum Action {
         next_renewal_at: Timestamp,
         anchor_day: Option<u32>,
     },
+    /// Import the same subscription again with other terms. Only has an
+    /// effect before its first charge here.
+    Reimport {
+        plan: usize,
+        next_renewal_at: Timestamp,
+        anchor_day: Option<u32>,
+    },
     ChangePlan {
         plan: usize,
     },

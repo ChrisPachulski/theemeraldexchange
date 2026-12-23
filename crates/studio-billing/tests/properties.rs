@@ -247,7 +247,16 @@ proptest! {
         for inv in e.invoices() {
             prop_assert!(inv.attempts.iter().filter(|a| a.succeeded).count() <= 1);
             prop_assert_eq!(inv.amount_due, inv.total.max(0) - inv.credit_applied);
-            prop_assert!(inv.credit_applied >= 0 && inv.amount_due >= 0);
+            // Negative: a small amount carried from an earlier invoice. It is
+            // always less than the smallest charge, and so is what a member
+            // can be left owing; nothing smaller is ever charged.
+            let min = e.currency(inv.tenant).unwrap().minimum_charge();
+            prop_assert!(inv.credit_applied > -min);
+            prop_assert!(inv.status == InvoiceStatus::Void
+                || inv.amount_due == 0 || inv.amount_due >= min);
+        }
+        for m in e.members() {
+            prop_assert!(m.credit_balance > -e.currency(m.tenant).unwrap().minimum_charge());
         }
         let total: i64 = e.charges().iter().map(|c| c.amount).sum();
         prop_assert_eq!(out.provider.successful_charges(), (e.charges().len(), total));

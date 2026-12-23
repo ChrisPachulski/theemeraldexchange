@@ -25,13 +25,28 @@ pub struct PaymentMethodRef(pub String);
 pub struct ProviderError {
     pub code: String,
     pub message: String,
+    /// The request may or may not have taken effect: no answer, a timeout, a
+    /// 5xx. The money may have moved, so the attempt must not be treated as
+    /// failed; the same command has to be run again with the same keys. See
+    /// [`crate::Engine::interrupted`].
+    #[serde(default)]
+    pub outcome_unknown: bool,
 }
 
 impl ProviderError {
+    /// The provider refused: nothing happened there.
     pub fn new(code: &str, message: impl Into<String>) -> Self {
         ProviderError {
             code: code.to_string(),
             message: message.into(),
+            outcome_unknown: false,
+        }
+    }
+    /// It is not known whether the request took effect.
+    pub fn unknown(code: &str, message: impl Into<String>) -> Self {
+        ProviderError {
+            outcome_unknown: true,
+            ..ProviderError::new(code, message)
         }
     }
 }
@@ -47,6 +62,8 @@ impl std::fmt::Display for ProviderError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreateCustomer {
     pub reference: String,
+    /// Stable per member: asking again returns the same customer.
+    pub idempotency_key: String,
 }
 
 /// A tokenised payment method (Stripe: a `pm_...` id from Elements/Checkout).
@@ -101,6 +118,14 @@ pub struct PayoutRequest {
 }
 
 /// Everything the engine needs from a payment processor.
+///
+/// Every request except attaching a payment method (which is naturally
+/// repeatable) carries an idempotency key. An implementation must answer a
+/// repeated key with the first answer and must never move money twice for it.
+/// Stripe forgets keys once they are 24 hours old and asks callers not to
+/// retry an unknown outcome after that
+/// (<https://docs.stripe.com/error-low-level#idempotency>), so whoever drives
+/// the engine must stop retrying in time.
 pub trait PaymentProvider {
     fn create_customer(&mut self, req: &CreateCustomer) -> Result<CustomerRef, ProviderError>;
     /// Attach a payment method and make it the customer's default.

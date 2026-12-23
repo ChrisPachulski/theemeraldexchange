@@ -424,6 +424,26 @@ pub fn run(sc: &Scenario, opts: RunOptions) -> RunOutput {
                             &key,
                         )
                         .map(|_| ()),
+                    Action::Reimport {
+                        plan,
+                        next_renewal_at,
+                        anchor_day,
+                    } => {
+                        engine.advance_to(&mut sim, now);
+                        match sub {
+                            Some(s) => engine.update_import(
+                                s,
+                                tids.plans[*plan],
+                                ImportOptions {
+                                    next_renewal_at: *next_renewal_at,
+                                    anchor_day: *anchor_day,
+                                    coupon: None,
+                                },
+                                now,
+                            ),
+                            None => Err(no_sub()),
+                        }
+                    }
                     Action::ChangePlan { plan } => match sub {
                         Some(s) => engine
                             .change_plan(&mut sim, s, tids.plans[*plan], now, &key)
