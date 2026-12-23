@@ -108,12 +108,16 @@ async function readBody(req: IncomingMessage): Promise<string> {
  *  (tests/fixtures/hls — the committed real-codec fixture). */
 const HLS_FIXTURE_DIR = resolve(HELPERS_DIR, '../../fixtures/hls')
 
-async function serveHlsFixture(subpath: string, res: ServerResponse): Promise<void> {
+/** A second title for the TV journeys: one video rendition, two audio
+ *  renditions and a sidecar subtitle (tests/fixtures/hls-alt-audio). */
+const HLS_ALT_AUDIO_DIR = resolve(HELPERS_DIR, '../../fixtures/hls-alt-audio')
+
+async function serveHlsFixture(subpath: string, res: ServerResponse, dir: string = HLS_FIXTURE_DIR): Promise<void> {
   // subpath is e.g. "index.m3u8" or "index0.ts". Resolve inside the
   // fixture dir only — this is a test stub, but path traversal hygiene
   // is free.
-  const file = normalize(join(HLS_FIXTURE_DIR, subpath))
-  if (!file.startsWith(HLS_FIXTURE_DIR)) {
+  const file = normalize(join(dir, subpath))
+  if (!file.startsWith(dir)) {
     res.writeHead(403)
     return void res.end()
   }
@@ -124,7 +128,9 @@ async function serveHlsFixture(subpath: string, res: ServerResponse): Promise<vo
     // about segment extensions, only the manifest's URIs.
     const type = subpath.endsWith('.m3u8')
       ? 'application/vnd.apple.mpegurl'
-      : 'video/mp2t'
+      : subpath.endsWith('.vtt')
+        ? 'text/vtt'
+        : 'video/mp2t'
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length })
     res.end(data)
   } catch {
@@ -202,6 +208,8 @@ export function startStubUpstreams(port: number): Promise<{ server: Server; stat
     // /api/transcode/<subpath> → <transcoderUrl>/api/transcode/<subpath>.
     const hls = path.match(/^\/transcoder\/api\/transcode\/session\/e2e-fixture\/(.+)$/)
     if (hls) return serveHlsFixture(hls[1], res)
+    const alt = path.match(/^\/transcoder\/api\/transcode\/session\/e2e-alt-audio\/(.+)$/)
+    if (alt) return serveHlsFixture(alt[1], res, HLS_ALT_AUDIO_DIR)
 
     // ── Introspection for specs ────────────────────────────────────────
     // The stub runs in the webServer process; specs run elsewhere. This

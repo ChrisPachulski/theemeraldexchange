@@ -15,8 +15,8 @@ import { E2E_ADMIN_SUB, E2E_SESSION_SECRET } from '../e2e/helpers/session'
 //
 // Real: every auth and CORS decision, the device-link flow (start, claim as
 // the test admin, poll), the session read with the device token, the
-// transcode proxy that serves the HLS playlist and segments, device
-// revocation. Stubbed at the page (the integration stubs have no media-core
+// transcode proxy that serves the HLS playlists, segments, second audio
+// rendition and subtitle file (from a stub transcoder), device revocation. Stubbed at the page (the integration stubs have no media-core
 // library): the one-film library and the playback grant that points the
 // player at the gateway's transcode route.
 //
@@ -94,7 +94,12 @@ async function stubLibrary(page: Page) {
     if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors })
     const p = new URL(req.url()).pathname
     if (/\/playback\/movie\/\d+$/.test(p)) {
-      return r.fulfill(reply({ delivery: 'hls', url: '/api/transcode/session/e2e-fixture/index.m3u8', durationSecs: 5 }))
+      return r.fulfill(reply({
+        delivery: 'hls',
+        url: '/api/transcode/session/e2e-alt-audio/master.m3u8',
+        durationSecs: 8,
+        subtitle: { url: '/api/transcode/session/e2e-alt-audio/subs.vtt', language: 'eng', forced: false },
+      }))
     }
     if (p.endsWith('/movies')) {
       return r.fulfill(reply({ items: [{ id: 70, tmdb_id: FILM.tmdbId, title: FILM.title, year: FILM.year, added_at: FILM.added, file_id: 1, duration_secs: 5 }], total: 1 }))
@@ -166,13 +171,53 @@ test('a file:// TV pairs against the real gateway, plays HLS with its token, sur
   await page.keyboard.press('Enter')
   const video = page.getByTestId('iptv-player-video')
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 20_000 }).toBeGreaterThan(0.5)
+  // Pause (the fixture is eight seconds long); the bar stays up while paused.
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true)
+  const bar = page.getByRole('group', { name: 'Playback controls' })
+  const audio = bar.locator('.media-controls__tracks label', { hasText: /^Audio/ }).locator('select')
+  const walkTo = async (isThere: () => Promise<boolean>) => {
+    for (let i = 0; i < 14 && !(await isThere()); i++) await page.keyboard.press('ArrowRight')
+    for (let i = 0; i < 14 && !(await isThere()); i++) await page.keyboard.press('ArrowLeft')
+    expect(await isThere()).toBe(true)
+  }
+  // The audio track switches: the other rendition is fetched through the gateway.
+  await walkTo(() => audio.evaluate((el) => el === document.activeElement))
+  await page.keyboard.press('Enter')
+  const picker = page.getByRole('dialog', { name: 'Audio' })
+  await expect(picker.getByRole('button', { name: 'English' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(audio).toHaveValue('1')
+  // A subtitle cue shows: the sidecar came through the gateway too.
+  const cc = bar.getByRole('button', { name: 'Turn on subtitles' })
+  await walkTo(() => cc.evaluate((el) => el === document.activeElement))
+  await page.keyboard.press('Enter')
+  await expect
+    .poll(() =>
+      video.evaluate((v: HTMLVideoElement) =>
+        Array.from(v.textTracks).flatMap((t) => (t.mode === 'showing' ? Array.from(t.activeCues ?? []).map((c) => (c as VTTCue).text) : [])),
+      ),
+    )
+    .toEqual(['Hello from the sidecar'])
+  // Play on with the new track: the picture and French audio both advance.
+  await walkTo(() => bar.getByRole('button', { name: 'Play', exact: true }).evaluate((el) => el === document.activeElement))
+  const pausedAt = await video.evaluate((v: HTMLVideoElement) => v.currentTime)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 20_000 }).toBeGreaterThan(pausedAt + 0.5)
+
   const media = seen.filter((r) => new URL(r.url()).pathname.startsWith('/api/transcode/') && r.method() === 'GET')
-  const playlist = media.find((r) => r.url().includes('index.m3u8'))
-  const segment = media.find((r) => /seg_\d+/.test(r.url()))
+  const playlist = media.find((r) => r.url().includes('master.m3u8'))
+  const segment = media.find((r) => /\/0_\d+\.mpegts/.test(r.url()))
+  const french = media.find((r) => /French_\d+\.mpegts/.test(r.url()))
+  const subs = media.find((r) => r.url().includes('subs.vtt'))
   expect(playlist, 'playlist request').toBeTruthy()
-  expect(segment, 'segment request').toBeTruthy()
-  for (const r of [playlist!, segment!]) {
-    expect(r.headers()['authorization']).toBe(`Bearer ${bearer}`)
+  expect(segment, 'video segment request').toBeTruthy()
+  expect(french, 'second audio rendition request').toBeTruthy()
+  expect(subs, 'subtitle request').toBeTruthy()
+  for (const r of [playlist!, segment!, french!, subs!]) {
+    expect(r.headers()['authorization'], r.url()).toBe(`Bearer ${bearer}`)
     const res = await r.response()
     expect(res?.status()).toBe(200)
     expect(res?.headers()['access-control-allow-origin']).toBeTruthy()
