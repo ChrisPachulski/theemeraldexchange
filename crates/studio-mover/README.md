@@ -284,7 +284,44 @@ no report, something in the plan that does not exist. `WRONG` must be 0.
 
 ### Measured
 
-See the end of this file for the numbers of the last full run.
+On code commit `de9d5b4` (4 cores), generated data only, no real export:
+
+`mover-check --bundles 2000 --seed 1`: 2,600,072 customer rows, 175 s, PASS.
+
+| | total | exact | must-flag | may-flag | overflag | WRONG | exact % of recoverable |
+|---|---|---|---|---|---|---|---|
+| videos | 101,513 | 89,406 | 12,107 | 0 | 0 | 0 | 100.000 |
+| collections | 5,003 | 4,856 | 147 | 0 | 0 | 0 | 100.000 |
+| prices | 7,462 | 6,434 | 1,028 | 0 | 0 | 0 | 100.000 |
+| members | 2,260,555 | 2,156,212 | 69,449 | 34,894 | 0 | 0 | 98.407 |
+| renewals | 2,083,333 | 1,267,000 | 776,625 | 39,705 | 3 | 0 | 96.961 |
+| purchases | 176,299 | 154,734 | 18,818 | 2,747 | 0 | 0 | 98.256 |
+
+Flagged entities without a report entry: 0. Unbalanced reconciliations: 0.
+Of the rows damaged in a way that is only sometimes repairable, 15,435 of
+50,329 members and 15,361 of 55,066 renewals were repaired exactly; the rest
+were flagged. The large must-flag share of renewals is by construction: whole
+bundles are generated with date-only dates, times without a zone, a missing
+date, status or frequency column, where no renewal can be recovered.
+
+`mover-check --bundles 20000 --max-members 40`, seeds 201 to 205 (100,000
+small bundles): PASS, WRONG 0 (members 2,046,661 total, 1,932,684 exact, 10
+over-flagged; renewals 1,889,815 total, 1,261,303 exact, 7 over-flagged).
+
+`mover-check --big 1000000`: 193 MB file, 31 s, peak memory 2.1 GB, 999,980
+members planned, 999,949 renewals exact, 31 flagged as expected, 0 wrong.
+
+`cargo test --release`: 62 tests pass.
+
+These numbers were reached after the self-check found real faults in the
+mover, each fixed: a stray quote swallowing following rows; padded rows left
+out of the day/month evidence (an ambiguous date read the wrong way with no
+flag); charges matched by a customer id that belonged to someone else; rows
+slipped sideways with the header's field count; a wrong reading of a damaged
+row standing alone because the true one held an unknown status word. Small
+bundles found most of them. Earlier runs of the same campaign on earlier
+commits failed at roughly one bundle in 20,000 to 40,000 until the last of
+these was fixed, so a further rare combination is likely to exist.
 
 ## Known limits
 
