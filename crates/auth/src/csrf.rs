@@ -34,6 +34,17 @@ const NATIVE_BOOTSTRAP_PATHS: &[&str] = &[
     "/api/auth/workos/native",
 ];
 
+/// Origins our packaged TV apps send: Tizen and webOS load their page from the
+/// device ("null", which any sandboxed page can also send) and Android TV from
+/// WebViewAssetLoader's reserved host. Not proof of identity, so they only ever
+/// get what a caller with no credentials gets.
+pub const PACKAGED_APP_ORIGINS: &[&str] = &["null", "https://appassets.androidplatform.net"];
+
+/// The link-code bootstrap a packaged TV app starts from. A minted token is
+/// worthless until a signed-in member claims its code on another device.
+const PACKAGED_APP_BOOTSTRAP_PATHS: &[&str] =
+    &["/api/auth/device/link/start", "/api/auth/device/link/poll"];
+
 /// The routes that authenticate by a `?t=` stream token. Scoped: an unscoped
 /// exemption would disarm the gate on the cookie-minting auth POSTs.
 const TOKEN_AUTH_PREFIXES: &[&str] = &["/api/transcode/session/"];
@@ -54,6 +65,7 @@ pub async fn require_safe_origin(
         || bearer_only(req.headers())
         || stream_token_only(req.uri(), req.headers())
         || native_bootstrap(req.uri(), req.headers())
+        || packaged_app_bootstrap(req.uri(), req.headers())
     {
         return next.run(req).await;
     }
@@ -134,6 +146,24 @@ fn native_bootstrap(uri: &Uri, headers: &HeaderMap) -> bool {
     !headers.contains_key(header::COOKIE)
         && !headers.contains_key(header::ORIGIN)
         && NATIVE_BOOTSTRAP_PATHS.contains(&uri.path())
+}
+
+/// Whether the one Origin header is a packaged TV app's.
+pub fn packaged_app_origin(headers: &HeaderMap) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let (Some(origin), None) = (origins.next(), origins.next()) else {
+        return false;
+    };
+    PACKAGED_APP_ORIGINS
+        .iter()
+        .any(|o| origin.as_bytes() == o.as_bytes())
+}
+
+/// Pairing from a packaged TV app. Any Cookie header disqualifies it.
+fn packaged_app_bootstrap(uri: &Uri, headers: &HeaderMap) -> bool {
+    !headers.contains_key(header::COOKIE)
+        && packaged_app_origin(headers)
+        && PACKAGED_APP_BOOTSTRAP_PATHS.contains(&uri.path())
 }
 
 /// The Origin's host (`new URL(origin).host`: lowercased, default port

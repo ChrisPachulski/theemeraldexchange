@@ -78,6 +78,8 @@ elif [ -z "$gradle_bin" ]; then
   skip androidtv "no Gradle found (set GRADLE). Not compiled."
 else
   web="$root/clients/androidtv/app/src/main/assets/web"
+  # Gradle updates an existing APK in place and leaves the old files' space in it.
+  rm -f "$root/clients/androidtv/app/build/outputs/apk/debug/app-debug.apk"
   if node "$root/clients/shared/stage.mjs" androidtv "$assets" "$web" >/dev/null 2>"$logs/androidtv.log" \
      && (cd "$root/clients/androidtv" && ANDROID_HOME="$android_sdk" "$gradle_bin" --no-daemon -q \
            ${ANDROID_APPLICATION_ID:+-PemeraldApplicationId="$ANDROID_APPLICATION_ID"} \

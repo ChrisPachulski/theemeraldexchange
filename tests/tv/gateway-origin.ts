@@ -3,8 +3,7 @@
 // Boots target/debug/eex-gateway (build: cargo build -p gateway --bin
 // eex-gateway) through the integration helper, with ALLOWED_ORIGINS set to a
 // stand-in for the hosted site, and replays what each kind of TV client
-// sends. It changes nothing on the server: it records what the gateway
-// answers today, for three page origins:
+// sends. It records what the gateway answers, for three page origins:
 //
 //   "null"                                  Tizen / webOS (file://)
 //   https://appassets.androidplatform.net   the Android TV WebView host

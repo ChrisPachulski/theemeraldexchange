@@ -261,6 +261,43 @@ async fn cors_is_off_without_allowed_origins() {
     assert!(r.headers.get("access-control-allow-origin").is_none());
 }
 
+#[tokio::test]
+async fn packaged_tv_apps_get_cors_but_never_credentials() {
+    for env in [&[][..], &[("ALLOWED_ORIGINS", "https://app.example")][..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = router(state_in(&dir, env).await);
+        for origin in auth::csrf::PACKAGED_APP_ORIGINS {
+            let pre = Request::options("/api/me")
+                .header("origin", *origin)
+                .header("access-control-request-method", "GET")
+                .header("access-control-request-headers", "authorization")
+                .body(Body::empty())
+                .unwrap();
+            let r = send(&app, pre).await;
+            assert_eq!(r.status, StatusCode::NO_CONTENT);
+            assert_eq!(r.headers["access-control-allow-origin"], *origin);
+            let allowed = r.headers["access-control-allow-headers"].to_str().unwrap();
+            assert!(allowed.contains("authorization"));
+            assert!(r.headers.get("access-control-allow-credentials").is_none());
+
+            let get = Request::get("/api/me")
+                .header("origin", *origin)
+                .body(Body::empty())
+                .unwrap();
+            let r = send(&app, get).await;
+            assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+            assert_eq!(r.headers["access-control-allow-origin"], *origin);
+            assert!(r.headers.get("access-control-allow-credentials").is_none());
+        }
+        let other = Request::get("/api/me")
+            .header("origin", "https://evil.example")
+            .body(Body::empty())
+            .unwrap();
+        let r = send(&app, other).await;
+        assert!(r.headers.get("access-control-allow-origin").is_none());
+    }
+}
+
 async fn limits_body(extra: &[(&str, &str)], cookie: bool) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let st = state_in(&dir, extra).await;
