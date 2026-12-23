@@ -6,8 +6,9 @@
 #
 # media-core keeps one intro and one credits span per title: Plex's final
 # credits win, else its latest. A marker that came from Plex follows Plex when
-# the file, and so the timing, changes. Any other marker is never touched, and
-# none is removed. Undo: DELETE FROM media_markers WHERE source = 'imported'.
+# the file, and so the timing, changes, and replaces one media-core's own
+# detector found (source 'detected'; the detector never writes over Plex's). A
+# marker set by hand is never touched, and none is removed. Undo: DELETE FROM media_markers WHERE source = 'imported'.
 set -euo pipefail
 
 appdata=/mnt/user/appdata
@@ -46,9 +47,10 @@ CREATE TEMP TABLE want AS
     JOIN main.media_files f ON f.path = s.path JOIN main.movies m ON m.file_id = f.id;
 CREATE INDEX temp.want_title ON want (kind, id, type);
 BEGIN IMMEDIATE;
-DELETE FROM main.media_markers WHERE source = 'imported' AND EXISTS (
+DELETE FROM main.media_markers WHERE source IN ('imported', 'detected') AND EXISTS (
   SELECT 1 FROM want w WHERE w.kind = media_kind AND w.id = media_id AND w.type = marker_type
-    AND (w.start_secs <> main.media_markers.start_secs OR w.end_secs <> main.media_markers.end_secs));
+    AND (main.media_markers.source = 'detected'
+      OR w.start_secs <> main.media_markers.start_secs OR w.end_secs <> main.media_markers.end_secs));
 SELECT changes();
 INSERT OR IGNORE INTO main.media_markers
   (media_kind, media_id, marker_type, start_secs, end_secs, source, updated_at)
