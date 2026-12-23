@@ -193,9 +193,9 @@ pub const MIGRATIONS: &[(i64, &str, &str)] = &[
         include_str!("../migrations/0031_second_reading_standing_id.sql"),
     ),
     (
-        32,
-        "0032_marker_detection",
-        include_str!("../migrations/0032_marker_detection.sql"),
+        33,
+        "0033_marker_detection",
+        include_str!("../migrations/0033_marker_detection.sql"),
     ),
 ];
 
@@ -459,7 +459,7 @@ mod tests {
         assert!(migrate(&pool, migs, false).await.is_err());
     }
 
-    /// 0032 rebuilds media_markers (a new marker type, millisecond columns):
+    /// 0033 rebuilds media_markers (a new marker type, millisecond columns):
     /// every row written under the old shape survives it, with its edges
     /// carried into the new columns, and the index is still there.
     #[tokio::test]
@@ -469,7 +469,7 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        let before: Vec<_> = MIGRATIONS.iter().filter(|m| m.0 < 32).copied().collect();
+        let before: Vec<_> = MIGRATIONS.iter().filter(|m| m.0 < 33).copied().collect();
         migrate(&pool, &before, false).await.unwrap();
         for (kind, id, marker, start, end, source) in [
             ("movie", 7, "intro", 0, 90, "manual"),
