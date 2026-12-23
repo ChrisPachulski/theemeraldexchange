@@ -7246,7 +7246,8 @@ mod tests {
 
     /// A direct-play title's subtitles are read out of the file the viewer is
     /// streaming, so the pass may not take the disk: one that reads as fast as
-    /// it can is stopped. The rate is judged by /proc, so only on Linux.
+    /// it can is stopped. The rate is judged by /proc, so only on Linux, and by
+    /// what a process reads, as ffmpeg does; some `cat`s splice instead.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_direct_play_extraction_is_held_to_its_read_rate() {
@@ -7257,7 +7258,7 @@ mod tests {
         let pidfile = tmp.path().join("pid");
         let greedy = tmp.path().join("greedy.sh");
         let script = format!(
-            "#!/bin/sh\necho $$ > '{}'\nexec cat /dev/zero > /dev/null\n",
+            "#!/bin/sh\necho $$ > '{}'\nexec sha256sum /dev/zero\n",
             pidfile.display()
         );
         std::fs::write(&greedy, script).unwrap();
