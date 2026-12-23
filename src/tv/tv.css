@@ -466,3 +466,25 @@ html.tv .user-menu__dropdown {
   max-height: calc(100vh - 2 * var(--tv-safe-y) - 4rem);
   overflow-y: auto;
 }
+
+/* Home's section buttons sit in the top band on a TV, where every other
+   screen has them (TopNav): one press Up from the first shelf, instead of a
+   walk down through every shelf to a bar pinned at the bottom. */
+html.tv .home__entries {
+  top: var(--pod-inset);
+  bottom: auto;
+  /* Between the brand (left) and the account control (right). */
+  left: 16rem;
+  right: 10.5rem;
+  flex-wrap: nowrap;
+  gap: 0.25rem;
+}
+
+html.tv .home__entries .home__entry {
+  padding: 0 0.6rem;
+  letter-spacing: 0.04em;
+}
+
+html.tv .home::after {
+  display: none;
+}

@@ -107,7 +107,10 @@ function firstByPosition(root: ParentNode): HTMLElement | null {
   let bestScore = Infinity
   for (const el of controlsIn(root)) {
     const r = el.getBoundingClientRect()
-    const s = r.top + r.left * 0.3
+    let s = r.top + r.left * 0.3
+    // The screen's own content comes before chrome pinned over it (a bar of
+    // section buttons), as long as that content is on screen.
+    if (fixedLayer(el) || r.top >= window.innerHeight || r.bottom <= 0) s += 100_000
     if (s < bestScore) {
       bestScore = s
       best = el
