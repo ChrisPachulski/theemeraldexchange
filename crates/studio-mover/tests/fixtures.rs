@@ -294,6 +294,33 @@ fn f10b_both_orders_in_one_file_only_self_evident_dates_pass() {
 }
 
 #[test]
+fn f10c_padded_rows_count_as_evidence() {
+    // One unpadded row is day-first, a padded row is month-first: the file
+    // has both orders, so 4/8 must not be read either way.
+    let (plan, rep) = run("10c_padded_rows_are_evidence");
+    assert!(
+        rep.files[0]
+            .date_order
+            .as_deref()
+            .is_some_and(|d| d.starts_with("conflict")),
+        "{:?}",
+        rep.files[0].date_order
+    );
+    assert!(has(&rep, Code::TrailingDelimiters));
+    assert_eq!(
+        sub(&plan, "ann@example.com").next_renewal_at.as_deref(),
+        Some("2027-12-25T08:00:00Z")
+    );
+    assert_eq!(
+        sub(&plan, "bob@example.com").next_renewal_at.as_deref(),
+        Some("2027-12-25T08:00:00Z")
+    );
+    let zoe = sub(&plan, "zoe@example.com");
+    assert_eq!(zoe.next_renewal_at, None);
+    assert_eq!(zoe.needs_human, ["date_ambiguous_day_month"]);
+}
+
+#[test]
 fn f11_times_without_zone_are_never_assumed() {
     let (plan, rep) = run("11_no_time_zone");
     assert!(has(&rep, Code::NaiveZoneMissing));

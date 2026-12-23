@@ -49,7 +49,33 @@ pub enum DateForm {
         b: u32,
         /// Year.
         y: i32,
+        /// How it was written.
+        style: Style,
     },
+}
+
+/// How an `a/b/year` date is written. Dates written differently in one
+/// file were not written by the same hand, so evidence about day/month
+/// order does not carry from one notation to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Style {
+    /// Separator: `/`, `-` or `.`.
+    pub sep: char,
+    /// Digits of the year: 2 or 4.
+    pub year_digits: u8,
+    /// Leading zeros.
+    pub pad: Pad,
+}
+
+/// Whether one-digit days and months carry a leading zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Pad {
+    /// `04/03/2025`.
+    Padded,
+    /// `4/3/2025`.
+    Unpadded,
+    /// Both numbers have two digits without a leading zero (`25/12/2025`).
+    Unknown,
 }
 
 /// A syntactically understood timestamp, not yet an instant.
@@ -113,15 +139,45 @@ impl DateProblem {
     }
 }
 
-/// Counts used to settle day/month order for one file.
+/// Counts for dates written one way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct OrderEvidence {
+pub struct OrderCounts {
     /// Dates whose first number is above 12 (so day comes first).
     pub day_first: u64,
     /// Dates whose second number is above 12 (so month comes first).
     pub month_first: u64,
     /// Dates where both numbers are 12 or less and differ.
     pub ambiguous: u64,
+    /// All dates counted, including those that read the same both ways.
+    pub seen: u64,
+}
+
+impl OrderCounts {
+    fn plus(self, o: OrderCounts) -> OrderCounts {
+        OrderCounts {
+            day_first: self.day_first + o.day_first,
+            month_first: self.month_first + o.month_first,
+            ambiguous: self.ambiguous + o.ambiguous,
+            seen: self.seen + o.seen,
+        }
+    }
+
+    /// The decision these counts support.
+    pub fn decide(&self) -> OrderDecision {
+        match (self.day_first > 0, self.month_first > 0) {
+            (true, true) => OrderDecision::Conflict,
+            (true, false) => OrderDecision::DayFirst,
+            (false, true) => OrderDecision::MonthFirst,
+            (false, false) if self.ambiguous > 0 => OrderDecision::Unresolved,
+            (false, false) => OrderDecision::NotNeeded,
+        }
+    }
+}
+
+/// Everything one file says about day/month order, by notation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrderEvidence {
+    groups: std::collections::BTreeMap<Style, OrderCounts>,
 }
 
 /// File-wide decision on day/month order.
@@ -139,29 +195,137 @@ pub enum OrderDecision {
     Unresolved,
 }
 
+impl OrderDecision {
+    /// Machine name.
+    pub fn name(self) -> &'static str {
+        match self {
+            OrderDecision::NotNeeded => "not_needed",
+            OrderDecision::MonthFirst => "month_first",
+            OrderDecision::DayFirst => "day_first",
+            OrderDecision::Conflict => "conflict",
+            OrderDecision::Unresolved => "unresolved",
+        }
+    }
+}
+
 impl OrderEvidence {
     /// Add one parsed value.
     pub fn add(&mut self, p: &ParsedTs) {
-        if let DateForm::Slash { a, b, .. } = p.date {
+        if let DateForm::Slash { a, b, style, .. } = p.date {
+            let c = self.groups.entry(style).or_default();
+            c.seen += 1;
             if a > 12 && b <= 12 {
-                self.day_first += 1;
+                c.day_first += 1;
             } else if b > 12 && a <= 12 {
-                self.month_first += 1;
+                c.month_first += 1;
             } else if a != b && a <= 12 && b <= 12 {
-                self.ambiguous += 1;
+                c.ambiguous += 1;
             }
         }
     }
 
-    /// The decision these counts support.
-    pub fn decide(&self) -> OrderDecision {
-        match (self.day_first > 0, self.month_first > 0) {
-            (true, true) => OrderDecision::Conflict,
-            (true, false) => OrderDecision::DayFirst,
-            (false, true) => OrderDecision::MonthFirst,
-            (false, false) if self.ambiguous > 0 => OrderDecision::Unresolved,
-            (false, false) => OrderDecision::NotNeeded,
+    fn total(&self) -> OrderCounts {
+        self.groups
+            .values()
+            .fold(OrderCounts::default(), |acc, c| acc.plus(*c))
+    }
+
+    /// Whether the file writes such dates in one notation only (ignoring
+    /// dates whose leading-zero habit cannot be seen).
+    fn single_notation(&self) -> bool {
+        let mut kinds = std::collections::BTreeSet::new();
+        for (st, c) in &self.groups {
+            if c.seen > 0 {
+                kinds.insert((st.sep, st.year_digits));
+            }
         }
+        let padded = self
+            .groups
+            .iter()
+            .any(|(st, c)| st.pad == Pad::Padded && c.seen > 0);
+        let unpadded = self
+            .groups
+            .iter()
+            .any(|(st, c)| st.pad == Pad::Unpadded && c.seen > 0);
+        kinds.len() <= 1 && !(padded && unpadded)
+    }
+
+    /// The counts that apply to a date written in `style`.
+    pub fn counts_for(&self, style: Style) -> OrderCounts {
+        if self.single_notation() {
+            return self.total();
+        }
+        // Several notations in one file: only dates written exactly this
+        // way count, and a date whose leading-zero habit cannot be seen
+        // belongs to no group.
+        if style.pad == Pad::Unknown {
+            return OrderCounts::default();
+        }
+        self.groups.get(&style).copied().unwrap_or_default()
+    }
+
+    /// The decision for one parsed value.
+    pub fn decide_for(&self, p: &ParsedTs) -> OrderDecision {
+        match p.date {
+            DateForm::Certain { .. } => OrderDecision::NotNeeded,
+            DateForm::Slash { a, b, style, .. } => {
+                let d = self.counts_for(style).decide();
+                if d == OrderDecision::NotNeeded && a != b {
+                    OrderDecision::Unresolved
+                } else {
+                    d
+                }
+            }
+        }
+    }
+
+    /// The decision when the whole file is taken as one notation.
+    pub fn decide(&self) -> OrderDecision {
+        self.total().decide()
+    }
+
+    /// One line for the report, or `None` when the file has no such dates.
+    pub fn describe(&self) -> Option<String> {
+        let t = self.total();
+        if t.seen == 0 {
+            return None;
+        }
+        let line = |name: &str, c: &OrderCounts| {
+            format!(
+                "{name} (day-first evidence {}, month-first evidence {}, undecidable {})",
+                c.day_first, c.month_first, c.ambiguous
+            )
+        };
+        if self.single_notation() {
+            return Some(line(t.decide().name(), &t));
+        }
+        let mut parts = vec!["several_notations".to_string()];
+        for (st, c) in &self.groups {
+            if c.seen == 0 {
+                continue;
+            }
+            let how = match st.pad {
+                Pad::Padded => "leading zeros",
+                Pad::Unpadded => "no leading zeros",
+                Pad::Unknown => "two-digit day and month",
+            };
+            let d = self.counts_for(*st).decide();
+            parts.push(format!(
+                "[{}{}{}-digit year, {how}: {}]",
+                st.sep,
+                st.sep,
+                st.year_digits,
+                line(
+                    if d == OrderDecision::NotNeeded {
+                        "self_evident_only"
+                    } else {
+                        d.name()
+                    },
+                    c
+                )
+            ));
+        }
+        Some(parts.join(" "))
     }
 }
 
@@ -551,10 +715,27 @@ fn parse_date(s: &str) -> Result<DateForm, DateProblem> {
                 return Err(DateProblem::Unparseable);
             }
             let y = year_from(c).ok_or(DateProblem::Unparseable)?;
+            let zero = |x: &str| x.len() == 2 && x.starts_with('0');
+            let pad = if zero(a) || zero(b) {
+                if a.len() == 1 || b.len() == 1 {
+                    Pad::Unknown
+                } else {
+                    Pad::Padded
+                }
+            } else if a.len() == 1 || b.len() == 1 {
+                Pad::Unpadded
+            } else {
+                Pad::Unknown
+            };
             return Ok(DateForm::Slash {
                 a: a.parse().map_err(|_| DateProblem::Unparseable)?,
                 b: b.parse().map_err(|_| DateProblem::Unparseable)?,
                 y,
+                style: Style {
+                    sep: _sep,
+                    year_digits: c.len() as u8,
+                    pad,
+                },
             });
         }
         return Err(DateProblem::Unparseable);
@@ -598,7 +779,7 @@ fn parse_date(s: &str) -> Result<DateForm, DateProblem> {
 pub fn civil_date(p: &ParsedTs, order: OrderDecision) -> Result<NaiveDate, DateProblem> {
     let (y, m, d) = match p.date {
         DateForm::Certain { y, m, d } => (y, m, d),
-        DateForm::Slash { a, b, y } => {
+        DateForm::Slash { a, b, y, .. } => {
             if a > 12 && b > 12 {
                 return Err(DateProblem::InvalidDate);
             }
@@ -637,6 +818,16 @@ pub fn resolve(raw: &str, order: OrderDecision, naive_tz: Option<Tz>) -> Resolve
         Err(e) => return Resolved::Problem(e, None),
     };
     resolve_parsed(&p, order, naive_tz)
+}
+
+/// As [`resolve`], with the day/month decision taken from the evidence of
+/// the file, for the notation this value is written in.
+pub fn resolve_in(raw: &str, ev: &OrderEvidence, naive_tz: Option<Tz>) -> Resolved {
+    let p = match parse_ts(raw) {
+        Ok(p) => p,
+        Err(e) => return Resolved::Problem(e, None),
+    };
+    resolve_parsed(&p, ev.decide_for(&p), naive_tz)
 }
 
 /// As [`resolve`], for an already parsed value.
@@ -799,6 +990,55 @@ mod tests {
         assert_eq!(ev.decide(), OrderDecision::DayFirst);
         ev.add(&parse_ts("12/25/24").unwrap());
         assert_eq!(ev.decide(), OrderDecision::Conflict);
+    }
+
+    #[test]
+    fn evidence_does_not_cross_notations() {
+        // Padded dates are day-first; the unpadded date is written by
+        // another hand and nothing in its own notation settles it.
+        let mut ev = OrderEvidence::default();
+        for s in [
+            "22/08/2026 10:00:00 UTC",
+            "05/03/2026 10:00:00 UTC",
+            "4/1/2027 02:11:30 UTC",
+        ] {
+            ev.add(&parse_ts(s).unwrap());
+        }
+        assert_eq!(
+            resolve_in("05/03/2026 10:00:00 UTC", &ev, None).exact(),
+            ex("2026-03-05T10:00:00Z")
+        );
+        assert!(matches!(
+            resolve_in("4/1/2027 02:11:30 UTC", &ev, None),
+            Resolved::Problem(DateProblem::AmbiguousDayMonth, _)
+        ));
+        assert!(ev.describe().unwrap().starts_with("several_notations"));
+        // One notation: a two-digit day settles it for all.
+        let mut ev = OrderEvidence::default();
+        for s in ["25/12/2026 10:00:00 UTC", "4/3/2027 02:11:30 UTC"] {
+            ev.add(&parse_ts(s).unwrap());
+        }
+        assert_eq!(
+            resolve_in("4/3/2027 02:11:30 UTC", &ev, None).exact(),
+            ex("2027-03-04T02:11:30Z")
+        );
+        assert!(ev.describe().unwrap().starts_with("day_first"));
+    }
+
+    /// Known limit, stated here so that it stays visible: a file that mixes
+    /// both orders in the same notation, where only one order happens to
+    /// have a self-evident date, is read in that order throughout.
+    #[test]
+    fn known_limit_both_orders_in_one_notation() {
+        let mut ev = OrderEvidence::default();
+        for s in ["22/8/2026 10:00:00 UTC", "4/1/2027 02:11:30 UTC"] {
+            ev.add(&parse_ts(s).unwrap());
+        }
+        // If the second row was written month-first (1 April), this is wrong.
+        assert_eq!(
+            resolve_in("4/1/2027 02:11:30 UTC", &ev, None).exact(),
+            ex("2027-01-04T02:11:30Z")
+        );
     }
 
     #[test]

@@ -205,11 +205,18 @@ fn render_ts(r: &mut Rng, t: i64, style: DateStyle, tz: Tz) -> String {
             .to_string(),
         DateStyle::SlashMdy => utc.format("%-m/%-d/%Y %H:%M:%S UTC").to_string(),
         DateStyle::SlashDmy => utc.format("%-d/%-m/%Y %H:%M:%S UTC").to_string(),
+        // Two hands in one file, each with its own notation: month-first
+        // with slashes, day-first with dots. (Both orders in one and the
+        // same notation cannot be told apart by anyone when only one of
+        // them happens to show a day above 12; that case is a documented
+        // limit of the whole-file rule, see `dates::tests`, and is not
+        // generated because its truth is neither recoverable nor
+        // detectable.)
         DateStyle::SlashBoth => {
             if r.chance(50) {
                 utc.format("%-m/%-d/%Y %H:%M:%S UTC").to_string()
             } else {
-                utc.format("%d/%m/%Y %H:%M:%S UTC").to_string()
+                utc.format("%d.%m.%Y %H:%M:%S UTC").to_string()
             }
         }
         DateStyle::ExcelDateOnly => utc.format("%-m/%-d/%y").to_string(),
@@ -785,7 +792,7 @@ pub fn generate(cfg: &GenConfig) -> Generated {
         DateStyle::Naive => "dates_no_zone",
         DateStyle::SlashMdy => "dates_slash_month_first",
         DateStyle::SlashDmy => "dates_slash_day_first",
-        DateStyle::SlashBoth => "dates_slash_both_orders",
+        DateStyle::SlashBoth => "dates_both_orders_two_notations",
         DateStyle::ExcelDateOnly => "dates_excel_date_only",
         DateStyle::ExcelMinute => "dates_excel_no_seconds",
     });
@@ -1756,8 +1763,6 @@ pub fn generate(cfg: &GenConfig) -> Generated {
             }
         }
     }
-    let order = ev.decide();
-    let order_all = ev_all.decide();
     let products_by_name_ok = has_products_json && !dropped.contains(&C_PNAME);
     let is_clean = |w: &Row| !w.email_dead && w.structural == 0 && !w.tail_damage;
     let mut sub_rows: Vec<Vec<usize>> = vec![Vec::new(); truth.subs.len()];
@@ -1834,16 +1839,16 @@ pub fn generate(cfg: &GenConfig) -> Generated {
             } else {
                 w.cells[C_EXP].as_str()
             };
-            let usable_under = |o: OrderDecision| {
+            let usable_under = |o: &OrderEvidence| {
                 if dropped.contains(&C_EXP) {
                     false
                 } else if cell.is_empty() {
                     s.date.is_none()
                 } else {
-                    matches!(dates::resolve(cell, o, cust_tz), Resolved::Exact(_))
+                    matches!(dates::resolve_in(cell, o, cust_tz), Resolved::Exact(_))
                 }
             };
-            let (u1, u2) = (usable_under(order), usable_under(order_all));
+            let (u1, u2) = (usable_under(&ev), usable_under(&ev_all));
             if !(u1 && u2) {
                 if s.kind == "subscription" && tx_good[si] && !must {
                     // recoverable from the transactions file

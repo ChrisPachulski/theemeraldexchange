@@ -4,9 +4,7 @@
 use crate::bundle::Bundle;
 use crate::catalog::Catalog;
 use crate::csv::{CsvReader, Record};
-use crate::dates::{
-    self, DateProblem, OrderDecision, OrderEvidence, Resolved, clean_cell, fmt_utc, parse_ts,
-};
+use crate::dates::{self, DateProblem, OrderEvidence, Resolved, clean_cell, fmt_utc, parse_ts};
 use crate::ids::{SourceId, canon_id, stable_id};
 use crate::model::*;
 use crate::report::{Code, EntitlementTally, Entity, FileReport, MoveReport, Tally};
@@ -368,6 +366,11 @@ struct SubAcc {
 struct TxAgg {
     max_exact: Option<i64>,
     unusable: bool,
+    /// For entries found by user id: the email those rows carry, if they
+    /// carry one and always the same one.
+    email: Option<String>,
+    /// Rows under this user id carry different emails.
+    emails_differ: bool,
 }
 
 /// Settings for reading people.
@@ -932,20 +935,6 @@ fn delim_name(d: u8) -> String {
     }
 }
 
-fn order_name(o: OrderDecision, ev: &OrderEvidence) -> Option<String> {
-    let name = match o {
-        OrderDecision::NotNeeded => return None,
-        OrderDecision::MonthFirst => "month_first",
-        OrderDecision::DayFirst => "day_first",
-        OrderDecision::Conflict => "conflict",
-        OrderDecision::Unresolved => "unresolved",
-    };
-    Some(format!(
-        "{name} (day-first evidence {}, month-first evidence {}, undecidable {})",
-        ev.day_first, ev.month_first, ev.ambiguous
-    ))
-}
-
 impl People {
     /// New, for a tenant.
     pub fn new(tenant: &str, opts: PeopleOptions) -> Self {
@@ -1089,12 +1078,11 @@ impl People {
             },
             &tx_header_ok,
         )?;
-        let order = ev.decide();
         let mut rd = CsvReader::new(bundle.open(name)?, &tx_header_score)?;
         let mut fr = FileReport {
             name: name.to_string(),
             kind: "transactions".into(),
-            date_order: order_name(order, &ev),
+            date_order: ev.describe(),
             ..Default::default()
         };
         let (Some(header), _, _) = find_header(&mut rd, &tx_header_ok)? else {
@@ -1120,7 +1108,7 @@ impl People {
                 "transactions file lacks user, product or renews_at columns; not used",
             );
         }
-        if order != OrderDecision::NotNeeded {
+        if ev.describe().is_some() {
             rep.add(
                 Entity::File,
                 Code::FileDateOrder,
@@ -1170,15 +1158,24 @@ impl People {
             let r = if damaged {
                 Resolved::Problem(DateProblem::Unparseable, None)
             } else {
-                dates::resolve(renews, order, self.opts.transactions_naive_tz)
+                dates::resolve_in(renews, &ev, self.opts.transactions_naive_tz)
             };
             if let Ok(p) = parse_ts(renews)
                 && p.zone == dates::Zone::Naive
             {
                 naive_seen += 1;
             }
+            let row_email = normalise_email(get(TxCol::Email)).ok();
             for k in keys {
+                let by_id = k.starts_with("i:");
                 let agg = self.tx.entry(k).or_default();
+                if by_id && let Some(e) = &row_email {
+                    match &agg.email {
+                        None => agg.email = Some(e.clone()),
+                        Some(prev) if prev == e => {}
+                        Some(_) => agg.emails_differ = true,
+                    }
+                }
                 match r {
                     Resolved::Exact(t) => {
                         agg.max_exact = Some(agg.max_exact.map_or(t, |m| m.max(t)))
@@ -1247,7 +1244,6 @@ impl People {
         // Day/month evidence comes from exactly the cells the main pass will
         // read: the same header, the same row repairs.
         let ev = Self::customers_evidence(bundle, name, &padding)?;
-        let order = ev.decide();
         let rd = CsvReader::new(bundle.open(name)?, &customers_header_score)?;
         let mut rows = Rows { rd, peeked: None };
         let file_no = self.files.len() as u16;
@@ -1255,7 +1251,7 @@ impl People {
         let mut fr = FileReport {
             name: name.to_string(),
             kind: "customers".into(),
-            date_order: order_name(order, &ev),
+            date_order: ev.describe(),
             ..Default::default()
         };
         let finish =
@@ -1395,7 +1391,7 @@ impl People {
                 unknown.join(", "),
             );
         }
-        if order != OrderDecision::NotNeeded {
+        if ev.describe().is_some() {
             rep.add(
                 Entity::File,
                 Code::FileDateOrder,
@@ -1550,7 +1546,7 @@ impl People {
             let created = if created_raw.is_empty() {
                 Resolved::Problem(DateProblem::Empty, None)
             } else {
-                dates::resolve(&created_raw, order, self.opts.customers_naive_tz)
+                dates::resolve_in(&created_raw, &ev, self.opts.customers_naive_tz)
             };
             let midx = match self.by_email.get(&email) {
                 Some(&i) => {
@@ -1930,7 +1926,7 @@ impl People {
                 {
                     naive_dates += 1;
                 }
-                match dates::resolve(&exp_raw, order, self.opts.customers_naive_tz) {
+                match dates::resolve_in(&exp_raw, &ev, self.opts.customers_naive_tz) {
                     Resolved::Exact(t) => DateState::Exact(t),
                     Resolved::Problem(p, hint) => {
                         DateState::Problem(p, hint, dates::calendar_candidates(&exp_raw))
@@ -2138,6 +2134,11 @@ impl People {
                 keys.push(format!("e:{email}|{pid}"));
                 for k in keys {
                     if let Some(a) = self.tx.get(&k) {
+                        // Charges found by customer id must be this
+                        // member's: if they name an email, it is theirs.
+                        if a.emails_differ || a.email.as_ref().is_some_and(|e| *e != email) {
+                            continue;
+                        }
                         tx_found = true;
                         tx_unusable |= a.unusable;
                         if let Some(t) = a.max_exact {
@@ -2254,9 +2255,10 @@ impl People {
                                         | Status::PastDue
                                 ),
                             };
-                        if let (Some(x), true) =
-                            (tx_good, c.kind == Kind::Subscription && s.flags.is_empty())
-                        {
+                        if let (Some(x), true) = (
+                            tx_good,
+                            needed && c.kind == Kind::Subscription && s.flags.is_empty(),
+                        ) {
                             date = Some(x);
                             rep.add(
                                 entity,

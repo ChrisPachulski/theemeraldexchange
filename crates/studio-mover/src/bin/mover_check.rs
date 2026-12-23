@@ -228,12 +228,14 @@ fn main() -> ExitCode {
     let mut bundles: u64 = 2000;
     let mut seed: u64 = 1;
     let mut per_class = false;
+    let mut max_members: Option<i64> = None;
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--bundles" => bundles = it.next().and_then(|v| v.parse().ok()).unwrap_or(bundles),
             "--seed" => seed = it.next().and_then(|v| v.parse().ok()).unwrap_or(seed),
             "--per-class" => per_class = true,
+            "--max-members" => max_members = it.next().and_then(|v| v.parse().ok()),
             "--big" => {
                 let n: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(1_000_000);
                 let dir = it.next().cloned().unwrap_or_else(|| "big-bundle".into());
@@ -273,7 +275,9 @@ fn main() -> ExitCode {
                 };
             }
             _ => {
-                eprintln!("usage: mover-check [--bundles N] [--seed S] [--per-class]");
+                eprintln!(
+                    "usage: mover-check [--bundles N] [--seed S] [--per-class] [--max-members M] | --one <bundle-seed> <members> [dir] | --big <members> <dir>"
+                );
                 return ExitCode::from(1);
             }
         }
@@ -288,7 +292,10 @@ fn main() -> ExitCode {
     let mut rows_total = 0u64;
     let mut codes: BTreeMap<String, u64> = BTreeMap::new();
     for i in 0..bundles {
-        let members = size_for(i, bundles, &mut r);
+        let members = match max_members {
+            Some(m) => r.range(1, m.max(1)) as usize,
+            None => size_for(i, bundles, &mut r),
+        };
         let cfg = GenConfig {
             seed: seed.wrapping_mul(1_000_003).wrapping_add(i),
             members,
