@@ -16,6 +16,10 @@ certificate steps first; do those the day before. Roku has its own longer script
 - [ ] **Samsung:** a developer account, and a *Samsung* certificate profile listing the TV's DUID
       ([tizen/README.md](tizen/README.md)).
 - [ ] **LG:** a developer account, signed in to the Developer Mode app on the TV.
+- [ ] **Chromecast:** steps 1 to 5 in [chromecast/README.md](chromecast/README.md): register the receiver
+      address with Google, get the application id, register the Chromecast's serial number, wait for *Ready
+      For Testing* and restart it, set `VITE_CAST_APP_ID` and rebuild the web client. Google's part can take
+      a while, so do it first.
 - [ ] **Build once:**
       ```sh
       npm ci && npm run build:tv
@@ -34,8 +38,7 @@ certificate steps first; do those the day before. Roku has its own longer script
 | Fire TV on Fire OS | Settings, My Fire TV, About, press OK on the device name seven times; Developer options, ADB debugging on | Same as Android TV. Sticks that run Vega OS cannot install it ([androidtv/FIRE-TV.md](androidtv/FIRE-TV.md)) |
 | Roku | Home x3, Up x2, Right, Left, Right, Left, Right; set a password | `cd clients/roku && ROKU_HOST=<ip> ROKU_PASSWORD=<password> npm run deploy` |
 
-**Chromecast is not ready for this sitting:** the web client has no Cast button yet, and the receiver needs a
-hosted address and a Google Cast registration ([chromecast/README.md](chromecast/README.md)).
+Chromecast has nothing to install: it loads its page from the web client. Its steps are below the table.
 
 ## The same ten steps on every device
 
@@ -54,6 +57,29 @@ Use only the remote. Write P (pass), F (fail) or a number in the results table.
     and what the sound system reports.
 
 Watch LG 2022 sets closely at step 9: one forum thread reports Back not reaching apps on them.
+
+## Chromecast
+
+From a computer on the same network, in Chrome, signed in to the web client. Write the result next to each.
+
+1. `https://<web client>/cast/index.html` opens a dark, empty page, not the web client.
+2. Play the movie. A Cast button appears at the top right of the player within a few seconds.
+3. Skip to the middle and cast. **Time it from picking the device to the first moving picture.** It starts
+   where the browser was.
+4. Pause, play, skip forward and back, volume. Drag the seek bar to near the end, then back to the start.
+   Each lands where asked; write how long the two long jumps take.
+5. Switch the audio track, then subtitles on and off, on the title that has them.
+6. Close the panel and browse; the bar stays. Reload the page; the bar comes back and still controls the TV.
+7. Stop casting. The browser goes on from the same point. Continue watching shows it too.
+8. Cast an episode and seek to its last minute. The next episode starts on the TV by itself.
+9. Cast a live channel; change channel from the panel. Time both.
+10. While casting, unplug the Chromecast. The bar says so and "Play here" goes on in the browser.
+11. Cast the 4K HDR title for 15 minutes. Count pauses; check the TV's HDR badge.
+12. Leave a film paused on the TV for 10 minutes, then play.
+
+If step 2 fails: is the id in the build (step 1), is the Chromecast *Ready For Testing* and restarted since,
+and does Chrome's own Cast menu list it? If the TV shows the logo but no picture, add `?debug` to the
+receiver address in Google's console and open `chrome://inspect` to read the receiver's log.
 
 ## Results
 

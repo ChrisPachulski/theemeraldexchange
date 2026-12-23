@@ -10,6 +10,11 @@ per-feature release; the current package version is 0.9.0.
 
 ### Added
 
+- Casting to a Chromecast from the web client, off until `VITE_CAST_APP_ID` is
+  set (`clients/chromecast/README.md`): a Cast button in the film, episode and
+  live players, a "now casting" panel and bar with seeking, tracks, volume and
+  episodes, and playback handed back where it stopped. The build then publishes
+  the receiver page at `/cast/`.
 - Web app-wide Search (`#/search`, a Search entry in the nav and on Home, and
   the `/` key from anywhere): one query reaches the library's movies and TV
   shows, episodes by title, live channels and guide programmes, and titles

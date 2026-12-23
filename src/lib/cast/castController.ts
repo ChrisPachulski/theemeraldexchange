@@ -308,10 +308,13 @@ export function createCastController(deps: CastDeps) {
     if (snapshot.phase === 'idle' && !record && remote.isMediaLoaded) adopt()
   }
 
-  const onMediaUpdate = () => {
+  const onMediaUpdate = (alive = true) => {
     const m = media
-    if (!m || m.playerState !== 'IDLE' || snapshot.phase !== 'playing') return
-    switch (m.idleReason) {
+    if (!m || (alive && m.playerState !== 'IDLE') || snapshot.phase !== 'playing') return
+    // A status that vanished without a reason: the position tells the end of
+    // the title from a stop.
+    const unexplained = isPlaybackComplete(snapshot.positionSecs, snapshot.durationSecs) ? 'FINISHED' : 'CANCELLED'
+    switch (m.idleReason ?? unexplained) {
       case 'FINISHED':
         // A live channel has no end: the feed dropped.
         if (snapshot.title?.source === 'live') void recover('expired')
