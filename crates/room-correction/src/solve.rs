@@ -30,7 +30,7 @@ const SETTINGS: [Settings; 2] = [
         spare_db: SPARE_DB,
     },
 ];
-const SPARE_DB: [f64; PARTS.len()] = [4.0, 3.0, 3.5, 4.0];
+const SPARE_DB: [f64; PARTS.len()] = [7.0, 3.0, 3.5, 4.0];
 const TRIAL_STEPS: usize = 80;
 const FINAL_STEPS: usize = 300;
 /// The README allows 1 dB; seats nearby need some of it.
