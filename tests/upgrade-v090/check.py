@@ -115,6 +115,10 @@ CHANGES = {
     "device_tokens": {"last_seen_at", "last_seen_version"},
     "invites": {"used_count"},  # this test used one
     "collections": {"name"},  # compared below
+    # The key a scan matches files with, worked out again from their names on
+    # every scan (scanner.rs, "Re-key every show"). Nobody sees it; the title is
+    # its own column.
+    "shows": {"norm_title"},
 }
 
 
@@ -148,6 +152,11 @@ def rows(old_dir, new_dir):
             before = collections.Counter(old.execute(query))
             lost = before - collections.Counter(new.execute(query))
             compared += sum(before.values())
+            for row in list(lost)[:3] if "id" in columns else []:
+                at = row[columns.index("id")]
+                found = new.execute(f"{query} WHERE id = ?", (at,)).fetchone()
+                diff = found and {c: (a, b) for c, a, b in zip(columns, row, found) if a != b}
+                print(f"   {file} {t} {at}: {diff or 'gone'}")
             check(f"{file} {t}: {sum(lost.values())} of {sum(before.values())} rows gone or changed, such as {next(iter(lost), None)}", not lost)
             if t == "collections":  # 0026: one name per household, later ones get " (<id>)"
                 names = dict(new.execute("SELECT id, name FROM collections"))

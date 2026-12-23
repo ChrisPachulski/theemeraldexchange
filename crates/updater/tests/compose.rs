@@ -463,3 +463,19 @@ fn a_folder_with_both_bundles_is_never_guessed_at() {
     let err = ComposeDriver::detect(&inst.dir).err().unwrap();
     assert!(err.to_string().contains("driver.file"), "{err}");
 }
+
+#[test]
+fn the_shipped_bundles_carry_the_line_the_updater_looks_for() {
+    // Without it the updater never asks "is anyone watching?" and every update
+    // waits a week. The line is in selfhost/, its reader in driver/compose.rs.
+    for file in ["docker-compose.one.yml", "docker-compose.yml"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../selfhost")
+            .join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.lines().any(|l| l.trim() == "- ./updates:/updates:ro"),
+            "{file} lost its updates mount"
+        );
+    }
+}

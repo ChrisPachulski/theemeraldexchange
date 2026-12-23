@@ -59,10 +59,9 @@ services:
           create_host_path: false
       # What the updater (docker-compose.updater.yml) last did; it writes, the
       # server only reads. Empty without it.
-      - type: bind
-        source: ./updates
-        target: /updates
-        read_only: true
+      # Keep this line's short form: the updater takes it as the sign that this
+      # version can say whether anyone is watching.
+      - ./updates:/updates:ro
     environment:
       # ── everything below is OPTIONAL — leave blank to skip ──
       # The five boot secrets are NOT listed: emerald generates them into
