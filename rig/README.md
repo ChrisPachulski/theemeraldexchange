@@ -118,15 +118,17 @@ export CARGO_TARGET_DIR=/somewhere/not/shared    # see the warning below
 rig/run.sh
 ```
 
-`run.sh` builds `transcoder`, `media-core` and (when `crates/gateway` exists)
-`gateway` if their binaries are missing, then runs. `RIG_SKIP_BUILD=1` never
-invokes cargo; `RIG_REBUILD=1` always does; `RIG_BIN_DIR` points at prebuilt
-binaries.
+`run.sh` always runs `cargo build -p transcoder -p media-core` (plus
+`-p gateway` when `crates/gateway` exists) before the matrix: a no-op of about
+a second when the binaries are current, and the only reliable guard against a
+target dir that still holds another checkout's binaries under the same names.
+`RIG_SKIP_BUILD=1` never invokes cargo; `RIG_BIN_DIR` points at prebuilt
+binaries (and skips the build).
 
-**Use a target dir per checkout.** Binaries are looked up in `RIG_BIN_DIR`,
-`$CARGO_TARGET_DIR/{debug,release}`, then `<repo>/target/…`. A target dir
-shared between checkouts hands you another commit's binary; the rig warns when
-a binary is older than its crate's sources, and nothing more.
+Binaries are looked up in `RIG_BIN_DIR`, `$CARGO_TARGET_DIR/{debug,release}`,
+then `<repo>/target/…`. With `RIG_SKIP_BUILD=1` on a shared target dir you
+get whatever was built last; the rig warns when a binary is older than its
+crate's sources, and cannot know more than that.
 
 What changes across history, and what the rig does about it:
 
@@ -173,7 +175,7 @@ that lockfile, inline-literal config, that commit's `probedCaps`.
 | variable | effect |
 | --- | --- |
 | `CARGO_TARGET_DIR`, `RIG_BIN_DIR` | where the binaries are |
-| `RIG_SKIP_BUILD=1`, `RIG_REBUILD=1`, `RIG_BUILD_JOBS` | build control in `run.sh` |
+| `RIG_SKIP_BUILD=1`, `RIG_BUILD_JOBS` | build control in `run.sh` |
 | `RIG_SERVER_FFMPEG` | the ffmpeg the transcoder runs (default `/usr/bin/ffmpeg`) |
 | `RIG_FFMPEG`, `RIG_FFPROBE` | the ffmpeg that makes and probes fixtures |
 | `RIG_GEN_JOBS` | parallel fixture encodes (default 2) |

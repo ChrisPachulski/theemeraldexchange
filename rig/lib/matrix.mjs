@@ -19,6 +19,7 @@
 //   expectMap: '0:a:1' — the audio stream the transcoder must pick (read from
 //             the ffmpeg command line)
 //   titleSuffix: extra text in the library file name (awkward paths)
+//   same:     'other-id' — play that case's clip (expensive fixtures are made once)
 //   blocked:  a fixed reason — the entry is listed but not run
 //   note:     shown in the report
 //
@@ -148,9 +149,9 @@ add('a-ac3-51-mp4', 'audio', 'mp4', withAudio(['-c:a', 'ac3', '-b:a', '448k'], {
 add('a-ac3-stereo-mkv', 'audio', 'mkv', withAudio(['-c:a', 'ac3', '-b:a', '192k']))
 add('a-eac3-51-mkv', 'audio', 'mkv', withAudio(['-c:a', 'eac3', '-b:a', '384k'], { ch: 6 }))
 add('a-eac3-51-mp4', 'audio', 'mp4', withAudio(['-c:a', 'eac3', '-b:a', '384k'], { ch: 6, fmt: FAST }))
-add('a-eac3-71-mkv', 'audio', 'mkv', withAudio(['-c:a', 'eac3', '-b:a', '768k'], { ch: 8 }), { note: 'needs an E-AC-3 encoder with dependent substreams' })
+add('a-eac3-71-mkv', 'audio', 'mkv', withAudio(['-c:a', 'eac3', '-b:a', '768k'], { ch: 8 }), { blockedHint: 'needs a real E-AC-3 7.1 sample', note: 'needs an E-AC-3 encoder with dependent substreams' })
 add('a-truehd-51-mkv', 'audio', 'mkv', withAudio(['-c:a', 'truehd', '-strict', '-2'], { ch: 6 }))
-add('a-truehd-71-mkv', 'audio', 'mkv', withAudio(['-c:a', 'truehd', '-strict', '-2'], { ch: 8 }))
+add('a-truehd-71-mkv', 'audio', 'mkv', withAudio(['-c:a', 'truehd', '-strict', '-2'], { ch: 8 }), { blockedHint: 'needs a real TrueHD 7.1 sample' })
 add('a-dts-51-mkv', 'audio', 'mkv', withAudio(['-c:a', 'dca', '-strict', '-2', '-b:a', '1509k'], { ch: 6 }))
 add('a-flac-stereo-mkv', 'audio', 'mkv', withAudio(['-c:a', 'flac']))
 add('a-flac-51-mkv', 'audio', 'mkv', withAudio(['-c:a', 'flac'], { ch: 6 }))
@@ -406,13 +407,13 @@ const LONG = { size: '320x180', rate: '5', dur: 7200 }
 const longAv = (h, vcodec, fmt = []) => h.ff([...h.vsrc(LONG), ...h.asrc({ dur: 7200 }), ...vcodec, '-c:a', 'aac', '-b:a', '32k', '-ac', '2', ...h.DET, ...fmt, h.out], { timeoutMs: 900_000 })
 const LONG_X264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '10', '-crf', '32']
 add('long-2h-h264-mkv', 'long', 'mkv', (h) => longAv(h, LONG_X264), { note: 'from the start' })
-add('long-2h-h264-mkv-resume-5400', 'long', 'mkv', (h) => longAv(h, LONG_X264), { request: { start_secs: 5400 }, warm: true, note: 'resume at 1 h 30 (warm)' })
-add('long-2h-h264-mkv-resume-5400-cold', 'long', 'mkv', (h) => longAv(h, LONG_X264), { request: { start_secs: 5400 }, note: 'resume at 1 h 30 (cold)' })
-add('long-2h-h264-mkv-resume-7190', 'long', 'mkv', (h) => longAv(h, LONG_X264), { request: { start_secs: 7190 }, warm: true, note: 'resume 10 s before the end' })
+add('long-2h-h264-mkv-resume-5400', 'long', 'mkv', null, { same: 'long-2h-h264-mkv', request: { start_secs: 5400 }, warm: true, note: 'resume at 1 h 30 (warm)' })
+add('long-2h-h264-mkv-resume-5400-cold', 'long', 'mkv', null, { same: 'long-2h-h264-mkv', request: { start_secs: 5400 }, note: 'resume at 1 h 30 (cold)' })
+add('long-2h-h264-mkv-resume-7190', 'long', 'mkv', null, { same: 'long-2h-h264-mkv', request: { start_secs: 7190 }, warm: true, note: 'resume 10 s before the end' })
 add('long-2h-h264-mp4-direct-resume-5400', 'long', 'mp4', (h) => longAv(h, LONG_X264, FAST), { request: { start_secs: 5400 }, note: 'progressive file, client seek to 1 h 30' })
 add('long-2h-hevc-mkv-resume-5400', 'long', 'mkv', (h) => longAv(h, ['-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-x265-params', 'log-level=error:keyint=10:min-keyint=10:pools=2']), { request: { start_secs: 5400 }, note: 're-encode session resumed at 1 h 30' })
 add('long-2h-h264-ts-resume-5400', 'long', 'ts', (h) => longAv(h, LONG_X264), { request: { start_secs: 5400 }, warm: true, note: 'MPEG-TS, resume at 1 h 30 (warm)' })
-add('native-long-2h-h264-mkv-resume-5400', 'native-manifest', 'mkv', (h) => longAv(h, LONG_X264), { request: { caps: 'native', start_secs: 5400 }, warm: true, firstSec: [0, 5401], note: 'whole-title playlist (3600 segments) for a resumed session' })
+add('native-long-2h-h264-mkv-resume-5400', 'native-manifest', 'mkv', null, { same: 'long-2h-h264-mkv', request: { caps: 'native', start_secs: 5400 }, warm: true, firstSec: [0, 5401], note: 'whole-title playlist (3600 segments) for a resumed session' })
 
 // ── awkward paths ───────────────────────────────────────────────────────────
 add('path-apostrophe-unicode-mkv', 'path', 'mkv', withSubs('srt'), { subs: 'text', titleSuffix: " l'été [x], it's", note: "apostrophes, comma, brackets and é in the file name" })

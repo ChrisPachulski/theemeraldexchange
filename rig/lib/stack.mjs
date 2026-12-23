@@ -197,7 +197,7 @@ export async function bootStack(o) {
     if (!bins[k]) continue
     const src = newestMtime(join(o.repoRoot, 'crates', crate, 'src'))
     const bin = statSync(bins[k]).mtimeMs
-    if (src && bin < src) stale.push(`${bins[k]} is older than crates/${crate}/src — rebuild (RIG_REBUILD=1 rig/run.sh) if it was not built from this checkout`)
+    if (src && bin < src) stale.push(`${bins[k]} is older than crates/${crate}/src — it was probably not built from this checkout (run rig/run.sh without RIG_SKIP_BUILD)`)
   }
   for (const w of stale) o.log(`  WARNING: ${w}`)
   const [tPort, mPort, gPort] = [await freePort(), await freePort(), await freePort()]
