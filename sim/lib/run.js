@@ -4,6 +4,7 @@ const fs = require('fs')
 const path = require('path')
 const { spawnSync, spawn } = require('child_process')
 const { startStack, HarnessError } = require('./stack')
+const { detectEra } = require('./era')
 const { startProvider } = require('./provider')
 const { ensureFixtures } = require('./fixtures')
 
@@ -37,6 +38,8 @@ async function runPlan(plan, { repo, outDir, keep, browser }) {
   let stack = null; let provider = null; let br = null
   const result = { seed: plan.seed, kind: plan.kind, verdict: 'pass', violations, runDir }
   try {
+    const era = detectEra(repo)
+    if (era.lacks[plan.kind]) throw new HarnessError(`scenario kind ${plan.kind} cannot run on this commit (${era.name} era: ${era.describe}): ${era.lacks[plan.kind]}`)
     const fx = ensureFixtures(path.join(outDir, 'fixtures'))
     provider = await startProvider(fx)
     const vod = plan.kind === 'vod'
@@ -46,7 +49,8 @@ async function runPlan(plan, { repo, outDir, keep, browser }) {
       spaDir = browser && browser.spaDir
       if (!spaDir) throw new HarnessError('browser scenario but no SPA build available: ' + (browser && browser.reason))
     }
-    stack = await startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck: plan.params.feedCheck, diskFull: plan.params.disk })
+    stack = await startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck: plan.params.feedCheck, diskFull: plan.params.disk, era })
+    if (era.node) note(`stack era: ${era.name}: ${era.describe}`)
     if (plan.params.disk && stack.diskNote) note('disk-full surface unavailable: ' + stack.diskNote)
     await stack.up()
     const ctx = await makeCtx({ stack, provider, fx, plan, note, violate, T, runDir })
@@ -94,8 +98,11 @@ async function runPlan(plan, { repo, outDir, keep, browser }) {
     // ---- post-mortem ---------------------------------------------------------
     const panics = []
     for (const svc of need) {
-      const m = stack.logText(svc).split('\n').filter((l) => /panicked at|thread '.*' panicked|stack backtrace:|SIGSEGV|fatal runtime error/.test(l))
-      if (m.length) panics.push(`${svc}: ${m.slice(0, 3).join(' | ')}`)
+      // A Rust service panics; the Node server's equivalent is dying of an uncaught error (node prints its version banner) or a V8 fatal.
+      const crash = era.node && stack.proc(svc) === 'gateway' ? /^Node\.js v\d+\.\d+|FATAL ERROR: |SIGSEGV|Segmentation fault/ : /panicked at|thread '.*' panicked|stack backtrace:|SIGSEGV|fatal runtime error/
+      if (era.node && panics.some((p) => p.startsWith(stack.proc(svc) + ':'))) continue // two logical services, one log
+      const m = stack.logText(svc).split('\n').filter((l) => crash.test(l))
+      if (m.length) panics.push(`${era.node ? stack.proc(svc) : svc}: ${m.slice(0, 3).join(' | ')}`)
     }
     verdict('no-panic', panics.length === 0, panics.join(' ;; '))
     for (const svc of need) stack.term(svc)
@@ -416,7 +423,7 @@ async function makeCtx({ stack, provider, fx, plan, note, violate, T, runDir }) 
     switch (f.type) {
       case 'kill_restart':
         after(f.delayMs, async () => {
-          const pre = stack.ffmpegs().filter((p) => p.svc === f.svc).map((p) => p.pid)
+          const pre = stack.ffmpegs().filter((p) => p.svc === stack.proc(f.svc)).map((p) => p.pid)
           stack.kill9(f.svc); await stack.waitExit(f.svc, 5000)
           ctx.killedFf.push(...pre)
           await sleep(f.downMs)
@@ -491,7 +498,7 @@ async function makeCtx({ stack, provider, fx, plan, note, violate, T, runDir }) 
       // inside the window, healthy again: the recording must be running (resumed) within 2 scheduler ticks
       if (Date.now() < rec.stop - 12000) {
         const end = Math.min(Date.now() + 45000, rec.stop - 1000); let row = null; let ff = 0
-        while (Date.now() < end) { row = await dvrGet(); ff = stack.ffmpegs().filter((p) => p.svc === 'iptv').length; if (row && row.status === 'recording' && ff > 0) break; await sleep(1000) }
+        while (Date.now() < end) { row = await dvrGet(); ff = stack.ffmpegs().filter((p) => p.svc === stack.proc('iptv')).length; if (row && row.status === 'recording' && ff > 0) break; await sleep(1000) }
         verdict('dvr-resumes', !!(row && row.status === 'recording' && ff > 0) || (row && ['failed'].includes(row.status) && false), `inside its window after faults cleared: status=${row && row.status} error=${row && row.error} ffmpeg=${ff}`)
       }
       let row = await dvrGet()
@@ -526,7 +533,7 @@ async function makeCtx({ stack, provider, fx, plan, note, violate, T, runDir }) 
       // one viewer zapping must not leave a tuner per visited channel
       await liveStop(viewers[1])
       const end = Date.now() + 20000; let n = 99
-      while (Date.now() < end) { n = stack.ffmpegs().filter((p) => p.svc === 'iptv').length; if (n <= 1) break; await sleep(500) }
+      while (Date.now() < end) { n = stack.ffmpegs().filter((p) => p.svc === stack.proc('iptv')).length; if (n <= 1) break; await sleep(500) }
       verdict('zap-leaves-one-ffmpeg', n <= 1, `${n} ffmpeg alive for one viewer 20 s after the last zap`)
     }
   }

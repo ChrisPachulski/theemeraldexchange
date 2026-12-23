@@ -7,6 +7,7 @@ const path = require('path')
 const net = require('net')
 const crypto = require('crypto')
 const { spawn, spawnSync } = require('child_process')
+const { detectEra, nodeServerProblem, nodeEngineNote } = require('./era')
 
 class HarnessError extends Error {}
 
@@ -64,9 +65,14 @@ function mintSession(sub) {
   return `${hdr}..${b64u(iv)}.${b64u(ct)}.${b64u(c.getAuthTag())}`
 }
 
-async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck, diskFull }) {
+async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck, diskFull, era = detectEra(repo) }) {
   const bins = findBins(repo)
-  for (const svc of need) if (!bins[svc]) throw new HarnessError(`binary for ${svc} not found (set CARGO_TARGET_DIR or SIM_BIN_DIR)`)
+  const P = era.proc // logical service -> the process that plays it at this commit
+  const isNode = (proc) => era.node && proc === 'gateway'
+  need = era.procsFor(need)
+  for (const svc of need) {
+    if (isNode(svc)) { const why = nodeServerProblem(repo); if (why) throw new HarnessError(why) } else if (!bins[svc]) throw new HarnessError(`binary for ${svc} not found (set CARGO_TARGET_DIR or SIM_BIN_DIR)`)
+  }
   const runId = 'sim' + crypto.randomBytes(6).toString('hex')
   const logs = path.join(runDir, 'logs'); const state = path.join(runDir, 'state')
   const ffctl = path.join(runDir, 'ffctl'); const ffbin = path.join(runDir, 'ffbin')
@@ -91,6 +97,8 @@ async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck,
   const ports = {}
   for (const s of ['gateway', 'iptv', 'transcoder', 'mediacore']) ports[s] = await freePort()
   const url = (s) => `http://127.0.0.1:${ports[s]}`
+  let front = null
+  if (era.node && era.frontProxy && spaDir) front = await require('./spafront').startFront({ dist: path.join(spaDir, 'dist'), api: url('gateway') })
   const data = (n) => path.join(state, n)
   const common = {
     PATH: `${ffbin}:${process.env.PATH}`, HOME: state, NODE_ENV: 'test', SIM_RUN: runId,
@@ -132,6 +140,7 @@ async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck,
       RECOMMENDER_URL: 'http://127.0.0.1:9',
     },
   }
+  if (era.node) Object.assign(envs.gateway, nodeServerEnv({ era, envs, repo, spaDir, front }))
   const HEALTH = { gateway: ['/api/health', '/health', '/healthz'], iptv: ['/healthz', '/health', '/api/health'],
     transcoder: ['/health', '/healthz'], mediacore: ['/health', '/healthz', '/api/media/health'] }
   const procs = {}
@@ -141,15 +150,21 @@ async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck,
     const fd = fs.openSync(path.join(logs, svc + '.log'), 'a')
     fs.writeSync(fd, `\n=== sim: launch ${svc} ===\n`)
     const cwd = svc === 'gateway' && spaDir ? spaDir : state
-    const child = spawn(bins[svc], [], { env: { ...envs[svc], SIM_SVC: svc }, cwd, stdio: ['ignore', fd, fd] })
+    // The TS server runs in ONE node process (tsx as an in-process loader, not the tsx CLI, which would fork a child the faults could not reach).
+    const [cmd, argv] = isNode(svc)
+      ? [process.execPath, ['--import', 'file://' + path.join(repo, 'node_modules', 'tsx', 'dist', 'loader.mjs'), path.join(repo, 'server', 'index.ts')]]
+      : [bins[svc], []]
+    const child = spawn(cmd, argv, { env: { ...envs[svc], SIM_SVC: svc }, cwd, stdio: ['ignore', fd, fd] })
     fs.closeSync(fd)
     const rec = { child, pid: child.pid, exited: false, code: null, signal: null }
     child.on('exit', (code, signal) => { rec.exited = true; rec.code = code; rec.signal = signal })
     child.on('error', () => { rec.exited = true })
     procs[svc] = rec
+    if (era.node) for (const l of ['gateway', 'iptv', 'transcoder', 'mediacore']) if (l !== svc && P(l) === svc) procs[l] = rec
     return rec
   }
   async function probe(svc, timeoutMs = 3000) {
+    svc = P(svc)
     const paths = healthPath[svc] ? [healthPath[svc]] : HEALTH[svc]
     for (const p of paths) {
       try {
@@ -161,6 +176,7 @@ async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck,
     return false
   }
   async function waitHealthy(svc, ms = 30000) {
+    svc = P(svc)
     const end = Date.now() + ms
     while (Date.now() < end) {
       if (procs[svc].exited) return false
@@ -203,10 +219,11 @@ async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck,
   }
   process.on('exit', reap)
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { reap(); process.exit(130) })
+  const restarting = {}
   const stack = {
     runId, ports, url, logs, state, ffctl, procs, bins, need, diskNote, mounts,
-    launch, probe, waitHealthy, marked, ffmpegs, sleep,
-    gw: url('gateway'),
+    launch, probe, waitHealthy, marked, ffmpegs, sleep, era, proc: P,
+    gw: url('gateway'), web: front ? front.url : url('gateway'), // web: the origin a browser loads the SPA from
     async up() {
       for (const svc of need.filter((s) => s !== 'gateway')) launch(svc)
       for (const svc of need.filter((s) => s !== 'gateway')) {
@@ -214,7 +231,7 @@ async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck,
       }
       if (need.includes('gateway')) {
         launch('gateway')
-        if (!(await waitHealthy('gateway'))) throw new HarnessError('gateway did not become healthy at boot: ' + tail(path.join(logs, 'gateway.log')))
+        if (!(await waitHealthy('gateway', era.node ? 60000 : 30000))) throw new HarnessError((era.node ? `the Node server (${era.name} era) did not become healthy at boot${nodeEngineNote(repo)}: ` : 'gateway did not become healthy at boot: ') + tail(path.join(logs, 'gateway.log')))
       }
     },
     kill9(svc) { const p = procs[svc]; if (p && !p.exited) { try { process.kill(p.pid, 'SIGKILL') } catch {} } },
@@ -222,12 +239,28 @@ async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck,
     sigstop(svc) { const p = procs[svc]; if (p && !p.exited) { try { process.kill(p.pid, 'SIGSTOP') } catch {} } },
     sigcont(svc) { const p = procs[svc]; if (p && !p.exited) { try { process.kill(p.pid, 'SIGCONT') } catch {} } },
     async waitExit(svc, ms = 10000) { const end = Date.now() + ms; while (!procs[svc].exited && Date.now() < end) await sleep(50); return procs[svc].exited },
-    async restart(svc) { await stack.waitExit(svc, 12000); launch(svc); return waitHealthy(svc, 30000) },
+    async restart(svc) {
+      if (!era.node) { await stack.waitExit(svc, 12000); launch(svc); return waitHealthy(svc, 30000) }
+      // Two logical services can be one process here: serialize, and never start a second copy of a process that is already back.
+      svc = P(svc)
+      const prev = restarting[svc] || Promise.resolve()
+      const mine = prev.then(async () => {
+        const end = Date.now() + 30000
+        for (;;) {
+          if (procs[svc].exited) launch(svc)
+          if (await waitHealthy(svc, Math.max(1000, end - Date.now()))) return true
+          if (!procs[svc].exited || Date.now() >= end) return false // up but not answering, or out of time
+        }
+      })
+      restarting[svc] = mine.catch(() => {})
+      return mine
+    },
     ffMode(mode) { fs.writeFileSync(path.join(ffctl, 'mode'), mode + '\n') },
     cookie(i) { return 'eex.session=' + mintSession(SUBS[i % SUBS.length]) },
     dirBytes(rel) { return du(path.join(state, rel)) },
-    logText(svc) { try { return fs.readFileSync(path.join(logs, svc + '.log'), 'utf8') } catch { return '' } },
+    logText(svc) { try { return fs.readFileSync(path.join(logs, P(svc) + '.log'), 'utf8') } catch { return '' } },
     async down() {
+      if (front) { try { front.close() } catch {} }
       for (const p of Object.values(procs)) { if (!p.exited) { try { process.kill(p.pid, 'SIGCONT') } catch {} try { process.kill(p.pid, 'SIGKILL') } catch {} } }
       await sleep(100)
       for (const p of marked()) { try { process.kill(p.pid, 'SIGKILL') } catch {} }
@@ -235,6 +268,24 @@ async function startStack({ repo, runDir, provider, fx, need, spaDir, feedCheck,
     },
   }
   return stack
+}
+
+/** Env of the TypeScript server: it is the gateway and, before crates/iptv, also live TV and the DVR. */
+function nodeServerEnv({ era, envs, repo, spaDir, front }) {
+  const { PORT, IPTV_HOST, IPTV_PORT, RUST_LOG, ...iptv } = era.hybrid ? {} : envs.iptv
+  const gwUrl = `http://127.0.0.1:${envs.gateway.PORT}`
+  return {
+    ...iptv,
+    // identity providers off, nothing external reachable
+    PLEX_CLIENT_ID: '00000000-0000-4000-a000-000000000000', PLEX_SERVER_URL: 'http://127.0.0.1:9/plex', ADMINS: 'sim-admin',
+    TMDB_API_KEY: '', TMDB_READ_ACCESS_TOKEN: '', OMDB_API_KEY: '', USE_LOCAL_RECOMMENDER: '', RECOMMENDER_EVENT_SECRET: '',
+    EEX_TELEMETRY_DSN: '', EEX_TELEMETRY_DSN_INTERNAL: '', TELEMETRY_ENABLED: '',
+    IPTV_SYNC_CRON: '0 0 1 1 *', DB_BACKUP_CRON: '0 0 1 1 *', TOKEN_SWEEP_CRON: '0 0 1 1 *',
+    SERVE_SPA: spaDir && !era.frontProxy ? '1' : '0',
+    ALLOWED_ORIGINS: front ? `${gwUrl},${front.url}` : gwUrl,
+    TSX_TSCONFIG_PATH: fs.existsSync(path.join(repo, 'server', 'tsconfig.json')) ? path.join(repo, 'server', 'tsconfig.json') : path.join(repo, 'tsconfig.json'),
+    NODE_NO_WARNINGS: '1',
+  }
 }
 
 function du(dir) {
