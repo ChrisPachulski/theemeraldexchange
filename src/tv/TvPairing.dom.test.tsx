@@ -11,7 +11,8 @@ import { TvPairing } from './TvPairing'
 const world = vi.hoisted(() => ({ configured: true, packaged: false, signedOut: false, retrySession: vi.fn(), setBase: vi.fn() }))
 vi.mock('../lib/auth', () => ({ useAuth: () => ({ retrySession: world.retrySession }) }))
 vi.mock('./packaged', () => ({ isPackagedClient: () => world.packaged, takeSignedOutNotice: () => world.signedOut }))
-vi.mock('../lib/api/base', () => ({
+vi.mock('../lib/api/base', async (original) => ({
+  ...(await original<typeof import('../lib/api/base')>()),
   apiUrl: (path: string) => `https://api.example.test${path}`,
   apiBaseConfigured: () => world.configured,
   setRuntimeApiBase: world.setBase,
@@ -21,6 +22,9 @@ type Answer = { status?: number; body?: unknown } | Error
 let starts: Answer[]
 let polls: Answer[]
 let calls: Array<{ path: string; body: Record<string, string> }>
+/** Servers that exist, and the ones the setup screen looked for. */
+let answering: string[]
+let looked: string[]
 const reload = vi.fn()
 
 const started = (code: string, extra = {}) => ({ body: { code, verify_url: 'https://watch.example.test/#/link/' + code, expires_in: 600, interval: 5, ...extra } })
@@ -41,9 +45,16 @@ beforeEach(() => {
   starts = [started('WMKS7CYZ'), started('SECOND22')]
   polls = []
   calls = []
+  answering = []
+  looked = []
   vi.stubGlobal('location', { href: window.location.href, reload })
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname
+    if (path === '/api/health') {
+      looked.push(new URL(url).origin)
+      if (!answering.includes(new URL(url).origin)) throw new TypeError('unreachable')
+      return new Response('{}')
+    }
     calls.push({ path, body: JSON.parse(String(init.body)) as Record<string, string> })
     const answer = (path.endsWith('/start') ? starts.shift() : polls.shift()) ?? { body: { status: 'pending' } }
     if (answer instanceof Error) throw answer
@@ -143,19 +154,41 @@ describe('linking', () => {
 })
 
 describe('a TV that has no server yet', () => {
-  it('asks for the address, explains a bad one, and restarts with a good one', () => {
+  const enter = async (address: string) => {
+    fireEvent.change(screen.getByRole('textbox', { name: 'Server address' }), { target: { value: address } })
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    await tick()
+  }
+  beforeEach(() => {
     world.configured = false
-    world.setBase.mockImplementation((v: string) => v === 'https://home.example.test')
+    world.setBase.mockReturnValue(true)
+  })
+
+  it('asks for the address and explains one that is not an address', async () => {
     render(<TvPairing />)
-    const field = screen.getByRole('textbox', { name: 'Server address' })
-    const connect = screen.getByRole('button', { name: 'Connect' })
-    fireEvent.change(field, { target: { value: 'ftp://home.example.test' } })
-    fireEvent.click(connect)
-    expect(screen.getByRole('alert')).toHaveTextContent('starting with https://')
+    await enter('ftp://home.example.test')
+    expect(screen.getByRole('alert')).toHaveTextContent('not a server address')
     expect(reload).not.toHaveBeenCalled()
-    fireEvent.change(field, { target: { value: 'https://home.example.test' } })
-    fireEvent.click(connect)
+    expect(world.setBase).not.toHaveBeenCalled()
+  })
+
+  it('takes a full address as written, and starts over with it', async () => {
+    render(<TvPairing />)
+    await enter('https://home.example.test')
+    expect(world.setBase).toHaveBeenCalledWith('https://home.example.test')
+    expect(looked).toEqual([])
     expect(reload).toHaveBeenCalledTimes(1)
-    expect(calls).toHaveLength(0)
+  })
+
+  it('finds a server typed without its scheme, and says when nothing answers', async () => {
+    render(<TvPairing />)
+    await enter('home.example.test')
+    expect(looked).toEqual(['https://home.example.test'])
+    expect(screen.getByRole('alert')).toHaveTextContent('Nothing answered at home.example.test')
+    expect(reload).not.toHaveBeenCalled()
+    answering = ['https://home.example.test']
+    await enter('home.example.test')
+    expect(world.setBase).toHaveBeenCalledWith('https://home.example.test')
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 })
