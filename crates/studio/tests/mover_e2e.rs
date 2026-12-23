@@ -70,8 +70,12 @@ async fn hundreds_of_broken_exports() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(400);
+    let first: u64 = std::env::var("FIRST_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1_000);
     let mut t = Totals::default();
-    let runs = (0..4).map(|i| tokio::spawn(many(1_000 + i * n, n / 4, false)));
+    let runs = (0..4).map(|i| tokio::spawn(many(first + i * n, n / 4, false)));
     for r in futures_util::future::join_all(runs).await {
         t.add(r.expect("one of the servers failed"));
     }
