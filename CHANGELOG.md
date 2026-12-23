@@ -42,6 +42,13 @@ per-feature release; the current package version is 0.9.0.
 
 ### Security
 
+- Every outbound request goes through one fetcher that connects to the address
+  it checked, which closes the DNS-rebind gap accepted earlier. A configured
+  service that redirects to another origin is now refused.
+- Sign-in limits count per method and client address (an IPv6 client is its
+  /64), so one noisy client cannot lock out the household. Tunable with
+  `AUTH_RATE_LIMIT_{PIN,OAUTH,CHECK}_PER_MINUTE`.
+- The web app ships a script content security policy, report-only for now.
 - Native Sign in with Apple now binds each device-pair sign-in to a
   server-issued, single-use nonce (`GET /api/auth/apple/nonce`); the server
   compares SHA-256 of the raw value with the token's claim and burns it, so a
