@@ -273,6 +273,10 @@ pub struct ArgSpec<'a> {
     /// the even-dimension handling (see [`EVEN_CROP_FILTER`]); `false`, which
     /// includes "not probed", leaves every argv exactly as it was.
     pub source_odd_size: bool,
+    /// Milliseconds added to `start_secs`. Only a damage repair sets it: the
+    /// re-encode must pick the film up exactly where the kept segments end, or
+    /// everything timed against the playlist (subtitles) is off after it.
+    pub start_millis: u32,
 }
 
 /// Build the ffmpeg argument vector for a transcode plan (software-decode path).
@@ -324,6 +328,7 @@ pub fn ffmpeg_args_hw(
         source_avg_kbps: None,
         client_max_kbps: None,
         source_odd_size: false,
+        start_millis: 0,
     })
 }
 
@@ -346,6 +351,7 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
         source_avg_kbps,
         client_max_kbps,
         source_odd_size,
+        start_millis,
     } = *spec;
     let (video, audio, subtitle, segment_format, audio_index, extra_audio, alt_audio) = match plan {
         TranscodePlan::DirectPlay { .. } => return Vec::new(),
@@ -493,9 +499,13 @@ pub fn ffmpeg_args_for(spec: &ArgSpec<'_>) -> Vec<String> {
     }
 
     // Seek BEFORE input for fast keyframe seek (§4.2). Omit at 0.
-    if start_secs > 0 {
+    if start_secs > 0 || start_millis > 0 {
         push(&mut a, "-ss");
-        a.push(start_secs.to_string());
+        a.push(if start_millis == 0 {
+            start_secs.to_string()
+        } else {
+            format!("{start_secs}.{start_millis:03}")
+        });
     }
 
     // Real-time input pacing (`-re`) is for LIVE sources ONLY. A live remux
@@ -1377,6 +1387,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         })
     }
 
@@ -1527,6 +1538,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
@@ -1927,6 +1939,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size,
+            start_millis: 0,
         })
     }
 
@@ -2566,6 +2579,7 @@ mod tests {
             source_avg_kbps: Some(4_000),
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         })
         .join(" ");
         assert!(j.contains("-b:v 3600k"), "source cap must apply: {j}");
@@ -2584,6 +2598,7 @@ mod tests {
             source_avg_kbps: Some(40_000),
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         })
         .join(" ");
         assert!(j.contains("-b:v 10000k"), "rich source keeps ladder: {j}");
@@ -2649,6 +2664,7 @@ mod tests {
                 source_avg_kbps: None,
                 client_max_kbps: Some(4_000),
                 source_odd_size: false,
+                start_millis: 0,
             })
             .join(" ");
             assert!(
@@ -2780,6 +2796,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
@@ -2799,6 +2816,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
             plan: &plan,
             input: "/in.mkv",
             session_dir: "/tmp/s",
@@ -2984,6 +3002,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         });
         let j = args.join(" ");
         let vf_idx = args.iter().position(|s| s == "-vf").expect("missing -vf");
@@ -3021,6 +3040,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         });
         let joined = args.join(" ");
         let vf = args
@@ -3062,6 +3082,7 @@ mod tests {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size: false,
+            start_millis: 0,
         });
         let j = args.join(" ");
         assert!(j.contains("-hwaccel vaapi"), "hevc keeps VAAPI decode: {j}");
