@@ -531,13 +531,14 @@ function RestrictionsForm({
   const save = useMutation({
     mutationFn: () => {
       const stored = storedFilters(filters)
-      // The whole document, as ever. Every category off is an explicit null:
-      // the server keeps the stored filters when the key is missing.
+      // The whole document, as ever, but `filters` only when this form shows
+      // some or clears some (an explicit null). Left out, the server keeps
+      // what is stored, so a stale tab cannot erase filters it never saw.
       return setPolicy(sub, {
         maxContentRating: cap,
         allowedSections: live && downloads && arr ? null : { live, downloads, arr },
         kid,
-        filters: stored ?? null,
+        ...(stored ? { filters: stored } : initial.filters ? { filters: null } : {}),
       })
     },
     onSuccess: () => {

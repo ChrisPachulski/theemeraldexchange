@@ -211,6 +211,14 @@ describe('InvitesPanel family filters', () => {
     })
   })
 
+  it('does not mention filters when there were none and none were set', async () => {
+    mount()
+    await openEditor('Junior', 'Restrictions')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(mocks.setPolicy).toHaveBeenCalledTimes(1))
+    expect(mocks.setPolicy.mock.calls[0][1]).not.toHaveProperty('filters')
+  })
+
   it('gives an owner the family filters alone, and saves nothing else about them', async () => {
     mount()
     await openEditor('Owner', 'Family filters')
