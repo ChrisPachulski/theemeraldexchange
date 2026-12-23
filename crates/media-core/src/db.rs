@@ -6,6 +6,36 @@
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 
+/// Rows a connection's thread may read ahead of the task that asked for them.
+/// With sqlx's 50, a page of a few hundred rows stopped that thread and woke
+/// it again for every 50 of them.
+pub const ROW_BUFFER: usize = 4096;
+
+/// Stops SQLite counting its allocations. A service calls it first in `main`:
+/// SQLite takes the setting only before its first use.
+///
+/// SQLite keeps a running total of the memory it holds and takes one
+/// process-wide lock on every allocation and free to do it. A service reads
+/// through five pooled connections, each on a thread of its own, and they all
+/// queued on that lock: the TV guide answered no faster on eight connections
+/// than on one. Nothing here reads the totals (`sqlite3_memory_used`,
+/// `sqlite3_status`, the heap-limit pragmas).
+///
+/// False, with a warning, when SQLite was in use already.
+pub fn stop_counting_allocations() -> bool {
+    let off: std::ffi::c_int = 0;
+    // SAFETY: sqlite3_config with this option reads one int after it. It may
+    // not run beside another SQLite call, and a service makes none before this.
+    let rc =
+        unsafe { libsqlite3_sys::sqlite3_config(libsqlite3_sys::SQLITE_CONFIG_MEMSTATUS, off) };
+    if rc != libsqlite3_sys::SQLITE_OK {
+        tracing::warn!(
+            "SQLite keeps its allocation counters (sqlite3_config: {rc}): connections will queue on their lock"
+        );
+    }
+    rc == libsqlite3_sys::SQLITE_OK
+}
+
 /// Embedded migrations, applied in ascending version order. Add a new file
 /// under `migrations/` and a row here — that is the SINGLE source of truth for
 /// the schema version: [`crate::SCHEMA_VERSION`] is derived from the last entry
@@ -194,7 +224,8 @@ impl Db {
             .create_if_missing(true)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
             .busy_timeout(std::time::Duration::from_secs(5))
-            .foreign_keys(true);
+            .foreign_keys(true)
+            .row_buffer_size(ROW_BUFFER);
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
             // No ping per acquire: a local file has no peer that can hang up, and the
