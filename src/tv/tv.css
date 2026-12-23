@@ -738,3 +738,29 @@ html.tv .tv-failed__retry {
 html.tv-playing .tv-failed {
   display: none;
 }
+
+/* ── The ring is never cut off ────────────────────────────────────────────
+   A box that scrolls sideways clips upwards and downwards too, and a box
+   with overflow: hidden clips all round: a card at its edge lost the left
+   and top of its ring. Rows get room for the ring (and give the same back
+   as negative margin, so nothing moves); boxes that must stay tight (a
+   segmented switch, a card whose button fills it, the guide's cells) draw
+   the ring inside the control instead. */
+html.tv .library-shelf__row,
+html.tv .trending__row,
+html.tv .downloads-tab__recent-row,
+html.tv .detail__season-tabs,
+html.tv .alpha {
+  padding: 0.7rem;
+  margin: -0.7rem;
+  scroll-padding: 0.7rem;
+}
+
+html.tv .iptv-tab__viewtoggle button:focus,
+html.tv .iptv-channel-card__play:focus,
+html.tv .epg-guide__chan-play:focus,
+html.tv .epg-guide__chan-fav:focus,
+html.tv .epg-guide__prog:focus {
+  outline-offset: -0.2rem;
+  box-shadow: none;
+}

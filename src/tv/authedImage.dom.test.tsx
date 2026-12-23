@@ -6,7 +6,7 @@
 import '@testing-library/jest-dom/vitest'
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { needsAuthedFetch, useAuthedImage } from './authedImage'
+import { installAuthedImages, needsAuthedFetch, useAuthedImage } from './authedImage'
 
 const page = vi.hoisted(() => ({ tv: true, token: 'T1' as string | null }))
 vi.mock('./mode', () => ({ isTvMode: () => page.tv }))
@@ -117,5 +117,68 @@ describe('useAuthedImage', () => {
     await settle(new Response('img'))
     expect(screen.getByRole('img')).toBeInTheDocument()
     expect(live.size).toBe(1)
+  })
+})
+
+describe('every <img> in the document', () => {
+  const THUMB = '/api/media/youtube/videos/9/thumb'
+  const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))))
+  const png = () => ({ ok: true, blob: () => Promise.resolve({}) }) as unknown as Response
+
+  it('covers each protected route in the contract and nothing public', () => {
+    for (const url of [THUMB, '/api/media/youtube/channel-art?channel=PBS', '/api/media/photos/4/file', '/api/media/images/audiobook/2?w=200'])
+      expect(needsAuthedFetch(url), url).toBe(true)
+    expect(needsAuthedFetch('/api/media/youtube/videos')).toBe(false)
+  })
+
+  it('gives a protected <img> its picture by authenticated fetch, whoever rendered it', async () => {
+    network.mockImplementation(() => Promise.resolve(png()))
+    installAuthedImages()
+    installAuthedImages() // once
+    document.body.insertAdjacentHTML('beforeend', `<div id="yt"><img id="t" src="${THUMB}" alt=""><img id="p" src="${POSTER}" alt=""></div>`)
+    await flush()
+    await flush()
+    const thumb = document.getElementById('t') as HTMLImageElement
+    expect(thumb.getAttribute('src')).toMatch(/^blob:/)
+    expect(document.getElementById('p')!.getAttribute('src')).toBe(POSTER)
+    expect(network).toHaveBeenCalledTimes(1)
+    expect(String(network.mock.calls[0][0])).toBe(THUMB)
+
+    // A second <img> for the same picture reuses it.
+    document.getElementById('yt')!.insertAdjacentHTML('beforeend', `<img id="t2" src="${THUMB}" alt="">`)
+    await flush()
+    await flush()
+    expect(document.getElementById('t2')!.getAttribute('src')).toBe(thumb.getAttribute('src'))
+    expect(network).toHaveBeenCalledTimes(1)
+
+    // The element is given another picture later (React re-rendering it).
+    thumb.setAttribute('src', '/api/media/youtube/videos/10/thumb')
+    await flush()
+    await flush()
+    expect(thumb.getAttribute('src')).toMatch(/^blob:/)
+    expect(network).toHaveBeenCalledTimes(2)
+    document.getElementById('yt')!.remove()
+  })
+
+  it('falls back to the plain URL when the picture cannot be fetched, without asking in a loop', async () => {
+    network.mockImplementation(() => Promise.resolve({ ok: false, status: 404 } as Response))
+    installAuthedImages()
+    document.body.insertAdjacentHTML('beforeend', `<img id="gone" src="/api/media/photos/5/file" alt="">`)
+    await flush()
+    await flush()
+    await flush()
+    expect(document.getElementById('gone')!.getAttribute('src')).toBe('/api/media/photos/5/file')
+    expect(network).toHaveBeenCalledTimes(1)
+    document.getElementById('gone')!.remove()
+  })
+
+  it('leaves images alone without a device token', async () => {
+    page.token = null
+    installAuthedImages()
+    document.body.insertAdjacentHTML('beforeend', `<img id="plain" src="${THUMB}" alt="">`)
+    await flush()
+    expect(document.getElementById('plain')!.getAttribute('src')).toBe(THUMB)
+    expect(network).not.toHaveBeenCalled()
+    document.getElementById('plain')!.remove()
   })
 })

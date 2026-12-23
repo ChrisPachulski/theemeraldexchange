@@ -51,3 +51,69 @@ test('outside TV mode the cover is the plain image URL, as before', async ({ pag
   const cover = page.getByRole('list', { name: 'Albums' }).getByRole('button', { name: /Geogaddi/ }).locator('img')
   await expect(cover).toHaveAttribute('src', /\/api\/media\/images\/album\/7\?w=\d+$/)
 })
+
+test('a paired TV on the same origin sees YouTube thumbnails: every protected <img> is fetched with its token', async ({ page }) => {
+  await installTvMocks(page, { user: null })
+  await page.route('**/api/me', (r) =>
+    r.request().headers()['authorization'] === 'Bearer device-token-1' ? r.fulfill(json({ user: REGULAR_USER })) : r.fulfill({ status: 401, body: '{}' }),
+  )
+  const asked: Array<{ path: string; authorization: string | undefined }> = []
+  await page.route('**/api/media/youtube/videos/*/thumb', (r) => {
+    const authorization = r.request().headers()['authorization']
+    asked.push({ path: new URL(r.request().url()).pathname, authorization })
+    return authorization === 'Bearer device-token-1'
+      ? r.fulfill({ status: 200, contentType: 'image/png', body: PNG })
+      : r.fulfill({ status: 401, body: '{}' })
+  })
+  await page.addInitScript(() => window.localStorage.setItem('eex.deviceToken', 'device-token-1'))
+  await page.goto('/?tv=1#/youtube')
+  const thumbs = page.locator('img.library-shelf__thumb')
+  await expect(thumbs.first()).toBeVisible()
+  const count = await thumbs.count()
+  expect(count).toBeGreaterThanOrEqual(5)
+  // Lazy images below the fold load when scrolled to; all of them have a
+  // picture once the viewer has been past them.
+  for (let i = 0; i < count; i++) {
+    await thumbs.nth(i).scrollIntoViewIfNeeded()
+    await expect(thumbs.nth(i)).toHaveAttribute('src', /^blob:/)
+    await expect.poll(() => thumbs.nth(i).evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true)
+  }
+  // Each picture was fetched with the token; none was left to a bare <img> request to fail.
+  expect(asked.filter((a) => a.authorization === 'Bearer device-token-1').map((a) => a.path).sort()).toEqual(
+    [9, 10, 11, 12, 13].map((id) => `/api/media/youtube/videos/${id}/thumb`).sort(),
+  )
+})
+
+test('a paired TV on the same origin that starts while the server is down keeps its token and recovers with Retry', async ({ page }) => {
+  await installTvMocks(page, { user: null })
+  let down = true
+  await page.route('**/api/**', (r) => (down && new URL(r.request().url()).pathname.startsWith('/api/') ? r.abort('connectionrefused') : r.fallback()))
+  await page.route('**/api/me', (r) => {
+    if (down) return r.abort('connectionrefused')
+    return r.request().headers()['authorization'] === 'Bearer device-token-1' ? r.fulfill(json({ user: REGULAR_USER })) : r.fulfill({ status: 401, body: '{}' })
+  })
+  await page.addInitScript(() => {
+    if (!window.sessionStorage.getItem('seeded')) {
+      window.sessionStorage.setItem('seeded', '1')
+      window.localStorage.setItem('eex.deviceToken', 'device-token-1')
+    }
+  })
+  await page.goto('/?tv=1#/home')
+  // Not the pairing screen: the TV is still paired, the server is just away.
+  const retry = page.getByRole('button', { name: 'Retry' })
+  await expect(retry).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByLabel(/^Link code/)).toHaveCount(0)
+  expect(await page.evaluate(() => window.localStorage.getItem('eex.deviceToken'))).toBe('device-token-1')
+  // Still down: Retry keeps the token and stays put.
+  await expect(retry).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(retry).toBeVisible({ timeout: 30_000 })
+  expect(await page.evaluate(() => window.localStorage.getItem('eex.deviceToken'))).toBe('device-token-1')
+  // The server is back: Retry, by remote, and the TV is in.
+  down = false
+  await expect(retry).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('region', { name: 'Continue watching' })).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('button', { name: /^Account/ })).toBeVisible()
+  expect(await page.evaluate(() => window.localStorage.getItem('eex.deviceToken'))).toBe('device-token-1')
+})

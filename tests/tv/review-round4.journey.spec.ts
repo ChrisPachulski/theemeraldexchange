@@ -44,7 +44,7 @@ const BOOT = /\/api\/(me|auth|limits|telemetry)\b/
 async function delayAnswers(page: Page, ms: number, only?: RegExp) {
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname
-    if (route.request().method() !== 'GET' || BOOT.test(path) || (only && !only.test(path))) return route.fallback()
+    if (!path.startsWith('/api/') || route.request().method() !== 'GET' || BOOT.test(path) || (only && !only.test(path))) return route.fallback()
     await new Promise((r) => setTimeout(r, ms))
     await route.fallback()
   })
@@ -321,3 +321,76 @@ for (const [screen, path] of SECTIONS) {
     await expect(notice).toHaveCount(0, { timeout: 15_000 })
   })
 }
+
+// ── The highlight ring is never cut off ───────────────────────────────────
+
+/** Every control on screen, focused in turn the way the remote focuses
+ *  (centred in its scroller): the ring (outline + offset) must fit inside
+ *  every box that clips its content. Returns the offenders. */
+async function clippedRings(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const SEL = 'a[href],button,input,select,textarea,summary,[role=button],[role=tab],[role=option],[role=checkbox],[role=switch],[tabindex]'
+    const overlay = Array.from(document.querySelectorAll<HTMLElement>('dialog[open],[role=dialog]')).pop()
+    const out = new Set<string>()
+    const controls = Array.from((overlay ?? document).querySelectorAll<HTMLElement>(SEL)).filter((el) => {
+      const r = el.getBoundingClientRect()
+      return r.width > 0 && r.height > 0 && !el.closest('[inert],[hidden]') && !(el as HTMLButtonElement).disabled && getComputedStyle(el).visibility === 'visible' && el.tabIndex >= 0
+    })
+    for (const el of controls.slice(0, 160)) {
+      el.focus({ preventScroll: true })
+      if (document.activeElement !== el) continue
+      el.scrollIntoView({ block: 'center', inline: 'center' })
+      await new Promise((r) => requestAnimationFrame(() => r(null)))
+      const cs = getComputedStyle(el)
+      if (cs.outlineStyle === 'none') continue
+      const ring = parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset)
+      const r = el.getBoundingClientRect()
+      for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+        const ps = getComputedStyle(p)
+        const clipsX = ps.overflowX !== 'visible'
+        const clipsY = ps.overflowY !== 'visible'
+        if (!clipsX && !clipsY) continue
+        const b = p.getBoundingClientRect()
+        const box = { left: b.left + p.clientLeft, top: b.top + p.clientTop, right: b.left + p.clientLeft + p.clientWidth, bottom: b.top + p.clientTop + p.clientHeight }
+        // An element itself cut by a scroller has more to scroll; only a
+        // fully shown element with a cut ring is the fault.
+        const sides: string[] = []
+        if (clipsX && r.left >= box.left - 0.5 && r.left - ring < box.left - 0.5) sides.push('left')
+        if (clipsX && r.right <= box.right + 0.5 && r.right + ring > box.right + 0.5) sides.push('right')
+        if (clipsY && r.top >= box.top - 0.5 && r.top - ring < box.top - 0.5) sides.push('top')
+        if (clipsY && r.bottom <= box.bottom + 0.5 && r.bottom + ring > box.bottom + 0.5) sides.push('bottom')
+        if (sides.length) out.add(`${el.tagName.toLowerCase()}.${String(el.className).split(' ')[0]} ${sides.join('+')} by .${String(p.className).split(' ')[0] || p.tagName.toLowerCase()}`)
+      }
+    }
+    return [...out]
+  })
+}
+
+test('the highlight ring is never clipped: every row and grid on every screen, its other views, and the sheets', async ({ page }) => {
+  test.setTimeout(240_000)
+  await installTvMocks(page)
+  const faults: string[] = []
+  const check = async (where: string) => {
+    await page.waitForTimeout(1500)
+    // Measure the ring at rest, not part-way through its transition.
+    await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; }' })
+    for (const f of await clippedRings(page)) faults.push(`${where}: ${f}`)
+  }
+  for (const route of ['home', 'search', 'tv', 'movies', 'live', 'downloads', 'users', 'youtube', 'music', 'tv/2', 'movies/4']) {
+    await page.goto(`/?tv=1#/${route}`)
+    await check(route)
+    // The screen's other views (segmented switches, tab strips).
+    const switches = page.locator('main [role=tablist]:not(.alpha) [role=tab], main [role=group] > button[aria-pressed]')
+    const n = Math.min(await switches.count(), 6)
+    for (let i = 0; i < n; i++) {
+      if ((await page.getByRole('dialog').count()) > 0) break
+      const name = ((await switches.nth(i).textContent()) ?? '').trim()
+      await switches.nth(i).evaluate((el: HTMLElement) => el.click())
+      await check(`${route} / ${name}`)
+    }
+  }
+  await page.goto('/?tv=1#/music')
+  await page.getByRole('list', { name: 'Artists' }).getByRole('button').first().evaluate((el: HTMLElement) => el.click())
+  await check('music / albums')
+  expect(faults).toEqual([])
+})
