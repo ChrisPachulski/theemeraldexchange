@@ -194,11 +194,10 @@ jobs:
           assert all(d["parts"][p] in ("ok", "stopped-early") for p in ("baseline", "sweep", "sealed"))
           assert d["summary"]["counts"]["ok"] > 0, "nothing was measured"
           assert d["grades"], "no sealed grade"
-          hevc = lambda doc: [g["bd_rate_pct"]["hevc"] for c in doc["classes"].values()
-                              for g in c.values() if "hevc" in g.get("bd_rate_pct", {})]
-          print("HEVC against H.264, tuning:", hevc(d["summary"]))
-          print("HEVC against H.264, sealed:", hevc(d["grades"]["evening"]))
-          assert hevc(d["summary"]) and hevc(d["grades"]["evening"]), "HEVC was never compared"
+          for which, h in d["hevc_vs_h264"].items():
+              print(which, h)
+              assert h["bits_change_pct"] is not None, "no HEVC number"
+          assert d["hevc_vs_h264"]["tuning"]["ci95_pct"], "no interval"
           assert "secret" not in text.lower() and "/media" not in text
           PY
 
