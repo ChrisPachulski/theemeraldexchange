@@ -52,6 +52,7 @@ const ROUTE_LABEL: Record<NavRoute, string> = {
   live: 'Live',
   downloads: 'Downloads',
   users: 'Users',
+  review: 'Filter review',
 }
 
 
@@ -77,6 +78,7 @@ export function TopNav({ active }: Props) {
     live: null,
     downloads: null,
     users: null,
+    review: null,
   })
   const visibleTabs = TABS.filter(
     (t) =>

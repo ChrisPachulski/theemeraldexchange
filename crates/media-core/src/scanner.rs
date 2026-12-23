@@ -2003,11 +2003,32 @@ async fn move_episode(
             .execute(&db.pool)
             .await?;
     }
+    move_content_marks(db, "episode", ep_id, keep).await?;
     sqlx::query("DELETE FROM episodes WHERE id = ?")
         .bind(ep_id)
         .execute(&db.pool)
         .await?;
     Ok(None)
+}
+
+/// Carry a folded title's family-filter marks, analysis and reports to the row
+/// that survives it: an admin's decisions are nowhere else, and without them
+/// the film plays unfiltered. The survivor's own analysis wins.
+async fn move_content_marks(db: &Db, kind: &str, from: i64, into: i64) -> Result<(), AppError> {
+    for sql in [
+        "UPDATE content_marks SET media_id = ?1 WHERE media_kind = ?3 AND media_id = ?2",
+        "UPDATE content_reports SET media_id = ?1 WHERE media_kind = ?3 AND media_id = ?2",
+        "UPDATE OR IGNORE content_analysis SET media_id = ?1 WHERE media_kind = ?3 AND media_id = ?2",
+        "DELETE FROM content_analysis WHERE media_kind = ?3 AND media_id = ?2 AND ?1 <> ?2",
+    ] {
+        sqlx::query(sql)
+            .bind(into)
+            .bind(from)
+            .bind(kind)
+            .execute(&db.pool)
+            .await?;
+    }
+    Ok(())
 }
 
 /// What [`fold_stray_folder_episodes`] changed.

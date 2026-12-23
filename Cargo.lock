@@ -3136,6 +3136,7 @@ dependencies = [
  "form_urlencoded",
  "libsqlite3-sys",
  "media-core",
+ "rand 0.10.5",
  "rand_pcg",
  "rayon",
  "sentry",

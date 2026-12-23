@@ -82,15 +82,28 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
             pool.close().await;
             Ok(res?)
         }
-        ("optimize", []) => {
+        // The nightly tuner, now. `optimize` is its old name.
+        ("tune" | "optimize", []) => {
+            if cmd == "optimize" {
+                eprintln!(
+                    "optimize is now `tune`: it runs on this machine only and recommends, \
+                     it never activates anything"
+                );
+            }
             let config = Config::from_env()?;
             let pool = db::open(&config.db_path).await?;
-            let res =
-                recommender::optimizer::run(&pool, &config, recommender::optimizer::ANTHROPIC_URL)
-                    .await;
+            let caches = recommender::recipes::Caches::default();
+            let res = recommender::tuner::run(&pool, &config, &caches).await;
             pool.close().await;
-            let report = res?;
-            println!("{report:?}");
+            println!("{}", res?);
+            Ok(())
+        }
+        ("tuner-report", []) => {
+            let config = Config::from_env()?;
+            let pool = db::open(&config.db_path).await?;
+            let res = recommender::tuner::report(&pool, &config).await;
+            pool.close().await;
+            print!("{}", res?);
             Ok(())
         }
         ("replay-eval", rest) => {
@@ -98,12 +111,68 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
             let opts = recommender::replay_eval::Opts::parse(rest, env).map_err(|e| {
                 format!(
                     "{e}; usage: eex-recommender replay-eval [--snap DIR] [--cutoff YYYY-MM-DD] \
-                     [--recipe ranker|fused] [--kind movie|tv|both] [--params JSON] [--show N]"
+                     [--recipe ranker|ranker_prior|fused] [--kind movie|tv|both] [--params JSON] [--show N]"
                 )
             })?;
             let owner = env("EEX_OWNER_SUB")
                 .ok_or("replay-eval needs EEX_OWNER_SUB (the household sub to replay)")?;
             Ok(recommender::replay_eval::run(&opts, owner).await?)
+        }
+        ("rolling-eval", rest) => {
+            let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+            let opts = recommender::rolling_eval::Opts::parse(rest, env)
+                .map_err(|e| format!("{e}; usage: {}", recommender::rolling_eval::USAGE))?;
+            let owner = env("EEX_OWNER_SUB")
+                .ok_or("rolling-eval needs EEX_OWNER_SUB (the household sub to replay)")?;
+            Ok(recommender::rolling_eval::run(&opts, owner).await?)
+        }
+        // The public-ratings prior. build-prior and prior-eval read only the
+        // dataset directory and the prior file: no config, no exchange.db.
+        ("build-prior", rest) => {
+            let opts = recommender::prior::build::Opts::parse(rest)
+                .map_err(|e| format!("{e}; {}", recommender::prior::build::USAGE))?;
+            let file =
+                tokio::task::spawn_blocking(move || recommender::prior::build::run(&opts, true))
+                    .await??;
+            println!("{}", serde_json::to_string_pretty(&file.header)?);
+            Ok(())
+        }
+        ("prior-eval", rest) => {
+            let opts = recommender::prior::eval::Opts::parse(rest)
+                .map_err(|e| format!("{e}; {}", recommender::prior::eval::USAGE))?;
+            let report =
+                tokio::task::spawn_blocking(move || recommender::prior::eval::run(&opts)).await??;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
+        // `--db` points at a copy (a replay snapshot); without it, the
+        // configured exchange.db.
+        ("load-prior", [file, db_flag @ ..]) => {
+            let prior = recommender::prior::file::PriorFile::read(std::path::Path::new(file))?;
+            let db_path = match db_flag {
+                [] => Config::from_env()?.db_path,
+                [flag, path] if flag == "--db" => path.into(),
+                _ => return Err("usage: eex-recommender load-prior FILE [--db PATH]".into()),
+            };
+            let pool = db::open(&db_path).await?;
+            let res = recommender::prior::store::load(&pool, &prior).await;
+            pool.close().await;
+            let (titles, vectors) = res?;
+            println!(
+                "loaded the {} prior built from {}: {titles} titles, {vectors} with vectors. \
+                 The running server picks it up at its next hourly warm or restart; nothing \
+                 reads it until ranker_prior is the active recipe.",
+                prior.header.kind, prior.header.dataset.name
+            );
+            Ok(())
+        }
+        ("unload-prior", []) => {
+            let config = Config::from_env()?;
+            let pool = db::open(&config.db_path).await?;
+            let res = recommender::prior::store::unload(&pool).await;
+            pool.close().await;
+            println!("removed {} prior rows", res?);
+            Ok(())
         }
         ("verify-embedding", [baseline]) => {
             // Reads only RECOMMENDER_MODEL_DIR: the image check runs without secrets.
@@ -116,7 +185,9 @@ async fn cli(cmd: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error
         }
         _ => Err(format!(
             "unknown command {cmd:?}; usage: eex-recommender [featurize [--limit N] | \
-             ingest --mode M ... | optimize | replay-eval ... | verify-embedding <baseline.json>]"
+             ingest --mode M ... | tune | tuner-report | replay-eval ... | rolling-eval ... | \
+             verify-embedding <baseline.json> | build-prior ... | prior-eval ... | \
+             load-prior FILE [--db PATH] | unload-prior]"
         )
         .into()),
     }

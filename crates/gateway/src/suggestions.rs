@@ -76,6 +76,10 @@ pub struct Item {
     pub reason: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_on: Option<Vec<String>>,
+    /// The recommender impression the card was served in; the SPA sends it
+    /// back with visibility and every outcome. Absent on non-recommender cards.
+    #[serde(rename = "impressionId", skip_serializing_if = "Option::is_none")]
+    pub impression_id: Option<String>,
 }
 
 impl Item {
@@ -92,6 +96,8 @@ pub struct LibItem {
     pub title: Option<String>,
     pub year: Option<f64>,
     pub tmdb_id: Option<i64>,
+    /// When Sonarr or Radarr added it (RFC 3339).
+    pub added: Option<String>,
     pub genres: Vec<String>,
 }
 
@@ -101,6 +107,7 @@ impl LibItem {
             title: v.get("title").and_then(Value::as_str).map(String::from),
             year: v.get("year").and_then(Value::as_f64),
             tmdb_id: v.get("tmdbId").and_then(Value::as_i64),
+            added: v.get("added").and_then(Value::as_str).map(String::from),
             genres: v
                 .get("genres")
                 .and_then(Value::as_array)
@@ -675,6 +682,7 @@ async fn suggestions(
 #[derive(serde::Deserialize)]
 struct Scored {
     items: Vec<Value>,
+    impression_id: Option<Value>,
     model_version: Option<Value>,
     recipe: Option<Value>,
     diag: Option<Value>,
@@ -710,6 +718,10 @@ async fn recommender_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
             if let Some(t) = &it.title {
                 m.insert("title".into(), t.clone().into());
             }
+            // Dates the household's history for the recommender's tuner.
+            if let Some(a) = &it.added {
+                m.insert("added".into(), a.clone().into());
+            }
             m.insert("source".into(), source.into());
             Value::Object(m)
         })
@@ -735,6 +747,12 @@ async fn recommender_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
     let start = Instant::now();
     let scored = crate::recommender::score_once::<Scored>(st, &req, Some(&ctx.caller)).await;
     ctx.timing.end("recommender", start);
+    // Only a well-formed id is ever handed to the client or sent back.
+    let impression_id = scored.as_ref().ok().and_then(|s| {
+        crate::recommender::impression_id_field(s.impression_id.as_ref())
+            .ok()
+            .flatten()
+    });
     let (rec_items, model_version, recipe, rec_diag, succeeded) = match scored {
         Ok(s) => (s.items, s.model_version, s.recipe, s.diag, true),
         Err(e) => {
@@ -789,6 +807,7 @@ async fn recommender_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
                 provenance: r.get("provenance").cloned(),
                 reason: r.get("reason").cloned(),
                 available_on: None,
+                impression_id: impression_id.clone(),
             })
         })
         .collect();
@@ -840,11 +859,24 @@ async fn recommender_path(mut ctx: Ctx<'_>) -> Result<Response, Response> {
                 rank: rank as u32,
                 score: r.get("score").and_then(Value::as_f64).unwrap_or_default(),
                 provenance: crate::tmdb::js_string(r.get("provenance").unwrap_or(&Value::Null)),
-                model_version: crate::tmdb::js_string(&mv),
+                // An interleaved strip names each pick's own ranker.
+                model_version: crate::tmdb::js_string(r.get("model_version").unwrap_or(&mv)),
+                arm: r
+                    .get("arm")
+                    .and_then(Value::as_str)
+                    .filter(|a| matches!(*a, "a" | "b"))
+                    .map(str::to_string),
             })
         })
         .collect();
-    crate::recommender::post_impressions(st, ctx.sub(), ctx.kind, &impressions, Some(&ctx.caller));
+    crate::recommender::post_impressions(
+        st,
+        ctx.sub(),
+        ctx.kind,
+        &impressions,
+        impression_id.as_deref(),
+        Some(&ctx.caller),
+    );
 
     let mut extra = rec_diag_fields(None);
     extra.insert("costCents".into(), 0.into());

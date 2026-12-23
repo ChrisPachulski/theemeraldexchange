@@ -29,6 +29,7 @@ pub mod suggestions;
 pub mod syncplay;
 pub mod telemetry;
 pub mod tmdb;
+pub mod tonight;
 pub mod trailer;
 pub mod updates;
 pub mod upstream;
@@ -89,6 +90,8 @@ pub struct AppState {
     pub tunnel: Arc<media_core::rate_limit::RateLimiter>,
     /// /api/tmdb/stills' answers and series' TVDB orders.
     pub stills_cache: Arc<tmdb::StillsCache>,
+    /// The Tonight row's event log.
+    pub tonight: Arc<tonight::Tonight>,
     /// When something was last played (the self-updater waits for quiet).
     pub activity: Arc<activity::Activity>,
 }
@@ -120,6 +123,7 @@ impl AppState {
             plex_links: Arc::default(),
             tunnel: Arc::new(telemetry::tunnel_limiter()),
             stills_cache: Arc::default(),
+            tonight: Arc::new(tonight::Tonight::new(&config)),
             activity: Arc::new(activity::Activity::new(&config.auth.server_db_path)),
             config: Arc::new(config),
         }

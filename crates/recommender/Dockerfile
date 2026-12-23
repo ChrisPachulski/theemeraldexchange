@@ -1,5 +1,5 @@
 # Multi-stage build for the recommender (crates/recommender, bin eex-recommender):
-# /score, /events/*, /metrics/funnel and the in-process jobs (03:30 optimizer,
+# /score, /events/*, /metrics/funnel and the in-process jobs (03:30 tuner,
 # 04:00 TMDB changes then featurize, hourly retention + ranker warm).
 #
 # Build context is the REPO ROOT (see docker-compose.yml) so cargo resolves the
@@ -48,7 +48,7 @@ FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0
 
 WORKDIR /srv
 
-# ca-certificates: TLS to TMDB and Anthropic. curl: the HEALTHCHECK. gosu: the
+# ca-certificates: TLS to TMDB. curl: the HEALTHCHECK. gosu: the
 # entrypoint chowns the bind-mounted /data as root, then drops to uid 10001.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl gosu \

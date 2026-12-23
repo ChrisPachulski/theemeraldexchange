@@ -166,6 +166,7 @@ async fn state_for(g: &Value, sc: &Value, fake: &Fake, dir: &tempfile::TempDir) 
         ("USER_POLICIES_PATH", p("policies.json")),
         ("USER_FEEDBACK_PATH", p("feedback.json")),
         ("USER_WATCHLIST_PATH", p("watchlist.json")),
+        ("USAGE_LOG_PATH", p("usage.jsonl")),
         ("REJECTIONS_PATH", p("rejections.json")),
         ("MEDIA_CORE_URL", format!("{}/mc", fake.url)),
         ("MEDIA_TRANSCODER_URL", format!("{}/tc", fake.url)),

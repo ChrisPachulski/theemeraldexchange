@@ -6,6 +6,7 @@ import type { SuggestionMode } from '../../lib/hooks/useSuggestionMode'
 import { StripModeToggle } from './StripModeToggle'
 import { FeedbackDots, type DotState } from './FeedbackDots'
 import { posterImg } from '../../lib/api/images'
+import { useImpressionVisibility } from '../../lib/hooks/useImpressionVisibility'
 import './TrendingRow.css'
 
 // Suggestion strip rendered on Movies + TV Discover surfaces. Sources:
@@ -233,6 +234,9 @@ export function TrendingRow({
   onRefresh,
   refreshing,
 }: Props) {
+  // Recommender cards report when they are actually on screen (no visual
+  // effect; cards without an impression id are not watched).
+  const trackVisibility = useImpressionVisibility()
   if (error) {
     const { headline, hint } = describeError(error)
     return (
@@ -380,8 +384,13 @@ export function TrendingRow({
           // default; visible when the user looks for it.
           const provClass = item.provenance ? ` trending__card--${item.provenance}` : ''
           const poster = posterImg(item.posterPath)
+          const impressionId = item.impressionId
           return (
-            <div key={item.id} className="trending__card-wrap">
+            <div
+              key={item.id}
+              className="trending__card-wrap"
+              ref={impressionId ? (el) => (el ? trackVisibility(el, impressionId, item.id) : undefined) : undefined}
+            >
               <button
                 type="button"
                 className={`trending__card${isPending ? ' trending__card--pending' : ''}${provClass}`}

@@ -446,6 +446,68 @@ async fn toggles_clear_the_mirrored_opposite_signal() {
 }
 
 #[tokio::test]
+async fn a_dot_on_a_suggestion_card_names_its_impression() {
+    const IMP: &str = "0123456789abcdef0123456789abcdef";
+    let rec = FakeRecommender::start().await;
+    let t = setup(&[
+        ("USE_LOCAL_RECOMMENDER", "1"),
+        ("RECOMMENDER_EVENT_SECRET", "rec-secret"),
+        ("RECOMMENDER_URL", &rec.url),
+    ])
+    .await;
+    let guest = member(&t.st, ALICE, "guest", "user").await;
+    let dot = |signal: &str, id: Value| {
+        let body = json!({ "type": "movie", "tmdbId": 77, "title": "X", "signal": signal, "impressionId": id });
+        t.call("POST", "/api/feedback", Some(&guest), Some(body))
+    };
+    assert_eq!(dot("like", json!(IMP)).await.status, 200);
+    let calls = rec.settle().await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].body,
+        json!({ "sub": ALICE, "kind": "movie", "tmdb_id": 77, "signal": "like", "impression_id": IMP })
+    );
+
+    // A malformed id is refused before anything is stored or mirrored.
+    let r = dot("dislike", json!("not-an-id")).await;
+    assert_eq!(
+        (r.status.as_u16(), r.body.as_str()),
+        (400, r#"{"error":"invalid_impressionId"}"#)
+    );
+    assert!(rec.settle().await.is_empty());
+    assert!(t.fb(ALICE).await.movie.disliked.is_empty());
+    assert!(!t.rejected(Kind::Movie, 77).await);
+
+    // The dislike keeps the id on the feedback event only: the clear and the
+    // household veto are not outcomes of an impression.
+    assert_eq!(dot("dislike", json!(IMP)).await.status, 200);
+    let mut bodies: Vec<(String, Value)> = rec
+        .settle()
+        .await
+        .into_iter()
+        .map(|c| (c.path, c.body))
+        .collect();
+    bodies.sort_by_key(|(p, _)| p.clone());
+    assert_eq!(
+        bodies,
+        vec![
+            (
+                "/events/feedback".into(),
+                json!({ "sub": ALICE, "kind": "movie", "tmdb_id": 77, "signal": "dislike", "impression_id": IMP })
+            ),
+            (
+                "/events/feedback/clear".into(),
+                json!({ "sub": ALICE, "kind": "movie", "tmdb_id": 77, "signal": "like" })
+            ),
+            (
+                "/events/rejection".into(),
+                json!({ "kind": "movie", "tmdb_id": 77 })
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn no_mirror_without_the_local_recommender() {
     let rec = FakeRecommender::start().await;
     let t = setup(&[("RECOMMENDER_URL", &rec.url)]).await;
@@ -696,6 +758,7 @@ async fn own_policy_is_default_open_and_reflects_the_store() {
                     arr: true,
                 }),
                 kid: true,
+                filters: None,
             },
         )
         .await
@@ -759,6 +822,52 @@ async fn admin_policy_routes() {
             "invalid_maxContentRating",
         ),
         (json!({ "kid": "yes" }), "invalid_kid"),
+        (json!({ "filters": [] }), "invalid_filters"),
+        (
+            json!({ "filters": { "violence": "skip" } }),
+            "invalid_filters",
+        ),
+        (
+            json!({ "filters": { "gore": { "action": "skip", "minLevel": 1 } } }),
+            "unknown_filter_key",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "skip", "minLevel": 1, "x": 1 } } }),
+            "unknown_filter_key",
+        ),
+        (
+            json!({ "filters": { "sex": { "minLevel": 1 } } }),
+            "invalid_filter_action",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "blur", "minLevel": 1 } } }),
+            "invalid_filter_action",
+        ),
+        // Muting leaves the picture playing: a language-only action.
+        (
+            json!({ "filters": { "violence": { "action": "mute", "minLevel": 1 } } }),
+            "invalid_filter_action",
+        ),
+        (
+            json!({ "filters": { "flashing": { "action": "mute", "minLevel": 3 } } }),
+            "invalid_filter_action",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "skip", "minLevel": 0 } } }),
+            "invalid_filter_minLevel",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "skip", "minLevel": 4 } } }),
+            "invalid_filter_minLevel",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "skip", "minLevel": "2" } } }),
+            "invalid_filter_minLevel",
+        ),
+        (
+            json!({ "filters": { "sex": { "action": "skip", "minLevel": 1.5 } } }),
+            "invalid_filter_minLevel",
+        ),
         (
             json!({ "allowedSections": { "live": "yes", "downloads": true, "arr": true } }),
             "invalid_allowedSections",
@@ -780,6 +889,42 @@ async fn admin_policy_routes() {
     let r = put(&admin, json!({ "allowedSections": null, "kid": false })).await;
     assert_eq!(r.body, OPEN);
     assert_eq!(put(&admin, json!({})).await.body, OPEN);
+
+    // Family filters ride the same document; the member reads their own.
+    let filters = json!({
+        "violence": { "action": "skip", "minLevel": 2 },
+        "sex": { "action": "skip", "minLevel": 1 },
+        "language": { "action": "mute", "minLevel": 2 },
+        "flashing": { "action": "skip", "minLevel": 3 }
+    });
+    let r = put(&admin, json!({ "filters": filters })).await;
+    assert_eq!(r.status, 200);
+    let want = json!({ "maxContentRating": null, "allowedSections": null, "kid": false, "filters": filters });
+    assert_eq!(serde_json::from_str::<Value>(&r.body).unwrap(), want);
+    let own = t.call("GET", "/api/policy", Some(&guest), None).await;
+    assert_eq!(serde_json::from_str::<Value>(&own.body).unwrap(), want);
+    // A category may be left out or switched off, `language` may skip, and an
+    // omitted minLevel acts on every mark.
+    let r = put(
+        &admin,
+        json!({ "filters": { "language": { "action": "skip" }, "sex": { "action": "off", "minLevel": 3 } } }),
+    )
+    .await;
+    assert_eq!(
+        r.body,
+        r#"{"maxContentRating":null,"allowedSections":null,"kid":false,"filters":{"sex":{"action":"off","minLevel":3},"language":{"action":"skip","minLevel":1}}}"#
+    );
+    // No category set is no filters, and the document is the pre-filters one.
+    assert_eq!(put(&admin, json!({ "filters": {} })).await.body, OPEN);
+    assert_eq!(put(&admin, json!({ "filters": null })).await.body, OPEN);
+
+    // An older client's save has no `filters` key: it changes the rest and
+    // keeps them. Only an explicit null or {} clears them.
+    put(&admin, json!({ "filters": filters })).await;
+    let r = put(&admin, json!({ "maxContentRating": "PG", "kid": true })).await;
+    let kept = json!({ "maxContentRating": "PG", "allowedSections": null, "kid": true, "filters": filters });
+    assert_eq!(serde_json::from_str::<Value>(&r.body).unwrap(), kept);
+    assert_eq!(put(&admin, json!({ "filters": null })).await.body, OPEN);
 
     let r = t
         .call(

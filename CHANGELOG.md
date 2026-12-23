@@ -10,6 +10,12 @@ per-feature release; the current package version is 0.9.0.
 
 ### Added
 
+- Home's Tonight row: titles already in the library that the people watching
+  have not finished, best pick first, each with its reason; a click plays it.
+  Only admins can add other members to "Who's watching?" unless
+  `TONIGHT_SHARED_PICKER=1`. Members' finished titles, imported Plex plays
+  included, are kept for this row alone (migration 0012, `watch_history`) and
+  do not change the suggestion strip.
 - Automatic updates: `install.sh` sets up a second small container that
   installs new signed releases at a quiet hour when nobody is watching or
   recording, and goes back by itself, databases included, when one does not
@@ -151,6 +157,14 @@ per-feature release; the current package version is 0.9.0.
 
 ### Changed
 
+- The recommender keeps its suggestion log forever; it used to drop unanswered
+  suggestions after 90 days. `RECOMMENDER_REC_LOG_RETENTION_DAYS` above 0 still prunes.
+- The recommender's nightly optimizer no longer sends anything to Claude. A
+  tuner replays the household's own history on the box and at most recommends a
+  config (`eex-recommender tuner-report`); only the owner activates one.
+  `ANTHROPIC_OPTIMIZER_KEY`, `RECOMMENDER_HOLDOUT_PATH` and
+  `RECOMMENDER_OPTIMIZER_*` are gone. Migration 0011 adds `tuner_report` and
+  `household_lists`.
 - CI compiles the five service binaries side by side from a cache that rolls
   forward with main (`scripts/ci-build-binaries.sh`,
   `scripts/ci-cargo-mtimes.sh`), and the images copy them in

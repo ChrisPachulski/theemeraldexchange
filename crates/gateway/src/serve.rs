@@ -98,7 +98,10 @@ pub async fn serve(
         "backend listening on http://localhost:{}",
         listener.local_addr()?.port()
     );
-    let app = crate::router(AppState::new(pool.clone(), config));
+    let state = AppState::new(pool.clone(), config);
+    // Members' finished titles reach the recommender without anyone asking.
+    let history = crate::tonight::spawn_reconcile(state.clone());
+    let app = crate::router(state);
     match tunnel_socket {
         None => {
             axum::serve(listener, app)
@@ -132,6 +135,9 @@ pub async fn serve(
             tcp?;
             unix?;
         }
+    }
+    if let Some(history) = history {
+        history.abort();
     }
     sweep.abort();
     snapshots.abort();
