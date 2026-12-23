@@ -5027,6 +5027,7 @@ mod tests {
                echo $((n + 1)) > \"{flag}\"\n\
                : > \"$d/seg_00000.ts\"\n\
                printf '#EXTM3U\\n#EXT-X-DISCONTINUITY\\n#EXTINF:0.000000,\\nseg_00000.ts\\n#EXT-X-ENDLIST\\n' > \"$last\"\n\
+               while [ -f \"$d/../hold\" ]; do sleep 0.02; done\n\
                echo 'av_interleaved_write_frame(): Invalid data found when processing input' >&2\n\
                exit 1\n\
              fi\n\
@@ -5094,6 +5095,36 @@ mod tests {
         assert!(mgr.seek(&id, 120).await);
         let args = wait_for_args(&dir.join("args.txt"), |_| true).await;
         assert!(args.iter().any(|s| s == "-bsf:v"), "{args:?}");
+        mgr.stop(&id).await;
+    }
+
+    // The refused first attempt leaves a playlist that ends in ffmpeg's own
+    // #EXT-X-ENDLIST. A client must never be served it: not while that child
+    // is dying, and not once the retry is up.
+    #[tokio::test]
+    async fn a_refused_starts_endlist_is_never_served() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("sessions")).unwrap();
+        let hold = tmp.path().join("sessions").join("hold");
+        std::fs::write(&hold, b"").unwrap();
+        let mgr = manager_with_stub(&tmp, write_dies_on_first_packets_stub(tmp.path(), 1));
+        let id = mgr.start(opts("/lib/negative.mkv")).await.unwrap();
+        let dir = mgr.manifest_path(&id).await.unwrap();
+        let dir = dir.parent().unwrap().to_path_buf();
+        wait_for(|| {
+            std::fs::read_to_string(dir.join("index.m3u8"))
+                .is_ok_and(|t| t.contains("#EXT-X-ENDLIST"))
+        })
+        .await;
+        let served = String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
+        assert!(!served.contains("#EXT-X-ENDLIST"), "{served}");
+        std::fs::remove_file(&hold).unwrap();
+        wait_for_args(&dir.join("args.txt"), |_| true).await;
+        // The retry's own playlist, not the dead attempt's.
+        wait_for(|| dir.join("index.m3u8").exists()).await;
+        let served = String::from_utf8(mgr.media_playlist(&id).await.unwrap().unwrap()).unwrap();
+        assert!(!served.contains("#EXT-X-ENDLIST"), "{served}");
+        assert!(!served.contains("#EXTINF:0.000000"), "{served}");
         mgr.stop(&id).await;
     }
 
@@ -5734,6 +5765,21 @@ mod tests {
             .first()
             .map(|seg| packet_times(ffmpeg, &dir.join(seg), "a:0"))
             .unwrap_or_default();
+        // A resume that ran to its end is served as ended, once the child has
+        // exited cleanly: the on-disk playlist and the synthesized whole-title
+        // one alike.
+        let mut served = String::new();
+        for _ in 0..1000 {
+            let bytes = mgr.media_playlist(&id).await.unwrap().unwrap();
+            served = String::from_utf8(bytes).unwrap();
+            if served.contains("#EXT-X-ENDLIST") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(served.contains("#EXT-X-ENDLIST"), "{served}");
+        let whole = mgr.vod_manifest(&id).await.expect("a whole-title playlist");
+        assert!(whole.trim_end().ends_with("#EXT-X-ENDLIST"), "{whole}");
         mgr.stop(&id).await;
         (listed, video, first_audio)
     }
