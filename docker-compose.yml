@@ -191,6 +191,9 @@ services:
       # backend and iptv; unset keeps it off. Recordings go to /data/recordings
       # (the image's DVR_DIR), on the iptv data volume.
       DVR_ENABLED: "${DVR_ENABLED:-}"
+      # Formats the Apple apps may decode on the device: dts,truehd,dolbyVision7.
+      # Unset, the server converts them.
+      ORIGINAL_DECODERS: "${ORIGINAL_DECODERS:-}"
 
   recommender:
     # The Rust recommender (crates/recommender, bin eex-recommender). Context is
