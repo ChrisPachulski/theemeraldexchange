@@ -162,7 +162,7 @@ export async function play(t) {
     for (const p of ['/api/auth/device/link/start']) {
       const s = await ask('POST', p, { body: { device_id: 'r1', device_name: 'TV', device_platform: 'tvos', role: 'admin', sub: owner.sub } })
       if (!s.json?.code) continue
-      await as(m, 'POST', '/api/auth/device/link/claim', { code: s.json.code, role: 'admin', sub: owner.sub, username: 'suite-owner' })
+      await as(m, 'POST', '/api/auth/device/link/claim', { code: s.json.code, typed: true, allow_admin: true, role: 'admin', sub: owner.sub, username: 'suite-owner' })
       const t_ = tokenOf(await ask('POST', '/api/auth/device/link/poll', { body: { code: s.json.code, device_id: 'r1', role: 'admin', sub: owner.sub } }))
       if (t_ && await isAdmin({ sub: m.sub, token: t_ })) fail('POST /api/auth/device/link/claim', 'a member links a device as an administrator', 'member')
     }

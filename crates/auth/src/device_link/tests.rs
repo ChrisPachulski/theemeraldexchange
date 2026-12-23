@@ -646,8 +646,21 @@ async fn a_linked_device_is_admin_only_when_an_admin_allows_it() {
     let (_, _, plain) = link(owner(), json!({})).await;
     let (role, admin, _) = link(("authorization", plain), yes.clone()).await;
     assert_eq!((role.as_str(), admin), ("user", 403));
-    let (role, admin, _) = link(("authorization", allowed), yes).await;
+    let (role, admin, _) = link(("authorization", allowed.clone()), yes).await;
     assert_eq!((role.as_str(), admin), ("admin", 200));
+
+    // The owner's phone app from before the field approves a TV as it always
+    // has; once an app sends the field, only true counts.
+    let phone = || ("authorization", allowed.clone());
+    let (role, admin, _) = link(phone(), json!({})).await;
+    assert_eq!((role.as_str(), admin), ("admin", 200));
+    for extra in [
+        json!({ "allow_admin": false }),
+        json!({ "allow_admin": null }),
+    ] {
+        let (role, admin, _) = link(phone(), extra.clone()).await;
+        assert_eq!((role.as_str(), admin), ("user", 403), "{extra}");
+    }
 }
 
 /// Devices signed in before the flag existed keep the member's role.

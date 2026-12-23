@@ -374,8 +374,13 @@ async fn claim(
     let now = st.now();
     let s = &p.session;
     // A device without admin is Role::User here, so it cannot hand admin on.
-    let admin_allowed =
-        s.role == Role::Admin && body.get("allow_admin").and_then(Value::as_bool) == Some(true);
+    // An app that predates `allow_admin` leaves it out and hands on its own
+    // role, as it always has; a browser has to say so.
+    let admin_allowed = s.role == Role::Admin
+        && body
+            .get("allow_admin")
+            .and_then(Value::as_bool)
+            .unwrap_or(p.device.is_some() && body.get("allow_admin").is_none());
     // Guarded on claimed_sub so two racing claims cannot both bind.
     let bound = sqlx::query(
         "UPDATE device_link_codes SET claimed_sub = ?, claimed_username = ?, claimed_role = ?, \
