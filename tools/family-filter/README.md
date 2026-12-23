@@ -151,8 +151,12 @@ running the command itself and scoring the document it wrote.
 | Violence, held out, any level | none in these films | 22 of 28 | 0.75 |
 | the same, level 3 only | none in these films | | 0.13 |
 | Sex, cross-validated, any level | 1 of 1 | 2 of 2 | 0 |
-| Sex, held out, any level | none in these films | none | @SEX@ |
+| Sex, held out, any level | none in these films | none | 0.75 |
 | the same, level 3 only | none in these films | none | 0 |
+
+Version 1's CLIP baseline on the same eight held-out films: 18 of 28 moderate
+or stronger violent moments caught, 17.3 wrong violence cuts per film, up to
+94 % of a film removed.
 
 Read this with care:
 
@@ -194,7 +198,10 @@ reversing patterns. On seven films (77 minutes) level 3 marks went from 88 to
 4 and level 2 marks from 110 to 8. Of the 4, two are uneven exposure in an old
 print, which may really exceed the limit, and two are false (a turning wheel, a
 row of shells). 120 failing flashes injected into real footage were all still
-found at level 3; one, barely over the area limit, was marked 0.6 s late.
+found at level 3; one, barely over the area limit, was marked 0.6 s late. The
+eight held-out films, not labelled for flashing, got 12 flash marks in 150
+minutes, 6 of them level 3; one pair is a welding torch, the rest were not
+checked.
 
 ### What was measured: shot boundaries
 
