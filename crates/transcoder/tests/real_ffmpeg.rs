@@ -28,9 +28,17 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use serde_json::{Value, json};
+use tower::ServiceExt;
 use transcoder::args::{ArgSpec, HwEncoder, ffmpeg_args, ffmpeg_args_for};
+use transcoder::concurrency::{Caps, Limiter};
 use transcoder::plan::{AudioOp, SegmentFormat, SubtitleOp, TranscodePlan, VideoOp};
+use transcoder::session::SessionManager;
+use transcoder::{AppState, build_router};
 
 /// Resolve an ffmpeg-family binary: honor the same `TRANSCODER_FFMPEG_BIN`
 /// override the service uses for `ffmpeg`; fall back to the bare name on PATH.
@@ -404,6 +412,7 @@ fn odd_sized_source_reencodes_to_even_dimensions() {
             source_avg_kbps: None,
             client_max_kbps: None,
             source_odd_size,
+            start_millis: 0,
         })
     };
 
@@ -727,4 +736,209 @@ fn production_argv_produces_playable_hls() {
         !codec_lines.is_empty() && codec_lines.iter().all(|&l| l == "video"),
         "segment has no decodable video stream (ffprobe reported {codec_type:?})"
     );
+}
+
+// ── a damaged film ──────────────────────────────────────────────────────────
+
+/// A film whose picture says what time it is: the left half's brightness is
+/// the second, the right half's the fraction. Keyframes every 100 frames
+/// (4.17 s), and every byte of the packets between `damage` seconds is noise,
+/// which ends a stream copy there. `None` when this ffmpeg cannot make it.
+fn build_damaged_clock(dir: &Path, damage: (u32, u32)) -> Option<std::path::PathBuf> {
+    let run = |args: &[&str]| {
+        Command::new(ffmpeg_bin())
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(args)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let clean = dir.join("clean.mkv").to_string_lossy().into_owned();
+    let damaged = dir.join("damaged.mkv");
+    let picture = "color=black:size=160x120:rate=24:duration=40,format=yuv420p,\
+                   geq=lum='if(lt(X,W/2),40+4*floor(T),40+160*(T-floor(T)))':cb=128:cr=128";
+    assert!(run(&[
+        "-f",
+        "lavfi",
+        "-i",
+        picture,
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=40",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-qp",
+        "4",
+        "-g",
+        "100",
+        "-sc_threshold",
+        "0",
+        "-profile:v",
+        "high",
+        "-c:a",
+        "aac",
+        &clean,
+    ]));
+    let noise = format!(
+        "noise=amount='if(between(pts*tb\\,{}\\,{})*not(key)\\,1\\,0)'",
+        damage.0, damage.1
+    );
+    run(&[
+        "-i",
+        &clean,
+        "-c",
+        "copy",
+        "-bsf:v",
+        &noise,
+        &damaged.to_string_lossy(),
+    ])
+    .then_some(damaged)
+}
+
+/// The film time the first picture of `segment` shows.
+fn clock_of(segment: &Path) -> f64 {
+    let out = Command::new(ffmpeg_bin())
+        .args(["-v", "error", "-i"])
+        .arg(segment)
+        .args([
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.stdout.len() >= 160 * 120,
+        "no picture in {segment:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let at = |x: usize| f64::from(out.stdout[60 * 160 + x]);
+    ((at(40) - 40.0) / 4.0).round() + (at(120) - 40.0) / 160.0
+}
+
+/// A copied film that meets damage goes on as a re-encode at the picture the
+/// kept segments end with: nothing is skipped, and whatever a client times
+/// against the playlist (subtitles) stays in step. Run from the start and from
+/// an offset that is not a keyframe, where the copy begins earlier than asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damage_repair_resumes_where_the_copy_ended() {
+    if !runnable(&ffmpeg_bin()) || !runnable(&ffprobe_bin()) {
+        eprintln!("SKIP a_damage_repair_resumes_where_the_copy_ended: ffmpeg/ffprobe not runnable");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(film) = build_damaged_clock(tmp.path(), (22, 23)) else {
+        eprintln!("SKIP: this ffmpeg's noise filter takes no expression");
+        return;
+    };
+    let mut worst: Vec<(u64, f64)> = Vec::new();
+    for asked in [0u64, 11] {
+        let scratch = tmp.path().join(format!("scratch{asked}"));
+        let app = build_router(AppState {
+            sessions: SessionManager::new(
+                Limiter::new(Caps {
+                    max_total: 2,
+                    max_cpu: 2,
+                }),
+                ffmpeg_bin(),
+                scratch.clone(),
+                HwEncoder::Cpu,
+            ),
+            principal_mode: media_core::config::PrincipalMode::Off,
+            internal_principal_secret: None,
+            langid: transcoder::langid::LangId::default(),
+        });
+        let body = json!({
+            "file": {
+                "path": film,
+                "container": "mkv",
+                "size_bytes": std::fs::metadata(&film).unwrap().len(),
+                "duration_secs": 40,
+                "video_codec": "h264",
+                "video_height": 120,
+                "video_profile": "High",
+                "audio_tracks_json": "[{\"index\":1,\"codec\":\"aac\",\"channels\":1}]",
+                "subtitle_tracks_json": "[]",
+            },
+            "caps": { "containers": ["mp4"], "video_codecs": ["h264"], "audio_codecs": ["aac"] },
+            "media_kind": "movie",
+            "media_id": 1,
+            "sub": "t",
+            "start_secs": asked,
+        });
+        let (status, text) = call(&app, "POST", "/api/transcode/grant", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let session = format!(
+            "/api/transcode/session/{}",
+            v["sessionId"].as_str().unwrap()
+        );
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let playlist = loop {
+            let (status, text) = call(&app, "GET", &format!("{session}/index.m3u8"), None).await;
+            if status == StatusCode::OK && text.contains("#EXT-X-ENDLIST") {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "never finished: {text}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        // One at the first segment is ffmpeg's own; the join adds another.
+        assert_eq!(
+            playlist.matches("#EXT-X-DISCONTINUITY").count(),
+            2,
+            "{playlist}"
+        );
+        let dir = std::fs::read_dir(&scratch)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.join("index.m3u8").exists())
+            .expect("the session's folder");
+        let (mut start, mut at, mut len, mut off) = (None, 0.0, 0.0, 0.0f64);
+        for line in playlist.lines() {
+            if let Some(d) = line.strip_prefix("#EXTINF:") {
+                len = d.trim_end_matches(',').parse::<f64>().unwrap();
+            } else if line.starts_with("seg_") {
+                let shown = clock_of(&dir.join(line.split('?').next().unwrap()));
+                let start = *start.get_or_insert(shown);
+                // Inside the damage a picture may be a repeat of an older one.
+                if !(21.9..24.5).contains(&shown) {
+                    off = off.max((start + at - shown).abs());
+                }
+                at += len;
+            }
+        }
+        worst.push((asked, off));
+        call(&app, "DELETE", &session, None).await;
+    }
+    assert!(
+        worst.iter().all(|w| w.1 < 0.1),
+        "seconds off, by start asked for: {worst:?}"
+    );
+}
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, String) {
+    let req = Request::builder().method(method).uri(uri);
+    let req = match body {
+        Some(b) => req
+            .header("content-type", "application/json")
+            .body(Body::from(b.to_string())),
+        None => req.body(Body::empty()),
+    };
+    let res = app.clone().oneshot(req.unwrap()).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
 }

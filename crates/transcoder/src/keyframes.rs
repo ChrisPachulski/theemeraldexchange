@@ -202,6 +202,11 @@ pub(crate) async fn write_atomic(cache_root: &Path, dest: &Path, bytes: &[u8]) {
 /// The whole-second seek copies from the keyframe it lands on whatever the
 /// offset, so such a file keeps it. A wrap later in the file is read as one
 /// rising timeline and is not affected.
+///
+/// ffmpeg 5.1.9, which production runs, does not have the fault: there the
+/// exact seek copies from the intended keyframe on the same file. The guard
+/// is kept for both, since the whole-second seek is what such a file gets on
+/// main and costs it nothing it had.
 pub(crate) async fn exact_seek_trusted(cache_root: &Path, path: &Path) -> bool {
     cached(cache_root, path)
         .await
