@@ -3024,6 +3024,7 @@ dependencies = [
  "chrono",
  "emerald-contracts",
  "form_urlencoded",
+ "libc",
  "libsqlite3-sys",
  "media-core",
  "rand_pcg",

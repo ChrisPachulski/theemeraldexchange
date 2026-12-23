@@ -39,7 +39,7 @@ WORKDIR /srv
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl gosu \
  && rm -rf /var/lib/apt/lists/* \
- && mkdir -p /data /srv/minilm \
+ && mkdir -p /data /srv/minilm /srv/gte-small \
  && groupadd --system --gid 10001 recommender \
  && useradd --system --uid 10001 --gid recommender --home-dir /srv --no-create-home recommender \
  && chown -R recommender:recommender /data /srv
@@ -55,11 +55,21 @@ ADD --chown=10001:10001 --chmod=644 --checksum=sha256:953f9c0d463486b10a6871cc2f
 ADD --chown=10001:10001 --chmod=644 --checksum=sha256:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037 ${MINILM}/tokenizer.json /srv/minilm/tokenizer.json
 ADD --chown=10001:10001 --chmod=644 --checksum=sha256:53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db ${MINILM}/model.safetensors /srv/minilm/model.safetensors
 
+# gte-small (MIT) at the pinned revision 17e1f34, the encoder of plain-language
+# search, pinned and checked the same way. Loaded only when search is enabled.
+ARG GTE=https://huggingface.co/thenlper/gte-small/resolve/17e1f347d17fe144873b1201da91788898c639cd
+ADD --chown=10001:10001 --chmod=644 --checksum=sha256:00273cdfb3e05c7304d180270bdef8adae45023e7bdfc396338bdd815943dc59 ${GTE}/config.json /srv/gte-small/config.json
+ADD --chown=10001:10001 --chmod=644 --checksum=sha256:da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0 ${GTE}/tokenizer.json /srv/gte-small/tokenizer.json
+ADD --chown=10001:10001 --chmod=644 --checksum=sha256:9a1eb90bbac323ea08aa5629b624fe6ae75db121b904799c2266a1e2c2de22d2 ${GTE}/model.safetensors /srv/gte-small/model.safetensors
+
 COPY --from=builder /usr/local/bin/eex-recommender /usr/local/bin/eex-recommender
 COPY --chmod=755 crates/recommender/docker-entrypoint.sh /usr/local/bin/recommender-entrypoint
 
 ENV RECOMMENDER_DB_PATH=/data/exchange.db
 ENV RECOMMENDER_MODEL_DIR=/srv/minilm
+ENV RECOMMENDER_SEARCH_MODEL_DIR=/srv/gte-small
+# glibc's per-thread heaps hold on to about 100 MB after the search index loads.
+ENV MALLOC_ARENA_MAX=2
 
 # Fixed listen address 0.0.0.0:8000; compose publishes it to the host loopback.
 EXPOSE 8000

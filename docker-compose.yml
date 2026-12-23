@@ -214,7 +214,7 @@ services:
     restart: unless-stopped
     # Hardening (audit 9-4): no privilege escalation, drop all Linux caps,
     # read-only root fs. Writes go to the /data volume; /tmp is tmpfs. The
-    # MiniLM model is baked into the image (/srv/minilm, read-only).
+    # models are baked into the image (/srv/minilm, /srv/gte-small, read-only).
     #
     # cap_add (SETUID/SETGID/CHOWN): docker-entrypoint.sh starts as root to
     # chown the bind-mounted /data, then `exec gosu recommender` drops to
@@ -257,7 +257,8 @@ services:
       NODE_ENV: production
       RECOMMENDER_DB_PATH: "/data/exchange.db"
       # The same switch as the app's search box: builds the search index
-      # (about 400 MB here). Unset, it costs nothing.
+      # (about 400 MB here) and, over the first day, its own title vectors in the
+      # background at about one core. Unset, it costs nothing.
       RECOMMENDER_SEARCH_ENABLED: "${PLAIN_SEARCH_ENABLED:-0}"
       # Rayon's global pool (candle's matmuls) otherwise sizes to the host's
       # cores, not the 1.5-CPU quota; the NAS shares its 6 threads with Plex.

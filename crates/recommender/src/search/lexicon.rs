@@ -113,13 +113,23 @@ pub fn genre_mask(g: Genre) -> u32 {
     g.ids().iter().map(|&id| genre_bit(i64::from(id))).sum()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Kind {
+    #[default]
     Movie,
     Tv,
 }
 
 impl Kind {
+    /// "movie" or "tv", as every catalog table spells it.
+    pub fn from_name(name: &str) -> Option<Kind> {
+        match name {
+            "movie" => Some(Kind::Movie),
+            "tv" => Some(Kind::Tv),
+            _ => None,
+        }
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Kind::Movie => "movie",

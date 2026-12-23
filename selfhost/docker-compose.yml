@@ -245,7 +245,8 @@ services:
     environment:
       RECOMMENDER_DB_PATH: "/data/exchange.db"
       # The same switch as the app's search box: builds the search index
-      # (about 400 MB here). Unset, it costs nothing.
+      # (about 400 MB here) and, over the first day, its own title vectors in the
+      # background at about one core. Unset, it costs nothing.
       RECOMMENDER_SEARCH_ENABLED: "${PLAIN_SEARCH_ENABLED:-0}"
       # Caps rayon (candle's matmuls) near the CPU quota above.
       RAYON_NUM_THREADS: "2"
