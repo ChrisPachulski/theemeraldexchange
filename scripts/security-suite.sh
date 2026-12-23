@@ -38,6 +38,7 @@ cleanup() {
     git -C "$root" worktree remove --force "$tmp/tree" 2>/dev/null || true
     rm -rf "$tmp"
     git -C "$root" worktree prune
+    [ "${SECURITY_SUITE_KEEP:-}" = 1 ] || rm -rf "${CARGO_TARGET_DIR:?}"
   fi
 }
 trap cleanup EXIT
@@ -62,7 +63,9 @@ if [ $# -gt 0 ]; then
   # Its own target directory: cargo names a crate's artifacts alike in every
   # checkout and trusts whichever is newest, so sharing one would let this
   # revision's code answer for the working tree's next test run.
+  # It is deleted afterwards; SECURITY_SUITE_KEEP=1 keeps it for the next run.
   export CARGO_TARGET_DIR=$CARGO_TARGET_DIR/security-suite-rev
+  export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
   tmp=$(mktemp -d)
   tree=$tmp/tree
   git -C "$root" worktree add --quiet --detach "$tree" "$rev"

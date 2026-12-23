@@ -4,6 +4,10 @@
 //! route added to any router shows up in the matrix and fails it until the
 //! policy table has a row for it.
 //!
+//! A sidecar that builds its router from its table in
+//! `crates/emerald-contracts/src/routes.rs` is read from that table (and from
+//! any `.route(` it still has beside it); older commits have only the calls.
+//!
 //! A reader of source text, not of axum: a router written in a shape it does
 //! not understand is an error, never a silent gap.
 
@@ -36,6 +40,57 @@ impl Surface {
             Surface::Iptv => &["iptv"],
         }
     }
+}
+
+impl Surface {
+    /// The sidecar's table in emerald-contracts' routes.rs.
+    fn table(self) -> Option<&'static str> {
+        match self {
+            Surface::Edge => None,
+            Surface::MediaCore => Some("MEDIA_ROUTES"),
+            Surface::Transcoder => Some("TRANSCODE_ROUTES"),
+            Surface::Iptv => Some("IPTV_ROUTES"),
+        }
+    }
+}
+
+const TABLES: &str = "crates/emerald-contracts/src/routes.rs";
+
+/// The table's rows, `Id = Get "/path",`; None when there is no such table.
+fn table_routes(root: &Path, surface: Surface, problems: &mut Vec<String>) -> Option<Vec<Route>> {
+    let text = std::fs::read_to_string(root.join(TABLES)).ok()?;
+    let text = production_part(&text);
+    let start = text.find(&format!(", {} {{", surface.table()?))?;
+    let mut out = vec![];
+    for (i, line) in text[start..].lines().enumerate().skip(1) {
+        let line = line.trim();
+        if line.starts_with('}') {
+            break;
+        }
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        let at = text[..start].matches('\n').count() + 1 + i;
+        let row = line.split_once(" = ").and_then(|(_, rhs)| {
+            let (method, path) = rhs.split_once(' ')?;
+            let (path, _) = string_literal(path)?;
+            let method = method.to_uppercase();
+            METHODS
+                .contains(&method.to_lowercase().as_str())
+                .then_some((method, path))
+        });
+        match row {
+            Some((method, path)) => out.push(Route {
+                surface,
+                method,
+                path,
+                file: TABLES.into(),
+                line: at,
+            }),
+            None => problems.push(format!("{TABLES}:{at}: not a table row: {line}")),
+        }
+    }
+    Some(out)
 }
 
 pub const SURFACES: [Surface; 4] = [
@@ -79,6 +134,9 @@ pub fn repo_root(manifest_dir: &str) -> PathBuf {
 pub fn routes(root: &Path, surface: Surface) -> Result<Vec<Route>, Vec<String>> {
     let mut out = vec![];
     let mut problems = vec![];
+    let table = table_routes(root, surface, &mut problems);
+    let tabled = table.is_some();
+    out.extend(table.unwrap_or_default());
     for krate in surface.crates() {
         let src = root.join("crates").join(krate).join("src");
         let mut files = vec![];
@@ -96,7 +154,7 @@ pub fn routes(root: &Path, surface: Surface) -> Result<Vec<Route>, Vec<String>> 
                 .unwrap_or(&file)
                 .to_string_lossy()
                 .replace('\\', "/");
-            parse_file(surface, &rel, &text, &mut out, &mut problems);
+            parse_file(surface, tabled, &rel, &text, &mut out, &mut problems);
         }
     }
     if problems.is_empty() {
@@ -160,6 +218,7 @@ const METHODS: &[&str] = &[
 
 fn parse_file(
     surface: Surface,
+    tabled: bool,
     rel: &str,
     full: &str,
     out: &mut Vec<Route>,
@@ -231,6 +290,10 @@ fn parse_file(
             problems.push(format!("{rel}:{line}: unbalanced `.route(`"));
             continue;
         };
+        // The one loop that mounts the table's rows.
+        if tabled && args.trim_start().starts_with("r.path,") {
+            continue;
+        }
         let Some((path, after)) = string_literal(args) else {
             problems.push(format!("{rel}:{line}: route path is not a string literal"));
             continue;

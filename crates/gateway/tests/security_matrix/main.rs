@@ -441,7 +441,15 @@ fn every_route_has_one_policy_row() {
     let set: BTreeSet<String> = rows.iter().cloned().collect();
     assert_eq!(rows.len(), set.len(), "a route has two policy rows");
     let missing: Vec<_> = routes.difference(&set).collect();
-    let stale: Vec<_> = set.difference(&routes).collect();
+    let optional: BTreeSet<String> = policy::rows()
+        .iter()
+        .filter(|r| r.optional)
+        .map(Row::key)
+        .collect();
+    let stale: Vec<_> = set
+        .difference(&routes)
+        .filter(|k| !optional.contains(*k))
+        .collect();
     assert!(
         missing.is_empty() && stale.is_empty(),
         "crates/gateway/tests/security_matrix/policy.rs is out of step with the routers.\n\

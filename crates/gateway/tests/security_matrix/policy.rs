@@ -67,6 +67,10 @@ pub struct Row {
     pub fresh: bool,
     /// Served only without media-core.
     pub no_media_core: bool,
+    /// How the gateway spells its own proxy routes, which is not a promise: a
+    /// commit may serve these paths through a catch-all instead. The route
+    /// behind it always has a row of its own.
+    pub optional: bool,
     /// The media kinds `{title}` stands for.
     pub kinds: &'static [&'static str],
 }
@@ -129,6 +133,11 @@ fn row(
         or_token: None,
         fresh: false,
         no_media_core: false,
+        optional: surface == Edge
+            && (method == "*"
+                || path.starts_with("/api/dvr/")
+                || path.starts_with("/api/iptv/stream/")
+                || path == "/api/iptv/playlist.m3u"),
         kinds: &["movie", "episode", "video", "track"],
     }
 }
@@ -1186,6 +1195,17 @@ pub fn rows() -> Vec<Row> {
         .send("POST")
         .ok(405),
     ]);
+    v.push(
+        row(
+            Edge,
+            "ANY",
+            "/api/dvr/{*rest}",
+            Member,
+            "the iptv service's recordings, per the iptv rows",
+        )
+        .at("/api/dvr/no-such-route")
+        .ok(404),
+    );
     // The same recordings routes exist at the edge and in the iptv service.
     for s in [Edge, Iptv] {
         v.extend([
