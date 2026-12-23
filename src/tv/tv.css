@@ -664,7 +664,15 @@ html.tv main::before {
   height: calc(var(--pod-inset) + var(--pod-h) + 3rem);
   z-index: calc(var(--z-nav, 200) - 1);
   pointer-events: none;
-  background: linear-gradient(to bottom, rgba(9, 15, 12, 0.96) 0, rgba(9, 15, 12, 0.9) 62%, rgba(9, 15, 12, 0));
+  /* Solid down past the lowest pinned label (the screen name under the
+     brand), then a short fade: a translucent band left scrolled text faintly
+     legible behind the labels. */
+  background: linear-gradient(
+    to bottom,
+    rgb(9, 15, 12) 0,
+    rgb(9, 15, 12) calc(var(--pod-inset) + var(--pod-h) + 1.25rem),
+    rgba(9, 15, 12, 0)
+  );
 }
 
 html.tv .home::before {
