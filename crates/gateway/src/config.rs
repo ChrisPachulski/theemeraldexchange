@@ -376,7 +376,7 @@ fn original_decoders(list: Option<&str>) -> Vec<&'static str> {
         .split(',')
         .map(|n| n.trim().to_ascii_lowercase())
         .collect();
-    ["dts", "truehd", "dolbyVision7"]
+    ["dts", "dtsUnpublished", "truehd", "dolbyVision7"]
         .into_iter()
         .filter(|known| asked.iter().any(|a| *a == known.to_ascii_lowercase()))
         .collect()
