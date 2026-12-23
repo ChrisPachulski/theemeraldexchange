@@ -452,7 +452,7 @@ async fn event_mirrors_a_click_only_with_the_local_recommender() {
 // --- /api/recommender/metrics ------------------------------------------------------------
 
 #[tokio::test]
-async fn metrics_is_admin_only_and_passes_the_funnel_through() {
+async fn metrics_is_admin_only_and_adds_the_tonight_share_to_the_funnel() {
     let off = setup(false).await;
     assert_eq!(
         send(
@@ -507,7 +507,7 @@ async fn metrics_is_admin_only_and_passes_the_funnel_through() {
         assert_eq!(
             r.body,
             format!(
-                r#"{{"window_days":{wd},"impressions":10,"rates":{{"added":0.25,"clicked":0.5}}}}"#
+                r#"{{"window_days":{wd},"impressions":10,"rates":{{"added":0.25,"clicked":0.5}},"tonight":{{"window_days":{wd},"evening_sessions":0,"started_from_row":0,"share":null,"lo":null,"hi":null}}}}"#
             )
         );
         assert_eq!(r.headers["content-type"], "application/json");

@@ -2,6 +2,8 @@
 //! the power report. Everything here is plain arithmetic over scores: no
 //! database, no dates.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use crate::replay_eval::auc_se;
@@ -472,4 +474,33 @@ pub(crate) fn mean_ci(values: &[f64], resamples: usize, seed: u64) -> (f64, f64,
         .collect();
     means.sort_by(f64::total_cmp);
     (mean, quantile(&means, 0.025), quantile(&means, 0.975))
+}
+
+/// The 95% percentile interval of the mean of `values`, resampling whole
+/// blocks (`blocks[i]` names value i's); None with fewer than two blocks.
+pub(crate) fn block_ci(
+    values: &[f64],
+    blocks: &[i64],
+    resamples: usize,
+    seed: u64,
+) -> Option<(f64, f64)> {
+    let mut sums: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+    for (v, b) in values.iter().zip(blocks) {
+        let e = sums.entry(*b).or_default();
+        e.0 += v;
+        e.1 += 1.0;
+    }
+    let sums: Vec<(f64, f64)> = sums.into_values().collect();
+    if sums.len() < 2 {
+        return None;
+    }
+    let mut rng = Generator::new(u128::from(seed));
+    percentile_ci((0..resamples).map(|_| {
+        let (total, n) = rng
+            .choice_replace(sums.len(), sums.len())
+            .into_iter()
+            .fold((0.0, 0.0), |a, i| (a.0 + sums[i].0, a.1 + sums[i].1));
+        total / n
+    }))
+    .map(|(lo, hi, _)| (lo, hi))
 }

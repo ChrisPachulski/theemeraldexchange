@@ -5,14 +5,16 @@
 //!   and show in media.db with each room member's watch state; the
 //!   recommender's `/tonight` orders them. With the recommender off, slow or
 //!   failing, the row is "recently added, unwatched" instead, so it never
-//!   breaks. A room always contains the caller and only active members.
+//!   breaks. A room always contains the caller and only active members. The
+//!   browser knows the other members by name and an opaque [`handle`], never
+//!   by sub; handles are resolved here.
 //! - `POST /api/tonight/event`: a card in the row started playback. Stored in
 //!   `tonight-events.jsonl` beside the usage log, with the room the picker
 //!   showed: play history only knows who pressed play, so the picker is the
 //!   one record of who else was watching. Every playback grant appends a
-//!   `playback_start` line to the same file; the share of evenings that start
-//!   from the row is the members' first `playback_start` of an evening that
-//!   has a `row_play` for the same title beside it.
+//!   `playback_start` line to the same file, and [`live_share`] reads the two
+//!   for the admin metrics: the share of evenings that start from the row.
+//!   The file holds subs (it joins the watch history) and stays on this box.
 //! - A background reconcile sends what members finished (Emerald plays and
 //!   the Plex plays `scripts/import-plex-watch.sh` copies into media.db) to
 //!   the recommender as `watched` feedback, 500 rows a pass, so history
@@ -76,22 +78,42 @@ pub fn router() -> Router<AppState> {
 
 // --- the room ----------------------------------------------------------------
 
-/// The caller first, then the other subs asked for. 403 when the caller is
-/// left out or a sub is not an active member.
+/// The name the browser knows a member by: 128 bits of HKDF-SHA256 (an HMAC)
+/// over the sub, keyed by SESSION_SECRET under this feature's own label. The
+/// same member has the same handle until that secret changes, another server
+/// gives them another, and a sub cannot be recovered from it or checked
+/// against it without the secret.
+fn handle(st: &AppState, sub: &str) -> String {
+    use base64::Engine as _;
+    let info = format!("eex/tonight-member/v1:{sub}");
+    let key = emerald_contracts::hkdf::derive_key(
+        st.config.auth.session_secret.as_bytes(),
+        info.as_bytes(),
+    );
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&key[..16])
+}
+
+/// The subs of the room asked for by handle: the caller first, then the
+/// others. 403 when the caller is left out or a handle is not an active
+/// member's.
 async fn room(
     st: &AppState,
     caller: &auth::Principal,
+    people: &[Person],
     asked: Option<&[String]>,
 ) -> Result<Vec<String>, Response> {
     let me = &caller.session.sub;
     let Some(asked) = asked.filter(|a| !a.is_empty()) else {
         return Ok(vec![me.clone()]);
     };
-    if !asked.contains(me) {
+    if !asked.contains(&handle(st, me)) {
         return Err(err(StatusCode::FORBIDDEN, "room_without_caller"));
     }
     let mut room = vec![me.clone()];
-    for sub in asked {
+    for asked in asked {
+        let Some(Person { sub, .. }) = people.iter().find(|p| p.id == *asked) else {
+            return Err(err(StatusCode::FORBIDDEN, "unknown_member"));
+        };
         if room.contains(sub) {
             continue;
         }
@@ -109,14 +131,18 @@ async fn room(
 
 #[derive(Serialize)]
 struct Person {
-    sub: String,
+    /// The member's [`handle`].
+    id: String,
     name: String,
+    #[serde(skip)]
+    sub: String,
 }
 
 /// Who the picker can offer: the caller, then every active member.
 async fn household(st: &AppState, caller: &auth::Principal) -> Vec<Person> {
     let me = &caller.session;
     let mut out = vec![Person {
+        id: handle(st, &me.sub),
         sub: me.sub.clone(),
         name: me.username.clone(),
     }];
@@ -128,6 +154,7 @@ async fn household(st: &AppState, caller: &auth::Principal) -> Vec<Person> {
                 }
                 let name = m.display_name.filter(|n| !n.trim().is_empty());
                 out.push(Person {
+                    id: handle(st, &m.sub),
                     sub: m.sub,
                     name: name.unwrap_or_else(|| "Member".into()),
                 });
@@ -138,7 +165,7 @@ async fn household(st: &AppState, caller: &auth::Principal) -> Vec<Person> {
     if out[0].name.trim().is_empty() {
         out[0].name = "You".into();
     }
-    out[1..].sort_by(|a, b| a.name.cmp(&b.name).then(a.sub.cmp(&b.sub)));
+    out[1..].sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     out
 }
 
@@ -465,6 +492,21 @@ fn rank_request(
     })
 }
 
+/// `now` on the household's wall clock. `tz` is JavaScript's
+/// `getTimezoneOffset()`: minutes behind UTC. The server's own zone when the
+/// client sent none, or nonsense.
+fn local(now: chrono::DateTime<chrono::Utc>, tz: Option<i64>) -> chrono::NaiveDateTime {
+    match tz.filter(|m| (-14 * 60..=14 * 60).contains(m)) {
+        Some(minutes) => (now - chrono::Duration::minutes(minutes)).naive_utc(),
+        None => now.with_timezone(&chrono::Local).naive_local(),
+    }
+}
+
+/// The date the evening began: before 05:00 belongs to the night before.
+fn evening(now: chrono::DateTime<chrono::Utc>, tz: Option<i64>) -> chrono::NaiveDate {
+    (local(now, tz) - chrono::Duration::hours(5)).date()
+}
+
 /// The household's wall clock.
 #[derive(Clone, Copy, Debug)]
 pub struct Clock {
@@ -476,28 +518,15 @@ pub struct Clock {
 }
 
 impl Clock {
-    /// `tz` is JavaScript's `getTimezoneOffset()`: minutes behind UTC. The
-    /// server's own zone when the client sent none.
     pub fn at(now: chrono::DateTime<chrono::Utc>, tz: Option<i64>) -> Clock {
         use chrono::{Datelike, Timelike};
-        let local = match tz.filter(|m| (-14 * 60..=14 * 60).contains(m)) {
-            Some(minutes) => (now - chrono::Duration::minutes(minutes)).naive_utc(),
-            None => now.with_timezone(&chrono::Local).naive_local(),
-        };
+        let local = local(now, tz);
         Clock {
             now: now.timestamp(),
             hour: local.hour(),
             minute: local.minute(),
             weekday: local.weekday().num_days_from_monday(),
         }
-    }
-
-    /// The date the evening began: before 05:00 belongs to the night before.
-    fn evening(now: chrono::DateTime<chrono::Utc>, tz: Option<i64>) -> String {
-        let shift = tz.filter(|m| (-14 * 60..=14 * 60).contains(m)).unwrap_or(0);
-        (now - chrono::Duration::minutes(shift) - chrono::Duration::hours(5))
-            .format("%Y-%m-%d")
-            .to_string()
     }
 }
 
@@ -616,20 +645,21 @@ async fn row(
             .map(String::from)
             .collect()
     });
-    let room = match room(&st, &p, asked.as_deref()).await {
+    let people = household(&st, &p).await;
+    let room = match room(&st, &p, &people, asked.as_deref()).await {
         Ok(r) => r,
         Err(res) => return res,
     };
+    let room_ids: Vec<String> = room.iter().map(|sub| handle(&st, sub)).collect();
     let n = param(&q, "n")
         .and_then(|v| v.parse::<usize>().ok())
         .map_or(DEFAULT_N, |n| n.clamp(1, MAX_N));
     let tz = param(&q, "tz").and_then(|v| v.parse::<i64>().ok());
-    let people = household(&st, &p).await;
     let reply = |items: Vec<Value>, source: &str| {
         axum::Json(json!({
             "items": items,
             "source": source,
-            "room": room,
+            "room": room_ids,
             "household": people,
         }))
         .into_response()
@@ -753,7 +783,8 @@ async fn event(
             .map(String::from)
             .collect()
     });
-    let room = match room(&st, &p, asked.as_deref()).await {
+    let people = household(&st, &p).await;
+    let room = match room(&st, &p, &people, asked.as_deref()).await {
         Ok(r) => r,
         Err(res) => return res,
     };
@@ -775,7 +806,7 @@ async fn event(
         "media_id": media_id,
         "rank": int("rank").filter(|r| (0..1000).contains(r)),
         "source": source,
-        "evening": Clock::evening(now, tz),
+        "evening": evening(now, tz).to_string(),
     });
     if let Err(e) = st.tonight.events.append(&line.to_string()).await {
         tracing::warn!(event = "tonight", error = %e, "row event not stored");
@@ -803,6 +834,134 @@ pub fn playback_started(st: &AppState, sub: &str, media_kind: &str, media_id: &s
             tracing::warn!(event = "tonight", error = %e, "playback start not stored");
         }
     });
+}
+
+// --- the live measure ----------------------------------------------------------
+
+/// Local hour at which an evening opens; it closes at 05:00.
+const EVENING_FROM: u32 = 17;
+/// How far a `row_play` may lie before and after the `playback_start` it
+/// caused. The grant answers once the stream is ready, and the two requests
+/// leave the browser together, so either line can be written first.
+const ROW_PLAY_BEFORE_SECS: i64 = 5 * 60;
+const ROW_PLAY_AFTER_SECS: i64 = 30;
+
+/// The share of evening sessions that started from the Tonight row.
+///
+/// An *evening session* is one member's evening with at least one playback in
+/// it: an evening runs from 17:00 to 05:00 on the household's clock and is
+/// named after the day it began, and everything the member plays in it is the
+/// same session. Its *start* is the first movie or episode granted to that
+/// member that evening; a player that was already rolling into another episode
+/// at 17:00 counts as starting then. The session *started from the row* when
+/// that same member pressed play on that same movie or episode in the Tonight
+/// row, within five minutes before the grant (or half a minute after it: the
+/// two lines race). A row play later in the evening does not count, and neither
+/// does one whose playback was never granted. Only the member who pressed play
+/// has a session: nobody else in the room is known to the play log.
+///
+/// Evenings that opened within the last `window_days` count, tonight's too: its
+/// start is settled as soon as it happens. `share` and its 95% Wilson interval
+/// are null while there are no sessions.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct LiveShare {
+    pub window_days: i64,
+    pub evening_sessions: usize,
+    pub started_from_row: usize,
+    pub share: Option<f64>,
+    pub lo: Option<f64>,
+    pub hi: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct LogLine {
+    ts: chrono::DateTime<chrono::Utc>,
+    event: String,
+    sub: String,
+    media_kind: String,
+    media_id: Option<i64>,
+}
+
+/// The 95% Wilson score interval of `k` successes in `n` trials.
+fn wilson(k: usize, n: usize) -> Option<(f64, f64)> {
+    if n == 0 {
+        return None;
+    }
+    const Z: f64 = 1.959_964;
+    let (n, p) = (n as f64, k as f64 / n as f64);
+    let mid = p + Z * Z / (2.0 * n);
+    let half = Z * (p * (1.0 - p) / n + Z * Z / (4.0 * n * n)).sqrt();
+    let scale = 1.0 + Z * Z / n;
+    Some((
+        ((mid - half) / scale).max(0.0),
+        ((mid + half) / scale).min(1.0),
+    ))
+}
+
+/// [`LiveShare`] over log `lines`, in any order. Unreadable lines are skipped.
+fn share_of(
+    lines: &[String],
+    now: chrono::DateTime<chrono::Utc>,
+    tz: Option<i64>,
+    window_days: i64,
+) -> LiveShare {
+    use chrono::Timelike;
+    let opens = local(now, tz) - chrono::Duration::days(window_days);
+    let mut firsts: HashMap<(String, chrono::NaiveDate), LogLine> = HashMap::new();
+    let mut row_plays: Vec<LogLine> = Vec::new();
+    for line in lines
+        .iter()
+        .filter_map(|l| serde_json::from_str::<LogLine>(l).ok())
+    {
+        match line.event.as_str() {
+            "row_play" => row_plays.push(line),
+            "playback_start" => {
+                let day = evening(line.ts, tz);
+                let opened = day.and_hms_opt(EVENING_FROM, 0, 0).expect("a valid hour");
+                let hour = local(line.ts, tz).hour();
+                if (5..EVENING_FROM).contains(&hour) || opened < opens {
+                    continue;
+                }
+                let key = (line.sub.clone(), day);
+                if firsts.get(&key).is_none_or(|f| line.ts < f.ts) {
+                    firsts.insert(key, line);
+                }
+            }
+            _ => {}
+        }
+    }
+    let from_row = |start: &LogLine| {
+        row_plays.iter().any(|r| {
+            let lead = (start.ts - r.ts).num_seconds();
+            r.sub == start.sub
+                && r.media_kind == start.media_kind
+                && r.media_id.is_some()
+                && r.media_id == start.media_id
+                && (-ROW_PLAY_AFTER_SECS..=ROW_PLAY_BEFORE_SECS).contains(&lead)
+        })
+    };
+    let (n, k) = (
+        firsts.len(),
+        firsts.values().filter(|f| from_row(f)).count(),
+    );
+    let ci = wilson(k, n);
+    LiveShare {
+        window_days,
+        evening_sessions: n,
+        started_from_row: k,
+        share: (n > 0).then(|| k as f64 / n as f64),
+        lo: ci.map(|c| c.0),
+        hi: ci.map(|c| c.1),
+    }
+}
+
+/// The live measure over the event log (the rotated file included). `tz` as
+/// in [`local`].
+pub async fn live_share(st: &AppState, window_days: i64, tz: Option<i64>) -> LiveShare {
+    let log = &st.tonight.events;
+    let mut lines = log.tail(log.path().into(), usize::MAX).await;
+    lines.extend(log.tail(log.rotated(), usize::MAX).await);
+    share_of(&lines, chrono::Utc::now(), tz, window_days)
 }
 
 // --- watch history -> the recommender ----------------------------------------

@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TonightItem } from '../../lib/api/tonight'
-import { loadRoom, roomFor, saveRoom, toggleMember, tonightPlayerTitle, tonightProgress } from './tonight'
+import { loadRoom, saveRoom, toggleMember, tonightPlayerTitle, tonightProgress } from './tonight'
 
-const ME = 'apple:me'
-const SAM = 'google:sam'
-const KIT = 'plex:kit'
+const SUB = 'apple:me'
+const ME = 'h-me'
+const SAM = 'h-sam'
+const KIT = 'h-kit'
 
 function item(play: Partial<TonightItem['play']>): TonightItem {
   return {
@@ -29,14 +30,14 @@ describe('the remembered room', () => {
       getItem: (k: string) => map.get(k) ?? null,
       setItem: (k: string, v: string) => void map.set(k, v),
     })
-    expect(loadRoom(ME)).toEqual([])
-    saveRoom(ME, [ME, SAM])
-    expect(loadRoom(ME)).toEqual([ME, SAM])
-    expect(loadRoom(SAM)).toEqual([])
-    map.set(`eex.tonight.room:${ME}`, '{"not":"a list"}')
-    expect(loadRoom(ME)).toEqual([])
-    map.set(`eex.tonight.room:${ME}`, '[1, "plex:kit", null]')
-    expect(loadRoom(ME)).toEqual([KIT])
+    expect(loadRoom(SUB)).toEqual([])
+    saveRoom(SUB, [ME, SAM])
+    expect(loadRoom(SUB)).toEqual([ME, SAM])
+    expect(loadRoom('google:sam')).toEqual([])
+    map.set(`eex.tonight.room:${SUB}`, '{"not":"a list"}')
+    expect(loadRoom(SUB)).toEqual([])
+    map.set(`eex.tonight.room:${SUB}`, '[1, "h-kit", null]')
+    expect(loadRoom(SUB)).toEqual([KIT])
 
     vi.stubGlobal('localStorage', {
       getItem: () => {
@@ -46,24 +47,15 @@ describe('the remembered room', () => {
         throw new Error('denied')
       },
     })
-    expect(loadRoom(ME)).toEqual([])
-    expect(() => saveRoom(ME, [ME])).not.toThrow()
-  })
-
-  it('always holds the signed-in member, first, and drops anyone who left', () => {
-    expect(roomFor([], ME)).toEqual([ME])
-    expect(roomFor([SAM, ME, SAM], ME)).toEqual([ME, SAM])
-    const household = [
-      { sub: ME, name: 'Me' },
-      { sub: KIT, name: 'Kit' },
-    ]
-    expect(roomFor([SAM, KIT], ME, household)).toEqual([ME, KIT])
+    expect(loadRoom(SUB)).toEqual([])
+    expect(() => saveRoom(SUB, [ME])).not.toThrow()
   })
 
   it('toggles others in and out but never the signed-in member', () => {
     expect(toggleMember([ME], ME, SAM)).toEqual([ME, SAM])
     expect(toggleMember([ME, SAM, KIT], ME, SAM)).toEqual([ME, KIT])
     expect(toggleMember([ME, SAM], ME, ME)).toEqual([ME, SAM])
+    expect(toggleMember([SAM, SAM], ME, KIT)).toEqual([ME, SAM, KIT])
   })
 })
 

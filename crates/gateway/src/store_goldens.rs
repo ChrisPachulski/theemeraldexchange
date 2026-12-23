@@ -186,11 +186,16 @@ async fn replays_the_ts_store_goldens() {
             s["status"].as_u64().unwrap(),
             "{name}: status"
         );
-        assert_eq!(
-            norm.apply(&r.body),
-            s["body"].as_str().unwrap(),
-            "{name}: body"
-        );
+        let mut got = norm.apply(&r.body);
+        // The Tonight share at the end of the metrics is newer than the TS app.
+        if let Some(at) = got
+            .find(r#","tonight":{"#)
+            .filter(|_| name.starts_with("metrics"))
+        {
+            got.truncate(at);
+            got.push('}');
+        }
+        assert_eq!(got, s["body"].as_str().unwrap(), "{name}: body");
 
         for (store, path) in &files {
             let text = norm.apply(&std::fs::read_to_string(path).unwrap());

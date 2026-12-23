@@ -19,7 +19,9 @@
 //!   interval on one side of zero, and at least ten judged titles a class);
 //! * a power report: the smallest AUC gain these class sizes can detect at
 //!   80% power, and how much more history a halving of the error needs;
-//! * the "tonight" check (see [`tonight`]) when the snapshot has plays.json.
+//! * the "tonight" check (see [`tonight`]) when the snapshot has plays.json:
+//!   the real recipe and "recently added" on identical plays, with a paired
+//!   verdict on their Hit@5.
 //!
 //! # Sealing
 //!
@@ -922,9 +924,14 @@ pub(crate) async fn evaluate<E: Engine>(engine: &E, tl: &Timeline, plan: &Plan) 
     Ok(out)
 }
 
-/// The baseline "tonight" ranking over the snapshot's plays, or None
-/// without plays.json.
-async fn tonight_report(snap: &Path, tl: &Timeline, plan: &Plan) -> Result<Option<Value>> {
+/// The `tonight` recipe against "recently added" over the snapshot's plays:
+/// totals only, in every mode. None without plays.json.
+async fn tonight_report(
+    pool: &SqlitePool,
+    snap: &Path,
+    tl: &Timeline,
+    plan: &Plan,
+) -> Result<Option<Value>> {
     let working_seal = match plan.mode {
         Mode::Working => plan.seal.as_deref(),
         _ => None,
@@ -950,24 +957,38 @@ async fn tonight_report(snap: &Path, tl: &Timeline, plan: &Plan) -> Result<Optio
         Mode::Grader => plan.seal.as_deref(),
         _ => None,
     };
-    let ranker = tonight::RecentlyAdded {
+    let events = tonight::Events::new(
+        &library,
+        &plays,
+        &tonight::Scope {
+            kinds: &plan.kinds,
+            from,
+            resamples: plan.resamples,
+            seed: plan.seed,
+        },
+    );
+    let recent = tonight::RecentlyAdded {
         added: library.clone(),
     };
-    Ok(Some(
-        tonight::evaluate(
-            &ranker,
-            "recently_added",
-            &library,
-            &plays,
-            &tonight::Scope {
-                kinds: &plan.kinds,
-                from,
-                resamples: plan.resamples,
-                seed: plan.seed,
-            },
-        )
-        .await,
-    ))
+    let recipe = tonight::Recipe {
+        pool,
+        added: &library,
+        plays: &plays,
+        marks: tonight::load_marks(pool, working_seal).await?,
+        runtimes: tonight::load_runtimes(pool).await?,
+        catalog: Default::default(),
+    };
+    let (new, old) = (events.place(&recipe).await?, events.place(&recent).await?);
+    Ok(Some(json!({
+        "rankings": {
+            "tonight": events.report(&new),
+            "recently_added": events.report(&old),
+        },
+        "comparison": events.compare(&new, &old),
+        "skipped": events.skipped,
+        "row": tonight::ROW,
+        "taste": "refitted for every play, from what was dated before it",
+    })))
 }
 
 /// The seal a run must honour: the snapshot's `seal-after` file, which
@@ -1049,7 +1070,7 @@ pub(crate) async fn run_with<E: Engine>(
     let tl = Timeline::load(pool, &snap, read_bound).await?;
     let plan = Plan::new(opts, mode, seal.as_deref(), &tl)?;
     let mut out = evaluate(engine, &tl, &plan).await?;
-    out["tonight"] = json!(tonight_report(&opts.snap, &tl, &plan).await?);
+    out["tonight"] = json!(tonight_report(pool, &opts.snap, &tl, &plan).await?);
     if mode == Mode::Grader {
         out["grader_runs_logged"] = json!(log_grader_run(&opts.snap, &out, now)?);
     }
@@ -1162,24 +1183,46 @@ pub(crate) fn human(out: &Value) -> String {
     }
     let tonight = &out["tonight"];
     if !tonight.is_null() {
-        for (scope, t) in tonight["scopes"].as_object().into_iter().flatten() {
-            let ci = |m: &str| {
-                format!(
-                    "{} [{}, {}]",
-                    cell(&t[m]["value"]),
-                    cell(&t[m]["lo"]),
-                    cell(&t[m]["hi"])
-                )
-            };
+        let ci = |e: &Value| {
+            format!(
+                "{} [{}, {}]",
+                cell(&e["value"]),
+                cell(&e["lo"]),
+                cell(&e["hi"])
+            )
+        };
+        let _ = writeln!(
+            s,
+            "tonight: the first {} cards, taste {}",
+            tonight["row"],
+            tonight["taste"].as_str().unwrap_or("")
+        );
+        for (name, scopes) in tonight["rankings"].as_object().into_iter().flatten() {
+            for (scope, t) in scopes.as_object().into_iter().flatten() {
+                let _ = writeln!(
+                    s,
+                    "  {name:<14} {scope}: {} plays, hit@5 {} (chance {}), hit@10 {}, mrr {}",
+                    t["plays"],
+                    ci(&t["hit@5"]),
+                    cell(&t["chance_hit@5"]),
+                    ci(&t["hit@10"]),
+                    ci(&t["mrr"]),
+                );
+            }
+        }
+        for (scope, c) in tonight["comparison"].as_object().into_iter().flatten() {
             let _ = writeln!(
                 s,
-                "tonight/{} {scope}: {} plays, hit@5 {} (chance {}), hit@10 {}, mrr {}",
-                tonight["ranking"].as_str().unwrap_or(""),
-                t["plays"],
-                ci("hit@5"),
-                cell(&t["chance_hit@5"]),
-                ci("hit@10"),
-                ci("mrr"),
+                "  tonight vs recently_added {scope}: hit@5 diff {} {}, only tonight hit {}, only \
+                 recently_added hit {}, verdict {}{}",
+                ci(&c["hit@5_diff"]),
+                c["hit@5_diff"]["method"].as_str().unwrap_or(""),
+                c["only_new_hits"],
+                c["only_old_hits"],
+                c["verdict"].as_str().unwrap_or(""),
+                c["verdict_note"]
+                    .as_str()
+                    .map_or_else(String::new, |n| format!(" ({n})"))
             );
         }
     }

@@ -11,8 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TonightItem, TonightRow } from '../../lib/api/tonight'
 import { ApiError } from '../../lib/api/errors'
 
-const ME = 'apple:me'
-const SAM = 'google:sam'
+const SUB = 'apple:me'
+// Handles, as the server names people to the browser.
+const ME = 'h-me'
+const SAM = 'h-sam'
 
 const { rowMock, playMock, playerMock } = vi.hoisted(() => ({
   rowMock: vi.fn(),
@@ -24,7 +26,7 @@ vi.mock('../../lib/api/tonight', () => ({
   tonightApi: { row: rowMock },
   postTonightPlay: playMock,
 }))
-vi.mock('../../lib/auth', () => ({ useAuth: () => ({ user: { sub: ME } }) }))
+vi.mock('../../lib/auth', () => ({ useAuth: () => ({ user: { sub: SUB } }) }))
 vi.mock('../media/MediaPlayer', () => ({
   MediaPlayer: (props: { title: string; onClose: () => void }) => {
     playerMock(props)
@@ -50,8 +52,8 @@ function item(n: number, over: Partial<TonightItem> = {}): TonightItem {
 }
 
 const household = [
-  { sub: ME, name: 'Alex' },
-  { sub: SAM, name: 'Sam' },
+  { id: ME, name: 'Alex' },
+  { id: SAM, name: 'Sam' },
 ]
 
 function answer(room: string[], items: TonightItem[], source: TonightRow['source'] = 'recommender'): TonightRow {
@@ -82,7 +84,8 @@ describe('TonightShelf', () => {
     rowMock.mockResolvedValue(answer([ME], [1, 2, 3, 4, 5, 6, 7].map((n) => item(n))))
     const { container } = mount()
     await screen.findByRole('button', { name: /Film 1/ })
-    expect(rowMock).toHaveBeenCalledWith([ME], expect.anything())
+    // Nothing remembered: the server picks the default room.
+    expect(rowMock).toHaveBeenCalledWith([], expect.anything())
     expect(container.querySelectorAll('.tonight__lead')).toHaveLength(5)
     expect(container.querySelectorAll('.trending__card-wrap')).toHaveLength(7)
     expect(screen.getByText('reason 6')).toBeInTheDocument()
@@ -91,7 +94,7 @@ describe('TonightShelf', () => {
   })
 
   it('defaults to the signed-in member and remembers the picked room', async () => {
-    rowMock.mockImplementation((room: string[]) => Promise.resolve(answer(room, [item(1)])))
+    rowMock.mockImplementation((room: string[]) => Promise.resolve(answer(room.length ? room : [ME], [item(1)])))
     const first = mount()
     const who = await screen.findByRole('group', { name: 'Who’s watching?' })
     const you = within(who).getByRole('button', { name: 'You' })
@@ -115,7 +118,7 @@ describe('TonightShelf', () => {
   })
 
   it('falls back to the member alone when the remembered room is refused', async () => {
-    localStorage.setItem(`eex.tonight.room:${ME}`, JSON.stringify([ME, 'plex:gone']))
+    localStorage.setItem(`eex.tonight.room:${SUB}`, JSON.stringify([ME, 'h-gone']))
     rowMock.mockImplementation((room: string[]) =>
       room.length > 0
         ? Promise.reject(new ApiError(403, 'Tonight: 403', 'unknown_member'))
@@ -123,7 +126,7 @@ describe('TonightShelf', () => {
     )
     mount()
     await screen.findByRole('button', { name: /Film 1/ })
-    expect(rowMock).toHaveBeenNthCalledWith(1, [ME, 'plex:gone'], expect.anything())
+    expect(rowMock).toHaveBeenNthCalledWith(1, [ME, 'h-gone'], expect.anything())
     expect(rowMock).toHaveBeenNthCalledWith(2, [], expect.anything())
     expect(screen.getByRole('button', { name: 'Sam' })).toHaveAttribute('aria-pressed', 'false')
   })
@@ -135,7 +138,7 @@ describe('TonightShelf', () => {
       reason: 'next up · S2 E4',
       play: { mediaKind: 'episode', mediaId: 77, season: 2, episode: 4, positionSecs: 300, durationSecs: 1500 },
     })
-    localStorage.setItem(`eex.tonight.room:${ME}`, JSON.stringify([ME, SAM]))
+    localStorage.setItem(`eex.tonight.room:${SUB}`, JSON.stringify([ME, SAM]))
     rowMock.mockResolvedValue(answer([ME, SAM], [item(1), show]))
     mount()
     fireEvent.click(await screen.findByRole('button', { name: /Harbour/ }))

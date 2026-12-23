@@ -101,7 +101,7 @@ pub struct Caches {
     model_fit: Mutex<()>,
     idf: Mutex<fused::IdfCache>,
     /// The Tonight row's per-member taste.
-    pub tonight: tonight::TasteCache,
+    pub tonight: Arc<tonight::TasteCache>,
     /// ranker_prior: the loaded prior per kind (None: none loaded) with the
     /// generation it was read at, and per household its fold-in and model.
     priors: Mutex<HashMap<&'static str, PriorSlot>>,
