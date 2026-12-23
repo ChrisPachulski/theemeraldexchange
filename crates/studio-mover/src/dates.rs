@@ -657,6 +657,24 @@ pub fn resolve_parsed(p: &ParsedTs, order: OrderDecision, naive_tz: Option<Tz>) 
     }
 }
 
+/// The calendar dates a cell could mean, whatever the day/month order:
+/// one for an unambiguous date, two for `3/4/25`, none if unreadable.
+pub fn calendar_candidates(raw: &str) -> [Option<NaiveDate>; 2] {
+    let Ok(p) = parse_ts(raw) else {
+        return [None, None];
+    };
+    let mut both = [
+        civil_date(&p, OrderDecision::MonthFirst).ok(),
+        civil_date(&p, OrderDecision::DayFirst).ok(),
+    ];
+    // Same set, same value: 3/4 and 4/3 are the same pair of possibilities.
+    both.sort();
+    if both[0] == both[1] {
+        both[0] = None;
+    }
+    both
+}
+
 /// Format an instant as RFC 3339 UTC (`2025-03-04T15:30:00Z`).
 pub fn fmt_utc(t: i64) -> String {
     match chrono::DateTime::from_timestamp(t, 0) {

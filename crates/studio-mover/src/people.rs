@@ -295,7 +295,9 @@ enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DateState {
     Exact(i64),
-    Problem(DateProblem, Option<NaiveDate>),
+    /// The problem, the certain calendar date if any, and every calendar
+    /// date the cell could mean.
+    Problem(DateProblem, Option<NaiveDate>, [Option<NaiveDate>; 2]),
     Missing,
 }
 
@@ -951,6 +953,7 @@ impl People {
                     && (n - k > width || plausible(&cols, &rec.fields[..width]))
                 {
                     rec.fields.truncate(n - k);
+                    rec.quoted.truncate(n - k);
                     trailing += 1;
                 }
             }
@@ -967,6 +970,15 @@ impl People {
                     }
                 }
                 for i in 0..width {
+                    // A field written in quotes has certain boundaries: it
+                    // is never part of a split field.
+                    if rec
+                        .quoted
+                        .get(i..=i + extra)
+                        .is_none_or(|q| q.iter().any(|x| *x))
+                    {
+                        continue;
+                    }
                     let mut f: Vec<String> = rec.fields[..i].to_vec();
                     f.push(rec.fields[i..=i + extra].join(&delim.to_string()));
                     f.extend_from_slice(&rec.fields[i + extra + 1..]);
@@ -1544,7 +1556,7 @@ impl People {
                 if exp_raw.is_empty() {
                     DateState::Missing
                 } else {
-                    DateState::Problem(DateProblem::Unparseable, None)
+                    DateState::Problem(DateProblem::Unparseable, None, [None, None])
                 }
             } else if exp_raw.is_empty() {
                 DateState::Missing
@@ -1557,7 +1569,9 @@ impl People {
                 }
                 match dates::resolve(&exp_raw, order, self.opts.customers_naive_tz) {
                     Resolved::Exact(t) => DateState::Exact(t),
-                    Resolved::Problem(p, hint) => DateState::Problem(p, hint),
+                    Resolved::Problem(p, hint) => {
+                        DateState::Problem(p, hint, dates::calendar_candidates(&exp_raw))
+                    }
                 }
             };
             let platform = if platform_raw.is_empty() {
@@ -1803,8 +1817,37 @@ impl People {
                         }
                         _ => date = Some(t),
                     },
-                    DateState::Problem(p, h) => {
+                    DateState::Problem(p, h, cands) => {
+                        // The transactions date must not contradict what can
+                        // still be read of the customers date (same calendar
+                        // day, give or take one for the unknown zone).
+                        let contradicts = |x: i64| {
+                            let day =
+                                chrono::DateTime::from_timestamp(x, 0).map(|d| d.date_naive());
+                            let known: Vec<NaiveDate> = cands.iter().flatten().copied().collect();
+                            match day {
+                                Some(day) => {
+                                    !known.is_empty()
+                                        && !known.iter().any(|k| (day - *k).num_days().abs() <= 1)
+                                }
+                                None => true,
+                            }
+                        };
                         if let (Some(x), true) =
+                            (tx_good, c.kind == Kind::Subscription && s.flags.is_empty())
+                            && contradicts(x)
+                        {
+                            flags.push("date_conflicts_with_transactions".into());
+                            rep.add(
+                                entity,
+                                Code::DateConflictTransactions,
+                                Some(p.name()),
+                                file,
+                                Some(s.line),
+                                Some(&email),
+                                fmt_utc(x),
+                            );
+                        } else if let (Some(x), true) =
                             (tx_good, c.kind == Kind::Subscription && s.flags.is_empty())
                         {
                             date = Some(x);

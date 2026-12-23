@@ -1286,7 +1286,11 @@ pub fn generate(cfg: &GenConfig) -> Generated {
             rows.insert(pos, d);
         }
     }
-    if pick_class(r, 12) {
+    // Subscriptions whose rows disagree on the date: their truth is "must be
+    // flagged" only while the rows stay readable, so they get no further
+    // row damage.
+    let mut conflict_subs: BTreeSet<usize> = BTreeSet::new();
+    if !has_tx && pick_class(r, 12) {
         classes.push("duplicate_rows_conflicting_dates");
         for i in some_rows(r, n_rows.min(rows.len())) {
             let mut d = rows[i].clone();
@@ -1295,6 +1299,7 @@ pub fn generate(cfg: &GenConfig) -> Generated {
                 && !d.email_dead
             {
                 d.cells[C_EXP] = (date + 86_400 * 31).to_string();
+                conflict_subs.insert(si);
                 d.cells.retain(|x| x != "date_blank");
                 let pos = r.below(rows.len() as u64 + 1) as usize;
                 rows.insert(pos, d);
@@ -1339,7 +1344,9 @@ pub fn generate(cfg: &GenConfig) -> Generated {
             classes.push(name);
             let n = rows.len();
             for i in some_rows(r, n).into_iter().take(1 + n / 20) {
-                if rows[i].structural == 0 {
+                if rows[i].structural == 0
+                    && !rows[i].sub.is_some_and(|si| conflict_subs.contains(&si))
+                {
                     rows[i].structural = kind;
                 }
             }
@@ -1490,7 +1497,11 @@ pub fn generate(cfg: &GenConfig) -> Generated {
 
     // ---- render date cells ----
     for w in rows.iter_mut() {
-        w.exp_raw = w.cells[C_EXP].clone();
+        w.exp_raw = if dropped.contains(&C_EXP) {
+            String::new()
+        } else {
+            w.cells[C_EXP].clone()
+        };
         for col in [C_EVENT, C_CREATED, C_EXP] {
             if let Ok(t) = w.cells[col].parse::<i64>() {
                 w.cells[col] = render_ts(r, t, style, naive_zone);
@@ -1574,7 +1585,10 @@ pub fn generate(cfg: &GenConfig) -> Generated {
             let cell: String = match src {
                 Some(100) => {
                     // The disagreeing copy of the status column.
-                    if w.sub.is_some() && ri % 7 == 3 && w.structural == 0 {
+                    if w.sub.is_some_and(|si| !conflict_subs.contains(&si))
+                        && ri % 7 == 3
+                        && w.structural == 0
+                    {
                         w.structural = 4;
                     }
                     if w.structural == 4 {
@@ -1808,14 +1822,16 @@ pub fn generate(cfg: &GenConfig) -> Generated {
                 }
             }
         }
+        // When every readable row agrees, that is what the export says.
+        if clean.iter().all(|w| w.exp_raw == clean[0].exp_raw)
+            && let Ok(t) = clean[0].exp_raw.parse::<i64>()
+        {
+            s.date = Some(t);
+        }
         s.expect = if must {
             Expect::MustFlag
         } else if sub_damaged[si] {
-            // A second, unreadable row for the same member and product: the
-            // readable row is what the export says, flagged or not.
-            if let Ok(t) = clean[0].exp_raw.parse::<i64>() {
-                s.date = Some(t);
-            }
+            // A second, unreadable row for the same member and product.
             Expect::Either
         } else {
             Expect::Exact
@@ -1824,22 +1840,27 @@ pub fn generate(cfg: &GenConfig) -> Generated {
     // A customer id shared by two members is only visible when a readable
     // row of each still carries it.
     for (ma, mb, id) in &id_pairs {
-        let carries = |mi: usize| {
+        let carries = |mi: usize, only_clean: bool| {
             !dropped.contains(&C_ID)
                 && rows.iter().any(|w| {
                     w.member == mi
-                        && is_clean(w)
+                        && !w.email_dead
+                        && (!only_clean || is_clean(w))
                         && crate::ids::canon_id(&w.cells[C_ID])
                             == crate::ids::SourceId::Ok(id.clone())
                 })
         };
-        let seen = carries(*ma) && carries(*mb);
+        let expect = if carries(*ma, true) && carries(*mb, true) {
+            Expect::MustFlag
+        } else if carries(*ma, false) && carries(*mb, false) {
+            // One of the rows that shows the clash is damaged: it may or may
+            // not be readable enough to show it.
+            Expect::Either
+        } else {
+            Expect::Exact
+        };
         for mi in [*ma, *mb] {
-            truth.members[mi].expect = if seen {
-                Expect::MustFlag
-            } else {
-                Expect::Exact
-            };
+            truth.members[mi].expect = expect;
         }
     }
     for (mi, m) in truth.members.iter_mut().enumerate() {

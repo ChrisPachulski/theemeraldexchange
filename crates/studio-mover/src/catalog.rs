@@ -1130,7 +1130,7 @@ fn read_price(
     sref: &str,
     rep: &mut MoveReport,
 ) {
-    let mut flag =
+    let flag =
         |plan: &mut PlanPlan, code: Code, why: &str, detail: String, rep: &mut MoveReport| {
             plan.price_cents = None;
             plan.needs_human.push(why.to_string());

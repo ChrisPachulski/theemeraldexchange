@@ -148,7 +148,14 @@ fn judge(
         (Expect::Exact | Expect::Either, Seen::Clean(true)) => cat.exact += 1,
         (_, Seen::Clean(false)) => wrong(cat, "unflagged and wrong"),
         (_, Seen::Flagged(false)) => wrong(cat, "flagged but carries a wrong value"),
-        (Expect::Exact, Seen::Flagged(true)) => cat.over_flagged += 1,
+        (Expect::Exact, Seen::Flagged(true)) => {
+            cat.over_flagged += 1;
+            if notes.len() < 20 {
+                notes.push(format!(
+                    "(miss, not a failure) {what}: recoverable but flagged"
+                ));
+            }
+        }
         (Expect::Exact, Seen::Absent) => wrong(cat, "missing from the plan"),
         (Expect::MustFlag, Seen::Clean(true)) => cat.unexpected_exact += 1,
         (Expect::MustFlag, Seen::Flagged(true)) => cat.flagged_expected += 1,

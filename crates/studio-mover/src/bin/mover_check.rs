@@ -106,6 +106,7 @@ fn main() -> ExitCode {
     let mut by_size: BTreeMap<&'static str, (u64, Score)> = BTreeMap::new();
     let mut by_class: BTreeMap<&'static str, (u64, Score)> = BTreeMap::new();
     let mut failing: Vec<(u64, usize, u64)> = Vec::new();
+    let mut overflagging: Vec<(u64, usize, u64)> = Vec::new();
     let mut rows_total = 0u64;
     for i in 0..bundles {
         let members = size_for(i, bundles, &mut r);
@@ -126,6 +127,10 @@ fn main() -> ExitCode {
         let sc = score(&g.truth, &plan, &rep);
         if sc.failures() > 0 {
             failing.push((cfg.seed, members, sc.failures()));
+        }
+        let over = sc.members.over_flagged + sc.renewals.over_flagged + sc.videos.over_flagged;
+        if over > 0 && overflagging.len() < 10 {
+            overflagging.push((cfg.seed, members, over));
         }
         all.add(&sc);
         let bucket = match members {
@@ -203,6 +208,9 @@ fn main() -> ExitCode {
         "\nflagged plan entities without a report entry: {}   unbalanced reconciliations: {}   incomplete export called complete: {}",
         all.unreported_flags, all.unbalanced, all.completeness_wrong
     );
+    for (seed, members, n) in &overflagging {
+        println!("  bundle with recoverable-but-flagged rows: --one {seed} {members} ({n})");
+    }
     if all.failures() == 0 {
         println!("RESULT: PASS - nothing silently wrong in {bundles} bundles");
         ExitCode::SUCCESS

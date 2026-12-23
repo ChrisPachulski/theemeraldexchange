@@ -67,6 +67,9 @@ pub struct Record {
     pub line_end: u64,
     /// Decoded fields.
     pub fields: Vec<String>,
+    /// Per field: it was written in quotes that closed cleanly, so its
+    /// boundaries are certain.
+    pub quoted: Vec<bool>,
     /// At least one field was not valid UTF-8 and was read as Windows-1252.
     pub non_utf8: bool,
     /// A quote character could not be paired; quotes were read literally.
@@ -317,6 +320,8 @@ impl<R: Read> LineSource<R> {
 
 struct Parsed {
     fields: Vec<Vec<u8>>,
+    /// Per field: it was written in quotes and the quotes closed cleanly.
+    quoted: Vec<bool>,
     open: bool,
     stray: bool,
     last_closed: bool,
@@ -325,18 +330,17 @@ struct Parsed {
 /// Split one logical line into fields.
 fn parse_fields(input: &[u8], delim: u8, literal: bool) -> Parsed {
     let mut fields: Vec<Vec<u8>> = Vec::new();
-    let mut cur: Vec<u8> = Vec::new();
+    let mut quoted: Vec<bool> = Vec::new();
     let mut i = 0usize;
     let n = input.len();
     let mut stray = false;
-    let mut last_closed = false;
     loop {
         // At field start.
-        last_closed = false;
-        let mut open = false;
+        let mut cur: Vec<u8> = Vec::new();
+        let mut closed = false;
         if !literal && i < n && input[i] == b'"' {
             i += 1;
-            open = true;
+            let mut open = true;
             while i < n {
                 let c = input[i];
                 if c == b'"' {
@@ -354,19 +358,21 @@ fn parse_fields(input: &[u8], delim: u8, literal: bool) -> Parsed {
             }
             if open {
                 fields.push(cur);
+                quoted.push(false);
                 return Parsed {
                     fields,
+                    quoted,
                     open: true,
                     stray,
                     last_closed: false,
                 };
             }
-            last_closed = true;
+            closed = true;
             // Text after the closing quote and before the delimiter is kept.
             while i < n && input[i] != delim {
                 if !input[i].is_ascii_whitespace() {
                     stray = true;
-                    last_closed = false;
+                    closed = false;
                 }
                 cur.push(input[i]);
                 i += 1;
@@ -377,19 +383,22 @@ fn parse_fields(input: &[u8], delim: u8, literal: bool) -> Parsed {
                 i += 1;
             }
         }
-        fields.push(std::mem::take(&mut cur));
+        fields.push(cur);
+        quoted.push(closed);
         if i >= n {
             break;
         }
         i += 1; // delimiter
         if i >= n {
             fields.push(Vec::new());
-            last_closed = false;
+            quoted.push(false);
             break;
         }
     }
+    let last_closed = quoted.last().copied().unwrap_or(false);
     Parsed {
         fields,
+        quoted,
         open: false,
         stray,
         last_closed,
@@ -570,6 +579,7 @@ impl<R: Read> CsvReader<R> {
     fn finish(&mut self, parsed: Parsed, first: u64, last: &Line, extra: RecExtra) -> Record {
         let mut non_utf8 = false;
         let mut had_nul = false;
+        let quoted = parsed.quoted;
         let fields: Vec<String> = parsed
             .fields
             .into_iter()
@@ -580,6 +590,7 @@ impl<R: Read> CsvReader<R> {
             line_start: first,
             line_end: last.no,
             fields,
+            quoted,
             non_utf8,
             stray_quote: parsed.stray || extra.stray,
             unterminated: extra.unterminated,
