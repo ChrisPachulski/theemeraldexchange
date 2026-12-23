@@ -1,4 +1,4 @@
-# The Emerald Exchange — ONE-CONTAINER self-host compose.
+# The Emerald Exchange — self-host compose, ONE CONTAINER (the default).
 #
 # The same server as docker-compose.yml, but as the single program `emerald`
 # (crates/emerald; Dockerfile target `emerald`): the gateway, media-core, the
@@ -6,15 +6,15 @@
 # with the web app built in. One image to pull, one volume, and no secrets in
 # .env at all: they are generated into the data volume on the first start.
 #
-#   EMERALD_BUNDLE=one sh install.sh /path/to/media
+#   sh install.sh /path/to/media
 #   # or, with no installer:
 #   MEDIA_PATH=/path/to/media docker compose -f docker-compose.one.yml up -d --wait
 #
 # Open http://<host>:3001.
 #
-# Not in this image (use the multi-container docker-compose.yml for these):
-# trailers (no yt-dlp/eex-ytresolve), Whisper subtitles, the recommender's
-# MiniLM embedding model, and Intel VAAPI hardware transcoding.
+# Only the five-container docker-compose.yml (EMERALD_BUNDLE=services) has
+# trailers, Whisper subtitles, the recommender's text model and Intel hardware
+# conversion.
 
 services:
   emerald:

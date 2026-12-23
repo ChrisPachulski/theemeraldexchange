@@ -48,16 +48,16 @@ admin panels use them.
 
 ## Quick start: run your own Emerald server
 
-Like running a Jellyfin server: prebuilt multi-arch images (amd64 + arm64), no accounts, no
-domain, no build. On any box with Docker and its Compose plugin (and a POSIX shell with curl):
+Like running a Jellyfin server: one prebuilt multi-arch image (amd64 + arm64), one container, no
+accounts, no domain, no build. On any box with Docker and its Compose plugin (and a POSIX shell with curl):
 
 ```bash
 mkdir emerald && cd emerald
 curl -fsSL https://raw.githubusercontent.com/ChrisPachulski/theemeraldexchange/main/selfhost/install.sh | sh -s -- /path/to/media
 ```
 
-One command, one input (your media folder; leave it off and the installer asks). It generates
-every secret, pulls the images, starts the server and waits until it is healthy; nothing in
+One command, one input (your media folder; leave it off and the installer asks). It pulls the
+image, starts the server and waits until it is healthy; nothing in
 `.env` needs a hand edit.
 
 ```bash
@@ -72,11 +72,12 @@ claim screen and the claim itself. (Listing a provider sub (`workos:user_…`, `
 `apple:<subject>` or `google:<subject>`) in `ADMIN_SUBS` still works and turns the claim off.)
 
 <details>
-<summary>Other ways to run it: one container, or one program with no Docker</summary>
+<summary>Other ways to run it: five containers, or one program with no Docker</summary>
 
-- **One container** instead of five: `EMERALD_BUNDLE=one` before `sh` runs
-  [`selfhost/docker-compose.one.yml`](selfhost/docker-compose.one.yml), the whole server as a
-  single program in a single container (no trailers, Whisper subtitles or VAAPI in that image).
+- **Five containers** instead of one: `EMERALD_BUNDLE=services` before `sh` runs
+  [`selfhost/docker-compose.yml`](selfhost/docker-compose.yml). Only it has trailers, Whisper
+  subtitles, the recommender's text model and Intel hardware conversion. An install keeps the
+  bundle it was made with; the installer refuses to switch it.
 - **One program, no Docker**: `emerald --media /path/to/media` (the `emerald` crate) runs the
   gateway, media-core, transcoder, IPTV and recommender in one process, serves the web app it
   embeds, keeps its data in your per-user data folder and prints the address to open. It needs

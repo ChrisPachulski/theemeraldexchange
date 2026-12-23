@@ -14,10 +14,12 @@
 #
 # Environment (all optional):
 #   MEDIA_PATH        the media folder (same as the argument)
-#   EMERALD_BUNDLE    services (default): one container per service,
-#                       docker-compose.yml
-#                     one: the whole server as one program in one container,
-#                       docker-compose.one.yml
+#   EMERALD_BUNDLE    one (default): the whole server as one program in one
+#                       container, docker-compose.one.yml
+#                     services: five containers, docker-compose.yml. Only it has
+#                       trailers, Whisper subtitles, the recommender's text
+#                       model and Intel hardware conversion.
+#                     An install you already have keeps the one it was made with.
 #   EMERALD_PULL=0    do not pull (images you built or loaded yourself)
 #   EMERALD_START=0   bootstrap only; start later with `docker compose up -d`
 #   EMERALD_REGISTRY / EMERALD_TAG (services) or EMERALD_IMAGE (one)
@@ -52,12 +54,36 @@ fetch() {
 command -v docker >/dev/null 2>&1 || { echo "ERROR: docker is required — https://docs.docker.com/engine/install/" >&2; exit 1; }
 docker compose version >/dev/null 2>&1 || { echo "ERROR: the docker compose plugin is required" >&2; exit 1; }
 
-bundle="${EMERALD_BUNDLE:-services}"
+# What this folder already holds. An install never changes bundle by itself: the
+# two keep their data in different volumes, so switching would start a second,
+# empty server beside the first. The one-container install is recorded in .env as
+# COMPOSE_FILE; the five-container one has its compose file, or, should that be
+# missing, the secrets only it keeps in .env.
+installed=""
+if [ -f .env ]; then
+  if grep -q '^COMPOSE_FILE=.*docker-compose\.one\.yml' .env; then installed=one
+  elif [ -f docker-compose.yml ] || grep -q '^SESSION_SECRET=.' .env; then installed=services
+  fi
+fi
+bundle="${EMERALD_BUNDLE:-${installed:-one}}"
 case "$bundle" in
   services) compose_file=docker-compose.yml ;;
   one) compose_file=docker-compose.one.yml ;;
   *) echo "ERROR: EMERALD_BUNDLE must be 'services' or 'one' (got '$bundle')" >&2; exit 1 ;;
 esac
+
+if [ -n "$installed" ] && [ "$installed" != "$bundle" ]; then
+  cat >&2 <<DONE
+ERROR: this folder already holds a server installed with EMERALD_BUNDLE=$installed.
+       EMERALD_BUNDLE=$bundle would start a second, empty server beside it, so
+       nothing was changed. Run again without EMERALD_BUNDLE to keep the server
+       you have, or use a new, empty folder for a separate one.
+DONE
+  exit 1
+fi
+if [ -z "${EMERALD_BUNDLE:-}" ] && [ "$installed" = services ]; then
+  echo "→ This folder holds a five-container install; keeping it that way"
+fi
 
 echo "→ Fetching compose bundle"
 files="$compose_file .env.example"
@@ -162,7 +188,7 @@ fi
 if [ "$bundle" = one ]; then svc=emerald; code_file=/data/claim-code
 else svc=backend; code_file=/app/data/claim-code
 fi
-code=$(docker compose -f "$compose_file" exec -T "$svc" cat "$code_file" 2>/dev/null || true)
+code=$(docker compose -f "$compose_file" exec -T "$svc" cat "$code_file" </dev/null 2>/dev/null || true)
 if [ -n "$code" ]; then
   owner_help="Make yourself the owner: enter this one-time code there and choose a name
 and password.

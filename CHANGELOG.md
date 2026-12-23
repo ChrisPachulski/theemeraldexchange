@@ -24,8 +24,12 @@ per-feature release; the current package version is 0.9.0.
   on an install that has a provider and no local account.
 - One command from nothing to a running server: `install.sh /path/to/media`
   pulls, starts, waits until healthy and prints the address and the owner's
-  one-time claim code. `EMERALD_BUNDLE=one` runs the whole server in one
-  container (`docker-compose.one.yml`); `emerald --media <folder>` runs it as
+  one-time claim code. It runs the whole server in one container
+  (`docker-compose.one.yml`); `EMERALD_BUNDLE=services` installs the five
+  containers instead, which alone have trailers, Whisper subtitles, the
+  recommender's text model and Intel hardware conversion. An install keeps the
+  bundle it was made with, and asking for the other one there is refused.
+  `emerald --media <folder>` runs it as
   one program with no Docker. Secrets are generated on the first start.
 - `eex-gateway reset-password [NAME]` and `emerald --reset-password [NAME]`
   replace a forgotten local password from the server machine.
