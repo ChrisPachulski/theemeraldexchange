@@ -1914,7 +1914,7 @@ mod real_ffmpeg {
     /// `from`. No sound at all when `audio` is empty.
     async fn flash(from: u32, secs: u32, audio: &str) -> Vec<u8> {
         let gate = format!("lt(mod(t+{from},4),1)");
-        let mut c = Command::new("ffmpeg");
+        let mut c = tokio::process::Command::new("ffmpeg");
         c.args(["-v", "error", "-f", "lavfi", "-i"]).arg(format!(
             "color=black:s=160x90:r=30,drawbox=c=white:t=fill:enable='{gate}'"
         ));
@@ -1957,7 +1957,7 @@ mod real_ffmpeg {
         let text = std::fs::read_to_string(dir.join("index.m3u8")).unwrap();
         let names: Vec<&str> = text.lines().filter(|l| l.ends_with(".ts")).collect();
         let last = names[names.len().saturating_sub(n)..].join("|");
-        let out = Command::new("ffmpeg")
+        let out = tokio::process::Command::new("ffmpeg")
             .args(["-hide_banner", "-nostdin", "-i"])
             .arg(format!("concat:{last}"))
             .args(["-vf", "blackdetect=d=0.5", "-af"])
