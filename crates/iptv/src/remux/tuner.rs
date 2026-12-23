@@ -44,7 +44,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 use super::{Remux, SEG_OPEN_RE, Session, Sig, Started, history, safe_id_part, video_clock_filter};
 use crate::tuner::hub::{Event, Hub, Join, Reader};
 use crate::tuner::ts::{
-    AudioCodec, AudioTrim, Key, SoundTail, StreamInfo, VideoCodec, VideoInfo, pair_sound,
+    AudioCodec, AudioInfo, AudioTrim, Key, SoundTail, StreamInfo, VideoCodec, VideoInfo, pair_sound,
 };
 
 /// How far back a warm channel is joined: the player's cushion.
@@ -812,6 +812,8 @@ impl Remux {
                 sub: sub.into(),
                 started_at: now,
                 last_seen: now,
+                // The hub knows the formats; no launch waits on a probe.
+                settled: true,
                 child: n,
                 ctl: tx,
                 picture: None,

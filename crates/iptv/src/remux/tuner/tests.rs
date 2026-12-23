@@ -2,7 +2,6 @@
 //! encoder is exercised in `tuner::live_tests`.
 
 use super::*;
-use crate::tuner::ts::AudioInfo;
 
 fn video(codec: VideoCodec, height: u32, fps: (u32, u32), interlaced: bool) -> VideoInfo {
     VideoInfo {

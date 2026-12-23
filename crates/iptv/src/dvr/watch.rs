@@ -28,9 +28,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufR
 use tokio::time::{Instant, interval, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::capture::packet_pts;
 use super::journal::TS_PACKET;
 use super::playback;
+use super::provider::packet_pts;
 use crate::api::error;
 
 /// Seconds of a segment.
