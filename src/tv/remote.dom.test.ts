@@ -98,6 +98,14 @@ describe('the opening highlight', () => {
     expect(active()).toBe('BODY')
   })
 
+  it('is not shown on a field the new screen focuses itself before the wait has begun', async () => {
+    await open(HOME)
+    el('b').focus()
+    expect(active()).toBe('BODY')
+    await tick(600)
+    expect(active()).toBe('a')
+  })
+
   it('never moves once it is shown, whatever renders later', async () => {
     await open(HOME)
     

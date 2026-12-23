@@ -49,7 +49,10 @@ export class Remote {
       const a = document.activeElement as HTMLElement | null
       if (!a || a === document.body) return 'body'
       const r = a.getBoundingClientRect()
-      return `${a.tagName}|${a.className}|${(a.textContent ?? '').slice(0, 30)}|${Math.round(r.left)},${Math.round(r.top)}`
+      // On the picture, Left/Right seek and the player's own text changes: that
+      // is not the highlight having moved.
+      const text = a.matches('dialog,[role=dialog]') ? '' : (a.textContent ?? '').slice(0, 30)
+      return `${a.tagName}|${a.className}|${text}|${Math.round(r.left)},${Math.round(r.top)}`
     })
   }
 

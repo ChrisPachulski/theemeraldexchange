@@ -940,6 +940,10 @@ export function installRemote() {
         settleFocus() // a sheet just opened and focused something itself
         return
       }
+      if (routePending && !scope) {
+        park(null) // the new screen's wait is about to begin
+        return
+      }
       if (!pending || keyOf(scope) !== pending.key) return
       if (scope ? target !== scope && scope.contains(target) : true) park(scope)
     },
