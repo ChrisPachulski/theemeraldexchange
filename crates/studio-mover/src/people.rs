@@ -599,6 +599,9 @@ fn faults_beside_email(cols: &Columns, fields: &[String]) -> u32 {
     faults(cols, fields) - if email_ok { 0 } else { 2 }
 }
 
+/// The most unquoted delimiters one field is taken to have held.
+const MAX_SPLIT: usize = 8;
+
 /// Read `extra + 1` neighbouring fields starting at `i` as one field that
 /// held unquoted delimiters. `None` when that cannot be what happened:
 /// a quoted field has certain boundaries, and a split field is ordinary
@@ -773,6 +776,7 @@ fn repair_row<R: io::Read>(
             // one whose extra fields come from an unquoted
             // delimiter; that is looked at below.
             let rejoinable = trim_faults > 0
+                && n - width <= MAX_SPLIT
                 && (0..width).any(|i| {
                     rejoin_at(&rec.fields, &rec.quoted, i, n - width, delim)
                         .is_some_and(|f| possible(cols, &f).is_some())
@@ -813,9 +817,14 @@ fn repair_row<R: io::Read>(
         // `extra - p` unquoted delimiters inside one field, for every `p`
         // the row allows.
         let n_fields = rec.fields.len();
+        // A row far wider than the header is not a row with a split field;
+        // only "all of it is padding" is considered then.
         for p in 0..=extra {
             if p > 0 && !clean_cell(&rec.fields[n_fields - p]).is_empty() {
                 break;
+            }
+            if extra - p > MAX_SPLIT {
+                continue;
             }
             let kept = n_fields - p;
             if p == extra {
