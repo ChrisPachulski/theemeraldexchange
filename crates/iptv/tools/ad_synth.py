@@ -294,7 +294,7 @@ def late_logo(name, seed):
     return b
 
 KINDS = [gaps_added, gaps_inside, hard_cuts, odd_spots, silent_joins, sport, news, drama, late_logo]
-SETS = {"dev": 1000, "held": 7000}
+SETS = {"dev": 1000, "held": 7000, "held2": 23000}
 
 def build(args):
     kind, set_name, seed, out_dir = args

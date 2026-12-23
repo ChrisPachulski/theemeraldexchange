@@ -304,6 +304,9 @@ pub struct Timeline {
     pub second_db: Vec<f32>,
     /// Black bar size per second (rows at the top, columns at the left).
     pub bars: Vec<Option<(u8, u8)>>,
+    /// Per frame: how much the picture differs from the frame before (what
+    /// the hard cuts were picked from).
+    pub diff: Vec<u8>,
     /// Times at which the sound changes character (to half a second), and
     /// the score of every half second they were picked from.
     pub audio_changes: Vec<f64>,
@@ -423,6 +426,7 @@ impl Timeline {
                 .map(|l| logo::smoothed(&l.presence)),
             second_db,
             bars: f.bars.clone(),
+            diff: f.diff.clone(),
             ..Timeline::default()
         };
         t.audio_scores = audio_change_scores(f);
@@ -487,21 +491,47 @@ pub fn boundaries(t: &Timeline) -> Vec<CutPoint> {
                 .hard_cuts
                 .iter()
                 .filter(|c| (c.secs - s).abs() <= 1.2)
-                .max_by_key(|c| c.strength);
-            out.push(match cut {
-                Some(c) => CutPoint {
-                    secs: c.secs,
-                    lo: c.secs - HALF_FRAME,
-                    hi: c.secs + HALF_FRAME,
-                    // The sound changing with the logo says this cut is
-                    // where one thing ends and another begins.
-                    kind: if t.audio_changes.iter().any(|a| (a - c.secs).abs() <= 1.0) {
+                .max_by_key(|c| c.strength)
+                .map(|c| c.secs)
+                // No clean cut (a picture that never holds still hides
+                // one): the biggest change of picture within reach, if it
+                // is a big one.
+                .or_else(|| {
+                    let lo = (((s - 1.2) * FPS as f64).ceil().max(1.0) as usize).min(t.diff.len());
+                    let hi = (((s + 1.2) * FPS as f64) as usize + 1).clamp(lo, t.diff.len());
+                    (lo..hi)
+                        .max_by_key(|&n| t.diff[n])
+                        .filter(|&n| t.diff[n] >= 14)
+                        .map(|n| (n as f64 - 0.5) / FPS as f64)
+                });
+            // The sound changing with the logo says this is where one thing
+            // ends and another begins.
+            let heard = t
+                .audio_changes
+                .iter()
+                .copied()
+                .filter(|a| (a - s).abs() <= 1.5)
+                .min_by(|a, b| (a - s).abs().total_cmp(&(b - s).abs()));
+            out.push(match (cut, heard) {
+                (Some(c), _) => CutPoint {
+                    secs: c,
+                    lo: c - HALF_FRAME,
+                    hi: c + HALF_FRAME,
+                    kind: if heard.is_some_and(|a| (a - c).abs() <= 1.0) {
                         CutKind::AudioCut
                     } else {
                         CutKind::LogoCut
                     },
                 },
-                None => CutPoint::at(s, CutKind::LogoOnly),
+                // No picture cut at all, but the sound changed: placed
+                // where it was heard, to half a second.
+                (None, Some(a)) => CutPoint {
+                    secs: a,
+                    lo: a - 0.5,
+                    hi: a + 0.5,
+                    kind: CutKind::AudioCut,
+                },
+                (None, None) => CutPoint::at(s, CutKind::LogoOnly),
             });
         }
     }
@@ -583,11 +613,13 @@ fn segments(t: &Timeline, bounds: &[CutPoint], p: &Params) -> Vec<Segment> {
             let (left, right) = (w[0].kind, w[1].kind);
             let logo = t.logo.as_deref();
             let logo_off = logo.and_then(|l| share_of(l, start, end, |&v| v < LOGO_OFF));
-            // A spot runs between two placed cuts. With the logo up or
-            // unknown, one of them must be a strong cut point.
-            let placed = |k: CutKind| k >= CutKind::LogoCut;
-            let bounded = placed(left)
-                && placed(right)
+            // A spot runs between two boundaries that are boundaries in
+            // their own right: cut points, or (with the logo gone) cuts at
+            // which the sound changes. A cut that only the logo's return
+            // picked out measures nothing: the logo is often late.
+            let own = |k: CutKind| k >= CutKind::AudioCut;
+            let bounded = own(left)
+                && own(right)
                 && (left.strong() || right.strong() || logo_off.is_some_and(|v| v >= 0.85));
             let fits = |secs: f64| spot_length(secs, p.spot_tolerance_secs).is_some();
             // Channels differ on whether the black gap is part of the slot:
@@ -810,7 +842,14 @@ pub fn assemble(t: &Timeline, p: &Params) -> Detection {
                     .filter(|c| c.secs > s.start + 0.3 && c.secs < s.end - 0.3)
                     .count();
                 let rate = cuts as f64 * 60.0 / s.secs().max(1.0);
-                (cuts >= 3 && rate >= 8.0 && rate >= 1.8 * programme_cuts)
+                // A piece cut out by strong cut points at both ends is a
+                // unit of its own: two cuts inside it will do.
+                let enough = if s.left.strong() && s.right.strong() {
+                    2
+                } else {
+                    3
+                };
+                (cuts >= enough && rate >= 8.0 && rate >= 1.8 * programme_cuts)
                     || louder(s.start, s.end) >= 3.0
             };
             let leave_out = |s: &Segment, _outer: CutKind| !s.spot && !like_advertising(s);
@@ -1428,6 +1467,48 @@ mod tests {
         ];
         let d = assemble(&timeline(900.0, mixed), &Params::default());
         assert!(d.breaks.is_empty());
+    }
+
+    #[test]
+    fn a_cut_that_only_the_logos_return_picked_out_bounds_no_spot() {
+        // The break ends at the black cut point at 390 s. The logo comes
+        // back exactly ten seconds later, on an ordinary scene change: ten
+        // seconds is a spot length, but nothing says the piece ends there.
+        let mut t = timeline(900.0, spots(300.0, &[30.0, 30.0, 30.0], bs));
+        t.logo = logo(900, &[(300, 400)]);
+        t.hard_cuts = vec![HardCut {
+            secs: 400.0,
+            strength: 40,
+        }];
+        assert_eq!(found(&t), vec![(300.0, 390.0)]);
+        // Had the sound changed character there, it would be a boundary in
+        // its own right and the piece a ten-second spot.
+        t.audio_changes = vec![400.0];
+        assert_eq!(found(&t), vec![(300.0, 399.9)]);
+    }
+
+    #[test]
+    fn the_sound_changing_character_scores_high_and_its_own_wander_low() {
+        use crate::ad_detect::audiofp::tests::sound;
+        use crate::ad_detect::signal::AudioAnalyzer;
+        // 40 s of a melody, then 40 s of a held chord, no silence between.
+        // (Two melodies of the same kind do not score: each wanders more
+        // within itself than they differ. Only a change of character does.)
+        let mut pcm = sound(11, 40.0);
+        pcm.extend((0..40 * crate::ad_detect::signal::SAMPLE_RATE).map(|i| {
+            let t = i as f64 / crate::ad_detect::signal::SAMPLE_RATE as f64;
+            let w = 2.0 * std::f64::consts::PI * t;
+            (((w * 330.0).sin() + 0.7 * (w * 495.0).sin() + 0.5 * (w * 1320.0).sin()) * 5000.0)
+                as i16
+        }));
+        let mut audio = AudioAnalyzer::default();
+        audio.push(&pcm);
+        let mut f = Features::default();
+        audio.finish(&mut f);
+        let scores = audio_change_scores(&f);
+        let changes = audio_changes(&scores);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert!((changes[0] - 40.0).abs() <= 1.0, "{changes:?}");
     }
 
     #[test]
