@@ -64,12 +64,12 @@ test('Home: OK while the shelves are still loading does nothing; the highlight i
   await installTvMocks(page)
   await watchHighlight(page)
   const sent = writes(page)
-  await delayAnswers(page, 1500, /\/api\/(media\/watch|radarr|sonarr)/)
+  await delayAnswers(page, 1000, /\/api\/(media\/watch|radarr|sonarr)/)
   await page.goto('/?tv=1#/home')
   await expect(page.getByRole('button', { name: 'Search', exact: true }).first()).toBeVisible()
   // The viewer sees Search and presses OK again and again while the shelves load.
   for (let i = 0; i < 5; i++) {
-    await page.waitForTimeout(250)
+    await page.waitForTimeout(100)
     expect(await highlights(page), 'nothing is highlighted while loading').toEqual([])
     await page.keyboard.press('Enter')
   }
@@ -107,7 +107,7 @@ test('every screen: with late answers the highlight appears once, and OK before 
   await installTvMocks(page)
   await watchHighlight(page)
   const sent = writes(page)
-  await delayAnswers(page, 1400)
+  await delayAnswers(page, 1000)
   for (const route of ['home', 'search', 'tv', 'movies', 'live', 'downloads', 'users', 'youtube', 'music']) {
     await page.goto(`/?tv=1#/${route}`)
     await resetHighlights(page)

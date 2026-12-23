@@ -92,6 +92,12 @@ describe('the opening highlight', () => {
     expect(active()).toBe('card')
   })
 
+  it('OK in the very first moment, before the wait has begun, highlights nothing', async () => {
+    await open(HOME)
+    key('Enter')
+    expect(active()).toBe('BODY')
+  })
+
   it('never moves once it is shown, whatever renders later', async () => {
     await open(HOME)
     

@@ -277,6 +277,7 @@ function tryMove(from: Box, origin: HTMLElement | null, scope: ParentNode, dir: 
  *  virtualised list mounts its next rows) and look again. */
 function move(dir: Direction): boolean {
   pending = null // the viewer has taken over
+  if (!topOverlay()) routePending = false
   const scope = topOverlay()
   const root: ParentNode = scope ?? document
   const active = document.activeElement as HTMLElement | null
@@ -674,7 +675,7 @@ function onKeyDown(e: KeyboardEvent) {
     togglePlay(player)
     return
   }
-  if (pending || (scope && active === scope)) {
+  if (pending || (routePending && !scope) || (scope && active === scope)) {
     // The neutral place a screen or sheet holds focus on while its content
     // is still arriving: OK does nothing there.
     swallow(e)
