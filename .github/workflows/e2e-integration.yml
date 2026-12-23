@@ -56,7 +56,7 @@ jobs:
   e2e-integration:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,7 +88,7 @@ jobs:
       # The playback check starts both workers with temporary databases and
       # an isolated movie library. The browser tier starts eex-gateway.
       - name: Build the gateway and playback services
-        run: cargo build --locked -p gateway -p media-core -p transcoder -p iptv --bins
+        run: cargo build --locked -p gateway -p media-core -p transcoder --bins
 
       - name: Install dependencies
         run: npm ci
@@ -123,25 +123,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends --yes ffmpeg
-
-      - name: THROWAWAY TV suite
-        run: |
-          cargo build --locked -p iptv --bins
-          npm run build:tv
-          node scripts/build-tv-demo.mjs || true
-          EEX_GATEWAY_BIN=$PWD/target/debug/eex-gateway EEX_IPTV_BIN=$PWD/target/debug/iptv npm run test:tv > tv.log 2>&1 || true
-          node -e 'const t=require("fs").readFileSync("tv.log","utf8").replace(/\x1b\[[0-9;]*[A-Za-z]/g,"");console.log(t);console.log("::notice title=TV::"+t.slice(-3500).replace(/%/g,"%25").replace(/\r/g,"%0D").replace(/\n/g,"%0A"))'
-      - name: THROWAWAY packages, default Java then 21
-        run: |
-          JAVA_HOME=$JAVA_HOME_21_X64 sh scripts/build-clients.sh dist-tv > pkg2.log 2>&1 || true
-          node -e 'const t=require("fs").readFileSync("pkg2.log","utf8").replace(/\x1b\[[0-9;]*[A-Za-z]/g,"");console.log(t);console.log("::notice title=packages java 21::"+t.slice(-3500).replace(/%/g,"%25").replace(/\r/g,"%0D").replace(/\n/g,"%0A"))'
-      - name: THROWAWAY Android and Roku tests
-        run: |
-          export JAVA_HOME=$JAVA_HOME_21_X64
-          (clients/android/check.sh core; EEX_GATEWAY_BIN=$PWD/target/debug/eex-gateway clients/android/check.sh gateway && echo gateway-ok) > android.log 2>&1 || true
-          node -e 'const t=require("fs").readFileSync("android.log","utf8").replace(/\x1b\[[0-9;]*[A-Za-z]/g,"");console.log(t);console.log("::notice title=android tests::"+t.slice(-3500).replace(/%/g,"%25").replace(/\r/g,"%0D").replace(/\n/g,"%0A"))'
-          (cd clients/roku && npm ci --ignore-scripts && npm test) > roku.log 2>&1 || true
-          node -e 'const t=require("fs").readFileSync("roku.log","utf8").replace(/\x1b\[[0-9;]*[A-Za-z]/g,"");console.log(t);console.log("::notice title=roku tests::"+t.slice(-3500).replace(/%/g,"%25").replace(/\r/g,"%0D").replace(/\n/g,"%0A"))'
 
       - name: Playback monitor (loopback services and real FFmpeg)
         run: python3 -B tests/playback_probe_test.py -v
