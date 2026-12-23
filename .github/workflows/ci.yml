@@ -480,5 +480,8 @@ jobs:
       - name: Pre-encode queue refresh test
         run: scripts/test-preencode-refresh.sh
 
+      - name: Pre-encode grading script test
+        run: scripts/test-grade-preencode.sh
+
       - name: Exposure monitor test
         run: scripts/test-exposure-monitor.sh

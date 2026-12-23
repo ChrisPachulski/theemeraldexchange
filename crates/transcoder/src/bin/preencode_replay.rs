@@ -1,11 +1,14 @@
 //! Replay grader and queue writer for the pre-encode predictor.
 //!
-//!   cargo run --release -p transcoder --example preencode-replay -- <mode> [flags]
+//!   preencode-replay <mode> [flags]          (shipped in the transcoder image)
+//!   cargo run --release -p transcoder --bin preencode-replay -- <mode> [flags]
 //!
 //!   replay  full report on the tuning side of the split (held-out weeks dropped
 //!           at load), with a budget sweep and each signal's contribution
 //!   tune    search the predictor's settings on the tuning side; --out-config
 //!   grade   score the held-out weeks; prints the aggregate and nothing else
+//!   summary tune, grade and sweep in one go; prints one JSON document of
+//!           totals only, safe to take off the NAS (scripts/grade-preencode.sh)
 //!   plan    print the queue the nightly refresh would write (needs an export
 //!           made with --grant-rows and the store's plays.jsonl)
 //!   synth   write a synthetic household's export (bug-finding only)
@@ -25,10 +28,11 @@ use transcoder::preencode::replay::{
     GB, RankPredictor, ReplayConfig, Report, SWEEP_GB, ablation, holdout_cutoff, replay, sweep,
     tune,
 };
+use transcoder::preencode::summary::{SummaryOptions, summarize};
 use transcoder::preencode::synth::{Household, SynthConfig, generate};
 
 const USAGE: &str = "\
-usage: preencode-replay <replay|tune|grade|plan|synth|demo> [flags]
+usage: preencode-replay <replay|tune|grade|summary|plan|synth|demo> [flags]
 
   --history FILE         watch-history export (JSONL)            replay tune grade plan
   --transcode-log FILE   the store's plays.jsonl                 replay tune grade plan
@@ -37,6 +41,8 @@ usage: preencode-replay <replay|tune|grade|plan|synth|demo> [flags]
   --out-config FILE      where tune writes the settings it found tune
   --budget-gb N          disk budget (default 100)               all but synth
   --sweep                grade: also the 25/50/100/200/400 GB hit rates
+  --no-signals           summary: skip the per-signal table (faster)
+  --synthetic NAME       summary: grade a generated household instead of a history
   --window-hour H        local hour the window opens (default 2)
   --window-hours N       length of the window (default 5)
   --speed X              video seconds encoded per second (default 2)
@@ -56,7 +62,7 @@ fn parse_flags(args: &[String]) -> Result<Flags, String> {
         let name = arg
             .strip_prefix("--")
             .ok_or_else(|| format!("unexpected argument {arg}"))?;
-        let value = if name == "sweep" {
+        let value = if name == "sweep" || name == "no-signals" {
             "1".to_string()
         } else {
             it.next()
@@ -296,6 +302,26 @@ fn mode_grade(flags: &Flags) -> Result<(), String> {
     Ok(())
 }
 
+fn mode_summary(flags: &Flags) -> Result<(), String> {
+    let rcfg = replay_config(flags)?;
+    let (ds, synthetic) = match flags.get("synthetic") {
+        Some(name) => (generate(&synth_config(flags, household(name)?)?), true),
+        None => (load(flags)?, false),
+    };
+    let opts = SummaryOptions {
+        holdout_weeks: num(flags, "holdout-weeks", 4u32)?,
+        budget_gb: rcfg.budget_bytes / GB,
+        sweep_gb: SWEEP_GB.to_vec(),
+        replay: rcfg,
+        synthetic,
+        skip_signals: flags.contains_key("no-signals"),
+    };
+    // Progress goes to stderr; stdout is the results document and nothing else.
+    let results = summarize(&ds, &opts, &|step| eprintln!("grade: {step}"));
+    let text = serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?;
+    write_out(flags, &(text + "\n"))
+}
+
 fn mode_plan(flags: &Flags) -> Result<(), String> {
     let clock = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -387,6 +413,7 @@ fn main() -> ExitCode {
         "replay" => mode_replay(&flags),
         "tune" => mode_tune(&flags),
         "grade" => mode_grade(&flags),
+        "summary" => mode_summary(&flags),
         "plan" => mode_plan(&flags),
         "synth" => mode_synth(&flags),
         "demo" => mode_demo(&flags),

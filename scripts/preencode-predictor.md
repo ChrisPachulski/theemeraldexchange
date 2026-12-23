@@ -48,7 +48,68 @@ their plays mostly used. The named profiles (`web_h264`, `web_hevc`,
 `apple_native`) are stand-ins for the replay only, modelled on what the web
 client's probe and the Apple apps send. They are never written to a queue.
 
-## Producing the export (on the NAS)
+## Grading it (on the NAS; only totals leave)
+
+Viewing history stays at home. The owner runs one command on the NAS:
+
+```sh
+/mnt/user/appdata/exchange-backend/scripts/grade-preencode.sh --out preencode-results.json
+```
+
+It exports the history read-only into a private temp directory (mode 700,
+removed on exit), then runs `preencode-replay summary` from the transcoder
+image in a throwaway container: `docker run --rm --network none --read-only`,
+no capabilities, the history mounted read-only, lowest CPU and I/O priority,
+two CPUs at most. Nothing is compiled on the NAS and the live transcoder
+container is not touched. The store's `plays.jsonl` is fed in when it exists.
+
+It tunes on all but the last 4 weeks, grades those 4 weeks once, sweeps 25, 50,
+100, 200 and 400 GB, and writes and prints one small JSON file. That file is
+the only thing meant to leave the NAS.
+
+| Env | Default | |
+| --- | --- | --- |
+| `PREENCODE_GRADE_IMAGE` | the image the running `exchange-transcoder` uses | image with `preencode-replay` in it |
+| `PREENCODE_GRADE_CPUS` | `2` | CPU cap for the replay |
+| `PREENCODE_DIR_HOST` | `.../transcoder-scratch/preencode` | where `plays.jsonl` is |
+
+Flags: `--out FILE`, `--holdout-weeks K`, `--budget-gb N` (the budget tuned at).
+
+### What the results file holds
+
+Totals and rates, nothing else:
+
+- `history`: weeks covered, number of plays, video files and members, and how
+  many plays had their client caps recorded.
+- `tuned`: the settings the tuning weeks chose and the hit rate there.
+- `held_out`: one row per budget for the held-out weeks: transcoding plays, how
+  many were ready, hit rate, the episode/movie and re-encode/remux splits, GB
+  in the store, GB encoded per night, wasted encodes and GB, cap pressure with
+  and without pre-encoding, seconds of waiting saved.
+- `profile_bounds`: the held-out hit rate if every member played with each of
+  the three stand-in client profiles, and the lowest and highest of them. Which
+  device a play used is not recorded; these bracket the answer.
+- `signals`: each signal's contribution, measured on the tuning weeks.
+- `assumptions`: window, encode speed, seconds of waiting, session cap.
+
+What it cannot hold: a member label (not even `m1`), a file or show id, a path,
+a title, a per-title row, the time of any play. The output type has no field
+for them (`preencode/summary.rs`; a test fails if a field is added outside its
+list), a test runs the binary on a history full of recognizable ids, labels,
+paths and times and greps the output for every one, and the script refuses to
+write a results file that holds a `/` or a number of nine or more digits.
+
+A rate resting on fewer than 10 plays is not given. A split with a side under
+10 plays is left out whole (the two sides are merged into the row's total), so
+the small side cannot be worked out by subtraction. If the history covers
+fewer than 6 weeks, or fewer than 10 held-out plays would have transcoded,
+`status` is `too_small`, `reason` says which, and there is no rate at all.
+
+`"synthetic": true` marks a generated household (`preencode-replay summary
+--synthetic predictable`): those numbers exercise the code and are not a
+result.
+
+## The export on its own
 
 ```sh
 scripts/export-watch-history.sh > watch-history.jsonl
@@ -57,19 +118,23 @@ scripts/export-watch-history.sh > watch-history.jsonl
 It opens `media.db`, `server.db` and the Plex library read-only and writes
 only to stdout. `MEDIA_DB`, `SERVER_DB`, `PLEX_DB` and `PLEX_SYNC_DIR` override
 the default paths. Without Plex or `server.db` it exports what it can and says
-so on stderr.
+so on stderr. The export is pseudonymous, not anonymous: it lists every play.
+Keep it on the NAS; `grade-preencode.sh` is how results leave.
 
-## Running the replay
+## Exploring by hand
 
-Anywhere with the repository and the export:
+`preencode-replay` is in the transcoder image, and builds anywhere with the
+repository (`cargo run --release -p transcoder --bin preencode-replay --`):
 
 ```sh
-run() { cargo run --release -p transcoder --example preencode-replay -- "$@"; }
+run() { preencode-replay "$@"; }
 
 run replay --history watch-history.jsonl --holdout-weeks 4 --budget-gb 100
 run tune   --history watch-history.jsonl --holdout-weeks 4 --budget-gb 100 --out-config tuned.json
 run grade  --history watch-history.jsonl --holdout-weeks 4 --budget-gb 100 --config tuned.json --sweep
 ```
+
+These print per-member lines (`m1`, `m2`, ...) and are for use at home.
 
 `replay` and `tune` drop the most recent K weeks as they load the file and
 never see them. `grade` scores only those weeks (the earlier nights still run,
