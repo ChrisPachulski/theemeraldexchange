@@ -97,7 +97,7 @@ def history(database, since):
                          f"provider_sent={sent or '-'} http={http if http is not None else '-'}")
 
 
-RUN_COLUMNS = ("ended_ms", "lived_ms", "first_segment_ms", "segments", "resumed", "outcome")
+RUN_COLUMNS = ("ended_ms", "lived_ms", "first_segment_ms", "first_listed_ms", "segments", "resumed", "outcome")
 # A launch that ended because the picture stopped moving for the viewer.
 STALLED = ("stall", "freeze")
 
@@ -111,18 +111,23 @@ def remux_runs(source, since=0):
         with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remux_runs'").fetchone():
                 return []
-            found = [dict(zip(RUN_COLUMNS, row)) for row in conn.execute(
-                "SELECT %s FROM remux_runs ORDER BY id" % ",".join(RUN_COLUMNS))]
+            # Migration 0016 added first_listed_ms; an older copy lacks it.
+            known = {r[1] for r in conn.execute("PRAGMA table_info(remux_runs)")}
+            columns = [c for c in RUN_COLUMNS if c in known]
+            found = [dict(zip(columns, row)) for row in conn.execute(
+                "SELECT %s FROM remux_runs ORDER BY id" % ",".join(columns))]
     else:
         with open(source, newline="") as text:
             found = list(csv.DictReader(text))
     rows = []
     for row in found:
-        first = row.get("first_segment_ms")
+        first, listed = (None if v in (None, "", "NULL") else int(v)
+                         for v in (row.get("first_segment_ms"), row.get("first_listed_ms")))
         run = {
             "ended_ms": int(row["ended_ms"]),
             "lived_ms": int(row["lived_ms"]),
-            "first_segment_ms": None if first in (None, "", "NULL") else int(first),
+            "first_segment_ms": first,
+            "first_listed_ms": listed,
             "resumed": int(row.get("resumed") or 0),
             "outcome": str(row["outcome"]),
         }
@@ -143,20 +148,26 @@ def percentile(values, p):
 def score(rows):
     """One line of start and stall figures for a set of launch summaries.
 
-    first_segment_ms is the time from an ffmpeg launch to its first segment
-    being opened, for first launches only: the source connect and probe, not
-    the wait for the starting playlist. A relaunch is a resumed row (ffmpeg
+    For first launches only: first_segment_ms is the time from an ffmpeg
+    launch to its first segment being opened (source connect and probe), and
+    first_listed_ms to that segment being complete and in the playlist, the
+    closest the engine gets to a picture ("-" before migration 0016). A
+    "probe" launch published nothing and was repeated: its time is not in the
+    percentiles, so long_probes says how many viewers waited twice. A relaunch is a resumed row (ffmpeg
     restarted in place under a viewer). The table has no channel column, so
     there is no per-channel figure.
     """
     starts = [r["first_segment_ms"] for r in rows if not r["resumed"] and r["first_segment_ms"] is not None]
-    launches = sum(1 for r in rows if not r["resumed"])
-    relaunches = len(rows) - launches
+    listed = [r["first_listed_ms"] for r in rows if not r["resumed"] and r["first_listed_ms"] is not None]
+    long_probes = sum(1 for r in rows if r["outcome"] == "probe")
+    launches = sum(1 for r in rows if not r["resumed"]) - long_probes
+    relaunches = sum(1 for r in rows if r["resumed"])
     stalls = sum(1 for r in rows if r["outcome"] in STALLED)
     hours = sum(r["lived_ms"] for r in rows) / 3600000
     rate = lambda count: "%.2f" % (count / hours) if hours > 0 else "-"
-    p50, p95 = ("%d" % round(percentile(starts, p)) for p in (0.5, 0.95)) if starts else ("-", "-")
+    p50, p95, l50, l95 = ("%d" % round(percentile(v, p)) if v else "-" for v in (starts, listed) for p in (0.5, 0.95))
     return (f"launches={launches} relaunches={relaunches} first_segment_ms_p50={p50} first_segment_ms_p95={p95} "
+            f"first_listed_ms_p50={l50} first_listed_ms_p95={l95} long_probes={long_probes} "
             f"started={len(starts)} startup_timeouts={sum(1 for r in rows if r['outcome'] == 'startup_timeout')} "
             f"stalls={stalls} viewing_hours={hours:.2f} stalls_per_hour={rate(stalls)} "
             f"relaunches_per_hour={rate(relaunches)}")

@@ -34,7 +34,7 @@ class Drift(unittest.TestCase):
 
     def test_every_flag_we_pass_is_in_the_engine(self):
         ours = set(self.tokens())
-        computed = {"URL", "index.m3u8", ef.PROTOCOLS, ef.USER_AGENT, ef.video_clock_filter(),
+        computed = {"URL", "index.m3u8", ef.PROTOCOLS, ef.USER_AGENT, ef.video_clock_filter(), ef.PROBE_FAST,
                     "veryfast", "2", "scale=-2:min(720\\,ih)", "decimate=cycle=5,scale=-2:min(720\\,ih)"}
         missing = sorted(t for t in ours - computed if t not in self.literals)
         self.assertEqual(missing, [])
@@ -80,6 +80,8 @@ class Drift(unittest.TestCase):
     def test_constants_match(self):
         s = self.src
         self.assertIn("FIRST_SEGMENT_LIMIT: Duration = Duration::from_secs(%d)" % ef.FIRST_SEGMENT_LIMIT_S, s)
+        self.assertIn('PROBE_FAST: &str = "%s"' % ef.PROBE_FAST, s)
+        self.assertIn('PROBE_PATIENT: &str = "%s"' % ef.PROBE_PATIENT, s)
         self.assertIn("TS_STORM_LINES: u32 = %d" % ef.TS_STORM_LINES, s)
         self.assertIn("TS_JUMP_RELAUNCH_US: f64 = 3_600_000_000.0", s)
         self.assertIn("stall: Duration::from_secs(%d)" % ef.STALL_S, s)

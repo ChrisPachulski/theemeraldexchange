@@ -98,10 +98,13 @@ class TimelineTest(unittest.TestCase):
                 for i, (end, age, first, resumed, outcome) in enumerate(runs)))
             want = [
                 "summary overall launches=5 relaunches=1 first_segment_ms_p50=5000 first_segment_ms_p95=9400 "
+                "first_listed_ms_p50=- first_listed_ms_p95=- long_probes=0 "
                 "started=4 startup_timeouts=1 stalls=2 viewing_hours=2.00 stalls_per_hour=1.00 relaunches_per_hour=0.50",
                 "summary 1970-01-01 launches=2 relaunches=1 first_segment_ms_p50=3000 first_segment_ms_p95=3900 "
+                "first_listed_ms_p50=- first_listed_ms_p95=- long_probes=0 "
                 "started=2 startup_timeouts=0 stalls=1 viewing_hours=1.00 stalls_per_hour=1.00 relaunches_per_hour=1.00",
                 "summary 1970-01-02 launches=3 relaunches=0 first_segment_ms_p50=8000 first_segment_ms_p95=9800 "
+                "first_listed_ms_p50=- first_listed_ms_p95=- long_probes=0 "
                 "started=2 startup_timeouts=1 stalls=1 viewing_hours=1.00 stalls_per_hour=1.00 relaunches_per_hour=0.00",
             ]
             # The database copy and its CSV export score the same.
@@ -114,6 +117,24 @@ class TimelineTest(unittest.TestCase):
             bad = subprocess.run([sys.executable, "-B", live.__file__, "--remux-runs", str(Path(d) / "missing.csv")],
                                  capture_output=True, text=True)
             self.assertEqual((bad.returncode, bad.stdout), (1, ""))
+
+    def test_listed_time_is_scored_after_the_upgrade_and_repeated_probes_apart(self):
+        folder = Path(__file__).resolve().parents[1] / "crates/iptv/migrations"
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "iptv.db"
+            with sqlite3.connect(db) as conn:
+                for name in ("0013_remux_runs", "0015_remux_run_provider"):
+                    conn.executescript((folder / (name + ".sql")).read_text())
+                conn.execute("INSERT INTO remux_runs (ended_ms,lived_ms,first_segment_ms,outcome,provider_sent) "
+                             "VALUES (1000,3600000,10000,'stop','video')")
+                conn.executescript((folder / "0016_remux_run_start.sql").read_text())
+                conn.executemany("INSERT INTO remux_runs (ended_ms,lived_ms,first_segment_ms,first_listed_ms,outcome) "
+                                 "VALUES (?,?,?,?,?)", [(2000, 1500, None, None, "probe"), (3000, 0, 1200, 2200, "film")])
+                self.assertEqual(conn.execute("SELECT id,first_segment_ms,provider_sent FROM remux_runs").fetchone(),
+                                 (1, 10000, "video"))
+            line = live.summary(live.remux_runs(db))[0]
+            self.assertIn("launches=2 relaunches=0 first_segment_ms_p50=5600", line)
+            self.assertIn("first_listed_ms_p50=2200 first_listed_ms_p95=2200 long_probes=1", line)
 
     def test_window_keeps_duration_and_timestamp_support(self):
         self.assertEqual(live.cutoff("1h30m", 6000), 600)

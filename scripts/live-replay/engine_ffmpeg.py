@@ -24,6 +24,8 @@ import time
 USER_AGENT = "IPTVSmarters"
 PROTOCOLS = "file,http,https,tcp,tls,crypto,httpproxy"
 FIRST_SEGMENT_LIMIT_S = 18.0
+PROBE_FAST = "1M"
+PROBE_PATIENT = "10M"  # the relaunch after a short probe misses a track
 STALL_S = 12.0
 TS_STORM_LINES = 30
 STORM_WINDOW_S = 10.0
@@ -44,12 +46,12 @@ def video_clock_filter():
         decode, decode, delay)
 
 
-def engine_args(upstream, manifest="index.m3u8", reencode=False, resume=False, film=False,
+def engine_args(upstream, manifest="index.m3u8", reencode=False, resume=False, film=False, patient=False,
                 preset="veryfast", threads=2, max_height=720):
     a = ["-hide_banner", "-loglevel", "info", "-nostats", "-nostdin",
          "-protocol_whitelist", PROTOCOLS,
          "-fflags", "+discardcorrupt+genpts", "-dts_delta_threshold", "1",
-         "-probesize", "10M", "-analyzeduration", "10M",
+         "-probesize", "10M", "-analyzeduration", PROBE_PATIENT if patient else PROBE_FAST,
          "-rw_timeout", "15000000", "-user_agent", USER_AGENT, "-i", upstream]
     if reencode:
         scale = "scale=-2:min(%d\\,ih)" % max_height
@@ -61,8 +63,9 @@ def engine_args(upstream, manifest="index.m3u8", reencode=False, resume=False, f
     a += ["-c:a", "aac", "-ac", "2", "-b:a", "160k",
           "-af", "aresample=async=1:min_hard_comp=0.020",
           "-avoid_negative_ts", "make_zero", "-max_muxing_queue_size", "1024",
-          "-f", "hls", "-hls_time", "2", "-hls_list_size", "40", "-hls_flags",
-          "delete_segments+append_list+omit_endlist" + ("+discont_start" if resume else ""),
+          "-f", "hls", "-hls_time", "2", "-hls_init_time", "1", "-hls_list_size", "40", "-hls_flags",
+          "delete_segments+append_list+omit_endlist+discont_start" if resume
+          else "delete_segments+omit_endlist",
           "-hls_segment_filename", "seg_%05d.ts", manifest]
     return a
 
