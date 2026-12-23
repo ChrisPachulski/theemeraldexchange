@@ -115,6 +115,14 @@ per-feature release; the current package version is 0.9.0.
   still load from their sources). Without media-core, TMDB posters show the
   letter tiles.
 
+### Fixed
+
+- A DVR recording whose ffmpeg dies inside its window (killed, crashed, dropped
+  by the provider) resumes while the window is open and keeps what it already
+  had, in one file. Redials wait 10 s, doubling to 5 minutes, and stop after
+  eight short-lived tries in a row. A stream that ends more than 30 s early
+  counts as an interruption instead of a finished recording.
+
 ## 2026-09
 
 Two commits landed in September before this document was written; see
