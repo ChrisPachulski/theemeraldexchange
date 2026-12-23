@@ -140,6 +140,7 @@ const VALUED: &[&str] = &[
     "max_muxing_queue_size",
     "maxrate",
     "movflags",
+    "mpegts_flags",
     "of",
     "output_ts_offset",
     "pix_fmt",

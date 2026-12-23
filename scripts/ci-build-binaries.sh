@@ -109,12 +109,20 @@ fi
 mode="${CI_BUILD_MODE:-$mode}"
 echo "[ci-build-binaries] mode: $mode"
 
+# The mounted repo carries rust-toolchain.toml, which is for the lint and test
+# jobs; the Dockerfiles do not copy it. Obeying it here would ship a different
+# compiler than the image's, and make every parallel build download it into one
+# shared folder at once, where they break each other. RUST_VERSION is set by
+# the official rust images.
+# shellcheck disable=SC2016 # expanded in the container
+own_rust='export RUSTUP_TOOLCHAIN="${RUST_VERSION:?the builder image sets no RUST_VERSION}"'
+
 # Fetch every crate once, up front: the fanned-out builds run offline, and a
 # download failure is one clear error.
 # shellcheck disable=SC2086 # CI_DOCKER_RUN_ARGS is a deliberate word-split list
 docker run --rm ${CI_DOCKER_RUN_ARGS:-} \
   -v "$root":/build:ro -v "$cache/registry":/usr/local/cargo/registry -v "$cache/git":/usr/local/cargo/git \
-  -w /build "$image" cargo fetch --locked
+  -w /build "$image" sh -c "$own_rust; cargo fetch --locked"
 
 run_in_image() {
   # /build is the Dockerfiles' WORKDIR, so every source path baked into a
@@ -126,7 +134,7 @@ run_in_image() {
     -v "$cache":/cache \
     -v "$cache/registry":/usr/local/cargo/registry \
     -v "$cache/git":/usr/local/cargo/git \
-    -w /build "$image" sh -c "$1"
+    -w /build "$image" sh -c "$own_rust; $1"
 }
 # The container runs as root; hand the cache back to the calling user.
 own="chown -R $(id -u):$(id -g) /cache"

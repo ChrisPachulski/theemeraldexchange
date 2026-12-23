@@ -1304,7 +1304,15 @@ async fn session_segment(
     // supervisor respawns (never reused for different bytes), so the browser
     // may cache them forever — a seek-back/replay stops re-crossing the
     // tunnel entirely.
-    match tokio::fs::File::open(&path).await {
+    let opened = match tokio::fs::File::open(&path).await {
+        // An empty segment is one the disk had no room for. Served as a 200 it
+        // would sit in the browser's cache for good under this name.
+        Ok(file) if file.metadata().await.is_ok_and(|m| m.len() == 0) => {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+        opened => opened,
+    };
+    match opened {
         Ok(file) => {
             // From here the client holds these bytes (and may cache them for
             // good): a damage repair must not put other media under the name.
@@ -2780,6 +2788,28 @@ mod tests {
         assert_eq!(&body[..], b"init");
 
         state.sessions.stop(&session_id).await;
+    }
+
+    #[tokio::test]
+    async fn an_empty_segment_is_not_served_as_media() {
+        // What ffmpeg leaves on a full scratch disk. A 200 carries a one-year
+        // immutable cache header, so the browser would keep the empty body.
+        let tmp = tempfile::tempdir().unwrap();
+        let caps = Caps {
+            max_total: 4,
+            max_cpu: 4,
+        };
+        let state = state_with(&tmp, caps, PrincipalMode::Off);
+        let app = router(state.clone());
+        let body = serde_json::from_str(&grant_body(&h264_file())).unwrap();
+        let grant = grant_json(&app, body).await;
+        let id = grant["sessionId"].as_str().unwrap();
+        let segment = state.sessions.asset_path(id, "seg_00007.ts").await.unwrap();
+        std::fs::write(&segment, "").unwrap();
+        let uri = format!("/api/transcode/session/{id}/seg_00007.ts");
+        assert_eq!(get(&app, uri.clone()).await.0, StatusCode::NOT_FOUND);
+        std::fs::write(&segment, "seg").unwrap();
+        assert_eq!(get(&app, uri).await.0, StatusCode::OK);
     }
 
     #[tokio::test]

@@ -1670,7 +1670,7 @@ pub fn rows() -> Vec<Row> {
             by(K::Remux, "7"),
             "a live channel's manifest",
         )
-        .at("/api/iptv/stream/live/7/remux/index.m3u8"),
+        .at("/api/iptv/stream/live/7/remux/index.m3u8?v=live%3A7"),
         i(
             "GET",
             "/api/iptv/stream/live/{id}/remux/seg",
