@@ -356,6 +356,70 @@ previous commit. No data moved, so there is nothing to restore.
 
 ---
 
+### 10. Cutover to the self-healing topology (optional, one time)
+
+Until you do this, deploys and the running stack are exactly as described
+above. `docker-compose.self-healing.yml` (its header explains the rules) is a
+second compose file that lets the containers recover by themselves when the
+Docker daemon dies or the backend is replaced: fixed addresses and a hosts file
+instead of Docker's DNS, `restart: always`, and a tunnel that reaches the
+gateway through a unix socket instead of sharing its network namespace. The
+gateway then believes client-address headers only on that socket.
+
+One line in `.env.production` turns it on. Turning it on also needs a change
+in Cloudflare's dashboard, so **the public API is down for a few minutes**
+between steps 3 and 5. None of this has been run on the NAS yet; read each
+output before going on. Run remote commands in
+`/mnt/user/appdata/exchange-backend`.
+
+**Before, with no downtime** (after an ordinary deploy of a commit that has
+the overlay):
+
+- The merged file must be valid with the NAS's own Compose. An error here
+  (`!reset` needs a 2024 or later version) means: stop, change nothing.
+
+  ```bash
+  scp docker-compose.self-healing.yml root@theemeraldexchange.local:/mnt/user/appdata/exchange-backend/
+  docker compose -f docker-compose.yml -f docker-compose.self-healing.yml config -q && echo OK   # on the NAS
+  ```
+- `ip route` on the NAS must show nothing in `172.31.251.0/24`. Otherwise add
+  `EEX_NET_PREFIX=<three free octets>` to `.env.production`.
+- Every `nameserver` in the NAS's `/etc/resolv.conf` must be reachable from a
+  container. If it is `127.0.0.1`, write a file with the NAS's LAN address
+  instead and add `EEX_RESOLV_CONF=<its path>` to `.env.production`.
+- Write down the tunnel's current service (Zero Trust → Networks → Tunnels →
+  the tunnel → Public hostname → Service, normally `http://localhost:3001`).
+  That is the way back.
+
+**The evening**, with nobody watching and nothing recording:
+
+1. On the NAS: `cp -p .env .env.pre-selfheal`.
+2. In `.env.production` add
+   `COMPOSE_FILE=docker-compose.yml:docker-compose.self-healing.yml`. Every
+   machine you deploy from needs it: once the NAS runs the overlay,
+   `deploy-nas.sh` refuses an env file without the line.
+3. On the NAS: `docker compose down`. The project network gets a new subnet,
+   which cannot be changed under running containers. Volumes stay. The public
+   API goes down here.
+4. `./scripts/deploy-nas.sh`. It health-gates over loopback, so it passes
+   before the tunnel works, and rolls back to the old topology by itself if the
+   stack does not come up. In that case skip step 5.
+5. In the dashboard set the service to type **UNIX**, path
+   `/run/eex-tunnel/gateway.sock`. The public API comes back within seconds.
+6. Check: `curl` the public `/api/health` and `/api/version`; open Live TV,
+   the guide and search from outside the LAN; on the NAS,
+   `docker logs exchange-backend 2>&1 | grep "tunnel socket bound"`.
+7. Try it: `docker restart exchange-backend`. The public API must answer again
+   without anyone touching cloudflared.
+
+After the cutover `deploy-nas.sh` removes the cloudflared watchdog's cron,
+which has nothing left to repair. The Docker watchdog stays.
+
+**Way back**, at any time: set the dashboard's service to what you wrote down,
+remove the `COMPOSE_FILE` line from `.env.production`, then on the NAS
+`docker compose down && cp -p .env.pre-selfheal .env` (or delete the line from
+`.env`), and run `./scripts/deploy-nas.sh`. It reinstalls the watchdog.
+
 ## Ongoing deploys
 
 The deploy payload is `git archive HEAD` — **commit first**, then deploy. An

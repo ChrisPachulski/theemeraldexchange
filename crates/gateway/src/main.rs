@@ -75,14 +75,57 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let port = config.port;
+    let tunnel_socket = match &config.tunnel_socket_path {
+        Some(path) => Some(gateway::ingress::bind(path).inspect_err(|e| {
+            tracing::error!(
+                "[boot] cannot bind TUNNEL_SOCKET_PATH {}: {e}. The directory must be \
+                 writable by this user; a volume first created by another container is \
+                 root-owned (remove the volume and start the gateway first).",
+                path.display()
+            );
+        })?),
+        None => None,
+    };
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     tracing::info!("backend listening on http://localhost:{port}");
     let state = AppState::new(pool.clone(), config);
     // Members' finished titles reach the recommender without anyone asking.
     let history = gateway::tonight::spawn_reconcile(state.clone());
-    axum::serve(listener, gateway::router(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let app = gateway::router(state);
+    match tunnel_socket {
+        None => {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown_signal())
+                .await?;
+        }
+        // The tunnel has its own listener: only it carries client addresses.
+        Some(socket) => {
+            tracing::info!("tunnel socket bound; client-address headers are ignored on TCP");
+            let displaced = socket.displaced();
+            tokio::spawn(async move {
+                displaced.await;
+                tracing::error!(
+                    "the tunnel socket is no longer at its path; exiting so the restart \
+                     policy binds a new one"
+                );
+                std::process::exit(1);
+            });
+            let (stop, stopped) = tokio::sync::watch::channel(false);
+            let wait = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+                let _ = rx.wait_for(|s| *s).await;
+            };
+            let tcp = axum::serve(listener, gateway::ingress::untrusted(app.clone()))
+                .with_graceful_shutdown(wait(stopped.clone()));
+            let unix = axum::serve(socket.listener, app).with_graceful_shutdown(wait(stopped));
+            let signal = async {
+                shutdown_signal().await;
+                let _ = stop.send(true);
+            };
+            let (tcp, unix, ()) = tokio::join!(tcp, unix, signal);
+            tcp?;
+            unix?;
+        }
+    }
     if let Some(history) = history {
         history.abort();
     }

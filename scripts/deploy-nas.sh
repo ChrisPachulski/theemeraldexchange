@@ -207,6 +207,19 @@ case "$session_secret_lower" in
     ;;
 esac
 
+# Opt-in: the self-healing topology (DEPLOY.md, "Cutover to the self-healing
+# topology") is a second compose file, on when COMPOSE_FILE in the env file
+# names it. Compose reads COMPOSE_FILE from the .env shipped below, so every
+# `docker compose` on the NAS follows it. Without it nothing here changes.
+SELF_HEAL_FILE=docker-compose.self-healing.yml
+SELF_HEAL=0
+CONFIG_FILES="docker-compose.yml .env"
+case ":$(env_value COMPOSE_FILE || true):" in
+  *":${SELF_HEAL_FILE}:"*)
+    SELF_HEAL=1
+    CONFIG_FILES="docker-compose.yml ${SELF_HEAL_FILE} .env" ;;
+esac
+
 # ── Stage the payload from the committed tree, never the working tree ──────
 # `git archive HEAD` materializes exactly what is committed: no uncommitted
 # edits, no untracked scratch, no node_modules/target/.venv — so the rsyncs
@@ -252,6 +265,15 @@ if ssh "${NAS_USER}@${NAS_HOST}" "test -f ${APPDATA}/data/iptv.db && ! test -f $
   exit 1
 fi
 
+# After the cutover the tunnel's origin in Cloudflare's dashboard is the
+# overlay's socket. A deploy from a machine whose env file lacks the line would
+# silently go back to the old topology and take the public API down with it.
+if [ "$SELF_HEAL" = "0" ] && ssh "${NAS_USER}@${NAS_HOST}" "grep -q '^COMPOSE_FILE=.*${SELF_HEAL_FILE}' ${APPDATA}/.env 2>/dev/null"; then
+  echo "ERROR: ${NAS_HOST} runs the self-healing topology, but $LOCAL_ENV does not turn it on." >&2
+  echo "       Copy the COMPOSE_FILE line from ${APPDATA}/.env, or go back first (DEPLOY.md)." >&2
+  exit 1
+fi
+
 # ── Rollback config snapshot ────────────────────────────────────────────────
 # Image-only rollback is insufficient: the rsync below overwrites
 # docker-compose.yml and the env ship overwrites .env, so a deploy broken BY
@@ -263,7 +285,7 @@ fi
 # warns instead.
 echo "→ Snapshotting current compose + env for rollback (generation ${ROLLBACK_TS})"
 ssh "${NAS_USER}@${NAS_HOST}" "cd ${APPDATA} && \
-  for f in docker-compose.yml .env; do \
+  for f in ${CONFIG_FILES}; do \
     if [ -f \"\$f\" ]; then \
       cp -p \"\$f\" \"\$f.rollback-${ROLLBACK_TS}\"; \
       echo \"[deploy] snapshotted \$f → \$f.rollback-${ROLLBACK_TS}\"; \
@@ -275,6 +297,10 @@ echo "→ Syncing build context (from stage, commit ${DEPLOY_SHA_SHORT})"
 rsync -av \
   "${STAGE_DIR}/Dockerfile" "${STAGE_DIR}/docker-compose.yml" "${STAGE_DIR}/.dockerignore" \
   "${NAS_USER}@${NAS_HOST}:${APPDATA}/"
+
+if [ "$SELF_HEAL" = "1" ]; then
+  rsync -av "${STAGE_DIR}/${SELF_HEAL_FILE}" "${NAS_USER}@${NAS_HOST}:${APPDATA}/"
+fi
 
 # crates/ is the Cargo workspace every Rust image builds from (the backend
 # gateway, media-core, iptv, transcoder, recommender).
@@ -463,6 +489,8 @@ esac
 # (a real outage). scripts/nas-cloudflared-watchdog.sh detects the drift and
 # force-recreates cloudflared automatically; run it from Unraid's persistent
 # dynamix cron every 2 minutes (survives reboot, unlike a bare crontab edit).
+# The self-healing topology has no such netns: there the cron is removed, but
+# only after the health gate below, so a rolled-back cutover still has it.
 echo "→ Installing cloudflared watchdog (dynamix cron, every 2 min)"
 ssh "${NAS_USER}@${NAS_HOST}" "mkdir -p ${APPDATA}/scripts"
 scp -q "$STAGE_DIR/scripts/nas-cloudflared-watchdog.sh" "${NAS_USER}@${NAS_HOST}:${APPDATA}/scripts/nas-cloudflared-watchdog.sh"
@@ -608,7 +636,7 @@ if [ "$health_rc" -ne 0 ]; then
   # stack up from the RESTORED config.
   ssh "${NAS_USER}@${NAS_HOST}" "cd ${APPDATA} && \
     restored_cfg=0; \
-    for f in docker-compose.yml .env; do \
+    for f in ${CONFIG_FILES}; do \
       if [ -f \"\$f.rollback-${ROLLBACK_TS}\" ]; then \
         cp -p \"\$f.rollback-${ROLLBACK_TS}\" \"\$f\"; \
         echo \"[deploy] restored \$f from \$f.rollback-${ROLLBACK_TS}\"; \
@@ -668,6 +696,12 @@ if [ "$health_rc" -ne 0 ]; then
   echo "    ssh ${NAS_USER}@${NAS_HOST} 'cd ${APPDATA} && cp -p docker-compose.yml.rollback-${ROLLBACK_TS} docker-compose.yml && cp -p .env.rollback-${ROLLBACK_TS} .env'" >&2
   echo "    ssh ${NAS_USER}@${NAS_HOST} 'cd ${APPDATA} && docker compose up -d --no-build && docker compose up -d --no-deps --force-recreate cloudflared'" >&2
   exit 1
+fi
+
+if [ "$SELF_HEAL" = "1" ]; then
+  echo "→ Removing the cloudflared watchdog (no shared netns to repair)"
+  ssh "${NAS_USER}@${NAS_HOST}" "rm -f /boot/config/plugins/dynamix/eex-cloudflared-watchdog.cron && update_cron" \
+    || echo '[deploy] WARN: could not remove the cloudflared watchdog cron'
 fi
 
 # ── Release drift check (executed, not printed) ────────────────────────────
