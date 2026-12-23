@@ -37,6 +37,7 @@
 # Env:   CI_CARGO_CACHE_DIR   host dir for target/ and the crate registry
 #                             (default: .ci-cache)
 #        CI_BUILD_MODE        row | fan: override the choice (tests)
+#        CI_CACHE_MAX_MB      drop a cached target/ larger than this (10000)
 #        CI_DOCKER_RUN_ARGS   extra `docker run` args (proxy/CA on odd networks)
 set -euo pipefail
 
@@ -74,6 +75,16 @@ done
 
 mkdir -p "$out" "$cache/registry" "$cache/git" "$cache/logs"
 
+# Cargo never deletes the output of an old dependency version, and this cache
+# is carried from commit to commit. Start over before it can fill the runner's
+# disk, which would leave every later commit without images.
+target_mb="$(du -sm "$cache/target" 2>/dev/null | cut -f1)" || true
+if (( ${target_mb:-0} > ${CI_CACHE_MAX_MB:-10000} )); then
+  echo "[ci-build-binaries] cached target/ is $target_mb MB; starting over."
+  rm -rf "$cache/target" "$cache/src-state"
+  target_mb=0
+fi
+
 # A restored target/ is only reusable for our own crates when unchanged
 # sources look unchanged to cargo (see scripts/ci-cargo-mtimes.sh). One record
 # covers all five: every run builds all five. Scope: this script (the cargo
@@ -88,6 +99,12 @@ changed="$cache/src-state.changed"
 if [[ -f "$changed" ]] && ! grep -Eq '^(Cargo\.lock|Cargo\.toml|crates/[^/]+/Cargo\.toml)$' "$changed" \
    && grep -Eq '^crates/' "$changed"; then
   mode=fan
+fi
+# Fanning out holds four more copies of target/. In a row is slower but fits.
+free_mb="$(df -Pm "$cache" | awk 'NR == 2 { print $4 }')"
+if [[ "$mode" = fan ]] && (( free_mb < 4 * ${target_mb:-0} + 4000 )); then
+  echo "[ci-build-binaries] only $free_mb MB free for four copies of $target_mb MB."
+  mode=row
 fi
 mode="${CI_BUILD_MODE:-$mode}"
 echo "[ci-build-binaries] mode: $mode"

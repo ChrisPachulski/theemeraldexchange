@@ -122,3 +122,6 @@ scripts/security/exposure-drift.log
 
 # CI stages the shared-compile service binaries here (scripts/ci-build-binaries.sh).
 /prebuilt/
+
+# CI keeps the shared compile cache here.
+/.ci-cache/
