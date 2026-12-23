@@ -464,7 +464,7 @@ pub(super) async fn stream_subtitles(
         return Ok(none());
     };
     let claims = claims.map(|Extension(c)| c);
-    let mut request = transcoder_http()
+    let mut request = transcoder_http(transcoder_url)
         .post(format!(
             "{}/api/transcode/subtitles/tracks",
             transcoder_url.trim_end_matches('/')
@@ -528,7 +528,7 @@ pub(super) async fn stream_subtitle_track(
         .as_deref()
         .ok_or(AppError::NotFound)?;
     let claims = claims.map(|Extension(c)| c);
-    let mut request = transcoder_http()
+    let mut request = transcoder_http(transcoder_url)
         .post(format!(
             "{}/api/transcode/subtitles/track",
             transcoder_url.trim_end_matches('/')
