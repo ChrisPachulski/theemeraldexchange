@@ -6054,7 +6054,7 @@
     },
     {
       "access": "member",
-      "at": "/api/iptv/epg/search?q=x",
+      "at": "/api/iptv/epg/search?q=seven",
       "body": null,
       "capped": null,
       "fresh": false,

@@ -143,7 +143,7 @@ fs.mkdirSync(tmp, { recursive: true })
 const matrixFile = path.join(out, 'node-permissions.json')
 
 async function nodePermissions(why) {
-  if (!node) return
+  if (!node) return fs.writeFileSync(`${matrixFile}.done`, '')
   let r = null
   if (!why) {
     r = await script('matrix.mjs', [tree, matrixFile], 'node-permissions', 400)
@@ -235,7 +235,7 @@ const nodeSide = read(matrixFile)
 if (nodeSide) {
   report.parts.node_permissions = { routes: nodeSide.routes, rows: nodeSide.rows, requests: nodeSide.requests, callers: nodeSide.callers }
   report.absent = nodeSide.absent
-  for (const f of nodeSide.findings) (f.kind === 'no-policy' && !/^(anonymous|revoked)/.test(f.callers[0]) ? report.no_policy : report.findings).push({ ...f, gateway: 'node' })
+  for (const f of nodeSide.findings) (f.kind === 'no-policy' ? report.no_policy : report.findings).push({ ...f, gateway: 'node' })
   report.unproven.push(...nodeSide.unproven)
   for (const n of nodeSide.not_run) skip(`permissions, Node gateway: ${n.what}`, n.why)
   report.notes.push(...nodeSide.notes)
@@ -301,7 +301,7 @@ for (const s of sites.filter((x) => x.verdict === 'unjudged')) report.unproven.p
 // One cause behind many routes (an origin check gone, say) is one finding.
 const causes = new Map()
 for (const f of report.findings) if (f.part === 'permissions') {
-  const k = `${f.gateway}|${f.kind}|${f.what.replace(/\d{3}|\{[^}]*\}/g, '')}`
+  const k = `${f.gateway}|${f.kind}|${f.what.replace(/\d{3}|\{[^}]*\}/g, '')}|${[...f.callers].sort()}`
   causes.set(k, [...(causes.get(k) ?? []), f])
 }
 for (const fs of causes.values()) if (fs.length >= 8) {

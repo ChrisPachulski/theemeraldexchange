@@ -49,6 +49,10 @@ export async function jail(dir) {
 
 function defaultReply(host, method, url) {
   if (host === PANEL_HOST) return panel(url.pathname, url.searchParams)
+  if (host === 'opensubtitles.example.com') {
+    return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(url.pathname.endsWith('/download') ? { link: 'http://subs.example.com/x.srt' }
+      : { data: [{ id: '1', attributes: { language: 'en', download_count: 9, files: [{ file_id: 1, file_name: 'x.srt' }] } }] }) }
+  }
   return { status: 200, headers: { 'content-type': 'application/rss+xml' }, body: FEED }
 }
 export const FEED = '<?xml version="1.0"?><rss version="2.0"><channel><title>T</title><item><guid>1</guid><title>E</title><enclosure url="https://cdn.example.com/1.mp3" type="audio/mpeg"/></item></channel></rss>'
@@ -117,7 +121,7 @@ export async function start(name, bin, dir, j, lib, over = {}) {
     MEDIA_DB_PATH: p('media.db'), IPTV_DB_PATH: p('iptv.db'), RECOMMENDER_DB_PATH: p('exchange.db'),
     MEDIA_LIBRARY_PATHS: path.join(lib.root, 'movies'), PHOTO_LIBRARY_PATHS: path.join(lib.root, 'photos'), MUSIC_LIBRARY_PATHS: path.join(lib.root, 'music'),
     MEDIA_BOOT_SCAN: '0', MEDIA_SCAN_INTERVAL_SECS: '0', MEDIA_TRANSCODER_URL: 'http://127.0.0.1:9',
-    TMDB_API_KEY: '', OPENSUBTITLES_API_KEY: 'suiteopensubtitles0123', OPENSUBTITLES_API_URL: 'http://opensubtitles.example.com',
+    TMDB_API_KEY: '', WHISPER_BIN: '/bin/true', OPENSUBTITLES_API_KEY: 'suiteopensubtitles0123', OPENSUBTITLES_API_URL: 'http://opensubtitles.example.com',
     TRANSCODER_MEDIA_ROOT: lib.root, TRANSCODER_TMP_DIR: p('scratch'), TRANSCODER_FFMPEG_BIN: path.join(shim, 'ffmpeg'), TRANSCODER_KEYFRAME_WARM: '0',
     XTREAM_HOST: `http://${PANEL_HOST}`, IPTV_FFMPEG_BIN: path.join(shim, 'ffmpeg'), IPTV_REMUX_TMP_DIR: p('remux'), IPTV_FEED_CHECK: '0',
     IPTV_EXTERNAL_EPG_URLS: 'http://epg.example.com/feed.xml', IPTV_LIST_TIMEOUT_MS: '4000', DVR_ENABLED: '1', DVR_DIR: p('dvr'), DB_BACKUP_DIR: p('backups'),

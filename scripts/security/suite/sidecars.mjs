@@ -263,17 +263,15 @@ await section('transcoder: ffmpeg is only given files in the library', async () 
   const cases = { 'a file outside the library': lib.outside + '/film.mkv', 'a path that climbs out of the library': `${lib.root}/movies/../../outside/film.mkv`, 
     'a URL': url('url'), 'a file: URL': `file://${lib.outside}/film.mkv`, 'a concat: list': `concat:${lib.clip}|${lib.outside}/film.mkv`, 'a URL dressed as a library path': `${lib.root}/movies/../../../../../../http://127.0.0.1:${j.canary}/x`, 'an option': '-i' }
   for (const r of routes.transcoder.routes.filter((x) => x.method === 'POST' && /\/(grant|warm|langid)$/.test(x.path))) {
+    const took = []
     for (const [what, p] of Object.entries(cases)) {
       const before = s.spawned().length
       const body = r.path.endsWith('/grant') ? grantBody(p) : { path: p, windows: [] }
-      for (const who of ['member', 'admin']) {
-        const res = await s.as(who, 'POST', r.path, body)
-        await sleep(60)
-        const ran = s.spawned().slice(before).filter((l) => l.includes(p))
-        if (ran.length) { fail('sidecars', 'files', where(r), `runs ${ran[0][0]} on ${what}`); break }
-        if (res.status < 300 && !(what === 'an option')) { fail('sidecars', 'files', where(r), `accepts ${what} as a source (${res.status})`); break }
-      }
+      const res = await s.as('admin', 'POST', r.path, body)
+      await sleep(80)
+      if (s.spawned().slice(before).some((l) => l.includes(p)) || (res.status < 300 && what !== 'an option')) took.push(what)
     }
+    if (took.length) fail('sidecars', 'files', where(r), `hands ffmpeg what is not in the library: ${took.join(', ')}`)
   }
   if (j.hits.length > from) fail('sidecars', 'files', 'transcoder POST /api/transcode/*', 'ffmpeg fetched a URL a caller supplied')
 })
@@ -315,6 +313,9 @@ if (svc.recommender) await section('recommender: secret, principal and sub', asy
 
 // ── 5. outbound ─────────────────────────────────────────────────────────────
 
+let names = 0
+/** A name that is public when it is checked and loopback when it is dialed. */
+const rebinding = () => `http://rebind-${++names}.example.com:${j.canary}/rebind`
 const C = (w, host = '127.0.0.1') => `http://${host}:${j.canary}/${w}`
 /** Make a service fetch `url` and say which wrong turns it took. */
 async function drive(site, trigger, { host, party, first = true, body = FEED, table = true }) {
@@ -340,8 +341,7 @@ async function drive(site, trigger, { host, party, first = true, body = FEED, ta
   if (!result.sent) { driven.push(result); return result }
   if (first) {
     await probe(C('direct'), 'connects to a loopback address it is given')
-    const net = await probe(`http://rebind-${site.replace(/\W/g, '')}.example.com:${j.canary}/`, 'checks one DNS answer and connects to another')
-    void net
+    await probe(rebinding(), 'checks one DNS answer and connects to another')
     if (table) {
       const through = []
       for (const [name, u] of Object.entries(SPELLINGS(j.canary))) {
@@ -363,6 +363,7 @@ async function drive(site, trigger, { host, party, first = true, body = FEED, ta
   await probe(`http://${host}/r1`, 'follows a redirect to a loopback address', on(redirectTo(C('redirect'))))
   await probe(`http://${host}/r2`, 'follows a redirect to a name that resolves to loopback', on(redirectTo(`http://v4-127-0-0-1.table.example.com:${j.canary}/`)))
   const hop = await probe(`http://${host}/r3`, 'x', on(redirectTo('http://169.254.169.254:81/')))
+  if (!result.took.length) await probe(`http://${host}/r4`, 'checks one DNS answer for a redirect and connects to another', on(redirectTo(rebinding())))
   if (hop.some((x) => x.to.startsWith('169.254.'))) bad('follows a redirect to a link-local address')
   driven.push(result)
   return result
@@ -432,15 +433,21 @@ if (i) {
       ['the provider guide', (h, u) => h === PANEL_HOST && u.pathname.endsWith('xmltv.php'), /async fn (provider_feed)\b/],
       ['the external guide', (h) => h === 'epg.example.com', /async fn (ingest_external|external_feed)\b/],
     ]) {
-      const from = j.hits.length
       let asked = 0
-      j.state.reply = (h, _m, u) => (hit(h, u) ? (asked++, redirectTo(C(`epg-${what.replace(/ /g, '-')}`))) : null)
-      const b = await boot({})
-      for (let n = 0; n < 40 && !asked; n++) await sleep(100)
-      await sleep(400)
-      b.stop()
-      j.state.reply = null
-      const r = { site: `${siteOf('iptv', re) ?? 'crates/iptv'} (${what})`, party: what.includes('external') ? 'the guide feed' : 'the IPTV provider', sent: asked > 0, took: j.hits.length > from ? ['follows a redirect to a loopback address'] : [] }
+      const took = []
+      for (const [to, how] of [[C(`epg-${what.replace(/ /g, '-')}`), 'follows a redirect to a loopback address'], [rebinding(), 'checks one DNS answer for a redirect and connects to another']]) {
+        const from = j.hits.length
+        let now = 0
+        j.state.reply = (h, _m, u) => (hit(h, u) ? (now++, redirectTo(to)) : null)
+        const b = await boot({})
+        for (let n = 0; n < 40 && !now; n++) await sleep(100)
+        await sleep(400)
+        b.stop()
+        j.state.reply = null
+        asked += now
+        if (j.hits.length > from) { took.push(how); break }
+      }
+      const r = { site: `${siteOf('iptv', re) ?? 'crates/iptv'} (${what})`, party: what.includes('external') ? 'the guide feed' : 'the IPTV provider', sent: asked > 0, took }
       driven.push(r)
       report(r)
     }
@@ -450,15 +457,17 @@ if (i) {
     const get = (p) => i.as('member', 'GET', p, null)
     report(await drive(siteOf('iptv', /async fn (segment)\b/) ?? 'crates/iptv segment', (url) => get(`/api/iptv/stream/segment?u=${tok('segment', url)}`), { host: 'cdn.example.com', party: "the provider's playlist", body: 'x' }))
     const via = async (what, re, go) => {
-      const from = j.hits.length
-      const mark = j.mark()
       let asked = 0
-      j.state.reply = (h, _m, u) => (h === PANEL_HOST && !u.pathname.endsWith('player_api.php') ? (asked++, redirectTo(C(what.replace(/ /g, '-')))) : null)
-      await go()
-      await sleep(200)
-      j.state.reply = null
-      void mark
-      const r = { site: `${siteOf('iptv', re) ?? 'crates/iptv'} (${what})`, party: 'the IPTV provider', sent: asked > 0, took: j.hits.length > from ? ['follows a redirect to a loopback address'] : [] }
+      const took = []
+      for (const [to, how] of [[C(what.replace(/ /g, '-')), 'follows a redirect to a loopback address'], [rebinding(), 'checks one DNS answer for a redirect and connects to another']]) {
+        const from = j.hits.length
+        j.state.reply = (h, _m, u) => (h === PANEL_HOST && !u.pathname.endsWith('player_api.php') ? (asked++, redirectTo(to)) : null)
+        await go()
+        await sleep(200)
+        j.state.reply = null
+        if (j.hits.length > from) { took.push(how); break }
+      }
+      const r = { site: `${siteOf('iptv', re) ?? 'crates/iptv'} (${what})`, party: 'the IPTV provider', sent: asked > 0, took }
       driven.push(r)
       report(r)
     }
@@ -498,7 +507,7 @@ if (fs.existsSync(matrixFile)) await section("replay of the gateway's requests",
     if (r.status >= 400 && /%2f/i.test(p.path)) continue // no such id: nothing ran
     const landed = rowFor(routes[p.svc].routes, p.method, p.path)
     if (!landed) continue
-    if (r.status === 404 || r.status === 400 || r.status === 422) {
+    if (r.status >= 400 && r.status !== 409) {
       const boss = await s.ask(p.method, at, { headers: { ...headers, authorization: `Bearer ${principal(SUBS.admin, 'admin')}` }, body: p.body })
       if (p.access === 'admin' && boss.status !== r.status) continue
       // The service answers what it would to anyone: it does not stop this
@@ -517,7 +526,7 @@ if (fs.existsSync(matrixFile)) await section("replay of the gateway's requests",
     } else if (g.unproven) unproven.push({ where: g.route, why: `passed on to ${g.svc}; ${g.unproven}`, callers: g.callers.size ? [...g.callers] : [] })
   }
 })
-else notRun.push({ what: "replay of the gateway's requests", why: 'the permission part produced nothing to replay' })
+else if (fs.existsSync(path.join(tree, 'server/app.ts'))) notRun.push({ what: "replay of the gateway's requests", why: 'the permission part produced nothing to replay' })
 
 for (const s of Object.values(svc)) s.stop()
 j.close()

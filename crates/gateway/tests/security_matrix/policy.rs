@@ -1532,7 +1532,7 @@ pub fn rows() -> Vec<Row> {
         )
         .at("/api/iptv/epg/channel/7"),
         i("GET", "/api/iptv/epg/grid", Member, "the guide grid"),
-        i("GET", "/api/iptv/epg/search", Member, "guide search").at("/api/iptv/epg/search?q=x"),
+        i("GET", "/api/iptv/epg/search", Member, "guide search").at("/api/iptv/epg/search?q=seven"),
         i(
             "GET",
             "/api/iptv/favorites",

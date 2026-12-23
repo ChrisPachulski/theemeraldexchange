@@ -357,6 +357,12 @@ const SPELLINGS = ['percent', 'dot', 'double-slash']
 const groups = {}
 async function fill(text, caller) {
   let out = text
+  // Catch-up needs a programme that just aired, and older commits name its
+  // parameters differently.
+  if (/catchup\/7\/grant\?/.test(out)) {
+    const at = new Date(Date.now() - 2 * 3600e3).toISOString()
+    out = out.replace(/start=[^&]+/, `start=${at}&startUtc=${at}&start_utc=${at}&durationMin=30&duration_min=30`)
+  }
   const own = { capped: 'suite-capped', admin: 'suite-admin', revoked: 'suite-revoked' }[caller] ?? 'suite-tv'
   out = out.replaceAll('{own_jti}', jtis[own] ?? 'none').replaceAll('{member_jti}', jtis['suite-tv'] ?? 'none')
     .replaceAll('{invite}', invite).replaceAll('{other_sub}', SUBS.other)
@@ -516,7 +522,7 @@ async function unknown(r) {
   await restore()
   // (Under /api/auth/ is where people who are not signed in yet belong.)
   const open = r.path.startsWith('/api/auth/') ? [] : ['anonymous', 'revoked'].filter((c) => got[c] >= 200 && got[c] < 300)
-  const what = `today's policy has no such route: ${Object.entries(got).map(([c, s]) => `${c} ${s}`).join(', ')}`
+  const what = `today's policy has no such route${open.length ? ', and signed-out callers get an answer' : ''}: ${Object.entries(got).map(([c, s]) => `${c} ${s}`).join(', ')}`
   fail('no-policy', `${r.method} ${r.path}`, what, open.length ? open.join('+') : '-', 'plain', at)
 }
 

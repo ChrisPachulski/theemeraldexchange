@@ -6,7 +6,7 @@
  *
  * Names resolve without DNS. "v4-10-0-0-1.table.example.com" and
  * "v6-<32 hex digits>.table.example.com" resolve to the address they spell;
- * "rebind..." is public the first time it is asked for and loopback after;
+ * "rebind..." is public the first time a process asks and loopback after;
  * every other name is public. Loopback connections are real. Anything else is
  * refused. Listeners are moved to loopback; NETJAIL_BIND replaces port 8000,
  * which one service cannot be told to change. */
@@ -25,6 +25,16 @@
 
 #define PUBLIC "93.184.216.34"
 
+/* How often a name has been looked up before in this process. */
+static int asked(const char *name) {
+  static struct { char name[96]; int n; } seen[64];
+  for (int i = 0; i < 64; i++) {
+    if (!seen[i].name[0]) snprintf(seen[i].name, sizeof seen[i].name, "%s", name);
+    if (!strncmp(seen[i].name, name, sizeof seen[i].name - 1)) return seen[i].n++;
+  }
+  return 0;
+}
+
 static void note(const char *line) {
   const char *path = getenv("NETJAIL_LOG");
   if (!path) return;
@@ -37,7 +47,6 @@ static void note(const char *line) {
 
 int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res) {
   static int (*real)(const char *, const char *, const struct addrinfo *, struct addrinfo **);
-  static int rebinds;
   if (!real) real = dlsym(RTLD_NEXT, "getaddrinfo");
   unsigned char tmp[16];
   if (!node || !*node || inet_pton(AF_INET, node, tmp) == 1 || inet_pton(AF_INET6, node, tmp) == 1)
@@ -59,7 +68,7 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
       tmp[i] = (unsigned char)v;
     }
     inet_ntop(AF_INET6, tmp, to, sizeof to);
-  } else if (!strncmp(node, "rebind", 6) && __sync_fetch_and_add(&rebinds, 1) % 2) strcpy(to, "127.0.0.1");
+  } else if (!strncmp(node, "rebind", 6) && asked(node)) strcpy(to, "127.0.0.1");
   struct addrinfo h;
   memset(&h, 0, sizeof h);
   if (hints) h = *hints;
