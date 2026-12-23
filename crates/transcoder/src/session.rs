@@ -139,6 +139,9 @@ const MASTER_SUBTITLE_POLL: Duration = Duration::from_millis(100);
 /// [`QUICK_SUBTITLES_BYTES_PER_SEC`] a 60 GB film takes 20 minutes.
 const QUICK_SUBTITLES_TIMEOUT: Duration = Duration::from_secs(40 * 60);
 
+/// A file is not read again for this long, whatever came of it.
+const QUICK_SUBTITLES_RETRY: Duration = Duration::from_secs(6 * 60 * 60);
+
 /// How fast that extraction may read. It goes over the whole file, on the disk
 /// somebody is playing it from, which direct play never did before.
 const QUICK_SUBTITLES_BYTES_PER_SEC: u64 = 50_000_000;
@@ -1198,6 +1201,9 @@ pub struct SessionManager {
     /// files that have one running.
     quick_slot: Arc<tokio::sync::Semaphore>,
     quick_subs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// When a quick extraction last began for a file. A stream that cannot be
+    /// converted is never cached, and the player goes on asking.
+    quick_tried: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
     /// First-play reading of image subtitles: one file at a time, and the
     /// files running or waiting (see [`Self::spawn_image_subtitles`]).
     image_slot: Arc<tokio::sync::Semaphore>,
@@ -1236,6 +1242,7 @@ impl SessionManager {
             subprep: Arc::new(tokio::sync::Semaphore::new(1)),
             quick_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             quick_subs: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            quick_tried: Arc::new(std::sync::Mutex::new(HashMap::new())),
             image_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             image_reads: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             image_asked: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -1635,6 +1642,9 @@ impl SessionManager {
                 tracing::debug!(session = %session_id, tracks = subs.ready().len(), "subtitles served from cache");
                 return subs;
             }
+            // Only what is missing: a stream that never converts must not have
+            // the others read again on every play.
+            streams.retain(|s| !manifest.tracks.iter().any(|t| t.key == s.key()));
         } else if let Some(l) = legacy
             && let Some(vtt) = crate::subcache::load(&cache_root, &source, l.source_index).await
         {
@@ -2872,8 +2882,9 @@ impl SessionManager {
     /// (direct play): one detached, niced ffmpeg pass over all its text
     /// streams, storing an incomplete manifest. Returns whether an extraction
     /// for the file is now running. One file at a time for the whole process,
-    /// and never twice for the same file; a busy extractor just means this
-    /// file is tried again the next time it is asked for.
+    /// and once per [`QUICK_SUBTITLES_RETRY`] for the same file, whatever came
+    /// of it; a busy extractor just means this file is tried again the next
+    /// time it is asked for.
     pub fn spawn_quick_subtitles(&self, path: &str, streams: Vec<TextStream>) -> bool {
         if streams.is_empty() || !self.is_source_path_allowed(path) {
             return false;
@@ -2883,9 +2894,15 @@ impl SessionManager {
             if running.contains(path) {
                 return true;
             }
+            let mut tried = self.quick_tried.lock().unwrap_or_else(|e| e.into_inner());
+            tried.retain(|_, at| at.elapsed() < QUICK_SUBTITLES_RETRY);
+            if tried.contains_key(path) {
+                return false;
+            }
             let Ok(slot) = self.quick_slot.clone().try_acquire_owned() else {
                 return false;
             };
+            tried.insert(path.to_string(), std::time::Instant::now());
             running.insert(path.to_string());
             let running = self.quick_subs.clone();
             let ffmpeg_bin = self.ffmpeg_bin.clone();
@@ -7140,6 +7157,84 @@ mod tests {
         assert_eq!(mgr.media_start_secs(&early).await, None);
     }
 
+    /// Subtitle passes a stub counted: it fails every one, so nothing is ever
+    /// cached, and stays up as the live pipeline.
+    fn failing_subtitle_stub(tmp: &tempfile::TempDir) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (stub, passes) = (tmp.path().join("fails.sh"), tmp.path().join("passes"));
+        let script = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\n\
+             case \"$last\" in *.vtt|*.vtt.partial) echo \"$@\" >> '{}'; exit 1;; esac\n\
+             exec sleep 30\n",
+            passes.display()
+        );
+        std::fs::write(&stub, script).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (stub, passes)
+    }
+
+    fn text_stream(index: i64) -> TextStream {
+        TextStream {
+            index,
+            language: None,
+            title: None,
+            forced: false,
+            sdh: false,
+        }
+    }
+
+    /// The web player asks for the tracks again and again while a title plays.
+    /// Each question must not read the whole film once more because a stream in
+    /// it does not convert.
+    #[tokio::test]
+    async fn a_direct_play_extraction_that_fails_is_not_started_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("movie.mp4");
+        std::fs::write(&source, b"source bytes").unwrap();
+        let source = source.to_string_lossy().into_owned();
+        let (stub, passes) = failing_subtitle_stub(&tmp);
+        let mgr = manager_with_stub(&tmp, stub);
+
+        assert!(mgr.spawn_quick_subtitles(&source, vec![text_stream(2)]));
+        wait_for(|| !mgr.quick_subtitles_running(&source)).await;
+        assert!(!mgr.spawn_quick_subtitles(&source, vec![text_stream(2)]));
+
+        assert_eq!(std::fs::read_to_string(passes).unwrap().lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_play_reads_only_the_streams_not_cached_yet() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("movie.mkv");
+        std::fs::write(&source, b"source bytes").unwrap();
+        let (stub, passes) = failing_subtitle_stub(&tmp);
+        let mgr = manager_with_stub(&tmp, stub);
+        let cached = crate::subs::embedded::track_from_vtt(
+            &text_stream(2),
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n".into(),
+        );
+        crate::subcache::merge_manifest(
+            &mgr.subtitle_cache_root(),
+            &source,
+            crate::subs::Manifest {
+                tracks: vec![cached],
+                complete: false,
+                rule: 0,
+            },
+            crate::subcache::source_identity(&source).await.unwrap(),
+        )
+        .await;
+
+        let mut o = opts(&source.to_string_lossy());
+        o.subtitle_tracks = vec![text_stream(2), text_stream(3)];
+        let id = mgr.start(o).await.unwrap();
+
+        wait_for(|| std::fs::read_to_string(&passes).is_ok_and(|s| s.ends_with('\n'))).await;
+        let asked = std::fs::read_to_string(&passes).unwrap();
+        assert!(asked.contains("0:3") && !asked.contains("0:2"), "{asked}");
+        mgr.stop(&id).await;
+    }
+
     /// A direct-play title's subtitles are read out of the file the viewer is
     /// streaming, so the pass may not take the disk: one that reads as fast as
     /// it can is stopped. The rate is judged by /proc, so only on Linux.
@@ -7159,15 +7254,8 @@ mod tests {
         std::fs::write(&greedy, script).unwrap();
         std::fs::set_permissions(&greedy, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mgr = manager_with_stub(&tmp, greedy);
-        let stream = TextStream {
-            index: 2,
-            language: None,
-            title: None,
-            forced: false,
-            sdh: false,
-        };
 
-        assert!(mgr.spawn_quick_subtitles(&source.to_string_lossy(), vec![stream]));
+        assert!(mgr.spawn_quick_subtitles(&source.to_string_lossy(), vec![text_stream(2)]));
 
         wait_for(|| {
             let pid = std::fs::read_to_string(&pidfile).unwrap_or_default();
