@@ -183,9 +183,18 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Files that are test code by the repository's naming.
 fn is_test_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let in_tests_dir = path
-        .components()
-        .any(|c| c.as_os_str() == "tests" || c.as_os_str() == "testsupport");
+    let in_tests_dir = path.components().any(|c| {
+        // The live start benchmark: the gateway's route-table test fails
+        // if its module is ever compiled outside tests.
+        [
+            "tests",
+            "testsupport",
+            "livestart_bench",
+            "livestart_bench.rs",
+        ]
+        .iter()
+        .any(|t| c.as_os_str() == *t)
+    });
     in_tests_dir
         || matches!(
             name,
