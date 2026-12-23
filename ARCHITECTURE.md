@@ -42,8 +42,11 @@ optional tunnel and telemetry services.
   Its [scheduler](crates/recommender/src/schedule.rs) runs the optimizer,
   metadata updates, retention and ranking jobs.
 - **Remote access** uses Tailscale Serve under the `remote` profile.
-  The owner deployment also supports `remote-cloudflare`. Each tunnel
-  shares the backend network namespace and must follow a replaced backend.
+  The owner deployment also supports `remote-cloudflare`. No sidecar
+  shares the backend's network namespace: cloudflared reaches the gateway
+  through a unix socket in a shared volume, Tailscale over the compose
+  network. Services resolve each other through `/etc/hosts` at fixed
+  addresses, not Docker's DNS ([why](docs/operations/self-healing.md)).
 - **Telemetry** runs under an optional owner profile that adds GlitchTip,
   its worker, PostgreSQL and Valkey. Deployment reports its health separately.
 
@@ -59,8 +62,8 @@ The [owner deployment](docker-compose.yml) publishes these ports on host loopbac
 | iptv | 8004 | `127.0.0.1:8004` | loopback-only |
 | transcoder | 8003 | `127.0.0.1:8003` | loopback-only |
 | glitchtip | 8000 (in-container) | `127.0.0.1:8100` | loopback-only |
-| cloudflared | n/a | none (`network_mode: service:backend`) | reaches the backend at `localhost:3001` inside its network namespace |
-| tailscale | n/a | none (`network_mode: service:backend`) | tailnet-only via Tailscale Serve |
+| cloudflared | n/a | none (own `tunnel-egress` network) | reaches the backend through `unix:/run/eex-tunnel/gateway.sock` in the `tunnel-sock` volume |
+| tailscale | n/a | none | tailnet-only via Tailscale Serve, proxying to `http://backend:3001` |
 
 The [self-host bundle](selfhost/docker-compose.yml) publishes the gateway for LAN access.
 
@@ -68,7 +71,7 @@ The [self-host bundle](selfhost/docker-compose.yml) publishes the gateway for LA
 | --- | --- | --- | --- |
 | backend | 3001 | `3001` (all interfaces) | LAN access by default. For tailnet-only access see the host binding in the compose file. |
 | media-core, transcoder, iptv, recommender | 8002/8003/8004/8000 | none published | reachable only over the compose network, from the backend |
-| tailscale | n/a | none (`network_mode: service:backend`) | opt-in private remote access |
+| tailscale | n/a | none | opt-in private remote access, proxying to `http://backend:3001` |
 
 ## 3. Trust boundaries
 

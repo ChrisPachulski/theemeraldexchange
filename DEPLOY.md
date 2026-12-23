@@ -16,8 +16,8 @@ V2 splits the dashboard across two hosts. The SPA lives on Netlify; the backend 
 ```
 theemeraldexchange.com           ──▶ Netlify (SPA)              ◀── git push triggers redeploy
 api.theemeraldexchange.com       ──▶ Cloudflare Tunnel
-                                  ──▶ cloudflared on NAS (shares backend netns)
-                                  ──▶ 127.0.0.1:3001
+                                  ──▶ cloudflared on NAS (own network)
+                                  ──▶ unix:/run/eex-tunnel/gateway.sock (shared volume)
                                   ──▶ exchange-backend (eex-gateway, Rust)
                                        ├─▶ Sonarr / Radarr / SAB on the LAN
                                        ├─▶ exchange-recommender   (Rust, internal net; loopback :8001)
@@ -149,9 +149,15 @@ What the script actually does (`./scripts/deploy-nas.sh --help` prints its own s
    detached load, memory, timeout, and Plex-health watchdogs abort before a
    compile can brown out the NAS.
 7. Recreates the stack with `docker compose up -d --no-build`, then
-   force-recreates `exchange-cloudflared` (it shares the backend's netns; only
-   recreation rebinds it to a new backend container).
-8. Installs the cloudflared stale-netns watchdog cron and the Docker daemon
+   force-recreates `exchange-cloudflared`. That was needed while cloudflared
+   shared the backend's network namespace; with the tunnel socket it is not,
+   and it goes away with the watchdogs
+   ([docs/operations/self-healing.md](docs/operations/self-healing.md)).
+   The first deploy of the socket topology onto a NAS that runs the old one
+   is refused without `EEX_CUTOVER=1`: follow
+   [docs/operations/self-healing-cutover.md](docs/operations/self-healing-cutover.md).
+8. Unless `EEX_WATCHDOGS` says otherwise (`alert`: mails only; `off`: none),
+   installs the cloudflared stale-netns watchdog cron and the Docker daemon
    watchdog cron (`scripts/nas-docker-watchdog.sh`: alerts through Unraid's
    notifier when the daemon is down and starts the containers a daemon restart
    leaves stopped. It also restarts qbittorrent, or any container listed in
@@ -515,7 +521,7 @@ disposable local identity and generated media.
 |---|---|---|
 | Browser: sign-in completes but the SPA stays signed out | Cookie isn't being set cross-origin | Check `ALLOWED_ORIGINS` matches the actual frontend origin exactly; check `NODE_ENV=production` is in the backend container env (`docker exec exchange-backend env \| grep NODE_ENV`). |
 | `/api/*` returns 503 | Backend not up | `docker logs exchange-backend` — usually a missing required env var. |
-| `/api/*` returns 502 / never resolves | Tunnel registered but can't reach backend | The tunnel hostname config is `localhost:3001`; cloudflared joins the backend's network namespace (`network_mode: service:backend`) so `localhost:3001` resolves to the backend's own listener. If broken, check `docker ps` shows both containers Up and (since they share a netns) **restart `exchange-cloudflared` after any backend recreate** — the netns reference breaks otherwise. |
+| `/api/*` returns 502 / never resolves | Tunnel registered but can't reach backend | The tunnel's service must be `unix:/run/eex-tunnel/gateway.sock`: cloudflared mounts the `tunnel-sock` volume read-only and the gateway binds that socket (`TUNNEL_SOCKET_PATH`). Check `docker logs exchange-backend` for `tunnel socket bound` and that `docker ps` shows both containers Up. Neither needs restarting after the other. |
 | `/api/*` returns 401 | Session cookie not present | Confirm browser is sending cookies to `api.theemeraldexchange.com`; check DevTools Network tab → Request Headers → Cookie. If missing, the browser blocked it (third-party cookie blocking on Safari is the usual culprit). |
 | Tunnel shows "Inactive" in CF dashboard | cloudflared can't authenticate | Wrong `TUNNEL_TOKEN`. Re-copy from the CF dashboard, update `.env.production`, redeploy. |
 | Disk-space gate firing for everyone | `MIN_FREE_GB` too high or actually no space | `df -h /mnt/user` on the NAS. The gate applies to admins too — by design. |
@@ -665,4 +671,4 @@ ssh root@theemeraldexchange.local 'curl -s http://127.0.0.1:8001/health'
 - **Netlify for SPA, NAS for backend**: Sonarr/Radarr/SAB live on the LAN and aren't reachable from a Netlify Function. The backend has to be where the services are.
 - **Cloudflare Tunnel** instead of port forwarding: free SSL, no router config, no exposing the NAS to the public internet, revocable from the dashboard if compromised.
 - **Backend runs as Docker on the NAS** (not bare metal): matches Unraid's pattern for everything else (Sonarr/Radarr/SAB/Plex are all containers), keeps env vars scoped to the container, easy to redeploy.
-- **`network_mode: service:backend` for cloudflared**: the tunnel joins the backend's network namespace, so its "service URL" config stays `localhost:3001` (resolves to the backend's own listener) while the backend stays bound to `127.0.0.1` (LAN-invisible). Host networking was deliberately **removed** (audit 9-7): on the host netns a compromised tunnel image could reach every loopback-published admin port (recommender :8001, media-core :8002, transcoder :8003, glitchtip :8100); sharing only the backend's netns closes that. Trade-off: recreating the backend container breaks the netns reference, so cloudflared must be restarted after any backend recreate (the deploy script does this).
+- **A unix socket between cloudflared and the gateway**: the tunnel's "service URL" is `unix:/run/eex-tunnel/gateway.sock`, a socket the gateway binds in a volume only the two mount, while TCP :3001 stays published on `127.0.0.1` (LAN-invisible). Host networking was deliberately **removed** (audit 9-7): on the host netns a compromised tunnel image could reach every loopback-published admin port (recommender :8001, media-core :8002, transcoder :8003, glitchtip :8100). Sharing the backend's network namespace closed that but broke whenever the backend was recreated; cloudflared now has a network of its own, reaches nothing but the internet and the socket, and the gateway believes `CF-Connecting-IP` only on that socket. See [docs/operations/self-healing.md](docs/operations/self-healing.md).
