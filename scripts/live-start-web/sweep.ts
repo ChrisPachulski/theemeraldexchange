@@ -19,7 +19,7 @@ function anyJoin(join: Join): Join[] {
   return s.slice(1).flatMap((_, k) => {
     const from = s[k].t - 1000
     const segments = s.slice(k + 1).map(({ t, d }) => ({ t: t - from, d }))
-    return s[s.length - 1].t - from < 40_000 ? [] : [{ ...join, lead_s: 0, segments }]
+    return s[s.length - 1].t - from < 40_000 ? [] : [{ ...join, segments }]
   })
 }
 

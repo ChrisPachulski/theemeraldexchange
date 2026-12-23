@@ -12,8 +12,10 @@ import {
   type HoldView,
 } from '../../src/components/player/liveCushion.ts'
 
+/** Listed at `t` ms, `d` seconds long. A first segment's opening audio, before
+ *  its first frame, is not part of `d`. */
 export type Segment = { t: number; d: number }
-export type Join = { phase_ms: number; lead_s: number; segments: Segment[] }
+export type Join = { phase_ms: number; segments: Segment[] }
 export type Recording = { source: string; gate: string; runs: Join[] }
 export type Player = {
   /** Null: play at normal speed as soon as there is media, as before this work. */
@@ -83,14 +85,14 @@ export function watch(join: Join, player: Player, watchMs = Infinity): Watched {
   for (let now = 0; now <= last && !(started && now - out.start > watchMs); now += STEP_MS) {
     feed.upTo(now)
     while (have < feed.buffered.length && feed.buffered[have] <= now) {
-      end += join.segments[have].d - (have === 0 ? join.lead_s : 0)
+      end += join.segments[have].d
       if (have === 0) out.still = now
       have += 1
     }
     if (have === 0) continue
     if (!started) {
       const listed = join.segments.slice(0, feed.seen.length).map((s) => s.d)
-      const ahead = listed.reduce((sum, d) => sum + d, 0) - join.lead_s
+      const ahead = listed.reduce((sum, d) => sum + d, 0)
       const view = { buffered: end, ahead, listed, sinceNews: (now - feed.seen[feed.seen.length - 1]) / 1000 }
       const settled = now % HOLD_CHECK_MS === 0
       if (player.hold && !(settled && player.hold(view))) continue

@@ -49,13 +49,13 @@ async function watch(url: string, watchMs: number) {
     v.addEventListener('seeking', () => (out.seeks += 1))
     const onFrame = (now: number, frame: VideoFrameCallbackMetadata) => {
       const t = now - t0
+      if (out.moving_ms !== null && t - lastFrame > 300) {
+        out.frozen.push({ t: r(lastFrame), at: r(v.currentTime, 2), ms: r(t - lastFrame) })
+      }
       if (out.still_ms === null) {
         out.still_ms = r(t)
         firstAt = frame.mediaTime
       } else if (out.playing_ms !== null && !v.paused && frame.mediaTime > firstAt) out.moving_ms ??= r(t)
-      if (out.moving_ms !== null && lastFrame && t - lastFrame > 300) {
-        out.frozen.push({ t: r(lastFrame), at: r(v.currentTime, 2), ms: r(t - lastFrame) })
-      }
       lastFrame = t
       v.requestVideoFrameCallback(onFrame)
     }
