@@ -36,7 +36,7 @@ function plan(seed, opts = {}) {
     if (c === 'dup_start') S('dup_start', { v: 0, ch, n: r.int(3, 6) })
     else if (c === 'storm') S('storm', { v: 0, ch, n: r.int(4, 8) })
     else if (c === 'restart_client') { S('stop', { v: 0 }); S('start', { v: 0, ch }) }
-    S('watch', { v: 0, n: 3 }); S('watch', { v: 0, n: 3 }); S('watch', { v: 0, n: 2 })
+    S('watch', { v: 0, n: 4 }); S('watch', { v: 0, n: 4 }); S('watch', { v: 0, n: 4 }); S('watch', { v: 0, n: 3 })
     if (kind === 'live_disk') p.params.disk = { dir: 'remux', sizeKb: 6144 }
   } else if (kind === 'zap') {
     const n = r.int(4, 7)
@@ -81,7 +81,7 @@ function plan(seed, opts = {}) {
       ? [['svc', 45], ['ff', 40], ['disk', p.params.disk ? 25 : 0]]
       : kind === 'browser_live' ? [['upstream', 60], ['svc', 30], ['ff', 10]]
         : [['upstream', 45], ['svc', 28], ['ff', 20], ['disk', p.params.disk ? 30 : 0], ['panel', 4]])
-    const hold = r.int(1, 2) // persistent faults clear after this many steps
+    const hold = r.int(1, 3) // persistent faults clear after this many steps
     const delayMs = r.int(0, 1500)
     let f
     if (fam === 'svc') {
@@ -95,7 +95,8 @@ function plan(seed, opts = {}) {
     } else if (fam === 'disk') f = { type: 'disk_fill', hold }
     else if (fam === 'panel') f = { type: 'panel_5xx', hold }
     else {
-      const t = r.pick(UPSTREAM)
+      let t = r.pick(UPSTREAM)
+      if (t === 'eof' && p.faults.some((x) => x.type === 'eof')) t = 'reset' // two fast EOFs = dead channel by design
       // 103 is the bystander: never faulted, so it must always stay playable.
       const target = kind === 'zap' || kind === 'concurrent' ? r.pick([101, 102]) : ch
       f = { type: t, ch: target, hold }

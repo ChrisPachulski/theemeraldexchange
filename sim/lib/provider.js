@@ -138,7 +138,12 @@ function startProvider(fx, log) {
         }
         if (k === 'discontinuity') { st.stormLeft = f.count || 40; st.applied.add(f.nonce) }
         if (k === 'reset') { st.resetAfter = st.sent + 20000; st.applied.add(f.nonce) }
-        if (k === 'eof') { st.applied.add(f.nonce); return finish(() => res.end()) }
+        if (k === 'eof') {
+          // once per fault, not per connection: a feed that EOFs on every dial is a dead channel
+          // by the server's own definition (2 fast clean EOFs => tagged dead for 10 minutes).
+          st.applied.add(f.nonce)
+          if (!f.fired) { f.fired = true; return finish(() => res.end()) }
+        }
         if (k === 'codec_change') { st.clip = clips.B; st.i = 0; st.cc = new Map(); st.applied.add(f.nonce) }
       }
       if (k === 'stall') return // socket open, no bytes
@@ -226,7 +231,8 @@ function startProvider(fx, log) {
       const port = server.address().port
       resolve({
         port, base: `http://127.0.0.1:${port}`, channels: CHANNELS, stats,
-        setFault(key, f) { faults.set(String(key), { ...f, nonce: ++nonce }) },
+        setFault(key, f) { const n = ++nonce; faults.set(String(key), { ...f, nonce: n }); return n },
+        removeFault(key, n) { const f = faults.get(String(key)); if (f && f.nonce === n) faults.delete(String(key)) },
         clearFaults() { faults.clear() },
         openConns: () => conns.size,
         connsFor: (id) => [...conns].filter((c) => String(c.id) === String(id)).length,

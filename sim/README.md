@@ -80,7 +80,7 @@ then require the same channel/file to reach a decoded frame again, then stop
 
 - **Service**: `kill -9` + restart (0 / 0.5 / 2 s down), `SIGSTOP` 2-6 s then `SIGCONT`; fired 0-1.5 s into the step they are bound to, so they land mid-operation.
 - **ffmpeg** via `lib/ffwrap.sh`, installed as the service's ffmpeg (`IPTV_FFMPEG_BIN`, `TRANSCODER_FFMPEG_BIN`); it always `exec`s the real ffmpeg: start slowly, die immediately, hang (never start), die N s after starting; plus `kill -9` of every running ffmpeg.
-- **Upstream feed** (`lib/provider.js`; a real ffmpeg-encoded H.264/AAC clip looped with PTS/DTS/PCR/continuity restamped in JS): HTTP 5xx, 404, connection reset mid-stream, stall (socket open, no bytes), slow trickle (8 % of realtime), PTS jump back 30 s, PTS jump forward 2 h, 33-bit timestamp wrap, discontinuity storm (40 alternating jumps with broken continuity counters), missing audio, codec + resolution change mid-stream (H.264 320x180 -> MPEG-2 640x360), clean EOF, redirect, wrong content-type, redirect to an HLS playlist, HLS playlist that stops updating, account endpoint 5xx.
+- **Upstream feed** (`lib/provider.js`; a real ffmpeg-encoded H.264/AAC clip looped with PTS/DTS/PCR/continuity restamped in JS): HTTP 5xx, 404, connection reset mid-stream, stall (socket open, no bytes), slow trickle (8 % of realtime), PTS jump back 30 s, PTS jump forward 2 h, 33-bit timestamp wrap, discontinuity storm (40 alternating jumps with broken continuity counters), missing audio, codec + resolution change mid-stream (H.264 320x180 -> MPEG-2 640x360; the open connection stays MPEG-2 after the fault clears, only new connections get H.264 again), clean EOF (once per fault: two fast EOFs are a dead channel by the server's own rule), redirect, wrong content-type, redirect to an HLS playlist, HLS playlist that stops updating, account endpoint 5xx.
 - **Client**: vanish without stop, reconnect storm, duplicate racing starts, seek spam with abandoned sessions.
 - **Full disk**: a small tmpfs mounted over the remux / scratch dir, filled to ENOSPC by a fault and freed when it clears. If `mount` is refused the fault is skipped and `notes.log` says so.
 
@@ -138,6 +138,16 @@ Not controlled in v1:
 - "Simulated time" in the summary is the sum of nominal step durations, a
   measure of scripted viewing time, not a virtual clock.
 
+## Known limits of v1
+
+- The fixture titles are small, so a VOD ffmpeg finishes in seconds; faults
+  aimed at a running transcoder ffmpeg often miss it. The races that did hit
+  (FINDINGS F3, F5) reproduce on only some replays for that reason.
+- Minimization is greedy, one fault at a time, against the step semantics: a
+  fault can survive only because it changes how long a step waits (FINDINGS F1).
+- One Chromium per `browser_live` seed; no Safari/AVPlayer, no native clients.
+- No recommender, no auth flows, no provider VOD/series/catch-up, no EPG.
+
 ## Layout
 
 - `run.sh`, `sim.js` — CLI: single seed, batch, replay, minimize.
@@ -148,4 +158,5 @@ Not controlled in v1:
 - `lib/ffwrap.sh` — ffmpeg fault wrapper.
 - `lib/fixtures.js` — clips and a two-movie library generated with real ffmpeg.
 - `lib/browser.js` — SPA build and the Chromium viewer.
+- `confirm.sh` — replay a seed N times and count reproductions.
 - `FINDINGS.md` — violations found on main, with seeds and evidence.

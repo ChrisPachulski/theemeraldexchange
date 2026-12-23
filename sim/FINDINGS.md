@@ -1,0 +1,125 @@
+# Findings on main
+
+Commit `dc01203d`, debug binaries, ffmpeg 6.1.1, 4 cores shared with other
+builds (load average 10-29 during the runs). Seeds 1..200; 1..40 were run
+twice. No server code was changed. Each finding was replayed three more times
+with `sim/confirm.sh` and minimized with `sim/run.sh --minimize`.
+
+| # | invariant | seeds | reproduces on replay |
+| --- | --- | --- | --- |
+| F1 | `dvr-complete-is-playable` | 24 | 3/3 |
+| F2 | `temp-dirs-cleaned` (iptv remux dir) | 42, and 39 48 71 77 111 115 135 161 174 | 3/3 (seed 42) |
+| F3 | `temp-dirs-cleaned` (transcoder scratch) | 103 | 0/3 |
+| F4 | `player-recovers`, `self-heal` (live codec switch) | 69, 141 | 3/3 (69), 1/3 (141) |
+| F5 | `self-heal` (VOD session never starts) | 121, 175 | 1/3 (121), 1/3 (175) |
+| F6 | `dvr-resumes` (ffmpeg death is terminal) | 131 | 3/3 |
+
+"Reproduces 3/3": F1, F2, F4 (seed 69) and F6: four findings. F3 and F5 are races that the seed's
+schedule hits only sometimes; they are listed because the log evidence of the
+occurrence is unambiguous, not because the seed is a reliable reproducer.
+
+Paths under `<run>` are `sim/out/runs/seed-N-*/` (gitignored; re-create with
+`sim/run.sh --seed N --keep`).
+
+## F1 — DVR: a recording whose ffmpeg never wrote a byte is marked `completed`
+
+- **Seed**: 24 (`dvr`). Reproduces **3/3**. Both batch runs gave the same trace.
+- **Invariant**: `dvr-complete-is-playable` (a `completed` row has a file that decodes).
+- **Schedule from the seed**: `eof ch=101 @step1 hold=2`, `ff_hang @step3 hold=3`.
+- **Minimizer result**: both faults kept. The `eof` matters only for timing: with
+  a fault active the `dvr_expect_recording` step does not wait for the row to
+  reach `recording`, so `ff_hang` is already in place when the scheduler's tick
+  first spawns ffmpeg. Hand-reduced to one fault and confirmed:
+  `sim/out/minimal/seed-24.hand.plan.json` = `ff_hang @step1 hold=7` -> same violation.
+- **What happens**: the recorder's ffmpeg starts and hangs for the whole window
+  (the wrapper stands in for an ffmpeg stuck before its first write). At
+  `stop_utc` the service SIGTERMs it and finalizes the row as `completed`.
+- **Evidence**:
+  - `GET /api/dvr/recordings` after the window: `"status":"completed","error":null,"file_path":"<run>/state/recordings/01MAG29H6HTK0S1A5B9GYR6ZPS.ts"`, `updated_at` 2.5 s after `stop_utc`.
+  - `<run>/state/recordings/` is empty: the file in `file_path` does not exist.
+  - `<run>/ffctl/spawns`: one spawn for the whole window (`23666 hang`); it was never restarted.
+  - `<run>/logs/iptv.log` has no line about the recording at all between boot and shutdown: no stall warning, no retry.
+- **Code path** (current source, read only): `crates/iptv/src/dvr.rs` `finalize()` maps "exited on our SIGTERM at or after `stop_utc`" to `completed` without looking at the file.
+
+## F2 — iptv: remux session directories of a killed process are never removed
+
+- **Seeds**: 42 (`concurrent`) reproduces **3/3**; the same violation with the same cause on seeds 39, 48, 71, 77 (all contain `kill_restart svc=iptv` while a viewer is tuned).
+- **Invariant**: `temp-dirs-cleaned` (<= 512 KB left in the remux dir after every session ended, checked for up to 25 s after stop).
+- **Schedule from the seed**: `kill_restart iptv @step1 downMs=2000`, `sigstop gateway 5 s @step5`, `kill_restart gateway @step6`.
+- **Minimal schedule** (minimizer dropped the two gateway faults): `kill_restart iptv @step1 delayMs=884 downMs=2000`, one fault.
+- **What happens**: `kill -9` of iptv leaves each live session's `remux_<channel>_<sub>_<ts>/` directory (playlist + segments) in `IPTV_REMUX_TMP_DIR`. The restarted process creates new directories for new sessions and removes those when they end, but nothing ever removes the old ones.
+- **Evidence** (seed 42): after all viewers stopped and ffmpeg exited, `<run>/state/remux/` still holds
+  `remux_101_local_…_1797983520731/` (index.m3u8 + seg_00000..5.ts, 744 KB) and `remux_102_local_…_1797983530399/` (178 KB), both written before the kill; `iptv.log` shows the second `iptv listening` line and no sweep.
+  922,764 bytes here with a 300 kbit/s test feed and a few seconds of viewing; the size scales with feed bitrate and the server's own sliding window, per session, per crash.
+- **Code path**: `crates/iptv/src/remux.rs` removes a session dir only from the owning session's own teardown (`remove_dir_all` at two sites); `main.rs` has no boot sweep of the remux dir. The transcoder has one (`scratch boot-sweep`), iptv does not.
+
+## F3 — transcoder: boot sweep loses the race with the ffmpeg its own kill orphaned
+
+- **Seed**: 103 (`vod`). Seen once in the batch; **0/3** on replay, so `--minimize` had nothing to work on. The race needs the title's ffmpeg to still be running at the kill and at the restart; the fixture title transcodes in seconds.
+- **Invariants**: `temp-dirs-cleaned`; the orphan itself is visible in `notes.log` (`ffmpeg children at kill: 1`).
+- **Schedule from the seed**: `ff_dieafter 3 s @step3`, `kill_restart transcoder @step3 downMs=500`, `kill_restart transcoder @step6 downMs=2000`.
+- **What happens**: `kill -9` of the transcoder does not take its ffmpeg child with it (`kill_on_drop` cannot run on SIGKILL). The restarted transcoder's boot sweep tries to delete the stale session dir while the orphaned ffmpeg is still writing segments into it, fails, logs a warning and never tries again. The dir stays until the next restart. In this run the orphan finished the (small) title by itself within seconds; nothing in the service would have stopped it on a long title.
+- **Evidence**: `<run>/logs/transcoder.log`:
+  `WARN transcoder::session: scratch boot-sweep: failed to remove stale session dir path=<run>/state/scratch/tx_movie_2_local_…_1797984316-0 error=Directory not empty (os error 39)`;
+  23,655,888 bytes still in that directory 24 s after every viewer had stopped, service healthy and idle.
+
+## F4 — live: a mid-stream codec switch is stream-copied forever; the web player dies and stays dead
+
+- **Seeds**: 69 (`browser_live`, `player-recovers`) reproduces **3/3**; 141 (`live_watch`, `self-heal`) reproduces **1/3** (2 of 4 runs).
+- **Schedule / minimal**: one fault each: `codec_change ch=102 @step3 hold=3` (69), `codec_change ch=102 @step5 hold=2` (141). Minimizer on 69: dropping it removes the violation.
+- **The fault, stated plainly**: the provider's open connection switches from H.264 320x180 to MPEG-2 640x360 and stays MPEG-2; when the fault "clears" only *new* upstream connections get H.264 again. So this is "the provider changed codec mid-stream", not a transient glitch.
+- **What happens, server**: the remux was started as an H.264 stream copy and keeps copying. It logs a timestamp-discontinuity storm about every 10 s for the rest of the session and never relaunches, because segments keep appearing and that satisfies its progress watchdog. Re-granting the same channel for the same member reuses that session, so in seed 141 the HTTP viewer got 200 manifests and 200 segments that the real ffmpeg cannot decode for the full 90 s (when the replay passed, the session had been replaced before the heal check).
+- **What happens, player**: the SPA's player stops at the first bad segment and never requests the manifest again.
+- **Evidence** (seed 69):
+  - `<run>/logs/iptv.log`: `WARN iptv::remux: timestamp-discontinuity storm (lines=30); watching segment progress session_id="remux:102:…"` ten times, 23:57:50 .. 23:59:22, then `remux session stopped … reason="idle-sweep" age_ms=113609 since_seen_ms=91984`.
+  - `<run>/logs/gateway.log`: every manifest request for channel 102 answers 200; the last is at 23:57:51.096, 0.15 s after the first storm line; none in the next 92 s.
+  - `notes.log`: before the fault `{"t":1.08,"rs":4,"paused":false,"w":320}`; 90 s after it cleared `{"t":0,"rs":0,"paused":true,"err":null,"w":0}`; no page error.
+- **Evidence** (seed 141): `self-heal … last=manifest ok` (segments listed and fetched, not decodable); `iptv.log`: `remux session stopped session_id="remux:102:…1797984860212" reason="forget" age_ms=142250`: one session for the whole run, through the switch and the re-grant.
+
+## F5 — VOD: a session granted right after an ffmpeg fault never becomes playable and never errors
+
+- **Seeds**: 121 (`ff_kill @step5`, `sigstop transcoder 3 s @step6`) reproduces **1/3** (2 of 9 runs counting the minimizer's); 175 (`ff_hang @step0 hold=3`, one fault) reproduces **1/3** as a verdict (2 of 4 runs). `--minimize 121 --tries 4` saw no violation in 4 tries, so there is no minimized schedule; 175 is already a single fault.
+- **Invariant**: `self-heal` (same title reaches a decoded frame within 90 s after faults clear).
+- **What happens**: after the faults have cleared and all three services answer health, the viewer stops their session and starts the same title again. The gateway holds the grant for its full 12 s manifest budget and returns 200 with a new session. That session answers `index.m3u8` with 200 for the next 80-90 s but is never playable: an empty playlist in one run, a first segment that does not decode in the others. No ffmpeg of the run is alive, and the transcoder log has no line about the session: no exit, no restart, no reap. The other member's session on the other title, started in between, plays.
+- **Evidence** (seed 121, batch run):
+  - `gateway.log`: `POST /api/transcode/session/tx:movie:1:…4556-1/stop 200 1062ms` at 00:09:34.8, then `POST /api/media/playback/movie/1 200 12069ms` at 00:09:46.9, then `GET …/tx:movie:1:…4574-3/index.m3u8 200` about every 0.7 s until the run ends at 00:11:04.
+  - `transcoder.log` in that window, complete: `ffmpeg exited unexpectedly session=…4561-2 code=None`, `restarting ffmpeg with backoff … attempt=1 backoff=100ms` (same pair for `…4556-1`), `ffmpeg completed (clean exit) … session=…4561-2`, `reaping idle transcode session session=…4561-2`. Nothing for `…4574-3`.
+- **Evidence** (seed 175): `transcoder.log`: `superseding stale same-title session at a new resume offset session=tx:movie:1:…5345-1` at 00:22:47.6; `gateway.log`: `POST /api/media/playback/movie/1 200 12046ms` at 00:22:59.6; session `…5367-3` then polled until 00:24:18 without a decodable segment; no transcoder line for it.
+- **Seed 175's passing replays are not clean passes.** The one inspected (128.6 s wall) shows the same stuck session: `superseding stale same-title session …5846-1` at 00:31:08.5, grant `200 12018ms`, then `reaping idle transcode session session=…5868-3` at 00:32:35.8, 87 s after it was created. Only then did the client's next grant get a new session (`POST /api/media/playback/movie/1 200 1045ms`), which played at once, 2 s inside the 90 s bound. `ffctl/spawns` shows a real ffmpeg was spawned for the stuck session (`27639 ok`); the transcoder logged neither its exit nor a restart. So the verdict depends on whether reap + re-grant lands before or after 90 s; the stuck session was there in every run looked at.
+- Cause not established. Common to both: the new session replaces a same-title session of the same member whose ffmpeg had been killed or had hung earlier in the run.
+
+## F6 — DVR: a recording whose ffmpeg dies mid-window is abandoned for the rest of the window
+
+- **Seed**: 131 (`dvr`). Reproduces **3/3**. Minimizer: the single fault is needed. One fault: `ff_kill @step3` (`kill -9` of the recorder's ffmpeg 20 s into a 50 s window).
+- **Invariant**: `dvr-resumes` (inside its window, with faults cleared, the recording is running again within two scheduler ticks).
+- **What happens**: the row goes to `failed` with `error="ffmpeg exited code=null signal=SIGKILL"` and stays there; the remaining ~30 s of the window are not recorded. Evidence: `notes.log` `dvr mid: status=failed error=ffmpeg exited code=null signal=SIGKILL` at both mid checks and at the end; one line in `ffctl/spawns` for the whole window.
+- **Is the invariant right?** The code does this on purpose: `dvr.rs` `finalize()` maps every exit that is not our SIGTERM or code 0 to terminal `failed`, and the error is visible to the client. It is kept as a finding rather than relaxed because the task's invariant is that an interrupted recording resumes, and the live remux path does relaunch its ffmpeg in place after the same kind of death. If terminal `failed` is the intended product behaviour, relax `dvr-resumes` to accept `failed` with a non-empty error.
+
+## Invariant and harness adjustments made while building
+
+All four were made before the counted batches started; none was made to turn a violation on main green.
+
+1. `temp-dirs-cleaned` first sampled the directories 1.5 s after the last ffmpeg exited. For a viewer who vanished, the transcoder keeps the session directory until its 30 s idle reaper runs, which is intended ("idle sessions are reaped 30s after the last heartbeat", ARCHITECTURE.md). The check now polls until the same bound the process check uses (25 s after stop, 60 s VOD / 125 s live after a vanish). Seen on seed 8 in a discarded early batch.
+2. `eof` originally ended every new connection while the fault was held. Two fast clean EOFs are the server's own definition of a dead channel (tagged for 10 minutes, `crates/iptv/src/streams.rs`), so `self-heal` on that channel would have contradicted intended behaviour. `eof` now fires once per fault and a plan carries at most one.
+3. `browser_live` teardown: closing Chromium is a vanish, so the stop bound was wrong for it. When the plan ends with `stop` the page now leaves the Live tab inside the SPA first (the player unmounts and releases its session); with `vanish` the browser is just closed and the vanish bound applies.
+4. The player check first looked at the first `<video>` on the page, which is a decorative background loop. It now picks the MSE (`blob:`) element.
+
+## What the batches measured
+
+From `sim/out/summary.json`:
+
+200 seeds, 0 harness errors. 183 pass, 17 violations:
+
+| invariant | seeds | finding |
+| --- | --- | --- |
+| `temp-dirs-cleaned` | 11 | F2 (10 seeds), F3 (1) |
+| `self-heal` | 3 | F5 (121, 175), F4 (141) |
+| `player-recovers` | 1 | F4 |
+| `dvr-complete-is-playable` | 1 | F1 |
+| `dvr-resumes` | 1 | F6 |
+
+By kind: live_watch 64, vod 49, zap 28, concurrent 25, browser_live 15, dvr 14, live_disk 5.
+Batch 1..40 (`--twice`, 5 jobs): 80 runs in 1440 s, 3.33 runs/min. Batch 41..200 (5 jobs): 160 runs in 2238 s, 4.29 runs/min.
+Scripted ("simulated") viewing time covered: 13,804 s.
+Replay determinism: 40 of 40 seeds run twice gave byte-identical canonical traces (two of them violations, identical both times).
+Outside that sample, replays of violating seeds changed verdict on 103, 121 and 141 (the races above), which `--replay` reports as nondeterministic.
