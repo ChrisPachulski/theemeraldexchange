@@ -225,7 +225,7 @@ impl Guarded for IptvRoute {
 
             // The household's tuner box: its address, scans and channel list.
             ListTuners | AddTuner | DiscoverTuners | TunerScanStatus | TunerScan | TunerLineup
-            | RefreshTunerLineup | SetTunerChannel => ADMIN,
+            | RefreshTunerLineup | SetTunerChannel | RemoveTuner => ADMIN,
 
             // Recordings are live TV; scheduling takes a provider connection
             // and disk from everyone.

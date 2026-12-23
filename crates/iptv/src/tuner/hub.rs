@@ -42,8 +42,9 @@
 //! ```
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::body::Bytes;
@@ -54,6 +55,7 @@ use tokio::time::Instant;
 use super::TunerChannel;
 use super::device::{DeviceClient, StreamRefusal, stream_refusal};
 use super::pool::{Lease, TunerPool};
+use super::sync::Mutex;
 use super::ts::{Indexer, Key, StreamInfo};
 
 /// How long a hub nobody holds stays open for whoever comes next.
@@ -266,7 +268,19 @@ impl Hub {
         let (at, wall) = (Instant::now(), SystemTime::now());
         let mut guard = self.st.lock().unwrap();
         let st = &mut *guard;
-        let (bytes, keys) = st.indexer.push(data);
+        // These bytes come off the air. Whatever a parser makes of them, the
+        // channel goes on for everybody who has it.
+        let parsed = catch_unwind(AssertUnwindSafe(|| st.indexer.push(data)));
+        let Ok((bytes, keys)) = parsed else {
+            tracing::error!(
+                channel = self.channel.stream_id,
+                "a piece of the broadcast could not be read; going on after it"
+            );
+            st.indexer = Indexer::starting_at(st.head);
+            let before = st.last_byte.as_ref().map_or(wall, |d| d.wall);
+            st.lost_since.get_or_insert(before);
+            return;
+        };
         if !bytes.is_empty() {
             if let Some(from) = st.lost_since.take() {
                 st.gap_seq += 1;
@@ -715,6 +729,11 @@ struct Registry {
     pool: TunerPool,
     client: DeviceClient,
     limits: Limits,
+    /// Where each channel is now: a device can get a new address while a hub
+    /// is open on it.
+    addresses: Mutex<HashMap<Id, String>>,
+    /// A device does not answer where it was.
+    unreachable: tokio::sync::Notify,
 }
 
 /// Every open hub of this process. Cheap to clone.
@@ -728,7 +747,20 @@ impl Hubs {
             pool,
             client,
             limits,
+            addresses: Mutex::default(),
+            unreachable: tokio::sync::Notify::new(),
         }))
+    }
+
+    /// Where the channels are, for hubs that dial again from now on.
+    pub fn set_addresses(&self, all: HashMap<Id, String>) {
+        *self.0.addresses.lock().unwrap() = all;
+    }
+
+    /// Resolves when a device in use could not be reached: it may have a new
+    /// address.
+    pub async fn unreachable(&self) {
+        self.0.unreachable.notified().await;
     }
 
     /// The running hub of `ch`, started now when there is none. The caller (or
@@ -806,8 +838,37 @@ async fn unwanted(reg: &Registry, hub: &Hub) {
     }
 }
 
+/// Takes the hub out of service when its task ends in a panic, so that its
+/// tuner is free and the next viewer gets a new hub.
+struct Unwound {
+    reg: Arc<Registry>,
+    hub: Arc<Hub>,
+    done: bool,
+}
+
+impl Drop for Unwound {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let ch = &self.hub.channel;
+        let id = (ch.device_id.clone(), ch.stream_id);
+        self.reg.pool.socket_closed(&id.0, id.1);
+        let mut hubs = self.reg.hubs.lock().unwrap();
+        if hubs.get(&id).is_some_and(|h| Arc::ptr_eq(h, &self.hub)) {
+            hubs.remove(&id);
+        }
+        self.hub.close();
+    }
+}
+
 async fn run(reg: Arc<Registry>, hub: Arc<Hub>) {
     let id = (hub.channel.device_id.clone(), hub.channel.stream_id);
+    let mut unwound = Unwound {
+        reg: reg.clone(),
+        hub: hub.clone(),
+        done: false,
+    };
     loop {
         tokio::select! {
             biased;
@@ -827,6 +888,7 @@ async fn run(reg: Arc<Registry>, hub: Arc<Hub>) {
             hubs.remove(&id);
         }
         hub.close();
+        unwound.done = true;
         return;
     }
 }
@@ -841,8 +903,11 @@ async fn upstream(reg: &Registry, hub: &Hub) {
     loop {
         reg.pool.wait_slot(dev, ch, SLOT_WAIT).await;
         let dialed = Instant::now();
+        let id = (dev.clone(), ch);
+        let now_at = reg.addresses.lock().unwrap().get(&id).cloned();
+        let url = now_at.unwrap_or_else(|| hub.channel.url.clone());
         let open = async {
-            let res = reg.client.open_stream(&hub.channel.url).await?;
+            let res = reg.client.open_stream(&url).await?;
             Ok::<_, reqwest::Error>(res)
         };
         let mut res = match tokio::time::timeout(lock_limit, open).await {
@@ -875,6 +940,7 @@ async fn upstream(reg: &Registry, hub: &Hub) {
                     timed_out,
                     "tuner stream did not open; dialing again"
                 );
+                reg.unreachable.notify_one();
                 if timed_out {
                     lock_limit = (lock_limit * 2).min(LOCK_TIMEOUT_MAX);
                 } else {

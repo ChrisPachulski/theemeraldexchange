@@ -267,6 +267,7 @@ route_table! {
         TunerLineup = Get "/api/iptv/tuners/{device}/lineup",
         RefreshTunerLineup = Post "/api/iptv/tuners/{device}/lineup",
         SetTunerChannel = Put "/api/iptv/tuners/{device}/channels/{stream_id}",
+        RemoveTuner = Delete "/api/iptv/tuners/{device}",
         DvrList = Get "/api/dvr/recordings",
         DvrSchedule = Post "/api/dvr/recordings",
         DvrGet = Get "/api/dvr/recordings/{id}",

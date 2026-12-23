@@ -22,6 +22,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// A lineup of a few hundred channels is ~100 KiB.
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const MAX_TUNERS: i64 = 16;
+/// Answers to one broadcast that are looked at.
+const MAX_REPLIES: usize = 32;
 
 const TYPE_DISCOVER_REQ: u16 = 0x0002;
 const TYPE_DISCOVER_RPY: u16 = 0x0003;
@@ -285,10 +287,18 @@ impl DeviceClient {
         self.get(&format!("{base}/discover.json")).await
     }
 
+    /// The DeviceID that answers at `host[:port]` now, if any does.
+    pub async fn id_at(&self, host: &str) -> Option<String> {
+        self.discover_at(&base_of_host(host)?).await.ok()?.device_id
+    }
+
     /// discover.json of `host[:port]`. The device is recorded at the BaseURL
     /// it reports; when that is not the address dialed, the BaseURL has to
-    /// answer as the same DeviceID before it is believed.
-    pub async fn discover(&self, host: &str) -> Result<Discovered, TunerError> {
+    /// answer as the same DeviceID before it is believed. `asked`: a person
+    /// named this host. For one that merely answered a broadcast the BaseURL
+    /// has to be on the very host dialed: nothing on the network gets this
+    /// service to use, and trust, another address on its say-so.
+    pub async fn discover(&self, host: &str, asked: bool) -> Result<Discovered, TunerError> {
         let dialed = base_of_host(host).ok_or(TunerError::BadHost)?;
         let d = self.discover_at(&dialed).await?;
         let device_id = d
@@ -307,6 +317,12 @@ impl DeviceClient {
                 TunerError::NotATuner("BaseURL is not a plain http origin".into())
             })?,
         };
+        let on = |base: &str| Url::parse(base).ok()?.host_str().map(String::from);
+        if !asked && on(&base_url) != on(&dialed) {
+            return Err(TunerError::NotATuner(
+                "BaseURL is not on the host that answered".into(),
+            ));
+        }
         if base_url != dialed {
             let again = self.discover_at(&base_url).await?;
             if again.device_id.as_deref() != Some(device_id.as_str()) {
@@ -551,6 +567,7 @@ pub async fn udp_discover(to: SocketAddr, wait: Duration) -> Vec<String> {
                 .and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_string()))
                 == Some(from.ip().to_string())
             && !found.contains(&base)
+            && found.len() < MAX_REPLIES
         {
             found.push(base);
         }

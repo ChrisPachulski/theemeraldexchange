@@ -31,6 +31,12 @@ struct Inner {
     /// What BaseURL claims (default: the truth).
     base_url: Mutex<Option<String>>,
     scanning: AtomicBool,
+    /// lineup_status.json fails.
+    status_broken: AtomicBool,
+    /// Reading the lineup starts a scan.
+    scan_on_read: AtomicBool,
+    /// Nothing answers here any more.
+    gone: AtomicBool,
     scans: Mutex<Vec<String>>,
     active: AtomicUsize,
     /// Tuners some other app holds.
@@ -75,6 +81,9 @@ fn refusal(status: StatusCode, error: &'static str) -> Response {
 }
 
 async fn discover(State(i): State<Arc<Inner>>) -> Response {
+    if i.gone.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let base = i
         .base_url
         .lock()
@@ -96,6 +105,9 @@ async fn discover(State(i): State<Arc<Inner>>) -> Response {
 }
 
 async fn lineup(State(i): State<Arc<Inner>>) -> Response {
+    if i.scan_on_read.load(Ordering::SeqCst) {
+        i.scanning.store(true, Ordering::SeqCst);
+    }
     let stream = i.stream_host.lock().unwrap().clone();
     let mut v = i.lineup.lock().unwrap().clone();
     for e in v.as_array_mut().into_iter().flatten() {
@@ -108,6 +120,9 @@ async fn lineup(State(i): State<Arc<Inner>>) -> Response {
 }
 
 async fn lineup_status(State(i): State<Arc<Inner>>) -> Response {
+    if i.status_broken.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let mut v = json!({"ScanInProgress": 0, "ScanPossible": 1, "Source": "Antenna",
         "SourceList": ["Antenna", "Cable"]});
     if i.scanning.load(Ordering::SeqCst) {
@@ -157,6 +172,9 @@ async fn status(State(i): State<Arc<Inner>>) -> Response {
 }
 
 async fn stream(State(i): State<Arc<Inner>>, Path(ch): Path<String>) -> Response {
+    if i.gone.load(Ordering::SeqCst) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     i.stream_hits.lock().unwrap().push(ch.clone());
     let number = ch.strip_prefix('v').unwrap_or(&ch).to_string();
     let found = i.lineup.lock().unwrap().as_array().and_then(|a| {
@@ -214,6 +232,9 @@ impl MockTuner {
             lineup: Mutex::new(lineup_entries),
             base_url: Mutex::new(None),
             scanning: AtomicBool::new(false),
+            status_broken: AtomicBool::new(false),
+            scan_on_read: AtomicBool::new(false),
+            gone: AtomicBool::new(false),
             scans: Mutex::default(),
             active: AtomicUsize::new(0),
             external: AtomicUsize::new(0),
@@ -258,6 +279,22 @@ impl MockTuner {
     /// Make discover.json claim another BaseURL.
     pub fn claim_base_url(&self, base: &str) {
         *self.inner.base_url.lock().unwrap() = Some(base.to_string());
+    }
+
+    pub fn break_status(&self, broken: bool) {
+        self.inner.status_broken.store(broken, Ordering::SeqCst);
+    }
+
+    /// A scan starts while the lineup is being read.
+    pub fn scan_on_read(&self, on: bool) {
+        self.inner.scan_on_read.store(on, Ordering::SeqCst);
+        self.inner.scanning.store(false, Ordering::SeqCst);
+    }
+
+    /// It got another address: nothing answers at this one any more.
+    pub fn leave(&self) {
+        self.inner.gone.store(true, Ordering::SeqCst);
+        self.cut();
     }
 
     /// The scan ends with `entries` as the new lineup.

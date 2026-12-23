@@ -346,7 +346,8 @@ impl Recipe {
     fn fps(&self) -> f64 {
         let v = self.info.video;
         let (n, d) = v.map(|v| v.fps).filter(|(n, _)| *n > 0).unwrap_or((30, 1));
-        let fps = n as f64 / d as f64;
+        // A broadcast can claim any rate at all.
+        let fps = (n as f64 / d.max(1) as f64).clamp(1.0, 120.0);
         if v.is_none_or(|v| v.interlaced) {
             // Film coded at 23.976 with repeat flags is 29.97 on air.
             if fps < 24.5 { 60.0 } else { fps * 2.0 }
@@ -983,6 +984,15 @@ impl Remux {
     }
 }
 
+/// An outcome as the history table knows it. Both of these are the same thing
+/// there: the encoder was replaced by one with other settings.
+fn recorded(outcome: &'static str) -> &'static str {
+    match outcome {
+        "too_slow" | "format" => "reencode",
+        other => other,
+    }
+}
+
 fn signal(child: &Child, sig: i32) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
@@ -1252,6 +1262,7 @@ async fn supervise(
         );
         resume = std::fs::metadata(&plan.manifest_path).is_ok();
         if let Some(tx) = sh.history.get() {
+            run.outcome = recorded(run.outcome);
             run.ended_ms = chrono::Utc::now().timestamp_millis();
             run.lived_ms = lived.as_millis() as i64;
             run.retry_spawned = again;

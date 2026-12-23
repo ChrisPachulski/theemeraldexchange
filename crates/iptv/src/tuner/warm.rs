@@ -15,7 +15,6 @@
 //! device for [`BACK_OFF`] after it says another app has its tuners.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use sqlx::SqlitePool;
@@ -23,6 +22,7 @@ use tokio::time::Instant;
 
 use super::device::StreamRefusal;
 use super::pool::{Lease, Purpose};
+use super::sync::Mutex;
 use super::{TunerError, Tuners, store};
 
 /// An intent not renewed for this long is over.

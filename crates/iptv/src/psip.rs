@@ -451,6 +451,19 @@ pub struct Guide {
     pub undecodable: usize,
 }
 
+/// What one stream can make this keep. A real one has some dozens of channels,
+/// 128 event tables of three hours each and as many text tables.
+const MAX_CHANNELS: usize = 512;
+const MAX_TABLE_PIDS: usize = 300;
+const MAX_EVENTS: usize = 8_000;
+
+/// Store under `key` unless that is one too many. What is known is updated.
+fn keep<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, value: V, most: usize) {
+    if map.len() < most || map.contains_key(&key) {
+        map.insert(key, value);
+    }
+}
+
 /// A PSIP reader: feed it transport stream bytes in any chunks.
 pub struct Psip {
     tables: Tables,
@@ -463,7 +476,7 @@ pub struct Psip {
     /// (source_id, event_id) -> event.
     events: BTreeMap<(u16, u16), Event>,
     /// (source_id, event_id) -> description.
-    texts: HashMap<(u16, u16), String>,
+    texts: BTreeMap<(u16, u16), String>,
     stt: Option<(u32, u8)>,
     undecodable: usize,
     /// Packets seen on a PSIP PID.
@@ -479,7 +492,7 @@ impl Psip {
             table_pids: HashMap::new(),
             channels: BTreeMap::new(),
             events: BTreeMap::new(),
-            texts: HashMap::new(),
+            texts: BTreeMap::new(),
             stt: None,
             undecodable: 0,
             packets: 0,
@@ -569,10 +582,14 @@ impl Psip {
             let descriptors = usize::from(r.u16()? & 0x0FFF);
             r.bytes(descriptors)?;
             // EIT-0..127, event ETT-0..127, channel ETT.
-            if matches!(table_type, 0x0100..=0x017F | 0x0200..=0x027F | 0x0004) {
+            if matches!(table_type, 0x0100..=0x017F | 0x0200..=0x027F | 0x0004)
+                && pids.len() < MAX_TABLE_PIDS
+            {
                 pids.insert(pid, table_type);
             }
         }
+        self.assemblers
+            .retain(|pid, _| *pid == BASE_PID || pids.contains_key(pid));
         self.table_pids = pids;
         Some(())
     }
@@ -614,7 +631,7 @@ impl Psip {
                 access_controlled: flags & 0x2000 != 0,
                 hidden: flags & 0x1000 != 0,
             };
-            self.channels.insert((major, minor), channel);
+            keep(&mut self.channels, (major, minor), channel, MAX_CHANNELS);
         }
         Some(())
     }
@@ -656,7 +673,7 @@ impl Psip {
             });
         }
         for e in events {
-            self.events.insert((source_id, e.event_id), e);
+            keep(&mut self.events, (source_id, e.event_id), e, MAX_EVENTS);
         }
         Some(())
     }
@@ -671,7 +688,7 @@ impl Psip {
         let source_id = (etm_id >> 16) as u16;
         let event_id = ((etm_id >> 2) & 0x3FFF) as u16;
         if let Ok(Some(text)) = multiple_string(&body[4..], &self.tables) {
-            self.texts.insert((source_id, event_id), text);
+            keep(&mut self.texts, (source_id, event_id), text, MAX_EVENTS);
         }
         Some(())
     }
@@ -1179,6 +1196,63 @@ pub(crate) mod tests {
         assert_eq!(g.undecodable, 1);
         assert_eq!(g.programmes.len(), 1);
         assert_eq!(g.programmes[0].title, "plain");
+    }
+
+    #[test]
+    fn a_stream_cannot_make_it_remember_without_end() {
+        let mut p = Psip::new(Tables::default());
+        let mut c = 0u8;
+        let pids: Vec<(u16, u16)> = (0..350).map(|i| (0x0100, 0x0400 + i)).collect();
+        p.push(&packets(BASE_PID, &[mgt(&pids)], &mut c));
+        assert_eq!(p.table_pids.len(), MAX_TABLE_PIDS);
+        let mut ch = 0u8;
+        for source in 0..1200u16 {
+            let events: Vec<_> = (0..10)
+                .map(|i| (i, 1000 * u32::from(i), 60, mss("x")))
+                .collect();
+            p.push(&packets(0x0400, &[eit(source, &events)], &mut ch));
+            let texts: Vec<_> = (0..10).map(|i| ett(source, i, "y")).collect();
+            p.push(&packets(0x0400, &texts, &mut ch));
+            let name = [("Z", source % 1000, source / 1000, source)];
+            p.push(&packets(BASE_PID, &[vct(&name)], &mut c));
+        }
+        assert_eq!(
+            (p.channels.len(), p.events.len(), p.texts.len()),
+            (MAX_CHANNELS, MAX_EVENTS, MAX_EVENTS)
+        );
+        // What it has is still kept up to date.
+        p.push(&packets(
+            0x0400,
+            &[eit(0, &[(0, 7, 60, mss("new"))])],
+            &mut ch,
+        ));
+        assert_eq!(p.events[&(0, 0)].title.as_deref(), Some("new"));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn no_damaged_table_breaks_it(
+            hits in proptest::collection::vec((0usize..1_000_000, proptest::num::u8::ANY), 0..80),
+            noise in proptest::collection::vec(proptest::num::u8::ANY, 0..300),
+            step in 1usize..500,
+        ) {
+            let mut d = sample_stream();
+            let n = d.len();
+            for (at, b) in hits {
+                d[at % n] = b;
+            }
+            d.extend(packets(BASE_PID, std::slice::from_ref(&noise), &mut 3));
+            let mut p = Psip::new(Tables::with(&toy_table(), &toy_table()));
+            for c in d.chunks(step) {
+                p.push(c);
+            }
+            // A checksum keeps most damage out: straight to the tables, too.
+            for table in [TABLE_MGT, TABLE_TVCT, TABLE_STT, TABLE_EIT, TABLE_ETT] {
+                p.section(&section(table, 1, &noise));
+            }
+            let _ = multiple_string(&noise, &p.tables);
+            p.guide();
+        }
     }
 
     #[test]

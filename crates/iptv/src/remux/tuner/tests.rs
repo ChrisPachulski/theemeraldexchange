@@ -277,3 +277,25 @@ fn segments_never_outgrow_what_a_player_has_in_hand() {
         );
     }
 }
+
+/// Every outcome a tuner encoder can end with is one the table accepts.
+#[tokio::test]
+async fn every_outcome_can_be_stored() {
+    let (db, _dir) = crate::catalog::tests::pool().await;
+    for o in ["stop", "stall", "too_slow", "format", "eof", "error"] {
+        let run = history::Run {
+            outcome: recorded(o),
+            provider_sent: "video",
+            ..Default::default()
+        };
+        run.write(&db).await.unwrap_or_else(|e| panic!("{o}: {e}"));
+    }
+    let kept: Vec<String> = sqlx::query_scalar("SELECT outcome FROM remux_runs ORDER BY id")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept,
+        ["stop", "stall", "reencode", "reencode", "eof", "error"]
+    );
+}

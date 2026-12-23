@@ -322,6 +322,67 @@ async fn an_ended_hub_ends_its_readers() {
 
 // ---- the upstream task ------------------------------------------------------------
 
+#[tokio::test(start_paused = true)]
+async fn a_broadcast_that_breaks_the_parser_costs_that_piece_and_nothing_else() {
+    let mut rig = Rig::new(Limits::default());
+    rig.push();
+    let mut view = rig.hub.reader(Join::Latest, false);
+    let mut record = rig.hub.reader(Join::Oldest, true);
+    drain(&mut view);
+    drain(&mut record);
+    rig.hub.push(crate::tuner::ts::tests::POISON);
+    rig.push();
+    rig.push();
+    for r in [&mut view, &mut record] {
+        let (data, events) = drain(r);
+        assert_eq!(gaps(&events).len(), 1, "and it is told");
+        assert!(data.len() >= rig.gop);
+    }
+    assert!(
+        rig.hub.key_from(rig.gop as u64).is_some(),
+        "offsets still fit"
+    );
+    // Leaving, and joining, still work.
+    drop(view);
+    assert_eq!(rig.hub.status().readers, 1);
+    assert!(rig.hub.reader(Join::Latest, false).ready().is_some());
+}
+
+#[tokio::test]
+async fn a_hub_whose_task_panics_gives_its_tuner_back() {
+    let (hubs, pool, _dev, ch) = hubs(1).await;
+    let lease = pool
+        .join("A", ch.stream_id, Purpose::Live, "live:1")
+        .unwrap();
+    let hub = Hub::new(ch.clone(), Limits::default());
+    let (reg, h) = (hubs.0.clone(), hub.clone());
+    reg.hubs
+        .lock()
+        .unwrap()
+        .insert(("A".into(), ch.stream_id), hub.clone());
+    pool.wait_slot("A", ch.stream_id, Duration::ZERO).await;
+    let died = tokio::spawn(async move {
+        let _guard = Unwound {
+            reg,
+            hub: h.clone(),
+            done: false,
+        };
+        let _held = h.st.lock().unwrap();
+        panic!("made to");
+    })
+    .await;
+    assert!(died.is_err());
+    assert!(hub.is_closed() && hubs.get("A", ch.stream_id).is_none());
+    drop(lease);
+    assert_eq!(pool.in_use("A"), 0);
+    // The next viewer gets a new one that works.
+    let _lease = pool
+        .join("A", ch.stream_id, Purpose::Live, "live:2")
+        .unwrap();
+    let next = hubs.open(&ch);
+    until("data again", || next.phase() == Phase::Live).await;
+}
+
 async fn hubs(tuners: usize) -> (Hubs, TunerPool, MockTuner, TunerChannel) {
     let dev = MockTuner::start(
         "A",

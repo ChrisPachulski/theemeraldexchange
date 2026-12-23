@@ -56,6 +56,7 @@ pub mod device;
 pub mod hub;
 pub mod pool;
 pub mod store;
+mod sync;
 pub mod ts;
 pub mod warm;
 
@@ -67,7 +68,8 @@ pub(crate) mod mock;
 mod tests;
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -83,6 +85,7 @@ pub use device::{DeviceClient, Discovered, LineupEntry, ScanStatus, TunerStatus}
 pub use hub::{Hub, Hubs};
 pub use pool::{Lease, LeaseInfo, Purpose, TunerBusy, TunerPool};
 pub use store::{DeviceRow, ImportStats, LineupRow};
+use sync::Mutex;
 
 /// First id of the tuner range. Xtream ids are provider stream numbers (the
 /// largest source block seen starts at 400_000_000); nothing gets near 9e12,
@@ -99,6 +102,8 @@ pub const ANTENNA_CATEGORY_ID: i64 = TUNER_ID_BASE;
 pub const ANTENNA_CATEGORY_NAME: &str = "Antenna";
 /// Rediscover and refresh lineups this often.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(10 * 60);
+/// And, when a device in use does not answer, at most this often.
+const LOOK_AGAIN: Duration = Duration::from_secs(15);
 /// A scan is watched this long before the watcher gives up.
 const SCAN_WATCH_LIMIT: Duration = Duration::from_secs(20 * 60);
 const SCAN_POLL: Duration = if cfg!(test) {
@@ -231,6 +236,12 @@ pub enum TunerError {
     /// Viewers or recordings hold tuners; a scan would take them.
     InUse,
     ScanNotPossible,
+    /// Enough devices were found by themselves.
+    TooMany,
+    /// An admin removed it; only naming it brings it back.
+    Removed,
+    /// It is in HDHOMERUN_HOSTS, which would bring it back.
+    Configured,
     Db(String),
 }
 
@@ -244,6 +255,9 @@ impl std::fmt::Display for TunerError {
             TunerError::UnknownChannel => f.write_str("unknown_channel"),
             TunerError::InUse => f.write_str("tuner_in_use"),
             TunerError::ScanNotPossible => f.write_str("scan_not_possible"),
+            TunerError::TooMany => f.write_str("too_many_tuners"),
+            TunerError::Removed => f.write_str("tuner_removed"),
+            TunerError::Configured => f.write_str("tuner_configured"),
             TunerError::Db(e) => write!(f, "db: {e}"),
         }
     }
@@ -289,6 +303,8 @@ pub struct Tuners {
     /// Devices whose scan a watcher task is following.
     scans: Mutex<HashSet<String>>,
     refreshing: tokio::sync::Mutex<()>,
+    /// Devices stored, as of the last [`Tuners::load`].
+    known: AtomicUsize,
 }
 
 type OnWarm = Box<dyn Fn(Vec<Arc<Hub>>) + Send + Sync>;
@@ -324,7 +340,14 @@ impl Tuners {
             broadcast: Mutex::new(device::BROADCAST),
             scans: Mutex::default(),
             refreshing: tokio::sync::Mutex::new(()),
+            known: AtomicUsize::new(0),
         }
+    }
+
+    /// A tuner is stored. Without one there is nothing to keep warm and nobody
+    /// to fetch a guide for.
+    pub fn any(&self) -> bool {
+        self.known.load(Ordering::Relaxed) > 0
     }
 
     /// HDHOMERUN_DISCOVER, for the admin UI.
@@ -357,18 +380,38 @@ impl Tuners {
             let base = Url::parse(&d.base_url).ok().map(|u| authority_of(&u));
             base.into_iter().chain(d.stream_authority.clone())
         }));
+        self.known.store(devices.len(), Ordering::Relaxed);
+        self.hubs.set_addresses(store::addresses(db).await?);
         Ok(devices)
     }
 
     /// Dial `host` (`host[:port]`), check it answers as a tuner, record it and
-    /// import its lineup.
+    /// import its lineup. `origin`: "configured", "manual" (both name the
+    /// host), or "discovered".
+    ///
+    /// A DeviceID is no secret, so another machine can claim to be a known
+    /// device. It is only believed to have moved when [`Tuners::moved`].
     pub async fn add_host(
         &self,
         db: &SqlitePool,
         host: &str,
         origin: &str,
     ) -> Result<DeviceRow, TunerError> {
-        let found = self.client.discover(host).await?;
+        let asked = origin != "discovered";
+        let found = self.client.discover(host, asked).await?;
+        if !asked && store::is_removed(db, &found.device_id).await? {
+            return Err(TunerError::Removed);
+        }
+        if let Some(old) = store::device(db, &found.device_id).await?
+            && old.base_url != found.base_url
+            && !self.moved(&old, origin).await
+        {
+            tracing::warn!(
+                device = old.device_id,
+                "another address answers as this tuner, which is still where it was; ignored"
+            );
+            return Ok(old);
+        }
         let row = store::upsert_device(db, &found, origin, &now_iso()).await?;
         self.load(db).await?;
         // A device that is mid-scan or briefly deaf is still a device.
@@ -378,6 +421,52 @@ impl Tuners {
         store::device(db, &row.device_id)
             .await?
             .ok_or(TunerError::UnknownDevice)
+    }
+
+    /// Has `old` left its address? What HDHOMERUN_HOSTS names is right in any
+    /// case; what an admin names unless a configured host still answers as the
+    /// device; what merely turned up only when the old address does not either.
+    async fn moved(&self, old: &DeviceRow, origin: &str) -> bool {
+        if origin == "configured" {
+            return true;
+        }
+        if self.configured(&old.device_id).await {
+            return false;
+        }
+        let there = match device::host_of(&old.base_url) {
+            Some(h) => self.client.id_at(&h).await,
+            None => None,
+        };
+        origin == "manual" || there.as_deref() != Some(old.device_id.as_str())
+    }
+
+    /// One of HDHOMERUN_HOSTS answers as this device.
+    async fn configured(&self, device_id: &str) -> bool {
+        for h in &self.hosts {
+            if self.client.id_at(h).await.as_deref() == Some(device_id) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Forget a device. Refused while somebody watches or records with it, and
+    /// for one that HDHOMERUN_HOSTS would bring back.
+    pub async fn remove(&self, db: &SqlitePool, device_id: &str) -> Result<(), TunerError> {
+        let dev = store::device(db, device_id)
+            .await?
+            .ok_or(TunerError::UnknownDevice)?;
+        let named = device::host_of(&dev.base_url).is_some_and(|h| self.hosts.contains(&h));
+        if named || self.configured(device_id).await {
+            return Err(TunerError::Configured);
+        }
+        self.leases.release_idle(device_id);
+        if !self.leases.leases(Some(device_id)).is_empty() {
+            return Err(TunerError::InUse);
+        }
+        store::remove(db, device_id, &now_iso()).await?;
+        self.load(db).await?;
+        Ok(())
     }
 
     /// Fetch the device's lineup and import it. Protected entries are counted
@@ -390,14 +479,17 @@ impl Tuners {
         let dev = store::device(db, device_id)
             .await?
             .ok_or(TunerError::UnknownDevice)?;
+        // A lineup read during a scan is partial: add what it has, prune
+        // nothing. Only a device that said it was idle on both sides of the
+        // reading gave a whole one.
+        let idle = async || {
+            let status = self.client.lineup_status(&dev.base_url).await;
+            status.is_ok_and(|s| !s.in_progress)
+        };
+        let before = idle().await;
         let entries = self.client.lineup(&dev.lineup_url).await?;
-        // A lineup read during a scan is partial: add what it has, prune nothing.
-        let scanning = self
-            .client
-            .lineup_status(&dev.base_url)
-            .await
-            .is_ok_and(|s| s.in_progress);
-        let stats = store::import_lineup(db, &dev, &entries, !scanning, &now_iso()).await?;
+        let whole = before && idle().await;
+        let stats = store::import_lineup(db, &dev, &entries, whole, &now_iso()).await?;
         self.load(db).await?;
         Ok(stats)
     }
@@ -450,6 +542,7 @@ impl Tuners {
                         out.devices.push(d.device_id);
                     }
                 }
+                Err(TunerError::Removed) => {}
                 Err(e) => {
                     tracing::warn!(host, "tuner did not answer: {e}");
                     out.failed.push(format!("{host}: {e}"));
@@ -624,16 +717,28 @@ pub fn spawn(tuners: Arc<Tuners>, db: SqlitePool) -> Option<tokio::task::JoinHan
     Some(tokio::spawn(async move {
         let mut tick = tokio::time::interval(REFRESH_EVERY);
         let mut warm = tokio::time::interval(warm::EVERY);
+        let mut looked = tokio::time::Instant::now();
         loop {
             tokio::select! {
                 _ = tick.tick() => {}
+                // Somebody is watching or recording from a device that is gone:
+                // it may have a new address already.
+                () = tuners.hubs.unreachable() => {
+                    if looked.elapsed() < LOOK_AGAIN {
+                        continue;
+                    }
+                }
                 _ = warm.tick() => {
+                    if !tuners.any() {
+                        continue;
+                    }
                     if let Err(e) = tuners.warm(&db).await {
                         tracing::warn!("warming tuners failed: {e}");
                     }
                     continue;
                 }
             }
+            looked = tokio::time::Instant::now();
             let r = tuners.refresh(&db).await;
             if !r.devices.is_empty() || !r.failed.is_empty() {
                 tracing::info!(

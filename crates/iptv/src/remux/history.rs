@@ -43,7 +43,7 @@ impl Remux {
 }
 
 impl Run {
-    async fn write(self, pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    pub(super) async fn write(self, pool: &SqlitePool) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO remux_runs \
              (ended_ms,lived_ms,first_segment_ms,segments,clock_warning,static_picture,resumed,retry_spawned,outcome,provider_sent,http_status,first_listed_ms) \

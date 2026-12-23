@@ -53,13 +53,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use serde::Serialize;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use super::sync::Mutex;
 use crate::concurrency::Tracker;
 
 /// A live lease nobody has pulled bytes on for this long is idle (the remux
