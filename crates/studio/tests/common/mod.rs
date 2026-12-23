@@ -86,6 +86,8 @@ pub fn test_config(dir: &std::path::Path) -> Config {
         argon2_m_kib: 8,
         argon2_t: 1,
         x264_preset: "ultrafast".into(),
+        payments: studio::billing::payments::PaymentsChoice::Test,
+        billing_clock_control: true,
         ..Config::default()
     }
 }
@@ -213,6 +215,18 @@ impl Harness {
         }
     }
 
+    /// Restart: everything in memory is gone, the files are opened again.
+    pub async fn restart(self) -> Harness {
+        let Harness { state, app, dir } = self;
+        let cfg = state.cfg.clone();
+        drop(app);
+        state.db.close().await;
+        drop(state);
+        let state = AppState::open(cfg).await.expect("state");
+        let app = studio::routes::app(state.clone());
+        Harness { state, app, dir }
+    }
+
     pub fn operator(&self) -> Vec<(String, String)> {
         vec![("authorization".into(), format!("Bearer {OPERATOR_TOKEN}"))]
     }
@@ -242,6 +256,13 @@ pub struct Fixture {
     pub plan: String,
     pub subscription: String,
     pub job: String,
+    /// Set by [`seed_billing`]: a member with a paid subscription, a rental,
+    /// a refund and a payout behind them, and the plan they are on.
+    pub billed_id: String,
+    pub billed_plan: String,
+    /// Prices that occur nowhere else, as they appear in JSON. They end up in
+    /// invoices, charges, ledger totals and payouts.
+    pub amounts: Vec<String>,
 }
 
 impl Fixture {
@@ -259,7 +280,13 @@ impl Fixture {
             self.plan.clone(),
             self.subscription.clone(),
             self.job.clone(),
+            self.billed_id.clone(),
+            self.billed_plan.clone(),
         ]
+        .into_iter()
+        .chain(self.amounts.clone())
+        .filter(|s| !s.is_empty())
+        .collect()
     }
 }
 
@@ -494,7 +521,82 @@ pub async fn seed_tenant(
         plan: plan.id,
         subscription: sub.id,
         job,
+        billed_id: String::new(),
+        billed_plan: String::new(),
+        amounts: Vec::new(),
     }
+}
+
+/// Give a tenant real billing history with canaries in it: the payment token,
+/// the request keys, the plan's name, and amounts found nowhere else.
+pub async fn seed_billing(h: &Harness, f: &mut Fixture) {
+    use studio::billing::What;
+    let (price, rent) = match f.tag {
+        "AAA" => (4_440_222, 3_330_888),
+        _ => (5_550_333, 6_660_999),
+    };
+    let low = f.tag.to_lowercase();
+    let user =
+        f.db.create_user(
+            &format!("{}@{low}.test", canary(f.tag, "ADM", "billed")),
+            &canary(f.tag, "ADM", "billedname"),
+            Role::Member,
+            None,
+        )
+        .await
+        .unwrap();
+    let plan =
+        f.db.create_plan(&canary(f.tag, "CAT", "billedplan"), price, "USD", "month")
+            .await
+            .unwrap();
+    let usd = studio_billing::Currency::Usd;
+    f.db.set_offer(&f.video_paid, Some(2 * 86_400), true, Some(rent), usd)
+        .await
+        .unwrap();
+    let token = canary(f.tag, "ADM", "cardtoken");
+    h.state
+        .billing
+        .test_payments()
+        .unwrap()
+        .sim(&f.id)
+        .unwrap()
+        .lock()
+        .unwrap()
+        .register_card(&token, studio_billing::SimCard::good());
+    let offer = f.db.offers_for(&f.video_paid).await.unwrap()[0]
+        .spec()
+        .unwrap();
+    let me = || user.id.clone();
+    for (i, what) in [
+        What::SetCard { user: me(), token },
+        What::Subscribe {
+            user: me(),
+            plan: studio::db::plan_spec(&plan).unwrap(),
+            trial_days: None,
+            coupon: None,
+        },
+        What::Buy {
+            user: me(),
+            offer,
+            once: true,
+        },
+        What::Refund {
+            user: me(),
+            charge: 0,
+            amount: Some(77),
+        },
+        What::Payout,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("{}-{i}", canary(f.tag, "ADM", "requestkey"));
+        h.state.billing.run(&f.db, &key, what).await.unwrap();
+    }
+    let w = f.db.billing_payouts().await.unwrap();
+    f.billed_id = user.id;
+    f.billed_plan = plan.id;
+    f.amounts = vec![price.to_string(), rent.to_string(), w[0].1.to_string()];
 }
 
 /// Add one more published, packaged, paid video to a seeded tenant.
@@ -540,6 +642,11 @@ pub fn tenant_files(h: &Harness, tenant: &TenantId) -> std::collections::BTreeMa
     let root = h.dir.path().join("media").join("t").join(tenant.as_str());
     let mut out = std::collections::BTreeMap::new();
     walk(&root, &root, &mut out);
+    // What the payment provider was asked to do for this tenant.
+    let sim = format!("test-payments/{}.jsonl", tenant.as_str());
+    if let Ok(log) = std::fs::read(h.dir.path().join(&sim)) {
+        out.insert(sim, log);
+    }
     out
 }
 

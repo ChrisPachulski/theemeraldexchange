@@ -39,6 +39,9 @@ muts=[
  ('engine.rs','            if at > to {\n                break;\n            }','            if at >= to {\n                break;\n            }','command at the renewal second runs before the renewal'),
  ('engine.rs','if sub.cancel_at_period_end {\n            if let Some(inv) = sub.open_invoice','if sub.cancel_at_period_end && !sub.paused {\n            if let Some(inv) = sub.open_invoice','cancel at period end ignored while paused'),
  ('engine.rs','sub.current_price = price;\n        sub.imported_pending = false;','sub.imported_pending = false;','renewal does not update current price'),
+ ('engine.rs','if (1..minimum).contains(&(total - a)) {','if (1..=minimum).contains(&(total - a)) {','an invoice of exactly the minimum is carried, not charged'),
+ ('engine.rs','                a = total;\n            }','                a = total;\n                m.credit_balance = total;\n            }','a small amount is forgiven instead of carried'),
+ ('engine.rs','        s.anchor = anchor;\n        s.end_months = 0;','        s.end_months = 0;','a corrected import keeps the old billing day'),
 ]
 caught=0
 for f,old,new,name in muts:

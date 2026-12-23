@@ -95,8 +95,11 @@ pub struct SimProvider {
     cards: BTreeMap<String, SimCard>,
     customers: Vec<Option<String>>,
     charges: Vec<SimCharge>,
-    charge_keys: BTreeMap<String, ChargeOutcome>,
+    /// Key -> (customer, amount, answer).
+    charge_keys: BTreeMap<String, (String, i64, ChargeOutcome)>,
     refund_keys: BTreeMap<String, String>,
+    customer_keys: BTreeMap<String, usize>,
+    payout_keys: BTreeMap<String, String>,
     refunds: u64,
     payouts: u64,
     disputes: u64,
@@ -118,6 +121,8 @@ impl SimProvider {
             charges: Vec::new(),
             charge_keys: BTreeMap::new(),
             refund_keys: BTreeMap::new(),
+            customer_keys: BTreeMap::new(),
+            payout_keys: BTreeMap::new(),
             refunds: 0,
             payouts: 0,
             disputes: 0,
@@ -141,6 +146,11 @@ impl SimProvider {
             self.charges.len(),
             self.charges.iter().map(|c| c.amount).sum(),
         )
+    }
+
+    /// Number of payouts made here.
+    pub fn payouts(&self) -> u64 {
+        self.payouts
     }
 
     /// The simulated clock.
@@ -260,9 +270,17 @@ impl SimProvider {
 }
 
 impl PaymentProvider for SimProvider {
-    fn create_customer(&mut self, _req: &CreateCustomer) -> Result<CustomerRef, ProviderError> {
-        self.customers.push(None);
-        Ok(CustomerRef(format!("cus_sim_{}", self.customers.len() - 1)))
+    fn create_customer(&mut self, req: &CreateCustomer) -> Result<CustomerRef, ProviderError> {
+        let n = match self.customer_keys.get(&req.idempotency_key) {
+            Some(n) => *n,
+            None => {
+                self.customers.push(None);
+                let n = self.customers.len() - 1;
+                self.customer_keys.insert(req.idempotency_key.clone(), n);
+                n
+            }
+        };
+        Ok(CustomerRef(format!("cus_sim_{n}")))
     }
 
     fn attach_payment_method(
@@ -287,15 +305,23 @@ impl PaymentProvider for SimProvider {
     }
 
     fn charge(&mut self, req: &ChargeRequest) -> Result<ChargeOutcome, ProviderError> {
-        if let Some(prev) = self.charge_keys.get(&req.idempotency_key) {
+        if let Some((customer, amount, prev)) = self.charge_keys.get(&req.idempotency_key) {
+            // As Stripe does: a key belongs to one request.
+            if (customer, *amount) != (&req.customer.0, req.amount.amount) {
+                return Err(ProviderError::new(
+                    "idempotency_error",
+                    "this key was used for a different charge",
+                ));
+            }
             return Ok(prev.clone());
         }
         self.advance(req.at);
         self.charge_attempts += 1;
-        if req.amount.amount <= 0 {
+        // As Stripe does: below the currency's minimum there is no charge.
+        if req.amount.amount < req.amount.currency.minimum_charge() {
             return Err(ProviderError::new(
                 "amount_too_small",
-                "amount must be positive",
+                "amount is below the smallest possible charge",
             ));
         }
         let idx: usize = req
@@ -333,8 +359,10 @@ impl PaymentProvider for SimProvider {
                 }
             },
         };
-        self.charge_keys
-            .insert(req.idempotency_key.clone(), outcome.clone());
+        self.charge_keys.insert(
+            req.idempotency_key.clone(),
+            (req.customer.0.clone(), req.amount.amount, outcome.clone()),
+        );
         Ok(outcome)
     }
 
@@ -368,8 +396,14 @@ impl PaymentProvider for SimProvider {
     }
 
     fn payout(&mut self, req: &PayoutRequest) -> Result<String, ProviderError> {
+        if let Some(prev) = self.payout_keys.get(&req.idempotency_key) {
+            return Ok(prev.clone());
+        }
         self.advance(req.at);
         self.payouts += 1;
-        Ok(format!("po_sim_{}", self.payouts - 1))
+        let id = format!("po_sim_{}", self.payouts - 1);
+        self.payout_keys
+            .insert(req.idempotency_key.clone(), id.clone());
+        Ok(id)
     }
 }

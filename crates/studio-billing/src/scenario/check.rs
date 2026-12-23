@@ -101,6 +101,12 @@ pub fn check(params: GenParams, opts: RunOptions, out: &Path, with_oracle: bool)
         if i.credit_applied > 0 {
             bump("invoice with member credit applied");
         }
+        if i.total > 0 && i.credit_applied == i.total && i.status == InvoiceStatus::Paid {
+            bump("invoice paid without a charge (credit, or too small to charge)");
+        }
+        if i.credit_applied < 0 {
+            bump("invoice collecting an earlier small amount");
+        }
         if i.attempts.len() > 1 && i.status == InvoiceStatus::Paid {
             bump("invoice recovered after a failed attempt");
         }
@@ -137,6 +143,11 @@ pub fn check(params: GenParams, opts: RunOptions, out: &Path, with_oracle: bool)
         }
         if c.dispute.is_some() {
             bump("charge disputed");
+        }
+    }
+    for m in engine.members() {
+        if m.credit_balance < 0 {
+            bump("member left owing a small amount");
         }
     }
     bump("purchases/rentals");

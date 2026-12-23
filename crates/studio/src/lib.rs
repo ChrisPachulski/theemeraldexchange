@@ -2,6 +2,8 @@
 
 pub mod api;
 pub mod auth;
+pub mod billing;
+pub mod billing_api;
 pub mod branding;
 pub mod config;
 pub mod db;

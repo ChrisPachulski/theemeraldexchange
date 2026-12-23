@@ -30,6 +30,10 @@ button,.btn{padding:.5rem 1rem;border:0;border-radius:8px;background:var(--prima
 button.secondary{background:transparent;color:var(--primary);border:1px solid var(--primary)}
 button.small{padding:.2rem .6rem;font-size:.85rem}
 .notice{padding:.75rem 1rem;border-radius:8px;background:color-mix(in srgb,var(--accent) 25%,var(--bg));margin:1rem 0}
+.testmode{border:2px dashed var(--accent)}
+.body{padding:.75rem 1rem}
+.card.body p{margin:.3rem 0}
+.card.body .btn,.card.body .row{margin-top:.5rem}
 .error{color:#b91c1c;font-weight:600}
 table{border-collapse:collapse;width:100%}
 th,td{text-align:left;padding:.45rem .6rem;border-bottom:1px solid color-mix(in srgb,var(--text) 15%,transparent);vertical-align:top;font-size:.92rem}

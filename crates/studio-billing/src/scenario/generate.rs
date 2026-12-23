@@ -137,7 +137,9 @@ fn gen_tenant(rng: &mut Rng, start: Timestamp, end: Timestamp) -> ScTenant {
     let mut plans = Vec::new();
     let monthly = rng.range(2, 4);
     for i in 0..monthly {
-        let base = rng.pick(&[499, 799, 999, 1299, 1499, 1999, 2499, 733, 1001, 3333]);
+        let base = rng.pick(&[
+            499, 799, 999, 1299, 1499, 1999, 2499, 733, 1001, 3333, 499, 45, 30,
+        ]);
         plans.push(ScPlan {
             interval: "month".into(),
             trial_days: rng.pick(&[0, 0, 0, 7, 14, 30]),
@@ -168,8 +170,8 @@ fn gen_tenant(rng: &mut Rng, start: Timestamp, end: Timestamp) -> ScTenant {
         let percent = rng.chance(60);
         let duration = rng.pick(&["once", "repeating", "repeating", "forever"]);
         coupons.push(ScCoupon {
-            percent_bps: percent.then(|| rng.pick(&[1000, 1500, 2500, 3333, 5000, 10_000])),
-            amount_off: (!percent).then(|| rng.pick(&[100, 300, 500, 1000, 2500])),
+            percent_bps: percent.then(|| rng.pick(&[1000, 1500, 2500, 3333, 5000, 9500, 10_000])),
+            amount_off: (!percent).then(|| rng.pick(&[100, 300, 460, 500, 1000, 2500])),
             duration: duration.into(),
             months: if duration == "repeating" {
                 rng.pick(&[1, 2, 3, 6, 12])
@@ -270,6 +272,31 @@ fn gen_account(rng: &mut Rng, tenants: &[ScTenant], start: Timestamp, end: Times
                 anchor_day,
             },
         ));
+        if rng.chance(40) {
+            // The import is run again with corrected terms, usually before
+            // the first charge, sometimes on that very second or after it.
+            let at = if rng.chance(15) {
+                renew.plus_secs(rng.pick(&[0, 0, 1, DAY]))
+            } else {
+                Timestamp(rng.range(t0.0 + 1, renew.0))
+            };
+            let next = awkward_time(rng, at.plus_secs(1), at.plus_secs(horizon));
+            let c = next.civil();
+            let dim = days_in_month(c.year, c.month);
+            raw.push((
+                at,
+                Action::Reimport {
+                    plan: if rng.chance(30) {
+                        rng.range(0, n_plans as i64) as usize
+                    } else {
+                        plan
+                    },
+                    next_renewal_at: next.max(at.plus_secs(1)),
+                    anchor_day: (c.day == dim && dim < 31 && rng.chance(40))
+                        .then(|| rng.range(i64::from(dim) + 1, 32) as u32),
+                },
+            ));
+        }
     } else if style < 92 {
         let trial_days = match rng.range(0, 10) {
             0..=5 => None,
@@ -389,7 +416,10 @@ fn gen_account(rng: &mut Rng, tenants: &[ScTenant], start: Timestamp, end: Times
             break;
         }
         last = t;
-        let keyed = !matches!(action, Action::SetCard { .. } | Action::Dispute { .. });
+        let keyed = !matches!(
+            action,
+            Action::SetCard { .. } | Action::Dispute { .. } | Action::Reimport { .. }
+        );
         let replay_after = (keyed && rng.chance(7)).then(|| {
             if rng.chance(50) {
                 0

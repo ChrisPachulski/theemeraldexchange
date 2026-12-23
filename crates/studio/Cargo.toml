@@ -42,6 +42,7 @@ argon2 = "0.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 thiserror = "2"
+studio-billing = { path = "../studio-billing" }
 transcoder = { path = "../transcoder", optional = true }
 media-core = { path = "../media-core", optional = true }
 

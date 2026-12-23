@@ -107,6 +107,8 @@ fn param_values(a: &Fixture, b: &Fixture, deep: bool) -> Vec<String> {
         b.member_id.clone(),
         b.collection.clone(),
         b.plan.clone(),
+        b.billed_id.clone(),
+        b.billed_plan.clone(),
         b.id.as_str().to_string(),
         a.video_paid.clone(),
         a.guest_id.clone(),
@@ -173,6 +175,9 @@ fn kitchen_sink(a: &Fixture, b: &Fixture) -> serde_json::Value {
         "role": "owner", "token": "nope", "current": "wrong-current-pw", "new": "another-long-password",
         "slug": b.slug, "display_name": "sweep", "owner_email": "sweep-attacker@evil.test",
         "custom_domain": b.host, "suspended": true,
+        "payment_method": "test_ok", "request_id": "sweep", "now": true, "days": 1,
+        "charge": 0, "amount_cents": 1, "rent_cents": 123, "rent_days": 1, "buy_cents": 234,
+        "price_cents": 345, "trial_days": 0, "existing_members": true, "interval": "month",
         "color_primary": "#123456", "font": "serif", "catalogue_visibility": "public",
         "videos": [{ "source_id": canary(b.tag, "ADM", "src_video"), "title": "sweep import", "tenant_id": b.id.as_str() }],
         "plans": [{ "source_id": canary(b.tag, "ADM", "src_plan"), "name": "sweep plan" }],
@@ -196,11 +201,15 @@ async fn fresh_logins(h: &Harness, a: &Fixture) -> (Login, Login) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attacker_sweep() {
     let h = Harness::new().await;
-    let a = seed_tenant(&h, "alpha", "AAA", "public", "open").await;
+    let mut a = seed_tenant(&h, "alpha", "AAA", "public", "open").await;
     // B is locked down (members-only catalogue, invite-only sign-up), so the
     // only thing of B's that anyone outside B may ever see is its look, on
     // B's own host. Anything else of B's in any response is a leak.
-    let b = seed_tenant(&h, "bravo", "BBB", "members", "invite").await;
+    let mut b = seed_tenant(&h, "bravo", "BBB", "members", "invite").await;
+    // Both have members who paid, rented, were refunded, and a payout.
+    seed_billing(&h, &mut a).await;
+    seed_billing(&h, &mut b).await;
+    let (a, b) = (a, b);
     let routes = inventory();
 
     let b_rows_before = b.db.debug_dump().await.unwrap();
@@ -452,6 +461,146 @@ async fn attacker_sweep() {
             .await;
         }
     }
+
+    // ---- Pass 3b: real billing in A, all of it, while everything that comes
+    // back is searched for B's names, ids and amounts. (The passes above name
+    // B's plans and titles, so most of their billing requests are refused.)
+    let (member, owner) = fresh_logins(&h, &a).await;
+    let guest = h.session_for(&a.id, &a.guest_id).await;
+    let film = add_live_video(&h, &a, "billingtitle", false).await;
+    let monthly =
+        a.db.create_plan("sweep monthly", 700, "USD", "month")
+            .await
+            .unwrap()
+            .id;
+    let yearly =
+        a.db.create_plan("sweep yearly", 7000, "USD", "year")
+            .await
+            .unwrap()
+            .id;
+    let billed = format!("/api/admin/members/{}/billing", a.billed_id);
+    let mut billing_ok = 0;
+    for (who, method, uri, body) in [
+        (
+            &owner,
+            Method::PUT,
+            format!("/api/admin/videos/{film}/pricing"),
+            serde_json::json!({"rent_cents": 300, "rent_days": 2, "buy_cents": 900}),
+        ),
+        (
+            &guest,
+            Method::PUT,
+            "/api/billing/payment-method".into(),
+            serde_json::json!({"payment_method": "test_ok"}),
+        ),
+        (
+            &guest,
+            Method::POST,
+            "/api/billing/subscription".into(),
+            serde_json::json!({"plan_id": monthly}),
+        ),
+        (
+            &guest,
+            Method::PATCH,
+            "/api/billing/subscription".into(),
+            serde_json::json!({"plan_id": yearly}),
+        ),
+        (
+            &guest,
+            Method::POST,
+            format!("/api/videos/{film}/buy"),
+            serde_json::json!({"kind": "rent"}),
+        ),
+        (
+            &guest,
+            Method::GET,
+            "/api/billing".into(),
+            serde_json::Value::Null,
+        ),
+        (
+            &guest,
+            Method::GET,
+            "/api/billing/invoices".into(),
+            serde_json::Value::Null,
+        ),
+        (&owner, Method::GET, billed.clone(), serde_json::Value::Null),
+        (
+            &owner,
+            Method::POST,
+            format!("{billed}/refund"),
+            serde_json::json!({"charge": 0, "amount_cents": 5}),
+        ),
+        (
+            &owner,
+            Method::POST,
+            "/api/admin/billing/clock".into(),
+            serde_json::json!({"days": 40}),
+        ),
+        (
+            &owner,
+            Method::GET,
+            "/api/admin/billing".into(),
+            serde_json::Value::Null,
+        ),
+        (
+            &owner,
+            Method::POST,
+            "/api/admin/billing/payouts".into(),
+            serde_json::json!({}),
+        ),
+        (
+            &owner,
+            Method::GET,
+            "/api/admin/billing/payouts".into(),
+            serde_json::Value::Null,
+        ),
+        (
+            &owner,
+            Method::GET,
+            "/api/admin/offers".into(),
+            serde_json::Value::Null,
+        ),
+        (
+            &owner,
+            Method::GET,
+            "/api/admin/members".into(),
+            serde_json::Value::Null,
+        ),
+        (
+            &owner,
+            Method::POST,
+            format!("{billed}/cancel"),
+            serde_json::json!({"now": true}),
+        ),
+        (
+            &guest,
+            Method::POST,
+            "/api/billing/subscription/cancel".into(),
+            serde_json::json!({}),
+        ),
+    ] {
+        let label = format!("{method} {uri}");
+        let res = s
+            .fire(
+                None,
+                Req {
+                    method: Some(method),
+                    host: a.host.clone(),
+                    uri,
+                    login: Some(who.clone()),
+                    json: (!body.is_null()).then(|| body.to_string()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(res.status.is_success(), "{label}: {}", res.text());
+        billing_ok += 1;
+    }
+    // The check itself sees A's own amounts, so it would see B's.
+    let own = h.get(&a.host, &billed, Some(&owner)).await.text();
+    assert!(own.contains(&a.amounts[0]) && own.contains(&a.amounts[1]));
+    assert!(own.contains("CANARYAAA_CAT_billedplan"));
+    let _ = &member;
 
     // ---- Pass 4: signed media URLs.
     // The attackers were free to wreck A's own catalogue above; give A a
@@ -860,7 +1009,9 @@ async fn attacker_sweep() {
         }
     }
 
-    // ---- B must be exactly as it was.
+    // ---- B must be exactly as it was. The billing timer works through what
+    // A's moved clock has made due; B's clock has not moved.
+    h.state.billing.tick(&h.state.db).await.unwrap();
     h.state.flush_usage().await;
     let b_rows_after = b.db.debug_dump().await.unwrap();
     let b_files_after = tenant_files(&h, &b.id);
@@ -901,6 +1052,7 @@ async fn attacker_sweep() {
         expected.len()
     );
     println!("requests sent                    : {}", s.requests);
+    println!("billing requests that succeeded  : {billing_ok}");
     println!("responses by status              : {:?}", s.statuses);
     println!(
         "existence-oracle time, B's id vs missing id: {:.3}s vs {:.3}s (ratio {:.2})",
@@ -951,7 +1103,7 @@ struct Op {
 }
 
 fn op_strategy() -> impl Strategy<Value = Op> {
-    (0..7usize, 0..2usize, 0..ACTIONS.len(), 0..2usize, 0..8usize).prop_map(
+    (0..7usize, 0..2usize, 0..ACTIONS.len(), 0..2usize, 0..9usize).prop_map(
         |(actor, host, action, target_tenant, target)| Op {
             actor,
             host,
@@ -994,6 +1146,24 @@ const ACTIONS: &[(&str, &str, bool)] = &[
     ("POST", "/api/auth/signup", true),
     ("POST", "/api/auth/login", true),
     ("GET", "/api/platform/tenants", false),
+    ("GET", "/api/billing", false),
+    ("GET", "/api/billing/invoices", false),
+    ("PUT", "/api/billing/payment-method", true),
+    ("POST", "/api/billing/subscription", true),
+    ("PATCH", "/api/billing/subscription", true),
+    ("POST", "/api/billing/subscription/cancel", true),
+    ("POST", "/api/billing/pay", true),
+    ("POST", "/api/videos/{id}/buy", true),
+    ("GET", "/api/admin/billing", false),
+    ("GET", "/api/admin/billing/payouts", false),
+    ("POST", "/api/admin/billing/payouts", true),
+    ("POST", "/api/admin/billing/clock", true),
+    ("GET", "/api/admin/members/{id}/billing", false),
+    ("POST", "/api/admin/members/{id}/billing/refund", true),
+    ("POST", "/api/admin/members/{id}/billing/cancel", true),
+    ("GET", "/api/admin/offers", false),
+    ("PUT", "/api/admin/videos/{id}/pricing", true),
+    ("PATCH", "/api/admin/plans/{id}", true),
     ("GET", "/theme.css", false),
     ("GET", "/logo", false),
 ];
@@ -1001,10 +1171,14 @@ const ACTIONS: &[(&str, &str, bool)] = &[
 async fn run_interleaving(ops: Vec<Op>, vis: (bool, bool)) -> Result<(), String> {
     let h = Harness::new().await;
     let vis_s = |p: bool| if p { "public" } else { "members" };
-    let t = [
+    let mut t = [
         seed_tenant(&h, "alpha", "AAA", vis_s(vis.0), "open").await,
         seed_tenant(&h, "bravo", "BBB", vis_s(vis.1), "open").await,
     ];
+    for f in &mut t {
+        seed_billing(&h, f).await;
+    }
+    let t = t;
     // Actors: 0 anonymous; 1-3 A's member, guest, owner; 4-6 B's.
     let mut logins: Vec<Option<(usize, bool, Login)>> = vec![None];
     for (ti, f) in t.iter().enumerate() {
@@ -1024,7 +1198,7 @@ async fn run_interleaving(ops: Vec<Op>, vis: (bool, bool)) -> Result<(), String>
             async move {
                 let (m, tmpl, has_body) = ACTIONS[op.action];
                 let tt = &t[op.target_tenant];
-                let ids = [&tt.video_paid, &tt.video_free, &tt.video_draft, &tt.member_id, &tt.guest_id, &tt.collection, &tt.plan, &tt.owner_id];
+                let ids = [&tt.video_paid, &tt.video_free, &tt.video_draft, &tt.member_id, &tt.guest_id, &tt.collection, &tt.plan, &tt.owner_id, &tt.billed_id];
                 let mut uri = String::new();
                 for (i, part) in tmpl.split("{id}").enumerate() {
                     if i > 0 {
@@ -1040,6 +1214,8 @@ async fn run_interleaving(ops: Vec<Op>, vis: (bool, bool)) -> Result<(), String>
                     // the address is a plain string, not a canary.
                     "email": format!("visitor{}@x.test", op.target), "password": PASSWORD,
                     "video_ids": [tt.video_paid, tt.video_draft], "plan_id": tt.plan, "active": true, "until": 4_102_444_800i64,
+                    "payment_method": "test_ok", "kind": "rent", "days": 9, "charge": op.target, "amount_cents": 1,
+                    "rent_cents": 150 + op.target, "price_cents": 250 + op.target,
                     "position_secs": 2, "display_name": format!("CANARY{me}_PUB_renamed"), "status": "active",
                     "videos": [{"source_id": format!("CANARY{me}_ADM_imp"), "title": format!("CANARY{me}_ADM_imptitle"), "published": true, "free": true}],
                     // The import names the target tenant's source id, with an address the

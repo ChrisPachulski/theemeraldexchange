@@ -7,6 +7,7 @@
 //! and the sum over all accounts is always exactly zero.
 
 use crate::ids::{ChargeId, InvoiceId, MemberId};
+use crate::store::Table;
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -22,7 +23,8 @@ pub enum Account {
     /// Asset: money withdrawn by the processor while a dispute is open.
     DisputeHold,
     /// Liability: credit owed to members (negative invoice totals), applied to
-    /// their later invoices.
+    /// their later invoices. In debit when members owe more than they are
+    /// owed: invoices too small to charge are carried to the next one.
     CustomerCredit,
     /// Income: subscription invoices, recognised when paid.
     SubscriptionRevenue,
@@ -163,8 +165,8 @@ impl Entry {
 /// One tenant's books.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ledger {
-    transactions: Vec<Transaction>,
-    balances: BTreeMap<Account, i64>,
+    pub(crate) transactions: Table<Transaction>,
+    pub(crate) balances: BTreeMap<Account, i64>,
 }
 
 impl Ledger {
@@ -214,7 +216,7 @@ impl Ledger {
             .collect()
     }
 
-    pub fn transactions(&self) -> &[Transaction] {
+    pub fn transactions(&self) -> &Table<Transaction> {
         &self.transactions
     }
 

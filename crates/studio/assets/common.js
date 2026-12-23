@@ -80,7 +80,39 @@ window.Studio = (() => {
     return ts ? new Date(ts * 1000).toLocaleDateString() : "";
   }
 
+  // Cents (or yen) to text, in the currency's own form.
+  function money(amount, currency) {
+    const code = currency || "USD";
+    const fmt = new Intl.NumberFormat(undefined, { style: "currency", currency: code });
+    return fmt.format((amount || 0) / 10 ** fmt.resolvedOptions().maximumFractionDigits);
+  }
+
+  // Names one request, so that sending it twice does it once. After a clear
+  // "no" the next try is a new request; after no answer it is the same one.
+  function nextId(id, r) {
+    return r.data.error && r.data.error !== "payment_pending" && r.status < 500 ? requestId() : id;
+  }
+
+  function requestId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function testBanner() {
+    return el("div", { class: "notice testmode", role: "note" }, el("strong", { text: "TEST MODE. " }),
+      "Payments here are simulated: no card is charged and no money moves. Never enter a real card number.");
+  }
+
+  const REASONS = {
+    no_payment_method: "There is no payment method yet. Add one first.",
+    insufficient_funds: "The card was declined: not enough funds.",
+    expired_card: "The card has expired.",
+    card_declined: "The card was declined.",
+    provider_refused: "The payment provider refused this payment.",
+  };
+
   const ERRORS = {
+    payment_pending: "We could not confirm this payment yet. It is being finished in the background and you will not be charged twice. Look again in a minute.",
+    payments_unavailable: "Payments are not available on this site yet.",
     invalid_credentials: "That email and password do not match.",
     sign_in_required: "Please sign in.",
     not_entitled: "Your account does not include this title.",
@@ -95,9 +127,11 @@ window.Studio = (() => {
 
   function errorText(r) {
     const d = r.data || {};
+    if (d.error === "payment_failed") return REASONS[d.field] || REASONS.card_declined;
+    if (d.error === "not_possible") return `That is not possible now: ${d.reason}.`;
     if (d.error === "invalid" && d.field) return `Please check: ${String(d.field).replace(/_/g, " ")}.`;
     return ERRORS[d.error] || "Something went wrong.";
   }
 
-  return { state, el, clear, api, loadSession, loadBranding, safeLink, duration, bytes, date, errorText };
+  return { state, el, clear, api, loadSession, loadBranding, safeLink, duration, bytes, date, errorText, money, requestId, nextId, testBanner, REASONS };
 })();

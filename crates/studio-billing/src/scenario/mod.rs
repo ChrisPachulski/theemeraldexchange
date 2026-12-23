@@ -11,7 +11,7 @@ mod run;
 
 pub use check::{CheckReport, check, dump, oracle_script, run_oracle};
 pub use generate::{GenParams, generate};
-pub use run::{RunOptions, RunOutput, RunStats, run};
+pub use run::{RunOptions, RunOutput, RunStats, account_results, run, tenant_results};
 
 use crate::model::{DunningPolicy, PlatformFee};
 use crate::money::Currency;
@@ -109,6 +109,13 @@ pub enum Action {
         coupon: Option<usize>,
     },
     Import {
+        plan: usize,
+        next_renewal_at: Timestamp,
+        anchor_day: Option<u32>,
+    },
+    /// Import the same subscription again with other terms. Only has an
+    /// effect before its first charge here.
+    Reimport {
         plan: usize,
         next_renewal_at: Timestamp,
         anchor_day: Option<u32>,

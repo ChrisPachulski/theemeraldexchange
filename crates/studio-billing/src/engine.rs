@@ -11,6 +11,10 @@ use crate::ledger::{Account, Entry, Ledger, TxKind};
 use crate::model::*;
 use crate::money::{BPS, Currency, Money, Rounding, mul_div};
 use crate::provider::*;
+use crate::store::{
+    Changes, IndexEntry, IndexKind, JobRow, Lens, Parts, RecordKind, StoreError, Table, diff, put,
+    sparse,
+};
 use crate::time::{Anchor, DAY, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -135,19 +139,20 @@ struct Stored {
 }
 
 /// The whole persistent state of the engine. Serialise it with serde after any
-/// command; [`Engine::from_state`] resumes exactly where it left off.
+/// command, or store only what changed (see [`crate::store`]);
+/// [`Engine::from_state`] resumes exactly where it left off.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BillingState {
     now: Timestamp,
     tenants: Vec<Tenant>,
-    plans: Vec<Plan>,
-    products: Vec<Product>,
-    coupons: Vec<Coupon>,
-    members: Vec<Member>,
-    subscriptions: Vec<Subscription>,
-    invoices: Vec<Invoice>,
-    charges: Vec<Charge>,
-    purchases: Vec<Purchase>,
+    plans: Table<Plan>,
+    products: Table<Product>,
+    coupons: Table<Coupon>,
+    members: Table<Member>,
+    subscriptions: Table<Subscription>,
+    invoices: Table<Invoice>,
+    charges: Table<Charge>,
+    purchases: Table<Purchase>,
     disputes: BTreeMap<String, Dispute>,
     charge_refs: BTreeMap<String, ChargeId>,
     refund_refs: BTreeSet<String>,
@@ -162,6 +167,232 @@ pub struct BillingState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Engine {
     s: BillingState,
+    interrupted: Option<ProviderError>,
+}
+
+/// What an entitlement rests on.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AccessBasis {
+    /// A rental that is running, or a purchase.
+    Purchase,
+    /// A subscription period.
+    Subscription,
+}
+
+/// Everything in the state that is not a row of its own.
+#[derive(Serialize, Deserialize)]
+struct Head {
+    now: Timestamp,
+    tenant: Tenant,
+    lens: Lens,
+    balances: BTreeMap<Account, i64>,
+    parked: Vec<WebhookEvent>,
+}
+
+impl BillingState {
+    /// Put a state together from stored rows, which may be only some of them.
+    /// See [`crate::store`] for what must be there.
+    pub fn from_parts(parts: &Parts) -> Result<Self, StoreError> {
+        let h: Head = serde_json::from_str(&parts.head)?;
+        let mut s = Engine::new(h.now).s;
+        s.tenants.push(h.tenant);
+        s.parked = h.parked;
+        s.plans = sparse(h.lens.plans);
+        s.products = sparse(h.lens.products);
+        s.coupons = sparse(h.lens.coupons);
+        s.members = sparse(h.lens.members);
+        s.subscriptions = sparse(h.lens.subscriptions);
+        s.invoices = sparse(h.lens.invoices);
+        s.charges = sparse(h.lens.charges);
+        s.purchases = sparse(h.lens.purchases);
+        let mut ledger = Ledger {
+            transactions: sparse(h.lens.ledger),
+            balances: h.balances,
+        };
+        for r in &parts.records {
+            match r.kind {
+                RecordKind::Plan => put(&mut s.plans, r.id, &r.doc)?,
+                RecordKind::Product => put(&mut s.products, r.id, &r.doc)?,
+                RecordKind::Coupon => put(&mut s.coupons, r.id, &r.doc)?,
+                RecordKind::Member => put(&mut s.members, r.id, &r.doc)?,
+                RecordKind::Subscription => put(&mut s.subscriptions, r.id, &r.doc)?,
+                RecordKind::Invoice => put(&mut s.invoices, r.id, &r.doc)?,
+                RecordKind::Charge => put(&mut s.charges, r.id, &r.doc)?,
+                RecordKind::Purchase => put(&mut s.purchases, r.id, &r.doc)?,
+                RecordKind::LedgerEntry => put(&mut ledger.transactions, r.id, &r.doc)?,
+            }
+        }
+        s.ledgers.push(ledger);
+        for e in &parts.index {
+            let key = e.key.clone();
+            match e.kind {
+                IndexKind::Key => {
+                    s.idempotency.insert(key, serde_json::from_str(&e.doc)?);
+                }
+                IndexKind::ChargeRef => {
+                    s.charge_refs.insert(key, serde_json::from_str(&e.doc)?);
+                }
+                IndexKind::RefundRef => {
+                    s.refund_refs.insert(key);
+                }
+                IndexKind::Dispute => {
+                    s.disputes.insert(key, serde_json::from_str(&e.doc)?);
+                }
+                IndexKind::Event => {
+                    s.seen_events.insert(key);
+                }
+            }
+        }
+        for j in &parts.jobs {
+            s.jobs
+                .insert((Timestamp(j.due_at), serde_json::from_str(&j.job)?));
+        }
+        Ok(s)
+    }
+
+    /// Whether a tenant has been created. An empty state cannot be stored.
+    pub fn is_open(&self) -> bool {
+        !self.tenants.is_empty()
+    }
+
+    fn head(&self) -> Result<String, StoreError> {
+        let ([tenant], [ledger]) = (self.tenants.as_slice(), self.ledgers.as_slice()) else {
+            return Err(StoreError("only a one-tenant state can be split".into()));
+        };
+        Ok(serde_json::to_string(&Head {
+            now: self.now,
+            tenant: tenant.clone(),
+            lens: Lens {
+                plans: self.plans.len() as u64,
+                products: self.products.len() as u64,
+                coupons: self.coupons.len() as u64,
+                members: self.members.len() as u64,
+                subscriptions: self.subscriptions.len() as u64,
+                invoices: self.invoices.len() as u64,
+                charges: self.charges.len() as u64,
+                purchases: self.purchases.len() as u64,
+                ledger: ledger.transactions.len() as u64,
+            },
+            balances: ledger.balances.clone(),
+            parked: self.parked.clone(),
+        })?)
+    }
+
+    /// Everything in `self` that `before` does not have in the same form. For
+    /// a new state, compare with an empty one ([`Engine::new`]).
+    pub fn changes_since(&self, before: &BillingState) -> Result<Changes, StoreError> {
+        let mut records = Vec::new();
+        let r = &mut records;
+        diff(r, RecordKind::Plan, &self.plans, &before.plans, |_| None)?;
+        diff(
+            r,
+            RecordKind::Product,
+            &self.products,
+            &before.products,
+            |_| None,
+        )?;
+        diff(
+            r,
+            RecordKind::Coupon,
+            &self.coupons,
+            &before.coupons,
+            |_| None,
+        )?;
+        diff(r, RecordKind::Member, &self.members, &before.members, |x| {
+            Some(x.id)
+        })?;
+        diff(
+            r,
+            RecordKind::Subscription,
+            &self.subscriptions,
+            &before.subscriptions,
+            |x| Some(x.member),
+        )?;
+        diff(
+            r,
+            RecordKind::Invoice,
+            &self.invoices,
+            &before.invoices,
+            |x| Some(x.member),
+        )?;
+        diff(r, RecordKind::Charge, &self.charges, &before.charges, |x| {
+            Some(x.member)
+        })?;
+        diff(
+            r,
+            RecordKind::Purchase,
+            &self.purchases,
+            &before.purchases,
+            |x| Some(x.member),
+        )?;
+        let none = Table::default();
+        // Ledger entries are not given a member: they are never needed to
+        // run a command, so they must not be fetched with one.
+        diff(
+            r,
+            RecordKind::LedgerEntry,
+            self.ledgers.first().map_or(&none, |l| &l.transactions),
+            before.ledgers.first().map_or(&none, |l| &l.transactions),
+            |_| None,
+        )?;
+        let mut index = Vec::new();
+        let mut entry = |kind, key: &String, member: Option<MemberId>, doc: String| {
+            index.push(IndexEntry {
+                kind,
+                key: key.clone(),
+                member: member.map(|m| m.0),
+                doc,
+            });
+        };
+        for (k, v) in &self.idempotency {
+            if before.idempotency.get(k) != Some(v) {
+                entry(IndexKind::Key, k, None, serde_json::to_string(v)?);
+            }
+        }
+        for (k, v) in &self.charge_refs {
+            if before.charge_refs.get(k) != Some(v) {
+                let m = self.charges[v.idx()].member;
+                entry(IndexKind::ChargeRef, k, Some(m), serde_json::to_string(v)?);
+            }
+        }
+        for (k, v) in &self.disputes {
+            if before.disputes.get(k) != Some(v) {
+                let m = self.charges[v.charge.idx()].member;
+                entry(IndexKind::Dispute, k, Some(m), serde_json::to_string(v)?);
+            }
+        }
+        for k in self.refund_refs.difference(&before.refund_refs) {
+            entry(IndexKind::RefundRef, k, None, "null".into());
+        }
+        for k in self.seen_events.difference(&before.seen_events) {
+            entry(IndexKind::Event, k, None, "null".into());
+        }
+        let row = |(at, job): &(Timestamp, Job)| -> Result<JobRow, StoreError> {
+            Ok(JobRow {
+                due_at: at.0,
+                job: serde_json::to_string(job)?,
+                member: match job {
+                    Job::PlatformFee(_) => None,
+                    Job::Sub(id) => Some(self.subscriptions[id.idx()].member.0),
+                },
+            })
+        };
+        Ok(Changes {
+            head: self.head()?,
+            records,
+            index,
+            jobs_added: self
+                .jobs
+                .difference(&before.jobs)
+                .map(row)
+                .collect::<Result<_, _>>()?,
+            jobs_removed: before
+                .jobs
+                .difference(&self.jobs)
+                .map(row)
+                .collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 fn fingerprint(text: &str) -> u64 {
@@ -185,6 +416,14 @@ fn invalid(what: &str) -> BillingError {
     BillingError::Invalid(what.to_string())
 }
 
+fn import_anchor(opts: &ImportOptions) -> Res<Anchor> {
+    match opts.anchor_day {
+        None => Ok(Anchor::from_timestamp(opts.next_renewal_at)),
+        Some(day) => Anchor::with_nominal_day(opts.next_renewal_at, day)
+            .ok_or_else(|| invalid("anchor day does not produce the given renewal date")),
+    }
+}
+
 impl Engine {
     /// A fresh engine whose clock starts at `now`.
     pub fn new(now: Timestamp) -> Self {
@@ -192,14 +431,14 @@ impl Engine {
             s: BillingState {
                 now,
                 tenants: Vec::new(),
-                plans: Vec::new(),
-                products: Vec::new(),
-                coupons: Vec::new(),
-                members: Vec::new(),
-                subscriptions: Vec::new(),
-                invoices: Vec::new(),
-                charges: Vec::new(),
-                purchases: Vec::new(),
+                plans: Table::default(),
+                products: Table::default(),
+                coupons: Table::default(),
+                members: Table::default(),
+                subscriptions: Table::default(),
+                invoices: Table::default(),
+                charges: Table::default(),
+                purchases: Table::default(),
                 disputes: BTreeMap::new(),
                 charge_refs: BTreeMap::new(),
                 refund_refs: BTreeSet::new(),
@@ -209,11 +448,33 @@ impl Engine {
                 seen_events: BTreeSet::new(),
                 parked: Vec::new(),
             },
+            interrupted: None,
         }
     }
 
     pub fn from_state(state: BillingState) -> Self {
-        Engine { s: state }
+        Engine {
+            s: state,
+            interrupted: None,
+        }
+    }
+
+    /// Set when the provider could not say whether a request took effect
+    /// ([`ProviderError::outcome_unknown`]).
+    ///
+    /// The state must then be thrown away, not saved: go back to the state
+    /// before the command and run the same command at the same instant again,
+    /// before any other. It sends the same keys, so a charge that did happen
+    /// is found rather than repeated.
+    pub fn interrupted(&self) -> Option<&ProviderError> {
+        self.interrupted.as_ref()
+    }
+
+    fn provider_error(&mut self, e: ProviderError) -> BillingError {
+        if e.outcome_unknown && self.interrupted.is_none() {
+            self.interrupted = Some(e.clone());
+        }
+        BillingError::Provider(e)
     }
 
     pub fn state(&self) -> &BillingState {
@@ -328,9 +589,14 @@ impl Engine {
         product: NewProduct,
         effective_at: Timestamp,
     ) -> Res<ProductId> {
+        let currency = product.amount.currency;
         let amount = self.check_money(tenant, product.amount)?;
         if amount <= 0 {
             return Err(invalid("product price must be positive"));
+        }
+        // A one-off sale has no next invoice to carry a small amount to.
+        if amount < currency.minimum_charge() {
+            return Err(invalid("price is below the smallest possible charge"));
         }
         if let ProductKind::Rental { duration_secs } = product.kind
             && duration_secs <= 0
@@ -360,9 +626,14 @@ impl Engine {
         effective_at: Timestamp,
     ) -> Res<()> {
         let tenant = self.product(product)?.tenant;
+        let currency = amount.currency;
         let amount = self.check_money(tenant, amount)?;
         if amount <= 0 {
             return Err(invalid("product price must be positive"));
+        }
+        // A one-off sale has no next invoice to carry a small amount to.
+        if amount < currency.minimum_charge() {
+            return Err(invalid("price is below the smallest possible charge"));
         }
         let p = &mut self.s.products[product.idx()];
         if p.prices
@@ -406,25 +677,19 @@ impl Engine {
         Ok(id)
     }
 
-    /// Register a member of a tenant and create its provider customer.
-    /// `reference` is an opaque handle; do not put personal data in it.
-    pub fn create_member(
-        &mut self,
-        p: &mut dyn PaymentProvider,
-        tenant: TenantId,
-        reference: &str,
-    ) -> Res<MemberId> {
+    /// Register a member of a tenant. Nothing is sent to the provider: its
+    /// customer is created with the first payment method.
+    /// `reference` is an opaque handle, unique within the tenant; do not put
+    /// personal data in it.
+    pub fn add_member(&mut self, tenant: TenantId, reference: &str) -> Res<MemberId> {
         self.tenant(tenant)?;
-        let customer = p
-            .create_customer(&CreateCustomer {
-                reference: reference.to_string(),
-            })
-            .map_err(BillingError::Provider)?;
         let id = MemberId(self.s.members.len() as u64);
         self.s.members.push(Member {
             id,
             tenant,
-            customer,
+            reference: reference.to_string(),
+            customer: None,
+            payment_method: None,
             credit_balance: 0,
             subscriptions: Vec::new(),
             purchases: Vec::new(),
@@ -433,16 +698,49 @@ impl Engine {
         Ok(id)
     }
 
+    /// [`Engine::add_member`], and create the provider customer straight away.
+    pub fn create_member(
+        &mut self,
+        p: &mut dyn PaymentProvider,
+        tenant: TenantId,
+        reference: &str,
+    ) -> Res<MemberId> {
+        let id = self.add_member(tenant, reference)?;
+        self.customer(p, id)?;
+        Ok(id)
+    }
+
+    /// The member's provider customer, created now if there is none.
+    fn customer(&mut self, p: &mut dyn PaymentProvider, member: MemberId) -> Res<CustomerRef> {
+        let m = self.member(member)?;
+        if let Some(c) = &m.customer {
+            return Ok(c.clone());
+        }
+        let req = CreateCustomer {
+            reference: m.reference.clone(),
+            idempotency_key: format!("customer-{}", member.0),
+        };
+        let customer = p
+            .create_customer(&req)
+            .map_err(|e| self.provider_error(e))?;
+        self.s.members[member.idx()].customer = Some(customer.clone());
+        Ok(customer)
+    }
+
     /// Attach a tokenised payment method and make it the member's default.
+    /// It is used from the next attempt on; it does not itself pay anything.
     pub fn attach_payment_method(
         &mut self,
         p: &mut dyn PaymentProvider,
         member: MemberId,
         method: &PaymentMethodInput,
     ) -> Res<PaymentMethodRef> {
-        let customer = self.member(member)?.customer.clone();
-        p.attach_payment_method(&customer, method)
-            .map_err(BillingError::Provider)
+        let customer = self.customer(p, member)?;
+        let method = p
+            .attach_payment_method(&customer, method)
+            .map_err(|e| self.provider_error(e))?;
+        self.s.members[member.idx()].payment_method = Some(method.clone());
+        Ok(method)
     }
 
     // ------------------------------------------------------------------
@@ -454,6 +752,9 @@ impl Engine {
         while let Some(&(at, job)) = self.s.jobs.first() {
             if at > to {
                 break;
+            }
+            if self.interrupted.is_some() {
+                return;
             }
             self.s.jobs.remove(&(at, job));
             if at > self.s.now {
@@ -615,7 +916,8 @@ impl Engine {
         } else {
             let mut e = Entry::new(at, TxKind::InvoicePayment)
                 .debit(Account::Clearing, due)
-                .debit(Account::CustomerCredit, applied)
+                .debit(Account::CustomerCredit, applied.max(0))
+                .credit(Account::CustomerCredit, (-applied).max(0))
                 .credit(Account::SubscriptionRevenue, total);
             if let Some(c) = charge {
                 let ch = &self.s.charges[c.idx()];
@@ -630,6 +932,56 @@ impl Engine {
         self.post(tenant, entry.member(member).invoice(id));
     }
 
+    /// Charge a member's default payment method. `Ok(Err(code))` is a decline.
+    fn charge_member(
+        &mut self,
+        p: &mut dyn PaymentProvider,
+        member: MemberId,
+        amount: i64,
+        at: Timestamp,
+        idempotency_key: String,
+        description: String,
+    ) -> Res<Result<(String, i64), String>> {
+        let m = &self.s.members[member.idx()];
+        let (Some(customer), Some(_)) = (&m.customer, &m.payment_method) else {
+            return Ok(Err(NO_PAYMENT_METHOD.to_string()));
+        };
+        let req = ChargeRequest {
+            customer: customer.clone(),
+            amount: Money::new(amount, self.s.tenants[m.tenant.idx()].config.currency),
+            at,
+            idempotency_key,
+            description,
+        };
+        match p.charge(&req) {
+            Ok(ChargeOutcome::Succeeded { charge, fee }) => Ok(Ok((charge, fee.max(0)))),
+            Ok(ChargeOutcome::Declined { code }) => Ok(Err(code)),
+            Err(e) => Err(self.provider_error(e)),
+        }
+    }
+
+    /// The key of the next attempt to collect an invoice. It is made only of
+    /// the member's own history (their nth subscription, its nth invoice), not
+    /// of the invoice's number, which is shared by all members: if a command
+    /// is lost in a crash, the number it used can go to somebody else.
+    fn attempt_key(&self, id: InvoiceId) -> String {
+        let inv = &self.s.invoices[id.idx()];
+        let nth = |found: Option<usize>| found.expect("invoice belongs to its subscription");
+        let sub = nth(self.s.members[inv.member.idx()]
+            .subscriptions
+            .iter()
+            .position(|s| *s == inv.subscription));
+        let n = nth(self.s.subscriptions[inv.subscription.idx()]
+            .invoices
+            .iter()
+            .position(|i| *i == id));
+        format!(
+            "member-{}-sub-{sub}-inv-{n}-attempt-{}",
+            inv.member.0,
+            inv.attempts.len()
+        )
+    }
+
     /// Try to collect an open invoice. `Err` carries the decline code.
     fn attempt_charge(
         &mut self,
@@ -638,20 +990,17 @@ impl Engine {
         at: Timestamp,
     ) -> Result<(), String> {
         let inv = &self.s.invoices[id.idx()];
-        let (tenant, member, due) = (inv.tenant, inv.member, inv.amount_due);
-        let req = ChargeRequest {
-            customer: self.s.members[member.idx()].customer.clone(),
-            amount: Money::new(due, self.s.tenants[tenant.idx()].config.currency),
-            at,
-            idempotency_key: format!("inv-{}-attempt-{}", id.0, inv.attempts.len()),
-            description: format!("invoice {}", id.0),
-        };
-        let outcome = match p.charge(&req) {
-            Ok(ChargeOutcome::Succeeded { charge, fee }) => Ok((charge, fee.max(0))),
-            Ok(ChargeOutcome::Declined { code }) => Err(code),
-            // A provider outage is treated as a failed attempt: dunning (or
-            // the caller) retries later with a fresh attempt key.
-            Err(e) => Err(format!("provider_error:{}", e.code)),
+        let (member, due) = (inv.member, inv.amount_due);
+        let key = self.attempt_key(id);
+        let outcome = match self.charge_member(p, member, due, at, key, format!("invoice {}", id.0))
+        {
+            Ok(answer) => answer,
+            // The provider refused the request: a failed attempt, dunning (or
+            // the caller) retries later with a fresh attempt key. If it is
+            // not known what happened, `interrupted` is set and this whole
+            // state is going to be thrown away.
+            Err(BillingError::Provider(e)) => Err(format!("provider_error:{}", e.code)),
+            Err(e) => Err(format!("{e:?}")),
         };
         match outcome {
             Ok((charge_ref, fee)) => {
@@ -726,12 +1075,24 @@ impl Engine {
         let (tenant, member) = (sub.tenant, sub.member);
         let id = InvoiceId(self.s.invoices.len() as u64);
         sub.invoices.push(id);
+        let minimum = self.s.tenants[tenant.idx()]
+            .config
+            .currency
+            .minimum_charge();
         let m = &mut self.s.members[member.idx()];
         let credit_applied = if total < 0 {
             m.credit_balance += -total;
             0
         } else {
-            let a = m.credit_balance.min(total);
+            // Credit pays for as much of the total as it can; an amount
+            // carried over from an earlier invoice (negative) is added.
+            let mut a = m.credit_balance.min(total);
+            if (1..minimum).contains(&(total - a)) {
+                // Too small to charge. As Stripe does, the invoice counts as
+                // paid and what is due moves to the member's balance, to be
+                // collected with the next invoice (`invoice_too_small`).
+                a = total;
+            }
             m.credit_balance -= a;
             a
         };
@@ -762,7 +1123,7 @@ impl Engine {
     }
 
     /// Close an unpaid invoice as void or uncollectible and give back any
-    /// member credit it had absorbed.
+    /// member credit it had absorbed (or owe again what it had carried).
     fn write_off(&mut self, id: InvoiceId, status: InvoiceStatus) {
         let inv = &mut self.s.invoices[id.idx()];
         if inv.status != InvoiceStatus::Open {
@@ -1177,11 +1538,7 @@ impl Engine {
             if opts.next_renewal_at <= at {
                 return Err(invalid("next renewal must be in the future"));
             }
-            let anchor = match opts.anchor_day {
-                None => Anchor::from_timestamp(opts.next_renewal_at),
-                Some(day) => Anchor::with_nominal_day(opts.next_renewal_at, day)
-                    .ok_or_else(|| invalid("anchor day does not produce the given renewal date"))?,
-            };
+            let anchor = import_anchor(&opts)?;
             let id = e.new_subscription(
                 tenant,
                 member,
@@ -1200,6 +1557,55 @@ impl Engine {
             Outcome::Subscription(id) => Ok(id),
             _ => Err(BillingError::IdempotencyKeyReused),
         }
+    }
+
+    /// Correct an imported subscription that has not been charged here yet:
+    /// another renewal date, billing day or plan, as if it had been imported
+    /// this way in the first place, at the plan's price now. Nothing is charged, and nothing that is
+    /// due runs first: if the renewal instant has already come, or the
+    /// subscription is already billed here, it is refused and left alone.
+    /// `opts.coupon` is ignored.
+    pub fn update_import(
+        &mut self,
+        sub: SubscriptionId,
+        plan: PlanId,
+        opts: ImportOptions,
+        at: Timestamp,
+    ) -> Res<()> {
+        let s = self.subscription(sub)?;
+        if at < self.s.now {
+            return Err(BillingError::TimeWentBackwards);
+        }
+        if s.status != SubscriptionStatus::Active || !s.imported_pending || s.current_end <= at {
+            return Err(wrong_state("subscription is already billed here"));
+        }
+        if opts.next_renewal_at <= at {
+            return Err(invalid("next renewal must be in the future"));
+        }
+        let anchor = import_anchor(&opts)?;
+        let new_plan = self.plan(plan)?;
+        if new_plan.tenant != s.tenant {
+            return Err(invalid("plan belongs to another tenant"));
+        }
+        let price = new_plan
+            .price_at(at)
+            .ok_or_else(|| invalid("plan is not on sale yet"))?;
+        self.s.now = at;
+        let s = &mut self.s.subscriptions[sub.idx()];
+        if s.plan != plan {
+            s.plan = plan;
+            s.plan_history.push((at, plan));
+        }
+        s.price_locked_at = at;
+        s.current_price = price;
+        s.anchor = anchor;
+        s.end_months = 0;
+        s.current_end = opts.next_renewal_at;
+        if let Some(p) = s.periods.last_mut() {
+            p.end = opts.next_renewal_at;
+        }
+        self.set_job(sub, Some((opts.next_renewal_at, SubJob::Boundary)));
+        Ok(())
     }
 
     /// Upgrade or downgrade (Stripe `proration_behavior=create_prorations`).
@@ -1443,16 +1849,16 @@ impl Engine {
                 .price_at(at)
                 .ok_or_else(|| invalid("product is not on sale yet"))?;
             let (kind, video) = (pr.kind, pr.video);
-            let req = ChargeRequest {
-                customer: m.customer.clone(),
-                amount: Money::new(amount, e.s.tenants[tenant.idx()].config.currency),
+            let (charge_ref, fee) = match e.charge_member(
+                p,
+                member,
+                amount,
                 at,
-                idempotency_key: format!("buy-{key}"),
-                description: format!("product {}", product.0),
-            };
-            let (charge_ref, fee) = match p.charge(&req).map_err(BillingError::Provider)? {
-                ChargeOutcome::Succeeded { charge, fee } => (charge, fee.max(0)),
-                ChargeOutcome::Declined { code } => {
+                format!("buy-{key}"),
+                format!("product {}", product.0),
+            )? {
+                Ok(paid) => paid,
+                Err(code) => {
                     return Err(BillingError::PaymentFailed {
                         code,
                         invoice: None,
@@ -1533,7 +1939,7 @@ impl Engine {
                     at,
                     idempotency_key: format!("refund-{key}"),
                 })
-                .map_err(BillingError::Provider)?;
+                .map_err(|err| e.provider_error(err))?;
             e.apply_refund(charge, refund_ref, amt, at);
             Ok(Outcome::Unit)
         })
@@ -1591,7 +1997,7 @@ impl Engine {
                 at,
                 idempotency_key: format!("payout-{key}"),
             })
-            .map_err(BillingError::Provider)?;
+            .map_err(|err| e.provider_error(err))?;
             e.post(
                 tenant,
                 Entry::new(at, TxKind::Payout)
@@ -1770,9 +2176,12 @@ impl Engine {
     /// free trial, an imported pre-paid period, or an invoice that was paid at
     /// or before `at` and whose charge stands. A pure function of the state.
     pub fn can_watch(&self, member: MemberId, video: VideoId, at: Timestamp) -> bool {
-        let Some(m) = self.s.members.get(member.idx()) else {
-            return false;
-        };
+        self.access(member, video, at).is_some()
+    }
+
+    /// [`Engine::can_watch`], and what the answer rests on.
+    pub fn access(&self, member: MemberId, video: VideoId, at: Timestamp) -> Option<AccessBasis> {
+        let m = self.s.members.get(member.idx())?;
         let by_purchase = m.purchases.iter().any(|p| {
             let p = &self.s.purchases[p.idx()];
             p.video == video
@@ -1780,8 +2189,11 @@ impl Engine {
                 && p.expires_at.is_none_or(|e| at < e)
                 && self.charge_stands_at(p.charge, at)
         });
-        by_purchase
-            || m.subscriptions.iter().any(|s| {
+        if by_purchase {
+            return Some(AccessBasis::Purchase);
+        }
+        let by_subscription = {
+            m.subscriptions.iter().any(|s| {
                 let s = &self.s.subscriptions[s.idx()];
                 s.periods.iter().any(|r| {
                     r.start <= at
@@ -1800,6 +2212,41 @@ impl Engine {
                         }
                 })
             })
+        };
+        by_subscription.then_some(AccessBasis::Subscription)
+    }
+
+    /// The instant a renewal of this member's subscription became due that has
+    /// not been processed yet: the scheduler is late, or the provider is not
+    /// answering. Whoever asks [`Engine::can_watch`] may want to let such a
+    /// member keep watching for a while. `None` if nothing is overdue, if the
+    /// subscription ends there anyway, or if it was not in good standing.
+    pub fn renewal_overdue_since(&self, member: MemberId, at: Timestamp) -> Option<Timestamp> {
+        let s = self.latest_subscription(member)?;
+        let standing = matches!(
+            s.status,
+            SubscriptionStatus::Active | SubscriptionStatus::Trialing
+        );
+        match s.next_job {
+            Some((due, SubJob::Boundary))
+                if standing && due <= at && !s.paused && !s.cancel_at_period_end =>
+            {
+                Some(due)
+            }
+            _ => None,
+        }
+    }
+
+    /// A member with nothing to collect from: something is or will be due and
+    /// there is no payment method on file.
+    pub fn needs_payment_method(&self, member: MemberId) -> bool {
+        self.s
+            .members
+            .get(member.idx())
+            .is_some_and(|m| m.payment_method.is_none())
+            && self.latest_subscription(member).is_some_and(|s| {
+                s.is_live() && !(s.cancel_at_period_end && s.open_invoice.is_none())
+            })
     }
 
     pub fn tenant(&self, id: TenantId) -> Res<&Tenant> {
@@ -1807,6 +2254,24 @@ impl Engine {
             .tenants
             .get(id.idx())
             .ok_or_else(|| not_found("tenant"))
+    }
+    /// The answer already given under an idempotency key, if there is one.
+    pub fn answer(&self, key: &str) -> Option<Res<()>> {
+        self.s
+            .idempotency
+            .get(key)
+            .map(|s| s.result.clone().map(|_| ()))
+    }
+    /// Remember a refusal the caller decided on itself, so that repeating the
+    /// request later gets the same answer. Does nothing if the key has one.
+    pub fn remember_refusal(&mut self, key: &str, why: &BillingError) {
+        self.s
+            .idempotency
+            .entry(key.to_string())
+            .or_insert_with(|| Stored {
+                fingerprint: 0,
+                result: Err(why.clone()),
+            });
     }
     pub fn plan(&self, id: PlanId) -> Res<&Plan> {
         self.s.plans.get(id.idx()).ok_or_else(|| not_found("plan"))
@@ -1872,19 +2337,25 @@ impl Engine {
     pub fn tenants(&self) -> &[Tenant] {
         &self.s.tenants
     }
-    pub fn members(&self) -> &[Member] {
+    pub fn plans(&self) -> &Table<Plan> {
+        &self.s.plans
+    }
+    pub fn products(&self) -> &Table<Product> {
+        &self.s.products
+    }
+    pub fn members(&self) -> &Table<Member> {
         &self.s.members
     }
-    pub fn subscriptions(&self) -> &[Subscription] {
+    pub fn subscriptions(&self) -> &Table<Subscription> {
         &self.s.subscriptions
     }
-    pub fn invoices(&self) -> &[Invoice] {
+    pub fn invoices(&self) -> &Table<Invoice> {
         &self.s.invoices
     }
-    pub fn charges(&self) -> &[Charge] {
+    pub fn charges(&self) -> &Table<Charge> {
         &self.s.charges
     }
-    pub fn purchases(&self) -> &[Purchase] {
+    pub fn purchases(&self) -> &Table<Purchase> {
         &self.s.purchases
     }
     /// Currency of a tenant.
