@@ -66,13 +66,25 @@ the tunes that set up a flip pair are recorded with `setup: true`, not scored.
 bytes, not even the status line). 1000 ms is a guess at a real tuner, not a
 measurement. Settings are never blended.
 
-Four files are spread over six channel numbers, so some channels replay the
-same file. No scored change goes between two of those, since their pictures
+`--hover-ms` rests the pointer on the channel before each scored click, as in a
+guide, by the app's own hover handler. It goes straight to the right channel,
+the best case for a service that prepares hovered channels, so publish it as its
+own row next to the same pattern without it.
+
+A service may keep channels tuned that nobody watches. `already_tuned` says, from
+the tuner's log, whether the clicked channel was. That is why the lineup has 24
+channels by default: with six channels and four tuners most random picks would
+be ready by luck. `behind_live_s` is how old the first frame was, to about half a
+second.
+
+The files are spread over the channel numbers in turn, so some channels replay
+the same file. No scored change goes between two of those, since their pictures
 cannot be told apart.
 
 ## record
 
-Schedules through `POST /api/dvr/recordings`, breaks something, and judges what
+Schedules through `POST /api/dvr/recordings` (`--pad 0`: no padding, so the
+window is what must be caught; `--pad default` leaves padding to the service), breaks something, and judges what
 `GET .../play` returns. One stack per recording; `--parallel` at a time.
 
 | fault | what happens inside the window |
@@ -114,9 +126,10 @@ placed by their neighbours).
 - The service, ffmpeg, Chromium and the tuner share one machine. Chromium
   decodes and paints in software. Each sample carries `other_cpu_cores` (CPU
   used by anything that is not the benchmark) and `load1`; rerun a cell that was
-  disturbed. On a shared machine `--quiet-cores 1.5` holds each click until
-  others use fewer than 1.5 cores, for at most `--quiet-wait-s`; the wait only
-  lengthens the dwell and is in the sample as `quiet_wait_ms`.
+  disturbed. On a shared machine `--quiet-cores 1.5` ends the viewer's session
+  when others use more than that, waits (`--quiet-wait-s` in all per cell), and
+  walks the viewer back through the last two channels unscored (`resumed`), so
+  that waiting never gives the service extra time to prepare the next channel.
 - Not in the path: the real gateway (a small proxy stands in for it), TLS, the
   tunnel, a real network, a real tuner.
 - softtuner sends in real time from the first byte. An Xtream provider usually

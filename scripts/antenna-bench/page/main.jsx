@@ -40,7 +40,11 @@ function firstOf(kind, since) {
 
 const FREEZE_MS = 250
 
-async function zap({ channel, timeoutMs, dwellMs }) {
+async function zap({ channel, timeoutMs, dwellMs, hoverMs = 0 }) {
+  if (hoverMs) {
+    player.hover(channel)
+    await sleep(hoverMs)
+  }
   performance.clearResourceTimings()
   const frames = [] // [when it was put on screen, media time]
   const shots = []

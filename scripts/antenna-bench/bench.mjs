@@ -25,13 +25,15 @@ const USAGE = `node scripts/antenna-bench/bench.mjs <zap|record|picture> [option
   --label TEXT            written into the result
   --web-src DIR           repo whose src/ holds the web player (default this one)
   --player FILE           page module that plays a channel (default page/player.jsx)
-  --channels N            at least this many channels (default 6)
-  --tuners N              tuners in the device (default 2)
+  --channels N            at least this many channels (default 24, a city's antenna lineup)
+  --tuners N              tuners in the device (default 4)
   zap:     --n 40  --patterns surf,flip,random,mix  --lock-ms 0,1000  --timeout-ms 30000
            --dwell surf=1-3,flip=3-6,random=2-6
-           --quiet-cores 1.5  hold each click until other programs use fewer cores
-           --quiet-wait-s 30  ... for at most this long
+           --hover-ms 0       the pointer rests on the channel this long before the click
+           --quiet-cores 1.5  pause the session while other programs use more cores
+           --quiet-wait-s 600 ... for at most this long in all, per cell
   record:  --reps 3  --window-s 60  --faults ${RECORD_FAULTS.join(',')}  --fault-s 10  --restart-after-s 5  --parallel 3
+           --pad 0  seconds of padding asked for, or "default" to ask for none in particular
   picture: --watch-s 12`
 
 const { values: opt, positionals } = parseArgs({
@@ -43,8 +45,8 @@ const { values: opt, positionals } = parseArgs({
     target: { type: 'string', default: 'tuner' },
     'plan-seed': { type: 'string', default: 'dev' },
     'web-src': { type: 'string', default: REPO },
-    channels: { type: 'string', default: '6' },
-    tuners: { type: 'string', default: '2' },
+    channels: { type: 'string', default: '24' },
+    tuners: { type: 'string', default: '4' },
     n: { type: 'string', default: '40' },
     patterns: { type: 'string', default: 'surf,flip,random,mix' },
     'lock-ms': { type: 'string', default: '0,1000' },
@@ -57,7 +59,9 @@ const { values: opt, positionals } = parseArgs({
     parallel: { type: 'string', default: '3' },
     'watch-s': { type: 'string', default: '12' },
     'quiet-cores': { type: 'string', default: '0' },
-    'quiet-wait-s': { type: 'string', default: '30' },
+    'quiet-wait-s': { type: 'string', default: '600' },
+    'hover-ms': { type: 'string', default: '0' },
+    pad: { type: 'string', default: '0' },
     help: { type: 'boolean', short: 'h' },
   },
 })
@@ -119,10 +123,12 @@ async function buildPage() {
   const esbuild = await import('esbuild')
   const web = path.resolve(opt['web-src'])
   const dir = path.join(out, 'page')
+  const own = path.join(web, 'src/components/iptv/warmChannel.ts')
+  const warm = fs.existsSync(own) ? own : path.join(HERE, 'page/no-warm.js')
   await esbuild.build({
     entryPoints: { main: path.join(HERE, 'page/main.jsx') },
     outdir: dir, bundle: true, splitting: true, format: 'esm', platform: 'browser', target: 'es2022', jsx: 'automatic',
-    alias: { '@web': path.join(web, 'src'), 'bench-player': path.resolve(opt.player ?? path.join(HERE, 'page/player.jsx')) },
+    alias: { '@web': path.join(web, 'src'), 'bench-player': path.resolve(opt.player ?? path.join(HERE, 'page/player.jsx')), 'web-warm': warm },
     nodePaths: [path.join(REPO, 'node_modules')],
     define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' },
     loader: { '.svg': 'dataurl', '.png': 'dataurl', '.woff2': 'dataurl' },
@@ -153,23 +159,33 @@ async function browserPage(url) {
   return { browser, page }
 }
 
-/** Hold the next click while something else is using the machine, for a while. */
-async function quiet() {
-  const limit = Number(opt['quiet-cores'])
-  if (!limit) return 0
+/** Wait, at most `budget` ms, until other programs leave the machine alone. */
+async function quiet(budget) {
   const from = Date.now()
   const probe = cpuMeter()
-  while (Date.now() - from < Number(opt['quiet-wait-s']) * 1000) {
-    await sleep(1500)
-    if (probe().other_cpu_cores < limit) break
+  let calm = 0
+  while (Date.now() - from < budget && calm < 2) {
+    await sleep(Math.min(1500, budget))
+    calm = probe().other_cpu_cores < Number(opt['quiet-cores']) ? calm + 1 : 0
   }
   return Date.now() - from
+}
+
+/** When each channel was being sent by the tuner, from its own log. */
+function holds(events) {
+  const open = new Map()
+  for (const e of events) {
+    if (e.event === 'connect') open.set(e.conn, { channel: e.channel, from: e.unix_ms, to: Infinity })
+    if (e.event === 'disconnect' && open.has(e.conn)) open.get(e.conn).to = e.unix_ms
+  }
+  return [...open.values()]
 }
 
 async function zap() {
   const timeoutMs = Number(opt['timeout-ms'])
   const page = await buildPage()
-  Object.assign(result, { timeout_ms: timeoutMs, dwell_s: dwell, mix: MIX, cells: [] })
+  const hoverMs = Number(opt['hover-ms'])
+  Object.assign(result, { timeout_ms: timeoutMs, dwell_s: dwell, hover_ms: hoverMs, mix: MIX, cells: [] })
   for (const lockMs of opt['lock-ms'].split(',').map(Number)) {
     for (const pattern of opt.patterns.split(',')) {
       const steps = zapPlan({ pattern, n: Number(opt.n), files, seed: opt['plan-seed'], dwell })
@@ -180,23 +196,32 @@ async function zap() {
       const b = await browserPage(s.url)
       const meter = cpuMeter()
       const samples = []
-      for (const [i, step] of steps.entries()) {
+      let budget = Number(opt['quiet-wait-s']) * 1000
+      const queue = [...steps]
+      for (let i = 0; queue.length; i += 1) {
+        // Something else has the machine: end the session, wait, and walk the
+        // viewer back through the last two channels, unscored. Waiting while
+        // the channel plays would only give the service longer to get ready.
+        if (budget > 0 && samples.length > 1 && !samples.at(-1).setup && samples.at(-1).other_cpu_cores > (Number(opt['quiet-cores']) || Infinity)) {
+          await b.page.evaluate(() => window.bench.stop())
+          budget -= await quiet(budget)
+          queue.unshift(...samples.slice(-2).map(({ to, pattern: p, dwell_ms }) => ({ to, pattern: p, dwell_ms, setup: true, resumed: true })))
+        }
+        const step = queue.shift()
         const c = s.channels[step.to]
-        const waited = await quiet()
-        meter()
         const r = await b.page.evaluate((a) => window.bench.zap(a), {
-          channel: { id: c.id, name: c.name }, timeoutMs, dwellMs: step.dwell_ms,
+          channel: { id: c.id, name: c.name }, timeoutMs, dwellMs: step.dwell_ms, hoverMs: step.setup ? 0 : hoverMs,
         })
-        samples.push({ i, ...step, channel: c.number, file: c.file, ...r, ...meter(), quiet_wait_ms: waited })
+        samples.push({ i, ...step, channel: c.number, file: c.file, ...r, ...meter() })
         const x = samples.at(-1)
-        console.error(`${opt.label ?? ''} lock${lockMs} ${pattern} ${i + 1}/${steps.length} ${step.setup ? '(setup) ' : ''}-> ${c.number} ${x.outcome} ${x.first_frame_ms ?? '-'} ms${x.error ? ` ${x.error}` : ''} other=${x.other_cpu_cores}`)
+        console.error(`${opt.label ?? ''} lock${lockMs} ${pattern} ${i + 1}, ${queue.length} left ${step.setup ? '(setup) ' : ''}-> ${c.number} ${x.outcome} ${x.first_frame_ms ?? '-'} ms${x.error ? ` ${x.error}` : ''} other=${x.other_cpu_cores}`)
       }
       await b.browser.close()
       await s.stop()
       // Whose picture was it: matched against every frame of every stream.
       const verdicts = python('identify', {
         cache, streams: [...new Set(channels.map((c) => c.path))],
-        shots: samples.flatMap((x) => x.shots.map((h, k) => ({ sample: x.i, k, file: x.file, gray: h.gray }))),
+        shots: samples.flatMap((x) => x.shots.map((h, k) => ({ sample: x.i, k, file: x.file, unix_ms: h.unix_ms, gray: h.gray }))),
       })
       for (const x of samples) {
         x.match = verdicts.filter((v) => v.sample === x.i).map(({ sample: _s, ...v }) => v)
@@ -204,8 +229,14 @@ async function zap() {
         // Any wrong shot condemns the sample; otherwise the first frame speaks.
         x.picture = x.match.length ? (x.match.some((m) => m.verdict === 'wrong') ? 'wrong' : x.match[0].verdict) : 'none'
       }
+      const held = holds(s.truth())
+      for (const x of samples) {
+        x.already_tuned = held.some((h) => h.channel === x.channel && h.from < x.click_unix_ms && h.to > x.click_unix_ms)
+        // How old the first frame was when it was shown.
+        x.behind_live_s = x.match[0]?.verdict === 'right' ? x.match[0].behind_live_s : null
+      }
       const scored = samples.filter((x) => !x.setup)
-      result.cells.push({ lock_ms: lockMs, pattern, summary: summarize(scored, timeoutMs), samples })
+      result.cells.push({ lock_ms: lockMs, pattern, hover_ms: hoverMs, tuners: Number(opt.tuners), summary: summarize(scored, timeoutMs), samples })
       save()
     }
   }
@@ -232,6 +263,7 @@ async function recordOne(job, index) {
   const post = await s.api('POST', '/api/dvr/recordings', {
     channel_stream_id: c.id, channel_name: c.name, title: `bench ${job.fault}`,
     start_utc: new Date(start).toISOString(), stop_utc: new Date(stop).toISOString(),
+    ...(opt.pad !== 'default' && { pad_start_secs: Number(opt.pad), pad_stop_secs: Number(opt.pad), extend_secs: 0 }),
   })
   if (post.status !== 201) {
     row.error = `schedule ${post.status} ${post.text}`
@@ -256,7 +288,7 @@ async function recordOne(job, index) {
     }
     const get = async () => (await s.api('GET', `/api/dvr/recordings/${id}`).catch(() => null))?.body?.recording
     let rec = null
-    while (Date.now() < stop + 90000) {
+    while (Date.now() < stop + (opt.pad === 'default' ? 300000 : 90000 + Number(opt.pad) * 1000)) {
       rec = (await get()) ?? rec
       if (rec && !['scheduled', 'recording'].includes(rec.status)) break
       await sleep(1000)
@@ -300,7 +332,7 @@ async function record() {
   const good = rows.filter((r) => !r.harness_error)
   const verdicts = python('judge', { cache, recordings: good })
   good.forEach((r, i) => Object.assign(r, { judged: verdicts[i] }))
-  Object.assign(result, { restart_after_s: Number(opt['restart-after-s']), rows })
+  Object.assign(result, { restart_after_s: Number(opt['restart-after-s']), pad: opt.pad, rows })
   console.log(`\n${opt.label ?? ''} target=${opt.target} seed=${opt['plan-seed']} window=${opt['window-s']} s`)
   console.log('| fault | channel | service says | plays | carried s | missing s | gaps in the window (s from start) |\n|---|---|---|---|---|---|---|')
   for (const r of rows) {

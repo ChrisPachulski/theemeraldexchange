@@ -28,6 +28,8 @@ export function summarize(samples, timeoutMs) {
     failures: samples.filter((s) => s.outcome === 'failed').length,
     timeouts: samples.filter((s) => s.outcome === 'timeout').length,
     pictures,
+    // Channels the tuner was already sending when the viewer clicked.
+    already_tuned: samples.filter((s) => s.already_tuned).length,
     median_parts_ms: {
       grant: part('grant_ms'),
       manifest: part('manifest_ms'),

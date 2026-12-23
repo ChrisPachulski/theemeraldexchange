@@ -36,8 +36,8 @@ export function lineup(dir, min = 6) {
     const file = files[i % files.length]
     const round = Math.floor(i / files.length)
     const own = /(\d+)\.(\d+)/.exec(file)
-    let number = own ? `${Number(own[1]) + 20 * round}.${own[2]}` : `${2 + i}.1`
-    if (taken.has(number)) number = `${60 + i}.1`
+    let number = own ? `${Number(own[1]) + 10 * round}.${own[2]}` : `${2 + i}.1`
+    for (let k = 60 + i; taken.has(number); k += 1) number = `${k}.1`
     taken.add(number)
     const v = probe(path.join(dir, file))
     return {

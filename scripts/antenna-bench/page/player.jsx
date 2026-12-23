@@ -4,10 +4,11 @@
 // grant in, release the old session. To measure another transport, write
 // another module with the same exports; main.jsx only knows a <video>.
 //
-//   createPlayer(container, { onVideo, onGrant }) -> { tune, video, stop }
+//   createPlayer(container, { onVideo, onGrant }) -> { tune, hover, video, stop }
 //     tune(channel)  resolves when the new channel's player is mounted; throws
 //                    what the app would show as an error
 //     onGrant()      the new channel was granted
+//     hover(channel) what the app does when the pointer reaches a channel
 //     onVideo(video) called before the new channel can present a frame, with
 //                    the element that will show it
 //   classify(url)    'grant' | 'manifest' | 'segment' | null, for the timings
@@ -15,6 +16,11 @@ import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { LivePlayerModal } from '@web/components/iptv/LivePlayerModal'
 import { iptvApi } from '@web/lib/api/iptv'
+import { warmChannel } from 'web-warm' // a no-op for a tree without it
+
+// LiveTab loads the engine before the first tune (in trees that do not, it is
+// only the unscored first tune this changes).
+void import('hls.js')
 
 const NONE = new Set()
 
@@ -65,6 +71,7 @@ export function createPlayer(container, { onVideo, onGrant }) {
   const root = createRoot(container)
   root.render(<Surfer />)
   return {
+    hover: ({ id }) => warmChannel(id),
     video: () => container.querySelector('video'),
     async tune({ id, name }) {
       const grant = await iptvApi.grantLive(String(id))
