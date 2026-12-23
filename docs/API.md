@@ -450,7 +450,15 @@ for TMDB can also be available without media-core.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | POST | `/api/media/playback/:kind/:id` | session + rating cap | Orchestrate a media-core playback grant: direct-play token, or start a transcoder HLS session and return a remux token + manifest/heartbeat/stop URLs. |
-| ALL | `/api/media/*` (catch-all) | stream token (`?t=`) on `/stream/:kind/:id`; session elsewhere | Proxy every other media-core JSON/metadata route and the direct `/stream` byte range; mirrors a `watched` signal to the recommender on a successful `POST /watch`. |
+| any | `/api/media/*` | per route; stream token (`?t=`) or session + rating cap on `/stream/:kind/:id` | Proxy media-core's routes. Mirrors a `watched` signal to the recommender on a successful `POST /watch`. |
+
+The proxies for `/api/media`, `/api/transcode`, `/api/iptv` and `/api/dvr`
+forward only the routes in the services' own tables
+([`routes.rs`](../crates/emerald-contracts/src/routes.rs)), each under the
+policy stated in [`policy.rs`](../crates/gateway/src/proxy/policy.rs); any
+other path or method is a 404. Under `/api/media`, scanning, refreshing and
+matching titles, the duplicate and language reports, downloading or
+transcribing subtitles, and writing markers are admin-only.
 
 Watch state is per member. `GET /watch/next-up` lists the next unwatched
 episode of each show the member is between episodes of. `POST /watch/bulk`
@@ -468,7 +476,7 @@ They are a help, not a guarantee.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| GET | `/api/media/content-marks?media_kind=&media_id=` | session + rating cap | `{ analysis, items }`: a title's marks ordered by `start_ms`. `analysis: null` means the title has not been checked. |
+| GET | `/api/media/content-marks/:kind/:id` | session + rating cap | `{ analysis, items }`: a title's marks ordered by `start_ms`. `analysis: null` means the title has not been checked. |
 | PUT | `/api/media/content-marks` | admin | Store an analyzer's marks document: replaces the title's `detected` marks in one transaction (manual ones survive) and records the analysis. Returns `{ ok, replaced }`. |
 | POST | `/api/media/content-marks/manual` | admin | Add one hand-placed mark. Returns `{ ok, id }`. |
 | DELETE | `/api/media/content-marks/:id` | admin | Remove one mark. |
@@ -495,7 +503,7 @@ cuts; `src/lib/familyFilters.test.ts` holds the cases.
 
 1. **Settings.** Read `filters` from `GET /api/policy`, for admins too. With
    no category on, do nothing further and show nothing.
-2. **Marks.** `GET /api/media/content-marks` once per movie or episode. Never
+2. **Marks.** `GET /api/media/content-marks/:kind/:id` once per movie or episode. Never
    hold playback for it. Use `analysis.checked` for the notice.
 3. **Cut plan, in this order.** Keep marks whose category is on and whose
    `level >= minLevel`; the action is the person's, not the mark's. Clamp to
@@ -541,11 +549,11 @@ starting points (`AGE_PRESETS`) fill these in for editing and are not stored:
 With `USE_MEDIA_CORE=1`, session URLs carry a session-bound stream token.
 Close a video by posting to the returned `stopUrl`. The gateway adds
 the stream token to relative HLS references, including initialization maps.
-Grant creation and warm-up are internal service operations.
+Grant creation, warm-up and language checks are internal service operations.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| ALL | `/api/transcode/*` (catch-all) | stream token (`?t=`, kind media-HLS, on `/session/:sid/*`) or session | Authenticated proxy for the transcoder's HLS surface (manifest + segments), minting the internal-principal bearer on every forwarded request and rewriting manifest URIs to carry the token. |
+| any | `/api/transcode/sessions`, `/api/transcode/session/:sid/*` | stream token (`?t=`, kind media-HLS, on `/session/:sid/*`) or session | Authenticated proxy for the transcoder's HLS surface (manifest + segments), minting the internal-principal bearer on every forwarded request and rewriting manifest URIs to carry the token. |
 
 ## SPA fallback
 

@@ -159,9 +159,10 @@ export async function handle(req: Request): Promise<Response> {
   }
 
   // ── Family filters ──────────────────────────────────────────────────
-  if (method === 'GET' && path === '/api/media/content-marks') {
-    const kind = url.searchParams.get('media_kind')
-    const id = Number(url.searchParams.get('media_id'))
+  const marksPath = /^\/api\/media\/content-marks\/([^/]+)\/([^/]+)$/.exec(path)
+  if (method === 'GET' && marksPath) {
+    const kind = marksPath[1]
+    const id = Number(marksPath[2])
     if ((kind !== 'movie' && kind !== 'episode') || !Number.isFinite(id)) {
       return json({ error: 'invalid_media' }, 400)
     }

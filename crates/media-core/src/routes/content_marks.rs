@@ -66,12 +66,6 @@ pub struct ManualMark {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct MarksQuery {
-    pub media_kind: String,
-    pub media_id: i64,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct ReportInput {
     pub media_kind: String,
     pub media_id: i64,
@@ -235,14 +229,14 @@ struct AnalysisRow {
 /// not been checked, which is not the same as "nothing to skip".
 pub(super) async fn get_content_marks(
     State(state): State<AppState>,
-    Query(q): Query<MarksQuery>,
+    Path((kind, id)): Path<(String, i64)>,
 ) -> AppResult<Json<Value>> {
     let analysis = sqlx::query_as::<_, AnalysisRow>(
         "SELECT analyzer_version, analyzed_at, duration_ms, analysis_secs, checked \
          FROM content_analysis WHERE media_kind = ? AND media_id = ?",
     )
-    .bind(&q.media_kind)
-    .bind(q.media_id)
+    .bind(&kind)
+    .bind(id)
     .fetch_optional(&state.db.pool)
     .await?;
     let rows = sqlx::query_as::<_, MarkRow>(
@@ -250,8 +244,8 @@ pub(super) async fn get_content_marks(
          FROM content_marks WHERE media_kind = ? AND media_id = ? \
          ORDER BY start_ms, end_ms, id",
     )
-    .bind(&q.media_kind)
-    .bind(q.media_id)
+    .bind(&kind)
+    .bind(id)
     .fetch_all(&state.db.pool)
     .await?;
 
@@ -701,7 +695,7 @@ mod tests {
         let state = test_state().await;
         let movie_id = seed_movie(&state, "/lib/marks.mp4").await;
         let app = crate::build_router(state);
-        let uri = format!("/api/media/content-marks?media_kind=movie&media_id={movie_id}");
+        let uri = format!("/api/media/content-marks/movie/{movie_id}");
         let get =
             || async { body_json(app.clone().oneshot(req("GET", &uri)).await.unwrap()).await };
         let send = |method: &'static str, path: &'static str, body: Value| {
@@ -884,7 +878,7 @@ mod tests {
             .clone()
             .oneshot(req(
                 "GET",
-                format!("/api/media/content-marks?media_kind=movie&media_id={movie_id}"),
+                format!("/api/media/content-marks/movie/{movie_id}"),
             ))
             .await
             .unwrap();
@@ -916,7 +910,7 @@ mod tests {
             };
             app.clone().oneshot(b.body(body).unwrap())
         };
-        let marks_uri = format!("/content-marks?media_kind=movie&media_id={movie_id}");
+        let marks_uri = format!("/content-marks/movie/{movie_id}");
 
         // A member may not write marks, place one, or delete one.
         let denied = [

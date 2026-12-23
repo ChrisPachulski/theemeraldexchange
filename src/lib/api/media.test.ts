@@ -464,9 +464,7 @@ describe('mediaApi family filters', () => {
     await expect(mediaApi.contentMarks('movie', 12)).resolves.toEqual(body)
 
     const url = String(fetchMock.mock.calls[0][0])
-    expect(url).toContain('/api/media/content-marks?')
-    expect(url).toContain('media_kind=movie')
-    expect(url).toContain('media_id=12')
+    expect(url).toMatch(/\/api\/media\/content-marks\/movie\/12$/)
     expect(fetchMock.mock.calls[0][1]).toEqual(expect.objectContaining({ credentials: 'include' }))
   })
 
