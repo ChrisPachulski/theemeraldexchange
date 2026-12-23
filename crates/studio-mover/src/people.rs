@@ -949,9 +949,7 @@ impl People {
                 let habit = padding.iter().rev().copied().find(|&k| {
                     n >= width + k && rec.fields[n - k..].iter().all(|f| clean_cell(f).is_empty())
                 });
-                if let Some(k) = habit
-                    && (n - k > width || plausible(&cols, &rec.fields[..width]))
-                {
+                if let Some(k) = habit {
                     rec.fields.truncate(n - k);
                     rec.quoted.truncate(n - k);
                     trailing += 1;
@@ -985,14 +983,6 @@ impl People {
                     if plausible(&cols, &f) {
                         cands.push((false, f));
                     }
-                }
-                // In a file that pads its rows, padding is the reading of a
-                // padded row even when one of its values is odd.
-                if cands.is_empty()
-                    && padding.contains(&extra)
-                    && rec.fields[width..].iter().all(|f| clean_cell(f).is_empty())
-                {
-                    cands.push((true, rec.fields[..width].to_vec()));
                 }
                 let same = |set: &[Col]| {
                     set.iter().all(|c| {
@@ -1735,6 +1725,11 @@ impl People {
         rep: &mut MoveReport,
     ) -> (Tally, EntitlementTally) {
         let tenant = self.tenant.clone();
+        // The lookup tables are no longer needed; free them before the plan
+        // is built.
+        self.by_email = HashMap::new();
+        self.by_id = HashMap::new();
+        self.by_sub = HashMap::new();
         // Member ids.
         let mut member_ids: Vec<String> = Vec::with_capacity(self.members.len());
         let mut member_status: Vec<u8> = vec![0; self.members.len()];

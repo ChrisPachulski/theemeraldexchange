@@ -1,0 +1,8 @@
+customer_id,email,first_name,last_name,city,state,country,product_id,product_name,action,action_type,status,frequency,platform,coupon_code,coupon_code_id,promotion_id,promotion_code,campaign,referrer,event_created_at,customer_created_at,expiration_date,marketing_opt_in,converted_to_paid,stripe_customer_id
+1001,ann@example.com,Ann,Smith,Springfield,IL,US,501,Studio Pass,subscription,paid,enabled,monthly,web,,,,,,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,2027-03-04T15:30:00Z,true,true,cus_AAAA1111BBBB22
+1001,"  ANN@Example.com ",Ann,Smith,Springfield,IL,US,501,Studio Pass,subscription,paid,enabled,monthly,web,,,,,,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,2027-03-04T15:30:00Z,true,true,cus_AAAA1111BBBB22
+2001,Ann@example.com,Ann,Smith,Springfield,IL,US,502,Second Pass,subscription,paid,enabled,yearly,web,,,,,,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,2027-06-01T00:00:00Z,true,true,cus_AAAA1111BBBB22
+1005,ann+news@example.com,Ann,Other,Springfield,IL,US,501,Studio Pass,subscription,paid,enabled,monthly,web,,,,,,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,2027-03-04T15:30:00Z,true,true,cus_AAAA1111BBBB22
+1006,a.nn@example.com,A,Nn,Springfield,IL,US,501,Studio Pass,subscription,paid,enabled,monthly,web,,,,,,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,2027-03-04T15:30:00Z,true,true,cus_AAAA1111BBBB22
+1002,bob@example.com,Bob,O'Brien,Springfield,IL,US,501,Studio Pass,subscription,paid,canceled,monthly,ios,,,,,,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,2027-01-15T00:00:00Z,false,true,
+1002,bob@example.com,Bob,O'Brien,Springfield,IL,US,501,Studio Pass,subscription,paid,canceled,monthly,ios,,,,,,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,2027-02-15T00:00:00Z,false,true,

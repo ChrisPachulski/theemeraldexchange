@@ -430,13 +430,12 @@ pub fn encode_cp1252(s: &str) -> Option<Vec<u8>> {
         let c = ch as u32;
         if c < 0x80 || (0xA0..0x100).contains(&c) {
             out.push(c as u8);
-        } else if let Some(p) = CP1252_HIGH.iter().position(|&h| h == ch) {
-            if (0x80..0xA0).contains(&c) {
-                return None;
-            }
-            out.push(0x80 + p as u8);
         } else {
-            return None;
+            // The five bytes Windows-1252 leaves undefined have no character.
+            let p = CP1252_HIGH
+                .iter()
+                .position(|&h| h == ch && !(0x80..0xA0).contains(&c))?;
+            out.push(0x80 + p as u8);
         }
     }
     Some(out)

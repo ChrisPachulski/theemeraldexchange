@@ -1,0 +1,6 @@
+customer_id,email,first_name,last_name,city,state,country,product_id,product_name,action,action_type,status,frequency,platform,coupon_code,coupon_code_id,promotion_id,promotion_code,campaign,referrer,event_created_at,customer_created_at,expiration_date,marketing_opt_in,converted_to_paid,stripe_customer_id
+1001,ann@example.com,"Ann
+Marie","Smith, Jr.",Springfield,IL,US,501,Studio Pass,subscription,paid,enabled,monthly,web,,,,,,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,2027-03-04T15:30:00Z,true,true,cus_AAAA1111BBBB22
+1002,bob@example.com,"D""Angelo",محمد,Springfield,IL,US,501,Studio Pass,subscription,paid,enabled,monthly,web,,,,,,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,2027-03-04T15:30:00Z,true,true,cus_AAAA1111BBBB22
+1003,zoe@example.com,דוד,Emma 😀,"Line one
+Line two",IL,US,501,Studio Pass,subscription,paid,enabled,monthly,web,,,,,,,2021-05-06T07:08:09Z,2021-05-06T07:08:09Z,2027-03-04T15:30:00Z,true,true,cus_AAAA1111BBBB22

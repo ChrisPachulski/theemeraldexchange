@@ -266,7 +266,11 @@ pub fn clean_cell(s: &str) -> &str {
     t
 }
 
-fn parse_time(s: &str) -> Option<((u32, u32, u32), Precision, bool, &str)> {
+/// Time of day, its precision, whether a non-zero fraction was written,
+/// and the unparsed rest.
+type ParsedTime<'a> = ((u32, u32, u32), Precision, bool, &'a str);
+
+fn parse_time(s: &str) -> Option<ParsedTime<'_>> {
     // H:MM[:SS[.frac]] [AM|PM] rest
     let bytes = s.as_bytes();
     let mut i = 0;

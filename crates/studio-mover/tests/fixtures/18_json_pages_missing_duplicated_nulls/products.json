@@ -1,0 +1,59 @@
+{
+ "_embedded": {
+  "products": [
+   {
+    "id": 501,
+    "name": "Text price",
+    "price": {
+     "monthly": {
+      "cents": null,
+      "currency": "EUR",
+      "formatted": "9,99 €"
+     },
+     "yearly": {
+      "cents": "9900",
+      "currency": "EUR",
+      "formatted": "99,00 €"
+     }
+    }
+   },
+   {
+    "id": 502,
+    "name": "Bare number",
+    "price": {
+     "monthly": {
+      "cents": null,
+      "currency": "USD",
+      "formatted": "999"
+     }
+    }
+   },
+   {
+    "id": 503,
+    "name": "Wrong currency",
+    "price": {
+     "monthly": {
+      "cents": 999,
+      "currency": "USD",
+      "formatted": "9,99 €"
+     }
+    }
+   },
+   {
+    "id": 504,
+    "name": "No price",
+    "price": null
+   },
+   {
+    "id": 505,
+    "name": "Dollar text",
+    "price": {
+     "monthly": {
+      "currency": "USD",
+      "formatted": "$9.99"
+     }
+    }
+   }
+  ]
+ }
+}

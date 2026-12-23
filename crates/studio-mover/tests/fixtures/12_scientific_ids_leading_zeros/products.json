@@ -1,0 +1,42 @@
+{
+ "_links": {
+  "self": {
+   "href": "https://api.vhx.tv/products?page=1"
+  },
+  "next": {
+   "href": null
+  },
+  "last": {
+   "href": "https://api.vhx.tv/products?page=1"
+  }
+ },
+ "count": 1,
+ "total": 1,
+ "_embedded": {
+  "products": [
+   {
+    "_links": {
+     "self": {
+      "href": "https://api.vhx.tv/products/501"
+     }
+    },
+    "id": 501,
+    "name": "Studio Pass",
+    "description": "Everything",
+    "price": {
+     "monthly": {
+      "cents": 999,
+      "currency": "USD",
+      "formatted": "$9.99"
+     },
+     "yearly": {
+      "cents": 9900,
+      "currency": "USD",
+      "formatted": "$99"
+     }
+    },
+    "is_active": true
+   }
+  ]
+ }
+}
