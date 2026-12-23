@@ -1924,26 +1924,18 @@ fn slow_window() -> String {
     )
 }
 
-/// Ten minutes of viewing without a pause.
-fn prove(t: &T, id: &str) {
-    for _ in 0..200 {
-        let remux = &t.state.streams.live.remux;
-        remux.note_gap(id, Duration::from_secs(3));
-    }
-}
-
 #[tokio::test]
 async fn only_a_proven_channel_starts_with_little_in_reserve() {
     let listed = |r: &Res| r.text().matches("#EXTINF").count();
     let (t, _fake) = remux_setup(&slow_window()).await;
-    assert_eq!(listed(&t.watch("10").await), 4, "unproven: eight seconds");
+    assert_eq!(listed(&t.watch("10").await), 4, "unproven: four segments");
 
     let (t, _fake) = remux_setup(&slow_window()).await;
-    prove(&t, "10");
+    t.state.streams.live.remux.earn("10");
     assert_eq!(listed(&t.watch("10").await), 2, "proven");
 
     let (t, _fake) = remux_setup(&slow_window()).await;
-    prove(&t, "10");
+    t.state.streams.live.remux.earn("10");
     let remux = &t.state.streams.live.remux;
     remux.note_gap("10", Duration::from_secs(7));
     assert_eq!(listed(&t.watch("10").await), 4, "eight seconds cover seven");
@@ -1955,7 +1947,7 @@ async fn a_pause_seen_mid_watch_does_not_hold_back_the_playlist() {
         "echo 'Stream mapping:' >&2\nprintf '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\nseg_00000.ts\n#EXTINF:1.0,\nseg_00001.ts\n' > index.m3u8\n{LIVE}"
     ))
     .await;
-    prove(&t, "10");
+    t.state.streams.live.remux.earn("10");
     assert_eq!(t.watch("10").await.status, StatusCode::OK);
     let remux = &t.state.streams.live.remux;
     remux.note_gap("10", Duration::from_secs(7));

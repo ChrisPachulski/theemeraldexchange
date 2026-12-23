@@ -3,7 +3,10 @@
 //! An early start leaves a player little in reserve, and a feed that arrives
 //! in real time never lets it catch up: a pause then shows as a stall. So a
 //! channel earns its early start by delivering without a pause, and loses it
-//! by pausing. Learned only from what already flows, viewers and recordings;
+//! by pausing. Every other start is a full one: the long probe, then four
+//! segments. The probe's ten seconds are reserve too, held by the source and
+//! the playlist, which a short probe with a longer playlist does not match.
+//! Learned only from what already flows, viewers and recordings;
 //! nothing is dialed to find out.
 
 use super::Remux;
@@ -20,8 +23,6 @@ use tokio_util::sync::CancellationToken;
 const PAUSE_GAP: Duration = Duration::from_secs(4);
 /// Delivery without a pause after which a channel may start with no reserve.
 const STEADY_AFTER: Duration = Duration::from_secs(600);
-/// Media an unproven channel starts with: about what every start used to hold.
-pub(super) const UNPROVEN_START_SECONDS: f64 = 8.0;
 /// The most media a start waits for, inside the 15 s playlist wait.
 pub(super) const DEEP_START_SECONDS: f64 = 10.0;
 /// What is learned is saved at most this often per feed, and at every pause.
@@ -79,16 +80,13 @@ impl Feed {
         save
     }
 
-    fn start_seconds(&self, day: i64) -> f64 {
-        let pause = if self.pause_until >= day && !self.pause.is_zero() {
-            (self.pause.as_secs_f64() + 1.0).min(DEEP_START_SECONDS)
+    fn full_start(&self, day: i64) -> Option<f64> {
+        if self.pause_until >= day && !self.pause.is_zero() {
+            Some((self.pause.as_secs_f64() + 1.0).min(DEEP_START_SECONDS))
+        } else if self.steady < STEADY_AFTER {
+            Some(0.0)
         } else {
-            0.0
-        };
-        if self.steady >= STEADY_AFTER {
-            pause
-        } else {
-            pause.max(UNPROVEN_START_SECONDS)
+            None
         }
     }
 }
@@ -112,11 +110,12 @@ impl Remux {
         }
     }
 
-    /// Seconds of media a viewer of this channel should start with.
-    pub fn start_seconds(&self, stream_id: &str) -> f64 {
+    /// None when this channel has earned an early start. Otherwise the media,
+    /// in seconds, that a full start on it must hold besides its segments.
+    pub fn full_start(&self, stream_id: &str) -> Option<f64> {
         let feeds = self.0.delivery.feeds.lock().unwrap();
         let feed = feeds.get(stream_id).copied().unwrap_or_default();
-        feed.start_seconds(today())
+        feed.full_start(today())
     }
 
     /// Load what earlier runs learned, then save what this one does. One
@@ -229,27 +228,26 @@ mod tests {
     #[test]
     fn a_channel_earns_an_early_start_by_delivering_evenly() {
         let mut f = Feed::default();
-        assert_eq!(f.start_seconds(100), UNPROVEN_START_SECONDS);
+        assert_eq!(f.full_start(100), Some(0.0));
         for _ in 0..299 {
             f.note(SECS(2), 100);
         }
-        assert_eq!(f.start_seconds(100), UNPROVEN_START_SECONDS);
+        assert_eq!(f.full_start(100), Some(0.0));
         assert!(f.note(SECS(2), 100), "earning it is saved at once");
-        assert_eq!(f.start_seconds(100), 0.0);
+        assert_eq!(f.full_start(100), None);
         // A pause: enough to ride out the longest, today and tomorrow.
         assert!(f.note(SECS(6), 100));
         f.note(SECS(5), 100);
-        assert_eq!(f.start_seconds(101), 7.0);
-        assert_eq!(f.start_seconds(102), 0.0);
+        assert_eq!(f.full_start(101), Some(7.0));
+        assert_eq!(f.full_start(102), None);
         // One long forgotten does not count towards a new one.
         f.note(SECS(5), 110);
-        assert_eq!(f.start_seconds(110), 6.0);
+        assert_eq!(f.full_start(110), Some(6.0));
         f.note(SECS(60), 110);
-        assert_eq!(f.start_seconds(110), DEEP_START_SECONDS);
-        // Unproven, a short pause does not shorten the wait.
+        assert_eq!(f.full_start(110), Some(DEEP_START_SECONDS));
         let mut g = Feed::default();
         g.note(SECS(5), 100);
-        assert_eq!(g.start_seconds(100), UNPROVEN_START_SECONDS);
+        assert_eq!(g.full_start(100), Some(6.0));
     }
 
     #[tokio::test]
@@ -294,11 +292,11 @@ mod tests {
         let second = remux_with(Fake::new(LIVE), &[], proven());
         second.remux.keep_delivery(&pool);
         until("the first run's channels are loaded", || {
-            second.remux.start_seconds("1") == 0.0
+            second.remux.full_start("1").is_none()
         })
         .await;
-        assert_eq!(second.remux.start_seconds("2"), 8.0);
-        assert_eq!(second.remux.start_seconds("3"), UNPROVEN_START_SECONDS);
+        assert_eq!(second.remux.full_start("2"), Some(8.0));
+        assert_eq!(second.remux.full_start("3"), Some(0.0));
         let feeds = second.remux.0.delivery.feeds.lock().unwrap().len();
         assert_eq!(feeds, 2, "two weeks unseen is forgotten");
     }

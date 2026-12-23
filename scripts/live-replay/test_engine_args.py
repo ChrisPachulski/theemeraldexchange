@@ -28,7 +28,7 @@ class Drift(unittest.TestCase):
 
     def tokens(self):
         out = []
-        for kw in ({}, {"resume": True}, {"reencode": True}, {"reencode": True, "film": True}):
+        for kw in ({}, {"patient": True}, {"resume": True}, {"reencode": True}, {"reencode": True, "film": True}):
             out += ef.engine_args("URL", **kw)
         return out
 

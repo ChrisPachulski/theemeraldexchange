@@ -1409,9 +1409,12 @@ async fn on_demand_bytes(
     }
 }
 
-/// Segments the first manifest response waits for. A native player may reject
-/// a live playlist with one segment; hls.js plays it, and asks with `start=1`.
-pub(crate) const START_SEGMENTS: usize = 2;
+/// Segments the first manifest response waits for.
+pub(crate) const START_SEGMENTS: usize = 4;
+/// The same on a channel that has earned an early start. A native player may
+/// reject a live playlist with one segment; hls.js plays it, and asks with
+/// `start=1`.
+pub(crate) const EARLY_START_SEGMENTS: usize = 2;
 /// Well inside the client's 25 s readiness watchdog. A feed that declares a
 /// track late is probed twice, the second time for ten seconds.
 pub(crate) const MANIFEST_WAIT: Duration = Duration::from_secs(15);
@@ -1550,10 +1553,10 @@ pub(crate) async fn remux_manifest(
     if s.config.iptv_feed_check {
         start_feed_check(&s, &creds, &entry);
     }
-    let wanted = if param(&q, "start") == Some("1") {
+    let early = if param(&q, "start") == Some("1") {
         1
     } else {
-        START_SEGMENTS
+        EARLY_START_SEGMENTS
     };
     let deadline = Instant::now() + MANIFEST_WAIT;
     // A channel not yet known to deliver evenly waits for a window that rides
@@ -1562,10 +1565,13 @@ pub(crate) async fn remux_manifest(
     // a sibling feed may have taken over.
     let ready = |e: &remux_map::Entry| {
         live.remux.is_settled(&e.session_id)
-            && remux_map::manifest_ready(&e.manifest_path, wanted)
-            && (live.has_served(&id, &sub, &e.session_id)
-                || remux_map::listed_seconds(&e.manifest_path)
-                    >= live.remux.start_seconds(&e.dialed_stream_id))
+            && match live.remux.full_start(&e.dialed_stream_id) {
+                Some(secs) if !live.has_served(&id, &sub, &e.session_id) => {
+                    remux_map::manifest_ready(&e.manifest_path, START_SEGMENTS)
+                        && remux_map::listed_seconds(&e.manifest_path) >= secs
+                }
+                _ => remux_map::manifest_ready(&e.manifest_path, early),
+            }
     };
     while !ready(&entry) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;

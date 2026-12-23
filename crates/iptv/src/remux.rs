@@ -430,7 +430,8 @@ struct Plan {
     reencode: bool,
     /// Re-encode with `decimate`: the channel pads 24 fps film to 30.
     film: bool,
-    /// Probe for ten seconds: this feed declares a track late.
+    /// Probe for ten seconds: this feed declares a track late, or has not
+    /// earned an early start.
     patient: bool,
     proxy: [String; 2],
 }
@@ -849,7 +850,7 @@ impl Remux {
             upstream: upstream.into(),
             reencode: reencode || film,
             film,
-            patient: remembered(&sh.patient, stream_id),
+            patient: self.full_start(stream_id).is_some() || remembered(&sh.patient, stream_id),
             proxy,
         };
         let started = Started {
@@ -983,7 +984,8 @@ impl Remux {
                 "-hls_time",
                 "2",
                 // Until the window first fills, cut at the first keyframe
-                // after one second. FFmpeg ignores this with append_list.
+                // after one second. FFmpeg ignores this with append_list, so
+                // only a short-probe launch does it.
                 "-hls_init_time",
                 "1",
                 // About an 80 s window for the provider's irregular keyframes.
@@ -996,6 +998,8 @@ impl Remux {
         // discont_start on a relaunch marks the timestamp reset as a seam.
         a.push(s(if resume {
             "delete_segments+append_list+omit_endlist+discont_start"
+        } else if p.patient {
+            "delete_segments+append_list+omit_endlist"
         } else {
             "delete_segments+omit_endlist"
         }));

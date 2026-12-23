@@ -25,7 +25,7 @@ USER_AGENT = "IPTVSmarters"
 PROTOCOLS = "file,http,https,tcp,tls,crypto,httpproxy"
 FIRST_SEGMENT_LIMIT_S = 18.0
 PROBE_FAST = "1M"
-PROBE_PATIENT = "10M"  # the relaunch after a short probe misses a track
+PROBE_PATIENT = "10M"  # a channel that has not earned an early start, or declares a track late
 STALL_S = 12.0
 TS_STORM_LINES = 30
 STORM_WINDOW_S = 10.0
@@ -65,6 +65,7 @@ def engine_args(upstream, manifest="index.m3u8", reencode=False, resume=False, f
           "-avoid_negative_ts", "make_zero", "-max_muxing_queue_size", "1024",
           "-f", "hls", "-hls_time", "2", "-hls_init_time", "1", "-hls_list_size", "40", "-hls_flags",
           "delete_segments+append_list+omit_endlist+discont_start" if resume
+          else "delete_segments+append_list+omit_endlist" if patient
           else "delete_segments+omit_endlist",
           "-hls_segment_filename", "seg_%05d.ts", manifest]
     return a

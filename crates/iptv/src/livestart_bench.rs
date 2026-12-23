@@ -53,7 +53,7 @@
 //! - `LIVESTART_START=1`: ask for the playlist at its first segment, as the web
 //!   player does; unset waits for the native players' starting window.
 //! - `LIVESTART_PROVEN=1`: the engine has already watched the channel deliver
-//!   evenly for ten minutes, so it starts with no reserve. Unset, every run is
+//!   evenly for ten minutes, so it starts early. Unset, every run is
 //!   an unproven channel (until a run sees it pause: that is remembered).
 //! - `LIVESTART_FEED_CHECK=0` turns the engine's picture checks off (the
 //!   production default, on, is the bench default).

@@ -191,6 +191,15 @@ pub(crate) fn proven() -> Timings {
     }
 }
 
+impl Remux {
+    /// Ten minutes of delivery without a pause.
+    pub(crate) fn earn(&self, stream_id: &str) {
+        for _ in 0..200 {
+            self.note_gap(stream_id, Duration::from_secs(3));
+        }
+    }
+}
+
 impl R {
     fn start(&self, stream_id: &str, sub: &str) -> Option<Started> {
         self.remux
@@ -268,7 +277,7 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
         "-probesize",
         "10M",
         "-analyzeduration",
-        "1M",
+        "10M",
         "-rw_timeout",
         "15000000",
         "-user_agent",
@@ -302,7 +311,7 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
         "-hls_list_size",
         "40",
         "-hls_flags",
-        "delete_segments+omit_endlist",
+        "delete_segments+append_list+omit_endlist",
         "-hls_segment_filename",
         "seg_%05d.ts",
         &s.manifest_path.display().to_string(),
@@ -315,6 +324,23 @@ async fn the_copy_argv_is_exact_and_runs_in_the_session_dir() {
         r.fake.cwd(&pid),
         std::fs::canonicalize(&s.dir).unwrap().display().to_string()
     );
+
+    // A channel that has earned it differs in the probe and the flag that
+    // turns the short opening segments on, and in nothing else.
+    r.remux.earn("12");
+    let s = r.start("12", "plex:test").unwrap();
+    r.launched(2).await;
+    let mut early = expected;
+    early[16] = "1M".into();
+    let n = early.len();
+    early[n - 4] = "delete_segments+omit_endlist".into();
+    early[n - 1] = s.manifest_path.display().to_string();
+    assert_eq!(r.fake.argvs()[1], early);
+    // A pause takes it away again.
+    r.remux.note_gap("12", Duration::from_secs(6));
+    r.start("12", "plex:other").unwrap();
+    r.launched(3).await;
+    assert_eq!(r.fake.argvs()[2][16], "10M");
 }
 
 #[tokio::test]
@@ -423,7 +449,7 @@ async fn a_storm_without_progress_on_a_proven_dial_relaunches_in_place_with_disc
     let argvs = r.fake.argvs();
     assert_eq!(
         flag(&argvs[0], "-hls_flags"),
-        "delete_segments+omit_endlist"
+        "delete_segments+append_list+omit_endlist"
     );
     assert_eq!(
         flag(&argvs[1], "-hls_flags"),
@@ -646,6 +672,7 @@ async fn a_late_track_costs_one_longer_probe_and_is_remembered() {
     ));
     fake.again(LIVE);
     let r = remux_with(fake, &[], proven());
+    r.remux.earn("77");
     let s = r.start("77", "plex:test").unwrap();
     until("a segment is listed", || s.manifest_path.exists()).await;
     assert!(!r.remux.is_settled(&s.session_id), "listed, not yet judged");
@@ -665,7 +692,7 @@ async fn a_late_track_costs_one_longer_probe_and_is_remembered() {
     assert_eq!(probes(&argvs[0]), "1M");
     assert_eq!(probes(&argvs[1]), "10M");
     // Nothing had been published, so this is still a first launch.
-    assert!(!argvs[1].iter().any(|a| a.contains("append_list")));
+    assert!(!argvs[1].iter().any(|a| a.contains("discont_start")));
     r.remux.stop(&s.session_id, "test");
     r.start("77", "plex:other").unwrap();
     r.launched(3).await;
@@ -681,10 +708,7 @@ async fn a_stalled_feed_is_remembered_as_pausing() {
     let s = r.start("79", "plex:test").unwrap();
     r.launched(1).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(
-        r.remux.start_seconds("79"),
-        delivery::UNPROVEN_START_SECONDS
-    );
+    assert_eq!(r.remux.full_start("79"), Some(0.0));
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(13)).await;
     tokio::time::resume();
@@ -692,7 +716,7 @@ async fn a_stalled_feed_is_remembered_as_pausing() {
         !r.remux.is_active(&s.session_id)
     })
     .await;
-    assert_eq!(r.remux.start_seconds("79"), delivery::DEEP_START_SECONDS);
+    assert_eq!(r.remux.full_start("79"), Some(delivery::DEEP_START_SECONDS));
 }
 
 /// A dead channel's placeholder is often a short clip without sound. When it
@@ -705,6 +729,7 @@ async fn a_silent_clip_that_ends_by_itself_is_not_probed_again() {
          echo 'Stream mapping:' ) >&2 &\nexit 0\n";
     let r = remux_with(Fake::new(clip), &[], proven());
     r.fake.again(LIVE);
+    r.remux.earn("78");
     let s = r.start("78", "plex:test").unwrap();
     until("the clip has ended", || !r.remux.is_active(&s.session_id)).await;
     assert!(
@@ -1454,7 +1479,7 @@ mod real_ffmpeg {
             .await
             .unwrap();
         assert!(out.status.success());
-        let (remux, s) = play(dir.path(), out.stdout).await;
+        let (remux, s) = play_as(dir.path(), out.stdout, false, true).await;
         published(&remux, &s, 8).await;
         assert!(remux.0.patient.lock().unwrap().contains_key("1"));
         let seg = Command::new("ffprobe")
@@ -1484,17 +1509,17 @@ mod real_ffmpeg {
         assert!(out.status.success());
         // From a tenth of the way in: whole packets, no keyframe for a while.
         let from = out.stdout.len() / 188 / 10 * 188;
-        let (remux, s) = play_as(dir.path(), out.stdout[from..].to_vec(), true).await;
+        let (remux, s) = play_as(dir.path(), out.stdout[from..].to_vec(), true, true).await;
         published(&remux, &s, 4).await;
         assert!(!remux.0.patient.lock().unwrap().contains_key("1"));
         remux.stop(&s.session_id, "test");
     }
 
     async fn play(dir: &Path, bytes: Vec<u8>) -> (Remux, Started) {
-        play_as(dir, bytes, false).await
+        play_as(dir, bytes, false, false).await
     }
 
-    async fn play_as(dir: &Path, bytes: Vec<u8>, reencode: bool) -> (Remux, Started) {
+    async fn play_as(dir: &Path, bytes: Vec<u8>, reencode: bool, early: bool) -> (Remux, Started) {
         // Pace the file over ~3 s, then hold the connection open. An EOF
         // would tear down the session and remove its segments mid-inspection.
         let app = axum::Router::new().fallback(move || {
@@ -1533,6 +1558,9 @@ mod real_ffmpeg {
             Arc::default(),
             Egress::start(&provider),
         );
+        if early {
+            remux.earn("1");
+        }
         let s = remux
             .start(
                 "1",
