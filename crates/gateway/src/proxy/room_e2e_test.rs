@@ -15,7 +15,7 @@ use transcoder::args::HwEncoder;
 use transcoder::concurrency::{Caps, Limiter};
 use transcoder::session::SessionManager;
 
-use super::room_tests::{SECRET, listen, recording, serve_media_core, wav};
+use super::room_test::{SECRET, listen, recording, serve_media_core, wav};
 use crate::testutil::{ALICE, json_req, member, send, state_in};
 
 #[path = "../../../room-correction/tests/support/mod.rs"]

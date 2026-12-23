@@ -347,6 +347,6 @@ pub async fn iptv_internal(
 #[cfg(test)]
 mod room_e2e_test;
 #[cfg(test)]
-mod room_tests;
+mod room_test;
 #[cfg(test)]
 mod tests;
