@@ -25,7 +25,7 @@ const REPORT_LIST_LIMIT: i64 = 500;
 const MAX_MS: i64 = 48 * 60 * 60 * 1000;
 /// How far a file's length may be from the analysed one and still be the same
 /// cut of the film: the library keeps whole seconds.
-const SAME_CUT_MS: i64 = 5_000;
+const SAME_CUT_MS: i64 = 5_000_000;
 const MAX_NOTE_CHARS: usize = 500;
 const MAX_LABEL_CHARS: usize = 64;
 

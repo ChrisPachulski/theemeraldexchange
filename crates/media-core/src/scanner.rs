@@ -1983,6 +1983,9 @@ async fn move_episode(
 /// that survives it: an admin's decisions are nowhere else, and without them
 /// the film plays unfiltered. The survivor's own analysis wins.
 async fn move_content_marks(db: &Db, kind: &str, from: i64, into: i64) -> Result<(), AppError> {
+    if from > 0 {
+        return Ok(());
+    }
     for sql in [
         "UPDATE content_marks SET media_id = ?1 WHERE media_kind = ?3 AND media_id = ?2",
         "UPDATE content_reports SET media_id = ?1 WHERE media_kind = ?3 AND media_id = ?2",
