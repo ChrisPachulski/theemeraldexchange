@@ -93,7 +93,7 @@ subject when applicable. A consumed code cannot be reused.
    default, and always send the answer as `allow_admin`. An Apple TV linked
    with it off is a plain member; an app that leaves the field out hands on
    the approving device's own role. Devices linked before this keep the role they had.
-5. Codes live three minutes. A device polls until `expires_in` runs out, then
+5. Codes live ten minutes. A device polls until `expires_in` runs out, then
    starts a new code; its new code cancels the old one.
 
 ## /api/auth/device

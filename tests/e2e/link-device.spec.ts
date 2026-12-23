@@ -13,7 +13,7 @@ test('the Link a device panel fits a phone screen, Link button included', async 
   await mockMe(page, REGULAR_USER)
   let claims = 0
   await page.route('**/api/auth/device/link/inspect', (route) =>
-    route.fulfill({ json: { device_name: 'Living Room', device_platform: 'tvos', age_secs: 12, expires_in: 168, same_network: 'yes' } }),
+    route.fulfill({ json: { device_name: 'Living Room', device_platform: 'tvos', age_secs: 12, expires_in: 588, same_network: 'yes' } }),
   )
   await page.route('**/api/auth/device/link/claim', (route) => {
     claims += 1

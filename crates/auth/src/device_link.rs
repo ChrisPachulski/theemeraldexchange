@@ -31,8 +31,9 @@ use crate::{
 /// No 0/O/1/I, so the code survives being read off a TV and typed on a phone.
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH: usize = 8;
-/// Long enough to fetch a phone and scan; a device shows a new one after.
-pub const LINK_CODE_TTL_SECS: i64 = 180;
+/// Long enough for a first-time guest to scan the code and sign in by email
+/// before approving; a device shows a new one after.
+pub const LINK_CODE_TTL_SECS: i64 = 600;
 const POLL_INTERVAL_SECS: i64 = 2;
 const MAX_BODY_BYTES: usize = 2048;
 

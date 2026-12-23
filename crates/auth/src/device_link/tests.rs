@@ -82,7 +82,7 @@ async fn start_claim_poll_mints_a_device_token_for_the_claiming_member() {
     assert_eq!(
         r.text,
         format!(
-            r#"{{"code":"{code}","verify_url":"/#/link/{code}","expires_in":180,"interval":2}}"#
+            r#"{{"code":"{code}","verify_url":"/#/link/{code}","expires_in":600,"interval":2}}"#
         ),
         "no Host, no SPA origin: a relative verify_url"
     );
@@ -415,7 +415,7 @@ async fn inspect_shows_the_request_and_changes_nothing() {
         assert_eq!(v["device_platform"], "tvos");
         assert_eq!(v["same_network"], "unknown");
         assert!(v["age_secs"].as_i64().unwrap() <= 5);
-        assert!((175..=180).contains(&v["expires_in"].as_i64().unwrap()));
+        assert!((595..=600).contains(&v["expires_in"].as_i64().unwrap()));
     }
     let pending = post(&app, "/poll", &poll_body(&code, "ulid-tv-1"), &[]).await;
     assert_eq!(pending.text, r#"{"status":"pending"}"#);
