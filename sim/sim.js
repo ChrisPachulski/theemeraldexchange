@@ -204,10 +204,24 @@ async function main() {
         save(seed, r, tag); resolve(r)
       })
     })
+    // A timing verdict needs a machine that is not starved, and this simulator is part of the load. `--jobs` is a ceiling:
+    // the batch starts at min(jobs, 3) scenarios at a time, drops one whenever a finished run reports that it was starved
+    // (metrics.machine.starved), and adds one back after three runs in a row that were not. A run that ends as
+    // "machine overloaded" is put back at the end of the queue, twice at most.
+    let limit = Math.min(Math.max(1, o.jobs), 3); let running = 0; let calmStreak = 0; let requeued = 0; let minLimit = limit
+    const attempts = {}
     const worker = async () => {
-      while (next < seeds.length) {
+      while (next < seeds.length || running > 0) {
+        if (next >= seeds.length) { await new Promise((res) => setTimeout(res, 1000)); continue } // a running scenario may still be queued again
+        if (running >= limit) { await new Promise((res) => setTimeout(res, 500)); continue }
         const seed = seeds[next++]
+        running++
         const r = await child(seed, '')
+        running--
+        if (genOf(seed, o) === 2 && r.metrics && r.metrics.machine) {
+          if (r.metrics.machine.starved) { limit = Math.max(1, limit - 1); minLimit = Math.min(minLimit, limit); calmStreak = 0 } else if (++calmStreak >= 3) { limit = Math.min(Math.max(1, o.jobs), limit + 1); calmStreak = 0 }
+        }
+        if (r.verdict === 'harness-error' && /^machine overloaded/.test(r.error || '') && (attempts[seed] = (attempts[seed] || 0) + 1) <= 2) { seeds.push(seed); requeued++; console.log(line(r).slice(0, 220) + ` -> queued again (now ${limit} at a time)`); continue }
         const row = { seed, gen: genOf(seed, o), kind: r.kind, verdict: r.verdict, violated: r.violated || [], durationSecs: +(r.durationMs / 1000).toFixed(1), simSecs: r.simSecs, error: r.error ? r.error.split('\n')[0] : undefined, ...digest(r.metrics) }
         if (o.twice) {
           const r2 = await child(seed, '.second')
@@ -249,6 +263,7 @@ async function main() {
       harnessError: all.filter((r) => r.verdict === 'harness-error').length, violationsByInvariant: allBy,
       simulatedSecs: all.reduce((a, r) => a + (r.simSecs || 0), 0), batches,
     }, null, 1))
+    if (requeued || minLimit < Math.min(o.jobs, 3)) console.log(`${requeued} overloaded run(s) repeated; concurrency went as low as ${minLimit}`)
     console.log(`\n${results.length} seeds in ${wall.toFixed(0)}s (${summary.scenariosPerMinute}/min): pass=${summary.pass} violation=${summary.violation} harness-error=${summary.harnessError}` + (o.twice ? ` deterministic=${summary.deterministicShare}` : ''))
     console.log('violations by invariant: ' + JSON.stringify(by)); console.log('summary: ' + file)
     return summary.violation ? 1 : summary.harnessError ? 2 : 0
