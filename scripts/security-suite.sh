@@ -59,6 +59,10 @@ if [ $# -gt 0 ]; then
     echo "security-suite: no such revision: $1" >&2
     exit 2
   }
+  # Its own target directory: cargo names a crate's artifacts alike in every
+  # checkout and trusts whichever is newest, so sharing one would let this
+  # revision's code answer for the working tree's next test run.
+  export CARGO_TARGET_DIR=$CARGO_TARGET_DIR/security-suite-rev
   tmp=$(mktemp -d)
   tree=$tmp/tree
   git -C "$root" worktree add --quiet --detach "$tree" "$rev"
