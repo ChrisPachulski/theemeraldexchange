@@ -61,7 +61,7 @@ fn accepts_a_live_openssl_signature() {
         );
     };
     let manifest =
-        br#"{"schema":1,"product":"emerald","version":"9.9.9","released_at":1,"artifacts":[]}"#;
+        br#"{"schema":1,"product":"emerald","version":"9.9.9","released_at":1,"expires_at":9999999999,"artifacts":[]}"#;
     std::fs::write(p("m.json"), manifest).unwrap();
     run(&["genpkey", "-algorithm", "ed25519", "-out", "k.pem"]);
     run(&["pkey", "-in", "k.pem", "-pubout", "-out", "pub.pem"]);

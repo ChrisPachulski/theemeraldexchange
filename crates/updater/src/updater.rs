@@ -15,7 +15,14 @@ use crate::fsutil;
 use crate::health::HealthCheck;
 use crate::manifest::{self, MAX_MANIFEST_BYTES, Manifest, PublicKey, Version};
 use crate::source::Source;
-use crate::state::{Floor, Installed, Pending, Phase, Skipped, State, StateStore};
+use crate::state::{
+    Floor, Installed, Last, LastResult, Pending, Phase, Skipped, State, StateStore, Waiting,
+};
+
+/// A restart during the health wait grants a fresh deadline this often. A
+/// machine that boots slower than the deadline must not cost a good version
+/// its chance; a version that takes the machine down must not get endless ones.
+const MAX_RESUMES: u32 = 3;
 
 #[derive(Clone)]
 pub struct Config {
@@ -33,6 +40,28 @@ pub struct Config {
     pub health_deadline: Duration,
     /// Pause between health probes.
     pub health_interval: Duration,
+    /// How long the new version must stay healthy before it is kept.
+    pub health_settle: Duration,
+}
+
+/// Whether an update that is ready may interrupt the service now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Go {
+    Now,
+    /// Not yet, and what for (shown to the admin).
+    Wait(String),
+}
+
+/// Asked before the download and again right before the switch.
+pub trait Gate: Send {
+    /// `since`: unix seconds of when this install first fell behind.
+    fn may_switch(&self, since: u64) -> Go;
+}
+
+impl<F: Fn(u64) -> Go + Send> Gate for F {
+    fn may_switch(&self, since: u64) -> Go {
+        self(since)
+    }
 }
 
 impl Config {
@@ -49,6 +78,7 @@ impl Config {
             current_version: None,
             health_deadline: Duration::from_secs(180),
             health_interval: Duration::from_secs(3),
+            health_settle: Duration::ZERO,
         }
     }
 }
@@ -90,6 +120,11 @@ pub enum Outcome {
         version: String,
         reason: String,
     },
+    /// A newer version is ready but this is not the moment.
+    Waiting {
+        version: String,
+        reason: String,
+    },
     /// An interrupted run had not switched anything; it was dropped.
     Abandoned {
         version: String,
@@ -110,8 +145,14 @@ pub struct Updater {
     source: Box<dyn Source>,
     health: Box<dyn HealthCheck>,
     store: StateStore,
+    gate: Option<Box<dyn Gate>>,
+    manifest: Option<Manifest>,
     fp: FailPoints,
     _lock: File,
+}
+
+fn now_secs() -> u64 {
+    now_ms() / 1000
 }
 
 fn now_ms() -> u64 {
@@ -147,9 +188,63 @@ impl Updater {
             source,
             health,
             store,
+            gate: None,
+            manifest: None,
             fp: FailPoints::none(),
             _lock: lock,
         })
+    }
+
+    /// Without a gate an update is applied as soon as it is found.
+    pub fn with_gate(mut self, gate: Box<dyn Gate>) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
+    /// The manifest the last successful check accepted.
+    pub fn manifest(&self) -> Option<&Manifest> {
+        self.manifest.as_ref()
+    }
+
+    /// Records in the journal that this updater bundle failed its self-test.
+    pub fn refuse_updater(&self, sha256: &str) -> Result<()> {
+        let mut state = self.load()?;
+        state.updater_refused = Some(sha256.to_string());
+        self.store.save(&state, &self.fp, "updater-refused")
+    }
+
+    /// Asks the gate; on "not yet" the reason is journaled for the admin.
+    fn hold(&self, state: &mut State, version: &str) -> Result<Option<Outcome>> {
+        let Some(gate) = &self.gate else {
+            return Ok(None);
+        };
+        let since = state.waiting.as_ref().map_or_else(now_secs, |w| w.since);
+        let Go::Wait(reason) = gate.may_switch(since) else {
+            return Ok(None);
+        };
+        state.waiting = Some(Waiting {
+            version: version.to_string(),
+            since,
+            reason: reason.clone(),
+        });
+        self.store.save(state, &self.fp, "waiting")?;
+        Ok(Some(Outcome::Waiting {
+            version: version.to_string(),
+            reason,
+        }))
+    }
+
+    /// With a known newer version: may it go in now? `None` when nothing is
+    /// waiting. Costs no network, so it can be asked every minute.
+    pub fn ask_again(&self) -> Result<Option<Go>> {
+        let mut state = self.load()?;
+        let Some(w) = state.waiting.clone() else {
+            return Ok(None);
+        };
+        Ok(Some(match self.hold(&mut state, &w.version)? {
+            Some(Outcome::Waiting { reason, .. }) => Go::Wait(reason),
+            _ => Go::Now,
+        }))
     }
 
     /// Test hook: share the same instance with the driver.
@@ -186,18 +281,30 @@ impl Updater {
     pub fn check(&mut self) -> Result<Check> {
         let mut state = self.load()?;
         let res = self.check_inner(&mut state);
-        state.last_check_at = Some(now_ms() / 1000);
-        if let Err(e) = &res {
-            if e.is_crash() {
-                return res;
+        state.last_check_at = Some(now_secs());
+        match &res {
+            Err(e) if e.is_crash() => return res,
+            Err(e) => state.last_error = Some(e.to_string()),
+            Ok(found) => {
+                state.confirmed_at = state.last_check_at;
+                state.waiting = match found {
+                    Check::Available { version, .. } => {
+                        let w = state.waiting.take();
+                        Some(Waiting {
+                            version: version.clone(),
+                            since: w.as_ref().map_or_else(now_secs, |w| w.since),
+                            reason: w.map(|w| w.reason).unwrap_or_default(),
+                        })
+                    }
+                    Check::UpToDate { .. } | Check::Skipped { .. } => None,
+                };
             }
-            state.last_error = Some(e.to_string());
         }
         self.store.save(&state, &self.fp, "check")?;
         res
     }
 
-    fn check_inner(&self, state: &mut State) -> Result<Check> {
+    fn check_inner(&mut self, state: &mut State) -> Result<Check> {
         let bytes = self
             .source
             .fetch(&self.cfg.manifest_url, MAX_MANIFEST_BYTES)?;
@@ -227,6 +334,31 @@ impl Updater {
                 )));
             }
         }
+        // Freeze protection: the signature and the floor only prove that this
+        // is not older than what was seen, not that nothing newer exists.
+        if now_secs() >= m.expires_at {
+            return Err(Error::Expired(format!(
+                "the list naming {v} was valid until {} (unix time); a newer release could be \
+                 hidden behind it, so nothing is concluded from it",
+                m.expires_at
+            )));
+        }
+        self.manifest = Some(m.clone());
+        // Someone installed this very release by hand (the installer, run
+        // again): the disk is right and the journal is behind.
+        if let Ok(a) = self.driver.select(&m)
+            && self.driver.live_sha256()?.as_deref() == Some(a.sha256.as_str())
+            && state
+                .current
+                .as_ref()
+                .is_some_and(|c| c.version != m.version)
+        {
+            state.previous = None;
+            state.current = Some(Installed {
+                version: m.version.clone(),
+                sha256: Some(a.sha256.clone()),
+            });
+        }
         let current = state.current.as_ref().map(|c| c.version.clone());
         if let Some(cur) = &current {
             let cv = Version::parse(cur).map_err(|e| Error::State(e.to_string()))?;
@@ -240,6 +372,11 @@ impl Updater {
                 released_at: m.released_at,
             });
             if v == cv {
+                // What is installed should be, byte for byte. A file edited
+                // since then is noticed by `apply` before it is replaced.
+                if let (Ok(a), Some(c)) = (self.driver.select(&m), state.current.as_mut()) {
+                    c.sha256 = Some(a.sha256.clone());
+                }
                 return Ok(Check::UpToDate { current });
             }
         } else {
@@ -281,19 +418,38 @@ impl Updater {
             Phase::Switching => {
                 if self.driver.live_sha256()?.as_deref() == Some(p.to_sha256.as_str()) {
                     // The rename happened; the (re)start may not have.
-                    match self.driver.activate(p.from_sha256.as_deref(), &p.to_sha256) {
+                    match self
+                        .driver
+                        .activate(p.from_sha256.as_deref(), &p.to_sha256, &p.attempt)
+                    {
                         Ok(()) => self.verify(state)?,
                         Err(e) if e.is_crash() => return Err(e),
                         Err(e) => self.go_back(state, format!("switch failed: {e}"))?,
                     }
                 } else {
+                    // Not switched, but the service may have been stopped for
+                    // it. The journal is only cleared once it runs again.
+                    self.driver.resume()?;
                     self.driver.discard_staged()?;
                     state.pending = None;
                     self.store.save(&state, &self.fp, "recover-abandon")?;
                     Outcome::Abandoned { version: p.version }
                 }
             }
-            Phase::Verifying => self.await_health(state)?,
+            Phase::Verifying => {
+                let resumed = p.resumed + 1;
+                if resumed <= MAX_RESUMES {
+                    let p = state.pending.as_mut().expect("pending");
+                    p.resumed = resumed;
+                    p.deadline_unix_ms = Some(self.deadline());
+                    self.store.save(&state, &self.fp, "verifying-again")?;
+                }
+                // A failure to start shows up as "not healthy".
+                match self.driver.resume() {
+                    Err(e) if e.is_crash() => return Err(e),
+                    _ => self.await_health(state)?,
+                }
+            }
             Phase::RollingBack => {
                 let reason = p
                     .reason
@@ -321,6 +477,21 @@ impl Updater {
             Check::Available { version, manifest } => (version, manifest),
         };
         let artifact = self.driver.select(&m)?.clone();
+        let mut state = self.load()?;
+        if let (Some(ours), Some(live)) = (
+            state.current.as_ref().and_then(|c| c.sha256.clone()),
+            self.driver.live_sha256()?,
+        ) && ours != live
+        {
+            return self.fail(Error::Paused(format!(
+                "the installed {} was changed by hand, and an update would undo that; updates \
+                 are paused until it is moved aside and the installer is run again",
+                artifact.name
+            )));
+        }
+        if let Some(wait) = self.hold(&mut state, &version)? {
+            return Ok(wait);
+        }
         let url = manifest::resolve_url(&self.cfg.manifest_url, &artifact);
 
         // ── download + verify (nothing live is touched) ──
@@ -358,6 +529,8 @@ impl Updater {
             phase: Phase::Staging,
             deadline_unix_ms: None,
             reason: None,
+            attempt: format!("{}-{}", &artifact.sha256[..16], now_ms()),
+            resumed: 0,
         });
         self.store.save(&state, &self.fp, "staging")?;
         match self.driver.stage(&verified, &artifact.sha256) {
@@ -375,12 +548,39 @@ impl Updater {
         }
         self.fp.hit("staged")?;
 
+        // The download may have taken an hour; someone may be watching by now.
+        let pending = state.pending.take();
+        if let Some(wait) = self.hold(&mut state, &version)? {
+            let _ = self.driver.discard_staged();
+            return Ok(wait);
+        }
+        state.pending = pending;
+
         // ── switch ──
-        state.pending.as_mut().expect("pending").phase = Phase::Switching;
+        let p = state.pending.as_mut().expect("pending");
+        p.phase = Phase::Switching;
+        let attempt = p.attempt.clone();
         self.store.save(&state, &self.fp, "switching")?;
-        match self.driver.activate(from.as_deref(), &artifact.sha256) {
+        match self
+            .driver
+            .activate(from.as_deref(), &artifact.sha256, &attempt)
+        {
             Ok(()) => {}
             Err(e) if e.is_crash() => return Err(e),
+            // The new version never ran (no room for the backup, say): that
+            // is not its fault, so it is not skipped but tried again later.
+            Err(e) if self.driver.live_sha256()? == from => {
+                state.last_error = Some(format!("switch to {version} not made: {e}"));
+                match self.driver.resume() {
+                    Ok(()) => state.pending = None,
+                    // Kept pending: the next run starts the service again.
+                    Err(r) if r.is_crash() => return Err(r),
+                    Err(_) => {}
+                }
+                self.store.save(&state, &self.fp, "switch-not-made")?;
+                let _ = self.driver.discard_staged();
+                return Err(e);
+            }
             Err(e) => return self.go_back(state, format!("switch failed: {e}")),
         }
         self.fp.hit("activated")?;
@@ -397,10 +597,15 @@ impl Updater {
         Err(e)
     }
 
+    fn deadline(&self) -> u64 {
+        now_ms() + self.cfg.health_deadline.as_millis() as u64
+    }
+
     fn verify(&mut self, mut state: State) -> Result<Outcome> {
+        let deadline = self.deadline();
         let p = state.pending.as_mut().expect("pending");
         p.phase = Phase::Verifying;
-        p.deadline_unix_ms = Some(now_ms() + self.cfg.health_deadline.as_millis() as u64);
+        p.deadline_unix_ms = Some(deadline);
         self.store.save(&state, &self.fp, "verifying")?;
         self.await_health(state)
     }
@@ -412,36 +617,61 @@ impl Updater {
         // wait in THIS process is bounded by a monotonic clock, so a
         // wall-clock step can never stretch it past the configured deadline.
         let left = Duration::from_millis(p.deadline_unix_ms.unwrap_or(0).saturating_sub(now_ms()));
-        let until = Instant::now() + left.min(self.cfg.health_deadline);
+        let left = left.min(self.cfg.health_deadline);
         self.fp.hit("health:begin")?;
+        if !self.healthy_within(&version, left, self.cfg.health_settle) {
+            return self.go_back(
+                state,
+                format!(
+                    "did not become healthy within {}s",
+                    self.cfg.health_deadline.as_secs_f32()
+                ),
+            );
+        }
+        let from = state.current.as_ref().map(|c| c.version.clone());
+        state.previous = state.current.take().map(|mut c| {
+            c.sha256 = p.from_sha256.clone();
+            c
+        });
+        state.current = Some(Installed {
+            version: p.version.clone(),
+            sha256: Some(p.to_sha256.clone()),
+        });
+        state.pending = None;
+        state.waiting = None;
+        state.last_attempt = Some(p.attempt.clone());
+        state.last_error = None;
+        state.last = Some(Last {
+            version: p.version.clone(),
+            result: LastResult::Applied,
+            at: now_secs(),
+            reason: None,
+        });
+        self.store.save(&state, &self.fp, "commit")?;
+        self.clean_staging();
+        self.driver.settled();
+        Ok(Outcome::Updated {
+            from,
+            to: p.version,
+        })
+    }
+
+    /// Whether `version` became healthy within `limit` and then stayed so for
+    /// `settle`. Returns within the two together, plus one probe.
+    fn healthy_within(&self, version: &Version, limit: Duration, settle: Duration) -> bool {
+        let until = Instant::now() + limit;
+        let mut since: Option<Instant> = None;
         loop {
-            if self.health.healthy(&version) {
-                let from = state.current.as_ref().map(|c| c.version.clone());
-                state.previous = state.current.take().map(|mut c| {
-                    c.sha256 = p.from_sha256.clone();
-                    c
-                });
-                state.current = Some(Installed {
-                    version: p.version.clone(),
-                    sha256: Some(p.to_sha256.clone()),
-                });
-                state.pending = None;
-                state.last_error = None;
-                self.store.save(&state, &self.fp, "commit")?;
-                self.clean_staging();
-                return Ok(Outcome::Updated {
-                    from,
-                    to: p.version,
-                });
+            if self.health.healthy(version) {
+                if since.get_or_insert_with(Instant::now).elapsed() >= settle {
+                    return true;
+                }
+            } else {
+                since = None;
             }
-            if Instant::now() >= until {
-                return self.go_back(
-                    state,
-                    format!(
-                        "did not become healthy within {}s",
-                        self.cfg.health_deadline.as_secs_f32()
-                    ),
-                );
+            let now = Instant::now();
+            if now >= until + settle || (since.is_none() && now >= until) {
+                return false;
             }
             std::thread::sleep(self.cfg.health_interval);
         }
@@ -454,7 +684,7 @@ impl Updater {
         p.reason = Some(reason.clone());
         state.pending = Some(p.clone());
         self.store.save(&state, &self.fp, "rolling-back")?;
-        match self.driver.rollback(p.from_sha256.as_deref()) {
+        match self.driver.rollback(p.from_sha256.as_deref(), &p.attempt) {
             Ok(()) => {}
             Err(e) if e.is_crash() => return Err(e),
             Err(e) => {
@@ -472,9 +702,16 @@ impl Updater {
             state.skipped.push(Skipped {
                 version: p.version.clone(),
                 reason: reason.clone(),
-                at: now_ms() / 1000,
+                at: now_secs(),
             });
         }
+        state.last = Some(Last {
+            version: p.version.clone(),
+            result: LastResult::SentBack,
+            at: now_secs(),
+            reason: Some(reason.clone()),
+        });
+        state.waiting = None;
         // A manual rollback abandons the COMMITTED current version.
         if state
             .current
@@ -488,6 +725,22 @@ impl Updater {
         self.store.save(&state, &self.fp, "went-back")?;
         let _ = self.driver.discard_staged();
         self.clean_staging();
+        self.driver.settled();
+        // The restored version starts like any other; "sent back" is only the
+        // whole truth once it answers. This wait is bounded too.
+        let back = state
+            .current
+            .as_ref()
+            .and_then(|c| Version::parse(&c.version).ok());
+        if let Some(back) = back
+            && !self.healthy_within(&back, self.cfg.health_deadline, Duration::ZERO)
+        {
+            state.last_error = Some(format!(
+                "{} sent back: {reason}. {back} was restored but has not answered yet",
+                p.version
+            ));
+            self.store.save(&state, &self.fp, "went-back-quietly")?;
+        }
         Ok(Outcome::WentBack {
             version: p.version,
             reason,
@@ -515,7 +768,11 @@ impl Updater {
             Some(s) => s,
             None => self.driver.live_sha256()?.unwrap_or_default(),
         };
+        // The backup the last update took carries that attempt's name.
+        let attempt = state.last_attempt.clone().unwrap_or_default();
         state.pending = Some(Pending {
+            attempt,
+            resumed: 0,
             version: cur.version.clone(),
             released_at: state.floor.as_ref().map(|f| f.released_at).unwrap_or(0),
             from_sha256: Some(prev_sha),

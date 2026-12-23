@@ -226,12 +226,14 @@ fn assert_compose_bootable(inst: &ComposeInstall, old: &[u8], new: &[u8], ctx: &
         live == old || live == new,
         "{ctx}: live compose file is torn"
     );
-    // Whatever is running was started from a complete file.
-    let running = inst.docker.running().expect("stack running");
-    assert!(
-        running.as_bytes() == old || running.as_bytes() == new,
-        "{ctx}: stack running from a torn file"
-    );
+    // Whatever is running was started from a complete file. Nothing may be
+    // running at this instant: the data is copied with the server stopped.
+    if let Some(running) = inst.docker.running() {
+        assert!(
+            running.as_bytes() == old || running.as_bytes() == new,
+            "{ctx}: stack running from a torn file"
+        );
+    }
 }
 
 fn crash_everywhere_compose(healthy_new: bool) {
@@ -290,11 +292,26 @@ fn crash_everywhere_compose(healthy_new: bool) {
             };
             let check = |c: &str| assert_compose_bootable(&inst, &old, &new, c);
             let crashed_again = recover_fully(&mk, &check, j, &ctx);
+            // Recovery alone, with no new update to help, has it running, on
+            // the data that belongs to the version that runs.
+            let in_step = |when: &str| {
+                let running = inst
+                    .docker
+                    .running()
+                    .unwrap_or_else(|| panic!("{ctx}: nothing runs {when}"));
+                assert_eq!(
+                    inst.docker.data.lock().unwrap().live,
+                    schema_of(&running),
+                    "{ctx}: {when}, the server and its databases do not match"
+                );
+            };
+            in_step("after recovery");
 
             let mut up = mk(FailPoints::none());
             let out = up
                 .apply()
                 .unwrap_or_else(|e| panic!("{ctx}: apply after recovery failed: {e}"));
+            in_step("after the next run");
             let live = fs::read(inst.dir.join("docker-compose.yml")).unwrap();
             let running = inst.docker.running().unwrap();
             assert_eq!(

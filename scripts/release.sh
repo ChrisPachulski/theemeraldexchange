@@ -263,7 +263,8 @@ stage_sign() {
   [[ "${keytext,,}" == *ed25519* ]] || { err "the signing key is not Ed25519"; return 1; }
   if [[ ! -f "$OUT/DRY-RUN-SIGNATURE" ]]; then
     [[ -f "$PUBKEY" ]] || { err "selfhost/release-signing.pub is not committed — run scripts/release/keygen.sh once (docs/RELEASING.md)"; return 1; }
-    if [[ "$(grep -v '^-----' "$pub" | tr -d '\n')" != "$(grep -v '^-----' "$PUBKEY" | grep -v '^#' | tr -d '\n')" ]]; then
+    # One of the committed keys: there are two while the key is being changed.
+    if ! grep -qxF "$(grep -v '^-----' "$pub" | tr -d '\n')" "$PUBKEY"; then
       err "the signing key does not match the committed selfhost/release-signing.pub — installs would reject this release"; return 1
     fi
   fi

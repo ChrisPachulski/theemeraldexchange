@@ -10,12 +10,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::driver::{CommandRunner, Driver, SystemRunner};
 use crate::error::{Error, Result};
 use crate::failpoint::FailPoints;
 use crate::fsutil;
 use crate::manifest::{Artifact, Manifest};
+
+const RESTART_LIMIT: Duration = Duration::from_secs(180);
 
 pub struct BinaryDriver {
     install_path: PathBuf,
@@ -76,7 +79,7 @@ impl BinaryDriver {
 
     fn restart(&self) -> Result<()> {
         match &self.restart_cmd {
-            Some(argv) => self.runner.run(argv, self.dir()),
+            Some(argv) => self.runner.run(argv, self.dir(), RESTART_LIMIT).map(|_| ()),
             None => Ok(()),
         }
     }
@@ -118,7 +121,7 @@ impl Driver for BinaryDriver {
         }
     }
 
-    fn activate(&self, from: Option<&str>, to: &str) -> Result<()> {
+    fn activate(&self, from: Option<&str>, to: &str, _attempt: &str) -> Result<()> {
         let live = self.live_sha256()?;
         if live.as_deref() != Some(to) {
             // Not switched yet. Only proceed from the state the journal
@@ -151,7 +154,7 @@ impl Driver for BinaryDriver {
         Ok(())
     }
 
-    fn rollback(&self, from: Option<&str>) -> Result<()> {
+    fn rollback(&self, from: Option<&str>, _attempt: &str) -> Result<()> {
         let Some(from) = from else {
             return Err(Error::Driver(
                 "nothing was installed before this version; cannot go back".into(),

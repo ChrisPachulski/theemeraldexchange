@@ -42,6 +42,9 @@ echo "profiles=\${COMPOSE_PROFILES-unset} $*" >> "$STUB/calls"
 env >> "$STUB/env"
 case "$*" in
   *" version") exit 0 ;;
+  "context inspect"*) echo "\${FAKE_HOST:-unix:///var/run/docker.sock}"; exit 0 ;;
+  *"printenv EEX_RELEASE") echo v1.2.0; exit 0 ;;
+  *"updater selftest") [ ! -f "$STUB/no-key" ] || exit 4; [ ! -f "$STUB/broken-updater" ] || exit 1; exit 0 ;;
   *"cat "*claim-code) cat; echo ABCD-EFGH; exit 0 ;;
   *"up -d tailscale") [ ! -f "$STUB/up-fails" ] || { echo "pull access denied" >&2; exit 1; } ;;
   *"tailscale status --json")
@@ -207,6 +210,119 @@ describe('install.sh: away from home', () => {
     const one = readFileSync(join(repo, 'selfhost/docker-compose.one.yml'), 'utf8')
     expect(one).not.toContain('network_mode')
     expect(one).toContain('"Proxy": "http://emerald:3001"')
+  })
+})
+
+describe('install.sh: automatic updates', () => {
+  const updaterUp = /-p emerald-updater -f docker-compose\.updater\.yml up -d$/m
+  // The template folder has no release key yet; a release that can be trusted does.
+  const signed = () => {
+    const src = mkdtempSync(join(tmpdir(), 'selfhost-signed-'))
+    dirs.push(src)
+    for (const f of ['docker-compose.one.yml', 'docker-compose.yml', 'docker-compose.updater.yml', '.env.example', 'tailscale-serve.json'])
+      writeFileSync(join(src, f), readFileSync(join(repo, 'selfhost', f)))
+    writeFileSync(join(src, 'release-signing.pub'), 'a key\n')
+    return { EMERALD_SOURCE: src }
+  }
+
+  it('a new install of a signed release gets them, and says how to switch them off', () => {
+    const b = box()
+    const r = b.run(signed())
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('Automatic updates are on')
+    expect(r.out).toContain('EMERALD_UPDATES=off')
+    expect(r.out).toContain('v1.2.0 is running')
+    expect(b.calls()).toMatch(updaterUp)
+    expect(b.env()).toMatch(/^EMERALD_UPDATES=on$/m)
+    expect(b.env()).toMatch(new RegExp(`^EMERALD_DIR=${b.server}$`, 'm'))
+    expect(b.env()).toMatch(/^EMERALD_UTC_OFFSET=[+-]\d{4}$/m)
+    expect(b.envMode()).toBe('600')
+    // The server (another user) must be able to read what the updater reports.
+    expect((statSync(join(b.server, 'updates')).mode & 0o777).toString(8)).toBe('755')
+  })
+
+  it('without a release key they are plainly off and nothing is started or pulled for them', () => {
+    const b = box()
+    const src = signed().EMERALD_SOURCE
+    rmSync(join(src, 'release-signing.pub'))
+    const r = b.run({ EMERALD_SOURCE: src })
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('Automatic updates are off: this release is not signed yet.')
+    expect(b.calls()).not.toContain('docker-compose.updater.yml')
+    expect(b.has('docker-compose.updater.yml')).toBe(false)
+  })
+
+  it('an updater image without a key is not started either', () => {
+    const b = box()
+    b.flag('no-key')
+    const r = b.run(signed())
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('not signed yet')
+    expect(b.calls()).not.toMatch(updaterUp)
+  })
+
+  it('an existing install is offered them, unchanged, and gets them when it asks', () => {
+    const b = box()
+    b.write('.env', `COMPOSE_FILE=docker-compose.one.yml\nMEDIA_PATH=/m\n`)
+    b.write('docker-compose.one.yml', '# as installed long ago\n')
+    const src = signed()
+    const offered = b.run(src)
+    expect(offered.code).toBe(0)
+    expect(offered.out).toContain('EMERALD_UPDATES=on')
+    expect(b.calls()).not.toContain('docker-compose.updater.yml')
+    expect(b.env()).not.toContain('EMERALD_UPDATES')
+    const asked = b.run({ ...src, EMERALD_UPDATES: 'on' })
+    expect(asked.out).toContain('Automatic updates are on')
+    expect(b.calls()).toMatch(updaterUp)
+    expect(readFileSync(join(b.server, 'docker-compose.one.yml'), 'utf8')).toBe('# as installed long ago\n')
+  })
+
+  it('off is remembered, and stops an updater that runs', () => {
+    const b = box()
+    const src = signed()
+    b.run(src)
+    const r = b.run({ ...src, EMERALD_UPDATES: 'off' })
+    expect(r.code).toBe(0)
+    expect(b.calls()).toMatch(/docker-compose\.updater\.yml down$/m)
+    const calls = b.calls().length
+    expect(b.run(src).out).toContain('Automatic updates are off')
+    expect(b.calls().slice(calls)).not.toMatch(updaterUp)
+    expect(b.env().match(/^EMERALD_UPDATES=/gm)).toHaveLength(1)
+  })
+
+  it('images of the household and a Docker elsewhere leave them off', () => {
+    const own = box()
+    expect(own.run({ ...signed(), EMERALD_IMAGE: 'mine:1' }).out).toContain('images of your own')
+    expect(own.calls()).not.toMatch(updaterUp)
+    const far = box()
+    expect(far.run({ ...signed(), DOCKER_HOST: 'tcp://nas:2375' }).out).toContain('another machine')
+    expect(far.calls()).not.toMatch(updaterUp)
+  })
+
+  it('trouble with the updater does not fail the install', () => {
+    const b = box()
+    b.flag('broken-updater')
+    const r = b.run(signed())
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('could not be set up just now; the server itself is fine')
+    expect(r.out).toContain('is running. Open:')
+    expect(b.calls()).not.toMatch(updaterUp)
+  })
+
+  it('shows how the last update ended', () => {
+    const b = box()
+    const src = signed()
+    b.run(src)
+    b.write('updates/status.json', JSON.stringify({ automatic: 'on', last: { at: 1, reason: 'x', result: 'sent_back', version: '1.3.0' } }, null, 2))
+    expect(b.run(src).out).toContain('Last update: 1.3.0 did not work and was sent back.')
+  })
+
+  it('the container with the Docker socket cannot be reached and stands alone', () => {
+    const text = readFileSync(join(repo, 'selfhost/docker-compose.updater.yml'), 'utf8')
+    expect(text).toMatch(/^ {4}network_mode: none$/m)
+    expect(text).not.toMatch(/^ {4}ports:/m)
+    for (const f of ['docker-compose.yml', 'docker-compose.one.yml'])
+      expect(readFileSync(join(repo, 'selfhost', f), 'utf8'), f).not.toContain('docker.sock')
   })
 })
 

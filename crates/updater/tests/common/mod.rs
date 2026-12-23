@@ -19,6 +19,29 @@ use emerald_updater::{Config, Error, FailPoints, PublicKey, Updater, UrlSource, 
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
+/// Ends the test program if one install is in use for longer than any update
+/// or go-back may take: a go-back that never ends must fail the test, not hang
+/// it. (libtest has no timeout of its own.)
+pub struct Watchdog(std::sync::mpsc::Sender<()>);
+
+impl Watchdog {
+    pub fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let test = std::thread::current()
+            .name()
+            .unwrap_or("a test")
+            .to_string();
+        std::thread::spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError::Timeout;
+            if rx.recv_timeout(Duration::from_secs(60)) == Err(Timeout) {
+                eprintln!("{test}: one install took over 60s; an update or a go-back never ended");
+                std::process::exit(101);
+            }
+        });
+        Self(tx)
+    }
+}
+
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 
 pub struct Signer {
@@ -86,6 +109,7 @@ pub fn content_healthy(content: &str, expected: &Version) -> bool {
 pub struct Release {
     pub dir: PathBuf,
     pub signer: Signer,
+    pub expires_at: std::cell::Cell<u64>,
 }
 
 impl Release {
@@ -94,6 +118,7 @@ impl Release {
         Self {
             dir: dir.to_path_buf(),
             signer: Signer::new(),
+            expires_at: std::cell::Cell::new(u64::MAX / 2),
         }
     }
 
@@ -133,6 +158,7 @@ impl Release {
             "product": "emerald",
             "version": version,
             "released_at": released_at,
+            "expires_at": self.expires_at.get(),
             "git_sha": "0000000",
             "artifacts": [
                 {"name": bin_name, "kind": "binary", "target": TARGET, "sha256": sha256_hex(binary), "size": binary.len()},
@@ -199,6 +225,7 @@ pub fn serve_dir(dir: PathBuf) -> String {
 
 /// A fake binary install directory.
 pub struct BinInstall {
+    _watchdog: Watchdog,
     pub dir: PathBuf,
     pub state_dir: PathBuf,
 }
@@ -208,6 +235,7 @@ impl BinInstall {
         let dir = root.join("opt");
         fs::create_dir_all(&dir).unwrap();
         let me = Self {
+            _watchdog: Watchdog::new(),
             dir,
             state_dir: root.join("state"),
         };
@@ -254,6 +282,21 @@ impl BinInstall {
     }
 }
 
+/// The fake database schema a version migrates to: its minor number.
+pub fn schema_of(compose: &str) -> u32 {
+    compose
+        .split("version=1.")
+        .nth(1)
+        .and_then(|t| t.split('.').next()?.parse().ok())
+        .unwrap_or(0)
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct FakeData {
+    pub live: u32,
+    pub backup: Option<(String, u32)>,
+}
+
 /// Stands in for `docker compose`: records every call, can be told to fail
 /// calls containing a word, and "runs" whatever compose file is live at `up`.
 #[derive(Default)]
@@ -262,6 +305,9 @@ pub struct FakeDocker {
     pub fail_on: Mutex<Vec<String>>,
     /// Content of the compose file the "stack" was last brought up from.
     pub running: Mutex<Option<String>>,
+    pub data: Mutex<FakeData>,
+    /// Scripted stdout, by the last argument of the command.
+    pub answers: Mutex<std::collections::HashMap<String, Vec<u8>>>,
 }
 
 impl FakeDocker {
@@ -280,8 +326,19 @@ impl FakeDocker {
 }
 
 impl CommandRunner for FakeDocker {
-    fn run(&self, argv: &[String], cwd: &Path) -> emerald_updater::Result<()> {
-        let line = argv.join(" ");
+    fn run(
+        &self,
+        argv: &[String],
+        cwd: &Path,
+        _limit: Duration,
+    ) -> emerald_updater::Result<Vec<u8>> {
+        // Scripts and the temp folder shortened: tests compare whole lines.
+        let line = argv
+            .iter()
+            .map(|a| if a.contains('\n') { "SCRIPT" } else { a })
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace(&format!("{}/", cwd.display()), "");
         self.calls.lock().unwrap().push(line.clone());
         if self
             .fail_on
@@ -301,11 +358,40 @@ impl CommandRunner for FakeDocker {
             let live = fs::read_to_string(cwd.join(file)).ok();
             *self.running.lock().unwrap() = live;
         }
-        Ok(())
+        if argv.iter().any(|a| a == "stop") {
+            *self.running.lock().unwrap() = None;
+        }
+        // The data folder is one number: the schema the last `up` left.
+        if let Some(i) = argv.iter().position(|a| a == "sh") {
+            let (what, attempt) = (&argv[i + 3], &argv[i + 5]);
+            assert!(self.running().is_none(), "data touched while running");
+            let mut d = self.data.lock().unwrap();
+            if what == "backup" {
+                if d.backup.as_ref().is_none_or(|(a, _)| a != attempt) {
+                    d.backup = Some((attempt.clone(), d.live));
+                }
+            } else if let Some((a, n)) = d.backup.clone()
+                && a == *attempt
+            {
+                d.live = n;
+            }
+        } else if argv.iter().any(|a| a == "up") {
+            let v = self.running().map_or(0, |c| schema_of(&c));
+            let mut d = self.data.lock().unwrap();
+            d.live = d.live.max(v);
+        }
+        Ok(self
+            .answers
+            .lock()
+            .unwrap()
+            .get(&argv[argv.len() - 1])
+            .cloned()
+            .unwrap_or_default())
     }
 }
 
 pub struct ComposeInstall {
+    _watchdog: Watchdog,
     pub file: &'static str,
     pub dir: PathBuf,
     pub state_dir: PathBuf,
@@ -327,6 +413,7 @@ impl ComposeInstall {
         let docker = Arc::new(FakeDocker::default());
         *docker.running.lock().unwrap() = Some(String::from_utf8(text).unwrap());
         Self {
+            _watchdog: Watchdog::new(),
             file,
             dir,
             state_dir: root.join("state"),

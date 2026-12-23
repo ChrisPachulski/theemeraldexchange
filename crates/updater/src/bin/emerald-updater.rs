@@ -3,9 +3,17 @@
 //!
 //!   emerald-updater --config updater.json check     what is available
 //!   emerald-updater --config updater.json apply     update now (goes back by itself if unhealthy)
-//!   emerald-updater --config updater.json rollback  go back to the previous version
+//!   emerald-updater --config updater.json rollback --yes  go back to the previous version
 //!   emerald-updater --config updater.json status    what is installed / pending / skipped
 //!   emerald-updater --config updater.json run [--interval SECS]   check on a schedule
+//!
+//! In the updater container (see `resident`; everything comes from the image,
+//! the environment and the install folder's .env, not from a config file):
+//!
+//!   emerald-updater resident    keep this household's server up to date
+//!   emerald-updater selftest    can this image do that here? (exit 4: no key)
+//!   emerald-updater handoff     put the new updater in the old one's place
+//!   emerald-updater fetch URL   print a file, from a container with no rights
 //!
 //! Exit: 0 done · 1 error · 3 the new version was sent back.
 
@@ -19,7 +27,7 @@ use emerald_updater::driver::binary::BinaryDriver;
 use emerald_updater::driver::compose::ComposeDriver;
 use emerald_updater::{
     Check, CommandHealth, Config, Error, HealthCheck, HttpHealth, Outcome, PublicKey, Updater,
-    UrlSource,
+    UrlSource, resident,
 };
 use serde::Deserialize;
 
@@ -177,6 +185,10 @@ fn print_outcome(o: &Outcome) -> u8 {
             );
             3
         }
+        Outcome::Waiting { version, reason } => {
+            println!("{version} is ready and waits: {reason}");
+            0
+        }
         Outcome::Abandoned { version } => {
             println!("an interrupted update to {version} had not switched anything; dropped it");
             0
@@ -185,7 +197,29 @@ fn print_outcome(o: &Outcome) -> u8 {
 }
 
 fn run() -> Result<u8, Error> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    match args.peek().map(String::as_str) {
+        Some("resident") => resident::Resident::new()?.run(),
+        Some("handoff") => return resident::handoff().map(|()| 0),
+        Some("selftest") => {
+            let ready = resident::selftest()?;
+            println!(
+                "{}",
+                if ready {
+                    "ready"
+                } else {
+                    "off: this build carries no release key"
+                }
+            );
+            return Ok(if ready { 0 } else { 4 });
+        }
+        Some("fetch") => {
+            let url = args.nth(1).unwrap_or_default();
+            return resident::fetch(&url, &mut std::io::stdout()).map(|()| 0);
+        }
+        _ => {}
+    }
+    let mut yes = false;
     let mut config: Option<PathBuf> = None;
     let mut cmd: Option<String> = None;
     let mut interval = 6.0 * 3600.0;
@@ -198,6 +232,7 @@ fn run() -> Result<u8, Error> {
                     .and_then(|s| s.parse::<f64>().ok())
                     .ok_or_else(|| Error::Config("--interval needs seconds".into()))?
             }
+            "--yes" => yes = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(0);
@@ -233,6 +268,13 @@ fn run() -> Result<u8, Error> {
         }
         "apply" => Ok(print_outcome(&up.apply()?)),
         "rollback" => {
+            if !yes && up.status()?.driver == "compose" {
+                return Err(Error::Config(
+                    "going back also puts back the databases saved just before the update: \
+                     everything done since then is lost. If that is what you want, add --yes"
+                        .into(),
+                ));
+            }
             let o = up.rollback()?;
             print_outcome(&o);
             Ok(0)

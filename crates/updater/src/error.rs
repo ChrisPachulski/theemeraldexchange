@@ -17,6 +17,10 @@ pub enum Error {
     /// Rollback-attack protection: the signed manifest is older than what
     /// this install has already seen or runs.
     Downgrade(String),
+    /// The signed manifest is past its `expires_at` (freeze protection).
+    Expired(String),
+    /// The install is not in a state an update may touch.
+    Paused(String),
     /// The driver refused or failed (missing artifact, command failed, …).
     Driver(String),
     /// Another updater process holds the lock.
@@ -50,6 +54,8 @@ impl fmt::Display for Error {
             Error::BadManifest(m) => write!(f, "bad release manifest: {m}"),
             Error::Tampered(m) => write!(f, "artifact does not match the signed manifest: {m}"),
             Error::Downgrade(m) => write!(f, "refusing downgrade: {m}"),
+            Error::Expired(m) => write!(f, "release list expired: {m}"),
+            Error::Paused(m) => write!(f, "{m}"),
             Error::Driver(m) => write!(f, "driver: {m}"),
             Error::Locked => write!(f, "another updater run holds the lock"),
             Error::State(m) => write!(f, "state journal: {m}"),

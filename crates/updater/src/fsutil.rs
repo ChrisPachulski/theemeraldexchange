@@ -49,6 +49,9 @@ pub fn write_atomic(
         f.write_all(bytes)
             .map_err(|e| Error::io(format!("write {}", tmp.display()), e))?;
         set_mode(&f, mode)?;
+        if path.exists() {
+            same_owner(path, &tmp);
+        }
         f.sync_all()
             .map_err(|e| Error::io(format!("fsync {}", tmp.display()), e))?;
     }
@@ -83,6 +86,9 @@ pub fn copy_atomic(
         std::io::copy(&mut input, &mut out)
             .map_err(|e| Error::io(format!("copy to {}", tmp.display()), e))?;
         set_mode(&out, mode)?;
+        if dst.exists() {
+            same_owner(dst, &tmp);
+        }
         out.sync_all()
             .map_err(|e| Error::io(format!("fsync {}", tmp.display()), e))?;
     }
@@ -104,6 +110,22 @@ pub fn rename_durable(src: &Path, dst: &Path) -> Result<()> {
         fsync_dir(dir)?;
     }
     Ok(())
+}
+
+/// Gives `path` the owner of `like`. Best effort: without the right to, the
+/// file simply belongs to whoever runs this.
+pub fn same_owner(like: &Path, path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, chown};
+        if let (Ok(want), Ok(have)) = (fs::metadata(like), fs::metadata(path))
+            && (want.uid(), want.gid()) != (have.uid(), have.gid())
+        {
+            let _ = chown(path, Some(want.uid()), Some(want.gid()));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (like, path);
 }
 
 #[cfg(unix)]

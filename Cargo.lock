@@ -1301,6 +1301,7 @@ dependencies = [
  "chrono",
  "emerald-contracts",
  "futures-util",
+ "http-body",
  "http-body-util",
  "indexmap",
  "media-core",

@@ -16,6 +16,8 @@ search for one particular bug:
   ingress          a tunnel / ingress sidecar must be able to reach its origin
                    from the network namespace it is put in, and no container
                    shares the host's namespace
+  docker-socket    in the self-host bundle, whatever holds the Docker socket has
+                   no network, no port and no privileges to spare
   images           every image reference is immutable (no `latest`, no bare
                    name) — a floating tag changes under a running install
   depends          `condition: service_healthy` needs a healthcheck to wait on
@@ -64,7 +66,7 @@ class Findings:
 
 def compose_files(tree: Path) -> list[Path]:
     out = []
-    for rel in ("docker-compose.yml", "selfhost/docker-compose.yml", "selfhost/docker-compose.one.yml"):
+    for rel in ("docker-compose.yml", "selfhost/docker-compose.yml", "selfhost/docker-compose.one.yml", "selfhost/docker-compose.updater.yml"):
         p = tree / rel
         if p.is_file():
             out.append(p)
@@ -495,6 +497,37 @@ def check_capabilities(tree: Path, f: Findings) -> None:
                 )
 
 
+# ── check: docker-socket ─────────────────────────────────────────────────────
+
+def check_docker_socket(tree: Path, f: Findings) -> None:
+    """In what a household installs, whoever holds the Docker socket is root on
+    the host. That may only be something nobody can talk to."""
+    for path in compose_files(tree):
+        rel = str(path.relative_to(tree))
+        if not rel.startswith("selfhost/"):
+            continue
+        try:
+            model = load_compose(path)
+        except RuntimeError:
+            continue
+        for name, svc in sorted(model.get("services", {}).items()):
+            if not any("docker.sock" in json.dumps(v) for v in svc.get("volumes") or []):
+                continue
+            wrong = []
+            if svc.get("network_mode") != "none":
+                wrong.append("has a network (set network_mode: none)")
+            if svc.get("ports"):
+                wrong.append("publishes a port")
+            if not svc.get("read_only"):
+                wrong.append("has a writable root (set read_only: true)")
+            if "ALL" not in {str(c).upper() for c in (svc.get("cap_drop") or [])}:
+                wrong.append("keeps default capabilities (cap_drop: ALL)")
+            if len(model["services"]) != 1:
+                wrong.append("shares its file with other services")
+            for w in wrong:
+                f.fail("docker-socket", f"{rel}:{name}", f"holds the Docker socket and {w}: anyone who breaks it is root on the host")
+
+
 # ── check: ingress ───────────────────────────────────────────────────────────
 
 INGRESS_FAMILIES = re.compile(r"(^|/)(cloudflare/cloudflared|tailscale/tailscale|ngrok/ngrok)(:|@|$)")
@@ -655,11 +688,11 @@ def _env_keys(path: Path) -> set[str]:
 
 
 def _shell_supplied(path: Path) -> set[str]:
-    """Variables an installer/deploy script guarantees: ensure_key X, required=( … ), X= appended to .env."""
+    """Variables an installer/deploy script guarantees: ensure_key X, env_set X, required=( … ), X= appended to .env."""
     if not path.is_file():
         return set()
     text = path.read_text()
-    keys = set(re.findall(r"\bensure_key\s+([A-Z][A-Z0-9_]*)", text))
+    keys = set(re.findall(r"\b(?:ensure_key|env_set)\s+([A-Z][A-Z0-9_]*)", text))
     for m in re.finditer(r"\brequired=\(([^)]*)\)", text, re.S):
         keys |= set(re.findall(r"\b[A-Z][A-Z0-9_]*\b", m.group(1)))
     keys |= set(re.findall(r"printf\s+'([A-Z][A-Z0-9_]*)=%s", text))
@@ -810,6 +843,7 @@ CHECKS = {
     "healthcheck": check_healthcheck,
     "capabilities": check_capabilities,
     "ingress": check_ingress,
+    "docker-socket": check_docker_socket,
     "images": check_images,
     "depends": check_depends,
     "env": check_env,

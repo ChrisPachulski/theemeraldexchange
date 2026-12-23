@@ -28,6 +28,11 @@
 #                       EMERALD_REMOTE=1; kept in .env, never printed)
 #   EMERALD_REMOTE_WAIT
 #                     seconds to wait for remote access (default 180)
+#   EMERALD_UPDATES   on: the server updates itself at a quiet hour when nobody
+#                       is watching, and goes back by itself when a new version
+#                       does not work. What a new install gets; an install you
+#                       already have gets it when you ask with `on`.
+#                     off: it does not (also: EMERALD_UPDATES=off in .env)
 #   EMERALD_PULL=0    do not pull (images you built or loaded yourself)
 #   EMERALD_START=0   bootstrap only; start later with `docker compose up -d`
 #   EMERALD_REGISTRY / EMERALD_TAG (services) or EMERALD_IMAGE (one)
@@ -109,6 +114,19 @@ done
 umask 077
 [ -f .env ] || cp .env.example .env
 chmod 600 .env
+
+# Run a command for at most $1 seconds. stdin is /dev/null: piped from curl,
+# our own stdin is the rest of this script.
+bounded() {
+  limit=$1; shift
+  "$@" </dev/null &
+  cmd=$!
+  ( sleep "$limit" & nap=$!; trap 'kill "$nap"' TERM; wait "$nap" && kill "$cmd" ) >/dev/null 2>&1 &
+  dog=$!
+  rc=0; wait "$cmd" || rc=$?
+  kill "$dog" 2>/dev/null || true
+  return "$rc"
+}
 
 # Current value of a key in .env ('' when absent or blank).
 env_get() { grep -E "^$1=" .env | tail -n1 | cut -d= -f2- || true; }
@@ -205,6 +223,10 @@ DONE
   exit 0
 fi
 
+# What the updater reports, for the server to show: written there, read here.
+[ -d updates ] || mkdir updates
+chmod 755 updates 2>/dev/null || true
+
 echo "→ Starting (waits until the server is healthy)"
 if ! COMPOSE_PROFILES="$other_profiles" docker compose -f "$compose_file" up -d --wait </dev/null; then
   echo "ERROR: the server did not become healthy. Look at:" >&2
@@ -231,10 +253,87 @@ else
   owner_help="This server already has an owner. Sign in to invite your household."
 fi
 
+# ── automatic updates: a second small container (docker-compose.updater.yml
+# says what it may and may not do). Nothing here can fail the install. ──
+upd_file=docker-compose.updater.yml
+upd() { limit=$1; shift; bounded "$limit" docker compose -p "${EMERALD_UPDATER_PROJECT:-emerald-updater}" -f "$upd_file" "$@"; }
+upd_later="Automatic updates could not be set up just now; the server itself is fine.
+To try again, run this installer again."
+
+set_up_updates() { # prints what to tell the household; the last line only
+  for key in EMERALD_IMAGE EMERALD_REGISTRY EMERALD_TAG; do
+    if [ -n "$(env_get $key)" ]; then
+      echo "Automatic updates are off: .env names images of your own ($key)."
+      return
+    fi
+  done
+  # A release that is not signed cannot be told from a forged one.
+  if ! { [ -s release-signing.pub ] || bounded 60 fetch release-signing.pub; } 2>/dev/null || [ ! -s release-signing.pub ]; then
+    rm -f release-signing.pub
+    echo "Automatic updates are off: this release is not signed yet."
+    return
+  fi
+  if ! { [ -s "$upd_file" ] || bounded 60 fetch "$upd_file"; } 2>/dev/null; then
+    rm -f "$upd_file"; echo "$upd_later"; return
+  fi
+  # Where Docker listens. Docker Desktop offers the usual path to containers.
+  sock="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' </dev/null 2>/dev/null || true)}"
+  [ "$(uname -s)" != Darwin ] || sock=""
+  case "$sock" in
+    ''|unix:///var/run/docker.sock|unix:///run/docker.sock) ;;
+    unix://*) env_set EMERALD_DOCKER_SOCK "${sock#unix://}" ;;
+    *) echo "Automatic updates are off: Docker runs on another machine."; return ;;
+  esac
+  env_set EMERALD_DIR "$(pwd)"
+  # For "a quiet hour": the container does not know the local time.
+  env_set EMERALD_UTC_OFFSET "$(date +%z)"
+  # The updater must find the server under the name it was started with.
+  if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then env_set COMPOSE_PROJECT_NAME "$COMPOSE_PROJECT_NAME"; fi
+  if [ "${EMERALD_PULL:-1}" != 0 ]; then
+    upd 900 pull -q >/dev/null 2>&1 || { echo "$upd_later"; return; }
+  fi
+  rc=0; upd 90 run --rm -T updater selftest >/dev/null 2>&1 || rc=$?
+  if [ "$rc" = 4 ]; then echo "Automatic updates are off: this release is not signed yet."; return; fi
+  if [ "$rc" != 0 ] || ! upd 120 up -d >/dev/null 2>&1; then echo "$upd_later"; return; fi
+  echo "Automatic updates are on. New versions go in at night, when nobody is watching
+or recording, and are sent back by themselves if they do not work.
+To switch that off: EMERALD_UPDATES=off in .env"
+}
+
+updates="${EMERALD_UPDATES:-$(env_get EMERALD_UPDATES)}"
+case "$updates" in
+  off|OFF|0|no|false) updates=off ;;
+  '') if [ -z "$installed" ]; then updates=on; fi ;;
+  *) updates=on ;;
+esac
+if [ -n "$updates" ]; then env_set EMERALD_UPDATES "$updates"; fi
+case "$updates" in
+  on)
+    echo "→ Setting up automatic updates"
+    updates_help=$(set_up_updates) || updates_help=$upd_later ;;
+  off)
+    if [ -f "$upd_file" ] && [ -n "$(env_get EMERALD_DIR)" ]; then upd 120 down >/dev/null 2>&1 || true; fi
+    updates_help="Automatic updates are off. To switch them on: EMERALD_UPDATES=on sh install.sh" ;;
+  *) updates_help="This server can keep itself up to date. To switch that on, run this
+installer again with EMERALD_UPDATES=on." ;;
+esac
+
+version=$(docker compose -f "$compose_file" exec -T "$svc" printenv EEX_RELEASE </dev/null 2>/dev/null || true)
+# How the last automatic update ended, from the updater's own report.
+if [ -s updates/status.json ]; then
+  last() { sed -n "/^  \"last\": {/,/^  }/s/^    \"$1\": \"\(.*\)\",\{0,1\}\$/\1/p" updates/status.json; }
+  case "$(last result)" in
+    applied) updates_help="$updates_help
+Last update: $(last version) went in." ;;
+    sent_back) updates_help="$updates_help
+Last update: $(last version) did not work and was sent back." ;;
+  esac
+fi
+
 port=$(env_get EMERALD_PORT)
 cat <<DONE
 
-✔ The Emerald Exchange is running. Open:
+✔ The Emerald Exchange${version:+ $version} is running. Open:
 
     http://localhost:${port:-3001}
 
@@ -243,6 +342,8 @@ cat <<DONE
 Your library at $media is being scanned now; titles appear as they are found.
 
 $owner_help
+
+$updates_help
 
 Optional extras live in .env (TMDB, requests, live TV).
 DONE
@@ -255,19 +356,6 @@ fi
 # ── away from home (Tailscale) ──────────────────────────────────────────────
 # From here on nothing fails the install: the server is already running.
 dc="docker compose -f $compose_file"
-# Run a command for at most $1 seconds. stdin is /dev/null: piped from curl,
-# our own stdin is the rest of this script.
-bounded() {
-  limit=$1; shift
-  "$@" </dev/null &
-  cmd=$!
-  ( sleep "$limit" & nap=$!; trap 'kill "$nap"' TERM; wait "$nap" && kill "$cmd" ) >/dev/null 2>&1 &
-  dog=$!
-  rc=0; wait "$cmd" || rc=$?
-  kill "$dog" 2>/dev/null || true
-  return "$rc"
-}
-
 echo
 echo "→ Setting up away-from-home access (Tailscale)"
 if ! grep -q TS_AUTH_ONCE "$compose_file"; then

@@ -10,6 +10,13 @@ per-feature release; the current package version is 0.9.0.
 
 ### Added
 
+- Automatic updates: `install.sh` sets up a second small container that
+  installs new signed releases at a quiet hour when nobody is watching or
+  recording, and goes back by itself, databases included, when one does not
+  work. `EMERALD_UPDATES=off` in `.env` turns it off; an existing install gets
+  it with `EMERALD_UPDATES=on sh install.sh`. Off until the release key exists.
+  The administrator sees the running version and how the last update ended in
+  the account menu.
 - First-run owner claim: a server with no `ADMIN_SUBS` and no admin member
   prints a one-time claim code at startup (also written 0600 to `claim-code`
   beside `server.db`). Entering it in the browser with a name and password

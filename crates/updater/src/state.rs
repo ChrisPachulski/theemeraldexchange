@@ -57,10 +57,45 @@ pub struct Pending {
     /// Digest of the artifact being switched to.
     pub to_sha256: String,
     pub phase: Phase,
+    /// Names this one attempt; the backup taken for it carries the same name,
+    /// so going back can never restore the backup of an earlier attempt.
+    #[serde(default)]
+    pub attempt: String,
+    /// How often a restart has granted the health wait a fresh deadline.
+    #[serde(default)]
+    pub resumed: u32,
     #[serde(default)]
     pub deadline_unix_ms: Option<u64>,
     #[serde(default)]
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LastResult {
+    Applied,
+    SentBack,
+}
+
+/// How the most recent update ended.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Last {
+    pub version: String,
+    pub result: LastResult,
+    pub at: u64,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// A newer version is known and has not been installed yet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Waiting {
+    pub version: String,
+    /// When this install first fell behind. A still newer release does not
+    /// restart the clock, or frequent releases could postpone all of them.
+    pub since: u64,
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -77,6 +112,20 @@ pub struct State {
     pub pending: Option<Pending>,
     #[serde(default)]
     pub last_check_at: Option<u64>,
+    /// The last time a manifest passed every check: "nothing newer exists" is
+    /// only known as of then.
+    #[serde(default)]
+    pub confirmed_at: Option<u64>,
+    #[serde(default)]
+    pub waiting: Option<Waiting>,
+    #[serde(default)]
+    pub last: Option<Last>,
+    /// `Pending::attempt` of the last update that was kept.
+    #[serde(default)]
+    pub last_attempt: Option<String>,
+    /// Digest of an updater bundle that failed its self-test here.
+    #[serde(default)]
+    pub updater_refused: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
 }

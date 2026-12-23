@@ -30,13 +30,26 @@ fn good_update_pulls_before_switching_then_ups() {
     assert!(matches!(up.apply().unwrap(), Outcome::Updated { .. }));
 
     let calls = inst.docker.calls();
-    assert_eq!(calls.len(), 2, "{calls:?}");
-    assert!(
-        calls[0].starts_with("docker compose -f ")
-            && calls[0].ends_with(".docker-compose.yml.staged pull"),
-        "{calls:?}"
+    let all = "media-core transcoder iptv recommender backend";
+    let copy = |svc: &str, dir: &str| {
+        let id = &inst.docker.data.lock().unwrap().backup.clone().unwrap().0;
+        format!(
+            "docker compose -f docker-compose.yml run --rm --no-deps -T {svc} sh -c SCRIPT backup {dir} {id}"
+        )
+    };
+    assert_eq!(
+        calls,
+        [
+            format!("docker compose -f .docker-compose.yml.staged pull {all}"),
+            format!("docker compose -f docker-compose.yml stop {all}"),
+            copy("media-core", "/data"),
+            copy("iptv", "/data"),
+            copy("recommender", "/data"),
+            copy("backend", "/app/data"),
+            format!("docker compose -f docker-compose.yml up -d {all}"),
+            "docker compose -f docker-compose.yml config --services".into(),
+        ]
     );
-    assert_eq!(calls[1], "docker compose up -d --remove-orphans");
     assert_eq!(inst.live_text().as_bytes(), compose_bytes("1.1.0", true));
     assert_eq!(
         fs::read(inst.dir.join("docker-compose.yml.previous")).unwrap(),
@@ -162,6 +175,189 @@ fn failing_up_goes_back_to_the_previous_compose_file() {
 }
 
 #[test]
+fn going_back_puts_the_databases_back_and_keeping_does_not() {
+    let (_t, rel, inst) = setup();
+    inst.docker.data.lock().unwrap().live = 0;
+    let updater = || {
+        inst.updater(
+            &rel.manifest_path(),
+            rel.signer.public(),
+            "1.0.0",
+            FailPoints::none(),
+        )
+        .unwrap()
+    };
+    rel.publish("1.1.0", 1000, true);
+    assert!(matches!(
+        updater().apply().unwrap(),
+        Outcome::Updated { .. }
+    ));
+    assert_eq!(inst.docker.data.lock().unwrap().live, 1, "migrated, kept");
+    rel.publish("1.2.0", 2000, false);
+    assert!(matches!(
+        updater().apply().unwrap(),
+        Outcome::WentBack { .. }
+    ));
+    assert_eq!(
+        inst.docker.data.lock().unwrap().live,
+        1,
+        "1.2.0 migrated to 2; 1.1.0 must not meet that"
+    );
+}
+
+#[test]
+fn no_room_for_the_backup_leaves_the_server_running_and_the_version_welcome() {
+    let (_t, rel, inst) = setup();
+    rel.publish("1.1.0", 1000, true);
+    let mut up = inst
+        .updater(
+            &rel.manifest_path(),
+            rel.signer.public(),
+            "1.0.0",
+            FailPoints::none(),
+        )
+        .unwrap();
+    inst.docker.fail_on("run");
+    assert!(matches!(up.apply(), Err(Error::Driver(_))));
+    assert_eq!(
+        inst.docker.running().unwrap().as_bytes(),
+        compose_bytes("1.0.0", true),
+        "started again on the version it had"
+    );
+    let st = up.status().unwrap().state;
+    assert!(st.pending.is_none() && !st.is_skipped("1.1.0"));
+    inst.docker.clear_failures();
+    assert!(matches!(up.apply().unwrap(), Outcome::Updated { .. }));
+}
+
+#[test]
+fn a_compose_file_edited_by_hand_is_not_overwritten() {
+    let (_t, rel, inst) = setup();
+    let updater = || {
+        inst.updater(
+            &rel.manifest_path(),
+            rel.signer.public(),
+            "1.0.0",
+            FailPoints::none(),
+        )
+        .unwrap()
+    };
+    rel.publish("1.0.0", 1000, true);
+    assert!(matches!(
+        updater().apply().unwrap(),
+        Outcome::UpToDate { .. }
+    ));
+    let live = inst.dir.join("docker-compose.yml");
+    let edited = [compose_bytes("1.0.0", true), b"# mine\n".to_vec()].concat();
+    fs::write(&live, &edited).unwrap();
+    rel.publish("1.1.0", 2000, true);
+    let e = updater().apply().unwrap_err();
+    assert!(matches!(e, Error::Paused(_)), "{e}");
+    assert_eq!(fs::read(&live).unwrap(), edited);
+
+    // The installer, run again, put the newest release there: carry on.
+    fs::write(&live, compose_bytes("1.1.0", true)).unwrap();
+    assert!(matches!(
+        updater().apply().unwrap(),
+        Outcome::UpToDate { current: Some(v) } if v == "1.1.0"
+    ));
+    rel.publish("1.2.0", 3000, true);
+    assert!(matches!(
+        updater().apply().unwrap(),
+        Outcome::Updated { .. }
+    ));
+}
+
+#[test]
+fn images_with_no_way_back_to_them_are_removed() {
+    let (_t, rel, inst) = setup();
+    for (v, t) in [("1.1.0", 1000), ("1.2.0", 2000)] {
+        rel.publish(v, t, true);
+        inst.updater(
+            &rel.manifest_path(),
+            rel.signer.public(),
+            "1.0.0",
+            FailPoints::none(),
+        )
+        .unwrap()
+        .apply()
+        .unwrap();
+    }
+    let removed: Vec<String> = inst
+        .docker
+        .calls()
+        .into_iter()
+        .filter(|c| c.contains("image rm"))
+        .collect();
+    let of = |v: &str| String::from_utf8(compose_bytes(v, true)).unwrap();
+    assert_eq!(removed.len(), 2, "{removed:?}");
+    for r in &removed {
+        let image = r.strip_prefix("docker image rm ").unwrap();
+        assert!(of("1.0.0").contains(image), "{image}");
+    }
+}
+
+#[test]
+fn the_servers_answer_is_worth_exactly_one_word() {
+    use emerald_updater::driver::compose::{Activity, ComposeDriver};
+    use std::time::Duration;
+    let tmp = tempfile::tempdir().unwrap();
+    let inst = ComposeInstall::one(tmp.path(), "1.0.0");
+    let ask = |answer: &str| {
+        inst.docker
+            .answers
+            .lock()
+            .unwrap()
+            .insert("600".into(), answer.into());
+        ComposeDriver::detect(&inst.dir)
+            .unwrap()
+            .with_runner(inst.docker.clone())
+            .activity(Duration::from_secs(600))
+    };
+    assert_eq!(ask("idle\n"), Activity::Unknown, "too old to be asked");
+    assert!(inst.docker.calls().is_empty());
+    let file = inst.dir.join(ONE_FILE);
+    let text = fs::read_to_string(&file).unwrap() + "      - ./updates:/updates:ro\n";
+    fs::write(file, text).unwrap();
+    assert_eq!(ask("idle\n"), Activity::Idle);
+    assert_eq!(ask("busy playback\n"), Activity::Playback);
+    assert_eq!(ask("busy recording\n"), Activity::Recording);
+    for odd in ["", "idle", "idle\nidle\n", "idle; rm -rf /\n", "busy\n"] {
+        assert_eq!(ask(odd), Activity::Unknown, "{odd:?}");
+    }
+    assert_eq!(
+        inst.docker.calls()[0],
+        "docker compose -f docker-compose.one.yml exec -T emerald emerald --busy 600"
+    );
+}
+
+#[test]
+fn files_the_household_added_stay_part_of_the_install() {
+    let (_t, rel, inst) = setup();
+    fs::write(
+        inst.dir.join(".env"),
+        "COMPOSE_FILE=docker-compose.yml:gpu.yml\n",
+    )
+    .unwrap();
+    rel.publish("1.1.0", 1000, true);
+    inst.updater(
+        &rel.manifest_path(),
+        rel.signer.public(),
+        "1.0.0",
+        FailPoints::none(),
+    )
+    .unwrap()
+    .apply()
+    .unwrap();
+    let calls = inst.docker.calls();
+    assert!(
+        calls[0].starts_with("docker compose -f .docker-compose.yml.staged -f gpu.yml pull"),
+        "{calls:?}"
+    );
+    assert!(calls[1].starts_with("docker compose -f docker-compose.yml -f gpu.yml stop"));
+}
+
+#[test]
 fn unhealthy_stack_goes_back_and_reapplies_previous() {
     let (_t, rel, inst) = setup();
     rel.publish("1.1.0", 1000, false);
@@ -177,10 +373,7 @@ fn unhealthy_stack_goes_back_and_reapplies_previous() {
     assert!(matches!(out, Outcome::WentBack { .. }), "{out:?}");
     let calls = inst.docker.calls();
     assert_eq!(
-        calls
-            .iter()
-            .filter(|c| c.ends_with("up -d --remove-orphans"))
-            .count(),
+        calls.iter().filter(|c| c.contains(" up -d ")).count(),
         2,
         "{calls:?}"
     );
@@ -237,9 +430,10 @@ fn the_one_container_install_updates_and_goes_back_on_its_own_file() {
         Outcome::Updated { .. }
     ));
     assert_eq!(inst.live_text().as_bytes(), one("1.1.0", true));
-    assert_eq!(
-        inst.docker.calls()[1],
-        "docker compose -f docker-compose.one.yml up -d --remove-orphans"
+    assert!(
+        inst.docker
+            .calls()
+            .contains(&"docker compose -f docker-compose.one.yml up -d emerald".into())
     );
 
     // An unhealthy release goes back to the same file's previous version.

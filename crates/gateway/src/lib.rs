@@ -4,6 +4,7 @@
 //! transcoder, iptv) and the *arr/SAB/TMDB/OMDb upstreams through one client.
 
 pub mod account;
+pub mod activity;
 pub mod app;
 pub mod arr;
 pub mod backup;
@@ -26,6 +27,7 @@ pub mod syncplay;
 pub mod telemetry;
 pub mod tmdb;
 pub mod trailer;
+pub mod updates;
 pub mod upstream;
 pub mod usage;
 
@@ -84,6 +86,8 @@ pub struct AppState {
     pub tunnel: Arc<media_core::rate_limit::RateLimiter>,
     /// /api/tmdb/stills' answers and series' TVDB orders.
     pub stills_cache: Arc<tmdb::StillsCache>,
+    /// When something was last played (the self-updater waits for quiet).
+    pub activity: Arc<activity::Activity>,
 }
 
 impl AppState {
@@ -113,6 +117,7 @@ impl AppState {
             plex_links: Arc::default(),
             tunnel: Arc::new(telemetry::tunnel_limiter()),
             stills_cache: Arc::default(),
+            activity: Arc::new(activity::Activity::new(&config.auth.server_db_path)),
             config: Arc::new(config),
         }
     }

@@ -84,9 +84,10 @@ commit before each fix must be refused, the fix accepted.
 
 ```
 emerald-selfhost-vX.Y.Z.tar.gz    docker-compose.one.yml, docker-compose.yml (digests), .env.example, install.sh, tailscale-serve.json, VERSION
-docker-compose.one.yml  docker-compose.yml  env.example  tailscale-serve.json  install.sh   loose copies (install.sh fetches these)
+docker-compose.one.yml  docker-compose.yml  docker-compose.updater.yml
+env.example  tailscale-serve.json  install.sh  release-signing.pub   loose copies (install.sh fetches these)
 emerald-vX.Y.Z-<target>.tar.gz    emerald-<target>                     when crates/emerald exists
-release-manifest.json             version, timestamp, sha256 + size of every file, image digests
+release-manifest.json             version, dates (made, valid until), sha256 + size of every file, image digests
 release-manifest.json.sig         base64 Ed25519 signature of the manifest bytes
 SHA256SUMS                        sha256sum -c SHA256SUMS
 ```
@@ -106,33 +107,71 @@ openssl pkeyutl -verify -pubin -inkey release-signing.pub -rawin -in release-man
 
 ## Self-update (`crates/updater`)
 
-A library plus the `emerald-updater` command (`check`, `apply`, `rollback`,
-`status`, `run`). It reads `release-manifest.json`, verifies the signature and
-checksums, stages the new version, switches, and waits for health. If health
-does not come back within the deadline it restores the previous version and
-never retries the bad one. A signed manifest older than one already seen is
-refused (version and timestamp are both monotonic). Every step is journaled;
-a process killed anywhere leaves a bootable install that the next run finishes
-or undoes.
+A household installs once. After that a small second container
+(`selfhost/docker-compose.updater.yml`, image `theemeraldexchange-updater`)
+looks for a release every six hours, installs it at a quiet moment and goes
+back by itself when it does not work. `install.sh` sets it up. **Until
+`selfhost/release-signing.pub` is committed it is off**: `install.sh` does not
+start it, and an updater image built without the key looks for nothing.
+
+| step | what happens | when it fails |
+|---|---|---|
+| look | manifest + signature, fetched by a throwaway container with no rights | nothing changes; the admin is told |
+| believe | Ed25519 signature by the key in the updater's image; not older than anything seen; not past `expires_at` | refused |
+| wait | nobody watching or recording, 02:00 to 06:00 (`EMERALD_UPDATE_HOURS`); after 3 days any idle hour; after 7 days in the quiet hours regardless | |
+| stage | compose file checked and pinned by digest, images pulled, then the wait is asked again | nothing changes; tried again later |
+| switch | stop, copy the databases, rename the compose file, start | started again as it was |
+| judge | every container healthy, on the new image, within 180 s, and still so 15 s later | sent back, never retried |
+| go back | stop, put the databases back, previous compose file, start | retried until done |
+| renew itself | the new updater passes its self-test, then takes the old one's place | the old one stays |
+
+Going back loses what was written while the new version was on trial, about
+three and a half minutes at most, and nothing else. It has to restore the data:
+an older server does not check for a newer schema. It runs on one that only
+added things and refuses to start on one that renamed a table it needs.
+
+Off: `EMERALD_UPDATES=off` in `.env`. It also stays out of the way when `.env`
+names other images, when the compose file was edited by hand, and while the
+server is stopped. The admin sees the running version and how the last update
+ended under the account menu, *Server version*.
+
+Why a container holding the Docker socket, what was weighed against it and what
+keeps it closed: the head of `crates/updater/src/resident.rs`. The release gate
+(`docker-socket`) refuses a bundle in which it has a network.
+
+The bare program (`emerald-<target>`) does not update itself: the `binary`
+driver switches and goes back, but nothing runs it and it does not save the data.
+
+### Keeping the manifest believable
+
+A manifest is valid for 60 days, so that a taken-over download host cannot hide
+a newer release behind an old one for good. `.github/workflows/renew-manifest.yml`
+signs the latest one again twice a month (`scripts/release/renew-manifest.sh`;
+only its dates change). If that stops, households keep what they run and their
+admin is told that the release list is out of date.
+
+### Testing it
+
+```sh
+docker build --target emerald -t emerald-current:local .
+tests/self-update/run.sh               # real installer, updater and Docker; a local registry and a throwaway key
+tests/self-update/run.sh --power-cut   # the same on a Docker of its own, which is killed in mid-switch
+```
+
+### By hand
+
+`emerald-updater --config updater.json check|apply|rollback --yes|status|run`
+works on any compose or binary install, with the same rules but no waiting for
+a quiet moment:
 
 ```json
 {
   "manifest_url": "https://github.com/ChrisPachulski/theemeraldexchange/releases/latest/download/release-manifest.json",
   "public_key_file": "release-signing.pub",
   "state_dir": "/var/lib/emerald/updater",
-  "current_version": "1.2.2",
   "driver": { "type": "compose", "dir": "/opt/emerald" },
   "health": { "url": "http://127.0.0.1:3001/api/health", "version_url": "http://127.0.0.1:3001/api/version", "deadline_secs": 180 }
 }
 ```
 
-```sh
-emerald-updater --config updater.json status
-emerald-updater --config updater.json apply      # exit 3: the new version was sent back
-```
-
-Drivers: `compose` (the pinned compose file in `dir`: `docker-compose.one.yml` or
-`docker-compose.yml`, or the one named by `file` when both are there; `docker compose pull` before
-the switch, `up -d` after; previous file kept) and `binary` (`install_path`,
-`target`, optional `restart_cmd`; atomic rename, previous binary kept). To
-call it from Rust, see the crate docs (`emerald_updater::Updater`).
+Exit 3: the new version was sent back.

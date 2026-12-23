@@ -62,6 +62,9 @@ services:
     volumes:
       - backend-data:/app/data
       - media-core-db:/media-core-db
+      # What the updater (docker-compose.updater.yml) last did; it writes, the
+      # server only reads. Empty without it.
+      - ./updates:/updates:ro
     environment:
       NODE_ENV: production
       PORT: "3001"
