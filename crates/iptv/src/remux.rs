@@ -23,7 +23,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 use crate::concurrency::{REMUX_IDLE_MS, Tracker};
@@ -45,6 +45,9 @@ const FILM_MEMORY: Duration = Duration::from_secs(3 * 3600);
 /// A provider can send keepalives forever without a single playable frame.
 /// Allow the 15 s playlist wait and one Retry-After interval for a slow start.
 const FIRST_SEGMENT_LIMIT: Duration = Duration::from_secs(18);
+/// How long an exited child's stderr may stay open (held by a process that
+/// inherited it) before its supervisor stops reading and judges the run.
+const STDERR_DRAIN_LIMIT: Duration = Duration::from_millis(250);
 /// Discontinuity bursts and large jumps warrant a progress check even at startup.
 pub const TS_STORM_LINES: u32 = 30;
 /// Jump large enough to arm the progress watchdog, in microseconds (1 h).
@@ -1100,41 +1103,19 @@ async fn supervise(
                         if killed {
                             continue;
                         }
-                        // Parse before redacting: short credentials can also
-                        // occur in "Output", "Opening" and clock values. Only
-                        // scrubbed text may leave this block through tracing.
-                        let text = String::from_utf8_lossy(&raw);
-                        let line = text.trim();
-                        if line.is_empty() {
-                            continue;
-                        }
-                        match probe.line(line, Instant::now()) {
-                            Verdict::Reencode(codec) => {
-                                run.outcome = "reencode";
-                                sh.reencode
-                                    .lock()
-                                    .unwrap()
-                                    .insert(plan.stream_id.clone(), Instant::now() + REENCODE_MEMORY);
-                                tracing::warn!(session_id = plan.session_id, codec = remux.scrub(&codec), "input video is not H.264; re-encoding");
+                        match stderr_line(&remux, &plan, &mut probe, &mut run, &raw, spawned) {
+                            Line::Reencode => {
                                 killed = true;
                                 stall = None;
                                 let _ = child.start_kill();
                             }
-                            Verdict::WatchClock(reason) => {
-                                run.clock_warning = true;
-                                // Only an actual new segment can extend the deadline.
-                                // Reopening here can replay the very same damaged packet.
+                            // Only an actual new segment can extend the deadline.
+                            // Reopening here can replay the very same damaged packet.
+                            Line::WatchClock => {
                                 stall.get_or_insert_with(|| first_segment_deadline.min(Instant::now() + t.stall));
-                                tracing::warn!(session_id = plan.session_id, "{reason}; watching segment progress");
                             }
-                            Verdict::Log { arm_stall } => {
-                                if arm_stall {
-                                    run.first_segment_ms.get_or_insert_with(|| spawned.elapsed().as_millis() as i64);
-                                    run.segments += 1;
-                                    stall = Some(Instant::now() + t.stall);
-                                }
-                                tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
-                            }
+                            Line::Segment => stall = Some(Instant::now() + t.stall),
+                            Line::Other => {}
                         }
                     }
                     _ = sleep_until(stall.unwrap_or(first_segment_deadline)), if !killed && term_kill.is_none() => {
@@ -1180,11 +1161,27 @@ async fn supervise(
                 }
             }
         };
+        let lived = spawned.elapsed();
+        // The exit and the child's closing lines are ready together, and the
+        // select above may take the exit first. Read what it left in the pipe
+        // before judging the run: the provider's refusal and the last segment
+        // it opened are in those lines. The bound is for a process that
+        // inherited the pipe and outlives the child; a dead child's own
+        // output ends in EOF at once.
+        if stderr_open && !killed {
+            let deadline = Instant::now() + STDERR_DRAIN_LIMIT;
+            while let Ok(Ok(Some(raw))) = timeout_at(deadline, lines.next_segment()).await {
+                if let Line::Reencode =
+                    stderr_line(&remux, &plan, &mut probe, &mut run, &raw, spawned)
+                {
+                    break;
+                }
+            }
+        }
         if film_found {
             plan.film = true;
             plan.reencode = true;
         }
-        let lived = spawned.elapsed();
         let (code, signal) = match &status {
             Ok(st) => (st.code(), exit_signal(st)),
             Err(_) => (None, None),
@@ -1275,6 +1272,75 @@ async fn supervise(
             None => {
                 remove_dir(&plan.dir);
                 return;
+            }
+        }
+    }
+}
+
+/// What one stderr line asks of the supervisor's watchdogs.
+enum Line {
+    /// Not H.264: the copy session cannot continue.
+    Reencode,
+    /// A severe clock warning: watch for segment progress.
+    WatchClock,
+    /// A new segment was opened.
+    Segment,
+    Other,
+}
+
+/// Feed one stderr line to the probe, record what it says about the run and
+/// log it. The same reading applies while the child runs and after it exits.
+fn stderr_line(
+    remux: &Remux,
+    plan: &Plan,
+    probe: &mut Probe,
+    run: &mut history::Run,
+    raw: &[u8],
+    spawned: Instant,
+) -> Line {
+    // Parse before redacting: short credentials can also occur in "Output",
+    // "Opening" and clock values. Only scrubbed text may leave this function
+    // through tracing.
+    let text = String::from_utf8_lossy(raw);
+    let line = text.trim();
+    if line.is_empty() {
+        return Line::Other;
+    }
+    match probe.line(line, Instant::now()) {
+        Verdict::Reencode(codec) => {
+            run.outcome = "reencode";
+            remux
+                .0
+                .reencode
+                .lock()
+                .unwrap()
+                .insert(plan.stream_id.clone(), Instant::now() + REENCODE_MEMORY);
+            tracing::warn!(
+                session_id = plan.session_id,
+                codec = remux.scrub(&codec),
+                "input video is not H.264; re-encoding"
+            );
+            Line::Reencode
+        }
+        Verdict::WatchClock(reason) => {
+            run.clock_warning = true;
+            tracing::warn!(
+                session_id = plan.session_id,
+                "{reason}; watching segment progress"
+            );
+            Line::WatchClock
+        }
+        Verdict::Log { arm_stall } => {
+            if arm_stall {
+                run.first_segment_ms
+                    .get_or_insert_with(|| spawned.elapsed().as_millis() as i64);
+                run.segments += 1;
+            }
+            tracing::warn!(session_id = plan.session_id, "{}", remux.scrub(line));
+            if arm_stall {
+                Line::Segment
+            } else {
+                Line::Other
             }
         }
     }
