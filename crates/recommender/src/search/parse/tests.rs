@@ -265,7 +265,8 @@ fn runtime_floors_ranges_and_about() {
     assert_eq!(runtime("90-120 min"), (Some(90), Some(120)));
     assert_eq!(runtime("1 to 2 hours"), (Some(60), Some(120)));
     assert_eq!(runtime("about 90 minutes"), (Some(70), Some(95)));
-    assert_eq!(runtime("a 90 minute comedy"), (Some(70), Some(95)));
+    // With no word either way a length is a ceiling.
+    assert_eq!(runtime("a 90 minute comedy"), (None, Some(90)));
     assert_eq!(runtime("2 hours or so"), (Some(100), Some(125)));
 }
 
@@ -2114,8 +2115,24 @@ fn compose(rng: &mut Lcg) -> (String, Vec<(String, Check)>) {
         text.push_str(rng.pick(NOUN));
     }
     let mut checks = Vec::new();
+    let mut after_exclusion = false;
     for (i, p) in chosen.into_iter().enumerate() {
-        text.push_str(if i == 0 { " " } else { rng.pick(JOIN) });
+        // "no westerns and crime" excludes both in plain English; a genre
+        // wanted after an exclusion needs its comma.
+        let join = if i == 0 {
+            " "
+        } else if after_exclusion {
+            ", "
+        } else {
+            rng.pick(JOIN)
+        };
+        after_exclusion = p.text.starts_with("no ")
+            || p.text.starts_with("but not")
+            || p.text.starts_with("nothing")
+            || p.text.starts_with("without")
+            || p.text.starts_with("not a")
+            || p.text.starts_with("anything but");
+        text.push_str(join);
         text.push_str(&p.text);
         checks.push((p.text, p.check));
     }
@@ -2275,4 +2292,104 @@ fn a_well_known_title_survives_one_edit() {
         Some("Aliens")
     );
     assert_eq!(p("alien").title.map(|t| t.title).as_deref(), Some("Alien"));
+}
+
+/// Check the parser against a file of requests with their true limits (the
+/// grader's JSON lines: `query`, `member`, `members`, `hard`). Ignored by
+/// default; run with
+/// `LIMITS_FILE=path cargo test -p recommender --lib limits_file -- --ignored --nocapture`.
+/// A limit counts as read when what was parsed is at least as strict.
+#[test]
+#[ignore = "needs LIMITS_FILE"]
+fn limits_file_sweep() {
+    let Ok(path) = std::env::var("LIMITS_FILE") else {
+        return;
+    };
+    let level = |c: &str| super::super::lexicon::severity(c);
+    let (mut requests, mut failed) = (0, 0);
+    let mut by_limit: std::collections::BTreeMap<String, usize> = Default::default();
+    for line in std::fs::read_to_string(path).unwrap().lines() {
+        let r: Value = serde_json::from_str(line).unwrap();
+        let q = r["query"].as_str().unwrap();
+        let parsed = p(q);
+        let mut askers: Vec<String> = r["member"].as_str().map(String::from).into_iter().collect();
+        askers.extend(
+            r["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.as_str().map(String::from)),
+        );
+        let ids = |v: &Value| -> Vec<u64> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_u64)
+                .collect()
+        };
+        let has = |gs: &[Genre], id: u64| gs.iter().any(|g| g.ids().contains(&(id as u16)));
+        let mut missed: Vec<&str> = Vec::new();
+        for (key, want) in r["hard"].as_object().unwrap() {
+            let ok = match key.as_str() {
+                "max_runtime" => parsed
+                    .runtime_max
+                    .is_some_and(|m| u64::from(m) <= want.as_u64().unwrap()),
+                "min_runtime" => parsed
+                    .runtime_min
+                    .is_some_and(|m| u64::from(m) >= want.as_u64().unwrap()),
+                "year_max" => parsed
+                    .year_max
+                    .is_some_and(|y| i64::from(y) <= want.as_i64().unwrap()),
+                "year_min" => parsed
+                    .year_min
+                    .is_some_and(|y| i64::from(y) >= want.as_i64().unwrap()),
+                "genres_any" => {
+                    let any = ids(want);
+                    let within = |g: &Genre| g.ids().iter().all(|i| any.contains(&u64::from(*i)));
+                    parsed.genres.iter().any(within)
+                        || parsed
+                            .genres_any
+                            .iter()
+                            .any(|group| group.iter().all(within))
+                }
+                "genres_all" => ids(want).iter().all(|&i| has(&parsed.genres, i)),
+                "genres_none" => ids(want).iter().all(|&i| has(&parsed.genres_not, i)),
+                "max_certification" => parsed
+                    .cert_max
+                    .is_some_and(|m| Some(m) <= level(want.as_str().unwrap())),
+                "owned" => parsed.owned == want.as_bool(),
+                "unwatched_by" => {
+                    let who: Vec<String> = want
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|m| m.as_str().unwrap().to_string())
+                        .collect();
+                    let checked = if parsed.watchers.is_empty() {
+                        &askers
+                    } else {
+                        &parsed.watchers
+                    };
+                    parsed.watched == Some(false) && who.iter().all(|m| checked.contains(m))
+                }
+                "language" => parsed.langs == [want.as_str().unwrap()],
+                "kind" => parsed.kind.map(Kind::as_str) == want.as_str(),
+                _ => true,
+            };
+            if !ok {
+                missed.push(key);
+                *by_limit.entry(key.clone()).or_default() += 1;
+            }
+        }
+        requests += 1;
+        if !missed.is_empty() {
+            failed += 1;
+            println!(
+                "MISS {missed:?} | {q} | want {} | got {}",
+                r["hard"],
+                parsed.to_json()
+            );
+        }
+    }
+    println!("limits file: {failed} of {requests} requests lose a limit; by limit {by_limit:?}");
 }

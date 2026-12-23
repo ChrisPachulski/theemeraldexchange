@@ -100,6 +100,12 @@ pub fn passes(ix: &Index, p: &Parsed, view: &MemberView, doc: u32) -> bool {
     if p.genres.iter().any(|&g| d.genres & genre_mask(g) == 0) {
         return false;
     }
+    if p.genres_any
+        .iter()
+        .any(|group| group.iter().all(|&g| d.genres & genre_mask(g) == 0))
+    {
+        return false;
+    }
     if p.genres_not.iter().any(|&g| d.genres & genre_mask(g) != 0) {
         return false;
     }
