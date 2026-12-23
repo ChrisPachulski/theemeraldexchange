@@ -11,12 +11,14 @@ test.use(iphoneSE)
 test('the Link a device panel fits a phone screen, Link button included', async ({ page }) => {
   await installBackgroundMocks(page)
   await mockMe(page, REGULAR_USER)
-  await page.route('**/api/auth/device/link/claim', (route) =>
-    route.fulfill({ status: 410, contentType: 'application/json', body: JSON.stringify({ error: 'expired' }) }),
-  )
+  let claims = 0
+  await page.route('**/api/auth/device/link/claim', (route) => {
+    claims += 1
+    return route.fulfill({ status: 410, contentType: 'application/json', body: JSON.stringify({ error: 'expired' }) })
+  })
   await page.goto('/#/link/WMKS7CYZ')
 
-  const dialog = page.getByRole('dialog', { name: /Enter the code/ })
+  const dialog = page.getByRole('dialog', { name: 'Sign in this device as you?' })
   await expect(dialog.getByRole('button', { name: 'Link device' })).toBeVisible()
   const width = page.viewportSize()!.width
   for (const el of [
@@ -29,4 +31,11 @@ test('the Link a device panel fits a phone screen, Link button included', async 
     expect(box.x).toBeGreaterThanOrEqual(0)
     expect(box.x + box.width).toBeLessThanOrEqual(width)
   }
+
+  // Opening a link must never link the device by itself.
+  await page.waitForTimeout(1000)
+  expect(claims).toBe(0)
+  await dialog.getByRole('button', { name: 'Link device' }).click()
+  await expect(dialog.getByRole('alert')).toHaveText(/expired/)
+  expect(claims).toBe(1)
 })

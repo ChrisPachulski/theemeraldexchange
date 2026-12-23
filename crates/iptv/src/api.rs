@@ -14,10 +14,11 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{MethodFilter, MethodRouter, on};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use emerald_contracts::internal_principal::{self, InternalClaims};
+use emerald_contracts::routes::{IPTV_ROUTES, IptvRoute, Route};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -26,7 +27,9 @@ use crate::catalog::{self, GridOpts, ListOpts};
 use crate::config::{Config, PrincipalMode};
 use crate::playlist;
 use crate::xtream::{iso, parse_js_number};
+use crate::{dvr, streams};
 use media_core::rate_limit::RateLimiter;
+use media_core::route_table::mount;
 
 const KINDS: [&str; 3] = ["live", "vod", "series"];
 const HIST_KINDS: [&str; 3] = ["live", "vod", "series_episode"];
@@ -85,51 +88,73 @@ impl AppState {
     }
 }
 
+/// The routes are data ([`IPTV_ROUTES`], which the gateway also allow-lists
+/// from): a new route needs an entry there, an arm in [`handler`] and a
+/// gateway policy, or the build fails.
 pub fn router(state: AppState) -> Router {
-    let api = Router::new()
-        .route("/api/iptv/categories", get(categories))
-        .route("/api/iptv/live", get(list_live))
-        .route("/api/iptv/vod", get(list_vod))
-        .route("/api/iptv/vod/{id}", get(vod_detail))
-        .route("/api/iptv/series", get(list_series))
-        .route("/api/iptv/series/{id}", get(series_detail))
-        .route("/api/iptv/epg/now", get(epg_now))
-        .route("/api/iptv/epg/channel/{id}", get(epg_channel))
-        .route("/api/iptv/epg/grid", get(epg_grid))
-        .route("/api/iptv/epg/search", get(epg_search))
-        .route("/api/iptv/favorites", get(favorites).post(add_favorite))
-        .route(
-            "/api/iptv/favorites/{kind}/{item_id}",
-            delete(remove_favorite),
-        )
-        .route("/api/iptv/history", get(history).post(put_history))
-        .route("/api/iptv/playlist/token", post(mint_playlist_token))
-        .route("/api/iptv/playlist/tokens", get(list_playlist_tokens))
-        .route(
-            "/api/iptv/playlist/tokens/{jti}",
-            delete(revoke_playlist_token),
-        )
-        .route("/api/iptv/playlist.m3u", get(playlist_m3u))
-        .route(
-            "/internal/members/{sub}/revoke-playlist-tokens",
-            post(internal_revoke_tokens),
-        )
-        .route("/internal/members/{sub}", delete(internal_erase_member))
-        .route("/internal/availability", post(internal_availability))
-        .merge(crate::streams::routes())
-        .merge(if state.dvr.is_some() {
-            crate::dvr::routes()
-        } else {
-            Router::new()
-        })
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            principal_layer,
-        ));
-    Router::new()
-        .route("/healthz", get(|| async { "ok" }))
+    let public = |r: &&'static Route<IptvRoute>| matches!(r.id, IptvRoute::Healthz);
+    let dvr = state.dvr.is_some();
+    let api = mount(
+        IPTV_ROUTES
+            .iter()
+            .filter(|r| !public(r) && (dvr || !r.id.is_dvr())),
+        handler,
+    )
+    .layer(middleware::from_fn_with_state(
+        state.clone(),
+        principal_layer,
+    ));
+    mount(IPTV_ROUTES.iter().filter(public), handler)
         .merge(api)
         .with_state(state)
+}
+
+/// The handler behind each route of [`IPTV_ROUTES`].
+fn handler(id: IptvRoute, m: MethodFilter) -> MethodRouter<AppState> {
+    match id {
+        IptvRoute::Healthz => on(m, || async { "ok" }),
+        IptvRoute::Categories => on(m, categories),
+        IptvRoute::ListLive => on(m, list_live),
+        IptvRoute::ListVod => on(m, list_vod),
+        IptvRoute::VodDetail => on(m, vod_detail),
+        IptvRoute::ListSeries => on(m, list_series),
+        IptvRoute::SeriesDetail => on(m, series_detail),
+        IptvRoute::EpgNow => on(m, epg_now),
+        IptvRoute::EpgChannel => on(m, epg_channel),
+        IptvRoute::EpgGrid => on(m, epg_grid),
+        IptvRoute::EpgSearch => on(m, epg_search),
+        IptvRoute::Favorites => on(m, favorites),
+        IptvRoute::AddFavorite => on(m, add_favorite),
+        IptvRoute::RemoveFavorite => on(m, remove_favorite),
+        IptvRoute::History => on(m, history),
+        IptvRoute::PutHistory => on(m, put_history),
+        IptvRoute::MintPlaylistToken => on(m, mint_playlist_token),
+        IptvRoute::ListPlaylistTokens => on(m, list_playlist_tokens),
+        IptvRoute::RevokePlaylistToken => on(m, revoke_playlist_token),
+        IptvRoute::PlaylistM3u => on(m, playlist_m3u),
+        IptvRoute::InternalRevokeTokens => on(m, internal_revoke_tokens),
+        IptvRoute::InternalEraseMember => on(m, internal_erase_member),
+        IptvRoute::InternalAvailability => on(m, internal_availability),
+        IptvRoute::ListSessions => on(m, streams::list_sessions),
+        IptvRoute::ReleaseSession => on(m, streams::release_session),
+        IptvRoute::LiveGrant => on(m, streams::live_grant),
+        IptvRoute::CatchupGrant => on(m, streams::catchup_grant),
+        IptvRoute::VodGrant => on(m, streams::vod_grant),
+        IptvRoute::SeriesGrant => on(m, streams::series_grant),
+        IptvRoute::LiveTs => on(m, streams::live_ts),
+        IptvRoute::RemuxManifest => on(m, streams::remux_manifest),
+        IptvRoute::RemuxSeg => on(m, streams::remux_seg),
+        IptvRoute::CatchupTs => on(m, streams::catchup_ts),
+        IptvRoute::VodBytes => on(m, streams::vod_bytes),
+        IptvRoute::SeriesBytes => on(m, streams::series_bytes),
+        IptvRoute::Segment => on(m, streams::segment),
+        IptvRoute::DvrList => on(m, dvr::list_route),
+        IptvRoute::DvrSchedule => on(m, dvr::schedule_route),
+        IptvRoute::DvrGet => on(m, dvr::get_route),
+        IptvRoute::DvrDelete => on(m, dvr::delete_route),
+        IptvRoute::DvrGrant => on(m, dvr::grant_route),
+        IptvRoute::DvrPlay => on(m, dvr::play_route),
+    }
 }
 
 // ---- responses ---------------------------------------------------------------
