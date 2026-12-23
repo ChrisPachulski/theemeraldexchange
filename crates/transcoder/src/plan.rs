@@ -103,7 +103,7 @@ pub enum AudioOp {
     /// silence up to the video's end (see [`pad_short_audio`]); only ever set
     /// after a packet read confirmed where the track ends. Times are
     /// whole seconds of SOURCE time: the track's last second rounded down,
-    /// the video's end rounded up.
+    /// the video's end rounded to the nearest.
     EncodeAacPadded {
         bitrate_kbps: u32,
         /// Output channel count (`-ac`): 2 unless the client takes more.
@@ -879,7 +879,11 @@ pub fn pad_short_audio(
         bitrate_kbps,
         channels,
         audio_end_secs: short.audio_end.floor() as u32,
-        pad_to_secs: short.video_end.ceil() as u32,
+        // Nearest second, not rounded up: ffmpeg 5.1 tags a 6.000 s video
+        // 6.023 s, and rounding that up left a second of sound after the
+        // last picture. Within half a second either way is inside the last
+        // segment, where a short track no longer stalls the player.
+        pad_to_secs: short.video_end.round() as u32,
     };
     true
 }
@@ -1266,6 +1270,28 @@ mod tests {
                 pad_to_secs: 8,
             }
         );
+    }
+
+    #[test]
+    fn pad_target_is_the_nearest_second_to_the_video_end() {
+        // The same 6 s video as two ffmpeg versions tag it (5.1: 6.023 s).
+        let f = h264_aac_mkv();
+        let caps = caps_h264_1080_sdr();
+        for (video_end, want) in [(6.0, 6), (6.023, 6), (6.6, 7)] {
+            let mut plan = plan_transcode(&f, &caps);
+            let short = ShortAudio {
+                stream_index: 1,
+                audio_end: 2.023,
+                video_end,
+            };
+            assert!(pad_short_audio(&mut plan, &f, &caps, &short));
+            match audio_ops(&plan).0 {
+                AudioOp::EncodeAacPadded { pad_to_secs, .. } => {
+                    assert_eq!(pad_to_secs, want, "video end {video_end}")
+                }
+                other => panic!("expected a padded encode, got {other:?}"),
+            }
+        }
     }
 
     #[test]

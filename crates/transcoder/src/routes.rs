@@ -3298,19 +3298,51 @@ mod tests {
             .await
             .expect("2 s of audio under 6 s of video must be padded");
             assert_eq!(short.stream_index, 1);
-            assert!(matches!(
-                plan,
-                TranscodePlan::Transcode {
-                    audio: AudioOp::EncodeAacPadded {
-                        audio_end_secs: 2,
-                        pad_to_secs: 6,
+            // Not exact seconds: where a stream "ends" depends on the muxer
+            // that wrote the file. ffmpeg 5.1 (production) tags this fixture
+            // 6.023 s / 2.023 s, ffmpeg 6.1 6.000 s / 2.0xx s. What matters
+            // is what comes out.
+            let TranscodePlan::Transcode {
+                audio:
+                    AudioOp::EncodeAacPadded {
+                        audio_end_secs,
+                        pad_to_secs,
                         ..
                     },
-                    ..
-                }
-            ));
-            let counts = audio_packets_per_segment(&plan, &file, &tmp.path().join("s"), 0);
+                ..
+            } = &plan
+            else {
+                panic!("expected a padded AAC re-encode, got {plan:?}");
+            };
+            assert_eq!(*audio_end_secs, 2, "{short:?}");
+            assert_eq!(*pad_to_secs, 6, "{short:?}");
+
+            let out = tmp.path().join("s");
+            let counts = audio_packets_per_segment(&plan, &file, &out, 0);
+            // Sound in every segment (2 s of 48 kHz AAC is ~94 frames)...
             assert!(counts.iter().all(|n| *n >= 60), "{counts:?}");
+            // ...ending within a second of the picture.
+            let playlist = out.join("index.m3u8");
+            let audio_end = last_packet_secs(&playlist, "a:0");
+            let video_end = last_packet_secs(&playlist, "v:0");
+            assert!(
+                (audio_end - video_end).abs() <= 1.0,
+                "audio ends at {audio_end}, video at {video_end}"
+            );
+        }
+
+        /// Largest packet pts (seconds) of one stream of `file`.
+        fn last_packet_secs(file: &FsPath, stream: &str) -> f64 {
+            let out = Command::new("ffprobe")
+                .args(["-v", "error", "-select_streams", stream])
+                .args(["-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+                .arg(file)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| l.trim().trim_end_matches(',').parse::<f64>().ok())
+                .fold(f64::MIN, f64::max)
         }
 
         /// A DURATION tag left stale (2 s claimed, 6 s real). Acting on the
