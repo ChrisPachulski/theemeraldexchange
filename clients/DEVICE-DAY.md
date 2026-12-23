@@ -32,6 +32,7 @@ certificate steps first; do those the day before. Roku has its own longer script
 | LG, 2022 or later | Developer Mode app: Dev Mode on, Key Server on | `ares-setup-device`<br>`ares-novacom --device <tv> --getkey`<br>`ares-install --device <tv> clients/build/com.example.emerald.tv_<version>_all.ipk`<br>`ares-launch --device <tv> com.example.emerald.tv` |
 | Android TV | Settings, About, press OK on Build seven times; Developer options, turn on USB or network debugging | `adb connect <tv-ip>`<br>`adb install -r clients/build/emerald-androidtv-debug.apk` |
 | Fire TV on Fire OS | Settings, My Fire TV, About, press OK on the device name seven times; Developer options, ADB debugging on | Same as Android TV. Sticks that run Vega OS cannot install it ([androidtv/FIRE-TV.md](androidtv/FIRE-TV.md)) |
+| Android phone (Android 8 or later) | Settings, About phone, tap Build number seven times; Developer options, USB debugging on | `adb install -r clients/android/app/build/outputs/apk/debug/app-debug.apk`<br>Touch, not a remote; the longer script is [android/DEVICE-TEST.md](android/DEVICE-TEST.md) |
 | Roku | Home x3, Up x2, Right, Left, Right, Left, Right; set a password | `cd clients/roku && ROKU_HOST=<ip> ROKU_PASSWORD=<password> npm run deploy` |
 
 **Chromecast is not ready for this sitting:** the web client has no Cast button yet, and the receiver needs a
@@ -39,7 +40,7 @@ hosted address and a Google Cast registration ([chromecast/README.md](chromecast
 
 ## The same ten steps on every device
 
-Use only the remote. Write P (pass), F (fail) or a number in the results table.
+Use only the remote (on the phone, touch). Write P (pass), F (fail) or a number in the results table.
 
 1. Enter the server address, note the code, approve it on the phone. Home appears by itself.
 2. Close the app fully and start it again. It is still signed in.
@@ -57,19 +58,19 @@ Watch LG 2022 sets closely at step 9: one forum thread reports Back not reaching
 
 ## Results
 
-| Step | Samsung | LG | Android TV | Fire TV | Roku |
-|---|---|---|---|---|---|
-| Model, year, software version | | | | | |
-| 1 Pair | | | | | |
-| 2 Still signed in | | | | | |
-| 3 Browse | | | | | |
-| 4 Movie, seconds to picture | | | | | |
-| 5 Pause and skip | | | | | |
-| 6 Audio and subtitles | | | | | |
-| 7 Resume | | | | | |
-| 8 Live, seconds to picture | | | | | |
-| 9 Back and exit | | | | | |
-| 10 Stalls in 15 min, HDR, sound | | | | | |
+| Step | Samsung | LG | Android TV | Fire TV | Roku | Android phone |
+|---|---|---|---|---|---|---|
+| Model, year, software version | | | | | | |
+| 1 Pair | | | | | | |
+| 2 Still signed in | | | | | | |
+| 3 Browse | | | | | | |
+| 4 Movie, seconds to picture | | | | | | |
+| 5 Pause and skip | | | | | | |
+| 6 Audio and subtitles | | | | | | |
+| 7 Resume | | | | | | |
+| 8 Live, seconds to picture | | | | | | |
+| 9 Back and exit | | | | | | |
+| 10 Stalls in 15 min, HDR, sound | | | | | | |
 
 For any F, take a photo of the screen and write the last three keys you pressed.
 
