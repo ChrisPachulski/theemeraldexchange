@@ -26,8 +26,12 @@ The complete, machine-checked list, including every route behind the
 
 [The origin middleware](../crates/auth/src/csrf.rs) protects writes that can
 carry browser credentials. Native sign-in and device-link bootstrap requests
-follow the explicit routes defined there. Link approval requires an existing
-session. The suggestions route also checks the origin on reads because it can
+follow the explicit routes defined there. The packaged TV apps (Tizen, webOS,
+Android TV) load their page from the device, so they send the origin `null` or
+`https://appassets.androidplatform.net`: from those origins the
+server accepts only the link-code start and poll, or a live device token, never
+with a cookie, and only those replies carry CORS headers. Link approval requires
+an existing session. The suggestions route also checks the origin on reads because it can
 update recommendation history.
 
 ## /api/health, /api/limits

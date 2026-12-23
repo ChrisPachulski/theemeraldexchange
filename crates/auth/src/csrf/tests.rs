@@ -293,6 +293,45 @@ async fn hostile_origin_is_rejected_on_every_bootstrap_path() {
 }
 
 #[tokio::test]
+async fn packaged_tv_origins_may_only_pair_and_only_without_a_cookie() {
+    let a = prod();
+    for origin in PACKAGED_APP_ORIGINS {
+        for path in NATIVE_BOOTSTRAP_PATHS {
+            let want = if PACKAGED_APP_BOOTSTRAP_PATHS.contains(path) {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            let got = send(&a, "POST", path, &[("origin", origin)]).await.0;
+            assert_eq!(got, want, "{origin} {path}");
+            for cookie in ["", "eex.session=x"] {
+                let headers = [("origin", *origin), ("cookie", cookie)];
+                let got = send(&a, "POST", path, &headers).await.0;
+                assert_eq!(got, StatusCode::FORBIDDEN, "{origin} {path} {cookie:?}");
+            }
+        }
+        for path in ["/echo", "/api/auth/device/link/claim"] {
+            let got = send(&a, "POST", path, &[("origin", origin)]).await.0;
+            assert_eq!(got, StatusCode::FORBIDDEN, "{origin} {path}");
+        }
+    }
+    for origin in [
+        "NULL",
+        "null ",
+        "https://appassets.androidplatform.net.evil.test",
+    ] {
+        let path = "/api/auth/device/link/start";
+        let mixed = [("origin", "null"), ("origin", ATTACKER)];
+        assert_eq!(
+            send(&a, "POST", path, &mixed).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let got = send(&a, "POST", path, &[("origin", origin)]).await.0;
+        assert_eq!(got, StatusCode::FORBIDDEN, "{origin}");
+    }
+}
+
+#[tokio::test]
 async fn google_bootstrap_applies_normal_origin_validation() {
     let a = prod();
     let cases: [(&[(&str, &str)], StatusCode); 6] = [
