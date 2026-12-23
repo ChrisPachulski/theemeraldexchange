@@ -279,6 +279,8 @@
       // before that seek lands. The "first frame" of a resume is the first
       // one presented after the seek.
       let awaitingSeek = grant.delivery !== 'hls' && o.startSecs > 0
+      // where the playhead starts counting from (a progressive resume starts at the offset)
+      const playBase = awaitingSeek ? o.startSecs : 0
       if (awaitingSeek) {
         video.addEventListener('seeked', () => {
           awaitingSeek = false
@@ -451,7 +453,7 @@
         }
         // The clock runs (audio plays) but no picture ever arrives: the video
         // track is undecodable. No point waiting out the whole deadline.
-        if (!first && video.currentTime > 4 && video.readyState >= 2) {
+        if (!first && video.currentTime - playBase > 4 && video.readyState >= 2) {
           done = 'clock-runs-without-video'
           break
         }

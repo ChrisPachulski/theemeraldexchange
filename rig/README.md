@@ -16,6 +16,13 @@ harness itself could not run. Output: `rig/out/results.json` and a
 self-contained `rig/out/matrix.html`. Nothing under `rig/out/` or `rig/.cache/`
 is committed.
 
+What it found on `main` is in [FINDINGS.md](FINDINGS.md). The evidence blocks
+there come from `node rig/tools/evidence.mjs rig/out/results.json [id-glob …]`.
+
+A full run took 20–27 minutes on a shared 4-core machine with the fixtures
+cached. The first run also encodes them, roughly a quarter of an hour more
+(the two-hour and 4K clips dominate).
+
 ## What one case does
 
 1. **Fixture.** A 6–12 s clip is synthesised with the local ffmpeg from a
