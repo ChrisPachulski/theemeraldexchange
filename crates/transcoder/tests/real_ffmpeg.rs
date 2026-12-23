@@ -109,6 +109,126 @@ fn make_fixture(dir: &Path) -> std::path::PathBuf {
     fixture
 }
 
+/// Audio packet count of one media file, via ffprobe.
+fn audio_packet_count(ffprobe: &str, file: &Path) -> usize {
+    let out = Command::new(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "packet=pts_time",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(file)
+        .output()
+        .expect("spawn ffprobe for audio packets");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count()
+}
+
+/// Rig case `a-audio-starts-late-mkv`: H.264 + AC-3 whose first audio packet
+/// is 3 s in. The session is `-c:v copy -c:a aac`; before the fix the first
+/// 2 s segment held video only, hls.js sized its MediaSource without audio and
+/// failed with a fatal `bufferAppendError` when audio arrived.
+#[test]
+fn late_starting_audio_is_in_the_first_segment() {
+    let ffmpeg = ffmpeg_bin();
+    let ffprobe = ffprobe_bin();
+    if !runnable(&ffmpeg) || !runnable(&ffprobe) {
+        eprintln!("SKIP late_starting_audio_is_in_the_first_segment: ffmpeg/ffprobe not runnable");
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tmpdir");
+    let fixture = tmp.path().join("late.mkv");
+    // 6 s of video with a keyframe every second; AC-3 delayed by 3 s.
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=24:duration=6",
+            "-itsoffset",
+            "3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "24",
+            "-c:a",
+            "ac3",
+        ])
+        .arg(&fixture)
+        .status()
+        .expect("spawn ffmpeg to build the late-audio fixture");
+    assert!(status.success(), "ffmpeg failed to build the fixture");
+
+    let session_dir = tmp.path().join("session");
+    std::fs::create_dir_all(&session_dir).expect("create session dir");
+    let plan = TranscodePlan::Transcode {
+        video: VideoOp::Copy,
+        audio: AudioOp::EncodeAac { bitrate_kbps: 192 },
+        subtitle: SubtitleOp::None,
+        segment_format: SegmentFormat::MpegTs,
+        audio_index: 0,
+        extra_audio: Vec::new(),
+        alt_audio: Vec::new(),
+        reason: "real-ffmpeg integration: late audio".into(),
+    };
+    let argv = ffmpeg_args(
+        &plan,
+        &fixture.to_string_lossy(),
+        &session_dir.to_string_lossy(),
+        0,
+        HwEncoder::Cpu,
+    );
+    let out = Command::new(&ffmpeg)
+        .args(&argv)
+        .output()
+        .expect("spawn real ffmpeg with production argv");
+    assert!(
+        out.status.success(),
+        "real ffmpeg rejected our production argv:\nargv={argv:?}\nstderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Segment 0 covers 0-2 s of video, a second before the source audio
+    // starts. It must carry audio packets all the same (padded silence).
+    let first = session_dir.join("seg_00000.ts");
+    assert!(first.exists(), "no first segment was written");
+    let n = audio_packet_count(&ffprobe, &first);
+    // 2 s of 48 kHz AAC is ~94 frames; allow a wide margin.
+    assert!(
+        n >= 60,
+        "segment 0 holds {n} audio packets; the late track was not padded back to 0"
+    );
+    // And the tone still starts where it did: the last segment has audio too.
+    let last = session_dir.join("seg_00002.ts");
+    assert!(
+        audio_packet_count(&ffprobe, &last) >= 60,
+        "audio missing from the last segment"
+    );
+}
+
 #[test]
 fn production_argv_produces_playable_hls() {
     let ffmpeg = ffmpeg_bin();
